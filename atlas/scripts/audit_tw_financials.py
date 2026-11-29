@@ -10,6 +10,7 @@ import re
 PL = ("revenue", "costOfRevenue", "grossProfit", "operatingIncome",
       "operatingIncomeReported", "pretaxIncome", "taxProvision", "netIncome",
       "epsBasic", "epsDiluted", "nonOperating")
+CORE_PL = ("revenue", "netIncome", "epsBasic")
 BS = ("totalAssets", "equity", "cash", "totalDebt")
 YAHOO_FIELDS = ("interestExpense", "dividendsPaid", "buybacks")
 FIELDS = PL + BS + YAHOO_FIELDS + ("dilutedShares", "operatingCashFlow", "capex", "fcfYahoo")
@@ -47,7 +48,11 @@ def rows(block, quarterly):
     values = block["values"]
     if not isinstance(values, dict):
         raise ValueError("invalid values")
-    for key, column in {**values, **{key: block[key] for key in ("fy", "src")},
+    # The original Yahoo-only schema omitted src (build_financials.read_section).
+    sources = block.get("src")
+    if sources is None:
+        sources = ["yahoo"] * n
+    for key, column in {**values, "fy": block["fy"], "src": sources,
                         **({"fq": block["fq"]} if quarterly else {}),
                         **({"fieldSrc": block["fieldSrc"]} if "fieldSrc" in block else {})}.items():
         if not isinstance(column, list) or len(column) != n:
@@ -67,7 +72,7 @@ def rows(block, quarterly):
         source = block.get("fieldSrc", [None] * n)[i] or {}
         if not isinstance(source, dict):
             raise ValueError("invalid fieldSrc")
-        row["_source"] = block["src"][i]
+        row["_source"] = sources[i]
         row["_fieldSrc"] = source
         key = (year, q) if quarterly else year
         if key in result:
@@ -111,6 +116,7 @@ def audit(report_dir, check=None):
     examples = defaultdict(list)
     eps_by_year = defaultdict(Counter)
     annual_null = Counter()
+    annual_null_explicit, annual_null_absent = Counter(), Counter()
     annual_null_by_year = defaultdict(Counter)
     coverage = {freq: {field: Counter() for field in YAHOO_FIELDS} for freq in ("annual", "quarterly")}
     details = {}
@@ -162,6 +168,12 @@ def audit(report_dir, check=None):
         q_years = {year for year, _ in quarterly}
         missing_pl = [(year, q) for (year, q), row in quarterly.items()
                       if has(row, BS) and not has(row, PL)]
+        missing_core = [(year, q) for (year, q), row in quarterly.items()
+                        if has(row, BS) and not has(row, CORE_PL)]
+        if missing_core:
+            record("bs_without_core_pl_files", symbol)
+        for year, q in missing_core:
+            record("bs_without_core_pl_quarters", symbol, f"{year}Q{q}")
         if missing_pl:
             record("bs_without_pl_files", symbol)
         for year, q in missing_pl:
@@ -184,8 +196,11 @@ def audit(report_dir, check=None):
                 if row.get(field) is None:
                     annual_null[field] += 1
                     annual_null_by_year[str(year)][field] += 1
+                    (annual_null_explicit if field in row else annual_null_absent)[field] += 1
             if row.get("revenue") is None and not all(qr[q].get("revenue") is not None for q in qr):
                 record("annual_revenue_null_incomplete_quarters", symbol, year)
+            if row.get("revenue") is None and not all((year, q) in quarterly for q in qr):
+                record("annual_revenue_null_missing_quarter_periods", symbol, year)
             if row.get("epsBasic") is None:
                 record("annual_eps_null", symbol, year)
                 yearly = eps_by_year[str(year)]
@@ -263,6 +278,7 @@ def audit(report_dir, check=None):
     return {"totals": dict(totals), "finmind_state": dict(fetch_counts),
             "eps_null_by_year": dict(sorted(eps_by_year.items())),
             "annual_null": dict(annual_null), "annual_null_by_year": dict(sorted(annual_null_by_year.items())),
+            "annual_null_explicit": dict(annual_null_explicit), "annual_null_absent": dict(annual_null_absent),
             "field_coverage": coverage, "examples": dict(examples),
             "check": details, "structural_errors": errors}
 

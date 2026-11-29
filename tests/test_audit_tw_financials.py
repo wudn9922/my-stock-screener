@@ -81,6 +81,17 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(audit.main(["--report-dir", str(self.root), "--strict"]), 1)
             self.assertEqual(audit.main(["--report-dir", str(self.root)]), 0)
 
+    def test_legacy_yahoo_without_src(self):
+        del self.doc["annual"]["src"]
+        del self.doc["quarterly"]["src"]
+        self.write("financials/2317.TW.json", self.doc)
+        result = audit.audit(self.root)
+        self.assertEqual(result["structural_errors"], [])
+        self.assertEqual(result["field_coverage"]["annual"]["interestExpense"]["yahoo"], 1)
+        self.assertEqual(result["annual_null_explicit"]["revenue"], 2)
+        self.assertEqual(result["annual_null_absent"]["buybacks"], 3)
+        self.assertEqual(result["totals"]["bs_without_core_pl_quarters"], 2)
+
     def test_unattributed_legacy_values(self):
         del self.doc["annual"]["fieldSrc"]
         self.write("financials/2317.TW.json", self.doc)
