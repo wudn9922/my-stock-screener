@@ -597,9 +597,9 @@ class InputTests(unittest.TestCase):
                   + context("total") + context("s1", "test:CloudMember") + context("s2", "test:SalesMember")
                   + context("s3", "test:LegacyMember", end="2025-09-30") + context("s4", "test:ForeignMember")
                   + fact("total", 100) + fact("s1", 40) + fact("s2", 80, "Revenues") + fact("s3", 22) + fact("s4", 10, unit="wrong") + '</html>')
-        facts = m.operating_segments(source.encode(), "2025-12-31", "USD")
+        facts = m.operating_segments(source.encode(), "2025-12-31", "USD").facts
         self.assertEqual(facts, {"Cloud: 40,000,000 USD operating income; consolidated operating income 100,000,000 USD": 0.4})
-        self.assertEqual(m.operating_segments(source.encode(), "2025-12-31", "TWD"), {})
+        self.assertEqual(m.operating_segments(source.encode(), "2025-12-31", "TWD").reason, "unit-or-period-mismatch")
 
     def test_sec_uses_the_actual_report_date_of_a_month_end_normalized_fiscal_year(self):
         baseline = dict(BASELINE, end="2025-09-30", annualEnd="2025-09-30")
@@ -648,7 +648,22 @@ class InputTests(unittest.TestCase):
             self.assertIsNone(m.SecSegments(path).segments(PUBLIC, NOW.date()))
 
     def test_parser_only_consolidated_is_not_segment_evidence(self):
-        self.assertEqual(m.operating_segments(IXBRL_TOTAL, "2025-12-31", "USD"), {})
+        self.assertEqual(m.operating_segments(IXBRL_TOTAL, "2025-12-31", "USD").reason, "no-segment-facts")
+
+    def test_cache_reads_both_formats_and_keeps_alternative_metrics_separate(self):
+        pre_tax = "Cloud: 40 USD pre-tax income; consolidated pre-tax income 100 USD"
+        current = cached_row(parser=2, facts={}, metric="pre-tax-income", alternativeFacts={pre_tax: 0.4})
+        with TemporaryDirectory() as directory, patch.object(requests.Session, "get", side_effect=AssertionError("network")):
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"TEST": current, "OLD": cached_row(parser=1),
+                               "BAD": dict(current, facts={"incompatible": 0.4})})
+            sec = m.SecSegments(path)
+            evidence = sec.segments(PUBLIC, NOW.date())
+            self.assertEqual(evidence["facts"], {pre_tax: 0.4})
+            self.assertEqual(m.validate_answer(json.dumps(dict(ANSWER, segmentEvidence=pre_tax)), NEWS, evidence)
+                             ["segment"]["metric"], "pre-tax-income")
+            self.assertEqual(sec.segments(dict(PUBLIC, symbol="OLD"), NOW.date())["metric"], "operating-income")
+            self.assertIsNone(sec.segments(dict(PUBLIC, symbol="BAD"), NOW.date()))
 
     def test_offline_coverage_counts_only_us_attempts(self):
         with TemporaryDirectory() as directory:
@@ -673,6 +688,97 @@ def write_cache(path, rows):
 IXBRL_TOTAL = b'''<html><xbrli:unit id="u"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
 <xbrli:context id="t"><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:context>
 <ix:nonFraction name="us-gaap:OperatingIncomeLoss" contextRef="t" unitRef="u" scale="6">100</ix:nonFraction></html>'''
+
+
+class SegmentParserTests(unittest.TestCase):
+    operating = "us-gaap:OperatingIncomeLoss"
+    pretax = "us-gaap:IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"
+
+    @staticmethod
+    def dimension(axis, member):
+        return f'<xbrldi:explicitMember dimension="{axis}">{member}</xbrldi:explicitMember>'
+
+    @classmethod
+    def context(cls, id, member=None, extra="", end="2025-12-31"):
+        segment = cls.dimension(m.SEGMENT_AXIS, f"test:{member}Member") if member else ""
+        return (f'<xbrli:context id="{id}"><xbrli:startDate>2025-01-01</xbrli:startDate>'
+                f'<xbrli:endDate>{end}</xbrli:endDate>{segment}{extra}</xbrli:context>')
+
+    @staticmethod
+    def fact(context, value, concept="us-gaap:OperatingIncomeLoss", unit="u", **attrs):
+        attributes = "".join(f' {name}="{v}"' for name, v in attrs.items())
+        return (f'<ix:nonFraction name="{concept}" contextRef="{context}" unitRef="{unit}"{attributes}>'
+                f'{value}</ix:nonFraction>')
+
+    @staticmethod
+    def parse(*parts):
+        document = ('<html xmlns:test="https://example.com/xbrl">'
+                    '<xbrli:unit id="u"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>'
+                    '<xbrli:unit id="c"><xbrli:measure>test:segment</xbrli:measure></xbrli:unit>'
+                    + "".join(parts) + "</html>")
+        return m.operating_segments(document.encode(), "2025-12-31", "USD")
+
+    def test_reason_codes(self):
+        c, f = self.context, self.fact
+        total, segment = f("t", "100"), f("s", "30")
+        for reason, contents in {
+            "no-consolidated-total": [segment],
+            "conflicting-totals": [f("t", "100", decimals="0"), f("t", "105", decimals="0"), segment],
+            "no-segment-facts": [total],
+            "other-concept": [total, f("s", "30", "us-gaap:GrossProfit"), f("s", "90", "us-gaap:Revenues")],
+            "unit-or-period-mismatch": [total, f("s", "30", unit="c")],
+            "all-segments-non-positive": [total, f("s", "30", sign="-")],
+            "conflicting-segment-facts": [total, segment, f("s", "40")],
+        }.items():
+            with self.subTest(reason=reason):
+                result = self.parse(c("t"), c("s", "Cloud"), *contents)
+                self.assertEqual(result.facts, {})
+                self.assertEqual(result.reason, reason)
+        self.assertEqual(self.parse(c("t"), c("s", "Cloud", end="2025-09-30"), total, segment).reason,
+                         "unit-or-period-mismatch")
+
+    def test_rounded_duplicates_choose_highest_precision_across_equivalent_context_ids(self):
+        c, f = self.context, self.fact
+        facts = self.parse(c("t1"), c("t2"), c("s", "Cloud"), f("t1", "158.1", decimals="-8", scale="9"),
+                           f("t2", "158,063", decimals="-6", scale="6"), f("s", "50", scale="9")).facts
+        self.assertEqual(facts, {"Cloud: 50,000,000,000 USD operating income; consolidated operating income 158,063,000,000 USD":
+                                 50_000 / 158_063})
+        invalid = self.parse(c("t1"), c("t2"), c("s", "Cloud"), f("t1", "158.3", decimals="-8", scale="9"),
+                             f("t2", "158,063", decimals="-6", scale="6"), f("s", "50", scale="9"))
+        self.assertEqual(invalid.reason, "conflicting-totals")
+
+    def test_pretax_and_extension_require_same_concept_and_accepted_dimensions(self):
+        c, f = self.context, self.fact
+        permitted = self.dimension("srt:ConsolidationItemsAxis", "us-gaap:OperatingSegmentsMember")
+        excluded = permitted + self.dimension("srt:ProductOrServiceAxis", "test:SubscriptionMember")
+        contexts = [c("t"), c("s", "Cloud", permitted), c("excluded", "Other", excluded)]
+        segment = f("s", "40", self.pretax)
+        result = self.parse(*contexts, f("t", "100", self.pretax), segment, f("excluded", "50", self.pretax))
+        self.assertEqual(result.metric, "pre-tax-income")
+        self.assertEqual(result.facts, {"Cloud: 40 USD pre-tax income; consolidated pre-tax income 100 USD": 0.4})
+        self.assertEqual(self.parse(*contexts, f("t", "100"), segment).reason, "no-consolidated-total")
+        concept = "test:SegmentProfitAndLoss"
+        ext = f("s", "40", concept)
+        self.assertEqual(self.parse(*contexts, f("t", "100"), ext).reason, "other-concept")
+        matched = self.parse(*contexts, f("t", "100", concept), ext)
+        self.assertEqual(matched.metric, "issuer-reported-profit")
+        self.assertIn(concept, next(iter(matched.facts)))
+        for forbidden in ("us-gaap:GrossProfit", "test:GrossProfit", "test:SegmentRevenue"):
+            with self.subTest(concept=forbidden):
+                self.assertFalse(self.parse(*contexts, f("t", "100", forbidden), f("s", "40", forbidden)).facts)
+
+    def test_single_reportable_segment_requires_positive_total_and_affirmative_filing_evidence(self):
+        c, f = self.context, self.fact
+        count = f("t", "one", "us-gaap:NumberOfReportableSegments", unit="c", format="ixt-sec:numwordsen")
+        result = self.parse(c("t"), f("t", "100"), count)
+        self.assertEqual(result.reason, "single-segment")
+        self.assertEqual(result.facts, {"single reportable segment; consolidated operating income 100 USD": 1.0})
+        self.assertEqual(self.parse(c("t"), f("t", "100", sign="-"), count).reason, "no-consolidated-total")
+        disclosure = ('<ix:nonNumeric name="us-gaap:SegmentReportingDisclosureTextBlock" contextRef="t">'
+                      'The Company operates as a single reportable segment.</ix:nonNumeric>')
+        self.assertEqual(self.parse(c("t"), f("t", "100"), disclosure).reason, "single-segment")
+        two = f("t", "2", "us-gaap:NumberOfReportableSegments", unit="c")
+        self.assertEqual(self.parse(c("t"), f("t", "100"), disclosure, two).reason, "no-segment-facts")
 
 
 class SegmentBuilderTests(unittest.TestCase):
@@ -714,6 +820,18 @@ class SegmentBuilderTests(unittest.TestCase):
                              "https://data.sec.gov/submissions/CIK0000320193.json")
             self.assertEqual(client.get.call_args_list[1].args[0], cached_row()["url"])
             self.assertEqual(client.get.call_args_list[2].args[0], client.get.call_args_list[0].args[0])
+
+    def test_old_parser_redownloads_the_same_accession(self):
+        builder = self.builder()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"AAPL": cached_row(parser=1)})
+            client = Mock()
+            client.get.side_effect = [self.submissions(), IXBRL_TOTAL]
+            self.assertEqual(builder.refresh({"AAPL": dict(PUBLIC, symbol="AAPL")}, {"AAPL": 320193}, path, client, NOW), 0)
+            self.assertEqual(client.get.call_count, 2)
+            row = json.loads(path.read_text())["rows"]["AAPL"]
+            self.assertEqual((row["parser"], row["reason"]), (2, "no-segment-facts"))
 
     def test_new_accession_refreshes_and_block_keeps_old_and_completed_rows(self):
         builder = self.builder()

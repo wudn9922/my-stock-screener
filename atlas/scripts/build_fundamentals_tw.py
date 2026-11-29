@@ -36,7 +36,7 @@ are NOT restated: the EPS YoY of such a pair is lower than the company's own res
 Store (compact): {"version": 1, "source", "units", "fields": ["rev", "eps", "ni"], "seasons": [...],
   "fetch": {season: {typek|"openapi": {"src", "at", "n", "final"}}}, "data": {code: [entry|null per season]}}
   entry = [rev, eps, ni] or [rev, eps, ni, flags]: flags bit 0 = from OpenAPI, bits 1-3 = revenue kind.
-Kept: the last RECENT_SEASONS seasons and the Q4 of the last ANNUAL_YEARS years, every code (興櫃 history
+Kept: the last RECENT_SEASONS seasons and the Q4 from FIRST_ANNUAL_YEAR onward, every code (興櫃 history
 included: the year-ago figures of companies listed since). The file is only rewritten when it changed,
 and never when the stored one cannot be read (fix or delete it by hand).
 Exit codes: 0 done (also when a source was skipped), 1 the stored file is unreadable or nothing worked.
@@ -88,7 +88,7 @@ BLOCK_WAIT = 90.0
 MAX_MOPS_ERRORS = 3
 DEFAULT_BUDGET_SECONDS = 600
 RECENT_SEASONS = 11
-ANNUAL_YEARS = 5
+FIRST_ANNUAL_YEAR = 2015
 # Final once fetched on / after this date (statutory deadline, financial companies included, + margin)
 FINAL_DATES = {1: (6, 30), 2: (9, 30), 3: (12, 31), 4: (4, 30)}
 QUARTER_END = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
@@ -170,10 +170,10 @@ def last_ended_season(today):
 
 
 def target_seasons(today):
-    """Seasons kept and fetched, newest first: the last RECENT_SEASONS + the Q4 of the last ANNUAL_YEARS years."""
+    """Seasons kept and fetched, newest first: the last RECENT_SEASONS + the Q4 from FIRST_ANNUAL_YEAR onward."""
     newest = season_number(*last_ended_season(today))
     numbers = {newest - k for k in range(RECENT_SEASONS)}
-    numbers |= {season_number(year, 4) for year in range(today.year - ANNUAL_YEARS, today.year)}
+    numbers |= {season_number(year, 4) for year in range(FIRST_ANNUAL_YEAR, today.year)}
     return [season_key(*from_number(number)) for number in sorted(numbers, reverse=True)]
 
 
