@@ -82,3 +82,5 @@ docs/report/**/*.tmp
 /docs/report/warrants/*.json
 /docs/report/conservative-pe/
 /docs/report/conservative-pe-budget.json
+
+/docs/report/tw-monthly-revenue.json
