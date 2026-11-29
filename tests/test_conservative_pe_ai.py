@@ -218,6 +218,13 @@ class ScenarioTests(unittest.TestCase):
             state["used"] = 30
             self.assertEqual(m.plan_reports(selected, state, 100, output, NOW), [])
 
+    def test_us_first_within_same_priority(self):
+        with TemporaryDirectory() as directory:
+            selected = {"1101.TW": dict(PUBLIC, symbol="1101.TW", market="TW"),
+                        "ZZZ": dict(PUBLIC, symbol="ZZZ"), "AAA": dict(PUBLIC, symbol="AAA")}
+            plan = m.plan_reports(selected, m.empty_budget(NOW), 30, Path(directory), NOW)
+            self.assertEqual([p["symbol"] for p in plan], ["AAA", "ZZZ", "1101.TW"])
+
     def test_partial_failure_no_news_and_exhaustion(self):
         sec, providers, publish = Mock(), Mock(), Mock()
         sec.company_name.return_value = PUBLIC["companyName"]

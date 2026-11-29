@@ -757,9 +757,12 @@ def plan_reports(selected, state, limit, output, current):
         except (OSError, ValueError, KeyError, TypeError):
             priority, age = 0, 0
         # Rotate unreported stocks with no news rather than permanently starving later symbols.
-        candidates.append((priority, last_attempt, age, symbol, company))
-    candidates.sort(key=lambda row: row[:4])
-    return [row[4] for row in candidates[:remaining]]
+        # US filings can supply verified segment ceilings (a numeric scenario); TW records
+        # currently cannot, so analyze US first within the same priority and attempt date.
+        market = 0 if company["market"] == "US" else 1
+        candidates.append((priority, last_attempt, market, age, symbol, company))
+    candidates.sort(key=lambda row: row[:5])
+    return [row[5] for row in candidates[:remaining]]
 
 
 def publish_budget(state):
