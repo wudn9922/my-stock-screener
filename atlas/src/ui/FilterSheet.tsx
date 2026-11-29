@@ -463,6 +463,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const [peUpper, setPeUpper] = useState(String(value.pe?.max ?? ''));
   const [perLower, setPerLower] = useState(String(value.per?.min ?? ''));
   const [perUpper, setPerUpper] = useState(String(value.per?.max ?? ''));
+  const [monthlyCount, setMonthlyCount] = useState(value.mrev?.months ?? 3);
   const [terms, setTerms] = useState<GateTermsMap>(() => termsOf(value));
   const [category, setCategory] = useState<'all' | 'technical' | 'fundamental'>('all');
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -478,6 +479,7 @@ export function FilterSheet(props: FilterSheetProps) {
     setPerLower(String(value.per?.min ?? ''));
     setPerUpper(String(value.per?.max ?? ''));
     setTerms(termsOf(value));
+    setMonthlyCount(value.mrev?.months ?? 3);
   }, [open]);
   useDialogFocus(open, DIALOG_ID);
   useEffect(() => {
@@ -968,6 +970,18 @@ export function FilterSheet(props: FilterSheetProps) {
             </div>
             {perInvalid && <p id="fs-per-error" className="fs-unavailable" role="alert">請輸入 0～100（最多一位小數），下限不可大於上限。</p>}
             <p className="fs-hint">上下限皆包含；留白表示不限。歷史太短畫不出河流、虧損或目前沒有可用 EPS 的股票不會入選。</p>
+          </Section>
+          <Section title="台股月營收" unavailable={market === 'US' ? '美股不適用' : availability.mrev && availability.mrev3 ? availability.mrev : null} hint="最近 N 個月的已知年增率須全部達標；至少有一半月份有資料才判定，否則依資料不足設定。三月累計以三個連續月份的營收總額對去年同期總額。">
+            {!availability.mrev && <div className="fs-block">
+              <label>最近月份數 <select aria-label="月營收月份數" value={monthlyCount} onChange={event => {
+                const months = Number(event.target.value);
+                setMonthlyCount(months);
+                if (draft.mrev) update({ mrev: { ...draft.mrev, months } });
+              }}>{Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}</select></label>
+              <TermInput label="月營收年增率門檻" value={draft.mrev?.min ?? null} unit="%" min={-100} max={1000000} allowEmpty hint="留白為不限" onCommit={min => update({ mrev: min === null ? null : { months: monthlyCount, min } })} />
+            </div>}
+            {!availability.mrev3 && <TermInput label="三月累計營收年增率門檻" value={draft.mrev3 ?? null} unit="%" min={-100} max={1000000} allowEmpty hint="留白為不限" onCommit={mrev3 => update({ mrev3 })} />}
+            {fundamentalsBlocked && <label className="fs-switch"><input type="checkbox" role="switch" checked={!draft.keepMissing} aria-label="資料不足時排除" onChange={event => update({ keepMissing: !event.target.checked })} /><span className="fs-switch-track" aria-hidden="true" /><span>資料不足時排除</span></label>}
           </Section>
           <Section title="基本面（EPS／營收成長）" unavailable={fundamentalsBlocked}>
             <Hint title="多重條件說明">同一指標可新增多個條件，全部同時滿足才入選。例如：近 5 年 EPS 年增皆 ≥ 10%，且最近 1 年 ≥ 20%。</Hint>
