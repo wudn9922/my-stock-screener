@@ -841,7 +841,7 @@ def initialize(args: argparse.Namespace, client: CachedSecClient, progress_path:
     atomic_json(args.snapshot, snapshot)
     try:
         ticker_map = client.ticker_map()
-    except SECForbidden:
+    except SECForbidden as error:
         progress = {
             "version": 1,
             "createdAt": utc_now(),
@@ -1275,7 +1275,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         return run_batch(args)
-    except SECForbidden as error:
+    except SECForbidden:
         print(f"STOPPED: SEC returned HTTP 403. Full headers/body are in {args.progress}; no further SEC request was made.", flush=True)
         return 2
     except (sec.FetchError, sec.TooManyFailures, OSError, ValueError, RuntimeError) as error:
