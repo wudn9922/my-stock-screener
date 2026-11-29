@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import datetime as dt
+from decimal import Decimal
 import email.utils
 import json
 import math
@@ -12,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
@@ -148,56 +151,251 @@ def news_items(session, symbol, market, name, today):
     return sorted(found.values(), key=lambda row: row["date"], reverse=True)[:8]
 
 
-def operating_segments(body, period_end, currency):
-    """Extract comparable annual operating income from reported iXBRL facts and contexts."""
-    tree = html.fromstring(body)
-    contexts = {}
-    for context in tree.xpath('//*[name()="xbrli:context"]'):
-        start = context.xpath('string(.//*[name()="xbrli:startdate"])')
-        end = context.xpath('string(.//*[name()="xbrli:enddate"])')
-        if end != period_end or not date(start) or not 330 <= (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days <= 400:
+SEGMENT_PARSER_VERSION = 2
+SEGMENT_REASONS = frozenset({
+    "no-consolidated-total", "conflicting-totals", "no-segment-facts", "other-concept",
+    "single-segment", "unit-or-period-mismatch", "all-segments-non-positive",
+    "conflicting-segment-facts",
+})
+SEGMENT_CONCEPTS = {
+    "us-gaap:OperatingIncomeLoss": ("operating-income", "operating income"),
+    "ifrs-full:ProfitLossFromOperatingActivities": ("operating-income", "operating income"),
+    "us-gaap:IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest":
+        ("pre-tax-income", "pre-tax income"),
+    "us-gaap:IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments":
+        ("pre-tax-income", "pre-tax income before equity-method income"),
+    "us-gaap:ProfitLoss": ("net-income", "net income including noncontrolling interests"),
+    "us-gaap:IncomeLossIncludingPortionAttributableToNoncontrollingInterest":
+        ("net-income", "net income including noncontrolling interests"),
+    "us-gaap:NetIncomeLoss": ("net-income", "net income attributable to parent"),
+}
+SEGMENT_METRICS = {"operating-income", "pre-tax-income", "net-income", "issuer-reported-profit"}
+SEGMENT_AXIS = "us-gaap:StatementBusinessSegmentsAxis"
+CONSOLIDATION_AXES = {"srt:ConsolidationItemsAxis", "us-gaap:ConsolidationItemsAxis"}
+# Qualify known profit measures only. Other company-defined elements can describe
+# costs, revenue, margins, reconciling items or ratios.
+EXTENSION_PROFIT = re.compile(
+    r"(?:AdjustedOperatingIncome(?:Loss)?|(?:Operating)?Segment(?:Operating)?(?:Profit(?:AndLoss|Loss)?|Income(?:Loss)?|Profitability)"
+    r"|Operating(?:Income|Profit)(?:Loss)?|(?:Adjusted)?EBITDA|(?:Adjusted)?PreTax(?:Income|Profit)(?:Loss)?)"
+)
+NUMERIC_TEXT = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?")
+SINGLE_SEGMENT_DISCLOSURE = re.compile(
+    r"(?:^|[.!?]\s+)(?:the company|we) (?:has|have|operates? as|is comprised of|is managed as|is organized as)"
+    r" (?:only )?(?:one|a single) reportable segment(?=[,.;:]|\s+(?:that|which|organized|consisting|providing)\b|$)",
+    re.I,
+)
+
+
+class SegmentParse(NamedTuple):
+    facts: dict[str, float]
+    reason: str | None
+    metric: str | None = None
+
+
+def xbrl_text(node, tag):
+    child = next(node.iter(tag), None)
+    return child.text_content().strip() if child is not None else ""
+
+
+def xbrl_amount(fact):
+    raw = fact.text_content().strip()
+    scale, decimals = fact.get("scale", "0"), fact.get("decimals")
+    sign = fact.get("sign")
+    if (not NUMERIC_TEXT.fullmatch(raw) or len(raw) > 21 or not re.fullmatch(r"-?[0-9]{1,2}", scale)
+            or abs(int(scale)) > 12 or sign not in (None, "-") or fact.get("xsi:nil") in ("true", "1")
+            or fact.get("format") not in (None, "ixt:num-dot-decimal", "ixt:numdotdecimal")):
+        return None
+    value = Decimal(raw.replace(",", "")).scaleb(int(scale))
+    if sign == "-":
+        value = -value
+    if decimals in (None, "INF"):
+        precision = decimals
+    elif re.fullmatch(r"-?[0-9]{1,2}", decimals) and abs(int(decimals)) <= 20:
+        precision = int(decimals)
+    else:
+        return None
+    return value, precision
+
+
+def resolve_amount(observations):
+    """Use the most precise value only if each less precise fact could round to its reported value."""
+    values = {value for value, _ in observations}
+    if len(values) == 1:
+        return next(iter(values))
+    if any(precision is None for _, precision in observations):
+        return None
+    strongest = max(99 if p == "INF" else p for _, p in observations)
+    exact = {value for value, p in observations if (99 if p == "INF" else p) == strongest}
+    if len(exact) != 1:
+        return None
+    best = next(iter(exact))
+    if any(value != best and (p == "INF" or abs(value - best) > Decimal(5).scaleb(-p - 1))
+           for value, p in observations):
+        return None
+    return best
+
+
+def segment_contexts(tree, period_end):
+    eligible, unaligned_segments = {}, set()
+    for context in tree.iter("xbrli:context"):
+        dimensions = {d.get("dimension"): d.text_content().strip() for d in context.iter("xbrldi:explicitmember")}
+        if len(dimensions) != sum(1 for _ in context.iter("xbrldi:explicitmember")):
             continue
-        dimensions = {d.get("dimension", "").split(":")[-1]: d.text_content().strip().split(":")[-1]
-                      for d in context.xpath('.//*[name()="xbrldi:explicitmember"]')}
-        segment = dimensions.pop("StatementBusinessSegmentsAxis", None)
-        if segment and dimensions == {"ConsolidationItemsAxis": "OperatingSegmentsMember"}:
+        member = dimensions.pop(SEGMENT_AXIS, None)
+        if member == "us-gaap:OperatingSegmentsMember" or (member and not re.fullmatch(r"[\w.-]+:[\w.-]+", member)):
+            continue
+        if member and len(dimensions) == 1 and any(
+            axis in CONSOLIDATION_AXES and value == "us-gaap:OperatingSegmentsMember"
+            for axis, value in dimensions.items()
+        ):
             dimensions.clear()
-        if not dimensions and not context.xpath('.//*[name()="xbrldi:typedmember"]'):
-            contexts[context.get("id")] = (segment, start)
+        if dimensions or next(context.iter("xbrldi:typedmember"), None) is not None:
+            continue
+        start = xbrl_text(context, "xbrli:startdate")
+        end = xbrl_text(context, "xbrli:enddate")
+        if end != period_end or not date(start) or not 330 <= (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days <= 400:
+            if member:
+                unaligned_segments.add(context.get("id"))
+            continue
+        identity = next(context.iter("xbrli:identifier"), None)
+        entity = (identity.get("scheme"), identity.text_content().strip()) if identity is not None else None
+        eligible[context.get("id")] = ((entity, start), member)
+    return eligible, unaligned_segments
 
-    units = {u.get("id") for u in tree.xpath('//*[name()="xbrli:unit"]')
-             if u.xpath('string(./*[name()="xbrli:measure"])').strip() == f"iso4217:{currency}"}
-    amounts = {}
-    for fact in tree.xpath('//*[name()="ix:nonfraction"]'):
-        if fact.get("name") not in ("us-gaap:OperatingIncomeLoss", "ifrs-full:ProfitLossFromOperatingActivities"):
-            continue
-        context = contexts.get(fact.get("contextref"))
-        if context is None or fact.get("unitref") not in units:
-            continue
-        raw = fact.text_content().strip().replace(",", "")
-        scale = fact.get("scale", "0")
-        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw) or not re.fullmatch(r"[0-9]", scale):
-            continue
-        amount = float(raw) * (10 ** int(scale)) * (-1 if fact.get("sign") == "-" else 1)
-        if not math.isfinite(amount):
-            continue
-        amounts.setdefault(context, set()).add(amount)
 
-    totals = [(start, next(iter(values))) for (segment, start), values in amounts.items()
-              if segment is None and len(values) == 1]
-    if len(totals) != 1 or totals[0][1] <= 0:
-        return {}
-    start, total = totals[0]
-    result = {}
-    for (segment, first), values in amounts.items():
-        if not segment or first != start or len(values) != 1:
+def segment_concept(tree, name):
+    if name in SEGMENT_CONCEPTS:
+        return SEGMENT_CONCEPTS[name]
+    prefix, _, local = name.partition(":")
+    if not EXTENSION_PROFIT.fullmatch(local) or prefix in {"us-gaap", "ifrs-full", "srt", "dei"}:
+        return None
+    namespace = tree.get(f"xmlns:{prefix}")
+    if (namespace
+            and not namespace.startswith(("http://fasb.org/", "http://xbrl.sec.gov/", "http://xbrl.ifrs.org/"))
+            and namespace.startswith(("http://", "https://"))):
+        # The exact qualified name is retained in the excerpt for an issuer-defined measure.
+        return "issuer-reported-profit", f"issuer-reported profit ({name})"
+    return None
+
+
+def segment_count(fact, measure):
+    prefix, _, local = (measure or "").partition(":")
+    if not prefix or local not in {"pure", "segment", "segments"} or (local == "pure" and prefix != "xbrli"):
+        return None
+    if fact.get("sign") is not None or fact.get("scale", "0") != "0" or fact.get("xsi:nil") in ("true", "1"):
+        return None
+    raw = fact.text_content().strip()
+    if fact.get("format") == "ixt-sec:numwordsen":
+        raw = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5"}.get(raw.lower(), raw)
+    return int(raw) if re.fullmatch(r"[1-9][0-9]?", raw) else None
+
+
+def operating_segments(body, period_end, currency):
+    """Parse comparable annual profits and identify why a filing has no usable evidence."""
+    if not date(period_end):
+        return SegmentParse({}, "unit-or-period-mismatch")
+    tree = html.fromstring(body)
+    contexts, unaligned = segment_contexts(tree, period_end)
+    units = {u.get("id"): u[0].text_content().strip() for u in tree.iter("xbrli:unit")
+             if len(u) == 1 and u[0].tag == "xbrli:measure"}
+    groups, reportable = defaultdict(lambda: defaultdict(list)), defaultdict(set)
+    concepts = dict(SEGMENT_CONCEPTS)
+    other_concept, mismatch, consolidated_mismatch = False, False, False
+    for fact in tree.iter("ix:nonfraction"):
+        name, ref = fact.get("name", ""), fact.get("contextref")
+        context = contexts.get(ref)
+        measure = units.get(fact.get("unitref"))
+        if name == "us-gaap:NumberOfReportableSegments" and context and context[1] is None:
+            if (count := segment_count(fact, measure)) is not None:
+                reportable[context[0]].add(count)
             continue
-        value = next(iter(values))
-        if value > 0:
-            label = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", segment.removesuffix("Member"))[:120]
-            excerpt = f"{label}: {value:,.0f} {currency} operating income; consolidated operating income {total:,.0f} {currency}"
-            result[excerpt] = min(1.0, value / total)
-    return result
+        metric = concepts.get(name) or segment_concept(tree, name)
+        if metric is None:
+            if context and context[1] and measure == f"iso4217:{currency}" and re.search(
+                r"Income|Profit|Revenue|EBITDA", name
+            ):
+                other_concept = True
+            continue
+        if context is None or measure != f"iso4217:{currency}":
+            mismatch |= ref in unaligned or bool(context and context[1])
+            consolidated_mismatch |= bool(context and context[1] is None)
+            continue
+        if (value := xbrl_amount(fact)) is not None:
+            concepts[name] = metric
+            groups[name][context].append(value)
+
+    if not reportable:
+        for fact in tree.iter("ix:nonnumeric"):
+            context = contexts.get(fact.get("contextref"))
+            if (context and context[1] is None
+                    and fact.get("name") in {"us-gaap:SegmentReportingDisclosureTextBlock",
+                                             "us-gaap:SegmentReportingPolicyPolicyTextBlock"}
+                    and SINGLE_SEGMENT_DISCLOSURE.search(" ".join(fact.text_content().split()))):
+                reportable[context[0]].add(1)
+
+    failures = set()
+    for concept, (metric, label) in concepts.items():
+        group = groups.get(concept, {})
+        totals = [(scope, observations) for (scope, member), observations in group.items() if member is None]
+        segments = [(scope, member, observations) for (scope, member), observations in group.items() if member]
+        single_possible = metric != "issuer-reported-profit" and any(counts == {1} for counts in reportable.values())
+        if not segments and not single_possible:
+            continue
+        if not totals:
+            failures.add("other-concept" if metric == "issuer-reported-profit" else "no-consolidated-total")
+            continue
+        if len(totals) != 1 or (total := resolve_amount(totals[0][1])) is None:
+            failures.add("conflicting-totals")
+            continue
+        scope = totals[0][0]
+        if total <= 0:
+            failures.add("no-consolidated-total")
+            continue
+        same_period = [(member, observations) for first, member, observations in segments if first == scope]
+        if (single_possible and reportable.get(scope) == {1} and len(same_period) <= 1
+                and (not same_period or (resolve_amount(same_period[0][1]) or 0) > 0)):
+            text = f"single reportable segment; consolidated {label} {total:,.0f} {currency}"
+            return SegmentParse({text: 1.0}, "single-segment", metric)
+        if not same_period:
+            if segments:
+                failures.add("unit-or-period-mismatch")
+            continue
+        result = {}
+        for member, observations in same_period:
+            value = resolve_amount(observations)
+            if value is None:
+                failures.add("conflicting-segment-facts")
+            elif value > 0:
+                local = member.split(":", 1)[1].removesuffix("Member")
+                segment = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", local)[:120]
+                excerpt = f"{segment}: {value:,.0f} {currency} {label}; consolidated {label} {total:,.0f} {currency}"
+                result[excerpt] = float(min(1, value / total))
+            else:
+                failures.add("all-segments-non-positive")
+        if result:
+            return SegmentParse(result, None, metric)
+
+    if mismatch or consolidated_mismatch:
+        failures.add("unit-or-period-mismatch")
+    if other_concept:
+        failures.add("other-concept")
+    if not any(member is None for group in groups.values() for _, member in group):
+        failures.add("no-consolidated-total")
+    for reason in ("conflicting-totals", "conflicting-segment-facts", "all-segments-non-positive",
+                   "unit-or-period-mismatch", "no-consolidated-total", "other-concept"):
+        if reason in failures:
+            return SegmentParse({}, reason)
+    return SegmentParse({}, "no-segment-facts")
+
+
+def segment_row_facts(row):
+    return row.get("alternativeFacts", row["facts"])
+
+
+def valid_segment_facts(facts):
+    return (isinstance(facts, dict)
+            and all(isinstance(key, str) and bool(key.strip()) and type(value) in (int, float)
+                    and 0 < value <= 1 for key, value in facts.items()))
 
 
 def valid_segment_row(row):
@@ -210,12 +408,25 @@ def valid_segment_row(row):
             or not isinstance(accession, str) or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
             or not isinstance(url, str) or not isinstance(name, str) or not 1 <= len(name.strip()) <= 200
             or not date(end) or not date(filed) or end > filed
-            or not isinstance(facts, dict)):
+            or not valid_segment_facts(facts)):
         return False
     prefix = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/"
-    return (url.startswith(prefix) and bool(re.fullmatch(r"[A-Za-z0-9_.-]+\.html?", url[len(prefix):]))
-            and all(isinstance(key, str) and bool(key.strip()) and type(value) in (int, float)
-                    and 0 < value <= 1 for key, value in facts.items()))
+    if not url.startswith(prefix) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.html?", url[len(prefix):]):
+        return False
+    if "parser" not in row or type(row["parser"]) is int and row["parser"] == 1:
+        return "alternativeFacts" not in row and "metric" not in row
+    if type(row["parser"]) is not int or row["parser"] != SEGMENT_PARSER_VERSION:
+        return False
+    metric, reason = row.get("metric"), row.get("reason")
+    if "alternativeFacts" in row:
+        if facts or not valid_segment_facts(row["alternativeFacts"]) or not row["alternativeFacts"]:
+            return False
+    evidence = segment_row_facts(row)
+    if not evidence:
+        return metric is None and isinstance(reason, str) and reason in SEGMENT_REASONS - {"single-segment"}
+    if not isinstance(metric, str) or metric not in SEGMENT_METRICS or (metric == "operating-income") != bool(facts):
+        return False
+    return reason is None or (reason == "single-segment" and len(evidence) == 1 and next(iter(evidence.values())) == 1)
 
 
 class SecSegments:
@@ -242,7 +453,7 @@ class SecSegments:
 
     def segments(self, public, today):
         row = self.row(public)
-        if not row or not row["facts"]:
+        if not row or not (facts := segment_row_facts(row)):
             return None
         annual = dt.date.fromisoformat(public["baseline"]["annualEnd"])
         end = dt.date.fromisoformat(row["periodEnd"])
@@ -250,7 +461,7 @@ class SecSegments:
                 or (today - annual).days > 540 or (today - end).days > 540):
             return None
         return {"url": row["url"], "date": row["filed"], "periodEnd": row["periodEnd"],
-                "facts": dict(list(row["facts"].items())[:10])}
+                "metric": row.get("metric", "operating-income"), "facts": dict(list(facts.items())[:10])}
 
 
 def segment_coverage(companies, sec, today):
@@ -296,7 +507,7 @@ def validate_answer(raw, news, segments):
     if excerpt:
         maximum = segments["facts"][excerpt]
         segment = dict(url=segments["url"], date=segments["date"], periodEnd=segments["periodEnd"],
-                       metric="operating-income", excerpt=excerpt, maxRatio=maximum)
+                       metric=segments.get("metric", "operating-income"), excerpt=excerpt, maxRatio=maximum)
         if ratio is not None and ratio > maximum:
             raise ProviderInvalid("validation:ratio-exceeds-segment")
         if ratio is not None and answer["confidence"] != "low":
@@ -676,9 +887,9 @@ def validate_selection(selected, allowed, current):
     return result
 
 
-def select_public(selector, current):
-    eligible = public_symbols(FINANCIALS)
-    raw = json.loads(subprocess.run(["node", selector], cwd=ROOT, input=json.dumps(eligible),
+def select_public(selector, current, *, root=None):
+    eligible = public_symbols(FINANCIALS if root is None else root / "docs/report/financials")
+    raw = json.loads(subprocess.run(["node", selector], cwd=root or ROOT, input=json.dumps(eligible),
                                     text=True, check=True, capture_output=True, timeout=120).stdout)
     return validate_selection(raw, set(eligible), current)
 

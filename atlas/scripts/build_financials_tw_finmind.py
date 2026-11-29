@@ -8,6 +8,7 @@ newer periods; it never replaces a FinMind value. The growth figures of growth.j
   python atlas/scripts/build_financials_tw_finmind.py --probe 2330,2881,2317  print every type / origin_name of
                                                   the three datasets and the field each maps to; writes nothing
   python atlas/scripts/build_financials_tw_finmind.py --dry-run             offline: what the next run would fetch
+  python atlas/scripts/build_financials_tw_finmind.py --official-eps-dry-run  offline: annual EPS changes from tw.json
   Options: --limit N (at most N requests), --tickers 2330,2881 (fetch these again, full history),
            --report-dir docs/report, --out-dir (default <report-dir>/financials).
   Env: FINMIND_TOKEN (optional; raises the hourly limit to 600). Standard library + the build_* modules.
@@ -53,6 +54,7 @@ import sys
 import time
 from collections import Counter
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import build_financials as fin
 import build_fundamentals_tw as tw
@@ -436,6 +438,90 @@ def periods_of(annual, quarterly):
     return annual_periods, quarterly_periods
 
 
+class OfficialEpsMismatch(ValueError):
+    """The stored records and official EPS disagree too often to apply the batch."""
+
+
+def is_quarter_sum(quarters, year, eps):
+    """Check whether the stored value can be reproduced by the current FinMind sum rule."""
+    eps_q, ni_q = {}, {}
+    for quarter in (1, 2, 3, 4):
+        item = quarters.get(tw.quarter_end(year, quarter).isoformat())
+        if item is None:
+            return False
+        field_sources = item["extra"].get("fieldSrc") or {}
+        if isinstance(field_sources, dict) and field_sources.get("epsBasic", item["src"]) != SRC:
+            return False
+        eps_q[quarter] = item["values"].get("epsBasic")
+        ni_q[quarter] = item["values"].get("netIncome")
+    return (all(value is not None for value in eps_q.values())
+            and abs(eps - round(sum(eps_q.values()), 4)) < 0.00001
+            and fmo.stable_share_count(eps_q, ni_q))
+
+
+def official_eps_updates(out_dir, official_annual, now, log=print):
+    """Plan edits to existing Taiwan annual EPS, without writing files or contacting FinMind."""
+    updates, years = {}, {}
+    comparable, disagreements = set(), set()
+    paths = sorted(Path(out_dir).glob("*.json")) if official_annual else ()
+    for path in paths:
+        code, _, suffix = path.stem.rpartition(".")
+        if suffix not in ("TW", "TWO") or code not in official_annual:
+            continue
+        status, document = fin.load_document(path, path.stem)
+        if status != "ok" or document.get("market") != "TW":
+            continue
+        section = document.get("annual") or {}
+        ends = section.get("end", [])
+        values = section.setdefault("values", {})
+        eps_column = list(values.get("epsBasic", [None] * len(ends)))
+        sources = section.get("src") or ["yahoo"] * len(ends)
+        field_sources = section.get("fieldSrc")
+        if not isinstance(field_sources, list) or len(field_sources) != len(ends):
+            field_sources = [None] * len(ends)
+        audit = list(document.get("sourceCorrections") or [])
+        latest = {entry["end"]: entry for entry in audit
+                  if isinstance(entry, dict) and entry.get("period") == "annual"
+                  and entry.get("field") == "epsBasic" and "end" in entry}
+        quarters = None
+        for i, end in enumerate(ends):
+            year = fin.fiscal_year(end)
+            official = official_annual[code].get(year)
+            if official is None:
+                continue
+            old, official = eps_column[i], round(official, 4)
+            prior = latest.get(end, {})
+            official_already = prior.get("source") == "MOPS" and prior.get("new") == old
+            different = old is not None and abs(old - official) > 0.01 + 1e-9
+            field_source = field_sources[i].get("epsBasic", sources[i]) if isinstance(field_sources[i], dict) else sources[i]
+            if old is not None and field_source == SRC and not official_already:
+                if quarters is None:
+                    quarters = {item["end"]: item for item in fin.read_section(document.get("quarterly"))[0]}
+                if not is_quarter_sum(quarters, year, old):
+                    key = (code, year)
+                    comparable.add(key)
+                    if different:
+                        disagreements.add(key)
+            if old is not None and (not different or official_already):
+                continue
+            eps_column[i] = official
+            years.setdefault(year, Counter())["filled" if old is None else "replaced"] += 1
+            audit.append(dict(period="annual", end=end, field="epsBasic", old=old, new=official,
+                              seenAt=now.isoformat(), source="MOPS"))
+            updates[path] = document
+        if path in updates:
+            values["epsBasic"] = eps_column
+            document["sourceCorrections"] = audit
+    totals = sum(years.values(), Counter())
+    log(f"Official annual EPS: {totals['filled']} filled, {totals['replaced']} replaced, {len(updates)} files")
+    for year, counts in sorted(years.items()):
+        log(f"Official annual EPS {year}: {counts['filled']} filled, {counts['replaced']} replaced")
+    log(f"Official annual EPS non-sum FinMind disagreements: {len(disagreements)}/{len(comparable)} company-years")
+    if len(disagreements) * 20 > len(comparable):
+        raise OfficialEpsMismatch("more than 5% of comparable non-sum FinMind company-years disagree; no EPS written")
+    return updates
+
+
 def write_stock(out_dir, symbol, annual, quarterly, flags, now, today):
     """Merges the FinMind periods into the stock's file (Yahoo periods fill nulls and newer quarters) and writes it
     when the content changed → 'written' | 'unchanged' | 'corrupt' (a file that cannot be read is never touched)."""
@@ -712,6 +798,23 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     today = now.date()
     report_dir = args.report_dir
     out_dir = args.out_dir or os.path.join(report_dir, "financials")
+    official_dry_run = getattr(args, "official_eps_dry_run", False)
+    official, official_annual = None, {}
+    if official_dry_run or not (args.dry_run or args.probe):
+        official = read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE))
+        official_annual = fmo.official_annual_eps(official)
+        if official_dry_run and not official_annual:
+            log("::error::no official annual EPS in fundamentals/tw.json")
+            return 1
+        try:
+            updates = official_eps_updates(out_dir, official_annual, now, log)
+        except OfficialEpsMismatch as error:
+            log(f"::error::{error}")
+            return 1
+        if official_dry_run:
+            return 0
+        for path, document in updates.items():
+            write_atomic(os.fspath(path), document)
     state_path = os.path.join(report_dir, "fundamentals", STATE_FILE)
     listing = tw_listing(read_json(os.path.join(report_dir, "universe.json")))
     if not listing:
@@ -758,8 +861,6 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     log(f"FinMind statements plan: {len(chosen)} stocks ({Counter(reason.split(' ')[0] for _, reason in chosen)}), "
         f"3 requests each, {'with' if token else 'without'} token, one request every {interval:.1f}s, "
         f"budget {args.budget:.0f}s; verdicts: income statement {state['modes']['pl']}, cash flow {state['modes']['cf']}")
-    official = read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE))
-    official_annual = fmo.official_annual_eps(official)
     counter = {"requests": 0, "limit": args.limit}
     deadline = clock() + args.budget
     next_at = clock()
@@ -906,8 +1007,10 @@ def parse_args(argv=None):
     parser.add_argument("--probe", type=lambda text: [part.strip().upper() for part in text.split(",") if part.strip()],
                         default=None, help="print every type / origin_name of the three datasets for these stocks")
     parser.add_argument("--dry-run", action="store_true", help="offline: stocks and requests the next run would make")
+    parser.add_argument("--official-eps-dry-run", action="store_true",
+                        help="offline: report annual EPS edits from saved MOPS Q4 data without writing files")
     parser.add_argument("--only-after-backfill", action="store_true",
-                        help="do nothing until BACKFILL_SHARE of the listed stocks are fetched (the daily workflow: "
+                        help="do not fetch until BACKFILL_SHARE of the listed stocks are fetched (the daily workflow: "
                              "the first full backfill is a manual run and must not race it for the quota or files)")
     return parser.parse_args(argv)
 

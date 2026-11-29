@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -124,19 +125,27 @@ def refresh(selected, ciks, path, client, current):
                     print(f"{symbol}: no valid 10-K in recent submissions", flush=True)
                     continue
                 old = rows.get(symbol)
-                if pe.valid_segment_row(old) and old["cik"] == cik and old["accession"] == row["accession"]:
+                if (pe.valid_segment_row(old) and old.get("parser") == pe.SEGMENT_PARSER_VERSION
+                        and old["cik"] == cik and old["accession"] == row["accession"]):
                     print(f"{symbol}: unchanged {row['accession']}", flush=True)
                     continue
                 body = client.get(row["url"])
-                facts = pe.operating_segments(body, row["periodEnd"], company["baseline"]["currency"])
-                row["facts"] = dict(list(facts.items())[:10])
-                if not row["facts"]:
-                    row["reason"] = "no comparable positive annual segment operating income"
+                result = pe.operating_segments(body, row["periodEnd"], company["baseline"]["currency"])
+                row["parser"] = pe.SEGMENT_PARSER_VERSION
+                if result.facts:
+                    row["metric"] = result.metric
+                    # Deployed v1 readers interpret facts as operating income. Keep rival
+                    # measures hidden from that reader until the new code is deployed.
+                    field = "facts" if result.metric == "operating-income" else "alternativeFacts"
+                    row[field] = dict(list(result.facts.items())[:10])
+                if result.reason is not None:
+                    row["reason"] = result.reason
                 if not pe.valid_segment_row(row):
                     raise pe.Invalid("invalid parsed filing")
                 rows[symbol] = row
                 changed = True
-                print(f"{symbol}: {len(row['facts'])} segment facts", flush=True)
+                print(f"{symbol}: {len(result.facts)} segment facts"
+                      + (f" ({result.reason})" if result.reason else ""), flush=True)
             except (pe.Invalid, requests.RequestException, ValueError, KeyError, TypeError, IndexError, etree.LxmlError) as error:
                 print(f"WARNING {symbol}: {error}; previous cache kept", flush=True)
     except (StopFetch, KeyboardInterrupt) as error:
@@ -146,9 +155,12 @@ def refresh(selected, ciks, path, client, current):
         if changed:
             path.parent.mkdir(parents=True, exist_ok=True)
             pe.write_json(path, dict(version=1, generatedAt=current.isoformat(), source=SOURCE, rows=rows))
-    present = sum(pe.valid_segment_row(rows.get(symbol)) and bool(rows[symbol]["facts"]) for symbol in us)
-    empty = sum(pe.valid_segment_row(rows.get(symbol)) and not rows[symbol]["facts"] for symbol in us)
+    valid = [rows[symbol] for symbol in us if pe.valid_segment_row(rows.get(symbol))]
+    present = sum(bool(pe.segment_row_facts(row)) for row in valid)
+    empty = len(valid) - present
     print(f"US eligible: {len(us)}; with facts: {present}; confirmed empty: {empty}; uncached: {len(us)-present-empty}", flush=True)
+    reasons = Counter(row["reason"] for row in valid if row.get("parser") == pe.SEGMENT_PARSER_VERSION and "reason" in row)
+    print("Parser reasons:", json.dumps(dict(sorted(reasons.items()))), flush=True)
     return 2 if stopped else 0
 
 

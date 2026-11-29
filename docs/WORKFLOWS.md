@@ -126,4 +126,6 @@ python scripts/build_us_segments.py --selector /tmp/conservative-pe-selector.mjs
 
 `SEC_USER_AGENT` 可設定為自己的聯絡資訊，未設定時使用 repo 預設值。遇 403/429 或時間耗盡會停止並保留已完成的快取。檢查輸出後，在 `usSegments` 已納入 `main` 且有發布權限的 checkout 執行 `GENERATED_BRANCH_MODE=1 python scripts/generated_branch.py publish usSegments`。
 
-首次發布前，generated 分支可能還沒有快取，再次 restore 會刪除本機的 `us-segments.json`。若要把已驗證的快取移到合併後的 checkout，先備份到 repo 外，在新的 checkout 完成 restore，再把已驗證的檔案放回原路徑並發布。後續可在同一次 restore 後重跑 builder 以增量更新，相同 accession 無須再下載年報。快取不提交到 `main`，即時抓取僅於本機執行。
+首次發布前，generated 分支可能還沒有快取，再次 restore 會刪除本機的 `us-segments.json`。若要把已驗證的快取移到合併後的 checkout，先備份到 repo 外，在新的 checkout 完成 restore，再把已驗證的檔案放回原路徑並發布。後續可在同一次 restore 後重跑 builder 以增量更新。只有 accession 和 parser 版本都相同才略過年報下載。快取不提交到 `main`，即時抓取僅於本機執行。
+
+第二版解析會在每筆資料記錄 `parser: 2`，無法採用時記錄 `reason`。營業利益保留在 `facts`，稅前利益、淨利及符合條件的公司自訂利益存於 `alternativeFacts`，並以 `metric` 標記。舊版每日讀取端仍可使用營業利益，其他科目由新版讀取端讀取。

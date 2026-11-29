@@ -72,6 +72,25 @@ jobs:
       - name: Offline stock digest dry-run on actual public snapshots
         if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/build_stock_digest.py --dry-run --strict
+      - name: Offline official Taiwan annual EPS dry-run
+        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        run: python atlas/scripts/build_financials_tw_finmind.py --official-eps-dry-run
+      - uses: actions/setup-node@v4
+        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - name: Offline conservative P/E eligibility before and after official EPS
+        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        run: |
+          npm ci --prefix atlas
+          atlas/node_modules/.bin/esbuild atlas/scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile="$RUNNER_TEMP/conservative-pe-selector.mjs"
+          python scripts/audit_tw_annual_eps_pe.py --selector "$RUNNER_TEMP/conservative-pe-selector.mjs"
+      - name: Offline Taiwan financial coverage audit
+        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        continue-on-error: true
+        run: python atlas/scripts/audit_tw_financials.py --check 2317:2018 --strict
       - name: Full Python suite with an isolated correction journal
         env:
           KLINE_CORRECTIONS_LOG: /tmp/test-kline-corrections.json
