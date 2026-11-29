@@ -79,9 +79,9 @@ export function compareScreenerResults(
   next: { items: GroupItem[]; context: FilterContext },
   filters: FilterState,
 ) {
-  const chips = activeChips(filters).filter((chip) => chip.id !== "turn");
+  const chips = activeChips(filters, undefined, next.context.market).filter((chip) => chip.id !== "turn");
   const unavailable = [previous, next].flatMap((side) =>
-    activeChips(filters, filterAvailability(side.items, side.context))
+    activeChips(filters, filterAvailability(side.items, side.context), side.context.market)
       .filter((chip) => chip.id !== "turn" && chip.unavailable)
       .map((chip) => `${chip.label}：${chip.unavailable}`),
   );

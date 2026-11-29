@@ -1,3 +1,5 @@
+- Screener average turnover and financial quality gates: offline boundary, reasons and 390px WebKit regression; no independent review.
+
 ## 2026-11-29 Official Taiwan annual EPS
 Primary self-review. Tested historical Q4 retention and YoY, offline EPS updates and idempotence, and conservative P/E eligibility against public snapshots.
 
