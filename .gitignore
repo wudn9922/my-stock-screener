@@ -53,6 +53,7 @@ docs/report/**/*.tmp
 /docs/report/growth.json
 /docs/report/fundamentals/tw.json
 /docs/report/fundamentals/us-sec.json
+/docs/report/fundamentals/us-segments.json
 /docs/report/fundamentals/tw-finmind.json
 /docs/report/breakouts.json
 /docs/report/breakouts-history.json

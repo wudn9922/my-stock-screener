@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 
 import requests
-from lxml import etree, html
+from lxml import html
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs/report/conservative-pe"
@@ -26,6 +26,7 @@ UTC = dt.timezone.utc
 SYMBOL = re.compile(r"^(?:[0-9]{4,6}[A-Z]?\.(?:TW|TWO)|[A-Z][A-Z0-9-]{0,14})$")
 CONFIG = ROOT / "config/conservative-pe-providers.json"
 FINANCIALS = ROOT / "docs/report/financials"
+US_SEGMENTS = ROOT / "docs/report/fundamentals/us-segments.json"
 BASELINE_FIELDS = ("eps", "basis", "end", "annualEnd", "currency", "shareBasis", "adrRatio")
 DAILY_LIMIT = 30
 REFRESH_DAYS = 14  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
@@ -199,68 +200,63 @@ def operating_segments(body, period_end, currency):
     return result
 
 
+def valid_segment_row(row):
+    """Validate each cached filing independently; malformed evidence fails closed."""
+    if not isinstance(row, dict):
+        return False
+    cik, accession, url = row.get("cik"), row.get("accession"), row.get("url")
+    name, filed, end, facts = (row.get(k) for k in ("name", "filed", "periodEnd", "facts"))
+    if (type(cik) is not int or not 0 < cik <= 9999999999
+            or not isinstance(accession, str) or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
+            or not isinstance(url, str) or not isinstance(name, str) or not 1 <= len(name.strip()) <= 200
+            or not date(end) or not date(filed) or end > filed
+            or not isinstance(facts, dict)):
+        return False
+    prefix = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/"
+    return (url.startswith(prefix) and bool(re.fullmatch(r"[A-Za-z0-9_.-]+\.html?", url[len(prefix):]))
+            and all(isinstance(key, str) and bool(key.strip()) and type(value) in (int, float)
+                    and 0 < value <= 1 for key, value in facts.items()))
+
+
 class SecSegments:
-    """Public filing evidence. Revenue-only tables never qualify for a numeric estimate."""
-    def __init__(self, session, agent):
-        self.session, self.agent = session, agent
-        self.issuers, self.blocked, self.last = None, False, 0.0
+    """Read public filing evidence from a local cache; never perform network I/O."""
+    def __init__(self, path=None):
+        try:
+            document = json.loads((Path(path) if path is not None else US_SEGMENTS).read_text(encoding="utf-8"))
+            rows = document.get("rows") if isinstance(document, dict) and document.get("version") == 1 else None
+            self.rows = rows if isinstance(rows, dict) else {}
+        except (OSError, ValueError):
+            self.rows = {}
 
-    def get(self, url):
-        if not self.agent or self.blocked:
-            raise Invalid("SEC unavailable")
-        time.sleep(max(0, 1 - (time.monotonic() - self.last)))
-        self.last = time.monotonic()
-        response = self.session.get(url, headers={"User-Agent": self.agent}, timeout=30, allow_redirects=False)
-        if response.status_code in (403, 429, 503):
-            self.blocked = True
-        if response.status_code != 200 or len(response.content) > 25_000_000:
-            raise Invalid("SEC unavailable")
-        return response
-
-    def issuer(self, symbol):
-        if self.issuers is None:
-            self.issuers = {str(row["ticker"]).replace(".", "-"): row for row in
-                            self.get("https://www.sec.gov/files/company_tickers.json").json().values()}
-        return self.issuers[symbol]
+    def row(self, public):
+        row = self.rows.get(public["symbol"])
+        return row if public["market"] == "US" and valid_segment_row(row) else None
 
     def company_name(self, public):
         if public["companyName"]:
             return public["companyName"]
-        if public["market"] == "US":
-            return self.issuer(public["symbol"])["title"]
+        row = self.row(public)
+        if row:
+            return row["name"]
         raise Invalid("Public company name unavailable")
 
     def segments(self, public, today):
-        annual_end = public["baseline"]["annualEnd"]
-        if public["market"] != "US":
-            # MOPS was reachable for the sampled consolidated filing. That response had no
-            # machine-verifiable operating segment facts, so Taiwanese valuation stays unavailable.
+        row = self.row(public)
+        if not row or not row["facts"]:
             return None
-        if (today - dt.date.fromisoformat(annual_end)).days > 540:
+        annual = dt.date.fromisoformat(public["baseline"]["annualEnd"])
+        end = dt.date.fromisoformat(row["periodEnd"])
+        if (abs((end - annual).days) > 7 or row["filed"] > today.isoformat()
+                or (today - annual).days > 540 or (today - end).days > 540):
             return None
-        try:
-            cik = int(self.issuer(public["symbol"])["cik_str"])
-            data = self.get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json").json()["filings"]["recent"]
-            for i, form in enumerate(data["form"]):
-                filing_end = data["reportDate"][i]
-                if (form != "10-K" or not date(filing_end)
-                        or abs((dt.date.fromisoformat(filing_end) - dt.date.fromisoformat(annual_end)).days) > 7):
-                    continue
-                # Atlas normalizes some 52/53-week U.S. year-ends to month end.
-                # Parse the 10-K with its actual reportDate, not the display date.
-                accession, document, filed = data["accessionNumber"][i], data["primaryDocument"][i], data["filingDate"][i]
-                if (not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
-                        or not re.fullmatch(r"[A-Za-z0-9_.-]+\.html?", document)
-                        or not date(filed) or not filing_end <= filed <= today.isoformat()):
-                    return None
-                url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{document}"
-                facts = operating_segments(self.get(url).content, filing_end, public["baseline"]["currency"])
-                if facts:
-                    return {"url": url, "date": filed, "periodEnd": filing_end, "facts": dict(list(facts.items())[:10])}
-                return None
-        except (Invalid, requests.RequestException, ValueError, KeyError, TypeError, IndexError, etree.LxmlError):
-            return None
-        return None
+        return {"url": row["url"], "date": row["filed"], "periodEnd": row["periodEnd"],
+                "facts": dict(list(row["facts"].items())[:10])}
+
+
+def segment_coverage(companies, sec, today):
+    us = [company for company in companies if company["market"] == "US"]
+    covered = sum(sec.segments(company, today) is not None for company in us)
+    return f"US stocks attempted with usable segment data: {covered}/{len(us)}"
 
 
 def validate_answer(raw, news, segments):
@@ -680,6 +676,13 @@ def validate_selection(selected, allowed, current):
     return result
 
 
+def select_public(selector, current):
+    eligible = public_symbols(FINANCIALS)
+    raw = json.loads(subprocess.run(["node", selector], cwd=ROOT, input=json.dumps(eligible),
+                                    text=True, check=True, capture_output=True, timeout=120).stdout)
+    return validate_selection(raw, set(eligible), current)
+
+
 def empty_budget(current):
     return dict(day=current.date().isoformat(), used=0, providers={}, windows={}, attempted={})
 
@@ -922,19 +925,17 @@ def main():
     deadline = time.monotonic() + min(RUN_SECONDS, max(0, 55 * 60 - (time.time() - job_started)))
     cap = analysis_limit(env)
     # Only repository public financial records are read; no user data or Supabase key (ADR-031).
-    eligible = public_symbols(FINANCIALS)
-    raw = json.loads(subprocess.run(["node", args.selector], cwd=ROOT, input=json.dumps(eligible),
-                                    text=True, check=True, capture_output=True, timeout=120).stdout)
     current = now()
-    selected = validate_selection(raw, set(eligible), current)
+    selected = select_public(args.selector, current)
     state = budget_state(BUDGET, current)
     session = requests.Session()
     providers = Providers(session, env, state=state, publish=publish_budget if args.mode == "normal" else None,
                           deadline=deadline)
-    sec = SecSegments(session, env.get("SEC_USER_AGENT"))
+    sec = SecSegments()
     news_session = NewsPacer(session)
     if args.mode == "probe":
-        summary(env, probe(selected, news_session, sec, providers))
+        summary(env, probe(selected, news_session, sec, providers) + "\n" +
+                segment_coverage([selected[symbol] for symbol in probe_symbols(selected)], sec, current.date()))
         return
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:
@@ -950,7 +951,8 @@ def main():
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:
         content += f'| {key} | {providers.used.get(key, 0)} | {providers.retries.get(key, 0)} | {state["providers"].get(key, 0)} |\n'
-    summary(env, content + "\n" + provider_failure_summary(providers))
+    summary(env, content + "\n" + segment_coverage(chosen[:counts["attempted"]], sec, current.date())
+            + "\n\n" + provider_failure_summary(providers))
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:
             stream.write(f'failed={counts["failed"]}\n')

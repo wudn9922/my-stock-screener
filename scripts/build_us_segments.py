@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Manually refresh public US 10-K segment evidence; daily AI reads only the cache."""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+import requests
+from lxml import etree
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import build_conservative_pe as pe
+
+US_SEC = pe.ROOT / "docs/report/fundamentals/us-sec.json"
+SOURCE = "SEC EDGAR submissions and 10-K iXBRL"
+MAX_BYTES = 25_000_000
+
+
+class StopFetch(Exception):
+    """Stop immediately without losing successful earlier filings."""
+
+
+def cik_map(document):
+    fields = document.get("fields", [])
+    result = {}
+    for row in document["rows"]:
+        try:
+            symbol, cik = (row["symbol"], row["cik"]) if isinstance(row, dict) else (
+                row[fields.index("symbol")], row[fields.index("cik")])
+            if isinstance(cik, str) and re.fullmatch(r"[0-9]{1,10}", cik):
+                cik = int(cik)
+            symbol = pe.normalize(symbol)
+            if symbol and type(cik) is int and 0 < cik <= 9999999999:
+                result[symbol] = cik
+        except (KeyError, ValueError, IndexError, TypeError):
+            continue
+    return result
+
+
+def latest_filing(document, cik, today):
+    recent = document["filings"]["recent"]
+    name = document["name"]
+    filings = []
+    for i, form in enumerate(recent["form"]):
+        if form != "10-K":
+            continue
+        end, filed, accession, primary = (recent[key][i] for key in (
+            "reportDate", "filingDate", "accessionNumber", "primaryDocument"))
+        if (not pe.date(end) or not pe.date(filed) or not end <= filed <= today.isoformat()
+                or not isinstance(accession, str) or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession)
+                or not isinstance(primary, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.html?", primary)):
+            continue
+        url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{primary}"
+        row = dict(cik=cik, name=name, accession=accession, url=url, filed=filed, periodEnd=end, facts={})
+        if pe.valid_segment_row(row):
+            filings.append(row)
+    return max(filings, key=lambda row: (row["filed"], row["periodEnd"], row["accession"]), default=None)
+
+
+class Client:
+    def __init__(self, session, agent, budget, *, clock=time.monotonic, sleep=time.sleep):
+        self.session, self.agent, self.clock, self.sleep = session, agent, clock, sleep
+        self.deadline, self.next_request = clock() + budget, 0
+
+    def remaining(self):
+        remaining = self.deadline - self.clock()
+        if remaining <= 0:
+            raise StopFetch("time budget exhausted")
+        return remaining
+
+    def get(self, url):
+        wait = max(0, self.next_request - self.clock())
+        if wait >= self.remaining():
+            raise StopFetch("time budget exhausted")
+        if wait:
+            self.sleep(wait)
+        timeout = min(30, self.remaining())
+        self.next_request = self.clock() + 0.2
+        with self.session.get(url, headers={"User-Agent": self.agent}, timeout=timeout,
+                              allow_redirects=False, stream=True) as response:
+            if response.status_code in (403, 429):
+                raise StopFetch(f"SEC HTTP {response.status_code}: {url}")
+            if response.status_code != 200:
+                raise pe.Invalid(f"SEC HTTP {response.status_code}: {url}")
+            body = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                self.remaining()
+                body.extend(chunk)
+                if len(body) > MAX_BYTES:
+                    raise pe.Invalid("SEC response exceeds size limit")
+            self.remaining()
+            return bytes(body)
+
+
+def read_existing(path):
+    if not path.exists():
+        return {}
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.get("version") != 1 or not isinstance(document.get("rows"), dict):
+        raise pe.Invalid("Invalid existing cache; refusing to overwrite")
+    return document["rows"]
+
+
+def refresh(selected, ciks, path, client, current):
+    rows = read_existing(path)
+    changed, stopped = False, False
+    us = {symbol: company for symbol, company in selected.items() if company["market"] == "US"}
+    try:
+        for symbol, company in sorted(us.items()):
+            client.remaining()
+            cik = ciks.get(symbol)
+            if not cik:
+                print(f"{symbol}: no CIK in us-sec.json", flush=True)
+                continue
+            try:
+                document = json.loads(client.get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json"))
+                row = latest_filing(document, cik, current.date())
+                if row is None:
+                    print(f"{symbol}: no valid 10-K in recent submissions", flush=True)
+                    continue
+                old = rows.get(symbol)
+                if pe.valid_segment_row(old) and old["cik"] == cik and old["accession"] == row["accession"]:
+                    print(f"{symbol}: unchanged {row['accession']}", flush=True)
+                    continue
+                body = client.get(row["url"])
+                facts = pe.operating_segments(body, row["periodEnd"], company["baseline"]["currency"])
+                row["facts"] = dict(list(facts.items())[:10])
+                if not row["facts"]:
+                    row["reason"] = "no comparable positive annual segment operating income"
+                if not pe.valid_segment_row(row):
+                    raise pe.Invalid("invalid parsed filing")
+                rows[symbol] = row
+                changed = True
+                print(f"{symbol}: {len(row['facts'])} segment facts", flush=True)
+            except (pe.Invalid, requests.RequestException, ValueError, KeyError, TypeError, IndexError, etree.LxmlError) as error:
+                print(f"WARNING {symbol}: {error}; previous cache kept", flush=True)
+    except (StopFetch, KeyboardInterrupt) as error:
+        stopped = True
+        print(f"WARNING: stopped: {error or 'interrupted'}; no further SEC requests; completed filings kept", flush=True)
+    finally:
+        if changed:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            pe.write_json(path, dict(version=1, generatedAt=current.isoformat(), source=SOURCE, rows=rows))
+    present = sum(pe.valid_segment_row(rows.get(symbol)) and bool(rows[symbol]["facts"]) for symbol in us)
+    empty = sum(pe.valid_segment_row(rows.get(symbol)) and not rows[symbol]["facts"] for symbol in us)
+    print(f"US eligible: {len(us)}; with facts: {present}; confirmed empty: {empty}; uncached: {len(us)-present-empty}", flush=True)
+    return 2 if stopped else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--selector", required=True)
+    parser.add_argument("--budget", type=int, default=900)
+    args = parser.parse_args(argv)
+    if args.budget <= 0:
+        parser.error("--budget must be positive")
+    # The existing local-only SEC policy and User-Agent implementation are shared.
+    sys.path.insert(0, str(pe.ROOT / "atlas/scripts"))
+    from seed_financials_sec import refusal_reason, resolve_user_agent, UserAgentError
+
+    if reason := refusal_reason(os.environ):
+        parser.error(reason)
+    try:
+        agent = resolve_user_agent(os.environ)
+    except UserAgentError as error:
+        parser.error(str(error))
+    current = pe.now()
+    selected = pe.select_public(args.selector, current)
+    ciks = cik_map(json.loads(US_SEC.read_text(encoding="utf-8")))
+    with requests.Session() as session:
+        return refresh(selected, ciks, pe.US_SEGMENTS, Client(session, agent, args.budget), current)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
