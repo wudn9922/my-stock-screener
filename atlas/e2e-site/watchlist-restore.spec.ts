@@ -25,7 +25,7 @@ test('restore missing cloud lists from an empty device', async ({ page }, testIn
   await expect(notice).toContainText('雲端策略 5');
   expect(discoveries).toBe(1);
   // Navigate without a reload: discovery must be shared between the two kept pages.
-  await page.getByRole('link', { name: '自選', exact: true }).first().click();
+  await page.getByRole('button', { name: '自選', exact: true }).first().click();
   await expect(notice).toContainText('雲端有 5 份清單尚未在此裝置');
   expect(discoveries).toBe(1);
   if (testInfo.project.name === 'iphone-webkit')
