@@ -1,3 +1,6 @@
+## 2026-11-28 Holdings principal
+Primary self-review; no independent sign-off. Principal, storage/sync and 390px WebKit tests added; CI and screenshot evidence in PR (local checkout unavailable).
+
 ## 2026-11-27 Holdings live quotes
 Primary self-review. Replayed official MIS trades through position, account, and market totals. Verified subscription cleanup, close-based visibility, expiry, and the closing-price fallback in Vitest and iPhone WebKit.
 
@@ -1638,3 +1641,10 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 
 ## 2026-11-27 Warrant page
 - 官方 W4 清單逐批查詢 MIS，跨批排序並標明完成度及過期報價。盤中實測 73285U 最佳賣價 1.38 → 1.39。未獨立審查。[390px WebKit 截圖（測試資料）](docs/screenshots/warrant-page-390.png)
+
+## Taiwan P/E evidence and build-time restatement — no independent review
+- Fixture-only checks and 390px WebKit evidence are delegated to PR CI; no production financial files were modified and no independent sign-off is claimed.
+
+- P/E river output gate: validate both market candidates before writing accepted markets; offline fixture coverage, no independent review.
+
+- Dual-scale breakout/breadth TimeChart: 390px WebKit screenshot via breakout-warning spec CI; no independent review.
