@@ -108,3 +108,26 @@ describe('market warnings strict contract', () => {
     expect(withMonthlyBackfill(next, parseBreakouts(breakout))).toBe(next);
   });
 });
+
+
+describe('optional market warning index close', () => {
+  it('accepts legacy files, new closes and explicit missing sessions', () => {
+    const old = available(marketWarningsSchema.parse(sample).markets.tw).indices['^TWII']!;
+    expect(old.series[0]!.close).toBeUndefined();
+    const source = sample.markets.tw.indices['^TWII'];
+    const series = source.series.map((row, i) => ({ ...row, close: i === 1 ? null : 100 + i }));
+    const raw = { ...sample, markets: { ...sample.markets, tw: { ...sample.markets.tw, indices: {
+      '^TWII': { ...source, series, latest: series.at(-1)! },
+    } } } };
+    const index = available(marketWarningsSchema.parse(raw).markets.tw).indices['^TWII']!;
+    expect(index.series[0]!.close).toBe(100);
+    expect(index.series[1]!.close).toBeNull();
+    expect(index.latest.close).toBe(100 + series.length - 1);
+    for (const close of [0, -1, Infinity, NaN, '100']) {
+      const invalid = { ...raw, markets: { ...raw.markets, tw: { ...raw.markets.tw, indices: {
+        '^TWII': { ...raw.markets.tw.indices['^TWII'], series: [{ ...series[0], close }, ...series.slice(1)] },
+      } } } };
+      expect(parseMarketWarnings(invalid).error).toContain('格式無效');
+    }
+  });
+});

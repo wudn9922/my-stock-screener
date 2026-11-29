@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { MarketWarnings } from '../report/schema';
 import { loadMarketWarnings, weeklySample, type WarningsResult } from '../report/marketWarnings';
-import { TimeChart, type ChartLine } from './rates/TimeChart';
+import { TimeChart, type ChartLine, type ChartScale } from './rates/TimeChart';
 import type { TimeBand } from './rates/TimeBands';
 import { ResearchNote } from './research/Common';
 import { useCompactLayout } from './useCompactLayout';
@@ -11,6 +11,9 @@ const ratio = (value: number | null | undefined) => value == null ? '資料不�
 const percent = (value: number) => `${(value * 100).toFixed(0)}%`;
 const number = (value: number) => value.toFixed(1);
 const COLORS = ['#4699ef', '#35bba0', '#dfb550', '#a798e8'];
+const priceScale: ChartScale = { logarithmic: true, format: value => value.toLocaleString('zh-TW', { maximumFractionDigits: 2 }) };
+const ratioScale: ChartScale = { format: percent };
+const countScale: ChartScale = { format: number };
 function stateBands(rows: { date: string }[], active: (i: number) => boolean, color: string): TimeBand[] {
   return rows.flatMap((row, i) => active(i) ? [{ from: row.date, to: row.date, color }] : []);
 }
@@ -31,8 +34,15 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
       .map(band => ({ from: band.start < first ? first : band.start, to: band.end > last ? last : band.end, color: '#919bad23' }));
   };
   const chosen = weeklySample(index.series, window <= 10);
+  const hasClose = index.series.some(row => row.close != null);
+  const priceLine: ChartLine = {
+    id: selected + ' 收盤', color: '#d3ddec', scale: 'left',
+    points: index.series.map(row => ({ time: row.date, value: row.close ?? null })),
+  };
+  const withIndex = (lines: ChartLine[]): ChartLine[] => hasClose ? [priceLine, ...lines] : lines;
+  const scaleLegend = hasClose ? `白線／左刻度：${selected} 收盤（對數）；其他指標／右刻度。` : '此指數尚無收盤走勢資料；指標仍使用右刻度。';
   const ratioLine = (id: string, label: string, color: string, dashed = false): ChartLine => ({
-    id: label, color, dashed, points: index.series.map(row => ({ time: row.date,
+    id: label, color, dashed, scale: 'right', points: index.series.map(row => ({ time: row.date,
       value: chosen.has(row.date) ? row[id as keyof typeof row] as number | null : null })),
   });
   const volumeLines = [
@@ -42,7 +52,7 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
     ratioLine('median756', '過去中位數', COLORS[3]!, true),
   ];
   const marketLine = (key: 'leader_success' | 'market_success' | 'breakout_count_per_1000' | 'count_p30', id: string, color: string, dashed = false): ChartLine => ({
-    id, color, dashed, points: report.series.map(row => ({ time: row.date, value: row[key] })),
+    id, color, dashed, scale: 'right', points: report.series.map(row => ({ time: row.date, value: row[key] })),
   });
   const lights = [
     { label: '指數價量偏弱', value: latest.vol60_weak, na: market === 'us' },
@@ -69,23 +79,23 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
       <h3>指數價量 · {window} 日{window <= 10 ? '（每週取一次）' : ''}</h3>
       <p className="source-note">{index.validated ? '僅台股有歷史參考價值' : '此指數無歷史驗證'}{index.proxy ? ` · 成交量代理 ${index.proxy}` : ''} · {sourceLabel(index.meta?.price.source)}{index.proxy && index.meta?.volume ? ` · 量來源：${sourceLabel(index.meta.volume.source)}` : ''}</p>
       <dl className="mw-values"><div><dt>上漲日量增</dt><dd>{ratio(index.latest[`up_vol_up_ratio_${window}`])}</dd></div><div><dt>下跌日量縮</dt><dd>{ratio(index.latest[`down_vol_down_ratio_${window}`])}</dd></div><div><dt>avg60／過去中位數</dt><dd>{ratio(index.latest.avg60)}／{ratio(index.latest.median756)}</dd></div></dl>
-      <TimeChart lines={volumeLines} format={percent} zoom className="mw-plot" ariaLabel={`${selected} 指數價量比例圖`}
+      <TimeChart lines={withIndex(volumeLines)} format={percent} leftScale={priceScale} rightScale={ratioScale} zoom className="mw-plot" ariaLabel={`${selected} 指數價量比例圖`}
         bands={[...grey(selected), ...stateBands(index.series, i => index.series[i]!.vol60_weak === true, '#e4585828')]} />
-      <p className="mw-legend">藍：上漲日量增 · 綠：下跌日量縮 · 黃：60日平均 · 紫虛線：前 {params.medianWindow} 日中位數；紅底：平均低於中位數 {params.volumeGap * 100} 點</p>
+      <p className="mw-legend">{scaleLegend} 藍：上漲日量增 · 綠：下跌日量縮 · 黃：60日平均 · 紫虛線：前 {params.medianWindow} 日中位數；紅底：平均低於中位數 {params.volumeGap * 100} 點</p>
     </div>
     <div className="mw-chart-block"><h3>領頭羊 vs 全市場突破成功率</h3>
       <dl className="mw-values"><div><dt>領頭羊</dt><dd>{ratio(latest.leader_success)}</dd></div><div><dt>全市場</dt><dd>{ratio(latest.market_success)}</dd></div></dl>
-      <TimeChart lines={[marketLine('leader_success', '領頭羊', COLORS[0]!), marketLine('market_success', '全市場', COLORS[1]!)]}
-        format={percent} zoom className="mw-plot" ariaLabel="領頭羊與全市場突破成功率圖"
+      <TimeChart lines={withIndex([marketLine('leader_success', '領頭羊', COLORS[0]!), marketLine('market_success', '全市場', COLORS[1]!)])}
+        format={percent} leftScale={priceScale} rightScale={ratioScale} zoom className="mw-plot" ariaLabel="領頭羊與全市場突破成功率圖"
         bands={[...grey(cfg.indices[0]!), ...stateBands(report.series, i => report.series[i]!.leader_lag === true, '#e4585828')]} />
-      <p className="mw-legend">藍：領頭羊 · 綠：全市場；上漲走勢且領頭羊落後 {params.leaderGap * 100} 點以上塗色。{cfg.successWindow} 日成熟窗口、{params.smoothDays} 日平均；少於 {params.minBreakouts} 次留空。</p>
+      <p className="mw-legend">{scaleLegend} 藍：領頭羊 · 綠：全市場；上漲走勢且領頭羊落後 {params.leaderGap * 100} 點以上塗色。{cfg.successWindow} 日成熟窗口、{params.smoothDays} 日平均；少於 {params.minBreakouts} 次留空。</p>
     </div>
     <div className="mw-chart-block"><h3>突破家數 · 每千檔</h3><p className="mw-latest">{latest.breakout_count_per_1000 === null ? '資料不足' : number(latest.breakout_count_per_1000)}<small>／近 {params.countWindow} 日</small></p>
-      <TimeChart lines={[marketLine('breakout_count_per_1000', '突破家數', COLORS[0]!), marketLine('count_p30', '歷史分位', COLORS[3]!, true)]}
-        format={number} zoom className="mw-plot" ariaLabel="每千檔突破家數圖" bands={grey(cfg.indices[0]!)} />
-      <p className="mw-legend">藍：突破家數 · 紫虛線：過去 {params.quantileWindow} 日的 {params.countQuantile * 100}% 分位（至少 {params.quantileMinValid} 個有效值）</p>
+      <TimeChart lines={withIndex([marketLine('breakout_count_per_1000', '突破家數', COLORS[0]!), marketLine('count_p30', '歷史分位', COLORS[3]!, true)])}
+        format={number} leftScale={priceScale} rightScale={countScale} zoom className="mw-plot" ariaLabel="每千檔突破家數圖" bands={grey(cfg.indices[0]!)} />
+      <p className="mw-legend">{scaleLegend} 藍：突破家數 · 紫虛線：過去 {params.quantileWindow} 日的 {params.countQuantile * 100}% 分位（至少 {params.quantileMinValid} 個有效值）</p>
     </div>
-    <p className="mw-legend">所有圖表灰底：收盤高點至低點跌幅 ≥{percent(params.correctionDrop)} 的修正段（zigzag 事後標註，未完成段會變動）；僅供回顧，不參與燈號。</p>
+    <p className="mw-legend">所有圖表灰底：收盤高點至低點跌幅 ≥{percent(params.correctionDrop)} 的修正段（zigzag 事後標註，未完成段會變動）；僅供回顧，不參與燈號。後兩圖的灰底仍以市場基準指數 {cfg.indices[0]} 為準。</p>
     <ResearchNote title="計算說明">
       <p>每個高點只算第一次、只算更高的高點；收盤 ≥ 關鍵點＋{params.closeBufferAtr} ATR({params.atrPeriod})，再觀察完整 {params.observationDays} 個交易日，最低價皆大於關鍵點 × (1−{params.barrier}) 才成功。重試、較低高點、收盤沒站上另列，不進成功率分母。</p>
       <p>{params.leaderReturnDays} 日報酬、前 {params.liquidityDays} 日平均成交值；{params.leaderMembership}。{params.countDenominator}。{params.firstPivot}。</p>

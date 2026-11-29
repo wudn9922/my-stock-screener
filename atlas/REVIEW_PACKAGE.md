@@ -1650,3 +1650,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - Dual-scale breakout/breadth TimeChart: 390px WebKit screenshot via breakout-warning spec CI; no independent review.
 
 - Wall Street news digest: offline fixtures and 390px WebKit screenshot in PR CI artifacts; no independent review.
+
+- Market warning index overlays: close from completed index sessions, optional legacy schema, shared TimeChart log left axis; 390px WebKit evidence via index-volume spec CI, no independent review.
