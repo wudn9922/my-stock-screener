@@ -72,6 +72,10 @@ jobs:
       - name: Offline stock digest dry-run on actual public snapshots
         if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/build_stock_digest.py --dry-run --strict
+      - name: Offline Taiwan financial coverage audit
+        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        continue-on-error: true
+        run: python atlas/scripts/audit_tw_financials.py --check 2317:2018 --strict
       - name: Full Python suite with an isolated correction journal
         env:
           KLINE_CORRECTIONS_LOG: /tmp/test-kline-corrections.json
