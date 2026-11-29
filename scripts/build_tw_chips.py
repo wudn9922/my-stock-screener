@@ -1000,7 +1000,6 @@ def run(args, fetch=None, now=None, env=None) -> int:
     old_stocks = (previous or {}).get("stocks") or {}
     old_axes = (previous or {}).get("axes") or {}
     old_foreign_axes = old_axes.get("foreign") if isinstance(old_axes.get("foreign"), dict) else {}
-    old_sources = (previous or {}).get("sources") if isinstance((previous or {}).get("sources"), dict) else {}
     foreign = {
         "twse": history_from_payload(old_foreign_axes.get("twse"), old_stocks, "foreign", lambda s: s.endswith(".TW")),
         "tpex": history_from_payload(old_foreign_axes.get("tpex"), old_stocks, "foreign", lambda s: s.endswith(".TWO")),

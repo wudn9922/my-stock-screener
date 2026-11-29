@@ -237,7 +237,6 @@ class PersistenceAndRecoveryTests(unittest.TestCase):
             client = market.CachedSecClient("research contact test@example.com", cache, sleeper=lambda _: None)
             facts = {"cik": 12, "facts": {}}
             fetch_calls = []
-            real_get_json = client.get_json
 
             def get_json(*args, **kwargs):
                 fetch_calls.append(args[0])

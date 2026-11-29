@@ -1,7 +1,6 @@
 """Bounded conflict storage, real-artifact replay and overlapping-source contracts."""
 from datetime import datetime, timedelta, timezone
 import io
-import json
 from pathlib import Path
 import sys
 import tempfile

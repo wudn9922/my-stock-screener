@@ -71,7 +71,6 @@ def collect_market_frames(tickers):
         exist_ok=True
     )
 
-    matched_list = []
     chunk_size = 40
     need_init = []
     need_update = []

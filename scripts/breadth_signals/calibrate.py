@@ -136,7 +136,6 @@ def index_stats(hist: pd.DataFrame, bars: pd.DataFrame, p10: float, swing: float
 
 def overbought_stats(hist, bars, p95, swing) -> dict:
     """超買（MA20 首次 ≥ 第 95 百分位）後，「先跌一個波段幅度」的比例 vs 任意一天。"""
-    c = bars["Close"].reindex(hist.index).ffill(limit=3)
     cond = (hist["pct20"] >= p95).fillna(False)
     days = hist.index[(cond & ~cond.shift(1, fill_value=False)).to_numpy()]
     H, L, d = bars["High"].to_numpy(float), bars["Low"].to_numpy(float), bars.index
