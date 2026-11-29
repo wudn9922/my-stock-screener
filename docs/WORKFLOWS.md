@@ -54,7 +54,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 | [`failure-notice-review.yml`](../.github/workflows/failure-notice-review.yml) | System notification verification | PR 驗證 | PR（限定路徑） | 離線驗證故障通知、取消通知規則、資料日期與 workflow 對照表一致性。 | 否 |
 | [`holdings-principal-review.yml`](../.github/workflows/holdings-principal-review.yml) | Holdings principal review | PR 驗證 | PR 至 `main`（限定持股本金相關路徑） | 稽核帳戶重建路徑，執行相關 Vitest／Edge handler、PostgreSQL、永豐及手機 WebKit 測試並上傳 390px 截圖。 | 否 |
 | [`kline-archive-review.yml`](../.github/workflows/kline-archive-review.yml) | Permanent K-line archive verification | PR 驗證 | PR 至 `main`（限定路徑） | 驗證永久日 K 封存格式、追加與修正規則，以及每日追加效能。 | 否 |
-| [`research-review.yml`](../.github/workflows/research-review.yml) | Research Python verification | PR 驗證 | PR 至 `main`（限定路徑） | 在隔離環境執行研究資料相關的 Python 測試。 | 否 |
+| [`research-review.yml`](../.github/workflows/research-review.yml) | Research Python verification | PR 驗證 | PR 至 `main`（限定路徑） | 在隔離環境執行研究資料相關的 Python 測試，並檢查所有 tracked Python 的 Ruff F/E9。 | 否 |
 | [`sinopac-sync-test.yml`](../.github/workflows/sinopac-sync-test.yml) | Read-only SinoPac tests | PR 驗證 | PR（限定路徑）；手動 | 用模擬資料驗證永豐唯讀服務、Edge Function 和 Atlas 持股介面。 | 否 |
 | [`statement-sync-test.yml`](../.github/workflows/statement-sync-test.yml) | Statement sync tests | PR 驗證 | PR（限定路徑）；手動 | 驗證對帳單解析、同步服務、PostgreSQL 套用邏輯和 Edge Function。 | 否 |
 | [`workflow-lint.yml`](../.github/workflows/workflow-lint.yml) | Workflow syntax verification | PR 驗證 | PR 至 `main`、push `main`（`.github/workflows/**`、`.github/actions/**`） | 以固定版本 actionlint 檢查 workflow 語法及 expressions。 | 否 |
@@ -65,6 +65,8 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 |---|---|---|---|---|---|
 | [`generated-squash.yml`](../.github/workflows/generated-squash.yml) | Squash generated snapshot | 維護 | cron `11 22 * * *`（每日 06:11，UTC 隔日）；手動 | 壓縮 `generated` 分支歷史並保留當前檔案樹。 | 是 |
 | [`generated-verify.yml`](../.github/workflows/generated-verify.yml) | Generated storage verification | 維護 | PR 至 `main`（無路徑篩選）；手動 | 驗證產出物分支的儲存規則、Pages 組裝內容與網址。 | 否 |
+
+| [`dependency-audit.yml`](../.github/workflows/dependency-audit.yml) | Dependency vulnerability audit | 維護 | cron `20 3 * * 0`（每週日 11:20 台北）；手動 | 稽核全部 Python requirements 與 Atlas 正式 npm 依賴；Python 已知漏洞（保守）或 npm high 以上漏洞使執行失敗。 | 是 |
 
 ## 一次性／手動回補
 
@@ -87,7 +89,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 ### 故障通知備援的上游
 
-Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature。
+Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
 
 ### 每日權證清單
 
