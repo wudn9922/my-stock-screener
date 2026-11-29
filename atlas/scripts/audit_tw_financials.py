@@ -1,0 +1,294 @@
+"""Offline Taiwan financial statement coverage audit; never modifies inputs."""
+import argparse
+from collections import Counter, defaultdict
+from datetime import date
+import json
+import math
+from pathlib import Path
+import re
+
+PL = ("revenue", "costOfRevenue", "grossProfit", "operatingIncome",
+      "operatingIncomeReported", "pretaxIncome", "taxProvision", "netIncome",
+      "epsBasic", "epsDiluted", "nonOperating")
+BS = ("totalAssets", "equity", "cash", "totalDebt")
+YAHOO_FIELDS = ("interestExpense", "dividendsPaid", "buybacks")
+FIELDS = PL + BS + YAHOO_FIELDS + ("dilutedShares", "operatingCashFlow", "capex", "fcfYahoo")
+SYMBOL = re.compile(r"^[A-Za-z0-9]+\.TW(O)?$")
+# Same eligibility thresholds as build_fundamentals_tw.implied_shares and
+# build_fundamentals_tw_finmind.stable_share_count.
+IMPLIED_MIN_EPS = 0.1
+SHARE_STABLE_MAX = 0.02
+
+
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def shares(row):
+    eps, ni = row.get("epsBasic"), row.get("netIncome")
+    if not number(eps) or not number(ni) or abs(eps) < IMPLIED_MIN_EPS or not ni or (ni > 0) != (eps > 0):
+        return None
+    return ni / eps
+
+
+def read(path):
+    with path.open(encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def rows(block, quarterly):
+    """Validate column alignment and decode the compact financials format."""
+    if not isinstance(block, dict):
+        raise ValueError("missing statement block")
+    ends = block["end"]
+    if not isinstance(ends, list) or ends != sorted(set(ends)):
+        raise ValueError("invalid or duplicate period ends")
+    n = len(ends)
+    values = block["values"]
+    if not isinstance(values, dict):
+        raise ValueError("invalid values")
+    for key, column in {**values, **{key: block[key] for key in ("fy", "src")},
+                        **({"fq": block["fq"]} if quarterly else {}),
+                        **({"fieldSrc": block["fieldSrc"]} if "fieldSrc" in block else {})}.items():
+        if not isinstance(column, list) or len(column) != n:
+            raise ValueError(f"misaligned {key}")
+    result = {}
+    for i, end in enumerate(ends):
+        day = date.fromisoformat(end)
+        year = block["fy"][i]
+        q = block["fq"][i] if quarterly else 4
+        if not isinstance(year, int) or q not in (1, 2, 3, 4):
+            raise ValueError("invalid fiscal period")
+        if day.year != year or (day.month - 1) // 3 + 1 != q:
+            raise ValueError("date/fiscal period mismatch")
+        row = {field: col[i] for field, col in values.items()}
+        if any(v is not None and not number(v) for v in row.values()):
+            raise ValueError("invalid numeric value")
+        source = block.get("fieldSrc", [None] * n)[i] or {}
+        if not isinstance(source, dict):
+            raise ValueError("invalid fieldSrc")
+        row["_source"] = block["src"][i]
+        row["_fieldSrc"] = source
+        key = (year, q) if quarterly else year
+        if key in result:
+            raise ValueError("duplicate fiscal period")
+        result[key] = row
+    return result
+
+
+def official_rows(doc):
+    if not isinstance(doc, dict) or doc.get("version") != 1:
+        raise ValueError("invalid tw.json version")
+    seasons, data = doc["seasons"], doc["data"]
+    if not isinstance(seasons, list) or not isinstance(data, dict) or len(set(seasons)) != len(seasons):
+        raise ValueError("invalid official seasons/data")
+    result = {}
+    for code, entries in data.items():
+        if not isinstance(entries, list) or len(entries) != len(seasons):
+            raise ValueError(f"misaligned official entries: {code}")
+        for season, entry in zip(seasons, entries):
+            if not isinstance(season, str) or not re.fullmatch(r"\d{4}Q[1-4]", season):
+                raise ValueError("invalid official season")
+            if entry is not None:
+                if not isinstance(entry, list) or len(entry) < 3:
+                    raise ValueError(f"invalid official entry: {code} {season}")
+                result.setdefault(code, {})[season] = entry
+    return result
+
+
+def has(row, fields):
+    return any(row.get(field) is not None for field in fields)
+
+
+def gaps(keys):
+    keys = sorted(set(keys))
+    return sorted(set(range(keys[0], keys[-1] + 1)) - set(keys)) if keys else []
+
+
+def audit(report_dir, check=None):
+    root = Path(report_dir)
+    errors, totals = [], Counter()
+    examples = defaultdict(list)
+    eps_by_year = defaultdict(Counter)
+    annual_null = Counter()
+    annual_null_by_year = defaultdict(Counter)
+    coverage = {freq: {field: Counter() for field in YAHOO_FIELDS} for freq in ("annual", "quarterly")}
+    details = {}
+
+    def record(key, symbol, period=None):
+        totals[key] += 1
+        if len(examples[key]) < 15:
+            examples[key].append(symbol if period is None else f"{symbol}:{period}")
+
+    def load(path, parser):
+        try:
+            return parser(read(path))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            errors.append(f"{path.name}: {exc}")
+            return {}
+
+    official = load(root / "fundamentals/tw.json", official_rows)
+    state = load(root / "fundamentals/tw-financials-finmind.json", lambda doc: doc["fetch"])
+    if not isinstance(state, dict):
+        errors.append("invalid FinMind fetch state")
+        state = {}
+    fetch_counts = Counter()
+    for code, info in state.items():
+        if not isinstance(info, list) or len(info) < 3 or info[2] not in ("ok", "empty"):
+            errors.append(f"invalid FinMind state entry: {code}")
+        else:
+            fetch_counts[info[2]] += 1
+    for path in sorted((root / "financials").glob("*.json")):
+        symbol = path.stem
+        if not SYMBOL.fullmatch(symbol):
+            continue
+        totals["files"] += 1
+        code = symbol.split(".")[0]
+        try:
+            doc = read(path)
+            if doc.get("symbol") != symbol:
+                raise ValueError("symbol mismatch")
+            annual = rows(doc["annual"], False)
+            quarterly = rows(doc["quarterly"], True)
+            issues = doc.get("quality", {}).get("issues", [])
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            errors.append(f"{symbol}: {exc}")
+            continue
+        if "financial-sector-format" in issues:
+            record("financial_sector_files", symbol)
+        fields = set(FIELDS)
+        for row in list(annual.values()) + list(quarterly.values()):
+            fields.update(k for k in row if not k.startswith("_"))
+        q_years = {year for year, _ in quarterly}
+        missing_pl = [(year, q) for (year, q), row in quarterly.items()
+                      if has(row, BS) and not has(row, PL)]
+        if missing_pl:
+            record("bs_without_pl_files", symbol)
+        for year, q in missing_pl:
+            record("bs_without_pl_quarters", symbol, f"{year}Q{q}")
+            year_pl = [p for p in range(1, 5) if has(quarterly.get((year, p), {}), PL)]
+            year_bs = [p for p in range(1, 5) if has(quarterly.get((year, p), {}), BS)]
+            if "financial-sector-format" in issues:
+                record("bs_without_pl_financial_format", symbol, f"{year}Q{q}")
+            if q in (2, 4) and not any(p in (1, 3) for p in year_bs):
+                record("bs_without_pl_halfyear_pattern", symbol, f"{year}Q{q}")
+            if not year_pl:
+                record("bs_without_pl_whole_year_pattern", symbol, f"{year}Q{q}")
+        for year in sorted(set(annual) | q_years):
+            qr = {q: quarterly.get((year, q), {}) for q in range(1, 5)}
+            if year not in annual:
+                continue
+            row = annual[year]
+            totals["annual_periods"] += 1
+            for field in fields:
+                if row.get(field) is None:
+                    annual_null[field] += 1
+                    annual_null_by_year[str(year)][field] += 1
+            if row.get("revenue") is None and not all(qr[q].get("revenue") is not None for q in qr):
+                record("annual_revenue_null_incomplete_quarters", symbol, year)
+            if row.get("epsBasic") is None:
+                record("annual_eps_null", symbol, year)
+                yearly = eps_by_year[str(year)]
+                yearly["total"] += 1
+                off = official.get(code, {}).get(f"{year}Q4", [None, None, None])[1]
+                counts = [shares(qr[q]) for q in (1, 2, 3)]
+                if off is not None:
+                    reason = "official_available"
+                else:
+                    yearly["no_official_value"] += 1
+                    if not all(qr[q].get("epsBasic") is not None for q in qr):
+                        reason = "incomplete_quarters"
+                    elif any(v is None for v in counts):
+                        reason = "share_count_unavailable"
+                    elif max(counts) / min(counts) - 1 >= SHARE_STABLE_MAX:
+                        reason = "unstable_shares"
+                    else:
+                        reason = "other"
+                yearly[reason] += 1
+                if reason != "official_available":
+                    record("eps_no_official_value", symbol, year)
+                record("eps_reason_" + reason, symbol, year)
+        ag = gaps(annual)
+        qg = gaps(year * 4 + q - 1 for year, q in quarterly)
+        if ag:
+            record("annual_gap_files", symbol)
+        if qg:
+            record("quarterly_gap_files", symbol)
+        for year in ag:
+            record("annual_gap_periods", symbol, year)
+        for idx in qg:
+            record("quarterly_gap_periods", symbol, f"{idx // 4}Q{idx % 4 + 1}")
+        # Entire calendar years with quarterly history on both sides but no
+        # annual or quarterly period at all; do not count listing boundaries.
+        full_gaps = set(ag) & {idx // 4 for idx in qg if idx % 4 == 0 and
+                               all(idx + n in qg for n in (1, 2, 3))}
+        if full_gaps:
+            record("whole_year_gap_files", symbol)
+        for year in sorted(full_gaps):
+            record("whole_year_gap_periods", symbol, year)
+        for freq, series in (("annual", annual), ("quarterly", quarterly)):
+            for field in YAHOO_FIELDS:
+                counts = coverage[freq][field]
+                counts["files"] += 1
+                populated = [row for row in series.values() if row.get(field) is not None]
+                counts["periods"] += len(series)
+                counts["populated"] += len(populated)
+                if populated:
+                    counts["files_with_value"] += 1
+                for row in populated:
+                    explicit = row["_fieldSrc"].get(field)
+                    if explicit:
+                        origin = explicit
+                    elif row["_source"] == "yahoo":
+                        origin = "yahoo"
+                    else:
+                        # Old mixed-source records lack per-field provenance.
+                        origin = "unattributed_" + str(row["_source"])
+                    counts[origin] += 1
+                if populated and all(row["_fieldSrc"].get(field, row["_source"]) == "yahoo" for row in populated):
+                    counts["files_confirmed_yahoo_only"] += 1
+        if check and code == check[0]:
+            year = check[1]
+            details[symbol] = {
+                "year": year, "annual": annual.get(year),
+                "quarters": {str(q): {"stored": quarterly.get((year, q)),
+                                      "implied_shares": shares(quarterly.get((year, q), {})),
+                                      "official_ytd": official.get(code, {}).get(f"{year}Q{q}")}
+                             for q in range(1, 5)},
+                "official_annual_eps": official.get(code, {}).get(f"{year}Q4", [None, None, None])[1],
+                "finmind_state": state.get(code),
+            }
+    if not totals["files"]:
+        errors.append("no Taiwan financial statement files")
+    return {"totals": dict(totals), "finmind_state": dict(fetch_counts),
+            "eps_null_by_year": dict(sorted(eps_by_year.items())),
+            "annual_null": dict(annual_null), "annual_null_by_year": dict(sorted(annual_null_by_year.items())),
+            "field_coverage": coverage, "examples": dict(examples),
+            "check": details, "structural_errors": errors}
+
+
+def check_arg(value):
+    try:
+        code, year = value.split(":")
+        return code, int(year)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected CODE:YEAR") from exc
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--report-dir", type=Path, default=Path("docs/report"))
+    parser.add_argument("--json", type=Path, help="optional output file (default: stdout only)")
+    parser.add_argument("--check", type=check_arg)
+    parser.add_argument("--strict", action="store_true")
+    args = parser.parse_args(argv)
+    result = audit(args.report_dir, args.check)
+    output = json.dumps(result, ensure_ascii=False, sort_keys=True)
+    print(output)
+    if args.json:
+        args.json.write_text(output + "\n", encoding="utf-8")
+    return int(args.strict and bool(result["structural_errors"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
