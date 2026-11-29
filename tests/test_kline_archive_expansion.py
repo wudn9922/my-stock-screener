@@ -2,7 +2,6 @@
 import copy
 from datetime import datetime, timezone
 import hashlib
-import json
 from pathlib import Path
 import sys
 import unittest

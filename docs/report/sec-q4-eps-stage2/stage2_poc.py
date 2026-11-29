@@ -635,7 +635,6 @@ def _month_day_years(text):
 
 def _grid_rows(table):
     """Expand simple colspan/rowspan financial table cells into logical columns."""
-    from lxml import html as lxml_html
     rows = []
     active = {}
     for tr in table.xpath(".//tr"):
@@ -1116,7 +1115,6 @@ def run_extraction(sample_path=STAGE / "sample.json", output_path=STAGE / "extra
         "fsds_zip_datasets_downloaded": False,
         "complete": False,
         "stopped_reason": None,
-        "period_results": [],
         "skipped_fiscal_period_mismatches": [],
         "unresolved_period_mappings": [],
         "metrics": {},

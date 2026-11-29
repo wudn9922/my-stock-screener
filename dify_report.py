@@ -1,14 +1,10 @@
 
 import json
-import os
 import re
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote
 
 
-import requests
 from breakout_alert.atlas_links import plain_ticker_links
 from breakout_alert.account_permissions import is_public_report_owner
 

@@ -8,7 +8,7 @@ Daily master index discovers market-wide filings, submissions prioritise report/
 from __future__ import annotations
 import argparse
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from research_io import ROOT, SourceError, meta, read, retain, stamp, universe, write
+from research_io import ROOT, SourceError, meta, read, stamp, universe, write
 from research_store import MarketStore
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))

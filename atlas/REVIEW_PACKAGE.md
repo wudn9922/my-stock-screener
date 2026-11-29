@@ -1,6 +1,9 @@
 ## 2026-11-29 Taiwan monthly revenue
 Primary self-review; rollover fixtures, same-month guard, per-symbol isolation and reporting coverage UI added after user review. CI evidence in PR; no independent sign-off.
 
+## 2026-11-29 US operating segments cache
+Primary self-review; offline cache validation, mocked incremental/blocked SEC requests and parser regression tests; local full checkout unavailable, CI pending.
+
 ## 2026-11-28 Holdings principal
 Primary self-review; no independent sign-off. Principal, storage/sync and 390px WebKit tests added; CI and screenshot evidence in PR (local checkout unavailable).
 

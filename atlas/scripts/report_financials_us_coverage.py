@@ -16,7 +16,7 @@ import os
 import re
 import sys
 import subprocess
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -534,7 +534,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         f"Baseline comparison uses commit `{report.get('baseline', {}).get('revision', 'unavailable')}` ({report.get('baseline', {}).get('asOf', '—')}); raw period files are read from Git at that revision. For cost of revenue, baseline availability is raw-reported only, while the after column also includes safe display-only derivations. These counts do not imply that every cell changed in this refresh.",
         "",
-        f"Machine-readable per-symbol evidence: [`financials-us-coverage.json`](../../docs/report/financials-us-coverage.json). Offline generator: [`report_financials_us_coverage.py`](../scripts/report_financials_us_coverage.py).",
+        "Machine-readable per-symbol evidence: [`financials-us-coverage.json`](../../docs/report/financials-us-coverage.json). Offline generator: [`report_financials_us_coverage.py`](../scripts/report_financials_us_coverage.py).",
         f"Regenerate the report with `python atlas/scripts/report_financials_us_coverage.py --as-of {report['asOf']} --baseline-revision {report.get('baseline', {}).get('revision', 'HEAD')} --refresh-log /tmp/us-15y-sec-refresh.log --raw-cache-manifest /tmp/us-15y-sec-raw/manifest.json --restoration-audit docs/report/financials-us-yahoo-null-restoration.json`. `--refresh-log`, `--raw-cache-manifest`, and `--restoration-audit` are optional provenance inputs.",
         "",
         "## Validation",

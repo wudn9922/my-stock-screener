@@ -1,15 +1,13 @@
 """A true BTC/USDT spot pair, UTC completed sessions and immutable-source failures."""
-import copy
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from research_crypto import API, SYMBOL, build_btc_usdt, parse_klines, parse_spot_pair
+from research_crypto import SYMBOL, build_btc_usdt, parse_klines, parse_spot_pair
 from research_candles import read_csv
 from research_io import SourceError
 from research_publish import world_files

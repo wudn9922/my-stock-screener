@@ -52,61 +52,6 @@ def get_supabase_service_key():
     )
 
 
-def get_supabase_user_id():
-    return require_env(
-        "SUPABASE_USER_ID"
-    )
-
-
-def get_discord_webhook_url():
-    webhook_url = require_env(
-        "DISCORD_WEBHOOK_URL"
-    )
-
-    parsed = urlparse(webhook_url)
-
-    allowed_hosts = {
-        "discord.com",
-        "www.discord.com",
-        "discordapp.com",
-        "www.discordapp.com"
-    }
-
-    if parsed.scheme != "https":
-        raise RuntimeError(
-            "Discord Webhook 必須使用 HTTPS"
-        )
-
-    if parsed.hostname not in allowed_hosts:
-        raise RuntimeError(
-            "Discord Webhook 網域格式不正確"
-        )
-
-    if not parsed.path.startswith(
-        "/api/webhooks/"
-    ):
-        raise RuntimeError(
-            "Discord Webhook 路徑格式不正確"
-        )
-
-    return webhook_url
-
-
-
-def require_env(name):
-    value = os.environ.get(
-        name,
-        ""
-    ).strip()
-
-    if not value:
-        raise RuntimeError(
-            f"未設定必要環境變數：{name}"
-        )
-
-    return value
-
-
 def get_supabase_url():
     base_url = require_env(
         "SUPABASE_URL"

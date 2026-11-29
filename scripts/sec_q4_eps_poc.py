@@ -419,7 +419,7 @@ def resolve_filing_map(sample_path=None, output_path=None):
 
 def freeze_hash(sample):
     payload = dict(sample)
-    recorded = payload.pop("freeze_sha256", None)
+    payload.pop("freeze_sha256", None)
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return sha256_bytes(canonical)
 
@@ -503,7 +503,6 @@ def process_dataset_zip(body, accessions, source):
         tag = tags.get((fact.get("tag"), fact.get("version")), {})
         if not possible_eps_fact(fact, tag):
             continue
-        key = (accession, fact.get("tag"), fact.get("version"))
         facts.setdefault(accession, []).append({
             "tag": fact.get("tag"),
             "version": fact.get("version"),
