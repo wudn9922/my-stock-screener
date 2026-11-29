@@ -34,7 +34,9 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
     <p>市場擔憂：{data.concern}</p><p>估計依據：{data.evidence}</p>
     <p>AI 分析 {data.generatedAt.slice(0, 10)} · {data.model}（{data.provider}）</p>
     <p>信心：{{ low: '低', medium: '中', high: '高' }[data.confidence]}</p>
-    {data.segment ? <details><summary>財報分部營業利益</summary><a href={data.segment.url} target="_blank" rel="noreferrer">{data.segment.periodEnd} 財報</a><p>{data.segment.excerpt}</p></details>
+    {data.segment ? <details><summary>{{ 'operating-income': '財報分部營業利益', 'pre-tax-income': '財報分部稅前利益',
+      'net-income': '財報分部淨利', 'issuer-reported-profit': '財報公司定義的分部利益' }[data.segment.metric]}</summary>
+      <a href={data.segment.url} target="_blank" rel="noreferrer">{data.segment.periodEnd} 財報</a><p>{data.segment.excerpt}</p></details>
       : <p className="fin-warn">缺少已核對的分部盈餘證據；僅低信心情境。</p>}
     <details><summary>新聞來源（標題）</summary><ul>{data.news.map(item => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.date} {item.title}</a></li>)}</ul></details>
     <p>以基期 EPS × (1 − 盈餘損失比例) 計算，再使用上方可比較的收盤價除以情境 EPS；非保證最低盈餘。</p>

@@ -26,15 +26,20 @@ describe('scenario PE', () => {
     expect(scenarioPe(price, zero, zero.baseline, current)).toBeNull();
   });
 
-  it('requires auditable operating income and rejects unsupported estimates or unsafe links', () => {
+  it('requires a supported earnings measure and rejects unsupported estimates or unsafe links', () => {
     const invalid = [
       { scenarioEps: 8 }, { confidence: 'high' }, { segment: null },
       { scenarioEps: 5, affectedEarningsRatio: 0.5 },
       { segment: { ...sample.segment, periodEnd: '2024-12-31' } },
+      { segment: { ...sample.segment, metric: 'gross-profit' } },
+      { segment: { ...sample.segment, metric: 'revenue' } },
       { news: [{ ...sample.news[0], date: '2026-10-01' }] },
       { news: [{ ...sample.news[0], url: 'javascript:alert(1)' }] },
     ];
     for (const patch of invalid) expect(scenarioSchema.safeParse({ ...sample, ...patch }).success).toBe(false);
+    for (const metric of ['pre-tax-income', 'net-income', 'issuer-reported-profit']) {
+      expect(scenarioSchema.parse({ ...sample, segment: { ...sample.segment, metric } }).segment?.metric).toBe(metric);
+    }
     const normalized = { ...sample, segment: { ...sample.segment, periodEnd: '2025-12-27' } };
     expect(scenarioSchema.safeParse(normalized).success).toBe(true);
     const narrative = scenarioSchema.parse({ ...sample, segment: null, scenarioEps: null, affectedEarningsRatio: null, confidence: 'low' });

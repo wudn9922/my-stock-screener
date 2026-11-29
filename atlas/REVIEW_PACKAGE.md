@@ -1,6 +1,9 @@
 ## 2026-11-29 Official Taiwan annual EPS
 Primary self-review. Tested historical Q4 retention and YoY, offline EPS updates and idempotence, and conservative P/E eligibility against public snapshots.
 
+## 2026-11-29 US segment parser coverage
+Primary self-review. Replayed 41 SEC filings and checked comparable concepts, rounding, dimensions and the offline cache migration.
+
 ## 2026-11-29 US operating segments cache
 Primary self-review; offline cache validation, mocked incremental/blocked SEC requests and parser regression tests; local full checkout unavailable, CI pending.
 
