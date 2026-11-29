@@ -110,3 +110,20 @@ Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal�
 手動 `mode=probe` 比較排序前五檔的同一份 prompt（缺公開證據則略過），各模型次數、成功、驗證、耗時、比例與信心只寫 Step Summary，不發布或修改報告/預算。probe 仍耗真正配額，不要在同一 provider 配額窗口重複 probe 或接著正常跑；請在下一配額窗口執行一般模式。常態每次完成的報告先發布，只有失敗比例 >30% 或 job 本身硬錯誤才通知，無近期證據計為略過。
 
 AI 情境採用 W6 同一組適用條件及 EPS 口徑。Google News RSS 僅採用可由標題確認與公司相關的近期財經消息。SEC 10-K 分部營業利益須與基期對應的財報期間及幣別相符，且只用於約束盈餘損失假設。缺少可核對的分部盈餘證據（包括目前的台灣 MOPS 樣本）時保留低信心說明，估值欄留空。程式從基期 EPS 計算情境 EPS，財務頁採用 W6 有日期的可比較日 K 收盤價。報告存放於 `docs/report/conservative-pe/<KEY>.json`，generated owner 為 `conservativePeAi`。個別失敗後仍發布成功報告，超過門檻才發送失敗通知。PR 驗證使用假資料。
+
+
+#### 美股營運分部快取（本機手動，每 1～3 個月）
+
+每日 AI 只讀 `docs/report/fundamentals/us-segments.json`，不連 SEC。此檔和 `us-sec.json` 同樣存放於 generated 分支，但由獨立 owner `usSegments` 發布；每日 AI 在分析前已 restore。只在有權限的本機 repo 根目錄執行（需既有 Python 依賴與 Node）：
+
+```sh
+python -m pip install requests lxml
+npm --prefix atlas ci
+(cd atlas && npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs)
+GENERATED_BRANCH_MODE=1 python scripts/generated_branch.py restore
+python scripts/build_us_segments.py --selector /tmp/conservative-pe-selector.mjs --budget 900
+```
+
+`SEC_USER_AGENT` 可設定為自己的聯絡資訊，未設定時使用 repo 預設值。遇 403/429 或時間耗盡會停止並保留已完成的快取。檢查輸出後，在 `usSegments` 已納入 `main` 且有發布權限的 checkout 執行 `GENERATED_BRANCH_MODE=1 python scripts/generated_branch.py publish usSegments`。
+
+首次發布前，generated 分支可能還沒有快取，再次 restore 會刪除本機的 `us-segments.json`。若要把已驗證的快取移到合併後的 checkout，先備份到 repo 外，在新的 checkout 完成 restore，再把已驗證的檔案放回原路徑並發布。後續可在同一次 restore 後重跑 builder 以增量更新，相同 accession 無須再下載年報。快取不提交到 `main`，即時抓取僅於本機執行。
