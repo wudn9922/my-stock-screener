@@ -11,9 +11,9 @@ from pathlib import Path
 import requests
 
 try:
-    from .output_guard import OutputRejected, finite, require, retain_count, unique_keys
+    from .output_guard import OutputRejected, finite, require, retain_keys, unique_keys
 except ImportError:
-    from output_guard import OutputRejected, finite, require, retain_count, unique_keys
+    from output_guard import OutputRejected, finite, require, retain_keys, unique_keys
 
 SOURCES = {
     "TW": "https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
@@ -119,8 +119,9 @@ def build(sources, previous=None, *, now=None):
         prior = {symbol for symbol, history in items.items()
                  if symbol.endswith("." + suffix) and old_month in history
                  and history[old_month]["reported"]}
-        retain_count(len(rows), len(prior), f"{LABEL} {suffix}", min_share=.85)
-        require(not ((ANCHORS & prior) - rows.keys()), LABEL, "previous anchor missing")
+        retain_keys(rows, prior, f"{LABEL} {suffix}", min_share=.85, anchors=ANCHORS)
+        known_anchors = {symbol for symbol in ANCHORS if symbol.endswith("." + suffix) and items.get(symbol)}
+        require(not (known_anchors - rows.keys()), LABEL, "previous anchor missing")
         for symbol, row in rows.items():
             history = items.setdefault(symbol, {})
             history[as_of] = row
