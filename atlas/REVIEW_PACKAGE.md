@@ -1648,3 +1648,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - P/E river output gate: validate both market candidates before writing accepted markets; offline fixture coverage, no independent review.
 
 - Dual-scale breakout/breadth TimeChart: 390px WebKit screenshot via breakout-warning spec CI; no independent review.
+
+- Wall Street news digest: offline fixtures and 390px WebKit screenshot in PR CI artifacts; no independent review.
