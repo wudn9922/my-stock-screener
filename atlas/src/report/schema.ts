@@ -314,6 +314,7 @@ const countValue = z.number().finite().nonnegative().nullable();
 const warningFlag = z.boolean().nullable();
 const volumeWarningPoint = z.object({
   date: warningDate,
+  close: z.number().finite().positive().nullable().optional(),
   up_vol_up_ratio_5: fraction, down_vol_down_ratio_5: fraction,
   up_vol_up_ratio_10: fraction, down_vol_down_ratio_10: fraction,
   up_vol_up_ratio_20: fraction, down_vol_down_ratio_20: fraction,

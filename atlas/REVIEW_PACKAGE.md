@@ -1648,3 +1648,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - P/E river output gate: validate both market candidates before writing accepted markets; offline fixture coverage, no independent review.
 
 - Dual-scale breakout/breadth TimeChart: 390px WebKit screenshot via breakout-warning spec CI; no independent review.
+
+- Market warning index overlays: close from completed index sessions, optional legacy schema, shared TimeChart log left axis; 390px WebKit evidence via index-volume spec CI, no independent review.

@@ -150,3 +150,54 @@ test('a first-run US failure has no invented lights or charts and does not hide 
   await openWarnings(page);
   await expect(panel(page).locator('.mw-plot')).toHaveCount(3);
 });
+
+
+test('all three warning plots overlay the selected index, keep legacy data usable and share zoom controls', async ({ page }, info) => {
+  const raw = structuredClone(sample);
+  for (const [symbol, start] of [['^GSPC', 6000], ['^IXIC', 20000]] as const) {
+    const index = raw.markets.us.indices[symbol];
+    index.series = index.series.map((row: { date: string }, i: number) => ({ ...row, close: i === 3 ? null : start + i }));
+    index.latest = index.series.at(-1);
+  }
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await fixtures(page, raw);
+  await page.goto('./?page=markets&market=us');
+  await openWarnings(page);
+  const card = panel(page);
+  const plots = card.locator('.mw-plot');
+  await expect(plots).toHaveCount(3);
+  const originals = ['上漲日量增:right', '領頭羊:right', '突破家數:right'];
+  for (const symbol of ['^GSPC', '^IXIC']) {
+    await card.getByLabel('警示指數').selectOption(symbol);
+    for (const [i, plot] of (await plots.all()).entries()) {
+      await expect(plot).toHaveAttribute('data-chart-series', new RegExp(symbol.replace('^', '\\^') + ' 收盤:left.*' + originals[i]));
+      await expect(plot.locator('canvas').first()).toBeVisible();
+    }
+  }
+  await expect(card.getByRole('status')).toHaveCount(0);
+  const first = card.locator('.time-chart-interactive').first();
+  const count = first.getByLabel('顯示資料點數');
+  await expect(count).toHaveText('75');
+  await first.getByRole('button', {name:'放大圖表'}).click();
+  await expect.poll(async () => Number(await count.textContent())).toBeLessThan(75);
+  const zoomed = Number(await count.textContent());
+  await first.getByRole('button', {name:'縮小圖表'}).click();
+  await expect.poll(async () => Number(await count.textContent())).toBeGreaterThan(zoomed);
+  await first.getByRole('button', {name:'重設'}).click();
+  await expect(count).toHaveText('75');
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
+    await card.scrollIntoViewIfNeeded();
+    await card.screenshot({ path: info.outputPath('market-warning-index-overlay-390.png') });
+  }
+  // ^SOX is an older report without close; all existing indicators remain.
+  await card.getByLabel('警示指數').selectOption('^SOX');
+  for (const [i, plot] of (await plots.all()).entries()) {
+    await expect(plot).not.toHaveAttribute('data-chart-series', /:left/);
+    await expect(plot).toHaveAttribute('data-chart-series', new RegExp(originals[i]!));
+    await expect(plot.locator('canvas').first()).toBeVisible();
+  }
+  await expect(card.getByRole('status')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

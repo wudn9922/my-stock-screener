@@ -282,6 +282,9 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None):
         if proxy:
             bars["Volume"] = indices[proxy].reindex(calendar).Volume
         values = volume_series(bars, calendar, params)
+        # Keep actual index closes on completed sessions only, independently of
+        # volume validity (including when a separate ETF is the volume proxy).
+        values["close"] = bars.Close.where(np.isfinite(bars.Close) & (bars.Close > 0))
         index_out[symbol] = {"proxy": proxy, "validated": market == "tw" and symbol == "^TWII",
                              "series": records(values, history_start),
                              "latest": records(values.tail(1), history_start)[-1],
