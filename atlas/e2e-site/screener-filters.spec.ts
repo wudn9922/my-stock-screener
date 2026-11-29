@@ -325,3 +325,34 @@ test('unavailable full-market data with a moving-average filter never loops para
   await page.getByRole('combobox', { name: '排序' }).selectOption('loss');
   expect(parameterReads).toBe(0);
 });
+
+test('Taiwan monthly revenue filters retain their URL and chips', async ({ page }, info) => {
+  const report = buildReport(20);
+  const groups = report.groups as { key: string; items: unknown[] }[];
+  groups.find(group => group.key === 'tw_g1')!.items = [
+    { symbol: '2330.TW', name: '月營收達標股', close: 110, changePct: 1, maList: [20], maValues: { 20: 100 } },
+    { symbol: '1101.TW', name: '月營收未達標股', close: 100, changePct: 1, maList: [20], maValues: { 20: 100 } },
+  ];
+  await mockSite(page, { report, fundamentals: true });
+  const rows = (yoy: number) => ['2026-08', '2026-09', '2026-10'].map(month => ({ month, revenue: 1000000, priorMonthRevenue: 1000000, priorYearRevenue: 1000000, reported: true, mom: 0, yoy }));
+  await page.route('**/my-stock-screener/report/tw-monthly-revenue.json', route => route.fulfill({ json: {
+    version: 1, unit: 'TWD', asOf: '2026-10', generatedAt: '2026-11-29', items: {
+      '2330.TW': { rows: rows(10), yoy3: 10 }, '1101.TW': { rows: rows(9), yoy3: 9 },
+    },
+  } }));
+  await page.goto('./?page=screener&group=tw_g1');
+  await page.getByRole('button', { name: /篩選條件/ }).click();
+  const sheet = page.getByRole('dialog', { name: '篩選條件' });
+  await sheet.getByRole('textbox', { name: '月營收年增率門檻', exact: true }).fill('10');
+  await sheet.getByRole('textbox', { name: '三月累計營收年增率門檻' }).fill('10');
+  if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
+    await sheet.getByRole('region', { name: '台股月營收' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('monthly-revenue-390.png'), scale: 'css' });
+  }
+  await sheet.getByRole('button', { name: /^套用/ }).click();
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
+  await expect(page.getByRole('group', { name: '已套用的篩選條件' })).toContainText('近 3 月營收年增 ≥10%');
+  expect(new URL(page.url()).searchParams.get('f')).toBe('mrev:3:10;mrev3:10');
+  await page.reload();
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
+});

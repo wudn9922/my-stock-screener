@@ -693,7 +693,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const revenueChips = draftChips.filter((chip) => chip.key === 'rev' || chip.key === 'revY');
   const revenueCount = revenueChips.length;
   const revenueSummary = revenueChips.map((chip) => chip.label).join('；');
-  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY'].includes(chip.key)).length;
+  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3'].includes(chip.key)).length;
 
   return createPortal(
     <div className="fs-backdrop" ref={backdropRef} onClick={onClose}>
@@ -1119,7 +1119,7 @@ export function FilterSheet(props: FilterSheetProps) {
         </div>
         </div>
         <footer className="fs-foot">
-          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setVolumeText(''); setPeLower(''); setPeUpper(''); }}>
+          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setPeLower(''); setPeUpper(''); }}>
             重設
           </button>
           <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || peInvalid || perInvalid || (!!draft.pe && !!availability.pe) || (!!draft.per && !!availability.per)} onClick={() => props.onApply(draft)}>

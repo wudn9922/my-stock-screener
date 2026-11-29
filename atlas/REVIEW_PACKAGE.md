@@ -1,3 +1,6 @@
+## 2026-11-29 Taiwan monthly revenue
+Primary self-review; official field definitions, guarded merge, missing-period filter policy and 390px WebKit fixture test. CI evidence in PR; no independent sign-off.
+
 ## 2026-11-28 Holdings principal
 Primary self-review; no independent sign-off. Principal, storage/sync and 390px WebKit tests added; CI and screenshot evidence in PR (local checkout unavailable).
 

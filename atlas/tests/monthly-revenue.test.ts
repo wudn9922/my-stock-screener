@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { parseMonthlyRevenue, monthlyYoYs } from '../src/report/monthlyRevenue';
+import { applyFilters, parseFilters, serializeFilters, activeChips, removeFilter } from '../src/pages/screenerFilters';
+import { groupItemSchema } from '../src/report/schema';
+
+const row = (month: string, yoy: number | null) => ({ month, revenue: 1000, priorMonthRevenue: 1000, priorYearRevenue: 1000, reported: true, mom: 0, yoy });
+const fixture = { version: 1, unit: 'TWD', asOf: '2026-10', generatedAt: '2026-11-29', items: {
+  '2330.TW': { rows: [row('2026-08', 10), row('2026-10', 10)], yoy3: 10 },
+  '2317.TW': { rows: [row('2026-09', 9), row('2026-10', 10)], yoy3: 9 },
+  '1101.TW': { rows: [row('2026-10', null)], yoy3: null },
+}};
+const items = Object.keys(fixture.items).map(symbol => groupItemSchema.parse({ symbol, close: 100, changePct: 1, maList: [20], maValues: { 20: 95 }, metrics: null }));
+describe('monthly revenue', () => {
+  it('validates schema, dates and revenue; does not compress missing months', () => {
+    const file = parseMonthlyRevenue(fixture)!;
+    expect(monthlyYoYs(file, '2330.TW', 3)).toEqual([10, null, 10]);
+    expect(parseMonthlyRevenue({ ...fixture, items: { '2330.TW': { rows: [row('2026-10', 10), row('2026-10', 11)], yoy3: null } } })).toBeNull();
+    expect(parseMonthlyRevenue({ ...fixture, items: { '2330.TW': { rows: [{ ...row('2026-10', 10), revenue: -1 }], yoy3: null } } })).toBeNull();
+  });
+  it('round trips, filters at inclusive boundaries and preserves missing policy', () => {
+    const filters = parseFilters('mrev:3:10;mrev3:10;nd:keep');
+    expect(serializeFilters(filters)).toBe('mrev:3:10;mrev3:10;nd:keep');
+    expect(parseFilters('mrev:13:10').mrev).toBeUndefined();
+    expect(parseFilters('mrev:0:10').mrev).toBeUndefined();
+    expect(activeChips(filters).map(c => c.id)).toEqual(['mrev', 'mrev3']);
+    expect(removeFilter(filters, 'mrev').mrev).toBeNull();
+    const context = { market: 'TW' as const, monthlyRevenue: parseMonthlyRevenue(fixture) };
+    expect(applyFilters(items, parseFilters('mrev:3:10;mrev3:10'), context).map(i => i.symbol)).toEqual(['2330.TW']);
+    expect(applyFilters(items, filters, context).map(i => i.symbol)).toEqual(['2330.TW', '1101.TW']);
+    expect(applyFilters(items, filters, { ...context, market: 'US' })).toEqual(items);
+  });
+});
