@@ -64,7 +64,7 @@ class SeasonTest(unittest.TestCase):
         targets = tw.target_seasons(TODAY)
         self.assertEqual(targets[0], "2026Q3")
         self.assertEqual(targets[:11][-1], "2024Q1")
-        self.assertEqual(targets[11:], ["2023Q4", "2022Q4", "2021Q4"])
+        self.assertEqual(targets[11:], [f"{year}Q4" for year in range(2023, 2014, -1)])
         self.assertEqual(tw.final_date(2025, 4), date(2026, 4, 30))
         self.assertEqual(tw.final_date(2026, 2), date(2026, 9, 30))
         self.assertEqual(tw.last_ended_season(date(2026, 4, 1)), (2026, 1))
@@ -74,7 +74,7 @@ class SeasonTest(unittest.TestCase):
         empty = {"fetch": {}, "data": {}}
         plan = tw.mops_plan(empty, TODAY)
         self.assertEqual(plan[:2], [("2026Q3", "sii"), ("2026Q3", "otc")])
-        self.assertEqual(len([entry for entry in plan if entry[1] != "rotc"]), 28)
+        self.assertEqual(len([entry for entry in plan if entry[1] != "rotc"]), 40)
         self.assertNotIn(("2026Q3", "rotc"), plan)      # 興櫃 only for final seasons
         self.assertIn(("2026Q2", "rotc"), plan)         # final since 2026-09-30
         done = {"fetch": {key: {typek: {"at": "2026-10-14", "final": key != "2026Q3"} for typek in ("sii", "otc", "rotc")}
@@ -85,6 +85,12 @@ class SeasonTest(unittest.TestCase):
         self.assertIn(("2025Q4", "sii"), tw.mops_plan(done, TODAY, force={"2025Q4"}))
         # A quarter that has not ended yet is never requested
         self.assertNotIn("2026Q4", {key for key, _ in tw.mops_plan(empty, date(2026, 12, 31))})
+
+    def test_historical_annual_seasons_are_retained_and_scheduled(self):
+        historical = {f"{year}Q4" for year in range(2015, 2021)}
+        self.assertTrue(historical <= set(tw.target_seasons(TODAY)))
+        plan = set(tw.mops_plan(tw.empty_store(), TODAY))
+        self.assertTrue({(key, market) for key in historical for market in ("sii", "otc", "rotc")} <= plan)
 
 
 class MopsPageTest(unittest.TestCase):
@@ -218,10 +224,10 @@ class StoreTest(unittest.TestCase):
         return {"status": "ok", "entries": entries, "tables": 1, "kinds": {}}
 
     def test_round_trip_alignment_and_pruning(self):
-        store = store_with({"2330": ytd(2026, {1: (1, 1.5, 1)}) | ytd(2019, {4: (9, 9, 9)}),
+        store = store_with({"2330": ytd(2026, {1: (1, 1.5, 1)}) | ytd(2014, {4: (9, 9, 9)}),
                             "1101": ytd(2025, {4: (2, 2, 2)}, flags=tw.FLAG_OPENAPI)})
         document = tw.dump_store(store, tw.target_seasons(TODAY))
-        self.assertEqual(document["seasons"], ["2025Q4", "2026Q1"])          # 2019Q4 pruned, sorted
+        self.assertEqual(document["seasons"], ["2025Q4", "2026Q1"])          # 2014Q4 pruned, sorted
         self.assertEqual(document["data"], {"1101": [[2, 2, 2, 1]], "2330": [None, [1, 1.5, 1]]})
         self.assertEqual(tw.load_store(document)["data"]["2330"], {"2026Q1": [1, 1.5, 1, 0]})
         for bad in ({"version": 2}, {"version": 1, "seasons": ["x"], "data": {}, "fetch": {}},

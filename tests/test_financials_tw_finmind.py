@@ -494,6 +494,81 @@ class RunTest(unittest.TestCase):
     def file_of(self, symbol):
         return os.path.join(self.report, "financials", symbol + ".json")
 
+    def set_official_eps(self, code, figures):
+        store = ftw.tw.empty_store()
+        store["data"][code] = {f"{year}Q4": [100, eps, 10, 1] for year, eps in figures.items()}
+        path = Path(self.report, "fundamentals", "tw.json")
+        path.write_text(json.dumps(ftw.tw.dump_store(store, ftw.tw.target_seasons(TODAY))), encoding="utf-8")
+
+    def financial_sector_record(self):
+        parsed, _ = parsed_of("2881", "quarter", 7, finance=True, years=range(2015, 2020), extra=())
+        parsed["pl"]["2016Q2"].update(rev=-30, kind=1)
+        annual, quarterly, flags = ftw.derive(parsed, {"pl": "quarter", "cf": "ytd"})
+        annual[2015].pop("epsBasic")
+        periods = ftw.periods_of(annual, quarterly)
+        out_dir = os.path.join(self.report, "financials")
+        ftw.write_stock(out_dir, "2881.TW", *periods, flags, NOW, TODAY)
+        path = Path(self.file_of("2881.TW"))
+        old = json.loads(path.read_text(encoding="utf-8"))
+        old["quality"]["issues"].append("financial-sector-format")
+        old["sourceCorrections"] = [
+            {"period": "quarterly", "end": "2016-06-30", "field": "revenue", "old": None,
+             "new": -30, "source": "FinMind"},
+            {"period": "annual", "end": "2019-12-31", "field": "epsBasic",
+             "new": old["annual"]["values"]["epsBasic"][-1], "source": "MOPS"},
+        ]
+        path.write_text(json.dumps(old), encoding="utf-8")
+        return path, old
+
+    def test_official_annual_eps_dry_run_then_backfill_without_fetching(self):
+        path, original = self.financial_sector_record()
+        eps = original["annual"]["values"]["epsBasic"]
+        self.set_official_eps("2881", {2015: 8.03, 2016: eps[1] + 0.25, 2017: None,
+                                       2018: eps[3] + 0.01, 2019: eps[4] + 0.5})
+        before = path.read_bytes()
+        code, http, logs = self.go(official_eps_dry_run=True)
+        self.assertEqual((code, http.requests, path.read_bytes()), (0, [], before))
+        self.assertIn("Official annual EPS: 1 filled, 1 replaced, 1 files", logs)
+        self.assertIn("Official annual EPS 2015: 1 filled, 0 replaced", logs)
+        self.assertIn("Official annual EPS 2016: 0 filled, 1 replaced", logs)
+
+        code, http, logs = self.go(only_after_backfill=True, tickers=["1101"])
+        self.assertEqual((code, http.requests), (0, []))
+        self.assertTrue(any("backfill not finished" in line for line in logs))
+        actual = json.loads(path.read_text(encoding="utf-8"))
+        expected = copy.deepcopy(original)
+        expected["annual"]["values"]["epsBasic"][:2] = [8.03, round(eps[1] + 0.25, 4)]
+        events = actual.pop("sourceCorrections")
+        self.assertEqual(events[:2], expected.pop("sourceCorrections"))
+        self.assertEqual([(e["end"], e["field"], e["source"]) for e in events[2:]],
+                         [("2015-12-31", "epsBasic", "MOPS"), ("2016-12-31", "epsBasic", "MOPS")])
+        self.assertEqual(actual, expected)
+
+        after = path.read_bytes(), path.stat().st_mtime_ns
+        code, http, logs = self.go(only_after_backfill=True)
+        self.assertEqual((code, http.requests), (0, []))
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), after)
+        self.assertIn("Official annual EPS: 0 filled, 0 replaced, 0 files", logs)
+
+    def test_official_annual_eps_applies_even_if_finmind_has_no_requests_left(self):
+        path, _ = self.financial_sector_record()
+        self.set_official_eps("2881", {2015: 8.03})
+        code, http, logs = self.go(limit=0)
+        self.assertEqual((code, http.requests), (0, []))
+        self.assertTrue(any(line.startswith("PAUSED: --limit 0") for line in logs))
+        self.assertEqual(json.loads(path.read_text())["annual"]["values"]["epsBasic"][0], 8.03)
+
+    def test_non_sum_disagreements_stop_the_batch_before_any_write(self):
+        path, original = self.financial_sector_record()
+        original["annual"]["values"]["epsBasic"][1] = 1.23  # cannot be reproduced by the four quarters
+        path.write_text(json.dumps(original), encoding="utf-8")
+        self.set_official_eps("2881", {2015: 8.03, 2016: 9.8})
+        before = path.read_bytes()
+        code, http, logs = self.go(only_after_backfill=True)
+        self.assertEqual((code, http.requests, path.read_bytes()), (1, [], before))
+        self.assertIn("Official annual EPS non-sum FinMind disagreements: 1/1 company-years", logs)
+        self.assertTrue(any("more than 5%" in line for line in logs))
+
     def test_full_run_writes_every_stock_then_the_second_run_asks_nothing(self):
         code, http, logs = self.go()
         self.assertEqual(code, 0)

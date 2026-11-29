@@ -887,9 +887,9 @@ def validate_selection(selected, allowed, current):
     return result
 
 
-def select_public(selector, current):
-    eligible = public_symbols(FINANCIALS)
-    raw = json.loads(subprocess.run(["node", selector], cwd=ROOT, input=json.dumps(eligible),
+def select_public(selector, current, *, root=None):
+    eligible = public_symbols(FINANCIALS if root is None else root / "docs/report/financials")
+    raw = json.loads(subprocess.run(["node", selector], cwd=root or ROOT, input=json.dumps(eligible),
                                     text=True, check=True, capture_output=True, timeout=120).stdout)
     return validate_selection(raw, set(eligible), current)
 
