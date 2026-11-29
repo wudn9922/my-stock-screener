@@ -850,10 +850,12 @@ test('Taiwan monthly revenue chart preserves gaps and reuses financial time cont
   }));
   await page.route('**/my-stock-screener/report/tw-monthly-revenue.json', route => route.fulfill({ json: {
     version: 1, unit: 'TWD', asOf: '2026-10', generatedAt: '2026-11-29',
+    coverage: { month: '2026-10', reported: 1, expected: 10 },
     items: { '2330.TW': { rows, yoy3: null } },
   } }));
   await page.goto('./?page=financials&symbol=2330.TW&p=a');
   const card = page.getByRole('region', { name: '台股月營收' });
+  await expect(card).toContainText('10 月營收公布中（1/10 家）');
   await expect(card).toContainText('2026-10：3 億元');
   const axis = card.getByRole('group', { name: '月營收與年增率時間軸' });
   await expect(axis).toContainText('12 月');

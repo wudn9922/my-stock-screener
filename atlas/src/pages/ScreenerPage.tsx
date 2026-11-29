@@ -1,4 +1,5 @@
 import { useMonthlyRevenue } from '../ui/useMonthlyRevenue';
+import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { screenerCsv, screenerCsvName } from './screenerCsv';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type UIEvent } from 'react';
@@ -953,6 +954,7 @@ function ScreenerView({
         countFor={countFor}
         growth={growth}
         growthLoading={growthLoading}
+        monthlyRevenueNotice={monthlyRevenueCoverageNotice(monthlyRevenue)}
         coverage={coverage}
         onNeedGrowth={onNeedGrowth}
         shortHighWindow={shortHighWindow(groupItems)}

@@ -36,7 +36,7 @@
 | `jp-rates.json` | schedule.yml:152-159；refresh-us-rates.yml:72-77 → scripts/build_bond_research.py:52-69,125-150,169-219 | P | MOF schema/非空 observations；合併舊日、不倒退；無新/舊資料回 1。 |
 | `yield-band-params.json` | 同上 → scripts/build_bond_research.py:72-94,169-219 | P | 每國至少 120 月、歷史左右邊界不縮短，失敗保留原模型、不重標 fit date。 |
 | `growth.json` | financials.yml:59-67；fundamentals.yml:126-132；tw-stock-dividends.yml:61-65 → atlas/scripts/build_growth.py:716-732,776-805,808-875,878-892 | G | 原本只拒絕完全無可讀檔/官方資料；有可讀但無有效 YoY 或大幅減少仍覆蓋，CLI 捕捉不報非 0。新增 per-market 可用 identity、成熟 metric cohort 與 anchors gate；失敗 exit 1。 |
-| `tw-monthly-revenue.json` | fundamentals.yml → scripts/build_tw_monthly_revenue.py::build | G | TWSE／TPEx 同月份；各市場本月有效檔數及前版有效 identity ≥ 前版最新月 85%，前版錨點 2330.TW、2317.TW 不可消失，營收有限非負、公司及月份唯一；整份拒絕保留前版，非 0；不捏造缺月。 |
+| `tw-monthly-revenue.json` | fundamentals.yml → scripts/build_tw_monthly_revenue.py::build | G | TWSE／TPEx 可混合最新兩個月，逐股逐月合併；各市場最新月僅與前版同月有效檔數／identity 比較 85%，同月既有錨點須保留；新月只要求至少一筆合法資料。較舊列計數略過，coverage 以最近成熟月份為基準、換月期間固定分母；拒絕保留前版，非 0；不捏造缺月。 |
 | `fundamentals/tw.json` | fundamentals.yml:74-85 → atlas/scripts/build_fundamentals_tw.py:268-270,393-451,727-831 | P | MOPS/OpenAPI schema 與季別檢查，分季/來源 store 合併、預算/拒絕停止，保留舊季，無成功依 run 結果失敗。 |
 | `fundamentals/us-sec.json` | fundamentals.yml:88-92 → atlas/scripts/build_fundamentals_sec.py:81,223-251,567-607 | P* | SEC frame 欄位、CIK/period/value；拒絕空及低於前版 50%（force 例外）；可能仍有大幅但未達50%衰退，保留既有門檻。 |
 | `fundamentals/tw-finmind.json` | fundamentals.yml:95-101 → atlas/scripts/build_fundamentals_tw_finmind.py:274-289,942-1067 | P | 讀取 store schema、逐股逐季合併、budget/429/resume/連續失敗；部分更新是預期，不能用整體刷新率當 gate。 |

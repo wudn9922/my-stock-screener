@@ -336,13 +336,15 @@ test('Taiwan monthly revenue filters retain their URL and chips', async ({ page 
   await mockSite(page, { report, fundamentals: true });
   const rows = (yoy: number) => ['2026-08', '2026-09', '2026-10'].map(month => ({ month, revenue: 1000000, priorMonthRevenue: 1000000, priorYearRevenue: 1000000, reported: true, mom: 0, yoy }));
   await page.route('**/my-stock-screener/report/tw-monthly-revenue.json', route => route.fulfill({ json: {
-    version: 1, unit: 'TWD', asOf: '2026-10', generatedAt: '2026-11-29', items: {
+    version: 1, unit: 'TWD', asOf: '2026-10', generatedAt: '2026-11-29',
+    coverage: { month: '2026-10', reported: 2, expected: 10 }, items: {
       '2330.TW': { rows: rows(10), yoy3: 10 }, '1101.TW': { rows: rows(9), yoy3: 9 },
     },
   } }));
   await page.goto('./?page=screener&group=tw_g1');
   await page.getByRole('button', { name: /篩選條件/ }).click();
   const sheet = page.getByRole('dialog', { name: '篩選條件' });
+  await expect(sheet.getByRole('region', { name: '台股月營收' })).toContainText('10 月營收公布中（2/10 家）');
   await sheet.getByRole('textbox', { name: '月營收年增率門檻', exact: true }).fill('10');
   await sheet.getByRole('textbox', { name: '三月累計營收年增率門檻' }).fill('10');
   if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {

@@ -50,27 +50,40 @@ def amount(value, *, optional=False):
     return number
 
 
-def parse_source(rows, suffix):
+def dated_rows(rows, suffix):
     require(isinstance(rows, list) and rows, LABEL, f"{suffix} empty or invalid response")
-    result = {}
-    months = set()
+    result = []
     for row in rows:
         require(isinstance(row, dict), LABEL, f"{suffix} invalid row")
+        result.append((official_month(row.get("資料年月")), row))
+    return result
+
+
+def parse_source(rows, suffix, *, as_of=None):
+    dated = dated_rows(rows, suffix)
+    latest = as_of or max(month for month, _ in dated)
+    cutoff = month_offset(latest, -1)
+    result = {}
+    ignored = 0
+    for month, row in dated:
+        if month < cutoff:
+            ignored += 1
+            continue
         code = str(row.get("公司代號", "")).strip()
         symbol = f"{code}.{suffix}"
         require(SYMBOL.fullmatch(symbol), LABEL, f"invalid company {symbol!r}")
-        require(symbol not in result, LABEL, f"duplicate company {symbol}")
-        month = official_month(row.get("資料年月"))
-        months.add(month)
-        result[symbol] = {
+        by_symbol = result.setdefault(month, {})
+        require(symbol not in by_symbol, LABEL, f"duplicate company {symbol} in {month}")
+        by_symbol[symbol] = {
             "month": month,
             "revenue": amount(row.get("營業收入-當月營收")),
             "priorMonthRevenue": amount(row.get("營業收入-上月營收"), optional=True),
             "priorYearRevenue": amount(row.get("營業收入-去年當月營收"), optional=True),
             "reported": True,
         }
-    require(len(months) == 1, LABEL, f"{suffix} mixed report months")
-    return months.pop(), result
+    print(f"{LABEL} {suffix}: ignored {ignored} rows older than {cutoff}")
+    require(result, LABEL, f"{suffix} no valid rows in latest two months")
+    return result
 
 
 def growth(current, prior):
@@ -108,29 +121,51 @@ def read_previous(previous):
 
 def build(sources, previous=None, *, now=None):
     old_month, items = read_previous(previous)
-    parsed = {suffix: parse_source(sources.get(suffix), suffix) for suffix in SOURCES}
-    months = {month for month, _ in parsed.values()}
-    require(len(months) == 1, LABEL, "TWSE and TPEx report months differ")
-    as_of = months.pop()
+    as_of = max(month for suffix in SOURCES
+                for month, _ in dated_rows(sources.get(suffix), suffix))
     now = now or datetime.now(timezone.utc)
     require(as_of <= now.strftime("%Y-%m") and (old_month is None or as_of >= old_month),
             LABEL, "future or regressed report month")
-    for suffix, (_, rows) in parsed.items():
-        prior = {symbol for symbol, history in items.items()
-                 if symbol.endswith("." + suffix) and old_month in history
-                 and history[old_month]["reported"]}
-        retain_keys(rows, prior, f"{LABEL} {suffix}", min_share=.85, anchors=ANCHORS)
-        known_anchors = {symbol for symbol in ANCHORS if symbol.endswith("." + suffix) and items.get(symbol)}
-        require(not (known_anchors - rows.keys()), LABEL, "previous anchor missing")
-        for symbol, row in rows.items():
-            history = items.setdefault(symbol, {})
-            history[as_of] = row
-            for key, offset in (("priorMonthRevenue", -1), ("priorYearRevenue", -12)):
-                value = row[key]
-                month = month_offset(as_of, offset)
-                if value is not None and (month not in history or not history[month]["reported"]):
-                    history[month] = {"month": month, "revenue": value, "reported": False,
-                                      "priorMonthRevenue": None, "priorYearRevenue": None}
+    parsed = {suffix: parse_source(sources.get(suffix), suffix, as_of=as_of) for suffix in SOURCES}
+    coverage_by_market = {}
+    for suffix, by_month in parsed.items():
+        prior_by_month = {}
+        for symbol, history in items.items():
+            if symbol.endswith("." + suffix):
+                for month, row in history.items():
+                    if row["reported"]:
+                        prior_by_month.setdefault(month, set()).add(symbol)
+        latest = max(by_month)
+        prior_latest = max(prior_by_month, default=None)
+        require(prior_latest is None or latest >= prior_latest, LABEL, f"{suffix} regressed report month")
+        # Old-month rows naturally disappear as the same companies report the new month.
+        # Only compare the latest month in this market against that SAME month's prior reporters.
+        retain_keys(by_month[latest], prior_by_month.get(latest, set()),
+                    f"{LABEL} {suffix} {latest}", min_share=.85, anchors=ANCHORS)
+        prior_coverage = (previous or {}).get("coverageByMarket", {}).get(suffix, {})
+        expected = prior_coverage.get("expected")
+        if not isinstance(expected, int) or isinstance(expected, bool) or expected < 1:
+            # Legacy snapshot: latest actual report cohort. Cold start has no known full baseline.
+            expected = (len(prior_by_month[prior_latest]) if prior_latest else
+                        len(set().union(*(set(rows) for rows in by_month.values()))))
+        elif as_of != old_month:
+            # Freeze the denominator through the reporting window; carry the last mature
+            # cohort forward rather than using a newly started, incomplete month's count.
+            old_count = len(prior_by_month.get(old_month, set()))
+            if old_count >= .85 * expected:
+                expected = old_count
+        reported = len(by_month.get(as_of, {}))
+        coverage_by_market[suffix] = {"month": as_of, "reported": reported, "expected": expected}
+        for report_month, rows in sorted(by_month.items()):
+            for symbol, row in rows.items():
+                history = items.setdefault(symbol, {})
+                history[report_month] = row
+                for key, offset in (("priorMonthRevenue", -1), ("priorYearRevenue", -12)):
+                    value = row[key]
+                    month = month_offset(report_month, offset)
+                    if value is not None and (month not in history or not history[month]["reported"]):
+                        history[month] = {"month": month, "revenue": value, "reported": False,
+                                          "priorMonthRevenue": None, "priorYearRevenue": None}
     start = month_offset(as_of, -23)
     output = {}
     for symbol, history in items.items():
@@ -152,8 +187,12 @@ def build(sources, previous=None, *, now=None):
                           sum(row["priorYearRevenue"] for row in recent))
         if rows:
             output[symbol] = {"rows": rows, "yoy3": yoy3}
+    coverage = {"month": as_of,
+                "reported": sum(c["reported"] for c in coverage_by_market.values()),
+                "expected": sum(c["expected"] for c in coverage_by_market.values())}
     return {"version": 1, "unit": "TWD", "asOf": as_of,
-            "generatedAt": now.isoformat(), "items": output}
+            "generatedAt": now.isoformat(), "coverage": coverage,
+            "coverageByMarket": coverage_by_market, "items": output}
 
 
 def run(output=OUTPUT, fetch=None):

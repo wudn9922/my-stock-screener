@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMonthlyRevenue, monthlyYoYs } from '../src/report/monthlyRevenue';
+import { parseMonthlyRevenue, monthlyYoYs, monthlyRevenueCoverageNotice } from '../src/report/monthlyRevenue';
 import { applyFilters, parseFilters, serializeFilters, activeChips, removeFilter } from '../src/pages/screenerFilters';
 import { groupItemSchema } from '../src/report/schema';
 
@@ -16,6 +16,27 @@ describe('monthly revenue', () => {
     expect(monthlyYoYs(file, '2330.TW', 3)).toEqual([10, null, 10]);
     expect(parseMonthlyRevenue({ ...fixture, items: { '2330.TW': { rows: [row('2026-10', 10), row('2026-10', 11)], yoy3: null } } })).toBeNull();
     expect(parseMonthlyRevenue({ ...fixture, items: { '2330.TW': { rows: [{ ...row('2026-10', 10), revenue: -1 }], yoy3: null } } })).toBeNull();
+  });
+  it('isolates invalid symbols and rows without losing valid siblings', () => {
+    const file = parseMonthlyRevenue({ ...fixture, items: {
+      ...fixture.items,
+      '1101.TW': { rows: [row('2026-11', 10)], yoy3: null },
+      'bad-symbol': fixture.items['2330.TW'],
+      '9999.TWO': { rows: [{ ...row('2026-10', 10), revenue: -1 }], yoy3: null },
+      '9998.TWO': { rows: [row('2026-10', 10), row('2026-10', 10)], yoy3: null },
+    } });
+    expect(Object.keys(file!.items)).toEqual(['2330.TW', '2317.TW']);
+    expect(monthlyYoYs(file, '1101.TW', 1)).toEqual([null]);
+  });
+  it('shows reporting coverage and treats an unreported month as missing', () => {
+    const file = parseMonthlyRevenue({ ...fixture, coverage: { month: '2026-10', reported: 30, expected: 100 },
+      items: { ...fixture.items, '1101.TW': { rows: [row('2026-09', 9)], yoy3: null } } })!;
+    expect(monthlyRevenueCoverageNotice(file)).toBe('10 月營收公布中（30/100 家）');
+    expect(monthlyRevenueCoverageNotice({ ...file, coverage: { month: '2026-10', reported: 85, expected: 100 } })).toBeNull();
+    expect(monthlyYoYs(file, '1101.TW', 1)).toEqual([null]);
+    const context = { market: 'TW' as const, monthlyRevenue: file };
+    expect(applyFilters(items, parseFilters('mrev:1:10'), context).map(i => i.symbol)).toEqual(['2330.TW', '2317.TW']);
+    expect(applyFilters(items, parseFilters('mrev:1:10;nd:keep'), context).map(i => i.symbol)).toEqual(['2330.TW', '2317.TW', '1101.TW']);
   });
   it('round trips, filters at inclusive boundaries and preserves missing policy', () => {
     const filters = parseFilters('mrev:3:10;mrev3:10;nd:keep');

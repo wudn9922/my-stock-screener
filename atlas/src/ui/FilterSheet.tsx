@@ -60,6 +60,7 @@ export interface FilterSheetProps {
   countFor: (state: FilterState) => number;
   growth: GrowthFile | null | undefined;
   growthLoading: boolean;
+  monthlyRevenueNotice?: string | null;
   /** How many of the group's rows have the data a growth condition needs (the rest are excluded, or kept with `nd:keep`). */
   coverage: (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => { covered: number; total: number };
   /** The draft uses a fundamental condition: load the growth file. */
@@ -78,10 +79,11 @@ function Hint({ children, title = '說明' }: { children: ReactNode; title?: str
   return <details className="fs-details fs-help"><summary>{title}</summary><div className="fs-hint">{children}</div></details>;
 }
 
-function Section({ title, hint, unavailable, children }: { title: string; hint?: ReactNode; unavailable?: string | null; children: ReactNode }) {
+function Section({ title, hint, unavailable, notice, children }: { title: string; hint?: ReactNode; unavailable?: string | null; notice?: string | null; children: ReactNode }) {
   return (
     <section className={`fs-section ${unavailable ? 'is-unavailable' : ''}`} aria-label={title}>
       <h3 className="fs-section-title">{title}</h3>
+      {notice && <p className="fs-hint fs-coverage">{notice}</p>}
       {unavailable ? <p className="fs-unavailable">{unavailable}</p> : children}
       {hint && !unavailable && <Hint title={`${title}說明`}>{hint}</Hint>}
     </section>
@@ -971,7 +973,7 @@ export function FilterSheet(props: FilterSheetProps) {
             {perInvalid && <p id="fs-per-error" className="fs-unavailable" role="alert">請輸入 0～100（最多一位小數），下限不可大於上限。</p>}
             <p className="fs-hint">上下限皆包含；留白表示不限。歷史太短畫不出河流、虧損或目前沒有可用 EPS 的股票不會入選。</p>
           </Section>
-          <Section title="台股月營收" unavailable={market === 'US' ? '美股不適用' : availability.mrev && availability.mrev3 ? availability.mrev : null} hint="最近 N 個月的已知年增率須全部達標；至少有一半月份有資料才判定，否則依資料不足設定。三月累計以三個連續月份的營收總額對去年同期總額。">
+          <Section title="台股月營收" notice={market === 'TW' ? props.monthlyRevenueNotice : null} unavailable={market === 'US' ? '美股不適用' : availability.mrev && availability.mrev3 ? availability.mrev : null} hint="最近 N 個月的已知年增率須全部達標；至少有一半月份有資料才判定，否則依資料不足設定。三月累計以三個連續月份的營收總額對去年同期總額。">
             {!availability.mrev && <div className="fs-block">
               <label>最近月份數 <select aria-label="月營收月份數" value={monthlyCount} onChange={event => {
                 const months = Number(event.target.value);
