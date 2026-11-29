@@ -82,8 +82,8 @@ export function TimeChart({
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef(new Map<string, ISeriesApi<SeriesType>>());
-  const countRef = useRef<HTMLOutputElement>(null);
-  const hoverOutput = useRef<HTMLOutputElement>(null);
+  const countRef = useRef<HTMLSpanElement>(null);
+  const hoverOutput = useRef<HTMLSpanElement>(null);
   const pointsRef = useRef(0);
   const scaleRef = useRef({ leftScale, rightScale });
   scaleRef.current = { leftScale, rightScale };
@@ -228,9 +228,9 @@ export function TimeChart({
       <button type="button" aria-label="縮小圖表" onClick={() => changeZoom(1.5)}>−</button>
       <button type="button" aria-label="放大圖表" onClick={() => changeZoom(2 / 3)}>＋</button>
       <button type="button" onClick={() => { chartRef.current?.timeScale().fitContent(); if (countRef.current) countRef.current.textContent = String(pointsRef.current); }}>重設</button>
-      <output ref={countRef} aria-label="顯示資料點數">—</output><span>點</span>
+      <span ref={countRef} aria-label="顯示資料點數">—</span><span>點</span>
     </div>
     {plot}
-    <output ref={hoverOutput} className="time-chart-hover" aria-label="十字線數值" />
+    {!onHover && <span ref={hoverOutput} className="time-chart-hover" aria-label="十字線數值" />}
   </div>;
 }
