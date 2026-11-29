@@ -152,7 +152,6 @@ def classify_missing_q4(document, symbol):
             for matches in q123
         )
         ambiguous_period = len(annual_matches) > 1 or any(len(matches) > 1 for matches in q123)
-        q123_eps_complete = len(q123_indices) == 3 and not q123_eps_missing
 
         annual_shares = value(annual, "dilutedShares", annual_index) if annual_index is not None else None
         q123_shares = [value(quarterly, "dilutedShares", q_index) for q_index in q123_indices]

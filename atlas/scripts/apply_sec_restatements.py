@@ -253,7 +253,6 @@ def apply_batch(report, report_dir, cache_dir, now, workers=1, write=False, base
     else:
         with ProcessPoolExecutor(max_workers=workers) as pool:
             prepared = list(pool.map(prepare_one, jobs))
-    originals = {key: original for key, original, _, _ in prepared}
     proposals = {key: document for key, _, document, _ in prepared}
     output, growth_changes = rebuild_growth(report_dir, proposals, now)
     actual = [c for key, raw, document, _ in prepared for c in preview.document_changes(json.loads(raw), document)[0]]

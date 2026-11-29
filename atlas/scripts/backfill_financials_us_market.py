@@ -28,7 +28,6 @@ import re
 import sys
 import tempfile
 import time
-import shutil
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -842,7 +841,7 @@ def initialize(args: argparse.Namespace, client: CachedSecClient, progress_path:
     atomic_json(args.snapshot, snapshot)
     try:
         ticker_map = client.ticker_map()
-    except SECForbidden as error:
+    except SECForbidden:
         progress = {
             "version": 1,
             "createdAt": utc_now(),
