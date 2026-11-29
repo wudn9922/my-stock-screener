@@ -1,3 +1,5 @@
+- Screener average turnover and financial quality gates: offline boundary, reasons and 390px WebKit regression; no independent review.
+
 ## 2026-11-28 Holdings principal
 Primary self-review; no independent sign-off. Principal, storage/sync and 390px WebKit tests added; CI and screenshot evidence in PR (local checkout unavailable).
 

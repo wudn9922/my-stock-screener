@@ -12,6 +12,7 @@ import {
   NO_GROWTH_ROWS_REASON,
   VOLUME_PRESETS,
   activeChips,
+  amountThresholdOf,
   ambushPreset,
   applyFilters,
   countFilters,
@@ -31,7 +32,7 @@ import {
 import { filterAndSortItems, metricPill, rowMetricPills } from '../src/pages/screenerItems';
 import { parseUniverse } from '../src/report/universe';
 import { groupItemSchema, type GroupItem } from '../src/report/schema';
-import { parseGrowthFile } from '../src/fundamentals/GrowthProvider';
+import { parseReportGrowth, parseGrowthFile } from '../src/fundamentals/GrowthProvider';
 import { parseRoute, serializeRoute } from '../src/app/routes';
 
 const universe = parseUniverse(JSON.parse(readFileSync('tests/fixtures/screener/universe.json', 'utf8')));
@@ -629,5 +630,37 @@ describe('「潛伏」 preset', () => {
     // The preset object is not shared state: removing a condition never changes the next preset.
     expect(ambushPreset('TW').filters.tr).toEqual(['slope', 'near20']);
     expect(preset.filters.tr).toEqual(['slope', 'near20']);
+  });
+});
+
+
+describe('turnover and financial quality gates', () => {
+  it('round-trips local currency and independent quality tokens without changing old defaults', () => {
+    expect(serializeFilters(state('fqeps:1;fq:good;amt:1000000'))).toBe('amt:1000000;fq:good;fqeps:1');
+    expect(amountThresholdOf('1.000001')).toBe(1000001);
+    expect(amountThresholdOf('0')).toBeNull();
+    expect(amountThresholdOf('1.0000001')).toBeUndefined();
+    for (const value of ['0', '-1', '1.5', 'Infinity', '10:20']) expect(state('amt:' + value).amt).toBeUndefined();
+    expect(state('fq:bad').fq).toBeUndefined();
+    expect(activeChips(state('amt:1000000'), undefined, 'TW')[0]?.label).toContain('1 百萬元');
+    expect(activeChips(state('amt:1000000'), undefined, 'US')[0]?.label).toContain('1 百萬美元');
+  });
+  it('uses actual turnover, inclusive bounds and skips groups without the metric', () => {
+    const rows = [item('A', { turnover20: 999999 }), item('B', { turnover20: 1000000 }), item('C', { turnover20: null })];
+    const filters = state('amt:1000000');
+    expect(applyFilters(rows, filters, { market: 'US' }).map(row => row.symbol)).toEqual(['B']);
+    expect(applyFilters([rows[2]!], filters, { market: 'US' })).toEqual([rows[2]]);
+    expect(activeChips(filters, filterAvailability([rows[2]!], { market: 'US' }))[0]?.unavailable).toBeTruthy();
+  });
+  it('keeps unknown quality, checks the four latest mask bits and skips a wholly unknown group', () => {
+    const rows = ['A', 'B', 'C', 'D', 'E'].map(symbol => item(symbol, null));
+    const growth = parseReportGrowth({ version: 1, fields: ['symbol','lv','gQ'],
+      rows: [['A','good',0], ['B','partial',8], ['C','limited',0], ['D',null,0], ['E','good',16]] })!;
+    const ctx = { market: 'US' as const, growth };
+    expect(applyFilters(rows, state('fq:partial'), ctx).map(row => row.symbol)).toEqual(['A','B','D','E']);
+    expect(applyFilters(rows, state('fq:good;fqeps:1'), ctx).map(row => row.symbol)).toEqual(['A','D','E']);
+    expect(applyFilters(rows, state('fqeps:1'), ctx).map(row => row.symbol)).toEqual(['A','C','D','E']);
+    expect(filterAvailability([rows[3]!], ctx).fq).toBeTruthy();
+    expect(applyFilters([rows[3]!], state('fq:good'), ctx)).toEqual([rows[3]]);
   });
 });

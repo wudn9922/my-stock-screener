@@ -325,3 +325,31 @@ test('unavailable full-market data with a moving-average filter never loops para
   await page.getByRole('combobox', { name: '排序' }).selectOption('loss');
   expect(parameterReads).toBe(0);
 });
+
+
+test('turnover and financial quality conditions apply and survive a reload', async ({ page }, info) => {
+  await mockSite(page, { report: buildReport(20), fundamentals: true });
+  const growth = screenerFixtures.growth() as { fields: string[]; rows: unknown[][] };
+  const qualityIndex = growth.fields.indexOf('lv');
+  for (const row of growth.rows) if (qualityIndex >= 0) row[qualityIndex] = 'good';
+  await page.route('**/report/growth.json', route => route.fulfill({json:growth}));
+  await page.goto('./?page=screener&group=universe-us');
+  await page.getByRole('button', { name: /篩選條件/ }).click();
+  const sheet = page.getByRole('dialog', {name:'篩選條件'});
+  await sheet.getByRole('textbox', {name:'自訂20日平均成交金額下限（百萬美元）'}).fill('1');
+  await sheet.getByRole('group',{name:'財報品質門檻'}).getByRole('button',{name:'只留良好'}).click();
+  await sheet.getByRole('switch',{name:'排除近4季低信心 EPS'}).check();
+  if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
+    await sheet.getByRole('group',{name:'財報品質門檻'}).scrollIntoViewIfNeeded();
+    await page.screenshot({path:info.outputPath('screener-quality-390.png'),scale:'css'});
+  }
+  await sheet.getByRole('button',{name:/^套用/}).click();
+  const chips = page.getByRole('group',{name:'已套用的篩選條件'});
+  await expect(chips).toContainText('20 日均額 ≥1 百萬美元');
+  await expect(chips).toContainText('財報品質：只留良好');
+  await expect(chips).toContainText('排除近4季低信心 EPS');
+  expect(new URL(page.url()).searchParams.get('f')).toBe('amt:1000000;fq:good;fqeps:1');
+  await page.reload();
+  await expect(chips).toContainText('財報品質：只留良好');
+  await expect(chips.getByRole('button',{name:/移除條件/})).toHaveCount(3);
+});

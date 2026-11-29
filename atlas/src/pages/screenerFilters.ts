@@ -17,6 +17,9 @@ import { peRiverPercentile, type PeRiverFile } from '../fundamentals/peRiverRank
  *   rs3 / rs1: 3-month / 1-month relative return vs the market's benchmark index > N%
  * - vr: volume vs the previous session ≥ N (today ÷ yesterday)
  * - vol: 20-session average volume ≥ N (canonical integer shares; Taiwan input/display uses lots)
+ * - amt:N: mean of close × volume over 20 complete sessions ≥ N (integer local currency; input in millions).
+ * - fq:partial excludes limited; fq:good keeps good and unknown; fqeps:1 excludes recent four low-confidence EPS slots.
+ *   Unknown financial quality is kept; unavailable group-wide data leaves the condition unapplied.
  * - atr:N: ATR% ≤ N (Wilder ATR14 ÷ close × 100, inclusive); rng:N: 20-day range width ≤ N% ((20-bar highest high −
  *   lowest low) ÷ lowest low × 100, inclusive). N is a positive number; stocks without the value are excluded, and a
  *   file without the column leaves the condition unapplied (「未套用」).
@@ -114,6 +117,9 @@ export interface FilterState {
   vr: number | null;
   /** Minimum 20-session average volume in shares; null means no volume threshold. */
   vol: number | null;
+  amt?: number | null;
+  fq?: 'partial' | 'good' | null;
+  fqeps?: boolean;
   /** ATR% ≤ N (metrics.atrPct); optional for saved conditions, null/absent means unrestricted. */
   atr?: number | null;
   /** 20-day range width ≤ N% (metrics.range20); optional for saved conditions, null/absent means unrestricted. */
@@ -164,6 +170,23 @@ export const EMPTY_FILTERS: FilterState = Object.freeze({
 /** Volume-vs-previous-day thresholds offered by the filter sheet (a link may carry any other positive number). */
 export const VOLUME_PRESETS: readonly number[] = [1.1, 1.2, 1.5];
 export const SHARE_VOLUME_PRESETS: readonly number[] = [100_000, 500_000, 1_000_000, 5_000_000, 10_000_000];
+export const AMOUNT_PRESETS: readonly number[] = [1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000];
+export const amountUnit = (market: 'TW' | 'US') => market === 'TW' ? '百萬元' : '百萬美元';
+export function amountThresholdOf(text: string): number | null | undefined {
+  const input = text.trim();
+  if (!input) return null;
+  if (!/^\d+(?:\.\d{1,6})?$/.test(input)) return undefined;
+  const [whole, decimal = ''] = input.split('.');
+  const amount = Number(whole + decimal.padEnd(6, '0'));
+  return Number.isSafeInteger(amount) ? amount || null : undefined;
+}
+export function formatAmount(value: number | null | undefined, market: 'TW' | 'US'): string {
+  return value == null || !Number.isFinite(value) ? '未提供' : `${(value / 1_000_000).toLocaleString('zh-TW', { maximumFractionDigits: 6 })} ${amountUnit(market)}`;
+}
+export const qualityLabel = (quality: GrowthRecord['quality'] | undefined): string =>
+  quality === 'good' ? '良好' : quality === 'partial' ? '部分缺漏' : quality === 'limited' ? '有限' : '未知（保留）';
+export const recentExcludedEps = (record: GrowthRecord | null | undefined): number =>
+  (record?.reportedExcludedEpsQ ?? record?.excludedEpsQ ?? 0) & 0b1111;
 /** Parse display units without floating-point multiplication (e.g. 1.001 lots = exactly 1,001 shares). */
 export function volumeThresholdOf(text: string, market: 'TW' | 'US'): number | null | undefined {
   const input = text.trim();
@@ -297,7 +320,13 @@ export function parseFilters(value: string | null | undefined): FilterState {
     } else if (key === 'vol') {
       const vol = parts.length === 1 ? number(parts[0]) : null;
       state.vol = vol !== null && Number.isSafeInteger(vol) && vol > 0 ? vol : null;
-    } else if (key === 'atr' || key === 'rng') {
+    } else if (key === 'amt') {
+      const amt = parts.length === 1 ? number(parts[0]) : null;
+      if (amt !== null && Number.isSafeInteger(amt) && amt > 0) state.amt = amt;
+    } else if (key === 'fq' && parts.length === 1) {
+      if (parts[0] === 'partial' || parts[0] === 'good') state.fq = parts[0];
+    } else if (key === 'fqeps' && parts.length === 1 && parts[0] === '1') state.fqeps = true;
+    else if (key === 'atr' || key === 'rng') {
       const bound = parts.length === 1 ? number(parts[0]) : null;
       if (bound !== null && bound > 0) state[key] = bound;
     } else if (key === 'pe' && parts.length === 2) {
@@ -341,6 +370,9 @@ export function serializeFilters(state: FilterState): string {
   if (state.rs1 !== null) tokens.push(`rs1:${formatNumber(state.rs1)}`);
   if (state.vr !== null) tokens.push(`vr:${formatNumber(state.vr)}`);
   if (state.vol !== null) tokens.push(`vol:${state.vol}`);
+  if (state.amt != null) tokens.push(`amt:${state.amt}`);
+  if (state.fq) tokens.push(`fq:${state.fq}`);
+  if (state.fqeps) tokens.push('fqeps:1');
   if (state.atr != null) tokens.push(`atr:${formatNumber(state.atr)}`);
   if (state.rng != null) tokens.push(`rng:${formatNumber(state.rng)}`);
   if (state.pe) tokens.push(`pe:${formatRangeParam(state.pe)}`);
@@ -535,8 +567,8 @@ export function accelCoverage(items: readonly GroupItem[], growth: GrowthFile | 
 
 // ---------------------------------------------------------- availability
 
-export type FilterKey = 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'atr' | 'rng' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY';
-export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'atr', 'rng', 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY'];
+export type FilterKey = 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'amt' | 'fq' | 'fqeps' | 'atr' | 'rng' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY';
+export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'amt', 'fq', 'fqeps', 'atr', 'rng', 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY'];
 /** SMA distances are no longer a filter, but the trend flags still need them; their availability is tracked too. */
 export type TrendMaKey = 'ma20' | 'ma50' | 'ma200';
 
@@ -596,6 +628,9 @@ export function filterAvailability(items: readonly GroupItem[], context: FilterC
     rs1: reason(any((item) => item.metrics?.rs21)),
     vr: reason(any((item) => item.metrics?.volVsPrev)),
     vol: any((item) => item.metrics?.volumeAvg20) ? null : '此群組沒有近 20 日平均成交量資料（需完整 20 個交易日）',
+    amt: any((item) => item.metrics?.turnover20) ? null : '此群組沒有完整 20 日平均成交金額資料',
+    fq: fundamentals(record => record.quality !== null),
+    fqeps: fundamentals(record => record.quality !== null || recentExcludedEps(record) !== 0),
     atr: reason(any((item) => item.metrics?.atrPct)),
     rng: reason(any((item) => item.metrics?.range20)),
     pe: context.pe === undefined ? '本益比資料載入中…' : context.pe === null ? '本益比資料尚未產生或暫時無法取得' : null,
@@ -656,6 +691,7 @@ const TREND_TESTS: Record<TrendFlag, (item: GroupItem) => boolean> = {
  */
 export function applyFilters(items: readonly GroupItem[], state: FilterState, context: FilterContext): GroupItem[] {
   const dateSensitive = state.vol !== null || state.vr !== null
+    || (state.amt != null && items.some(item => item.metrics?.turnover20 != null))
     || state.rs !== null || state.rs1 !== null || state.rs3 !== null;
   if (context.asOf && dateSensitive) items = items.filter(item => item.asOf === context.asOf);
   const available = filterAvailability(items, context);
@@ -677,7 +713,13 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
   if (state.pe) tests.push(item => item.status !== 'failed' && inRange(screenerPeValue(context.pe?.[item.symbol]), state.pe!));
   // Same rule as P/E: a missing river file or a stock without a current river position is excluded, never kept.
   if (state.per) tests.push(item => item.status !== 'failed' && inRange(peRiverPercentile(context.peRiver, item.symbol), state.per!));
+  if (state.amt != null && !available.amt) tests.push(item => (item.metrics?.turnover20 ?? -Infinity) >= state.amt!);
   const record = (item: GroupItem) => growthRecordFor(item, context.growth);
+  if (state.fq && !available.fq) tests.push(item => {
+    const quality = record(item)?.quality;
+    return quality == null || (state.fq === 'good' ? quality === 'good' : quality !== 'limited');
+  });
+  if (state.fqeps && !available.fqeps) tests.push(item => recentExcludedEps(record(item)) === 0);
   if (eps && !available.eps)
     tests.push((item) => {
       const r = record(item);
@@ -787,6 +829,9 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
     chips.push({ id: 'rs1', key: 'rs1', label: state.rs1 === 0 ? '1月強於大盤' : `1月相對強弱 >${signed(state.rs1)}%` });
   if (state.vr !== null) chips.push({ id: 'vr', key: 'vr', label: `量比 ≥${formatNumber(state.vr)}` });
   if (state.vol !== null) chips.push({ id: 'vol', key: 'vol', label: `20 日均量 ≥${formatMarketVolume(state.vol, market)}` });
+  if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
+  if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：只留良好' : '財報品質：排除有限' });
+  if (state.fqeps) chips.push({ id: 'fqeps', key: 'fqeps', label: '排除近4季低信心 EPS' });
   if (state.atr != null) chips.push({ id: 'atr', key: 'atr', label: `ATR% ≤${formatNumber(state.atr)}` });
   if (state.rng != null) chips.push({ id: 'rng', key: 'rng', label: `20 日區間寬度 ≤${formatNumber(state.rng)}%` });
   if (state.pe) chips.push({ id: 'pe', key: 'pe', label: `本益比 ${formatPeRange(state.pe)}` });
@@ -830,6 +875,8 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
     } else next[id] = null;
   } else if (id === 'chg' || id === 'ema20' || id === 'epss' || id === 'pe' || id === 'per') next[id] = null;
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol' || id === 'atr' || id === 'rng') next[id] = null;
+  else if (id === 'amt' || id === 'fq') next[id] = null;
+  else if (id === 'fqeps') next.fqeps = false;
   else if (id === 'accel') next.accel = false;
   else if (id === 'accelY') next.accelY = false;
   else if (id === 'turn') next.turn = true;
@@ -838,7 +885,7 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
 
 /** True when the state needs the growth data. */
 export function needsGrowth(state: FilterState): boolean {
-  return !!(state.eps || state.rev || state.epsY || state.revY || state.epss !== null || state.accel || state.accelY || state.extraGates?.length);
+  return !!(state.eps || state.rev || state.epsY || state.revY || state.epss !== null || state.accel || state.accelY || state.extraGates?.length || state.fq || state.fqeps);
 }
 
 function hasEpsCondition(state: FilterState): boolean {
