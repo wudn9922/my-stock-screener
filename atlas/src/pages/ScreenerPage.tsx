@@ -85,6 +85,7 @@ import '../ui/screener-status.css';
 import { EarningsBadge } from '../ui/EarningsBadge';
 import { createWatchlist } from '../watchlists/model';
 import { watchlistStore } from '../watchlists/store';
+import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import '../ui/research.css';
 import { StockChartList } from '../ui/StockChartList';
 import { useStockParameters } from '../cloud/useStockParameters';
@@ -983,6 +984,7 @@ export default function ScreenerPage({ report, reload, navigate, openChart, grou
           )}
         </div>
       </div>
+      <CloudRestoreNotice />
       <ReportGate report={report} reload={reload}>
         {(data) => <ScreenerView report={data} group={group} f={f} navigate={navigate} openChart={openChart} />}
       </ReportGate>
