@@ -14,7 +14,6 @@ import subprocess
 from urllib.request import Request, urlopen
 
 import exchange_calendars as xcals
-import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "late", "stale", "missing")

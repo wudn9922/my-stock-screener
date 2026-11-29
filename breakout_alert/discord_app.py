@@ -300,7 +300,7 @@ def discord_interactions():
             message
         ), 200
 
-    except Exception as exc:
+    except Exception:
         logger.exception(
             "量比快取查詢失敗：%s",
             ticker

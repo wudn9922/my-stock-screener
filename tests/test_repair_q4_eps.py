@@ -14,7 +14,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from datetime import date
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")

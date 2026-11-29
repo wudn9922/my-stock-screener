@@ -23,7 +23,7 @@ import argparse
 import os
 import sys
 import time
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import tw_capital_reductions as cap
 import tw_splits as splits

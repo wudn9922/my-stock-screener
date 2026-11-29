@@ -1,6 +1,5 @@
 """Candle provenance, source quality, retention and publication contracts."""
 
-import copy
 import hashlib
 import json
 import os

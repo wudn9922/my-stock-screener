@@ -1,6 +1,5 @@
 """python -m pytest tests -q"""
 import json
-from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
