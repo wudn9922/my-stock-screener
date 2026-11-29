@@ -1,6 +1,5 @@
 """Offline coverage gate and daily LINE / publication failure propagation."""
 from copy import deepcopy
-from datetime import datetime
 import json
 import os
 from pathlib import Path

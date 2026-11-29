@@ -4,7 +4,7 @@ Permanent CSVs retain every existing date, including quarantined evidence. Reade
 use usable_frame(); writers validate fresh inputs before merging with retained rows.
 """
 from contextlib import contextmanager
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timezone
 from functools import lru_cache
 import csv
 import io
@@ -22,7 +22,8 @@ import pandas as pd
 
 import alpaca_bars
 
-from scripts.kline_journal import dump_journal, fact, merge_logs, prune_main_journal
+from scripts.kline_journal import dump_journal, fact, prune_main_journal
+from scripts.kline_journal import merge_logs  # noqa: F401 - documented public compatibility export
 
 ROOT = Path(__file__).resolve().parent
 LOG_PATH = Path(os.environ.get("KLINE_CORRECTIONS_LOG", ROOT / "docs/report/kline-corrections.json"))

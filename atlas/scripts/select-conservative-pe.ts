@@ -21,7 +21,7 @@ try {
     }
   }
 } catch {
-  // Optional public directory; the existing SEC issuer lookup remains a fallback.
+  // Optional public directory; the offline SEC segment cache remains a fallback.
 }
 
 const input: unknown = JSON.parse(readFileSync(0, 'utf8'));

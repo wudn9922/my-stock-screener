@@ -15,7 +15,6 @@ sys.path.insert(0, str(ROOT / "atlas/scripts"))
 sys.path.insert(0, str(ROOT))
 
 from scripts.output_guard import OutputRejected, finite, retain_count, retain_keys, unique_keys
-import build_growth as growth
 import build_valuation_us as valuation
 import build_industry_rotation as rotation
 from test_growth import document, y

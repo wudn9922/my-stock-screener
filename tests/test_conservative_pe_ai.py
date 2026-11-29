@@ -602,21 +602,155 @@ class InputTests(unittest.TestCase):
         self.assertEqual(m.operating_segments(source.encode(), "2025-12-31", "TWD"), {})
 
     def test_sec_uses_the_actual_report_date_of_a_month_end_normalized_fiscal_year(self):
-        sec = m.SecSegments(Mock(), "test contact")
-        sec.get = Mock(side_effect=[
-            response(payload={"0": {"ticker": "AAPL", "cik_str": 320193, "title": "Apple Inc."}}),
-            response(payload={"filings": {"recent": {"form": ["10-K", "10-K"],
-                "reportDate": ["2026-06-30", "2025-09-27"],
-                "accessionNumber": ["0000320193-26-000026", "0000320193-25-000026"],
-                "primaryDocument": ["aapl-20260630.htm", "aapl-20250927.htm"],
-                "filingDate": ["2026-08-26", "2025-10-05"]}}}),
-            Mock(content=b"official filing"),
-        ])
         baseline = dict(BASELINE, end="2025-09-30", annualEnd="2025-09-30")
-        with patch.object(m, "operating_segments", return_value=SEGMENTS["facts"]) as operating:
-            result = sec.segments(dict(PUBLIC, symbol="AAPL", baseline=baseline), NOW.date())
+        company = dict(PUBLIC, symbol="AAPL", baseline=baseline)
+        row = cached_row(periodEnd="2025-09-27", filed="2025-10-05")
+        with TemporaryDirectory() as directory, patch.object(requests.Session, "get", side_effect=AssertionError("network")) as get:
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"AAPL": row})
+            sec = m.SecSegments(path)
+            result = sec.segments(company, NOW.date())
             self.assertEqual(result["periodEnd"], "2025-09-27")
-            operating.assert_called_once_with(b"official filing", "2025-09-27", "USD")
+            self.assertEqual(result["facts"], SEGMENTS["facts"])
+            prompt, _ = m.build_prompt(company, NEWS, result)
+            self.assertIn("Segment operating income", prompt)
+            self.assertIn(row["url"], prompt)
+            self.assertEqual(sec.company_name(dict(company, companyName=None)), "Apple Inc.")
+            self.assertEqual(sec.company_name(company), PUBLIC["companyName"])
+            self.assertIsNone(sec.segments(dict(company, market="TW"), NOW.date()))
+            get.assert_not_called()
+
+    def test_cache_ignores_bad_rows_and_stale_or_mismatched_periods(self):
+        bad_rows = [
+            cached_row(facts={"bad": 0}), cached_row(facts={"bad": 1.01}),
+            cached_row(facts={"bad": True}), cached_row(facts={"bad": float("nan")}),
+            cached_row(facts={"bad": "0.5"}), cached_row(facts=[]),
+            cached_row(url="https://www.sec.gov/Archives/edgar/data/999/2025.htm"),
+            cached_row(url="https://www.sec.gov.evil.test/Archives/edgar/data/320193/2025.htm"),
+            cached_row(filed="2026-12-01"), cached_row(periodEnd="2025-12-20"),
+            cached_row(facts={}), cached_row(periodEnd="2024-12-31", filed="2025-02-05"),
+        ]
+        with TemporaryDirectory() as directory, patch.object(requests.Session, "get", side_effect=AssertionError("network")):
+            path = Path(directory) / "segments.json"
+            for bad in bad_rows:
+                with self.subTest(row=bad):
+                    write_cache(path, {"TEST": bad, "GOOD": cached_row()})
+                    sec = m.SecSegments(path)
+                    self.assertIsNone(sec.segments(PUBLIC, NOW.date()))
+                    self.assertIsNotNone(sec.segments(dict(PUBLIC, symbol="GOOD"), NOW.date()))
+            old = cached_row(periodEnd="2024-12-31", filed="2025-02-05")
+            write_cache(path, {"TEST": old})
+            company = dict(PUBLIC, baseline=dict(BASELINE, annualEnd="2024-12-31", end="2024-12-31"))
+            self.assertIsNone(m.SecSegments(path).segments(company, NOW.date()))
+            path.write_text("{broken", encoding="utf-8")
+            self.assertIsNone(m.SecSegments(path).segments(PUBLIC, NOW.date()))
+            path.unlink()
+            self.assertIsNone(m.SecSegments(path).segments(PUBLIC, NOW.date()))
+
+    def test_parser_only_consolidated_is_not_segment_evidence(self):
+        self.assertEqual(m.operating_segments(IXBRL_TOTAL, "2025-12-31", "USD"), {})
+
+    def test_offline_coverage_counts_only_us_attempts(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"TEST": cached_row()})
+            companies = [PUBLIC, dict(PUBLIC, symbol="OTHER"), dict(PUBLIC, market="TW")]
+            self.assertEqual(m.segment_coverage(companies, m.SecSegments(path), NOW.date()),
+                             "US stocks attempted with usable segment data: 1/2")
+
+
+def cached_row(**changes):
+    row = dict(cik=320193, name="Apple Inc.", accession="0000320193-25-000026",
+               url="https://www.sec.gov/Archives/edgar/data/320193/000032019325000026/aapl.htm",
+               filed="2026-02-05", periodEnd="2025-12-31", facts=SEGMENTS["facts"])
+    return dict(row, **changes)
+
+
+def write_cache(path, rows):
+    path.write_text(json.dumps(dict(version=1, rows=rows)), encoding="utf-8")
+
+
+IXBRL_TOTAL = b'''<html><xbrli:unit id="u"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+<xbrli:context id="t"><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:context>
+<ix:nonFraction name="us-gaap:OperatingIncomeLoss" contextRef="t" unitRef="u" scale="6">100</ix:nonFraction></html>'''
+
+
+class SegmentBuilderTests(unittest.TestCase):
+    @staticmethod
+    def builder():
+        from scripts import build_us_segments
+        return build_us_segments
+
+    @staticmethod
+    def submissions(accession="0000320193-25-000026"):
+        return json.dumps({"name": "Apple Inc.", "filings": {"recent": {
+            "form": ["10-Q", "10-K", "10-K"], "reportDate": ["2026-03-31", "2024-12-31", "2025-12-31"],
+            "filingDate": ["2026-05-01", "2025-02-05", "2026-02-05"],
+            "accessionNumber": ["0000320193-26-000001", "0000320193-24-000001", accession],
+            "primaryDocument": ["q.htm", "old.htm", "aapl.htm"]}}}).encode()
+
+    def test_ciks_use_field_positions_and_normalized_symbols(self):
+        builder = self.builder()
+        self.assertEqual(builder.cik_map({"fields": ["cik", "symbol"], "rows": [
+            [320193, "AAPL"], ["0000001234", "BRK.B"], [None, "BAD"], ["x", "OTHER"]]}),
+            {"AAPL": 320193, "BRK-B": 1234})
+
+    def test_same_accession_skips_document_even_with_no_facts(self):
+        builder = self.builder()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "segments.json"
+            client = Mock()
+            client.get.side_effect = [self.submissions(), IXBRL_TOTAL, self.submissions()]
+            selected = {"AAPL": dict(PUBLIC, symbol="AAPL")}
+            self.assertEqual(builder.refresh(selected, {"AAPL": 320193}, path, client, NOW), 0)
+            data = json.loads(path.read_text())
+            self.assertEqual(data["rows"]["AAPL"]["facts"], {})
+            self.assertTrue(data["rows"]["AAPL"]["reason"])
+            self.assertEqual(data["rows"]["AAPL"]["periodEnd"], "2025-12-31")
+            self.assertEqual(data["rows"]["AAPL"]["name"], "Apple Inc.")
+            self.assertEqual(builder.refresh(selected, {"AAPL": 320193}, path, client, NOW), 0)
+            self.assertEqual(client.get.call_count, 3)
+            self.assertEqual(client.get.call_args_list[0].args[0],
+                             "https://data.sec.gov/submissions/CIK0000320193.json")
+            self.assertEqual(client.get.call_args_list[1].args[0], cached_row()["url"])
+            self.assertEqual(client.get.call_args_list[2].args[0], client.get.call_args_list[0].args[0])
+
+    def test_new_accession_refreshes_and_block_keeps_old_and_completed_rows(self):
+        builder = self.builder()
+        for status in (403, 429):
+            with self.subTest(status=status), TemporaryDirectory() as directory:
+                path = Path(directory) / "segments.json"
+                old = cached_row()
+                write_cache(path, {"AAA": old, "BBB": old})
+                session = Mock()
+                replies = []
+                for code, body in [(200, self.submissions("0000320193-26-000026")), (200, IXBRL_TOTAL),
+                                   (200, self.submissions("0000320193-26-000027")), (status, b"")]:
+                    response = Mock(status_code=code)
+                    response.iter_content.return_value = [body]
+                    manager = Mock()
+                    manager.__enter__ = Mock(return_value=response)
+                    manager.__exit__ = Mock(return_value=False)
+                    replies.append(manager)
+                session.get.side_effect = replies
+                client = builder.Client(session, "fixture agent", 90, clock=lambda: 1, sleep=Mock())
+                selected = {symbol: dict(PUBLIC, symbol=symbol) for symbol in ("AAA", "BBB", "CCC")}
+                with patch("builtins.print") as log:
+                    self.assertEqual(builder.refresh(selected, dict.fromkeys(selected, 320193), path, client, NOW), 2)
+                rows = json.loads(path.read_text())["rows"]
+                self.assertEqual(rows["AAA"]["accession"], "0000320193-26-000026")
+                self.assertEqual(rows["BBB"], old)
+                self.assertNotIn("CCC", rows)
+                self.assertEqual(session.get.call_count, 4)
+                self.assertTrue(any(f"SEC HTTP {status}" in str(call) for call in log.call_args_list))
+
+    def test_budget_stops_before_request(self):
+        builder = self.builder()
+        session = Mock()
+        client = builder.Client(session, "fixture agent", 1, clock=Mock(side_effect=[0, 2, 2]))
+        with self.assertRaises(builder.StopFetch):
+            client.get("https://data.sec.gov/submissions/CIK0000320193.json")
+        session.get.assert_not_called()
 
 
 if __name__ == "__main__":

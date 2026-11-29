@@ -1,5 +1,4 @@
 """Offline fixtures; no price download or production writes."""
-from datetime import date
 import json
 from pathlib import Path
 import sys

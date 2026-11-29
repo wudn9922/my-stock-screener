@@ -12,6 +12,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/build_conservative_pe.py'
+      - 'scripts/build_us_segments.py'
+      - 'atlas/scripts/seed_financials_sec.py'
       - 'config/conservative-pe-providers.json'
       - 'atlas/src/ui/financials/ConservativePeAiPanel.tsx'
       - 'atlas/e2e-site/financials.spec.ts'
@@ -92,7 +94,6 @@ jobs:
         id: analyze
         run: python -u scripts/build_conservative_pe.py --selector /tmp/conservative-pe-selector.mjs --mode "$ANALYSIS_MODE"
         env:
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

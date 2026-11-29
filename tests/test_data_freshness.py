@@ -1,6 +1,6 @@
 """Offline, exchange-calendar-shaped fixtures. No production workflows or APIs."""
 import copy
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta
 import importlib.util
 import os
 from pathlib import Path

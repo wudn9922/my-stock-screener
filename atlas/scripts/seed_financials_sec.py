@@ -115,7 +115,6 @@ from build_financials import (
     SAME_PERIOD_DAYS,
     SEC_CHECKED_KEY,
     SOURCE_MIXED,
-    SPLIT_MATCH,
     VERSION,
     adjust_splits,
     adr_eps_factor,
@@ -125,7 +124,6 @@ from build_financials import (
     clean_value,
     dedupe,
     days_between,
-    effective,
     eps_inconsistent,
     financials_key,
     finite_number,
@@ -1920,9 +1918,9 @@ def scale_sec_to_adr(values, factor):
     EPS × factor and the diluted share count ÷ factor, so EPS and count stay consistent (NI ÷ count = EPS).
     In place.
     """
-    for field in ("epsBasic", "epsDiluted"):
-        if values.get(field) is not None:
-            values[field] = clean_value(values[field] * factor)
+    for eps_field in ("epsBasic", "epsDiluted"):
+        if values.get(eps_field) is not None:
+            values[eps_field] = clean_value(values[eps_field] * factor)
     if values.get("dilutedShares") is not None:
         values["dilutedShares"] = clean_value(values["dilutedShares"] / factor)
 

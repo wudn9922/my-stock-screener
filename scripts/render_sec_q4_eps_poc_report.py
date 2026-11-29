@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -609,7 +608,7 @@ def make_report(results, sample):
         evidence = f"`{r['accession']}` / {r['filing_date']}" if r.get("accession") else "—"
         lines.append(f"| {r['ticker']} | FY{r['fy']} / Q{r['local_fq']} | {r['local_q4_end']} | {r.get('sec_report_end') or '無同 FY 年報列'} | {evidence} | {r['status']} |")
     lines += [
-        "", f"TDW transition-period gap：本地 FY2017 Q4 為 2017-03-31；SEC 2019 10-K 的比較季度表明列 ‘Nine Month Transition Period Ended December 31, 2017’（[accession 0001564590-20-008191](https://www.sec.gov/Archives/edgar/data/98222/000156459020008191/tdw-10k_20191231.htm)）。本地沒有 2017-12-31 的 Q4 row，這項過渡期間缺口與上表的 16 個同 FY confirmed mismatch 分開記錄。",
+        "", "TDW transition-period gap：本地 FY2017 Q4 為 2017-03-31；SEC 2019 10-K 的比較季度表明列 ‘Nine Month Transition Period Ended December 31, 2017’（[accession 0001564590-20-008191](https://www.sec.gov/Archives/edgar/data/98222/000156459020008191/tdw-10k_20191231.htm)）。本地沒有 2017-12-31 的 Q4 row，這項過渡期間缺口與上表的 16 個同 FY confirmed mismatch 分開記錄。",
         "", f"確認期末不一致 {results['fiscal_period_mismatches']['confirmed_count']} 列；另 {results['fiscal_period_mismatches']['unmatched_count']} 列需要對應或等待同 FY 年報。所有 listed rows 留待獨立 financial-period 修正 PR。", "",
         "## 未解決原因", "",
         "| 原因 | 期別 | 說明 |", "|---|---|---|",
