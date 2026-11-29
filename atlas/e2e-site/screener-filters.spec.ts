@@ -338,7 +338,8 @@ test('turnover and financial quality conditions apply and survive a reload', asy
   const sheet = page.getByRole('dialog', {name:'篩選條件'});
   await sheet.getByRole('textbox', {name:'自訂20日平均成交金額下限（百萬美元）'}).fill('1');
   await sheet.getByRole('group',{name:'財報品質門檻'}).getByRole('button',{name:'只留良好'}).click();
-  await sheet.getByRole('switch',{name:'排除近4季低信心 EPS'}).check();
+  await sheet.locator('label.fs-switch').filter({ has: page.getByRole('switch', { name: '排除近4季低信心 EPS' }) }).click();
+  await expect(sheet.getByRole('switch', { name: '排除近4季低信心 EPS' })).toBeChecked();
   if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
     await sheet.getByRole('group',{name:'財報品質門檻'}).scrollIntoViewIfNeeded();
     await page.screenshot({path:info.outputPath('screener-quality-390.png'),scale:'css'});
