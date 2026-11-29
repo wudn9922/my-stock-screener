@@ -58,7 +58,8 @@ export const scenarioSchema = z.object({
   provider: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
   model: z.string().min(1),
   news: z.array(z.object({ url: https, date, title: z.string().min(1).max(300) })).min(1).max(20),
-  segment: z.object({ url: https, date, periodEnd: date, metric: z.literal('operating-income'),
+  segment: z.object({ url: https, date, periodEnd: date,
+    metric: z.enum(['operating-income', 'pre-tax-income', 'net-income', 'issuer-reported-profit']),
     excerpt: z.string().min(1).max(2000), maxRatio: z.number().positive().max(1) }).nullable(),
 }).strict().refine(value => {
   const generatedDay = new Date(value.generatedAt).toISOString().slice(0, 10);
