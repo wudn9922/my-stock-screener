@@ -1,12 +1,10 @@
 """Run: python -m unittest discover -s tests -p 'test_margin_temperature.py' -v"""
 import csv
 import json
-import math
 import sys
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
-from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -166,7 +164,7 @@ class MarginTemperatureTests(unittest.TestCase):
         self.assertEqual(routes, ['marginTrading/MI_MARGN', 'TAIEX/MI_5MINS_HIST'])
 
     def test_catch_up_fills_missed_sessions_and_tolerates_unpublished_today(self):
-        import shutil, tempfile
+        import tempfile
         from unittest.mock import patch
         def roc(day):
             return f"{day.year - 1911}/{day.month:02d}/{day.day:02d}"

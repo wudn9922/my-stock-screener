@@ -93,7 +93,7 @@ class MethodBStrictSubgroupTests(unittest.TestCase):
 
     def test_floor_normalized_error_passes_and_only_null_is_filled(self):
         document = synthetic_document()
-        q4_2021 = document["quarterly"]["end"].index("2021-12-31")
+        document["quarterly"]["end"].index("2021-12-31")  # Require the fixture period to exist.
         counts, errors = audit.validate_method_b(document)
         self.assertEqual(counts["eligible_compared"], 4)
         self.assertAlmostEqual(float(errors[3]), 0.01)

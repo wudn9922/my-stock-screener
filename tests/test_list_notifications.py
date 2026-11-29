@@ -3,7 +3,6 @@
 import os
 import sys
 import unittest
-from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -129,8 +128,6 @@ class StoreSettingsTest(unittest.TestCase):
             self.assertTrue(self.store(response)[0].get_list_notification_settings().all_lists)
 
     def test_custom_ma_enables_a_watchlist_whose_own_switch_is_off(self):
-        from breakout_alert import supabase_store
-
         definition = {"id": LIST_ID, "name": "觀察", "market": "US", "kind": "manual", "symbols": ["NVDA"],
                       "maList": [20], "monitorBreakouts": False}
         store, _ = self.store([{"id": LIST_ID, "line_user_id": "U" + "0" * 32, "definition": definition}])
