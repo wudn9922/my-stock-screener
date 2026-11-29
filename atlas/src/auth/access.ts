@@ -98,6 +98,8 @@ export class AccessController {
       const grant = envelope.data;
       if (!response.ok || !envelope.ok || !grant || grant.userId !== candidate.userId || typeof grant.isAdmin !== 'boolean' || !['none', 'device', 'cloud'].includes(grant.storageMode ?? '') || typeof grant.revision !== 'string')
         throw new Error('無法確認儲存授權，目前操作僅暫存。');
+      // A non-identifying hint only; never use it to restore an authorization grant.
+      try { globalThis.localStorage.setItem('atlas-had-account', '1'); } catch { /* Storage can be disabled. */ }
       return this.publish({ ready: true, userId: grant.userId, isAdmin: grant.isAdmin, storageMode: grant.storageMode as StorageMode, revision: grant.revision, error: null }, true);
     } catch (error) {
       if (request !== this.request) return this.snapshot;
