@@ -1,3 +1,6 @@
+## 2026-11-30 Cloud watchlist recovery
+Primary self-review; additive restore, account-scoped discovery, malformed rows and desktop/mobile E2E coverage added. Local full checkout unavailable; CI pending.
+
 ## 2026-11-29 Official Taiwan annual EPS
 Primary self-review. Tested historical Q4 retention and YoY, offline EPS updates and idempotence, and conservative P/E eligibility against public snapshots.
 
