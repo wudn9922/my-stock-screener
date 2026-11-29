@@ -1,0 +1,79 @@
+name: Temporary Taiwan MOPS annual EPS verification
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.head_ref == 'verify/tw-fin-annual-eps'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Verify historical tables with the existing parser
+        run: |
+          PYTHONPATH=atlas/scripts python -u - <<'PY'
+          from datetime import date
+          import re
+          import time
+          import build_fundamentals_tw as tw
+
+          targets = [(season, market) for season in ("2015Q4", "2018Q4")
+                     for market in ("sii", "otc")]
+          class CapturingHttp(tw.Http):
+              def post(self, *args, **kwargs):
+                  result = super().post(*args, **kwargs)
+                  self.last_response = result
+                  return result
+
+          http = CapturingHttp()
+          original = tw.fetch_mops
+          results = {}
+          def inspected_fetch(client, season, market):
+              page = original(client, season, market)
+              _, body, content_type = client.last_response
+              parser = tw._TableParser()
+              parser.feed(tw.decode(body, content_type))
+              parser.close()
+              expected = set()
+              missing_eps_header = 0
+              for table in parser.tables:
+                  header_at = next((i for i, row in enumerate(table)
+                                    if any(tw.normalise(cell) == "公司代號" for cell in row)), None)
+                  if header_at is None:
+                      continue
+                  roles = tw.column_map(table[header_at])
+                  if roles["eps"] is None:
+                      missing_eps_header += 1
+                  index = roles["code"]
+                  for row in table[header_at + 1:]:
+                      if index < len(row):
+                          code = tw.normalise(row[index]).upper()
+                          if re.fullmatch(r"[0-9A-Z]{4,6}", code):
+                              expected.add(code)
+              missing = expected - set(page["entries"])
+              fraction = len(missing) / len(expected) if expected else 1.0
+              eps = sum(entry[1] is not None for entry in page["entries"].values())
+              print(f"MOPS_VERIFY {season} {market}: raw companies={len(expected)}, parsed={len(page['entries'])}, "
+                    f"unparsed={len(missing)} ({fraction:.2%}), EPS values={eps}, missing EPS headers={missing_eps_header}, "
+                    f"unparsed codes={sorted(missing)}")
+              if season == "2018Q4" and market == "sii":
+                  print("MOPS_VERIFY 2317 2018 EPS:", page["entries"].get("2317"))
+              results[(season, market)] = (fraction, missing_eps_header, eps, len(expected))
+              return page
+
+          tw.fetch_mops = inspected_fetch
+          tw.mops_plan = lambda *_: targets
+          store = tw.load_store(None)
+          summary = tw.run_mops(store, http, date.today(), 600, set(), time.sleep, time.monotonic, print)
+          print("MOPS_VERIFY summary:", summary)
+          assert len(results) == len(targets), "Historical MOPS requests incomplete"
+          assert all(frac <= .05 and headers == 0 and eps and expected
+                     for frac, headers, eps, expected in results.values()), "Historical MOPS format stop condition"
+          assert store["data"].get("2317", {}).get("2018Q4", [None, None])[1] is not None
+          PY
