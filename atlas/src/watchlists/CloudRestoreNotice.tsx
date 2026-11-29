@@ -1,10 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { usePageActive } from '../app/pageActivity';
+import { SCREENER_HOSTING } from '../app/HostingMode';
 import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
 import { StorageNotice } from '../auth/StorageNotice';
 import type { CloudWatchlist } from './cloud';
-import { cloudRestoreSession, cloudRowName, importCloudWatchlists, missingCloudRows } from './restore';
+import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from './restore';
 import { watchlistStore } from './store';
 
 function hadAccount() {
@@ -35,7 +36,7 @@ export function CloudRestoreNotice() {
   }, [active, enabled, userId, context, access, store]);
 
   if (!access.ready) return null;
-  if ((!userId || access.storageMode === 'none') && access.settled && hadAccount()) {
+  if (SCREENER_HOSTING && (!userId || access.storageMode === 'none') && access.settled && hadAccount()) {
     return <section className="console-card" aria-label="個人清單登入提示">
       <p>目前未登入，個人清單已隱藏；登入 LINE 後會恢復</p>
       {userId && <p className="muted">若已登入，請確認帳號的儲存授權。</p>}
@@ -44,7 +45,7 @@ export function CloudRestoreNotice() {
   }
   if (!enabled || !userId) return null;
   const rows = result?.context === context && dismissed !== userId && !cloudRestoreSession.isDismissed(userId)
-    ? missingCloudRows(result.rows, store) : [];
+    ? cloudRestoreSession.available(userId, result.rows, store) : [];
   const message = feedback?.context === context ? feedback.text : '';
   if (!rows.length && !message) return null;
   const dismiss = () => {
