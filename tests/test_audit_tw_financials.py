@@ -29,7 +29,7 @@ class AuditTests(unittest.TestCase):
         (self.root / "financials").mkdir()
         (self.root / "fundamentals").mkdir()
         self.write("fundamentals/tw.json", {
-            "version": 1, "seasons": ["2019Q4"], "data": {"2317": [[123, 0, 0]]}})
+            "version": 1, "seasons": ["2019Q4", "2021Q4"], "data": {"2317": [[123, 0, 0]]}})
         self.write("fundamentals/tw-financials-finmind.json", {
             "fetch": {"2317": ["2026-01-01", "2020Q4", "ok"]}})
         self.doc = {
