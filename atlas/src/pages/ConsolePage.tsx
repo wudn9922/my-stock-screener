@@ -24,7 +24,7 @@ import { watchlistStore } from '../watchlists/store';
 import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistSchema, type WatchlistVisit } from '../watchlists/model';
 import { refreshCloudWatchlist, type CloudWatchlist } from '../watchlists/cloud';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
-import { cloudRowName, importCloudWatchlists } from '../watchlists/restore';
+import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from '../watchlists/restore';
 import { watchlistCloudSync } from '../watchlists/sync';
 import { activeChips, needsGrowth, parseFilters } from './screenerFilters';
 import { loadUniverse, UNIVERSE_GROUP_KEYS, universeMarketOf } from '../report/universe';
@@ -399,6 +399,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                                 });
                                 if (local) store.remove(row.id);
                               }
+                              if (access.userId) cloudRestoreSession.forget(access.userId, row.id);
                               if (context === getStorageContextKey()) setLoadedCloud({ context, rows: cloudLists.filter(entry => entry.id !== row.id) });
                             });
                         }}
@@ -429,7 +430,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'parameters':
           return <ParameterConsole part="stocks" />;
         case 'lists':
-          return <><ListManager openChart={openChart} navigate={navigate} />{cloudManagement}{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
+          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
         case 'notifications':
           return <div className="console-card me-app"><PushPanel /></div>;
         case 'app':
@@ -658,6 +659,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                     if (confirm(`確定刪除清單「${selected.name}」？已連結的 Supabase 清單也會一起刪除；個股固定參數會保留。`))
                       void cloud(async () => {
                         await sync.remove(selected.id);
+                        if (access.userId) cloudRestoreSession.forget(access.userId, selected.id);
                         navigate({ page: 'watchlist' });
                         setCloudMessage('清單已刪除；個股固定參數仍保留。');
                       });
