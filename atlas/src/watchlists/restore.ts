@@ -20,10 +20,13 @@ export function missingCloudRows(rows: readonly CloudWatchlist[], store: Watchli
 export class CloudRestoreSession {
   private requests = new Map<string, Promise<CloudWatchlist[]>>();
   private dismissed = new Set<string>();
+  private excluded = new Map<string, Set<string>>();
 
   discover(access: AccessSnapshot, store: WatchlistStore): Promise<CloudWatchlist[]> {
     if (!access.ready || access.storageMode !== 'cloud' || !access.userId) return Promise.resolve([]);
     const userId = access.userId;
+    const current = accessState.getSnapshot();
+    if (current.userId !== userId || current.storageMode !== 'cloud' || !current.ready) return Promise.resolve([]);
     const previous = this.requests.get(userId);
     if (previous) return previous;
     const context = getStorageContextKey();
@@ -35,6 +38,17 @@ export class CloudRestoreSession {
     }).catch(() => []);
     this.requests.set(userId, request);
     return request;
+  }
+
+  available(userId: string, rows: readonly CloudWatchlist[], store: WatchlistStore) {
+    const excluded = this.excluded.get(userId);
+    return missingCloudRows(rows, store).filter(row => !excluded?.has(row.id));
+  }
+
+  forget(userId: string, id: string) {
+    const ids = this.excluded.get(userId) ?? new Set<string>();
+    ids.add(id);
+    this.excluded.set(userId, ids);
   }
 
   isDismissed(userId: string) { return this.dismissed.has(userId); }
@@ -74,6 +88,7 @@ export async function importCloudWatchlists(store: WatchlistStore, rows: readonl
     try {
       store.save(definition);
       restored.push(row.id);
+      cloudRestoreSession.forget(identity.userId, row.id);
     } catch {
       failed.push(cloudRowName(row));
     }
