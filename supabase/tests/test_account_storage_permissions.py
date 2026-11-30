@@ -702,7 +702,7 @@ class AccountLinksSqlTests(_PostgresFixture):
         self.assertEqual(json.loads(self.run_sql(action("account.unlinkLine", auth_b, USER)).splitlines()[-1]),
                          {"accountKey": email_key, "lineUserId": None})
         self.assertEqual(json.loads(self.run_sql(action("account.unlinkLine", auth_a, OWNER)).splitlines()[-1]), {"needsLink": True})
-        self.assertEqual(self.run_sql(f"select line_user_id from public.atlas_watchlists where value = 'legacy'"), OWNER)
+        self.assertEqual(self.run_sql("select line_user_id from public.atlas_watchlists where value = 'legacy'"), OWNER)
 
         self.run_sql(f'''
           insert into public.atlas_storage_access (line_user_id, storage_mode, updated_by)
