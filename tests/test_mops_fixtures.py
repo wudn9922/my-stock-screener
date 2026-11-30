@@ -58,10 +58,14 @@ class MopsFixturesTest(unittest.TestCase):
                 self.assertEqual(len(result["entries"]), expected["company_count"])
                 self.assertEqual(result["tables"], len(expected["report_tables"]))
                 self.assertEqual(result["kinds"], Counter(expected["parser_kinds"]))
-                for table in expected["report_tables"]:
+                company_tables, raw_codes = tw.mops_company_tables(text, 0)
+                self.assertEqual(set(result["entries"]), raw_codes)
+                for (header, _rows), table in zip(company_tables, expected["report_tables"], strict=True):
+                    self.assertEqual([tw.normalise(cell) for cell in header], table["headers"])
                     code = table["example_company"]
                     if code:
                         self.assertIn(code, result["entries"])
+                        self.assertIn(code, expected["spot_checks"])
                 for code, spot in expected["spot_checks"].items():
                     with self.subTest(code=code):
                         row = result["entries"][code]
