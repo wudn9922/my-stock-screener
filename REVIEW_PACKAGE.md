@@ -1,3 +1,3 @@
-PR1 adds verified account keys and LINE notification routing without rewriting existing owner IDs.
-Review the one-to-one link constraint, email re-verification and SQL upgrade before deployment.
+PR3 adds admin-only lookup by email or account key and documents the deployment order.
+Review Edge and SQL authorization, search results and grant selection.
 Independent review has not been recorded.

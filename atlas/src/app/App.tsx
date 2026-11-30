@@ -585,7 +585,7 @@ export function App({
             if (events.status === 'available') chart.setCorporateEvents(events.events);
           })
           .catch((error: unknown) => {
-            if (live) setEventsStatus(isMarketLoginRequired(error) ? '公司事件：登入 LINE 後可查看' : '公司事件：來源暫時無法使用');
+            if (live) setEventsStatus(isMarketLoginRequired(error) ? '公司事件：登入後可查看' : '公司事件：來源暫時無法使用');
           });
       })
       .catch((e) => {

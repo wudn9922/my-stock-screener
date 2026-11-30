@@ -1,13 +1,13 @@
 # Atlas 帳號隔離與儲存授權
 
-本次程式以 PR 交付，不合併、不操作正式資料庫。正式生效需要部署下述 SQL 與兩個 Edge Functions，再發布前端；只發布前端會安全降為暫存，管理功能尚不能使用。
+登入、帳號 key、LINE 連結與最新部署順序見 [Atlas 登入與帳號部署](ATLAS_ACCOUNT_LOGIN.md)。本頁說明儲存模式、授權與舊版資料匯入。
 
 ## 使用者的保存方式
 
 | 模式 | 分組、均線、清單、畫線與偏好 | Supabase 個人資料 | GitHub 個人資料 |
 | --- | --- | --- | --- |
 | 未登入／不保存 `none` | 僅本頁記憶體；重新整理清除 | 不讀寫 | 不寫入 |
-| 本人裝置 `device` | 以 LINE 帳號分開保存在該瀏覽器 | 不讀寫 | 不寫入 |
+| 本人裝置 `device` | 以帳號 key 分開保存在該瀏覽器 | 不讀寫 | 不寫入 |
 | 雲端 `cloud` | 同樣使用帳號獨立裝置空間；啟用既有同步 | 只讀寫本人資料 | 不寫入其他使用者的資料 |
 
 沒有授權紀錄的帳號預設 `none`，開頁不會自動登記帳號、分組或清單。現有管理員預設 `cloud`，可將自己改為 `device`；這樣個人研究資料也只放在自己的手機／電腦。公開的行情、財報、K 線和原有管理員日報維持既有公開發布流程；他人的分組／均線不能改寫該公開報告。
@@ -18,9 +18,9 @@
 
 ## 管理方式
 
-1. 管理員在 LINE 開啟 Atlas →「參數控制台與自選清單」→「管理員」。此入口必須通過伺服器的管理員驗證才顯示。
-2. 使用者在同一控制台的儲存說明查看自己的 LINE 帳號 ID，將完整 `U` 開頭 ID 提供給管理員。系統不建立訪客名冊，也不自動蒐集帳號。
-3. 管理員填入 ID、辨識名稱，選擇「不保存」「只保存在本人裝置」或「允許 Supabase 雲端保存」，按「設定此帳號權限」。可從名單再次編輯。
+1. 管理員登入 Atlas →「我的」→「管理員」。此入口必須通過伺服器的管理員驗證才顯示。
+2. 使用者可從儲存說明取得完整帳號 key。管理員可用信箱或帳號 key 搜尋，原有 LINE 帳號也可直接填入完整 key。
+3. 管理員填入帳號 key、辨識名稱，選擇「不保存」「只保存在本人裝置」或「允許 Supabase 雲端保存」，按「設定此帳號權限」。可從名單再次編輯。
 4. 使用者重新整理或回到前景會重新取得授權；開著的頁面最多每 60 秒重新檢查一次。權限來源失敗或登入過期時，停止保存並顯示暫存說明。
 
 即使管理員選擇裝置模式，**授權名單本身**仍保存在 Supabase 的小型權限表（最多 2,000 筆、名稱最多 80 字）。這是伺服器拒絕未授權寫入所需的管理資料，不包含那些人的研究設定。
@@ -32,8 +32,8 @@
 新版命名範例：
 
 ```text
-localStorage: atlas-account-screener:<LINE_ID>:<device|cloud>:<原設定鍵>
-IndexedDB:   atlas-terminal-screener:account:<LINE_ID>:<device|cloud>
+localStorage: atlas-account-screener:<ACCOUNT_KEY>:<device|cloud>:<原設定鍵>
+IndexedDB:   atlas-terminal-screener:account:<ACCOUNT_KEY>:<device|cloud>
 ```
 
 行情快取與財報快取也加入同樣的帳號／模式命名。換帳號、撤銷或改變授權版本會換掉整個工作區，取消舊請求，拒絕舊佇列寫入。A 帳號的延遲回應不能顯示到 B 帳號。不同模式各自保存，避免切成 cloud 時意外自動上傳 device 資料。
@@ -42,7 +42,7 @@ IndexedDB:   atlas-terminal-screener:account:<LINE_ID>:<device|cloud>
 
 ### 一鍵匯入這台裝置的舊版資料
 
-1. 用 LINE 開啟同一瀏覽器的新版 Atlas，等待伺服器驗證帳號，並確認管理員已授權 `device` 或 `cloud`。訪客、未授權帳號及 `none` 模式不檢查舊資料，也不顯示匯入入口。
+1. 在同一瀏覽器登入 Atlas，等待伺服器驗證帳號，並確認管理員已授權 `device` 或 `cloud`。訪客、未授權帳號及 `none` 模式不檢查舊資料，也不顯示匯入入口。
 2. 控制台與個股 K 線頁會顯示「這台裝置有舊版資料（畫線 N、指標 N、清單 N…），要匯入到你的帳號嗎？」及資料數量。按「匯入」才會複製；按「暫時不要」不會複製。
 3. 匯入沿用既有設定的格式驗證與舊版遷移，將資料合併到**目前帳號與目前保存模式**的空間。已有的帳號資料優先：缺少的項目加入；同一識別碼且內容不同時保留帳號版本，並回報衝突數量。這個操作與原本會整份取代的設定檔匯入不同。
 4. `device` 只在本機保存；`cloud` 透過既有同步及伺服器權限檢查上傳可同步項目，不會繞過帳號驗證或保存授權。
@@ -66,9 +66,9 @@ IndexedDB:   atlas-terminal-screener:account:<LINE_ID>:<device|cloud>
 
 切換模式、撤銷或授權失敗都不刪除既有資料。清除瀏覽器資料或換手機會失去 device 資料。此 PR 不進行任何正式資料刪除、批次搬移或自動資料認領。
 
-## 正式部署（合併前保留人工步驟）
+## 初次安裝儲存授權
 
-需要 Supabase 專案管理權限；本次環境沒有正式部署憑證，以下未執行。
+以下適用於首次部署儲存授權的專案。既有專案更新登入及搜尋時，沿用現有授權並依 [帳號部署順序](ATLAS_ACCOUNT_LOGIN.md) 操作。
 
 1. 備份資料庫並確認 `groups`、`stocks`、`chart_drawings`、`atlas_watchlists`、`breakout_alert_state` 的帳號欄位為 `line_user_id`。如有不同，先調整 migration；檢查失敗會整筆交易回滾。
 2. 核對現有管理員為 `Ua0037dbd5037b64fc76804c60520ad76`。若正式 `ADMIN_LINE_USER_ID` 有覆寫，必須同步修改 SQL 的 `atlas_storage_owner_id()`，Edge Functions、Actions `vars.ADMIN_LINE_USER_ID` 和 Cloud Run 的環境變數也須一致。不能只改瀏覽器。
@@ -80,9 +80,9 @@ IndexedDB:   atlas-terminal-screener:account:<LINE_ID>:<device|cloud>
    supabase functions deploy chart-drawings --project-ref bxhqpfeberqbtxymghyt --no-verify-jwt
    ```
 
-   兩個函式都要連同 `_shared/storageAccess.ts` 部署；它們自行向 LINE 驗證 ID token，並非信任客戶端傳來的帳號或 admin 欄位。沿用既有 LINE Channel、Supabase server secrets；不要將 service-role key 放進前端或 Git。
+   兩個函式都要連同 `_shared/storageAccess.ts` 部署；它們透過伺服器驗證身分，再依帳號 key 判斷授權。沿用既有 LINE Channel、Supabase server secrets；不要將 service-role key 放進前端或 Git。
 5. 保留既有 `ATLAS_FIXED_PARAMETERS_ENABLED` 與自選清單部署條件，將新的 policy 檢查一併部署到既有 Cloud Run／排程消費端。確認 `Dockerfile.discord-query` 包含新增的 policy helper。尚未更新的服務也會被 SQL 寫入觸發器攔截，但必須更新才能正確拒絕私人讀取。
-6. 經 PR 審核後，才按原有流程合併、執行 Atlas 建置與 Pages 發布。本次不代為合併或發布。
+6. 經 PR 審核後依原有流程合併，執行 Atlas 建置與 Pages 發布。
 
 正式驗收：
 
@@ -98,4 +98,4 @@ IndexedDB:   atlas-terminal-screener:account:<LINE_ID>:<device|cloud>
 
 ## 本次驗證
 
-離線測試涵蓋實際 Edge handler、資料庫觸發器、帳號換頁、延遲回應、撤銷、過期 token、裝置命名、訪客零寫入與排程公開資料隔離。瀏覽器測試包含桌面 Chromium、iPhone 尺寸 Chromium 和 iPhone WebKit；使用測試身份與合成行情，不能代表真實 LINE／Safari 裝置及正式 Supabase 已完成驗收。最終執行數字見 PR 與 `atlas/REVIEW_PACKAGE.md`。
+離線測試涵蓋實際 Edge handler、資料庫觸發器、帳號換頁、延遲回應、撤銷、過期 token、裝置命名、訪客零寫入與排程公開資料隔離。瀏覽器測試包含桌面 Chromium、iPhone 尺寸 Chromium 和 iPhone WebKit；使用測試身份與合成行情，不能代表真實 LINE／Safari 裝置及正式 Supabase 已完成驗收。最終執行數字見 PR 與 `REVIEW_PACKAGE.md`。

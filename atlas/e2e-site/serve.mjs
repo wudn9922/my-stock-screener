@@ -15,6 +15,7 @@ execFileSync(process.execPath, [resolve(root, 'node_modules/vite/bin/vite.js'), 
     ...process.env,
     VITE_STATIC_HOSTING: '1',
     VITE_PUBLIC_BASE: base,
+    ...(process.env.ATLAS_EMAIL_AUTH_TESTS === '1' ? { VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_atlas_otp_fixture' } : {}),
     VITE_MARKET_PROXY_URL: 'https://edge.test/functions/v1/market-chart',
     // Public test key (RFC 8291 example); enables the 手機通知 panel in site tests.
     VITE_WEB_PUSH_PUBLIC_KEY: 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8',

@@ -89,3 +89,27 @@ a.line-launch-link { margin: 6px 0; text-decoration: none; }
   .storage-policy-account .remember-device input { width: 20px; height: 20px; accent-color: var(--accent); }
   .storage-policy-account .pwa-login-actions .help-disclosure { flex: none; min-width: 0; margin: -8px 0; }
 }
+
+.email-code-form, .email-account-details {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.email-code-form { width: 100%; }
+.email-code-form label {
+  display: grid;
+  gap: 4px;
+}
+.email-code-form input {
+  width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.email-code-form button, .email-account-details button { min-height: 44px; }
+.email-account-address { overflow-wrap: anywhere; }
+.email-account-details h2 { margin: 0; font-size: 1.15rem; }
