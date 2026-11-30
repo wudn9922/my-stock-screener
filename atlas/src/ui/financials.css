@@ -593,6 +593,21 @@
 .fin-table-card {
   overflow: hidden;
 }
+.fin-table-scroll-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 7px 12px;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.fin-table-scroll-hint svg {
+  flex-shrink: 0;
+}
 .fin-table-scroll {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;

@@ -1,5 +1,6 @@
 import { userStorage } from '../../auth/storage';
-import { useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight } from 'lucide-react';
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import type { MetricResult } from '../../fundamentals/financialMetrics';
 import { RESTATED_EPS_HELP, type EpsDisplayBasis } from '../../fundamentals/epsBasis';
@@ -46,6 +47,21 @@ const adjustedTitle = (result: MetricResult): string | undefined =>
 export function StatementTable({ history, view, epsBasis = 'restated' }: { history: FinancialHistory; view: FinancialsView; epsBasis?: EpsDisplayBasis }) {
   const [statement, setStatement] = useState<StatementId>('income');
   const [showYoy, setShowYoy] = useState<boolean>(readShowYoy);
+  const [hasOverflow, setHasOverflow] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const scrollHintId = useId();
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const table = tableRef.current;
+    if (!scroller || !table) return;
+    const measure = () => setHasOverflow(scroller.clientWidth > 0 && scroller.scrollWidth > scroller.clientWidth + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    observer.observe(table);
+    measure();
+    return () => observer.disconnect();
+  }, []);
   const onShowYoy = (next: boolean) => {
     setShowYoy(next);
     writeShowYoy(next);
@@ -77,8 +93,12 @@ export function StatementTable({ history, view, epsBasis = 'restated' }: { histo
           顯示年增率
         </button>
       </div>
-      <div className="table-scroll fin-table-scroll" tabIndex={0} aria-label={`${title}數字表，可左右捲動`}>
-        <table className="fin-table">
+      {hasOverflow && <p id={scrollHintId} className="fin-table-scroll-hint">
+        <ArrowLeftRight size={16} aria-hidden="true" />
+        左右滑動查看其他{quarterly ? '季度' : '年度'}
+      </p>}
+      <div ref={scrollRef} className="table-scroll fin-table-scroll" role="region" tabIndex={0} aria-label={`${title}數字表，可左右捲動`} aria-describedby={hasOverflow ? scrollHintId : undefined}>
+        <table ref={tableRef} className="fin-table">
           <thead>
             <tr>
               <th scope="col" className="fin-sticky">
