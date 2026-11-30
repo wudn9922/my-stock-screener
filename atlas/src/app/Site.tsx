@@ -127,7 +127,14 @@ export function Site() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const preferences = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get);
-  const [chartRequest, setChartRequest] = useState<ChartRequest | null>(null);
+  // The kept chart workspace must see the request in the same render that reactivates it.
+  // Otherwise it can write the previous stock to the URL before the new request is applied.
+  const chartRequest = useMemo<ChartRequest | null>(
+    () => route.page === 'chart' && route.symbol
+      ? { id: navId, symbol: route.symbol, timeframe: route.tf, source: navSource }
+      : null,
+    [navId, navSource, route],
+  );
   // 「K線｜價量｜研究」 view of the chart page. Opening a stock shows K線 unless the financials tabs asked for a view.
   const [stockView, setStockView] = useState<StockView>('chart');
   const pendingView = useRef<StockView | null>(null);
@@ -139,13 +146,11 @@ export function Site() {
   useEffect(() => {
     if (route.page !== 'watchlist') watchlistActionsRequest.consume();
   }, [route.page]);
-  // A navigation that names a symbol becomes one chart request (URL syncs never repeat it).
+  // Only a new navigation can reset the chart view.
   useEffect(() => {
     if (route.page !== 'chart' || !route.symbol) return;
-    setChartRequest({ id: navId, symbol: route.symbol, timeframe: route.tf, source: navSource });
     setStockView(pendingView.current ?? 'chart');
     pendingView.current = null;
-    // Only a new navigation id issues a request; the route is read at that moment.
   }, [navId]);
   // The shell scrolls inside <main>. Returning to a kept page puts back its scroll (same view only); any other page,
   // and another market/group/view/symbol within a page, starts at the top.

@@ -1,3 +1,6 @@
+## Notification chart reload
+Primary self-review. Added a browser regression for notification navigation from a previously opened chart and reloading the requested stock.
+
 ## 2026-11-30 Cloud watchlist recovery
 Primary self-review. Verified additive cloud restore and account isolation in targeted Vitest and the mocked recovery flow on desktop and mobile Chromium and iPhone WebKit.
 
