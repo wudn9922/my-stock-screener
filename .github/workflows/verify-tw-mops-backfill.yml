@@ -1,0 +1,30 @@
+name: Temporary MOPS backfill sample
+
+on:
+  pull_request:
+    branches: [codex/tw-financials-mops-backfill]
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore official and financial snapshots
+        run: python scripts/generated_branch.py restore
+      - name: Install the shared MOPS HTTP client
+        run: pip install --quiet requests 'curl_cffi>=0.7,<1'
+      - name: Compare saved official data with FinMind
+        run: python atlas/scripts/audit_tw_financials.py --mops-finmind docs/report/fundamentals/tw.json
+      - name: Fetch MOPS samples and report planned changes without writing
+        run: |
+          set -o pipefail
+          python -u atlas/scripts/backfill_financials_tw_mops.py --verify | tee -a "$GITHUB_STEP_SUMMARY"
