@@ -60,6 +60,17 @@ def verdicts_of(codes_seeds, mode):
 
 
 class ParseTest(unittest.TestCase):
+    def test_interest_expense_exact_origin_precedes_type_and_excludes_other_interest(self):
+        rows = [
+            tsynth.row("2024-03-31", "2330", "InterestExpense", 500, "其他費用"),
+            tsynth.row("2024-03-31", "2330", "Other", -61, " 利 息 費 用 "),
+            tsynth.row("2024-06-30", "2330", "InterestExpense", 100, ""),
+        ]
+        rows.extend(tsynth.row("2024-09-30", "2330", "InterestExpense", 999, name)
+                    for name in ("利息收入", "支付之利息", "收取之利息", "資本化利息", "租賃負債利息費用"))
+        parsed = ftw.parse_dataset("cf", rows, "2330")
+        self.assertEqual(parsed["fields"], {"2024Q1": {"interestExpense": -61}, "2024Q2": {"interestExpense": 100}})
+
     def test_three_statements_map_to_fields_with_outflows_positive(self):
         parsed, quarters = parsed_of("2330", "ytd", 7)
         pl = parsed["pl"]["2018Q2"]
@@ -101,6 +112,16 @@ class ParseTest(unittest.TestCase):
 
 
 class DerivationTest(unittest.TestCase):
+    def test_interest_expense_uses_ytd_sign_and_q4_annual_even_with_gaps(self):
+        rows = [tsynth.row(end, "2330", "InterestExpense", value, "利息費用")
+                for end, value in (("2024-03-31", 10), ("2024-06-30", 8), ("2024-12-31", 21),
+                                   ("2025-03-31", 10), ("2025-06-30", 15), ("2025-09-30", 18),
+                                   ("2025-12-31", 18), ("2026-12-31", -6))]
+        amounts = ftw.interest_periods(ftw.parse_dataset("cf", rows, "2330")["fields"])
+        self.assertEqual(amounts["annual"], {2024: 21, 2025: 18, 2026: -6})
+        self.assertEqual(amounts["quarterly"], {(2024, 1): 10, (2024, 2): -2,
+                                               (2025, 1): 10, (2025, 2): 5, (2025, 3): 3, (2025, 4): 0})
+
     def test_financial_net_revenue_can_be_negative_in_all_publication_modes(self):
         for mode, raw in [('quarter', {1: 100, 2: -30, 3: 40, 4: 50}),
                           ('ytd', {1: 100, 2: 70, 3: 110, 4: 160}),
@@ -333,6 +354,44 @@ class MergeTest(unittest.TestCase):
         annual_p, quarterly_p = ftw.periods_of(annual, quarterly)
         return annual_p, quarterly_p, flags
 
+    def test_interest_replaces_only_yahoo_and_preserves_official_cells_and_metadata(self):
+        annual = [fin.period(f"{year}-12-31", {"interestExpense": year, "revenue": 25}, source)
+                  for year, source in ((2021, "finmind"), (2022, "mops"), (2023, "sec"),
+                                       (2024, "finmind"), (2025, "yahoo"))]
+        for item in annual:
+            item["fy"] = int(item["end"][:4])
+        annual[0]["extra"]["fieldSrc"] = {"interestExpense": "yahoo", "revenue": "finmind"}
+        annual[3]["extra"]["fieldSrc"] = {"interestExpense": "mops"}
+        document = {"version": 1, "symbol": "2330.TW", "market": "TW", "currency": "TWD",
+                    "annual": fin.write_section(annual, {}, False), "quality": {"issues": ["short-history"]}}
+        original = copy.deepcopy(document)
+        fin.write_atomic(self.path(), document)
+        amounts = {"annual": dict.fromkeys(range(2021, 2026), 800)}
+        stats = {"compared": 0, "over_10pct": 0}
+        self.assertEqual(ftw.write_interest(self.out, "2330.TW", amounts, stats), "written")
+        updated = self.read()
+        self.assertEqual(updated["annual"]["values"]["interestExpense"], [800, 2022, 2023, 2024, 800])
+        self.assertEqual(updated["annual"]["fieldSrc"][0], {"interestExpense": "finmind", "revenue": "finmind"})
+        self.assertEqual(updated["annual"]["fieldSrc"][-1], {"interestExpense": "finmind"})
+        self.assertEqual(updated["annual"]["values"]["revenue"], original["annual"]["values"]["revenue"])
+        self.assertEqual(updated["quality"], original["quality"])
+        self.assertEqual(stats, {"compared": 2, "over_10pct": 2})
+        before = Path(self.path()).read_bytes()
+        self.assertEqual(ftw.write_interest(self.out, "2330.TW", amounts, stats), "unchanged")
+        self.assertEqual(Path(self.path()).read_bytes(), before)
+        updated["quality"]["issues"].append("financial-sector-format")
+        fin.write_atomic(self.path(), updated)
+        before = Path(self.path()).read_bytes()
+        self.assertEqual(ftw.write_interest(self.out, "2330.TW", {"annual": {2021: 10}}, stats), "unchanged")
+        self.assertEqual(Path(self.path()).read_bytes(), before)
+
+    def test_yahoo_update_preserves_finmind_interest_in_yahoo_period(self):
+        old = [fin.period("2025-12-31", {"interestExpense": 11, "revenue": 25}, "yahoo",
+                          {"fieldSrc": {"interestExpense": "finmind"}})]
+        incoming = [fin.period("2025-12-31", {"interestExpense": 99, "revenue": 28})]
+        updated, _ = fin.merge_section(old, incoming, "annual", TODAY.isoformat())
+        self.assertEqual(updated[0]["values"], {"interestExpense": 11, "revenue": 28})
+
     def test_finmind_wins_yahoo_fills_gaps_and_newer_quarters_are_added(self):
         self.write_yahoo_file(split={"adjusted": True, "events": [["2025-06-01", 10.0]]})
         annual, quarterly, flags = self.finmind_periods()
@@ -499,6 +558,76 @@ class RunTest(unittest.TestCase):
         store["data"][code] = {f"{year}Q4": [100, eps, 10, 1] for year, eps in figures.items()}
         path = Path(self.report, "fundamentals", "tw.json")
         path.write_text(json.dumps(ftw.tw.dump_store(store, ftw.tw.target_seasons(TODAY))), encoding="utf-8")
+
+    def interest_migration_fixture(self):
+        state = ftw.empty_state()
+        state["modes"].update(pl="ytd", cf="ytd")
+        current = ftw.fmo.open_season(TODAY)
+        for code in self.CODES[1:]:
+            age = 40 if code == "1103" else 10 if code == "1102" else 0
+            state["fetch"][code] = [(TODAY - timedelta(days=age)).isoformat(), current, "ok"]
+        tracked = ("1102", "1103", "1105", "1106", "1107", "2881")
+        for code in tracked:
+            parsed, _ = parsed_of(code, "ytd", 13, years=range(2025, 2026), finance=code == "2881")
+            annual, quarterly, flags = ftw.derive(parsed, state["modes"])
+            if code == "2881":
+                annual[2025].pop("operatingIncome", None)
+                for values in quarterly.values():
+                    values.pop("operatingIncome", None)
+            ftw.write_stock(os.path.join(self.report, "financials"), f"{code}.TW",
+                            *ftw.periods_of(annual, quarterly), flags, NOW, TODAY)
+        for code in ("1101", *tracked):
+            cf = self.answers[(ftw.DATASETS["cf"], code)]
+            cf.extend(tsynth.row(f"2025-{end}", code, "InterestExpense", q * 100, "利息費用")
+                      for q, end in tsynth.ENDS.items())
+        receipt = {"entries": [{"symbol": "1105.TW"}],
+                   "previousRuns": [{"changes": [{"symbol": "1107.TW"}]}]}
+        fin.write_atomic(os.path.join(self.report, ftw.FINANCIAL_CORRECTIONS), receipt)
+        universe_path = Path(self.report, "universe.json")
+        universe = json.loads(universe_path.read_text())
+        for row in universe["markets"]["TW"]["rows"]:
+            if row[0] == "1106.TW":
+                row[1] = "金融保險"
+        fin.write_atomic(str(universe_path), universe)
+        document = ftw.dump_state(state, NOW)
+        document.pop("interestRules")  # v1 state written before this cash-flow rule
+        fin.write_atomic(os.path.join(self.report, "fundamentals", ftw.STATE_FILE), document)
+        return {code: Path(self.file_of(f"{code}.TW")) for code in tracked}, document["fetch"]
+
+    def test_rule_upgrade_uses_remaining_budget_after_daily_updates_and_resumes_cf_only(self):
+        files, original_fetch = self.interest_migration_fixture()
+        original = {code: path.read_bytes() for code, path in files.items()}
+        budget = 3 * (ftw.request_interval("") + .5) + .6
+        result, client, logs = self.go(budget=budget)
+        self.assertEqual(result, 0)
+        self.assertEqual([(dataset, code) for dataset, code, _ in client.requests],
+                         [(dataset, "1101") for dataset in ftw.DATASETS.values()] + [(ftw.DATASETS["cf"], "1103")])
+        self.assertTrue(any("time budget" in line for line in logs))
+        self.assertEqual(self.state()["interestRules"], {"1101": ftw.RULES_VERSION, "1103": ftw.RULES_VERSION})
+        daily_annual = json.loads(Path(self.file_of("1101.TW")).read_text())["annual"]
+        index = daily_annual["fy"].index(2025)
+        self.assertEqual(daily_annual["values"]["interestExpense"][index], 400)
+        self.assertEqual(daily_annual["fieldSrc"][index]["interestExpense"], "finmind")
+        changed = json.loads(files["1103"].read_bytes())
+        self.assertEqual(changed["annual"]["values"].pop("interestExpense"), [400])
+        self.assertEqual(changed["quarterly"]["values"].pop("interestExpense"), [100] * 4)
+        for section in ("annual", "quarterly"):
+            self.assertTrue(all(fields["interestExpense"] == "finmind" for fields in changed[section].pop("fieldSrc")))
+        self.assertEqual(changed, json.loads(original["1103"]))
+        self.assertTrue(all(self.state()["fetch"][code] == info for code, info in original_fetch.items()))
+        untouched = ("1105", "1106", "1107", "2881")
+        self.assertTrue(all(files[code].read_bytes() == original[code] for code in untouched))
+
+        result, client, _ = self.go()
+        self.assertEqual(result, 0)
+        self.assertEqual([(dataset, code) for dataset, code, _ in client.requests], [(ftw.DATASETS["cf"], "1102")])
+        self.assertEqual(self.state()["interestRules"], dict.fromkeys(("1101", "1102", "1103"), ftw.RULES_VERSION))
+        before = {code: path.read_bytes() for code, path in files.items()}
+        state_bytes = Path(self.report, "fundamentals", ftw.STATE_FILE).read_bytes()
+        result, client, _ = self.go()
+        self.assertEqual((result, client.requests), (0, []))
+        self.assertEqual({code: path.read_bytes() for code, path in files.items()}, before)
+        self.assertEqual(Path(self.report, "fundamentals", ftw.STATE_FILE).read_bytes(), state_bytes)
 
     def financial_sector_record(self):
         parsed, _ = parsed_of("2881", "quarter", 7, finance=True, years=range(2015, 2020), extra=())

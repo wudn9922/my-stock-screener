@@ -592,7 +592,9 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
                         filled.append((target["end"], field))
             continue
         sources = target["extra"].get("fieldSrc") or {}
-        values = {field: value for field, value in item["values"].items() if sources.get(field) != "mops"}
+        values = {field: value for field, value in item["values"].items()
+                  if sources.get(field) != "mops"
+                  and not (field == "interestExpense" and sources.get(field) == "finmind")}
         for field in ("revenue", "netIncome"):
             old_value, new_value = target["values"].get(field), values.get(field)
             if old_value is not None and new_value is not None:

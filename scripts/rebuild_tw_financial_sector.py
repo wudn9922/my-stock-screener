@@ -35,12 +35,7 @@ def write(path, value):
 
 def cohort(report):
     universe = read(report / "universe.json")
-    fields = universe["fields"]
-    industry = fields.index("industry") if "industry" in fields else None
-    members = set()
-    for row in universe["markets"]["TW"]["rows"]:
-        if industry is not None and any(word in str(row[industry] or "") for word in ("金融", "保險", "證券")):
-            members.add(row[0])
+    members = ftw.financial_industry_symbols(universe)
     for path in (report / "financials").glob("*.json"):
         doc = read(path)
         if doc.get("market") == "TW" and "financial-sector-format" in doc.get("quality", {}).get("issues", []):
