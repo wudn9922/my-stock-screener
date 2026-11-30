@@ -1,42 +1,50 @@
-import { createClient, type Session } from '@supabase/supabase-js';
+import type { Session, SupabaseClient } from '@supabase/supabase-js';
 import { accountPost, SETTINGS_URL } from './accountCredential';
 
 const SUPABASE_URL = new URL(SETTINGS_URL).origin;
 const key = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
 export const emailAuthEnabled = !!key;
-let client: ReturnType<typeof createClient> | undefined;
+const SESSION_KEY = `sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token`;
+let clientAuth: Promise<SupabaseClient['auth']> | undefined;
 let active: Session | null = null;
 let sessionVersion = 0;
 
 function auth() {
   if (!key) throw new Error('信箱登入尚未設定。');
-  if (!client) {
-    client = createClient(SUPABASE_URL, key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
+  // Auth-js tests browser storage when it loads. A guest with no email session
+  // should only read storage until they explicitly start email authentication.
+  clientAuth ??= import('@supabase/supabase-js').then(({ createClient }) => {
+    const client = createClient(SUPABASE_URL, key, {
+      auth: { storageKey: SESSION_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+    });
     client.auth.onAuthStateChange((_event, session) => { active = session; sessionVersion++; });
-  }
-  return client.auth;
+    return client.auth;
+  }).catch(error => { clientAuth = undefined; throw error; });
+  return clientAuth;
 }
 
 export function subscribeEmailAuth(onChange: () => void) {
-  if (!emailAuthEnabled) return () => {};
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let previousUser = active?.user.id;
-  const { data: { subscription } } = auth().onAuthStateChange((event, session) => {
-    // The SDK holds its auth lock during callbacks. Leave it before refreshing access.
-    const changed = session?.user.id !== previousUser;
-    previousUser = session?.user.id;
-    if ((event === 'SIGNED_IN' && changed) || event === 'SIGNED_OUT' || event === 'USER_UPDATED') {
-      clearTimeout(timer);
-      timer = setTimeout(onChange, 0);
+  const changed = (event: StorageEvent) => {
+    if (event.storageArea === localStorage && (event.key === SESSION_KEY || event.key === null)) {
+      // Stop using the previous browser session before verifying the new one.
+      active = null;
+      sessionVersion++;
+      onChange();
     }
-  });
-  return () => { clearTimeout(timer); subscription.unsubscribe(); };
+  };
+  window.addEventListener('storage', changed);
+  return () => window.removeEventListener('storage', changed);
 }
 
 export async function emailSession() {
   if (!emailAuthEnabled) return null;
+  if (!clientAuth) {
+    try { if (!localStorage.getItem(SESSION_KEY)) return null; }
+    catch { return null; }
+  }
+  const api = await auth();
   const version = sessionVersion;
-  const { data, error } = await auth().getSession();
+  const { data, error } = await api.getSession();
   if (error) throw new Error('無法恢復信箱登入，請稍後再試。');
   if (sessionVersion === version) active = data.session;
   return active;
@@ -47,7 +55,7 @@ export function emailAccessToken(userId: string) {
 }
 
 export async function sendEmailCode(email: string, shouldCreateUser: boolean) {
-  const { error } = await auth().signInWithOtp({ email, options: { shouldCreateUser } });
+  const { error } = await (await auth()).signInWithOtp({ email, options: { shouldCreateUser } });
   if (error) {
     if (error.status === 429) throw new Error('寄送過於頻繁，請稍後再試。');
     throw new Error('無法寄送驗證碼，請確認信箱與網路後再試。');
@@ -55,13 +63,13 @@ export async function sendEmailCode(email: string, shouldCreateUser: boolean) {
 }
 
 export async function verifyEmailCode(email: string, token: string) {
-  const { data, error } = await auth().verifyOtp({ email, token, type: 'email' });
+  const { data, error } = await (await auth()).verifyOtp({ email, token, type: 'email' });
   if (error || !data.session) throw new Error('驗證碼錯誤或已過期。請確認最新一封郵件，或重新寄送。');
   return data.session;
 }
 
 export async function signOutEmail() {
-  const { error } = await auth().signOut({ scope: 'local' });
+  const { error } = await (await auth()).signOut({ scope: 'local' });
   if (error) throw new Error('登出未完成，請稍後再試。');
 }
 

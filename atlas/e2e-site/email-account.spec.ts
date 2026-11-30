@@ -42,6 +42,7 @@ async function setup(page: Page, { legacy = false, conflict = false } = {}) {
     let loggedIn = new URL(location.href).searchParams.get('atlasLinkLine') === '1';
     Object.assign(window, {
       atlasOpenedDatabases: [] as string[],
+      atlasStorageWrites: [] as string[],
       liff: {
         init: async () => {},
         isLoggedIn: () => loggedIn,
@@ -56,6 +57,11 @@ async function setup(page: Page, { legacy = false, conflict = false } = {}) {
         logout: () => { loggedIn = false; },
       },
     });
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      (window as unknown as { atlasStorageWrites: string[] }).atlasStorageWrites.push(key);
+      return write.call(this, key, value);
+    };
     const open = IDBFactory.prototype.open;
     IDBFactory.prototype.open = function (...args) {
       (window as unknown as { atlasOpenedDatabases: string[] }).atlasOpenedDatabases.push(args[0]);
@@ -210,6 +216,7 @@ test('email and LINE resolve the same legacy storage, with onboarding blocked un
 test('new email account keeps its storage when LINE is added and removed after a new OTP', async ({ page }) => {
   const fx = await setup(page);
   await page.goto('./?page=console');
+  expect(await page.evaluate(() => (window as unknown as { atlasStorageWrites: string[] }).atlasStorageWrites)).toEqual([]);
   await enterEmail(page);
   await page.getByRole('button', { name: '建立新帳號' }).click();
   await expect(page.getByText('LINE 尚未連結', { exact: true })).toBeVisible();
