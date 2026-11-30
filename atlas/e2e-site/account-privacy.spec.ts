@@ -38,6 +38,9 @@ async function drawHorizontal(page: Page) {
   await page.mouse.up();
   await expect(page.locator('.chart-status')).toContainText('畫線 1 條');
 }
+const SEARCH_KEY = 'E' + '5'.repeat(32);
+const SEARCH_EMAIL = 'atlas-admin-search@example.invalid';
+
 async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false) {
   await installLineAccount(page, initial, `token-${initial}`);
   const policies = new Map<string, { storageMode: TestStorageMode; revision: string; label: string }>([
@@ -46,6 +49,7 @@ async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false
   ]);
   const privateRequests: string[] = [];
   const adminSaves: Record<string, unknown>[] = [];
+  const queries: string[] = [];
   let revision = 1;
   await page.route('**/functions/v1/**', async route => {
     if (route.request().method() === 'GET') return route.fallback();
@@ -56,6 +60,11 @@ async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false
     if (action === 'access.get') return route.fulfill({ json: accessEnvelope(userId, policy.storageMode, admin && userId === OWNER_USER_ID, policy.revision) });
     if (action === 'admin.access.list' && admin && userId === OWNER_USER_ID)
       return route.fulfill({ json: { ok: true, data: [...policies].map(([id, row]) => ({ userId: id, ...row })) } });
+    if (action === 'admin.access.search' && admin && userId === OWNER_USER_ID) {
+      queries.push(String(body.query));
+      const match = body.query === SEARCH_EMAIL || body.query === SEARCH_KEY;
+      return route.fulfill({ json: { ok: true, data: match ? [{ userId: SEARCH_KEY, email: SEARCH_EMAIL }] : [] } });
+    }
     if (action === 'admin.access.save' && admin && userId === OWNER_USER_ID) {
       adminSaves.push(body);
       const grant = { storageMode: body.storageMode as TestStorageMode, revision: `test-${++revision}`, label: String(body.label ?? '') };
@@ -83,7 +92,7 @@ async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false
       await back.click();
     } else if (userId) await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toContainText(userId);
   };
-  return { policies, privateRequests, adminSaves, switchAccount };
+  return { policies, privateRequests, adminSaves, queries, switchAccount };
 }
 
 test('ordinary visitors can group, set MAs and draw, with zero application persistence or personal cloud requests', async ({ page }) => {
@@ -196,7 +205,7 @@ test('only the verified owner can manage per-account storage modes even while th
   await openConsoleSection(page, 'admin');
   const panel = page.getByRole('region', { name: '管理員儲存權限' });
   await expect(panel).toBeVisible();
-  await panel.getByRole('textbox', { name: '授權 LINE 帳號 ID' }).fill(DEVICE_USER_ID);
+  await panel.getByRole('textbox', { name: '授權帳號 key' }).fill(DEVICE_USER_ID);
   await panel.getByRole('textbox', { name: '授權帳號辨識名稱' }).fill('朋友的裝置');
   await panel.getByRole('combobox', { name: '帳號保存位置' }).selectOption('device');
   await panel.getByRole('button', { name: '設定此帳號權限', exact: true }).click();
@@ -208,4 +217,32 @@ test('only the verified owner can manage per-account storage modes even while th
   await expect(consoleEntry(page, 'admin')).toHaveCount(0);
   await expect(page.getByRole('region', { name: '管理員儲存權限' })).toHaveCount(0);
   expect(policy.privateRequests).toEqual([]);
+});
+
+test('an admin can find an email account by address or key and select its storage grant', async ({ page }) => {
+  const policy = await installPolicy(page, OWNER_USER_ID, true);
+  await mockSite(page);
+  await page.goto('./?page=console');
+  await openConsoleSection(page, 'admin');
+  const panel = page.getByRole('region', { name: '管理員儲存權限' });
+  const search = panel.getByRole('form', { name: '搜尋帳號' });
+  const results = panel.getByRole('list', { name: '帳號搜尋結果' });
+  for (const query of ['missing@example.invalid', SEARCH_EMAIL, SEARCH_KEY]) {
+    await search.getByRole('textbox', { name: '信箱或帳號 key' }).fill(query);
+    await search.getByRole('button', { name: '搜尋帳號', exact: true }).click();
+    if (query.startsWith('missing')) await expect(panel.getByText('找不到符合的帳號。')).toBeVisible();
+    else await expect(results).toContainText(SEARCH_EMAIL);
+  }
+  expect(policy.queries).toEqual(['missing@example.invalid', SEARCH_EMAIL, SEARCH_KEY]);
+  await results.getByRole('button', { name: '選用帳號' }).click();
+  await expect(panel.getByRole('textbox', { name: '授權帳號 key' })).toHaveValue(SEARCH_KEY);
+  await panel.getByRole('combobox', { name: '帳號保存位置' }).selectOption('device');
+  await panel.getByRole('button', { name: '設定此帳號權限', exact: true }).click();
+  await expect.poll(() => policy.adminSaves.length).toBe(1);
+  expect(policy.adminSaves[0]).toMatchObject({ userId: SEARCH_KEY, storageMode: 'device' });
+  expect(policy.adminSaves[0]).not.toHaveProperty('email');
+
+  await policy.switchAccount(SECOND_USER_ID);
+  await expect(consoleEntry(page, 'admin')).toHaveCount(0);
+  await expect(page.getByText(SEARCH_EMAIL, { exact: true })).toHaveCount(0);
 });

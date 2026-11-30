@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { accessState, refreshAccess, type StorageMode } from '../auth/access';
 import { settingsApi } from '../cloud/settingsApi';
+import { ACCOUNT_KEY } from '../auth/accountCredential';
 import { showLegacyImportAgain } from '../storage/legacyImport';
 
 interface StorageGrant {
@@ -8,6 +9,10 @@ interface StorageGrant {
   label: string;
   storageMode: StorageMode;
   revision: string;
+}
+interface AccountSearchResult {
+  userId: string;
+  email: string | null;
 }
 const MODE_LABELS: Record<StorageMode, string> = {
   none: '不保存（僅本次瀏覽）',
@@ -29,7 +34,7 @@ export function StorageModeNotice() {
       </p>
       {access.userId && (
         <p className="muted">
-          你的 LINE 帳號 ID：
+          你的帳號 key：
           <code style={{ overflowWrap: 'anywhere' }}>{access.userId}</code>
         </p>
       )}
@@ -47,6 +52,10 @@ export function StorageModeNotice() {
 export function StorageAdminPanel() {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const [rows, setRows] = useState<StorageGrant[]>([]);
+  const [query, setQuery] = useState('');
+  const [matches, setMatches] = useState<AccountSearchResult[] | null>(null);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchError, setSearchError] = useState('');
   const [userId, setUserId] = useState('');
   const [label, setLabel] = useState('');
   const [storageMode, setStorageMode] = useState<StorageMode>('none');
@@ -71,13 +80,34 @@ export function StorageAdminPanel() {
   }, [access.isAdmin]);
   if (!access.ready || !access.isAdmin) return null;
   const selected = rows.find((row) => row.userId === userId.trim());
+  const chooseAccount = (accountKey: string) => {
+    const grant = rows.find((row) => row.userId === accountKey);
+    setUserId(accountKey);
+    setLabel(grant?.label ?? '');
+    setStorageMode(grant?.storageMode ?? 'none');
+    setMessage('');
+    setError('');
+  };
+  const search = async (event: FormEvent) => {
+    event.preventDefault();
+    setSearchBusy(true);
+    setSearchError('');
+    setMatches(null);
+    try {
+      setMatches(await settingsApi<AccountSearchResult[]>('admin.access.search', { query: query.trim() }));
+    } catch (caught) {
+      setSearchError(caught instanceof Error ? caught.message : '帳號搜尋失敗，請稍後再試。');
+    } finally {
+      setSearchBusy(false);
+    }
+  };
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     setError('');
     setMessage('');
     try {
-      if (!/^U[0-9a-f]{32}$/.test(userId.trim())) throw new Error('請填入完整 LINE 帳號 ID（U 開頭、32 位十六進位字元）。');
+      if (!ACCOUNT_KEY.test(userId.trim())) throw new Error('請填入完整帳號 key（U 或 E 開頭、32 位十六進位字元）。');
       await settingsApi('admin.access.save', {
         userId: userId.trim(),
         label: label.trim(),
@@ -98,11 +128,32 @@ export function StorageAdminPanel() {
       <h2>管理員：帳號儲存權限</h2>
       <p className="muted">只有你能授權。沒有出現在名單的帳號一律不保存；開啟網頁不會自動新增使用者資料列。</p>
       <p className="muted">「只保存在本人裝置」不會上傳個人研究資料；這份授權名單本身仍由伺服器保存，才能阻止未授權寫入。</p>
+      <form className="console-form" aria-label="搜尋帳號" onSubmit={event => void search(event)}>
+        <label className="wide">
+          信箱或帳號 key
+          <input value={query} onChange={event => setQuery(event.target.value)} maxLength={254}
+            required autoComplete="off" spellCheck={false} disabled={searchBusy} />
+        </label>
+        <button type="submit" className="ghost-button" disabled={searchBusy || !query.trim()}>
+          {searchBusy ? '搜尋中…' : '搜尋帳號'}
+        </button>
+      </form>
+      {searchError && <p role="alert" className="console-message">{searchError}</p>}
+      {matches?.length === 0 && <p role="status" className="console-message">找不到符合的帳號。</p>}
+      {!!matches?.length && <ul className="saved-member-list" aria-label="帳號搜尋結果">
+        {matches.map(row => <li key={row.userId}>
+          <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+            {row.email && <b>{row.email}</b>}
+            <p className="muted">{row.userId}</p>
+          </div>
+          <button className="ghost-button" type="button" disabled={busy} onClick={() => chooseAccount(row.userId)}>選用帳號</button>
+        </li>)}
+      </ul>}
       <form className="console-form" onSubmit={(event) => void save(event)}>
         <label className="wide">
-          LINE 帳號 ID
+          帳號 key
           <input
-            aria-label="授權 LINE 帳號 ID"
+            aria-label="授權帳號 key"
             value={userId}
             onChange={(event) => {
               setUserId(event.target.value);
@@ -110,7 +161,7 @@ export function StorageAdminPanel() {
             }}
             maxLength={33}
             required
-            placeholder="U…"
+            placeholder="U… 或 E…"
             autoComplete="off"
           />
         </label>
@@ -174,12 +225,7 @@ export function StorageAdminPanel() {
               type="button"
               disabled={busy}
               aria-label={`編輯 ${row.userId} 儲存權限`}
-              onClick={() => {
-                setUserId(row.userId);
-                setLabel(row.label ?? '');
-                setStorageMode(row.storageMode);
-                setMessage('');
-              }}
+              onClick={() => chooseAccount(row.userId)}
             >
               編輯權限
             </button>
