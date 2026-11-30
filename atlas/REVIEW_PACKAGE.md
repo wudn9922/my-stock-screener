@@ -1,3 +1,6 @@
+## Taiwan IFRS history acceptance
+Primary self-review. The five-stock FinMind probe exceeded the requested unmapped-row threshold and the production extension was paused.
+
 ## Taiwan FinMind interest expense
 Primary self-review. Verified signed cash-flow derivation, source protections, resumable CF-only updates and a 30-stock replay against copied records.
 
