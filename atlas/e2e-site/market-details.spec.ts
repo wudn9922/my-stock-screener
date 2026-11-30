@@ -156,8 +156,9 @@ test('fast Enter on ANT opens filing details while the public IPO update is stil
   const pending = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/report/ipo-watch.json', async route => { await pending; await route.fulfill({ status: 404, body: 'missing' }).catch(() => undefined); });
   await page.goto('./');
-  if (await page.locator('.site-tabbar').isVisible()) await page.getByRole('button', { name: '搜尋股票', exact: true }).click();
   try {
+    await page.locator('.site').waitFor();
+    if (await page.locator('.site-tabbar').isVisible()) await page.getByRole('button', { name: '搜尋股票', exact: true }).click();
     await page.getByRole('combobox', { name: '搜尋股票', exact: true }).fill('ANT');
     await page.getByRole('combobox', { name: '搜尋股票', exact: true }).press('Enter');
     await expect(page.getByRole('region', { name: 'IPO 公司資料' })).toContainText('Anthropic');
