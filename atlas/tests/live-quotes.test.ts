@@ -19,7 +19,8 @@ import {
   slimChartPayload,
   validateQuotesRequest,
 } from '../../supabase/functions/market-chart/validate.ts';
-import { marketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
+import { MarketProxyAccess, marketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
+import { MarketCalendarStore } from '../src/market-data/MarketCalendar';
 
 // These suites exercise a signed-in session; tests/market-proxy-access.test.ts covers the signed-out gate.
 marketProxyAccess.useTokenSource(staticTokenSource('test-token'));
@@ -300,6 +301,79 @@ describe('LiveQuoteFeed', () => {
     await vi.advanceTimersByTimeAsync(351);
     expect(failed).toHaveBeenCalledTimes(1);expect(feed.currentInterval).toBe(120_000);
     stop();
+  });
+
+  it.each(['authorization', 'calendar'] as const)('does not send a late quote after leaving during %s, even after restoration', async stage => {
+    let lifetime = new AbortController(), release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    let settled = stage !== 'authorization';
+    const access = new MarketProxyAccess({
+      ...staticTokenSource('test-token'), settled: () => settled,
+      ready: async () => { await waiting; settled = true; },
+    });
+    const calendar = new MarketCalendarStore();
+    vi.spyOn(calendar, 'ensure').mockImplementation(() => stage === 'calendar' ? waiting : Promise.resolve());
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      results: { AAPL: yahooPayload('AAPL', days, [10, 11, 12]) },
+    }));
+    const feed = new LiveQuoteFeed('https://edge.test/market-chart', {
+      access, calendar, fetcher, visible: () => true, lifetime: () => lifetime.signal,
+    });
+    const received = vi.fn(), failed = vi.fn();
+    const stop = feed.subscribe('AAPL', received, { onError: failed });
+    const pending = feed.poll(false);
+    lifetime.abort();
+    lifetime = new AbortController();
+    release();
+    await pending;
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    await feed.poll(false);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(received).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it.each(['fetch', 'body', 'unsubscribed'] as const)('cancels a departing document during %s without publishing or backing off, then refreshes immediately', async stage => {
+    let lifetime = new AbortController(), requestSignal!: AbortSignal, release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const payload = { results: { AAPL: yahooPayload('AAPL', days, [10, 11, 12]) } };
+    const fetcher = vi.fn<typeof fetch>().mockImplementationOnce(async (_url, init) => {
+      requestSignal = init!.signal!;
+      if (stage === 'body') {
+        const response = Response.json(payload);
+        vi.spyOn(response, 'json').mockImplementation(async () => { await waiting; return payload; });
+        return response;
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        requestSignal.addEventListener('abort', () => reject(new TypeError('Load failed')), { once: true });
+      });
+    }).mockImplementation(async () => Response.json(payload));
+    const feed = new LiveQuoteFeed('https://edge.test/market-chart', {
+      fetcher, visible: () => true, inSession: () => true, lifetime: () => lifetime.signal,
+    });
+    const received = vi.fn(), failed = vi.fn(), updated = vi.fn();
+    const stopUpdates = feed.onUpdate(updated);
+    let stop = feed.subscribe('AAPL', received, { onError: failed });
+    const pending = feed.poll(false);
+    await vi.advanceTimersByTimeAsync(0);
+    if (stage === 'unsubscribed') stop();
+    lifetime.abort();
+    expect(requestSignal.aborted).toBe(true);
+    lifetime = new AbortController();
+    release();
+    await pending;
+    expect(received).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(updated).not.toHaveBeenCalled();
+    expect(feed.currentInterval).toBe(LIVE_INTERVAL_MS);
+    if (stage === 'unsubscribed') stop = feed.subscribe('AAPL', received, { onError: failed });
+    await feed.poll(false);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(received).toHaveBeenCalledTimes(1);
+    expect(updated).toHaveBeenCalledTimes(1);
+    stop();
+    stopUpdates();
   });
 
   it('ignores rows that fail validation', async () => {

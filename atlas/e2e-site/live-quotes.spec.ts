@@ -41,6 +41,54 @@ test('the open chart takes the fresh price at once, keeping its loaded history',
   expect(batches).toContainEqual(['AAPL']);
 });
 
+test('leaving aborts the pending quote and pageshow refreshes it without a late request', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.clock.install({ time: new Date('2026-11-04T16:00:00Z') });
+  await page.addInitScript(() => {
+    const state = window as unknown as { quoteRequests: number; quoteAborts: number };
+    state.quoteRequests = state.quoteAborts = 0;
+    const fetcher = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (String(input).includes('/market-chart?quotes=')) {
+        state.quoteRequests++;
+        init?.signal?.addEventListener('abort', () => state.quoteAborts++, { once: true });
+      }
+      return fetcher(input, init);
+    };
+  });
+  await mockSite(page);
+  await liveQuotes(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route('https://edge.test/functions/v1/market-chart?quotes=**', async route => {
+    if (++requests === 1) await pending;
+    return route.fallback();
+  });
+  try {
+    await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+    await expect.poll(() => requests).toBe(1);
+    const departing = await page.evaluate(() => {
+      const state = window as unknown as { quoteRequests: number; quoteAborts: number };
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return { requests: state.quoteRequests, aborted: state.quoteAborts, prompted: event.defaultPrevented };
+    });
+    expect(departing).toEqual({ requests: 1, aborted: 1, prompted: false });
+    release();
+    await page.clock.fastForward(1_000);
+    expect(requests).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+    await page.clock.fastForward(600);
+    await expect(page.getByTestId('ohlc-header')).toContainText('1234.50');
+    expect(requests).toBe(2);
+    expect(errors).toEqual([]);
+  } finally {
+    release();
+  }
+});
+
 test('Taiwan opens with the MIS quote while intraday history is still loading', async ({ page }) => {
   await page.clock.install({ time: new Date(MIS_NOW) });
   await mockSite(page);
