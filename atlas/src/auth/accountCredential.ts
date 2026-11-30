@@ -7,6 +7,7 @@ export interface EmailIdentity {
 }
 
 export type AccountIdentity = LineIdentity | EmailIdentity;
+export const ACCOUNT_KEY = /^[UE][0-9a-f]{32}$/;
 export const SETTINGS_URL = 'https://bxhqpfeberqbtxymghyt.supabase.co/functions/v1/user-settings';
 
 export function accountPost(action: string, token: string, bearer: boolean, payload: Record<string, unknown> = {}) {

@@ -1,3 +1,4 @@
+import { findStorageAccounts } from './adminAccountSearch.ts';
 import { sendLinePush } from "./linePush.ts";
 import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount, handleAccountAction, resolveLineRecipient } from "../_shared/accountIdentity.ts";
 import { handleSinopac } from './sinopac.ts';
@@ -305,6 +306,10 @@ Deno.serve(async (request: Request) => {
     if (action === "admin.access.list") {
       const data = await listStorageGrants(supabase, accountKey, adminId);
       return jsonResponse({ ok: true, data });
+    }
+    if (action === "admin.access.search") {
+      const data = await findStorageAccounts(supabase, accountKey, adminId, body.query);
+      return new Response(JSON.stringify({ ok: true, data }), { headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store" } });
     }
     if (action === "admin.access.save") {
       const data = await saveStorageGrant(supabase, accountKey, adminId, body);

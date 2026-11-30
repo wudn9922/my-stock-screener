@@ -1,7 +1,7 @@
 import { SCREENER_HOSTING } from '../app/HostingMode';
 import { isLineClient, lineGuestOnly, refreshLineIdentity, type LineIdentity } from '../cloud/lineIdentity';
-import { accountPost, SETTINGS_URL, type AccountIdentity } from './accountCredential';
-import { ACCOUNT_KEY, emailAuthEnabled, emailAccessToken, emailAccountAction, emailSession, subscribeEmailAuth } from './emailAuth';
+import { ACCOUNT_KEY, accountPost, SETTINGS_URL, type AccountIdentity } from './accountCredential';
+import { emailAuthEnabled, emailAccessToken, emailAccountAction, emailSession, subscribeEmailAuth } from './emailAuth';
 import { forgetDevice } from '../cloud/deviceSession';
 
 export type StorageMode = 'none' | 'device' | 'cloud';

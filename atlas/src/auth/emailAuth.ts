@@ -1,5 +1,5 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js';
-import { accountPost, SETTINGS_URL } from './accountCredential';
+import { ACCOUNT_KEY, accountPost, SETTINGS_URL } from './accountCredential';
 
 const SUPABASE_URL = new URL(SETTINGS_URL).origin;
 const key = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
@@ -74,7 +74,6 @@ export async function signOutEmail() {
 }
 
 export type EmailAccountStatus = { needsLink: true } | { needsLink: false; accountKey: string; lineUserId: string | null };
-export const ACCOUNT_KEY = /^[UE][0-9a-f]{32}$/;
 const LINE_ID = /^U[0-9a-f]{32}$/;
 
 export async function emailAccountAction(action: string, token: string, payload: Record<string, unknown> = {}, fetcher: typeof fetch = fetch): Promise<EmailAccountStatus> {

@@ -717,5 +717,51 @@ class AccountLinksSqlTests(_PostgresFixture):
         self.assertEqual(answer.splitlines()[-1], "true")
 
 
+
+class AccountSearchSqlTests(_PostgresFixture):
+    def test_admin_search_restricts_and_joins_linked_email(self):
+        auth_user = "c4dc82ec-d1fd-4cb0-8cf0-e1fe1faad7cc"
+        account = "E" + auth_user.replace("-", "")
+        email = "atlas-search@example.invalid"
+        self.run_sql(f'''
+          create schema auth;
+          create table auth.users (id uuid primary key, email text);
+          insert into auth.users values ('{auth_user}', '{email}');
+        ''')
+        self.run_sql((MIGRATION.parent / "atlas_account_links.sql").read_text())
+        sql = (MIGRATION.parent / "atlas_admin_account_search.sql").read_text()
+        self.run_sql(sql)
+        self.run_sql(sql)
+        self.run_sql(f'''
+          insert into public.atlas_account_links (auth_user_id, account_key) values ('{auth_user}', '{account}');
+          insert into public.atlas_storage_access (line_user_id, storage_mode, updated_by) values ('{USER}', 'device', '{OWNER}');
+        ''')
+        for role in ("anon", "authenticated"):
+            for rpc in ("public.atlas_admin_find_accounts", "atlas_private.find_atlas_accounts"):
+                denied = self.run_sql(
+                    f"set role {role}; select * from {rpc}('{OWNER}', '{email}');", success=False,
+                )
+                self.assertIn("permission denied", denied)
+        denied = self.run_sql(
+            f"set role service_role; select * from public.atlas_admin_find_accounts('{USER}', '{email}');", success=False,
+        )
+        self.assertIn("Admin account required", denied)
+        self.assertEqual(self.run_sql("select has_column_privilege('service_role', 'auth.users', 'email', 'select')"), "f")
+        for query in (account, email.upper()):
+            found = self.run_sql(
+                f"set role service_role; select row_to_json(result) from public.atlas_admin_find_accounts('{OWNER}', '{query}') result;",
+            ).splitlines()[-1]
+            self.assertEqual(json.loads(found), {"account_key": account, "email": email})
+        for key in (OWNER, USER):
+            found = self.run_sql(
+                f"set role service_role; select row_to_json(result) from public.atlas_admin_find_accounts('{OWNER}', '{key}') result;",
+            ).splitlines()[-1]
+            self.assertEqual(json.loads(found), {"account_key": key, "email": None})
+        invalid = self.run_sql(
+            f"set role service_role; select * from public.atlas_admin_find_accounts('{OWNER}', '%');", success=False,
+        )
+        self.assertIn("Invalid account query", invalid)
+
+
 if __name__ == "__main__":
     unittest.main()
