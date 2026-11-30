@@ -252,7 +252,11 @@ export function SymbolSearch({
                 role="option"
                 aria-selected={index === activeIndex}
                 className={index === activeIndex ? 'active' : ''}
-                onPointerDown={(event) => event.preventDefault()}
+                onPointerDown={(event) => {
+                  // Keep input focus on mouse/pen selection. WebKit needs the
+                  // touch pointer's default action to deliver the tap's click.
+                  if (event.pointerType !== 'touch') event.preventDefault();
+                }}
                 onPointerEnter={() => setActive(index)}
                 onClick={() => choose(result)}
               >

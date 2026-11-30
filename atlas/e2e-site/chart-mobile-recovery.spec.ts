@@ -1,0 +1,209 @@
+import { readFileSync } from 'node:fs';
+import { expect, test, type Page } from '@playwright/test';
+import { searchSymbol } from '../e2e/site-helpers';
+import { archives } from './archive-fixture';
+import { mockSite } from './mocks';
+
+test.use({ screenshot: 'off' });
+
+async function signedOutChart(page: Page) {
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (request.url().includes('/functions/v1/market-chart')) requests.push(request.url());
+  });
+  await mockSite(page);
+  await archives(page, ['2330.TW']);
+  return requests;
+}
+
+const horizontalOverflow = (page: Page) => page.evaluate(() => {
+  const main = document.getElementById('main')!;
+  return Math.max(document.scrollingElement!.scrollWidth - innerWidth, main.scrollWidth - main.clientWidth);
+});
+
+test('340px search opens 台積電 with one selection and reaches the 5m login prompt', async ({ page, isMobile }) => {
+  await page.setViewportSize({ width: 340, height: 740 });
+  const requests = await signedOutChart(page);
+  await page.goto('./?page=watchlist');
+  const search = page.locator('.site-topbar').getByRole('button', { name: '搜尋股票', exact: true });
+  if (isMobile) await search.tap();
+  else await search.click();
+  const dialog = page.getByRole('dialog', { name: '搜尋股票' });
+  await dialog.getByRole('combobox', { name: '搜尋股票' }).fill('台積電');
+  const result = dialog.getByRole('option', { name: /2330.*台積電/ });
+  if (isMobile) await result.tap();
+  else await result.click();
+  await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D$/);
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const period = page.getByRole('button', { name: '週期 5m', exact: true });
+  if (isMobile) await period.tap();
+  else await period.click();
+  await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=5m$/);
+  await expect(page.locator('.market-login-overlay')).toContainText('此週期需登入');
+  expect(requests).toEqual([]);
+});
+
+test('a slow timeframe lookup cannot restore the previous stock after a search', async ({ page }) => {
+  await mockSite(page);
+  await archives(page, ['AAPL', 'NVDA']);
+  const index = '**/report/series/index.json';
+  let releaseIndex!: () => void;
+  const pendingIndex = new Promise<void>(resolve => { releaseIndex = resolve; });
+  await page.route(index, async route => {
+    await pendingIndex;
+    await route.fulfill({ json: { symbols: [] } });
+  });
+  const indexRequested = page.waitForRequest(index);
+  try {
+    await page.goto('./?page=chart&symbol=AAPL&tf=1M');
+    await indexRequested;
+    await searchSymbol(page, 'NVDA');
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+    await expect(page).toHaveURL(/symbol=NVDA&tf=1D$/);
+    const indexLoaded = page.waitForResponse(index);
+    const reverted = page.waitForURL(/symbol=AAPL&tf=1M$/, { timeout: 1000 }).then(
+      () => true,
+      (error: Error) => { if (error.name === 'TimeoutError') return false; throw error; },
+    );
+    releaseIndex();
+    await (await indexLoaded).finished();
+    expect(await reverted).toBe(false);
+    await expect(page).toHaveURL(/symbol=NVDA&tf=1D$/);
+    await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  } finally {
+    releaseIndex();
+  }
+});
+
+for (const height of [740, 400]) test(`signed-out 340x${height} intraday chart recovers to daily with one click`, async ({ page, isMobile }, info) => {
+  await page.setViewportSize({ width: 340, height });
+  const requests = await signedOutChart(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=5m');
+  const overlay = page.locator('.market-login-overlay');
+  await expect(overlay).toContainText('此週期需登入');
+  await expect(overlay).not.toContainText('公開資料庫未收錄此股票');
+  const recovery = overlay.getByRole('button', { name: '改看日 K', exact: true });
+  // Short windows may scroll the explanatory panel; its action must remain reachable.
+  if (height < 500) await recovery.scrollIntoViewIfNeeded();
+  await expect(recovery).toBeInViewport({ ratio: 1 });
+  expect(await recovery.evaluate(button => {
+    const box = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return hit === button || button.contains(hit);
+  })).toBe(true);
+  // No forced event or second activation: one ordinary click/tap must recover.
+  if (isMobile) await recovery.tap();
+  else await recovery.click();
+  await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D$/);
+  await expect(page.getByRole('button', { name: '週期 1D', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+  await expect(overlay).toHaveCount(0);
+  await page.reload();
+  await expect(page).toHaveURL(/tf=1D$/);
+  await expect(page.getByRole('button', { name: '週期 1D', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  expect(requests).toEqual([]);
+  if (height === 740 && info.project.name === 'desktop-chromium') {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('./?page=chart&symbol=2330.TW&tf=5m');
+    await expect(overlay).toContainText('此週期需登入');
+    await expect(page.getByRole('button', { name: '週期 1M', exact: true })).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath('chart-mobile-recovery-390.png') });
+  }
+});
+
+test('340px keeps daily weekly and monthly buttons in view without scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 340, height: 740 });
+  await signedOutChart(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const periods = page.getByRole('group', { name: 'K 線週期', exact: true });
+  // Visibility alone ignores overflow clipping; assert the whole button is on screen
+  // before click() can helpfully scroll it into view.
+  for (const timeframe of ['1D', '1W', '1M']) {
+    await expect(periods.getByRole('button', { name: `週期 ${timeframe}`, exact: true })).toBeInViewport({ ratio: 1 });
+  }
+  await expect(page.locator('.timeframe-scroll-hint')).toBeVisible();
+  for (const timeframe of ['1W', '1M', '1D']) {
+    const button = periods.getByRole('button', { name: `週期 ${timeframe}`, exact: true });
+    await button.click();
+    await expect(page).toHaveURL(new RegExp(`tf=${timeframe}$`));
+    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    await expect(page.locator('.market-login-overlay, .chart-loading.error')).toHaveCount(0);
+    for (const publicTimeframe of ['1D', '1W', '1M']) {
+      await expect(periods.getByRole('button', { name: `週期 ${publicTimeframe}`, exact: true })).toBeInViewport({ ratio: 1 });
+    }
+  }
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+});
+
+test('tablet widths expose one-click chart fullscreen and a working exit', async ({ page, isMobile }) => {
+  await signedOutChart(page);
+  const widths = isMobile ? [779, 1090] : [779, 909, 1090, 1239];
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: width < 1000 ? 1100 : 820 });
+    await page.goto('./?page=chart&symbol=2330.TW&tf=1W');
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    const toolbar = page.locator('.chart-toolbar');
+    const enter = toolbar.getByRole('button', { name: '全螢幕圖表', exact: true });
+    await expect(enter).toBeInViewport({ ratio: 1 });
+    const chart = page.getByTestId('chart');
+    const initial = (await chart.boundingBox())!;
+    const host = await chart.elementHandle();
+    if (isMobile) await enter.tap();
+    else await enter.click();
+    await expect(page.locator('.app-shell')).toHaveClass(/chart-focus/);
+    const exit = toolbar.getByRole('button', { name: '離開全螢幕', exact: true });
+    await expect(exit).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => (await chart.boundingBox())!.height).toBeGreaterThan(initial.height);
+    if (isMobile) await exit.tap();
+    else await exit.click();
+    await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
+    await expect(enter).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => Math.abs((await chart.boundingBox())!.height - initial.height)).toBeLessThanOrEqual(2);
+    expect(await host!.evaluate(element => element === document.querySelector('[data-testid="chart"]'))).toBe(true);
+    await expect(page).toHaveURL(/symbol=2330\.TW&tf=1W$/);
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+  }
+});
+
+test('340px quarterly statements and cash flow explain horizontal scrolling and keep row labels fixed', async ({ page }) => {
+  await page.setViewportSize({ width: 340, height: 740 });
+  await mockSite(page);
+  const body = readFileSync(new URL('../tests/fixtures/financials/tsmc-twd.json', import.meta.url), 'utf8');
+  await page.route('**/my-stock-screener/report/financials/2330.TW.json', route =>
+    route.fulfill({ contentType: 'application/json', body }));
+  await page.goto('./?page=financials&symbol=2330.TW&p=q');
+  await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true }).click();
+  const table = page.locator('.fin-table');
+  const scroller = page.locator('.fin-table-scroll');
+  const hint = page.locator('.fin-table-scroll-hint');
+  for (const statement of ['損益表', '資產負債', '現金流']) {
+    await page.getByRole('group', { name: '報表', exact: true }).getByRole('button', { name: statement, exact: true }).click();
+    await expect(hint).toContainText('左右滑動查看其他季度');
+    await hint.scrollIntoViewIfNeeded();
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    await expect(scroller).toHaveAttribute('aria-describedby', (await hint.getAttribute('id'))!);
+    await expect(table.locator('thead th').nth(1)).toContainText('Q');
+    if (statement === '現金流') await expect(table.getByRole('rowheader', { name: /營業現金流/ })).toBeVisible();
+    const firstLabel = table.locator('tbody th').first();
+    const before = (await firstLabel.boundingBox())!;
+    const firstQuarter = table.locator('thead th').nth(1);
+    const quarterBefore = (await firstQuarter.boundingBox())!.x;
+    const widths = await scroller.evaluate(element => ({ content: element.scrollWidth, viewport: element.clientWidth }));
+    expect(widths.content).toBeGreaterThan(widths.viewport);
+    // Tests container scrolling and sticky labels, not physical touch gestures.
+    await scroller.evaluate(element => { element.scrollLeft = 240; });
+    await expect.poll(() => scroller.evaluate(element => element.scrollLeft)).toBeGreaterThan(100);
+    expect((await firstLabel.boundingBox())!.x).toBeCloseTo(before.x, 0);
+    expect((await firstQuarter.boundingBox())!.x).toBeLessThan(quarterBefore - 100);
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+    await scroller.evaluate(element => { element.scrollLeft = 0; });
+  }
+  await page.getByRole('group', { name: '期間', exact: true }).getByRole('button', { name: '年度', exact: true }).click();
+  await expect(hint).toContainText('左右滑動查看其他年度');
+  await expect(table.locator('thead th').nth(1)).not.toContainText('Q');
+});

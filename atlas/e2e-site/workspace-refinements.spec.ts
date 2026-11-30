@@ -21,6 +21,9 @@ test('stock controls share one compact row and the normal chart fills the space 
     await expect(page.getByTestId('ohlc-header')).toContainText('O ');
     // The quote can wrap the compact header after the candles have loaded.
     await expect(page.getByTestId('header-quote').locator('b')).not.toHaveText('—');
+    // Late valuation numbers can also change the header's height. Measure the
+    // popover against the settled header, using the exact same plot-height check.
+    await expect(page.getByTestId('valuation').locator('dd')).toHaveText(['6.1', '22.6']);
     await expect.poll(() => page.locator('.chart-host').evaluate(host =>
       Math.abs(host.getBoundingClientRect().bottom - host.querySelector('.tv-lightweight-charts')!.getBoundingClientRect().bottom),
     )).toBeLessThanOrEqual(1);

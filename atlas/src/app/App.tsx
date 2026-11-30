@@ -41,7 +41,6 @@ import { DemoProvider } from '../market-data/DemoProvider';
 import { YahooProvider } from '../market-data/YahooProvider';
 import { SnapshotProvider } from '../market-data/SnapshotProvider';
 import {
-  timeframes,
   type Quote,
   type BarResult,
   type MarketDataProvider,
@@ -52,6 +51,7 @@ import { toolNames, type ActiveTool, type Point } from '../drawing/DrawingModel'
 import { useDialogFocus } from '../ui/useDialogFocus';
 import { useChartFocus } from '../ui/useChartFocus';
 import { IconButton } from '../ui/IconButton';
+import { TimeframePicker } from '../ui/TimeframePicker';
 import { StockTabs, type StockView } from '../ui/StockTabs';
 import { StockVolatility } from '../ui/StockVolatility';
 import { MaRecommendation } from '../ui/MaRecommendation';
@@ -395,7 +395,6 @@ export function App({
   const hostRef = useRef<HTMLDivElement>(null),
     headerRef = useRef<HTMLDivElement>(null),
     legendRef = useRef<HTMLDivElement>(null),
-    timeframesRef = useRef<HTMLDivElement>(null),
     engine = useRef<ChartEngine | null>(null),
     importRef = useRef<HTMLInputElement>(null),
     drawingLauncherRef = useRef<HTMLButtonElement>(null);
@@ -420,41 +419,6 @@ export function App({
     setHelp(false);
     setDrawingPickerOpen(true);
   }, []);
-  const centerActiveTimeframe = useCallback(() => {
-    const strip = timeframesRef.current;
-    const activeButton = strip?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
-    if (!strip || !activeButton) return;
-    const stripRect = strip.getBoundingClientRect();
-    const buttonRect = activeButton.getBoundingClientRect();
-    const delta = buttonRect.left - stripRect.left + (buttonRect.width - stripRect.width) / 2;
-    strip.scrollLeft = Math.max(
-      0,
-      Math.min(strip.scrollWidth - strip.clientWidth, strip.scrollLeft + delta),
-    );
-  }, []);
-  useEffect(() => {
-    if (!state.ready) return;
-    const frame = requestAnimationFrame(centerActiveTimeframe);
-    return () => cancelAnimationFrame(frame);
-  }, [centerActiveTimeframe, chartFocus.isFocused, mobile, state.ready, tf, active]);
-  useEffect(() => {
-    const strip = timeframesRef.current;
-    if (!strip || typeof ResizeObserver === 'undefined') return;
-    let width = strip.getBoundingClientRect().width;
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      const nextWidth = strip.getBoundingClientRect().width;
-      if (Math.abs(nextWidth - width) < 0.5) return;
-      width = nextWidth;
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(centerActiveTimeframe);
-    });
-    observer.observe(strip);
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    };
-  }, [centerActiveTimeframe]);
   useEffect(() => {
     void initializeChartStore(store);
   }, []);
@@ -866,13 +830,20 @@ export function App({
       setNotice(String(e));
     }
   };
+  const selectTimeframe = (timeframe: Timeframe) => {
+    engine.current?.controller?.cancel();
+    store.updateSymbol(symbol, current => ({ ...current, preferences: { ...current.preferences, timeframe } }));
+  };
   // Apply each site navigation (search, report lists, deep links) once, after the store is ready.
   const appliedRequest = useRef(0);
-  const pendingRequest = useRef(false);
-  if (request && appliedRequest.current !== request.id) pendingRequest.current = true;
+  const pendingRequest = useRef<number | null>(null);
+  if (!request) pendingRequest.current = null;
+  else if (appliedRequest.current !== request.id) pendingRequest.current = request.id;
   useEffect(() => {
     if (!state.ready || !request || appliedRequest.current === request.id) return;
     appliedRequest.current = request.id;
+    // The symbol catalog or timeframe check can finish after the user opens another stock.
+    const stillPending = () => pendingRequest.current === request.id;
     const launch = parseLaunchParams(
       `?symbol=${encodeURIComponent(request.symbol)}${request.timeframe ? `&tf=${request.timeframe}` : ''}`,
     );
@@ -887,6 +858,7 @@ export function App({
           const entries = launch.needsCatalog
             ? await loadSymbolCatalog().catch(() => [] as SymbolCatalogEntry[])
             : [];
+          if (!stillPending()) return;
           target = resolveSymbolInput(launch.symbol, entries);
         } catch (e) {
           setNotice(String(e));
@@ -910,6 +882,7 @@ export function App({
             const available = provider.getSymbolTimeframes
               ? await provider.getSymbolTimeframes(target).catch(() => undefined)
               : undefined;
+            if (!stillPending()) return;
             const current = store.symbol(target).preferences.timeframe;
             const timeframe: Timeframe | undefined =
               !available || available.includes(launch.timeframe)
@@ -925,7 +898,7 @@ export function App({
         if (launch.ignoredTimeframe) message = `網址週期 ${launch.ignoredTimeframe} 無效，已忽略。`;
         if (message) setNotice(message);
       } finally {
-        pendingRequest.current = false;
+        if (stillPending()) pendingRequest.current = null;
       }
     })();
     // switchSymbol is recreated each render; each request id is applied once.
@@ -1611,29 +1584,8 @@ export function App({
         </section>
       )}
       <div className="chart-toolbar" inert={inertBackground} aria-hidden={inertBackground}>
-        <div className="timeframe-buttons" ref={timeframesRef} role="group" aria-label="K 線週期">
-          {timeframes
-            .filter((t) => availableTimeframes.includes(t))
-            .map((t) => (
-              <button
-                key={t}
-                type="button"
-                disabled={!supportsTimeframe(providers[providerId], t)}
-                title={!supportsTimeframe(providers[providerId], t) ? '此資料來源不支援' : undefined}
-                className={tf === t ? 'active' : ''}
-                aria-label={`週期 ${t}`}
-                aria-pressed={tf === t}
-                onClick={() =>
-                  store.updateSymbol(symbol, (s) => ({
-                    ...s,
-                    preferences: { ...s.preferences, timeframe: t as Timeframe },
-                  }))
-                }
-              >
-                {t}
-              </button>
-            ))}
-        </div>
+        <TimeframePicker value={tf} available={availableTimeframes}
+          supported={providers[providerId].supportedTimeframes} onChange={selectTimeframe} />
         <span className="toolbar-divider" aria-hidden="true" />
         <button
           type="button"
@@ -1769,9 +1721,9 @@ export function App({
               )}
               {loginRequired && !dataError && (
                 <div className="chart-loading error market-login-overlay">
-                  <MarketLoginPrompt />
+                  <MarketLoginPrompt timeframe={tf} />
                   {!['1D', '1W', '1M'].includes(tf) && <button className="ghost-button" type="button"
-                    onClick={() => store.updateSymbol(symbol, s => ({ ...s, preferences: { ...s.preferences, timeframe: '1D' } }))}>
+                    onClick={() => selectTimeframe('1D')}>
                     改看日 K
                   </button>}
                 </div>
@@ -1786,7 +1738,7 @@ export function App({
                       重試
                     </button>
                     {!['1D', '1W', '1M'].includes(tf) && <button className="ghost-button" type="button"
-                      onClick={() => store.updateSymbol(symbol, s => ({ ...s, preferences: { ...s.preferences, timeframe: '1D' } }))}>
+                      onClick={() => selectTimeframe('1D')}>
                       改看日 K
                     </button>}
                     {providerId !== 'demo' && (
