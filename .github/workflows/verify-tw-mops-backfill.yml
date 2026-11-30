@@ -19,6 +19,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Restore official and financial snapshots
+        env:
+          GENERATED_BRANCH_MODE: '1'
         run: python scripts/generated_branch.py restore
       - name: Install the shared MOPS HTTP client
         run: pip install --quiet requests 'curl_cffi>=0.7,<1'
