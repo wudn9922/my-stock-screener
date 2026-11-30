@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import gzip
 import json
 import os
+import random
 from pathlib import Path
 import sys
 import time
@@ -11,7 +12,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "atlas/scripts"), str(ROOT / "scripts")]
 
-from build_financials_tw_finmind import DATASETS, START_DATE, views
+from build_financials_tw_finmind import DATASETS, START_DATE, tw_listing, views
 from build_fundamentals_tw import normalise, number, parse_season
 from build_fundamentals_tw_finmind import season_of
 from finmind_client import Http, fetch_rows, request_interval
@@ -121,20 +122,64 @@ def score(report, raw):
                       "stop": latest[">10%"] * 100 > 30 * len(comparable)}, ensure_ascii=False))
 
 
+def coverage_sample(report):
+    exclude = set(cohort(report))
+    receipt = json.loads((report / "tw-financial-sector-corrections.json").read_text())
+    exclude.update(row["symbol"] for run in (receipt, *receipt.get("previousRuns", []))
+                   for group in ("entries", "changes") for row in run.get(group, []))
+    listing = tw_listing(json.loads((report / "universe.json").read_text()))
+    state = json.loads((report / "fundamentals" / "tw-financials-finmind.json").read_text())
+    candidates = {}
+    for code, symbol in listing.items():
+        path = report / "financials" / (symbol + ".json")
+        if code not in state["fetch"] or symbol in exclude or not path.exists():
+            continue
+        annual = json.loads(path.read_text())["annual"]
+        values = annual["values"]
+        size = len(annual["end"])
+        interest = values.get("interestExpense", [None] * size)
+        operating = [a is not None or b is not None for a, b in
+                     zip(values.get("operatingIncome", [None] * size), values.get("operatingIncomeReported", [None] * size))]
+        sources = annual.get("src") or ["yahoo"] * size
+        fields = annual.get("fieldSrc") or [None] * size
+        if any(oi and x is not None and x > 0 for oi, x in zip(operating, interest)):
+            continue
+        eligible = [fy for fy, oi, source, origins in zip(annual["fy"], operating, sources, fields)
+                    if oi and source not in ("sec", "mops")
+                    and (origins or {}).get("interestExpense") not in ("sec", "mops")]
+        if eligible:
+            candidates[symbol] = eligible
+    rng = random.Random(411)
+    return rng.sample(sorted(candidates), 24), candidates
+
+
 def main():
     token = os.environ["FINMIND_TOKEN"]
     if not token.strip():
         raise SystemExit("FINMIND_TOKEN is unavailable")
+    report = ROOT / "docs/report"
+    sample, candidates = coverage_sample(report) if os.environ.get("PR4_COVERAGE_SAMPLE") else (SAMPLE, None)
     raw, counter = {}, {"requests": 0, "limit": 45}
     client = Http()
-    for symbol in SAMPLE:
+    for symbol in sample:
         if counter["requests"]:
             time.sleep(request_interval(token))
         raw[symbol] = fetch_rows(client, DATASETS["cf"], symbol.split(".")[0], START_DATE, token,
                                  time.sleep, print, counter)
     print(f"FinMind cash-flow requests: {counter['requests']}")
-    score(ROOT / "docs/report", raw)
-    path = Path(os.environ["RUNNER_TEMP"]) / "finmind-interest-probe.json.gz"
+    if candidates is None:
+        score(report, raw)
+    else:
+        covered = []
+        for symbol, rows in raw.items():
+            annual, _, _, _ = interest_values(rows)
+            can_compute = any(annual.get(fy, 0) > 0 for fy in candidates[symbol])
+            if can_compute:
+                covered.append(symbol)
+            print(json.dumps({"symbol": symbol, "eligible_years": candidates[symbol], "coverage_added": can_compute}))
+        print(json.dumps({"full_candidates": len(candidates), "sample": len(sample), "coverage_added_count": len(covered)}))
+    name = "coverage" if candidates is not None else "probe"
+    path = Path(os.environ["RUNNER_TEMP"]) / f"finmind-interest-{name}.json.gz"
     path.write_bytes(gzip.compress(json.dumps(raw, ensure_ascii=False).encode()))
 
 

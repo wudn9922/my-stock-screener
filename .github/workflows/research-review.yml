@@ -36,14 +36,15 @@ jobs:
         env:
           GENERATED_BRANCH_MODE: '1'
         run: python scripts/generated_branch.py restore
-      - name: Compare 30 official FinMind cash flows with saved Yahoo values
+      - name: Sample incremental coverage on 24 legacy listings
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          PR4_COVERAGE_SAMPLE: '1'
         run: python -u scripts/probe_tw_finmind_interest.py
       - uses: actions/upload-artifact@v4
         with:
-          name: pr4-finmind-cash-flow-sample
-          path: ${{ runner.temp }}/finmind-interest-probe.json.gz
+          name: pr4-finmind-coverage-sample
+          path: ${{ runner.temp }}/finmind-interest-coverage.json.gz
           retention-days: 3
   lint:
     runs-on: ubuntu-latest
