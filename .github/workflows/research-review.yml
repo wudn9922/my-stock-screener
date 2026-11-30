@@ -23,6 +23,28 @@ concurrency:
   group: research-python-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
+  finmind-interest-probe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/tw-financials-interest-expense'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore generated universe for financial-sector screening
+        env:
+          GENERATED_BRANCH_MODE: '1'
+        run: python scripts/generated_branch.py restore
+      - name: Compare 30 official FinMind cash flows with saved Yahoo values
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: python -u scripts/probe_tw_finmind_interest.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr4-finmind-cash-flow-sample
+          path: ${{ runner.temp }}/finmind-interest-probe.json.gz
+          retention-days: 3
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 5
