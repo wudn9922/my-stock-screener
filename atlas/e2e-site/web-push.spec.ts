@@ -147,10 +147,18 @@ test('tapping a notification moves the signed-in Home Screen app to the requeste
   const actions = cloudAccount(page, true);
   await page.goto('./?page=watchlist');
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
-  const acknowledged = await page.evaluate(() => {
+  expect(await tapNotification(page, 'NVDA')).toBe(true);
+  await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
+  await expect(page.locator('html')).toHaveAttribute('data-original-page', 'yes');
+  expect(actions.find(action => action.action === 'access.get')?.idToken).toBe(TOKEN);
+});
+
+async function tapNotification(page: Page, symbol: string) {
+  return page.evaluate(symbol => {
     document.documentElement.dataset.originalPage = 'yes';
     const scriptURL = new URL('push-sw.js', location.href).href;
-    const url = new URL('?page=chart&symbol=NVDA&tf=1D', location.href).href;
+    const url = new URL(`?page=chart&symbol=${symbol}&tf=1D`, location.href).href;
     const { port1, port2 } = new MessageChannel();
     return new Promise<boolean>(resolve => {
       port1.onmessage = event => {
@@ -162,10 +170,33 @@ test('tapping a notification moves the signed-in Home Screen app to the requeste
         source: { scriptURL }, data: { type: 'atlas-push-open', url }, ports: [port2],
       }));
     });
-  });
-  expect(acknowledged).toBe(true);
+  }, symbol);
+}
+
+test('reopening the chart by notification keeps the requested stock in the URL for reload', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
+  await mockSite(page, { report: buildReport(20) });
+  cloudAccount(page, true);
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
-  await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
-  await expect(page.locator('html')).toHaveAttribute('data-original-page', 'yes');
-  expect(actions.find(action => action.action === 'access.get')?.idToken).toBe(TOKEN);
+  await page.locator('.site-tabbar').getByRole('button', { name: '自選', exact: true }).click();
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  const replacedSymbols = await page.evaluateHandle(() => {
+    const symbols: string[] = [];
+    const replace = history.replaceState.bind(history);
+    history.replaceState = (state, unused, url) => {
+      if (url) {
+        const symbol = new URL(url, location.href).searchParams.get('symbol');
+        if (symbol) symbols.push(symbol);
+      }
+      replace(state, unused, url);
+    };
+    return symbols;
+  });
+  expect(await tapNotification(page, '2330.TW')).toBe(true);
+  await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
+  expect(await replacedSymbols.jsonValue()).not.toContain('NVDA');
+  await page.reload();
+  await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D/);
+  await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
 });

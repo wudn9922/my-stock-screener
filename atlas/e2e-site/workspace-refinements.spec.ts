@@ -19,6 +19,8 @@ test('stock controls share one compact row and the normal chart fills the space 
       document.documentElement.style.setProperty('--safe-area-inset-bottom', `${safeBottom}px`);
     }, size);
     await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    // The quote can wrap the compact header after the candles have loaded.
+    await expect(page.getByTestId('header-quote').locator('b')).not.toHaveText('—');
     await expect.poll(() => page.locator('.chart-host').evaluate(host =>
       Math.abs(host.getBoundingClientRect().bottom - host.querySelector('.tv-lightweight-charts')!.getBoundingClientRect().bottom),
     )).toBeLessThanOrEqual(1);
