@@ -49,6 +49,8 @@ export interface GrowthRecord {
   derivedQ: boolean[];
   /** Bit i is set when low-confidence EPS was excluded from the quarterly YoY at slot i. */
   excludedEpsQ: number;
+  /** Preserve growth.json exclusions when Yahoo replaces quarterly EPS. */
+  reportedExcludedEpsQ?: number;
   /** Quality level of the financials file (growth.json rows built from one; null otherwise). */
   quality: 'good' | 'partial' | 'limited' | null;
 }
@@ -232,6 +234,7 @@ export function mergeGrowth(yahoo: GrowthFile | null | undefined, financials: Gr
       epsTurn: useEps ? y.epsTurn : f.epsTurn,
       epsTurnQ: useEps ? y.epsTurnQ : f.epsTurnQ,
       excludedEpsQ: useEps ? y.excludedEpsQ : f.excludedEpsQ,
+      ...(useEps && (f.reportedExcludedEpsQ ?? f.excludedEpsQ) ? { reportedExcludedEpsQ: f.reportedExcludedEpsQ ?? f.excludedEpsQ } : {}),
       revYoY: useRev ? y.revYoY : f.revYoY,
       basis: useEps ? y.basis : f.basis,
       latest: (useEps && useRev) || newer ? (y.latest ?? f.latest) : (f.latest ?? y.latest),
