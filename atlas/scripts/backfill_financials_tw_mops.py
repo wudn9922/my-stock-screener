@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from datetime import date
+import gzip
 import json
 from pathlib import Path
 import random
@@ -27,23 +28,30 @@ class ValidationError(ValueError):
     """A complete response or planned write failed validation."""
 
 
-class RequestLimit(tw.MopsTransportError):
+class RequestLimit(tw.MopsBudgetExceeded):
     """The current batch has exhausted its POST allowance."""
 
 
 class PacedRequests:
-    """Count actual POSTs, including alternate hosts and verification retries."""
+    """Count actual POSTs, including alternate hosts, within the batch deadline."""
 
-    def __init__(self, http, limit, sleep=time.sleep):
+    def __init__(self, http, limit, deadline, sleep, clock):
         self.http, self.limit, self.sleep, self.calls = http, limit, sleep, 0
+        self.deadline, self.clock = deadline, clock
 
-    def post(self, *args, **kwargs):
+    def post(self, url, data, headers, timeout):
         if self.calls >= self.limit:
             raise RequestLimit("request limit reached")
-        if self.calls:
-            self.sleep(tw.MOPS_DELAY + random.random() * tw.MOPS_JITTER)
+        delay = tw.MOPS_DELAY + random.random() * tw.MOPS_JITTER if self.calls else 0
+        if self.clock() + delay >= self.deadline:
+            raise tw.MopsBudgetExceeded("time budget")
+        if delay:
+            self.sleep(delay)
+        timeout = min(timeout, self.deadline - self.clock())
+        if timeout <= 0:
+            raise tw.MopsBudgetExceeded("time budget")
         self.calls += 1
-        return self.http.post(*args, **kwargs)
+        return self.http.post(url, data, headers, timeout=timeout)
 
 
 def statement_format(header, roles):
@@ -164,7 +172,7 @@ def apply_periods(document, proposed):
     return result, changes, counts
 
 
-def plan_updates(report_dir, pages, samples=False, log=print):
+def plan_updates(report_dir, pages, samples=False, log=print, *, preview=None):
     proposals = publishable_periods(pages)
     projections = {}
     stats = {kind: Counter() for kind in ("annual", "quarterly")}
@@ -175,7 +183,10 @@ def plan_updates(report_dir, pages, samples=False, log=print):
         code, _, suffix = path.stem.rpartition(".")
         if suffix not in ("TW", "TWO") or (code not in proposals and not (samples and code in FINANCIAL_SAMPLES)):
             continue
-        status, current = fin.load_document(path, path.stem)
+        if preview is not None and path in preview:
+            status, current = "ok", preview[path]
+        else:
+            status, current = fin.load_document(path, path.stem)
         if status != "ok":
             raise ValidationError(f"{path.name}: {status} financial record")
         if current.get("market") != "TW" or current.get("currency") != "TWD":
@@ -219,8 +230,7 @@ def plan_updates(report_dir, pages, samples=False, log=print):
     return projections
 
 
-def fetch_page(http, store, key, market, log):
-    page = tw.fetch_mops(http, key, market, store, parse=parse_income_page)
+def checked_entries(page, key, market, log):
     count, missed = page["companies"], page["unparsed"]
     log(json.dumps({"season": key, "market": market, "companies": count, "formats": page["formats"],
                     "unparsed": missed, "parse_failure_pct": round(100 * missed / count, 4) if count else 0},
@@ -228,6 +238,11 @@ def fetch_page(http, store, key, market, log):
     if missed * 100 > MAX_ERROR_PERCENT * count:
         raise ValidationError(f"{key} {market}: more than {MAX_ERROR_PERCENT}% parse failures")
     return page["entries"]
+
+
+def fetch_page(http, store, key, market, log, *, today=None, deadline=None, clock=time.monotonic):
+    page = tw.fetch_mops(http, key, market, store, parse=parse_income_page, today=today, deadline=deadline, clock=clock)
+    return checked_entries(page, key, market, log)
 
 
 def requests_due(today):
@@ -246,7 +261,7 @@ def read_state(path):
     return {(key, market): page for label, page in state["pages"].items() for key, market in [label.split(":")]}
 
 
-def run(report_dir, limit, today=None, http=None, sleep=time.sleep, log=print):
+def run(report_dir, limit, today=None, http=None, sleep=time.sleep, log=print, *, clock=time.monotonic):
     today = today or date.today()
     state_path = report_dir / STATE_FILE
     pages = read_state(state_path)
@@ -257,12 +272,13 @@ def run(report_dir, limit, today=None, http=None, sleep=time.sleep, log=print):
         log("MOPS backfill: no final reports due")
         return 0
     store = tw.load_store(json.loads((report_dir / "fundamentals/tw.json").read_text(encoding="utf-8")))
-    client = PacedRequests(http or tw.Http(), limit, sleep)
+    deadline = clock() + tw.DEFAULT_BUDGET_SECONDS
+    client = PacedRequests(http or tw.Http(), limit, deadline, sleep, clock)
     for key, market in due:
         if client.calls >= limit:
             break
         try:
-            pages[key, market] = fetch_page(client, store, key, market, log)
+            pages[key, market] = fetch_page(client, store, key, market, log, today=today, deadline=deadline, clock=clock)
         except (tw.MopsTransportError, tw.MopsFormatError) as error:
             log(f"::warning::MOPS backfill stopped at {key} {market}: {error}")
             break
@@ -283,40 +299,45 @@ def run(report_dir, limit, today=None, http=None, sleep=time.sleep, log=print):
     return 0
 
 
-def verify(report_dir, http=None, sleep=time.sleep, log=print):
+def fixture_arg(value):
+    parts = value.split(":", 2)
+    if len(parts) != 3 or not tw.parse_season(parts[0]) or parts[1] not in MARKETS or not parts[2]:
+        raise argparse.ArgumentTypeError("expected SEASON:MARKET:PATH for a .html.gz fixture")
+    return parts[0], parts[1], Path(parts[2])
+
+
+def verify(report_dir, fixtures, log=print):
+    """Replay gzip fixtures and dry-run the resulting changes twice without writing."""
     store = tw.load_store(json.loads((report_dir / "fundamentals/tw.json").read_text(encoding="utf-8")))
-    client = PacedRequests(http or tw.Http(), MAX_REQUESTS, sleep)
-    requests = (("2016Q4", "sii"), ("2023Q2", "otc"), ("2018Q4", "rotc"), ("2025Q4", "sii"))
-    pages, blocked = {}, set()
-    for key, market in requests:
-        if market in blocked:
-            log(f"MOPS {key} {market}: skipped after transport failure in this market")
-            continue
+    pages = {}
+    for key, market, path in fixtures:
+        if (key, market) in pages or date.today() < tw.final_date(*tw.parse_season(key)):
+            raise ValidationError(f"{key} {market}: verification requires distinct final reports")
         try:
-            pages[key, market] = fetch_page(client, store, key, market, log)
+            page = parse_income_page(tw.decode(gzip.decompress(path.read_bytes())), tw.minimum_mops_companies(store, market))
         except tw.MopsTransportError as error:
-            log(f"MOPS {key} {market}: {error}; retrying after {tw.BLOCK_WAIT:g}s")
-            sleep(tw.BLOCK_WAIT)
-            try:
-                pages[key, market] = fetch_page(client, store, key, market, log)
-            except tw.MopsTransportError as again:
-                blocked.add(market)
-                log(f"::warning::MOPS {key} {market}: transport blocked after retry: {again}")
-    plan_updates(report_dir, pages, samples=True, log=log)
-    return int(bool(blocked))
+            raise ValidationError(f"{key} {market} {path}: {error}") from error
+        pages[key, market] = checked_entries(page, key, market, log)
+    preview = plan_updates(report_dir, pages, samples=True, log=log)
+    repeat = plan_updates(report_dir, pages, preview=preview, log=lambda _: None)
+    log(json.dumps({"second_pass_files_with_fills": len(repeat)}))
+    if repeat:
+        raise ValidationError("replaying the reports proposed additional fills")
+    return 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report-dir", default=Path(tw.REPO_ROOT) / "docs/report", type=Path)
     parser.add_argument("--limit", default=MAX_REQUESTS, choices=range(1, MAX_REQUESTS + 1), type=int)
-    parser.add_argument("--verify", action="store_true", help="fetch the fixed Actions sample and report without writing")
+    parser.add_argument("--verify", nargs="+", type=fixture_arg, metavar="SEASON:MARKET:PATH",
+                        help="replay final .html.gz fixtures offline and report without writing")
     args = parser.parse_args(argv)
     try:
         if args.verify:
-            return verify(args.report_dir)
+            return verify(args.report_dir, args.verify)
         return run(args.report_dir, args.limit)
-    except (ValidationError, tw.MopsFormatError, tw.StoreError) as error:
+    except (ValidationError, tw.MopsFormatError, tw.StoreError, OSError, EOFError) as error:
         print(f"::error::{error}")
         return 1
 

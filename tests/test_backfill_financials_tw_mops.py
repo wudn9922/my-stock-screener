@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import date, datetime, timezone
+import gzip
 import json
 from pathlib import Path
 import tempfile
@@ -89,6 +90,35 @@ class MergeTest(unittest.TestCase):
 
 
 class BatchTest(unittest.TestCase):
+    def test_final_backfill_falls_back_with_the_remaining_time_and_still_checks_company_count(self):
+        elapsed, calls = 0, []
+        small = fixture("mops_t163sb04_small.html")
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        class Http(FakeHttp):
+            def post(self, url, data, headers, timeout):
+                calls.append((url, timeout))
+                if url == tw.MOPS_URLS[0]:
+                    sleep(timeout)
+                    raise TimeoutError("primary timed out")
+                return 200, small, "text/html"
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(backfill.random, "random", return_value=0):
+            root = Path(directory)
+            fin.write_atomic(str(root / "fundamentals/tw.json"), tw.empty_store() | {
+                "fetch": {"2026Q2": {"sii": {"final": True, "n": 40}}},
+            })
+            with patch.object(backfill, "requests_due", return_value=[("2018Q4", "sii")]), \
+                 patch.object(tw, "DEFAULT_BUDGET_SECONDS", 200):
+                logs = []
+                backfill.run(root, 20, date(2026, 11, 30), Http(), sleep, logs.append, clock=lambda: elapsed)
+            self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 12))))
+            self.assertIn("13 companies, expected at least 20", logs[0])
+            self.assertFalse((root / backfill.STATE_FILE).exists())
+
     def test_first_refusal_stops_and_the_next_run_resumes_within_request_limit(self):
         requests = [("2018Q1", "rotc"), ("2018Q2", "rotc"), ("2018Q3", "rotc")]
         page = (200, fixture("mops_t163sb04_small.html"), "text/html")
@@ -117,6 +147,30 @@ class BatchTest(unittest.TestCase):
         page = (200, fixture("mops_t163sb04_sii.html"), "text/html")
         with self.assertRaisesRegex(backfill.ValidationError, "more than 5% parse failures"):
             backfill.fetch_page(FakeHttp({"*": page}), None, "2018Q4", "rotc", lambda _: None)
+
+    def test_gzip_verification_reports_fills_and_replays_without_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fin.write_atomic(str(root / "fundamentals/tw.json"), tw.empty_store())
+            symbols = ("2237", *sorted(backfill.FINANCIAL_SAMPLES))
+            for code in symbols:
+                fin.write_atomic(str(root / f"financials/{code}.TW.json"), report() | {"symbol": f"{code}.TW"})
+            path = root / "report.html.gz"
+            html = fixture("mops_t163sb04_small.html").replace("8101", "2237").replace("8102", "2801")
+            path.write_bytes(gzip.compress(html.encode("utf-8")))
+            logs = []
+            with patch.object(tw, "Http", side_effect=AssertionError("unexpected HTTP")):
+                self.assertEqual(backfill.verify(root, [("2017Q4", "rotc", path)], logs.append), 0)
+            page, changes, repeat = map(json.loads, logs)
+            self.assertEqual((page["companies"], page["parse_failure_pct"]), (13, 0))
+            self.assertIn("2017-12-31", changes["sample_fills"]["2237.TW"]["annual"])
+            finance = changes["financial_samples"]["2801.TW"]
+            self.assertEqual(finance["existing_values_changed"], [])
+            self.assertTrue(finance["source_corrections_preserved"])
+            self.assertIn("2017-12-31", finance["null_to_value"]["annual"])
+            self.assertEqual(repeat, {"second_pass_files_with_fills": 0})
+            self.assertEqual(json.loads((root / "financials/2237.TW.json").read_text())["annual"], report()["annual"])
+            self.assertFalse((root / backfill.STATE_FILE).exists())
 
 
 if __name__ == "__main__":
