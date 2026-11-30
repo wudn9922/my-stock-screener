@@ -189,7 +189,7 @@ test('restore missing cloud lists from an empty device', async ({ page }, testIn
   await expect(notice).toContainText('雲端有 5 份清單尚未在此裝置');
   expect(discoveries).toBe(1);
   if (testInfo.project.name === 'iphone-webkit')
-    await page.screenshot({ path: testInfo.outputPath('cloud-restore-390.png') });
+    await page.screenshot({ path: testInfo.outputPath('cloud-restore-390.png'), scale: 'css' });
   await notice.getByRole('button', { name: '全部還原' }).click();
   await expect(notice.getByRole('status')).toContainText('已還原 5 份清單');
   const picker = page.getByRole('group', { name: '我的自選清單' });

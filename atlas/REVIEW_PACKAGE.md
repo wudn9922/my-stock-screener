@@ -1,5 +1,5 @@
 ## 2026-11-30 Cloud watchlist recovery
-Primary self-review; additive restore, account-scoped discovery, malformed rows and desktop/mobile E2E coverage added. Local full checkout unavailable; CI pending.
+Primary self-review. Verified additive cloud restore and account isolation in targeted Vitest and the mocked recovery flow on desktop and mobile Chromium and iPhone WebKit.
 
 - Screener average turnover and financial quality gates: offline boundary, reasons and 390px WebKit regression; no independent review.
 
