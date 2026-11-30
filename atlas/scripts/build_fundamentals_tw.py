@@ -14,8 +14,9 @@ Sources (both official; numbers are year-to-date (累計), revenue / net income 
   was fetched after FINAL_DATES (the filing deadline + about a month); seasons that are not final are
   re-fetched every run (at most once a day). rotc (興櫃) is fetched for final seasons only: it gives the
   pre-listing history of companies listed since. MOPS may refuse frequent requests or answer with a
-  security page: requests are MOPS_DELAY s apart (+ jitter). Refusals, timeouts and incomplete
-  pages wait BLOCK_WAIT s and retry once. A second transport failure ends the MOPS part of the run.
+  security page: seasons are requested MOPS_DELAY s apart (+ jitter). Try the alternate host on
+  transport failure. A refusal or exhausted hosts wait BLOCK_WAIT s and retry once within the run
+  budget. Only seasons past the final date have a minimum company count.
 - 證交所 / 櫃買中心 OpenAPI t187ap06_L_* / mopsfin_t187ap06_O_* (latest season only, per format): fills
   the companies MOPS has no row for in that season (flagged). When both sources have a season the
   revenues of the overlapping companies must agree (median within 2%), else OpenAPI is not used.
@@ -86,6 +87,7 @@ BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
 MOPS_DELAY = 8.0
 MOPS_JITTER = 4.0
 BLOCK_WAIT = 90.0
+MOPS_POST_TIMEOUT = 180.0
 MAX_MOPS_ERRORS = 3
 DEFAULT_BUDGET_SECONDS = 600
 RECENT_SEASONS = 11
@@ -118,6 +120,10 @@ class MopsTransportError(RuntimeError):
 
 class MopsBlocked(MopsTransportError):
     """MOPS answered with a refusal / security page instead of data."""
+
+
+class MopsBudgetExceeded(MopsTransportError):
+    """The run has no time left to start another request."""
 
 
 class MopsFormatError(ValueError):
@@ -740,19 +746,28 @@ def minimum_mops_companies(store, typek):
     return MOPS_MIN_COMPANIES[typek]
 
 
-def fetch_mops(http, key, typek, store=None, parse=parse_mops):
+def fetch_mops(http, key, typek, store=None, *, parse=parse_mops, today=None, deadline=None, clock=time.monotonic):
     """One season / market from MOPS → parsed page; MopsTransportError or MopsFormatError."""
     year, quarter = parse_season(key)
-    minimum = minimum_mops_companies(store, typek)
+    today = today or datetime.now(timezone.utc).date()
+    minimum = minimum_mops_companies(store, typek) if today >= final_date(year, quarter) else 0
     problems, unreadable = [], False
     for url in MOPS_URLS:
+        timeout = MOPS_POST_TIMEOUT if deadline is None else min(MOPS_POST_TIMEOUT, deadline - clock())
+        if timeout <= 0:
+            if not problems:
+                raise MopsBudgetExceeded("time budget")
+            break
         try:
             status, body, content_type = http.post(url, mops_form(year, quarter, typek), {
                 "Referer": MOPS_REFERER, "Origin": "https://mopsov.twse.com.tw",
                 "Content-Type": "application/x-www-form-urlencoded",
-            })
+            }, timeout=timeout)
+        except (MopsBlocked, MopsBudgetExceeded):
+            raise
         except Exception as error:  # noqa: BLE001 - transport errors differ between curl_cffi and requests
-            raise MopsTransportError(f"{url}: {type(error).__name__}: {error}") from error
+            problems.append(f"{url}: {type(error).__name__}: {error}")
+            continue
         text = decode(body, content_type)
         if status != 200:
             marker = detect_block(text)
@@ -762,6 +777,10 @@ def fetch_mops(http, key, typek, store=None, parse=parse_mops):
             continue
         try:
             return parse(text, minimum)
+        except MopsBlocked:
+            raise
+        except MopsTransportError as error:
+            problems.append(f"{url}: {error}")
         except MopsFormatError as error:
             unreadable = True
             problems.append(f"{url}: {error}")
@@ -775,22 +794,29 @@ def run_mops(store, http, today, budget, force, sleep, clock, log):
     deadline = clock() + budget
     done, errors, blocked, stopped = [], 0, 0, None
     for index, (key, typek) in enumerate(plan):
-        if clock() > deadline:
+        delay = MOPS_DELAY + random.random() * MOPS_JITTER if index else 0
+        if clock() + delay >= deadline:
             stopped = f"time budget ({len(plan) - index} left for the next run)"
             break
-        if index:
-            sleep(MOPS_DELAY + random.random() * MOPS_JITTER)
+        if delay:
+            sleep(delay)
         try:
-            page = fetch_mops(http, key, typek, store)
+            page = fetch_mops(http, key, typek, store, today=today, deadline=deadline, clock=clock)
+        except MopsBudgetExceeded:
+            stopped = f"time budget ({len(plan) - index} left for the next run)"
+            break
         except MopsTransportError as error:
             blocked += 1
             if blocked >= 2:
                 stopped = f"{key} {typek}: second transport failure: {error}"
                 break
+            if clock() + BLOCK_WAIT >= deadline:
+                stopped = f"{key} {typek}: time budget before retry: {error}"
+                break
             log(f"MOPS {key} {typek}: {error}; waiting {BLOCK_WAIT:.0f}s")
             sleep(BLOCK_WAIT)
             try:
-                page = fetch_mops(http, key, typek, store)
+                page = fetch_mops(http, key, typek, store, today=today, deadline=deadline, clock=clock)
             except (MopsTransportError, MopsFormatError) as again:
                 stopped = f"{key} {typek}: retry failed: {again}"
                 break

@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
@@ -317,6 +318,20 @@ class RunTest(unittest.TestCase):
         values.update(extra)
         return SimpleNamespace(**values)
 
+    def test_filing_window_merges_small_and_explicitly_empty_pages(self):
+        rows = "".join(f"<tr><td>{code}</td><td>100</td></tr>" for code in range(8000, 8030))
+        small_page = f"<html><body><table><tr><th>公司代號</th><th>營業收入</th></tr>{rows}</table></body></html>"
+        for text, status, count in ((small_page, "ok", 30), (fixture("mops_empty.html"), "empty", 0)):
+            with self.subTest(status=status), patch.object(tw, "mops_plan", return_value=[("2026Q3", "sii")]):
+                store = store_with({}, {"2026Q2": {"sii": {"final": True, "n": 1000}}})
+                http = FakeHttp(mops={"*": (200, text, "text/html")})
+                result = tw.run_mops(store, http, TODAY, 600, (), self.fail, lambda: 0, lambda _: None)
+                self.assertEqual(result["done"], [f"2026Q3:sii:{status}:{count}"])
+                self.assertEqual(result["blocked"], 0)
+                self.assertEqual(len(store["data"]), count)
+                self.assertEqual(store["fetch"]["2026Q3"]["sii"]["n"], count)
+                self.assertFalse(store["fetch"]["2026Q3"]["sii"]["final"])
+
     def test_invalid_transport_retries_and_leaves_existing_store_and_final_status_untouched(self):
         def timeout():
             raise TimeoutError("read timeout")
@@ -328,6 +343,7 @@ class RunTest(unittest.TestCase):
                 args = self.args(tmp, no_openapi=True)
                 fetch = {key: {market: {"at": TODAY.isoformat()} for market in ("sii", "otc", "rotc")}
                          for key in tw.target_seasons(TODAY)}
+                fetch["2026Q1"]["sii"].update(final=True, n=40)
                 store = store_with({"8101": {"2026Q2": [7, 0.1, 4]}}, fetch)
                 store["fetch"]["2026Q2"]["sii"] = {"src": "mops", "at": "2026-09-20", "n": 26, "final": False}
                 document = tw.dump_store(store, tw.target_seasons(TODAY))
@@ -336,15 +352,50 @@ class RunTest(unittest.TestCase):
                 http = FakeHttp(mops={"*": response})
                 now = datetime(2026, 10, 15, tzinfo=timezone.utc)
                 self.assertEqual(tw.run(args, http, now, sleeps.append, lambda: 0.0, logs.append), 1)
-                self.assertEqual(len(http.calls), 2)
-                self.assertEqual(http.calls[0], http.calls[1])
-                self.assertEqual(http.calls[0][2:], ("115", "02", "sii"))
+                self.assertEqual([call[1] for call in http.calls], list(tw.MOPS_URLS) * 2)
+                self.assertTrue(all(call[2:] == ("115", "02", "sii") for call in http.calls))
                 self.assertEqual(sleeps, [tw.BLOCK_WAIT])
                 summary = json.loads(logs[-1])
                 self.assertEqual(summary["mops"]["errors"], 0)
                 self.assertEqual(summary["mops"]["done"], [])
                 self.assertFalse(summary["written"])
                 self.assertEqual(tw.read_json(args.out), document)
+
+    def test_transport_errors_fall_back_to_a_complete_alternate_host(self):
+        calls = []
+
+        class Http(FakeHttp):
+            def post(self, url, data, headers=None, timeout=60):
+                calls.append((url, timeout))
+                if url == tw.MOPS_URLS[0]:
+                    if primary_response is None:
+                        raise TimeoutError("primary read timeout")
+                    return 200, primary_response, "text/html"
+                return 200, fixture("mops_t163sb04_small.html"), "text/html"
+
+        for primary_response in (None, fixture("mops_t163sb04_truncated.html")):
+            with self.subTest(timeout=primary_response is None):
+                calls.clear()
+                page = tw.fetch_mops(Http(), "2026Q3", "sii", today=TODAY)
+                self.assertEqual(len(page["entries"]), 13)
+                self.assertEqual(calls, [(url, tw.MOPS_POST_TIMEOUT) for url in tw.MOPS_URLS])
+
+    def test_mops_post_and_retry_are_bounded_by_run_budget(self):
+        elapsed = 0
+        calls = []
+
+        class Http(FakeHttp):
+            def post(self, url, data, headers=None, timeout=60):
+                nonlocal elapsed
+                elapsed += timeout
+                calls.append((url, timeout))
+                raise TimeoutError("read timeout")
+
+        result = tw.run_mops(store_with({}), Http(), TODAY, 200, (), self.fail,
+                             lambda: elapsed, lambda _: None)
+        self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 20))))
+        self.assertEqual(result["done"], [])
+        self.assertIn("time budget before retry", result["stopped"])
 
     def test_backfill_then_a_refusal_stops_mops_and_keeps_what_was_fetched(self):
         page = (200, fixture("mops_t163sb04_sii.html").encode("utf-8"), "text/html; charset=utf-8")
