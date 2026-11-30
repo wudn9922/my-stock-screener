@@ -1,7 +1,7 @@
 name: Generated storage verification
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/atlas-account-identity, codex/atlas-account-email]
   workflow_dispatch:
 permissions:
   contents: read

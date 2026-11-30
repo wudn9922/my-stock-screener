@@ -1,3 +1,4 @@
+import { emailAuthEnabled } from '../auth/emailAuth';
 /**
  * The one gate in front of the Supabase `market-chart` function (EdgeYahooProvider, LiveQuoteFeed and
  * everything built on them). Signed-out visitors never reach the function: charts fall back to the
@@ -12,7 +13,7 @@
 import { accessState, currentIdentity, initializeAccess, refreshAccess } from '../auth/access';
 
 export const MARKET_TOKEN_HEADER = 'X-Atlas-Token';
-export const MARKET_LOGIN_MESSAGE = '登入 LINE 後可查看';
+export const MARKET_LOGIN_MESSAGE = emailAuthEnabled ? '登入後可查看' : '登入 LINE 後可查看';
 const DEFAULT_QUOTA_MESSAGE = '查詢太頻繁，請稍後再試';
 const DEFAULT_PAUSE_MESSAGE = '行情服務暫時無法確認登入或額度，請稍後再試';
 const DAILY_CODES = new Set(['SITE_DAILY', 'USER_DAILY']);
@@ -56,6 +57,7 @@ export interface MarketAccessSnapshot {
 export interface MarketTokenSource {
   /** The current login token, or null when signed out. Called before every request. */
   token(): string | null;
+  usesBearer?(token: string): boolean;
   /** Resolves once the first account check finished (so a remembered login is not mistaken for a guest). */
   ready(): Promise<unknown>;
   /** True once `ready` has resolved. */
@@ -69,6 +71,10 @@ export interface MarketTokenSource {
 /** The site's LINE / remembered-device login (src/auth/access.ts). */
 export const accountTokenSource: MarketTokenSource = {
   token: () => currentIdentity()?.idToken() ?? null,
+  usesBearer: token => {
+    const identity = currentIdentity();
+    return identity?.kind === 'email' && identity.idToken() === token;
+  },
   ready: () => initializeAccess(),
   settled: () => accessState.getSnapshot().settled,
   subscribe: (listener) => accessState.subscribe(listener),
@@ -190,7 +196,8 @@ export class MarketProxyAccess {
   async fetch(fetcher: typeof fetch, url: string, init: RequestInit = {}): Promise<Response> {
     const token = this.source.settled() ? this.authorizeNow() : await this.authorize();
     const headers = new Headers(init.headers);
-    headers.set(MARKET_TOKEN_HEADER, token);
+    if (this.source.usesBearer?.(token)) headers.set('Authorization', `Bearer ${token}`);
+    else headers.set(MARKET_TOKEN_HEADER, token);
     const response = await fetcher(url, { ...init, headers });
     if (response.status === 401) {
       this.rejected = token;

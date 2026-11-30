@@ -1,6 +1,7 @@
-/** Server-only account storage policy. A verified LINE identity is required by callers. */
+import { ACCOUNT_KEY_PATTERN, LINE_USER_ID_PATTERN } from './accountKeys.ts';
+/** Server-only account storage policy. A verified account identity is required by callers. */
 export const DEFAULT_ADMIN_LINE_ID = "Ua0037dbd5037b64fc76804c60520ad76";
-export const LINE_USER_ID_PATTERN = /^U[0-9a-f]{32}$/;
+
 export const STORAGE_ACCESS_TABLE = "atlas_storage_access";
 export const MAX_STORAGE_GRANTS = 2000;
 export type StorageMode = "none" | "device" | "cloud";
@@ -58,8 +59,8 @@ export function adminLineId(value?: string | null): string {
   return userId;
 }
 export function parseStorageUserId(value: unknown): string {
-  if (typeof value !== "string" || !LINE_USER_ID_PATTERN.test(value))
-    throw new StorageAccessError(400, "LINE 帳號 ID 格式不正確。", "INVALID_ACCOUNT");
+  if (typeof value !== "string" || !ACCOUNT_KEY_PATTERN.test(value))
+    throw new StorageAccessError(400, "帳號 key 格式不正確。", "INVALID_ACCOUNT");
   return value;
 }
 export function isStorageMode(value: unknown): value is StorageMode {
@@ -75,7 +76,7 @@ function migrationRequired() {
   return new StorageAccessError(503, "儲存授權資料表尚未部署，請先套用 account_storage_permissions.sql。", "ACCESS_SCHEMA_REQUIRED");
 }
 function grant(row: PolicyRow): StorageGrant {
-  if (!LINE_USER_ID_PATTERN.test(row.line_user_id) || !isStorageMode(row.storage_mode)
+  if (!ACCOUNT_KEY_PATTERN.test(row.line_user_id) || !isStorageMode(row.storage_mode)
     || typeof row.updated_at !== "string" || !Number.isFinite(Date.parse(row.updated_at))
     || typeof row.label !== "string" || row.label.length > 80) throw unavailable();
   return { userId: row.line_user_id, label: row.label, storageMode: row.storage_mode, revision: row.updated_at };

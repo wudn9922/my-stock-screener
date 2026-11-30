@@ -1,7 +1,7 @@
 name: Atlas PR verification
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/atlas-account-identity, codex/atlas-account-email]
     paths:
       - 'atlas/**'
       - 'scripts/build_market_calendar.py'
@@ -58,6 +58,7 @@ on:
       - 'supabase/tests/**'
       - 'tests/test_atlas_watchlists.py'
       - 'tests/test_account_permissions.py'
+      - 'tests/test_line_recipients.py'
       - 'tests/test_drawing_alerts_runner.py'
       - 'tests/test_breakout_alert_index_and_names.py'
       - 'tests/test_web_push.py'
@@ -316,7 +317,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_breadth.py' -v
           python -m unittest discover -s tests -p 'test_full_market_breadth.py' -v
           pip install pytest
-          python -m pytest tests/test_breadth_signals.py tests/test_web_push.py -q
+          python -m pytest tests/test_breadth_signals.py tests/test_web_push.py tests/test_line_recipients.py -q
           python -m unittest discover -s tests -p 'test_report_metrics.py' -v
           python -m unittest discover -s tests -p 'test_market_volume_scope.py' -v
           python -m unittest discover -s tests -p 'test_breakouts.py' -v
@@ -470,3 +471,23 @@ jobs:
           path: atlas/test-results/calendar-compact
           if-no-files-found: ignore
           retention-days: 7
+
+  email-account-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - run: npm ci
+        working-directory: atlas
+      - run: bash ../.github/scripts/install-playwright.sh chromium webkit
+        working-directory: atlas
+      - name: Verify OTP, account linking and retained storage
+        working-directory: atlas
+        env:
+          ATLAS_EMAIL_AUTH_TESTS: '1'
+        run: npm run test:site -- email-account.spec.ts --project=desktop-chromium --project=iphone-webkit

@@ -64,7 +64,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
       <p>符合 {filtered.length.toLocaleString()} 檔。有效雙邊價差率由小至大排序，缺價置末。</p>
       {key && <div className="warrant-coverage">
         <div role="status">
-          {access.status === 'signed-out' ? '登入 LINE 後可查看買賣價' : <>
+          {access.status === 'signed-out' ? '登入後可查看買賣價' : <>
             {scan ? <>
               <p>已查詢 {scan.attempted.toLocaleString()}／{filtered.length.toLocaleString()} 檔 · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較</p>
               <p>{scan.loading ? '分批載入中，排序尚未完成' : scan.received < filtered.length ? '部分報價暫不可用，排序涵蓋已取得的結果' : '全部結果已查詢，依目前可用價差率排序'}</p>

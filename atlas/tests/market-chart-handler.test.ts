@@ -1,3 +1,4 @@
+import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
@@ -97,7 +98,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; limits?
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
     ...validation, ...mis, TwseMisClient: BoundMis,
-    ...deviceSession, ...storageAccess,
+    ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
     createClient: () => ({ rpc: quota.rpc, from: () => { throw new Error('storage table is faked below'); } }),

@@ -43,8 +43,8 @@ export interface QuotaRequest {
   siteExempt: boolean;
 }
 export interface GateDependencies {
-  /** LINE ID token or device token → LINE user ID. Throw `{ status: 401 }` (or anything) to reject, status ≥ 500 when unavailable. */
-  resolveUser(token: string): Promise<string>;
+  /** Verified credential → account key. Throw `{ status: 401 }` (or anything) to reject, status ≥ 500 when unavailable. */
+  resolveUser(token: string, bearer?: boolean): Promise<string>;
   getStorageMode(userId: string): Promise<StorageMode>;
   consumeQuota(request: QuotaRequest): Promise<QuotaDecision>;
   adminId: string;
@@ -138,12 +138,15 @@ export function createMarketChartGate(deps: GateDependencies) {
   }
 
   return {
-    async check(rawToken: string | null | undefined): Promise<GateOutcome> {
+    async check(rawToken: string | null | undefined, bearer = false): Promise<GateOutcome> {
       const token = rawToken?.trim() ?? '';
       if (!TOKEN_PATTERN.test(token)) return failure(401, 'LOGIN_REQUIRED');
       let identity: CachedIdentity;
       try {
-        identity = await identify(token);
+        // Email links can be removed at any time, so do not reuse a cached bearer identity.
+        identity = bearer
+          ? { userId: await deps.resolveUser(token, true), expiresAt: 0 }
+          : await identify(token);
       } catch (error) {
         if (isUnavailable(error)) {
           warn('market-chart: sign-in verification unavailable');

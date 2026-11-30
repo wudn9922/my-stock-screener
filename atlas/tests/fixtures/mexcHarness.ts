@@ -1,3 +1,4 @@
+import * as accountIdentity from '../../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
@@ -428,7 +429,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
       ...policy,
       ...watchlists,
       ...lineHandoff,
-      ...deviceSession,
+      ...accountIdentity, ...deviceSession,
       ...lineIdToken,
       ...holdings,
       ...mexc,

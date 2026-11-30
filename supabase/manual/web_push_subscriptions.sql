@@ -13,7 +13,7 @@ grant usage on schema atlas_private to service_role;
 
 create table if not exists atlas_private.web_push_subscriptions (
   id uuid primary key default gen_random_uuid(),
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   endpoint text not null unique check (endpoint ~ '^https://' and length(endpoint) <= 1024),
   p256dh text not null check (p256dh ~ '^[A-Za-z0-9_-]{86,88}$'),
   auth text not null check (auth ~ '^[A-Za-z0-9_-]{22,24}$'),
@@ -35,7 +35,7 @@ declare
   total integer;
   cap integer;
 begin
-  if account is null or account !~ '^U[0-9a-f]{32}$' then
+  if account is null or account !~ '^[UE][0-9a-f]{32}$' then
     raise exception 'Invalid push account' using errcode = '22023';
   end if;
   payload := coalesce(payload, '{}'::jsonb);

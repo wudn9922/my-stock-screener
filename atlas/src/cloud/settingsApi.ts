@@ -1,8 +1,9 @@
 import { accessState, initializeAccess, requireCloudAccess, currentIdentity } from '../auth/access';
 import { getStorageContextKey, userStorage } from '../auth/storage';
+import { accountPost, SETTINGS_URL } from '../auth/accountCredential';
 import { LocalParameters } from './localParameters';
 
-export const SETTINGS_API_URL = 'https://bxhqpfeberqbtxymghyt.supabase.co/functions/v1/user-settings';
+export const SETTINGS_API_URL = SETTINGS_URL;
 export interface ParameterGroup {
   id: number;
   name: string;
@@ -67,7 +68,7 @@ export async function settingsApi<T>(action: string, payload: Record<string, unk
   const identity = isAdminAction ? currentIdentity() : await requireCloudAccess();
   if (identity?.userId !== access.userId || context !== getStorageContextKey()) throw new Error('帳號或儲存權限已變更，請重新操作。');
   const idToken = identity?.idToken();
-  if (!idToken) throw new Error('LINE 登入已過期，目前操作不會上傳。請重新開啟 Atlas。');
+  if (!idToken) throw new Error('登入已過期，目前操作不會上傳。請重新登入 Atlas。');
   const controller = new AbortController();
   const abort = () => controller.abort(signal?.reason);
   signal?.addEventListener('abort', abort, { once: true });
@@ -78,9 +79,7 @@ export async function settingsApi<T>(action: string, payload: Record<string, unk
   const timeout = setTimeout(() => controller.abort(new Error(action === 'holdings.sinopac.sync' ? '永豐同步逾時，請稍後再試' : '設定讀寫逾時。')), action === 'holdings.sinopac.sync' ? 125000 : 15000);
   try {
     const response = await fetch(import.meta.env.VITE_SETTINGS_API_URL || SETTINGS_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, action, idToken }),
+      ...accountPost(action, idToken, identity?.kind === 'email', payload),
       signal: controller.signal,
     });
     const result = (await response.json()) as {
@@ -90,7 +89,7 @@ export async function settingsApi<T>(action: string, payload: Record<string, unk
     };
     if (context !== getStorageContextKey()) throw new Error('帳號或儲存權限已變更，已忽略舊回應。');
     if (!response.ok || !result.ok)
-      throw new Error(response.status === 401 ? 'LINE 登入已過期，請重新開啟 Atlas。' : result.error || '雲端設定讀寫失敗。');
+      throw new Error(response.status === 401 ? (identity?.kind === 'email' ? '信箱登入已過期，請重新登入 Atlas。' : 'LINE 登入已過期，請重新開啟 Atlas。') : result.error || '雲端設定讀寫失敗。');
     return result.data as T;
   } finally {
     clearTimeout(timeout);

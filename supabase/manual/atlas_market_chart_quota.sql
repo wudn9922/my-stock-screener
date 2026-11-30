@@ -22,7 +22,7 @@ grant usage on schema atlas_private to service_role;
 
 -- One row per (subject, period, bucket): subject is a LINE user ID or 'site'.
 create table if not exists atlas_private.atlas_market_chart_usage (
-  subject text not null check (subject = 'site' or subject ~ '^U[0-9a-f]{32}$'),
+  subject text not null check (subject = 'site' or subject ~ '^[UE][0-9a-f]{32}$'),
   period text not null check (period in ('window', 'day')),
   bucket_start timestamptz not null,
   request_count integer not null default 0 check (request_count >= 0),
@@ -53,7 +53,7 @@ declare
   refused text;
   retry_at timestamptz;
 begin
-  if user_id is null or user_id !~ '^U[0-9a-f]{32}$' or window_limit is null or window_limit < 1
+  if user_id is null or user_id !~ '^[UE][0-9a-f]{32}$' or window_limit is null or window_limit < 1
     or daily_limit is null or daily_limit < 1 or site_limit is null or site_limit < 1 or site_exempt is null then
     raise exception 'Invalid market-chart quota request' using errcode = '22023';
   end if;

@@ -14,6 +14,12 @@ on:
       - 'supabase/manual/atlas_statement_sync.sql'
       - '.github/workflows/supabase-functions.yml'
   workflow_dispatch:
+    inputs:
+      apply_statement_sync_sql:
+        description: 'Explicitly apply statement sync SQL'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -58,9 +64,8 @@ jobs:
         run: supabase functions deploy market-chart --no-verify-jwt --project-ref "${SUPABASE_PROJECT_REF}" --yes
 
       - name: Apply statement sync SQL
-        # Idempotent (create if not exists / create or replace); runs before user-settings so the
-        # function never meets a missing table. Uses the Management API with the same access token.
-        if: steps.token.outputs.available == 'true'
+        # Schema changes require an explicit manual request; a push only deploys functions.
+        if: steps.token.outputs.available == 'true' && github.event_name == 'workflow_dispatch' && inputs.apply_statement_sync_sql == true
         run: |
           set -euo pipefail
           jq -Rs '{query: .}' supabase/manual/atlas_statement_sync.sql > "${RUNNER_TEMP}/statement-sql.json"

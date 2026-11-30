@@ -1,7 +1,7 @@
 -- Maintainer only; do not apply automatically. No positions, money or secrets here.
 begin;
 create table if not exists public.atlas_sinopac_sync (
- line_user_id text not null check(line_user_id ~ '^U[0-9a-f]{32}$'), account_id uuid not null,
+ line_user_id text not null check(line_user_id ~ '^[UE][0-9a-f]{32}$'), account_id uuid not null,
  last_sync_at timestamptz, last_success_at timestamptz, last_error_code text,
  skipped_shorts integer not null default 0 check(skipped_shorts >= 0), lease_until timestamptz,
  primary key(line_user_id, account_id)

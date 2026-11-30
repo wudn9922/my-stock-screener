@@ -40,6 +40,7 @@ export default defineConfig(({ mode }) => {
           ],
           react: ['react', 'react-dom'],
           storage: ['zod', 'idb'],
+          supabase: ['@supabase/supabase-js'],
         },
       },
     },

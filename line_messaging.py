@@ -1,4 +1,43 @@
+import os
+
 import requests
+
+from breakout_alert.account_permissions import ACCOUNT_KEY, LINE_USER_ID
+
+
+def resolve_line_recipient(account_key):
+    """Return the LINE destination for a configured account, with no lookup for legacy U keys."""
+    if LINE_USER_ID.fullmatch(account_key):
+        return account_key
+    if not ACCOUNT_KEY.fullmatch(account_key):
+        print("⚠️ LINE 推播略過：帳號 key 格式不正確")
+        return None
+
+    base = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not base.startswith("https://") or not service_key:
+        print("⚠️ LINE 推播略過：帳號連結查詢尚未設定")
+        return None
+
+    try:
+        response = requests.post(
+            f"{base}/functions/v1/user-settings",
+            json={"action": "push.lineRecipient", "accountKey": account_key},
+            headers={"Authorization": f"Bearer {service_key}"},
+            timeout=5,
+            allow_redirects=False,
+        )
+        if response.status_code != 200:
+            print(f"⚠️ LINE 推播略過：帳號連結查詢 HTTP {response.status_code}")
+            return None
+        result = response.json()
+        recipient = result["data"]["lineUserId"] if result.get("ok") else None
+        if isinstance(recipient, str) and LINE_USER_ID.fullmatch(recipient):
+            return recipient
+        print("ℹ️ LINE 推播略過：此帳號沒有 LINE 收件人")
+    except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError):
+        print("⚠️ LINE 推播略過：帳號連結查詢失敗")
+    return None
 
 
 # =========================================================================
@@ -25,11 +64,8 @@ def send_line_message(
 
     message = str(message)
 
-    if not user_id.startswith("U"):
-        print(
-            "❌ LINE_USER_ID 格式錯誤，"
-            "Messaging API User ID 應以 U 開頭"
-        )
+    user_id = resolve_line_recipient(user_id)
+    if user_id is None:
         return None
 
     if len(message) > 5000:
@@ -83,7 +119,7 @@ def send_line_message(
 
             print(
                 "⚠️ LINE 推播失敗："
-                f"{response.text[:500]}"
+                f"HTTP {response.status_code}"
             )
 
             print(
@@ -97,7 +133,7 @@ def send_line_message(
     except Exception as exc:
         print(
             "⚠️ LINE 推播異常："
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}"
         )
 
         return None

@@ -5,7 +5,7 @@ create schema if not exists atlas_private;
 revoke all on schema atlas_private from public,anon,authenticated;
 grant usage on schema atlas_private to service_role;
 create table if not exists atlas_private.atlas_mexc_connections (
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   account_id uuid not null,
   credential jsonb not null check (jsonb_typeof(credential)='object' and octet_length(credential::text) <= 4096),
   key_last4 text not null check (key_last4 ~ '^[A-Za-z0-9_-]{4}$'),
@@ -20,7 +20,7 @@ create table if not exists atlas_private.atlas_mexc_connections (
   foreign key(line_user_id,account_id) references public.atlas_holding_accounts(line_user_id,id) on delete cascade
 );
 create table if not exists atlas_private.atlas_mexc_rate_limits (
-  line_user_id text primary key check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text primary key check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   next_allowed_at timestamptz not null default clock_timestamp(),
   request_id uuid,
   account_id uuid,
@@ -56,7 +56,7 @@ declare
   connections_value jsonb;
   retry_at timestamptz;
 begin
-  if owner_id is null or owner_id !~ '^U[0-9a-f]{32}$' or operation is null
+  if owner_id is null or owner_id !~ '^[UE][0-9a-f]{32}$' or operation is null
     or jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text)>1048576
     then return jsonb_build_object('status','invalid'); end if;
   if operation <> 'status' then
