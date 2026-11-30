@@ -48,6 +48,16 @@ function recorder(respond: (url: URL) => Response = () => json(daily)) {
 }
 
 describe('market-chart access gate', () => {
+  it('sends email sessions as bearer credentials', async () => {
+    const account = login('email-session');
+    account.source.usesBearer = token => token === 'email-session';
+    const access = new MarketProxyAccess(account.source);
+    const { fetcher, mock, tokens } = recorder();
+    await access.fetch(fetcher, PROXY);
+    expect(new Headers(mock.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer email-session');
+    expect(tokens).toEqual([null]);
+  });
+
   it('signed out: charts and live quotes send nothing and say 登入 LINE 後可查看', async () => {
     const account = login(null);
     const access = new MarketProxyAccess(account.source);

@@ -1,3 +1,4 @@
+import { accountPost } from '../auth/accountCredential';
 import { CloudAuthError, type DrawingCloudApi, type RemoteDrawings, type SaveResult } from './DrawingSync';
 
 /**
@@ -23,15 +24,12 @@ export function createDrawingCloudApi(
   idToken: () => string | null,
   url = DEFAULT_DRAWINGS_URL,
   fetcher: typeof fetch = (input, init) => fetch(input, init),
+  isBearer = () => false,
 ): DrawingCloudApi {
   async function call(action: string, payload: Record<string, unknown> = {}) {
     const token = idToken();
-    if (!token) throw new CloudAuthError('LINE login expired');
-    const response = await fetcher(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, action, idToken: token }),
-    });
+    if (!token) throw new CloudAuthError('Atlas login expired');
+    const response = await fetcher(url, accountPost(action, token, isBearer(), payload));
     const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (response.status === 401) throw new CloudAuthError(String(body.error ?? 'Unauthorized'));
     if (!response.ok || body.ok !== true && !body.conflict) throw new Error(String(body.error ?? `HTTP ${response.status}`));

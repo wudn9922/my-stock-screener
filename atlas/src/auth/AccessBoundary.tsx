@@ -14,6 +14,6 @@ export function AccessBoundary() {
   if (!access.ready) return <p role="status">正在確認帳號與儲存權限…</p>;
   const gate = loginGateState(access, guestEpoch === access.epoch);
   if (gate === 'wait') return <p className="login-gate" role="status">正在登入…</p>;
-  if (gate === 'gate') return <LoginGate onGuest={() => setGuestEpoch(access.epoch)} />;
+  if (gate === 'gate') return <LoginGate onboarding={!!access.emailAccount} onGuest={() => setGuestEpoch(access.epoch)} />;
   return <Site key={access.epoch} />;
 }
