@@ -11,6 +11,7 @@ import {
   formatValue,
   moneyScale,
   oiFieldText,
+  periodSourceText,
   provenanceText,
   revisionText,
   unitText,
@@ -90,6 +91,22 @@ describe('financials view model', () => {
     expect(depthText(tsmc, 'quarterly')).toBe('目前 10 季（FY2023 Q1 起）；之後每季自動累積。');
     expect(provenanceText(tsmc, 'quarterly')).toBe('資料來源：Yahoo Finance');
     expect(revisionText(us, us.quality.revisions[0]!)).toBe('FY2020 營收：2,760.00億 → 2,815.00億（保留 SEC 值，Yahoo 不同）');
+  });
+
+  it('shows MOPS periods and MOPS fills in a FinMind period', () => {
+    const result = parseFinancials({
+      version: 1, symbol: '1234.TW', market: 'TW', currency: 'TWD',
+      annual: {
+        end: ['2018-12-31', '2019-12-31'],
+        src: ['mops', 'finmind'],
+        values: { revenue: [10, 20], netIncome: [1, 2] },
+        fieldSrc: [null, { revenue: 'mops' }],
+      },
+    });
+    if (result.status !== 'ok') throw new Error(result.status);
+    expect(periodSourceText(result.data.annual, 0)).toBe('MOPS');
+    expect(periodSourceText(result.data.annual, 1)).toBe('FinMind ＋ MOPS 欄位回補');
+    expect(provenanceText(result.data, 'annual')).toContain('公開資訊觀測站（MOPS） 年度欄位回補');
   });
 });
 

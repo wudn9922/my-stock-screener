@@ -360,11 +360,8 @@ def decode(body, content_type=""):
     return body.decode("cp950", errors="replace")
 
 
-def parse_mops(text, min_companies=0):
-    """
-    A t163sb04 answer → {"status": "ok" | "empty", "entries": {code: entry}, "tables": n, "kinds": Counter}.
-    MopsTransportError for refusals or incomplete pages, MopsFormatError for an unknown layout.
-    """
+def mops_company_tables(text, min_companies):
+    """Validate delivery, then return company tables and the set of company codes they contain."""
     marker = detect_block(text)
     if marker:
         raise MopsBlocked(f"MOPS refused the request ('{marker}')")
@@ -393,7 +390,12 @@ def parse_mops(text, min_companies=0):
             raise MopsFormatError(f"no table with 公司代號 (page starts: {compact_text[:160]!r})")
     if len(codes) < min_companies:
         raise MopsTransportError(f"incomplete MOPS page ({len(codes)} companies, expected at least {min_companies:g})")
+    return company_tables, codes
 
+
+def parse_mops(text, min_companies=0):
+    """A complete t163sb04 answer → compact entries for tw.json."""
+    company_tables, _ = mops_company_tables(text, min_companies)
     entries, kinds, duplicates = {}, Counter(), 0
     for header, rows in company_tables:
         roles = column_map(header)
@@ -738,7 +740,7 @@ def minimum_mops_companies(store, typek):
     return MOPS_MIN_COMPANIES[typek]
 
 
-def fetch_mops(http, key, typek, store=None):
+def fetch_mops(http, key, typek, store=None, parse=parse_mops):
     """One season / market from MOPS → parsed page; MopsTransportError or MopsFormatError."""
     year, quarter = parse_season(key)
     minimum = minimum_mops_companies(store, typek)
@@ -759,7 +761,7 @@ def fetch_mops(http, key, typek, store=None):
             problems.append(f"{url}: HTTP {status}")
             continue
         try:
-            return parse_mops(text, minimum)
+            return parse(text, minimum)
         except MopsFormatError as error:
             unreadable = True
             problems.append(f"{url}: {error}")
@@ -854,6 +856,9 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     summary = {}
     if not args.no_mops:
         summary["mops"] = run_mops(store, http, today, args.budget, force, sleep, clock, log)
+        if getattr(args, "actions_output", False):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write(f"mops_transport_ok={'false' if summary['mops']['blocked'] else 'true'}\n")
     if not args.no_openapi:
         summary["openapi"] = run_openapi(store, http, today, log)
     # Every code is kept (興櫃 history included: it is the year-ago data of companies listed since)
@@ -884,6 +889,7 @@ def parse_args(argv=None):
                         default=float(os.environ.get("TW_FUNDAMENTALS_BUDGET_SECONDS") or DEFAULT_BUDGET_SECONDS))
     parser.add_argument("--no-mops", action="store_true")
     parser.add_argument("--no-openapi", action="store_true")
+    parser.add_argument("--actions-output", action="store_true", help="write MOPS transport status to GITHUB_OUTPUT")
     parser.add_argument("--seasons", type=lambda text: [part for part in text.split(",") if parse_season(part)],
                         default=None, help="re-fetch these seasons from MOPS even when final (e.g. 2025Q4,2026Q1)")
     return parser.parse_args(argv)

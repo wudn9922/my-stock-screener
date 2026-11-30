@@ -533,8 +533,8 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today):
         return "corrupt"
     previous = stored if status == "ok" else None
     sections = fin.read_sections(previous) if previous is not None else None
-    others_a = [p for p in sections["annual"] if p["src"] != SRC] if sections else []
-    others_q = [p for p in sections["quarterly"] if p["src"] != SRC] if sections else []
+    others_a = [p for p in sections["annual"] if p["src"] == "yahoo"] if sections else []
+    others_q = [p for p in sections["quarterly"] if p["src"] == "yahoo"] if sections else []
     # Stored FinMind periods the new answer does not contain stay (a period is never dropped for lack of an answer)
     new_a_ends, new_q_ends = {p["end"] for p in annual}, {p["end"] for p in quarterly}
     kept_a = [p for p in sections["annual"] if p["src"] == SRC and p["end"] not in new_a_ends] if sections else []
@@ -582,10 +582,29 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today):
             items.extend(item for item in sections[frequency] if item['end'] not in ends)
             items.sort(key=lambda item: item['end'])
     for frequency, items in (("annual", annual_m), ("quarterly", quarterly_m)):
+        prior = {item["end"]: item for item in sections[frequency]} if sections else {}
         for item in items:
             for end, field in explicit_nulls[frequency]:
                 if item["end"] == end:
                     item["values"][field] = None
+            stored_period = prior.get(item["end"])
+            if stored_period is None:
+                continue
+            stored_sources = stored_period["extra"].get("fieldSrc") or {}
+            if stored_period["src"] == "mops" and item["src"] == SRC:
+                for field, value in stored_period["values"].items():
+                    if field not in item["values"]:
+                        item["values"][field] = value
+                        if stored_sources.get(field) in fin.SOURCE_VALUES:
+                            item["extra"]["fieldSrc"] = {**(item["extra"].get("fieldSrc") or {}),
+                                                         field: stored_sources[field]}
+            mops_values = {field: value for field, value in stored_period["values"].items()
+                           if stored_sources.get(field, stored_period["src"]) == "mops"}
+            if mops_values:
+                item["values"].update(mops_values)
+                if item["src"] != "mops":
+                    item["extra"]["fieldSrc"] = {**(item["extra"].get("fieldSrc") or {}),
+                                                 **dict.fromkeys(mops_values, "mops")}
     for item in annual_m:
         item["fy"] = fin.fiscal_year(item["end"])
     for item in quarterly_m:

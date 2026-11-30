@@ -80,10 +80,16 @@ jobs:
           FORCE_SEASONS: ${{ inputs.seasons }}
         run: |
           if [ -n "$FORCE_SEASONS" ]; then
-            python -u atlas/scripts/build_fundamentals_tw.py --seasons "$FORCE_SEASONS"
+            python -u atlas/scripts/build_fundamentals_tw.py --actions-output --seasons "$FORCE_SEASONS"
           else
-            python -u atlas/scripts/build_fundamentals_tw.py
+            python -u atlas/scripts/build_fundamentals_tw.py --actions-output
           fi
+
+      - id: notice_soft_06
+        name: Backfill Taiwan income statement gaps (MOPS)
+        if: contains(inputs.markets || 'TW,US', 'TW') && steps.notice_soft_01.outcome == 'success' && steps.notice_soft_01.outputs.mops_transport_ok == 'true'
+        continue-on-error: true
+        run: python -u atlas/scripts/backfill_financials_tw_mops.py
 
       - id: notice_soft_02
         name: US SEC XBRL frames
@@ -161,7 +167,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Taiwan official statements (MOPS / OpenAPI)", "notice_soft_02": "US SEC XBRL frames", "notice_soft_03": "Taiwan history (FinMind, resumable)", "notice_soft_04": "Taiwan statements (FinMind, resumable)", "notice_soft_05": "Taiwan stock dividends (FinMind, resumable)"}'
+          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Taiwan official statements (MOPS / OpenAPI)", "notice_soft_02": "US SEC XBRL frames", "notice_soft_03": "Taiwan history (FinMind, resumable)", "notice_soft_04": "Taiwan statements (FinMind, resumable)", "notice_soft_05": "Taiwan stock dividends (FinMind, resumable)", "notice_soft_06": "Backfill Taiwan income statement gaps (MOPS)"}'
         run: |
           python - <<'PY'
           import json, os

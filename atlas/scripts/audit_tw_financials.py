@@ -7,6 +7,9 @@ import math
 from pathlib import Path
 import re
 
+import build_financials as fin
+import build_fundamentals_tw as tw
+
 PL = ("revenue", "costOfRevenue", "grossProfit", "operatingIncome",
       "operatingIncomeReported", "pretaxIncome", "taxProvision", "netIncome",
       "epsBasic", "epsDiluted", "nonOperating")
@@ -99,6 +102,49 @@ def official_rows(doc):
                     raise ValueError(f"invalid official entry: {code} {season}")
                 result.setdefault(code, {})[season] = entry
     return result
+
+
+def mops_finmind_differences(report_dir, official_path):
+    """Compare revenue and parent NI in saved final MOPS reports against FinMind cells in TWD."""
+    store = tw.load_store(read(official_path))
+    final_seasons = {
+        key for key, fetch in store["fetch"].items()
+        if (markets := [fetch[market] for market in tw.LISTED_TYPEKS if market in fetch])
+        and all(market.get("final") is True for market in markets)
+    }
+    stats = {kind: {"compared": 0, "over_2pct": 0} for kind in ("annual", "quarterly")}
+    for path in sorted((report_dir / "financials").glob("*.json")):
+        if not SYMBOL.fullmatch(path.stem):
+            continue
+        code = path.stem.split(".")[0]
+        ytd = {key: entry for key, entry in store["data"].get(code, {}).items()
+               if key in final_seasons and not entry[3] & tw.FLAG_OPENAPI}
+        if not ytd:
+            continue
+        document = read(path)
+        if document.get("currency") != "TWD":
+            continue
+        for kind, totals in stats.items():
+            quarterly = kind == "quarterly"
+            for period, row in rows(document[kind], quarterly).items():
+                year, quarter = period if quarterly else (period, 4)
+                current = ytd.get(tw.season_key(year, quarter))
+                if current is None:
+                    continue
+                revenue, _, income, _ = current
+                if quarterly and quarter > 1:
+                    previous = ytd.get(tw.season_key(year, quarter - 1))
+                    if previous is None:
+                        continue
+                    revenue, _ = tw.single_quarter(current, previous)
+                    income = income - previous[2] if income is not None and previous[2] is not None else None
+                for field, value in (("revenue", revenue), ("netIncome", income)):
+                    source = row["_fieldSrc"].get(field, row["_source"])
+                    stored = row.get(field)
+                    if source == "finmind" and stored is not None and value is not None:
+                        totals["compared"] += 1
+                        totals["over_2pct"] += not fin.annual_basis_matches(stored, value * 1000)
+    return stats
 
 
 def has(row, fields):
@@ -297,7 +343,14 @@ def main(argv=None):
     parser.add_argument("--json", type=Path, help="optional output file (default: stdout only)")
     parser.add_argument("--check", type=check_arg)
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--mops-finmind", type=Path, metavar="TW_JSON",
+                        help="compare final MOPS revenue and net income with FinMind using a saved tw.json")
     args = parser.parse_args(argv)
+    if args.mops_finmind:
+        stats = mops_finmind_differences(args.report_dir, args.mops_finmind)
+        print(json.dumps(stats, sort_keys=True))
+        failed = any(not row["compared"] or row["over_2pct"] * 20 > row["compared"] for row in stats.values())
+        return int(failed)
     result = audit(args.report_dir, args.check)
     output = json.dumps(result, ensure_ascii=False, sort_keys=True)
     print(output)
