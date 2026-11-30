@@ -127,6 +127,10 @@ jobs:
         working-directory: atlas
         run: python -u scripts/build_growth.py
 
+      - name: Build Taiwan monthly revenue (TWSE / TPEx)
+        if: contains(inputs.markets || 'TW,US', 'TW')
+        run: python -u scripts/build_tw_monthly_revenue.py
+
       - name: Publish owned outputs to generated and durable records to main
         if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish fundamentals
@@ -139,6 +143,7 @@ jobs:
           [ -d docs/report/fundamentals ] && git add -A docs/report/fundamentals
           [ -d docs/report/financials ] && git add -A docs/report/financials
           [ -f docs/report/growth.json ] && git add docs/report/growth.json
+          if [ -f docs/report/tw-monthly-revenue.json ]; then git add -f docs/report/tw-monthly-revenue.json; fi
           git commit -m "Auto-update official fundamentals" || { echo "No changes to commit"; exit 0; }
           # 每日報告與 Atlas workflow 也會推送到 main，失敗時重新 rebase 後重試
           for attempt in 1 2 3; do

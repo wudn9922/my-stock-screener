@@ -1,3 +1,6 @@
+## 2026-11-29 Taiwan monthly revenue
+Primary self-review; rollover fixtures, same-month guard, per-symbol isolation and reporting coverage UI added after user review. CI evidence in PR; no independent sign-off.
+
 - Screener average turnover and financial quality gates: offline boundary, reasons and 390px WebKit regression; no independent review.
 
 ## 2026-11-29 Official Taiwan annual EPS

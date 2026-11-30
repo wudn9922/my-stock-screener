@@ -1,3 +1,4 @@
+import { monthlyYoYs, type MonthlyRevenueFile } from '../report/monthlyRevenue';
 import { userStorage } from '../auth/storage';
 import type { GroupItem, MetricMa } from '../report/schema';
 import { formatMarketVolume, maDistance, maValue } from '../ui/format';
@@ -33,6 +34,7 @@ import { peRiverPercentile, type PeRiverFile } from '../fundamentals/peRiverRank
  *   periods are left out of that count. Fewer than ceil(N/2) periods with data is 「資料不足」: kept only with nd:keep.
  *   The old `N:X` and `X` shapes mean P = 100. See `growthGatePasses`.
  * - epss:N: EPS grew for at least N fiscal years in a row, counting back from the latest one (see `epsStreak`)
+ * - mrev:N:X / mrev3:X: Taiwan monthly revenue YoY; missing-period policy matches eps/rev.
  * - Repeated eps / epsy / rev / revy tokens add independent conditions, all combined with AND.
  * - acc:1 / accy:1: quarterly / annual EPS growth accelerates (the latest YoY is above the previous one).
  * - tn:0: loss-to-profit turnarounds do NOT count as growth: in an EPS gate they count as a decline, in the streak and
@@ -130,6 +132,9 @@ export interface FilterState {
   per?: FilterRange | null;
   eps: GrowthGate | null;
   rev: GrowthGate | null;
+  /** Taiwan monthly YoY and trailing three-month cumulative YoY. */
+  mrev?: { months: number; min: number } | null;
+  mrev3?: number | null;
   /** Annual EPS / revenue YoY. */
   epsY: YearGate | null;
   revY: YearGate | null;
@@ -335,6 +340,12 @@ export function parseFilters(value: string | null | undefined): FilterState {
     } else if (key === 'per' && parts.length === 2) {
       const range = peRiverRangeOf(parts[0]!, parts[1]!);
       if (range) state.per = range;
+    } else if (key === 'mrev' && parts.length === 2) {
+      const months = number(parts[0]), min = number(parts[1]);
+      if (months !== null && Number.isInteger(months) && months >= 1 && months <= 12 && min !== null) state.mrev = { months, min };
+    } else if (key === 'mrev3' && parts.length === 1) {
+      const min = number(parts[0]);
+      if (min !== null) state.mrev3 = min;
     } else if (key === 'eps' || key === 'rev' || key === 'epsy' || key === 'revy') {
       const kind = key === 'epsy' ? 'epsY' : key === 'revy' ? 'revY' : key;
       const gate = kind === 'epsY' || kind === 'revY' ? yearGate(parts) : quarterGate(parts);
@@ -381,6 +392,8 @@ export function serializeFilters(state: FilterState): string {
   if (state.epsY) tokens.push(gateParam('epsy', state.epsY.years, state.epsY.min, state.epsY.share));
   if (state.epss !== null) tokens.push(`epss:${state.epss}`);
   if (state.rev) tokens.push(gateParam('rev', state.rev.quarters, state.rev.min, state.rev.share));
+  if (state.mrev) tokens.push(`mrev:${state.mrev.months}:${formatNumber(state.mrev.min)}`);
+  if (state.mrev3 != null) tokens.push(`mrev3:${formatNumber(state.mrev3)}`);
   if (state.revY) tokens.push(gateParam('revy', state.revY.years, state.revY.min, state.revY.share));
   for (const { kind, gate } of state.extraGates ?? [])
     tokens.push(gateParam(kind.toLowerCase(), 'years' in gate ? gate.years : gate.quarters, gate.min, gate.share));
@@ -388,7 +401,7 @@ export function serializeFilters(state: FilterState): string {
   if (state.accelY) tokens.push('accy:1');
   // `tn` only matters with an EPS condition, `nd` with any fundamental one.
   if (!state.turn && hasEpsCondition(state)) tokens.push('tn:0');
-  if (state.keepMissing && needsGrowth(state)) tokens.push('nd:keep');
+  if (state.keepMissing && (needsGrowth(state) || needsMonthlyRevenue(state))) tokens.push('nd:keep');
   let text = '';
   for (const token of tokens) {
     const next = text ? `${text};${token}` : token;
@@ -567,8 +580,8 @@ export function accelCoverage(items: readonly GroupItem[], growth: GrowthFile | 
 
 // ---------------------------------------------------------- availability
 
-export type FilterKey = 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'amt' | 'fq' | 'fqeps' | 'atr' | 'rng' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY';
-export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'amt', 'fq', 'fqeps', 'atr', 'rng', 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY'];
+export type FilterKey = 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'amt' | 'fq' | 'fqeps' | 'atr' | 'rng' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3';
+export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'amt', 'fq', 'fqeps', 'atr', 'rng', 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3'];
 /** SMA distances are no longer a filter, but the trend flags still need them; their availability is tracked too. */
 export type TrendMaKey = 'ma20' | 'ma50' | 'ma200';
 
@@ -578,6 +591,7 @@ export interface FilterContext {
   asOf?: string | null;
   /** Growth data of the market (see `loadMarketGrowth`): undefined = not loaded (yet), null = unavailable. */
   growth?: GrowthFile | null;
+  monthlyRevenue?: MonthlyRevenueFile | null;
   /** True while the growth data is being fetched. */
   growthLoading?: boolean;
   /** Undefined while loading; null when the valuation market file could not be read. */
@@ -643,6 +657,8 @@ export function filterAvailability(items: readonly GroupItem[], context: FilterC
           : '這個群組的股票沒有可用的本益比河流',
     eps: fundamentals((record) => someNumber(record.epsYoY, record.epsTurnQ)),
     rev: fundamentals((record) => someNumber(record.revYoY)),
+    mrev: context.market !== 'TW' ? '美股不適用' : context.monthlyRevenue === undefined ? '月營收資料載入中…' : !context.monthlyRevenue ? '月營收資料尚未產生或暫時無法取得' : items.some(item => monthlyYoYs(context.monthlyRevenue, item.symbol, 12).some(v => v !== null)) ? null : '此群組沒有可用月營收年增率',
+    mrev3: context.market !== 'TW' ? '美股不適用' : context.monthlyRevenue === undefined ? '月營收資料載入中…' : !context.monthlyRevenue ? '月營收資料尚未產生或暫時無法取得' : items.some(item => context.monthlyRevenue?.items[item.symbol]?.yoy3 != null) ? null : '此群組沒有可用近三月累計營收年增率',
     epsY: fundamentals((record) => someNumber(record.epsYoYAnnual, record.epsTurnAnnual)),
     revY: fundamentals((record) => someNumber(record.revYoYAnnual)),
     epss: fundamentals((record) => someNumber(record.epsYoYAnnual, record.epsTurnAnnual)),
@@ -731,6 +747,14 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
       return growthGatePasses(r?.epsYoYAnnual, epsY, keepMissing, r?.epsTurnAnnual ?? [], turn);
     });
   if (epss !== null && !available.epss) tests.push((item) => streakPasses(record(item), epss, keepMissing, turn));
+  if (state.mrev && !available.mrev) {
+    const gate = state.mrev;
+    tests.push(item => growthGatePasses(monthlyYoYs(context.monthlyRevenue, item.symbol, gate.months), { quarters: gate.months, min: gate.min }, keepMissing));
+  }
+  if (state.mrev3 != null && !available.mrev3) {
+    const min = state.mrev3;
+    tests.push(item => { const value = context.monthlyRevenue?.items[item.symbol]?.yoy3; return value == null ? keepMissing : value >= min; });
+  }
   if (rev && !available.rev) tests.push((item) => growthGatePasses(record(item)?.revYoY, rev, keepMissing));
   if (revY && !available.revY) tests.push((item) => growthGatePasses(record(item)?.revYoYAnnual, revY, keepMissing));
   if (accel && !available.accel)
@@ -840,6 +864,8 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
   if (state.epsY) chips.push({ id: 'epsY', key: 'epsY', label: yearGateLabel('EPS', state.epsY) });
   if (state.epss !== null) chips.push({ id: 'epss', key: 'epss', label: streakLabel(state.epss) });
   if (state.rev) chips.push({ id: 'rev', key: 'rev', label: gateLabel('營收', state.rev) });
+  if (state.mrev) chips.push({ id: 'mrev', key: 'mrev', label: `近 ${state.mrev.months} 月營收年增 ≥${formatNumber(state.mrev.min)}%` });
+  if (state.mrev3 != null) chips.push({ id: 'mrev3', key: 'mrev3', label: `近 3 月累計營收年增 ≥${formatNumber(state.mrev3)}%` });
   if (state.revY) chips.push({ id: 'revY', key: 'revY', label: yearGateLabel('營收', state.revY) });
   (state.extraGates ?? []).forEach(({ kind, gate }, index) => {
     const name = kind.startsWith('eps') ? 'EPS' : '營收';
@@ -877,11 +903,14 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol' || id === 'atr' || id === 'rng') next[id] = null;
   else if (id === 'amt' || id === 'fq') next[id] = null;
   else if (id === 'fqeps') next.fqeps = false;
+  else if (id === 'mrev' || id === 'mrev3') next[id] = null;
   else if (id === 'accel') next.accel = false;
   else if (id === 'accelY') next.accelY = false;
   else if (id === 'turn') next.turn = true;
   return next;
 }
+
+export function needsMonthlyRevenue(state: FilterState): boolean { return !!state.mrev || state.mrev3 != null; }
 
 /** True when the state needs the growth data. */
 export function needsGrowth(state: FilterState): boolean {

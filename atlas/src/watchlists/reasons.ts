@@ -1,3 +1,4 @@
+import { monthlyYoYs } from '../report/monthlyRevenue';
 import type { GroupItem } from '../report/schema';
 import type { SavedWatchlist, WatchlistVisit } from './model';
 import { activeChips, applyFilters, formatAmount, qualityLabel, recentExcludedEps, epsAccelStatus, epsStreak, filterAvailability, gateTally, growthRecordFor, maDeviation, parseFilters, removeFilter, screenerMa, type FilterChip, type FilterContext, type FilterState } from '../pages/screenerFilters';
@@ -44,6 +45,8 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
     return figures?.peTtmLoss ? '近四季虧損，本益比不適用'
       : figures?.peTtmMissing ? '近四季 EPS 資料不足' : `本益比 ${number(screenerPeValue(figures), ' 倍')}`;
   }
+  if (chip.id === 'mrev' && state.mrev) return monthlyYoYs(context.monthlyRevenue, item.symbol, state.mrev.months).map(value => number(value, '%')).join('／');
+  if (chip.id === 'mrev3') return `近三月累計營收年增 ${number(context.monthlyRevenue?.items[item.symbol]?.yoy3, '%')}`;
   const record = growthRecordFor(item, context.growth);
   if (chip.id === 'fq') return `財報品質：${qualityLabel(record?.quality)}`;
   if (chip.id === 'fqeps') return recentExcludedEps(record) ? '近4季有低信心 EPS 排除紀錄' : record?.quality ? '近4季無低信心 EPS 排除紀錄' : '無已知排除紀錄（保留）';

@@ -13,6 +13,7 @@ import { formatDateTime } from '../ui/format';
 import { FinancialsHeader, type DisplayMode } from '../ui/financials/FinancialsHeader';
 import { FinancialNote } from '../ui/financials/FinancialNote';
 import { KeyMetrics } from '../ui/financials/KeyMetrics';
+import { MonthlyRevenueCard } from '../ui/financials/MonthlyRevenueCard';
 import { MetricCard } from '../ui/financials/MetricCard';
 import { QuarterStrip } from '../ui/financials/QuarterStrip';
 import { SpanControl } from '../ui/financials/SpanControl';
@@ -344,6 +345,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, onExit
       <div className="page financials-page-body">
         {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
+        {symbol && /\.(TW|TWO)$/.test(symbol) && <MonthlyRevenueCard key={symbol} symbol={symbol} />}
         {symbol && isChipsPageSymbol(symbol) && <><ChipsSection symbol={symbol} /><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
         {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
