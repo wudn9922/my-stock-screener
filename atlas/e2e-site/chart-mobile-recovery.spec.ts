@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { searchSymbol } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 import { mockSite } from './mocks';
 
@@ -40,6 +41,39 @@ test('340px search opens 台積電 with one selection and reaches the 5m login p
   await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=5m$/);
   await expect(page.locator('.market-login-overlay')).toContainText('此週期需登入');
   expect(requests).toEqual([]);
+});
+
+test('a slow timeframe lookup cannot restore the previous stock after a search', async ({ page }) => {
+  await mockSite(page);
+  await archives(page, ['AAPL', 'NVDA']);
+  const index = '**/report/series/index.json';
+  let releaseIndex!: () => void;
+  const pendingIndex = new Promise<void>(resolve => { releaseIndex = resolve; });
+  await page.route(index, async route => {
+    await pendingIndex;
+    await route.fulfill({ json: { symbols: [] } });
+  });
+  const indexRequested = page.waitForRequest(index);
+  try {
+    await page.goto('./?page=chart&symbol=AAPL&tf=1M');
+    await indexRequested;
+    await searchSymbol(page, 'NVDA');
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+    await expect(page).toHaveURL(/symbol=NVDA&tf=1D$/);
+    const indexLoaded = page.waitForResponse(index);
+    const reverted = page.waitForURL(/symbol=AAPL&tf=1M$/, { timeout: 1000 }).then(
+      () => true,
+      (error: Error) => { if (error.name === 'TimeoutError') return false; throw error; },
+    );
+    releaseIndex();
+    await (await indexLoaded).finished();
+    expect(await reverted).toBe(false);
+    await expect(page).toHaveURL(/symbol=NVDA&tf=1D$/);
+    await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  } finally {
+    releaseIndex();
+  }
 });
 
 for (const height of [740, 400]) test(`signed-out 340x${height} intraday chart recovers to daily with one click`, async ({ page, isMobile }, info) => {

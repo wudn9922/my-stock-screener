@@ -836,11 +836,14 @@ export function App({
   };
   // Apply each site navigation (search, report lists, deep links) once, after the store is ready.
   const appliedRequest = useRef(0);
-  const pendingRequest = useRef(false);
-  if (request && appliedRequest.current !== request.id) pendingRequest.current = true;
+  const pendingRequest = useRef<number | null>(null);
+  if (!request) pendingRequest.current = null;
+  else if (appliedRequest.current !== request.id) pendingRequest.current = request.id;
   useEffect(() => {
     if (!state.ready || !request || appliedRequest.current === request.id) return;
     appliedRequest.current = request.id;
+    // The symbol catalog or timeframe check can finish after the user opens another stock.
+    const stillPending = () => pendingRequest.current === request.id;
     const launch = parseLaunchParams(
       `?symbol=${encodeURIComponent(request.symbol)}${request.timeframe ? `&tf=${request.timeframe}` : ''}`,
     );
@@ -855,6 +858,7 @@ export function App({
           const entries = launch.needsCatalog
             ? await loadSymbolCatalog().catch(() => [] as SymbolCatalogEntry[])
             : [];
+          if (!stillPending()) return;
           target = resolveSymbolInput(launch.symbol, entries);
         } catch (e) {
           setNotice(String(e));
@@ -878,6 +882,7 @@ export function App({
             const available = provider.getSymbolTimeframes
               ? await provider.getSymbolTimeframes(target).catch(() => undefined)
               : undefined;
+            if (!stillPending()) return;
             const current = store.symbol(target).preferences.timeframe;
             const timeframe: Timeframe | undefined =
               !available || available.includes(launch.timeframe)
@@ -893,7 +898,7 @@ export function App({
         if (launch.ignoredTimeframe) message = `網址週期 ${launch.ignoredTimeframe} 無效，已忽略。`;
         if (message) setNotice(message);
       } finally {
-        pendingRequest.current = false;
+        if (stillPending()) pendingRequest.current = null;
       }
     })();
     // switchSymbol is recreated each render; each request id is applied once.
