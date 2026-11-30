@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import date, datetime, timezone
 import gzip
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -90,6 +91,101 @@ class MergeTest(unittest.TestCase):
 
 
 class BatchTest(unittest.TestCase):
+    def prepare(self, root, changes=()):
+        fin.write_atomic(str(root / "fundamentals/tw.json"), tw.empty_store() | {
+            "fetch": {"2026Q2": {"sii": {"final": True, "n": 20}}},
+        })
+        fin.write_atomic(str(root / backfill.CORRECTIONS_FILE), {"version": 1, "changes": list(changes)})
+        statement = root / "financials/8101.TW.json"
+        fin.write_atomic(str(statement), report())
+        return statement
+
+    def run_page(self, root, page, key, market, logs):
+        http = FakeHttp({"*": (200, page, "text/html")})
+        with patch.object(backfill, "requests_due", return_value=[(key, market)]):
+            result = backfill.run(root, 20, date(2026, 11, 30), http, lambda _: None, logs.append)
+        return result, len(http.calls)
+
+    def test_each_validation_failure_blocks_the_entire_table(self):
+        rows = "".join(f"<tr><td>{code}</td><td>{'--' if code >= 9020 else '100'}</td></tr>"
+                       for code in range(9001, 9022))
+        bad_format = ("<html><table><tr><th>公司代號</th><th>收益</th></tr>"
+                      + rows + "</table></html>")
+        otherwise_valid = fixture("mops_t163sb04_small.html")
+        protected = {"symbol": "8101.TW", "period": "annual", "end": "2018-12-31", "field": "revenue",
+                     "old": 1000000, "new": None}
+        cases = (
+            ("parse failures", "2018Q4", bad_format, ()),
+            ("comparable FinMind", "2016Q4", otherwise_valid, ()),
+            ("financial-sector correction", "2018Q4", otherwise_valid, (protected,)),
+        )
+        for message, key, page, corrections in cases:
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                statement = self.prepare(root, corrections)
+                before, logs = statement.read_bytes(), []
+                self.assertEqual(self.run_page(root, page, key, "sii", logs), (1, 1))
+                self.assertEqual(statement.read_bytes(), before)
+                self.assertTrue(any(line.startswith("::error::") and message in line for line in logs))
+                state = json.loads((root / backfill.STATE_FILE).read_text())
+                self.assertEqual(state["pages"], {})
+                self.assertEqual(state["rejections"], {f"{key}:sii": 1})
+                self.assertEqual(state["first_writes"], [])
+
+    def test_normal_table_writes_once_and_has_a_first_market_summary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            statement = self.prepare(root)
+            good, logs = fixture("mops_t163sb04_small.html"), []
+            self.assertEqual(self.run_page(root, good, "2018Q4", "sii", logs), (0, 1))
+            saved = statement.read_bytes()
+            self.assertEqual(json.loads(saved)["annual"]["values"]["revenue"], [7, 1000000])
+            line = next(line for line in logs if line.startswith("MOPS backfill first sii write: 2018Q4 sii "))
+            stats = json.loads(line[line.index("{"):])
+            self.assertEqual(stats["companies"], 13)
+            self.assertEqual(stats["fill_count"], 2)
+            self.assertEqual(self.run_page(root, good, "2018Q4", "sii", []), (0, 0))
+            self.assertEqual(statement.read_bytes(), saved)
+            state = json.loads((root / backfill.STATE_FILE).read_text())
+            self.assertIn("2018Q4:sii", state["pages"])
+
+    def test_three_rejected_runs_hold_only_that_table_for_manual_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            statement = self.prepare(root)
+            before, page = statement.read_bytes(), fixture("mops_t163sb04_small.html")
+            for count in range(1, 4):
+                self.assertEqual(self.run_page(root, page, "2016Q4", "sii", []), (1, 1))
+                state = json.loads((root / backfill.STATE_FILE).read_text())
+                self.assertEqual(state["rejections"], {"2016Q4:sii": count})
+                self.assertEqual(state["pages"], {})
+            logs = []
+            self.assertEqual(self.run_page(root, page, "2016Q4", "sii", logs), (0, 0))
+            self.assertIn("held for manual review", logs[0])
+            self.assertEqual(statement.read_bytes(), before)
+            self.assertEqual(self.run_page(root, page, "2018Q4", "sii", []), (0, 1))
+
+    def test_interrupted_installation_rolls_back_already_replaced_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            first = self.prepare(root)
+            second = first.with_name("8102.TW.json")
+            second.write_bytes(first.read_bytes())
+            before = {path: path.read_bytes() for path in (first, second)}
+            replace = os.replace
+
+            def fail_second(src, dest):
+                if dest == second and "after" in Path(src).parts:
+                    raise OSError("simulated installation failure")
+                return replace(src, dest)
+
+            with patch.object(backfill.os, "replace", side_effect=fail_second):
+                with self.assertRaisesRegex(OSError, "simulated installation failure"):
+                    backfill.commit_table(root, {first: {}, second: {}}, {"version": 1})
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
+            self.assertFalse((root / backfill.STATE_FILE).exists())
+            self.assertFalse((root / backfill.TRANSACTION_DIR).exists())
+
     def test_final_backfill_falls_back_with_the_remaining_time_and_still_checks_company_count(self):
         elapsed, calls = 0, []
         small = fixture("mops_t163sb04_small.html")
@@ -108,6 +204,7 @@ class BatchTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, patch.object(backfill.random, "random", return_value=0):
             root = Path(directory)
+            self.prepare(root)
             fin.write_atomic(str(root / "fundamentals/tw.json"), tw.empty_store() | {
                 "fetch": {"2026Q2": {"sii": {"final": True, "n": 40}}},
             })
@@ -127,15 +224,14 @@ class BatchTest(unittest.TestCase):
         client, logs = FakeHttp({"*": lambda: next(answers)}), []
         with tempfile.TemporaryDirectory() as directory, patch.object(backfill, "requests_due", return_value=requests):
             root = Path(directory)
-            fin.write_atomic(str(root / "fundamentals/tw.json"), tw.empty_store())
-            fin.write_atomic(str(root / "financials/8101.TW.json"), report())
+            self.prepare(root)
 
             def run(limit):
                 return backfill.run(root, limit, date(2026, 11, 30), client, lambda _: None, logs.append)
 
             self.assertEqual(run(20), 0)
             self.assertEqual(len(client.calls), 2)
-            self.assertIn("2018Q2 rotc", logs[1])
+            self.assertTrue(any("2018Q2 rotc" in line for line in logs))
             self.assertEqual(run(1), 0)
             self.assertEqual(len(client.calls), 3)
             self.assertEqual(run(20), 0)
@@ -143,15 +239,16 @@ class BatchTest(unittest.TestCase):
             self.assertEqual(run(20), 0)
             self.assertEqual(len(client.calls), 4)
 
-    def test_parse_threshold_checks_complete_responses_before_writing(self):
-        page = (200, fixture("mops_t163sb04_sii.html"), "text/html")
-        with self.assertRaisesRegex(backfill.ValidationError, "more than 5% parse failures"):
-            backfill.fetch_page(FakeHttp({"*": page}), None, "2018Q4", "rotc", lambda _: None)
+    def test_one_unparsed_row_is_accepted_for_a_small_format(self):
+        page = backfill.parse_income_page(fixture("mops_t163sb04_sii.html"), 0)
+        summary = backfill.page_statistics(page, "2018Q4", "rotc", lambda _: None)
+        backfill.check_formats(summary)
+        self.assertEqual(summary["format_rows"]["一般業"]["failed"], 1)
 
     def test_gzip_verification_reports_fills_and_replays_without_writing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            fin.write_atomic(str(root / "fundamentals/tw.json"), tw.empty_store())
+            self.prepare(root)
             symbols = ("2237", *sorted(backfill.FINANCIAL_SAMPLES))
             for code in symbols:
                 fin.write_atomic(str(root / f"financials/{code}.TW.json"), report() | {"symbol": f"{code}.TW"})

@@ -5,8 +5,10 @@ from collections import Counter, defaultdict
 from datetime import date
 import gzip
 import json
+import os
 from pathlib import Path
 import random
+import shutil
 import time
 
 import build_financials as fin
@@ -21,7 +23,9 @@ MAX_REQUESTS = 20
 MAX_ERROR_PERCENT = 5
 SAMPLES = {"2237", "2633", "4569", "6467", "6921", "1240"}
 FINANCIAL_SAMPLES = {"2801", "2881", "2882", "6005", "2832"}
-COMPARABLE_FIELDS = ("revenue", "netIncome")
+CORRECTIONS_FILE = "tw-financial-sector-corrections.json"
+TRANSACTION_DIR = ".tw-mops-backfill-transaction"
+MAX_REJECTIONS = 3
 
 
 class ValidationError(ValueError):
@@ -54,34 +58,45 @@ class PacedRequests:
         return self.http.post(url, data, headers, timeout=timeout)
 
 
-def statement_format(header, roles):
+def statement_format(header):
     names = tuple(tw.normalise(cell) for cell in header)
     if any("保險" in name or "稅前純益" in name for name in names) and "營業費用" in names:
         return "保險業"
+    if "淨收益" in names:
+        return "金控業"
     if "利息淨收益" in names:
-        return "銀行業" if roles["kind"] != 1 else "金控業"
-    return {1: "淨收益格式", 2: "證券業", 3: "異業"}.get(roles["kind"], "一般業")
+        return "銀行業"
+    if "收益" in names:
+        return "證券業"
+    if "收入" in names:
+        return "異業"
+    return "一般業"
 
 
 def parse_income_page(text, minimum):
-    """Parse the published income statement amounts in NT$ thousand and count each table's issuers."""
+    """Parse amounts in NT$ thousand and account for every issuer row by layout."""
     tables, codes = tw.mops_company_tables(text, minimum)
-    entries, formats = {}, Counter()
+    entries, formats = {}, defaultdict(Counter)
     for header, rows in tables:
+        layout = statement_format(header)
+        stats = formats[layout]
+        code_column = next(i for i, cell in enumerate(header) if tw.normalise(cell) == "公司代號")
         try:
             roles = tw.column_map(header)
         except tw.MopsFormatError:
-            continue
-        fmt = statement_format(header, roles)
+            roles = None
         lines = {}
         for index, label in enumerate(header):
             for field, rank in fm.hits_of("pl", "", label):
                 if field not in lines or rank < lines[field][0]:
                     lines[field] = (rank, index, tw.normalise(label))
         for row in rows:
-            if len(row) < len(header):
+            identifier = tw.normalise(row[code_column]) if code_column < len(row) else ""
+            # Skip repeated column headers and decorative rows.
+            if identifier in ("公司代號", "合計", "總計") or (not identifier and not any(row)):
                 continue
-            parsed = tw.entry_from(row, roles)
+            stats["rows"] += 1
+            parsed = tw.entry_from(row, roles) if roles is not None and len(row) >= len(header) else None
             if parsed is None:
                 continue
             code, (revenue, _, income, kind) = parsed
@@ -91,19 +106,26 @@ def parse_income_page(text, minimum):
                 values["revenue"] = [revenue, tw.REVENUE_KINDS[kind]]
             if income is not None:
                 values["netIncome"] = [income, tw.normalise(header[roles["ni"]])]
-            if values and code not in entries:
-                formats[fmt] += 1
-                entries[code] = values
-    return {"entries": entries, "companies": len(codes), "formats": dict(formats),
-            "unparsed": len(codes) - len(entries)}
+            if values:
+                stats["parsed"] += 1
+                entries.setdefault(code, values)
+    breakdown = {}
+    for layout, stats in formats.items():
+        total, parsed = stats["rows"], stats["parsed"]
+        missed = total - parsed
+        breakdown[layout] = {"rows": total, "parsed": parsed, "failed": missed,
+                             "failure_pct": round(100 * missed / total, 4) if total else 0}
+    return {"entries": entries, "companies": len(codes),
+            "formats": {layout: stats["parsed"] for layout, stats in breakdown.items()},
+            "format_rows": breakdown, "unparsed": sum(stats["failed"] for stats in breakdown.values())}
 
 
-def publishable_periods(pages):
+def publishable_periods(pages, only=None):
     """Use final YTD statements and consecutive same-market YTD pairs for single quarters."""
     by_code = defaultdict(lambda: {"annual": {}, "quarterly": {}})
-    for key, market in sorted(pages, key=lambda item: (item[0], MARKETS.index(item[1]))):
+    for key, market in sorted(pages if only is None else (only,), key=lambda item: (item[0], MARKETS.index(item[1]))):
         year, quarter = tw.parse_season(key)
-        previous = pages.get((tw.season_key(year, quarter - 1), market), {})
+        previous = pages.get((tw.season_key(year, quarter - 1), market)) or {}
         end = tw.quarter_end(year, quarter).isoformat()
         for code, values in pages[key, market].items():
             company = by_code[code]
@@ -145,7 +167,7 @@ def apply_periods(document, proposed):
                 stored = period["values"].get(field)
                 field_src = period["extra"].get("fieldSrc") or {}
                 if stored is not None:
-                    if field in COMPARABLE_FIELDS and field_src.get(field, period["src"]) == fm.SRC:
+                    if field_src.get(field, period["src"]) == fm.SRC:
                         counts[kind]["compared"] += 1
                         counts[kind]["over_2pct"] += not fin.annual_basis_matches(stored, value)
                     continue
@@ -172,8 +194,10 @@ def apply_periods(document, proposed):
     return result, changes, counts
 
 
-def plan_updates(report_dir, pages, samples=False, log=print, *, preview=None):
-    proposals = publishable_periods(pages)
+def plan_updates(report_dir, pages, samples=False, log=print, *, preview=None, only=None, protected=(), table_stats=None):
+    proposals = publishable_periods(pages, only)
+    protected = set(protected)
+    correction_conflicts = []
     projections = {}
     stats = {kind: Counter() for kind in ("annual", "quarterly")}
     fills = {kind: Counter() for kind in stats}
@@ -197,8 +221,10 @@ def plan_updates(report_dir, pages, samples=False, log=print, *, preview=None):
         if edits:
             projections[path] = result
         for kind, periods in edits.items():
-            for values in periods.values():
+            for end, values in periods.items():
                 fills[kind].update(values.keys())
+                correction_conflicts.extend([path.stem, kind, end, field] for field in values
+                                            if (path.stem, kind, end, field) in protected)
         if samples and code in SAMPLES:
             examples.pop(code, None)
             examples[path.stem] = edits
@@ -217,11 +243,20 @@ def plan_updates(report_dir, pages, samples=False, log=print, *, preview=None):
                 "source_corrections_preserved": current.get("sourceCorrections") == result.get("sourceCorrections"),
                 "quality_preserved": current.get("quality") == result.get("quality"),
             }
-    log(json.dumps({"finmind_comparison": stats, "filled_cells": fills,
-                    "sample_fills": examples if samples else {}, "financial_samples": finance,
-                    "files_with_fills": len(projections)}, ensure_ascii=False, sort_keys=True))
-    if any(row["over_2pct"] * 20 > row["compared"] for row in stats.values()):
+    compared = sum(row["compared"] for row in stats.values())
+    disagreed = sum(row["over_2pct"] for row in stats.values())
+    summary = {"finmind_comparison": stats, "finmind_compared": compared, "finmind_over_2pct": disagreed,
+               "finmind_over_2pct_rate": round(100 * disagreed / compared, 4) if compared else None,
+               "filled_cells": fills, "fill_count": sum(sum(fields.values()) for fields in fills.values()),
+               "sample_fills": examples if samples else {}, "financial_samples": finance,
+               "files_with_fills": len(projections), "protected_cells": correction_conflicts}
+    if table_stats is not None:
+        table_stats.update(summary)
+    log(json.dumps(summary | ({"season": only[0], "market": only[1]} if only else {}), ensure_ascii=False, sort_keys=True))
+    if disagreed * 100 > MAX_ERROR_PERCENT * compared:
         raise ValidationError("more than 5% of comparable FinMind cells differ by over 2%")
+    if correction_conflicts:
+        raise ValidationError(f"would edit financial-sector correction cells: {correction_conflicts}")
     if samples and (len(finance) != len(FINANCIAL_SAMPLES) or any(
         row["existing_values_changed"] or not row["source_corrections_preserved"] or not row["quality_preserved"]
         for row in finance.values()
@@ -230,19 +265,28 @@ def plan_updates(report_dir, pages, samples=False, log=print, *, preview=None):
     return projections
 
 
-def checked_entries(page, key, market, log):
+def page_statistics(page, key, market, log):
+    layouts = page["format_rows"]
     count, missed = page["companies"], page["unparsed"]
-    log(json.dumps({"season": key, "market": market, "companies": count, "formats": page["formats"],
-                    "unparsed": missed, "parse_failure_pct": round(100 * missed / count, 4) if count else 0},
-                   ensure_ascii=False, sort_keys=True))
-    if missed * 100 > MAX_ERROR_PERCENT * count:
-        raise ValidationError(f"{key} {market}: more than {MAX_ERROR_PERCENT}% parse failures")
-    return page["entries"]
+    total = sum(stats["rows"] for stats in layouts.values())
+    summary = {"season": key, "market": market, "companies": count, "formats": page["formats"],
+               "format_rows": layouts, "rows": total, "parsed": total - missed, "unparsed": missed,
+               "parse_failure_pct": round(100 * missed / total, 4) if total else 0}
+    log(json.dumps(summary, ensure_ascii=False, sort_keys=True))
+    return summary
 
 
-def fetch_page(http, store, key, market, log, *, today=None, deadline=None, clock=time.monotonic):
-    page = tw.fetch_mops(http, key, market, store, parse=parse_income_page, today=today, deadline=deadline, clock=clock)
-    return checked_entries(page, key, market, log)
+def check_formats(summary):
+    invalid = [layout for layout, stats in summary["format_rows"].items() if (
+        stats["failed"] > 1 if stats["rows"] < 20 else
+        stats["failed"] * 100 > MAX_ERROR_PERCENT * stats["rows"]
+    )]
+    if invalid:
+        raise ValidationError(f"parse failures exceeded the per-format limit: {', '.join(invalid)}")
+
+
+def fetch_page(http, store, key, market, *, today=None, deadline=None, clock=time.monotonic):
+    return tw.fetch_mops(http, key, market, store, parse=parse_income_page, today=today, deadline=deadline, clock=clock)
 
 
 def requests_due(today):
@@ -252,50 +296,136 @@ def requests_due(today):
                 yield from ((tw.season_key(year, q), market) for market in MARKETS)
 
 
+def corrected_cells(report_dir):
+    receipt = json.loads((report_dir / CORRECTIONS_FILE).read_text(encoding="utf-8"))
+    if receipt.get("version") != 1 or not isinstance(receipt.get("changes"), list):
+        raise ValidationError("unreadable financial-sector corrections receipt")
+    cells = set()
+    try:
+        for batch in [receipt, *receipt.get("previousRuns", [])]:
+            for change in batch.get("changes", []):
+                cells.add((change["symbol"], change["period"], change["end"], change["field"]))
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValidationError("unreadable financial-sector correction cells") from error
+    return cells
+
+
 def read_state(path):
     if not path.exists():
-        return {}
+        return {}, {}, set()
     state = json.loads(path.read_text(encoding="utf-8"))
     if state["version"] != 1 or not isinstance(state["pages"], dict):
         raise ValidationError("unreadable MOPS backfill state")
-    return {(key, market): page for label, page in state["pages"].items() for key, market in [label.split(":")]}
+    pages = {tuple(label.split(":")): page for label, page in state["pages"].items()}
+    return pages, dict(state.get("rejections", {})), set(state.get("first_writes", []))
+
+
+def state_document(pages, rejections, first_writes):
+    return {"version": 1, "pages": {":".join(key): page for key, page in pages.items()},
+            "rejections": rejections, "first_writes": sorted(first_writes)}
+
+
+def recover_transaction(report_dir):
+    """Roll back an interrupted table installation before continuing."""
+    journal = report_dir / TRANSACTION_DIR
+    if not journal.exists():
+        return
+    if (journal / "prepared").exists():
+        for saved in (journal / "before").rglob("*.json"):
+            target = report_dir / saved.relative_to(journal / "before")
+            staging = journal / "restore"
+            shutil.copyfile(saved, staging)
+            os.replace(staging, target)
+        if (journal / "new-checkpoint").exists():
+            (report_dir / STATE_FILE).unlink(missing_ok=True)
+        (journal / "prepared").unlink()
+    shutil.rmtree(journal)
+
+
+def commit_table(report_dir, updates, checkpoint):
+    """Stage the entire table; install the checkpoint last and roll back interrupted installations."""
+    state_path = report_dir / STATE_FILE
+    if not updates:
+        write_atomic(str(state_path), checkpoint)
+        return
+    journal = report_dir / TRANSACTION_DIR
+    journal.mkdir()
+    documents = {**updates, state_path: checkpoint}
+    try:
+        for path, document in documents.items():
+            relative = path.relative_to(report_dir)
+            if path.exists():
+                before = journal / "before" / relative
+                before.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, before)
+            else:
+                if path != state_path:
+                    raise ValidationError(f"{relative}: financial record was removed during planning")
+                (journal / "new-checkpoint").touch()
+            write_atomic(str(journal / "after" / relative), document)
+        (journal / "prepared").touch()
+        for path in documents:
+            os.replace(journal / "after" / path.relative_to(report_dir), path)
+        (journal / "prepared").unlink()
+    except BaseException:
+        recover_transaction(report_dir)
+        raise
+    shutil.rmtree(journal)
 
 
 def run(report_dir, limit, today=None, http=None, sleep=time.sleep, log=print, *, clock=time.monotonic):
     today = today or date.today()
+    recover_transaction(report_dir)
     state_path = report_dir / STATE_FILE
-    pages = read_state(state_path)
-    previous = dict(pages)
-    plan = list(requests_due(today))
-    due = [request for request in plan if request not in pages]
+    pages, rejections, first_writes = read_state(state_path)
+    due = []
+    for request in requests_due(today):
+        label = ":".join(request)
+        if rejections.get(label, 0) >= MAX_REJECTIONS:
+            log(f"::warning::MOPS {label}: held for manual review after {MAX_REJECTIONS} rejected runs")
+        elif request not in pages:
+            due.append(request)
     if not due:
         log("MOPS backfill: no final reports due")
         return 0
+    protected = corrected_cells(report_dir)
     store = tw.load_store(json.loads((report_dir / "fundamentals/tw.json").read_text(encoding="utf-8")))
     deadline = clock() + tw.DEFAULT_BUDGET_SECONDS
     client = PacedRequests(http or tw.Http(), limit, deadline, sleep, clock)
+    accepted = 0
     for key, market in due:
         if client.calls >= limit:
             break
+        request = (key, market)
+        label = ":".join(request)
         try:
-            pages[key, market] = fetch_page(client, store, key, market, log, today=today, deadline=deadline, clock=clock)
-        except (tw.MopsTransportError, tw.MopsFormatError) as error:
+            page = fetch_page(client, store, key, market, today=today, deadline=deadline, clock=clock)
+            stats = page_statistics(page, key, market, log)
+            staged = pages | {request: page["entries"]}
+            updates = plan_updates(report_dir, staged, log=log, only=request, protected=protected, table_stats=stats)
+            check_formats(stats)
+        except tw.MopsTransportError as error:
             log(f"::warning::MOPS backfill stopped at {key} {market}: {error}")
             break
-    fresh = set(pages) - set(previous)
-    if fresh:
-        # Revisit an affected year while its reports are still available for subtraction.
-        years = {key[:4] for key, _ in fresh}
-        affected = {request: page for request, page in pages.items() if request[0][:4] in years and page is not None}
-        updates = plan_updates(report_dir, affected, log=log)
-        for path, document in updates.items():
-            write_atomic(str(path), document)
-        for year in years:
-            if all((tw.season_key(int(year), q), market) in pages for q in (1, 2, 3, 4) for market in MARKETS):
-                # Older completed years only need their request receipts.
-                pages.update({request: None for request in pages if request[0][:4] == year})
-        write_atomic(str(state_path), {"version": 1, "pages": {":".join(key): page for key, page in pages.items()}})
-    log(f"MOPS backfill: {client.calls} requests, {len(fresh)} tables accepted, {len(due) - len(fresh)} tables remaining")
+        except (ValidationError, tw.MopsFormatError) as error:
+            rejections[label] = rejections.get(label, 0) + 1
+            write_atomic(str(state_path), state_document(pages, rejections, first_writes))
+            log(f"::error::MOPS {key} {market} rejected (run {rejections[label]}/{MAX_REJECTIONS}): {error}")
+            return 1
+        year, _ = tw.parse_season(key)
+        year_requests = {(tw.season_key(year, q), m) for q in (1, 2, 3, 4) for m in MARKETS}
+        if year_requests <= staged.keys():
+            staged.update(dict.fromkeys(year_requests))
+        rejections.pop(label, None)
+        first = bool(updates) and market in tw.LISTED_TYPEKS and market not in first_writes
+        if first:
+            first_writes.add(market)
+        commit_table(report_dir, updates, state_document(staged, rejections, first_writes))
+        pages = staged
+        accepted += 1
+        if first:
+            log(f"MOPS backfill first {market} write: {key} {market} " + json.dumps(stats, ensure_ascii=False, sort_keys=True))
+    log(f"MOPS backfill: {client.calls} requests, {accepted} tables accepted, {len(due) - accepted} tables remaining")
     return 0
 
 
@@ -317,9 +447,11 @@ def verify(report_dir, fixtures, log=print):
             page = parse_income_page(tw.decode(gzip.decompress(path.read_bytes())), tw.minimum_mops_companies(store, market))
         except tw.MopsTransportError as error:
             raise ValidationError(f"{key} {market} {path}: {error}") from error
-        pages[key, market] = checked_entries(page, key, market, log)
-    preview = plan_updates(report_dir, pages, samples=True, log=log)
-    repeat = plan_updates(report_dir, pages, preview=preview, log=lambda _: None)
+        check_formats(page_statistics(page, key, market, log))
+        pages[key, market] = page["entries"]
+    protected = corrected_cells(report_dir)
+    preview = plan_updates(report_dir, pages, samples=True, log=log, protected=protected)
+    repeat = plan_updates(report_dir, pages, preview=preview, log=lambda _: None, protected=protected)
     log(json.dumps({"second_pass_files_with_fills": len(repeat)}))
     if repeat:
         raise ValidationError("replaying the reports proposed additional fills")

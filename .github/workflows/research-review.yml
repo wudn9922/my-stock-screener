@@ -23,54 +23,6 @@ concurrency:
   group: research-python-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
-  finmind-probe:
-    if: github.event.pull_request.number == 408 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/tw-financials-mops-backfill'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: pip install requests
-      - name: Restore universe for the probe
-        env:
-          GENERATED_BRANCH_MODE: '1'
-        run: python scripts/generated_branch.py restore
-      - name: Probe FinMind without writing financial records
-        env:
-          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
-          PYTHONPATH: atlas/scripts
-        run: |
-          python - <<'PYTHON'
-          import json
-          import os
-          from pathlib import Path
-          from unittest.mock import patch
-          import build_financials_tw_finmind as fm
-
-          if not os.environ.get("FINMIND_TOKEN"):
-              raise SystemExit("FINMIND_TOKEN is unavailable")
-          fetch = fm.fetch_rows
-          income = {}
-
-          def capture(http, dataset, code, *args):
-              rows = fetch(http, dataset, code, *args)
-              if dataset == fm.DATASETS["pl"]:
-                  income[code] = rows
-              return rows
-
-          with patch.object(fm, "fetch_rows", capture):
-              result = fm.main(["--probe", "2237,2633,4569,6467,6921,1240,1268,2801,2881,2882"])
-          if result:
-              raise SystemExit(result)
-          (Path(os.environ["RUNNER_TEMP"]) / "finmind-probe.json").write_text(json.dumps(income, ensure_ascii=False))
-          PYTHON
-      - uses: actions/upload-artifact@v4
-        with:
-          name: finmind-pr408-probe
-          path: ${{ runner.temp }}/finmind-probe.json
-          retention-days: 3
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 5

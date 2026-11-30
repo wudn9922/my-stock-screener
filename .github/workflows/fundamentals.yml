@@ -91,6 +91,15 @@ jobs:
         continue-on-error: true
         run: python -u atlas/scripts/backfill_financials_tw_mops.py
 
+      - id: mops_transaction
+        name: Check MOPS table installation before publishing
+        if: always()
+        run: |
+          if [ -f docs/report/.tw-mops-backfill-transaction/prepared ]; then
+            echo "::error::An interrupted MOPS table installation requires rollback"
+            exit 1
+          fi
+
       - id: notice_soft_02
         name: US SEC XBRL frames
         if: contains(inputs.markets || 'TW,US', 'US')
@@ -138,11 +147,11 @@ jobs:
         run: python -u scripts/build_tw_monthly_revenue.py
 
       - name: Publish owned outputs to generated and durable records to main
-        if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
+        if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success' && steps.mops_transaction.outcome == 'success'
         run: python scripts/generated_branch.py publish fundamentals
 
       - name: Commit and Push changes
-        if: (always()) && vars.GENERATED_BRANCH_MODE != '1'
+        if: (always()) && vars.GENERATED_BRANCH_MODE != '1' && steps.mops_transaction.outcome == 'success'
         run: |
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
@@ -150,6 +159,7 @@ jobs:
           [ -d docs/report/financials ] && git add -A docs/report/financials
           [ -f docs/report/growth.json ] && git add docs/report/growth.json
           if [ -f docs/report/tw-monthly-revenue.json ]; then git add -f docs/report/tw-monthly-revenue.json; fi
+          if [ -f docs/report/fundamentals/tw-mops-backfill.json ]; then git add -f docs/report/fundamentals/tw-mops-backfill.json; fi
           git commit -m "Auto-update official fundamentals" || { echo "No changes to commit"; exit 0; }
           # 每日報告與 Atlas workflow 也會推送到 main，失敗時重新 rebase 後重試
           for attempt in 1 2 3; do
