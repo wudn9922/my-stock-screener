@@ -81,6 +81,13 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(audit.main(["--report-dir", str(self.root), "--strict"]), 1)
             self.assertEqual(audit.main(["--report-dir", str(self.root)]), 0)
 
+    def test_ifrs_annual_coverage_includes_2013_and_2014(self):
+        self.doc["annual"] = block([2013, 2014], revenue=[10, None], epsBasic=[1, 2])
+        self.write("financials/2317.TW.json", self.doc)
+        result = audit.audit(self.root)
+        self.assertEqual(result["annual_periods_by_year"], {"2013": 1, "2014": 1})
+        self.assertEqual(result["annual_null_by_year"]["2014"]["revenue"], 1)
+
     def test_legacy_yahoo_without_src(self):
         del self.doc["annual"]["src"]
         del self.doc["quarterly"]["src"]
@@ -99,6 +106,15 @@ class AuditTests(unittest.TestCase):
         coverage = result["field_coverage"]["annual"]["interestExpense"]
         self.assertEqual(coverage["unattributed_finmind"], 1)
         self.assertNotIn("files_confirmed_yahoo_only", coverage)
+
+    def test_interest_expense_reports_each_explicit_source(self):
+        block = self.doc["annual"]
+        block["values"]["interestExpense"] = [4, 5, None]
+        block["fieldSrc"] = [{"interestExpense": "finmind"}, {"interestExpense": "yahoo"}, None]
+        self.write("financials/2317.TW.json", self.doc)
+        coverage = audit.audit(self.root)["field_coverage"]["annual"]["interestExpense"]
+        self.assertEqual({field: coverage[field] for field in ("finmind", "yahoo", "files_with_finmind", "files_with_yahoo")},
+                         dict.fromkeys(("finmind", "yahoo", "files_with_finmind", "files_with_yahoo"), 1))
 
 
 if __name__ == "__main__":

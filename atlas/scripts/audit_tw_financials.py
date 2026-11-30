@@ -15,8 +15,8 @@ PL = ("revenue", "costOfRevenue", "grossProfit", "operatingIncome",
       "epsBasic", "epsDiluted", "nonOperating")
 CORE_PL = ("revenue", "netIncome", "epsBasic")
 BS = ("totalAssets", "equity", "cash", "totalDebt")
-YAHOO_FIELDS = ("interestExpense", "dividendsPaid", "buybacks")
-FIELDS = PL + BS + YAHOO_FIELDS + ("dilutedShares", "operatingCashFlow", "capex", "fcfYahoo")
+PROVENANCE_FIELDS = ("interestExpense", "dividendsPaid", "buybacks")
+FIELDS = PL + BS + PROVENANCE_FIELDS + ("dilutedShares", "operatingCashFlow", "capex", "fcfYahoo")
 SYMBOL = re.compile(r"^[A-Za-z0-9]+\.TW(O)?$")
 # Same eligibility thresholds as build_fundamentals_tw.implied_shares and
 # build_fundamentals_tw_finmind.stable_share_count.
@@ -162,9 +162,10 @@ def audit(report_dir, check=None):
     examples = defaultdict(list)
     eps_by_year = defaultdict(Counter)
     annual_null = Counter()
+    annual_periods_by_year = Counter()
     annual_null_explicit, annual_null_absent = Counter(), Counter()
     annual_null_by_year = defaultdict(Counter)
-    coverage = {freq: {field: Counter() for field in YAHOO_FIELDS} for freq in ("annual", "quarterly")}
+    coverage = {freq: {field: Counter() for field in PROVENANCE_FIELDS} for freq in ("annual", "quarterly")}
     details = {}
 
     def record(key, symbol, period=None):
@@ -238,6 +239,7 @@ def audit(report_dir, check=None):
                 continue
             row = annual[year]
             totals["annual_periods"] += 1
+            annual_periods_by_year[str(year)] += 1
             for field in fields:
                 if row.get(field) is None:
                     annual_null[field] += 1
@@ -288,7 +290,7 @@ def audit(report_dir, check=None):
         for year in sorted(full_gaps):
             record("whole_year_gap_periods", symbol, year)
         for freq, series in (("annual", annual), ("quarterly", quarterly)):
-            for field in YAHOO_FIELDS:
+            for field in PROVENANCE_FIELDS:
                 counts = coverage[freq][field]
                 counts["files"] += 1
                 populated = [row for row in series.values() if row.get(field) is not None]
@@ -296,6 +298,7 @@ def audit(report_dir, check=None):
                 counts["populated"] += len(populated)
                 if populated:
                     counts["files_with_value"] += 1
+                origins = set()
                 for row in populated:
                     explicit = row["_fieldSrc"].get(field)
                     if explicit:
@@ -306,6 +309,10 @@ def audit(report_dir, check=None):
                         # Old mixed-source records lack per-field provenance.
                         origin = "unattributed_" + str(row["_source"])
                     counts[origin] += 1
+                    origins.add(origin)
+                if field == "interestExpense":
+                    for origin in origins:
+                        counts[f"files_with_{origin}"] += 1
                 if populated and all(row["_fieldSrc"].get(field, row["_source"]) == "yahoo" for row in populated):
                     counts["files_confirmed_yahoo_only"] += 1
         if check and code == check[0]:
@@ -323,6 +330,7 @@ def audit(report_dir, check=None):
         errors.append("no Taiwan financial statement files")
     return {"totals": dict(totals), "finmind_state": dict(fetch_counts),
             "eps_null_by_year": dict(sorted(eps_by_year.items())),
+            "annual_periods_by_year": dict(sorted(annual_periods_by_year.items())),
             "annual_null": dict(annual_null), "annual_null_by_year": dict(sorted(annual_null_by_year.items())),
             "annual_null_explicit": dict(annual_null_explicit), "annual_null_absent": dict(annual_null_absent),
             "field_coverage": coverage, "examples": dict(examples),
