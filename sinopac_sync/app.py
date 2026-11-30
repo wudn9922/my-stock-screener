@@ -92,7 +92,7 @@ def sync():
         ):
             raise SyncError("forbidden")
         if not all(CONFIG.values()) or not re.fullmatch(
-            r"U[0-9a-f]{32}", CONFIG["SINOPAC_OWNER_ID"]
+            r"[UE][0-9a-f]{32}", CONFIG["SINOPAC_OWNER_ID"]
         ):
             raise SyncError("service")
         account_uuid = uuid.UUID(CONFIG["SINOPAC_ACCOUNT_ID"])

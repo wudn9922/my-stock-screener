@@ -152,6 +152,8 @@ def send_line_report(message, image_urls):
         return
 
     response = push_line_messages(messages)
+    if response is None:
+        return
 
     has_flex = any(m["type"] == "flex" for m in messages)
 
@@ -159,18 +161,17 @@ def send_line_report(message, image_urls):
         # Flex 被 LINE 拒絕（例如圖片過大）時，退回一般圖片訊息
         print(
             "LINE 拒絕 Flex 訊息，改用一般圖片訊息："
-            f"{response.status_code} {response.text[:300]}"
+            f"HTTP {response.status_code}"
         )
 
         response = push_line_messages(
             build_line_messages(message, image_urls, as_flex=False)
         )
 
+    if response is None:
+        return
     if not response.ok:
-        raise RuntimeError(
-            f"LINE 推播失敗："
-            f"{response.status_code} {response.text}"
-        )
+        raise RuntimeError(f"LINE 推播失敗：HTTP {response.status_code}")
 
     print("LINE 財經報表與截圖推播成功。")
 

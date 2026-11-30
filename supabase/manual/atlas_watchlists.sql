@@ -2,7 +2,7 @@
 begin;
 create table if not exists public.atlas_watchlists (
   id uuid not null,
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   definition jsonb not null check (jsonb_typeof(definition) = 'object'),
   updated_at timestamptz not null default clock_timestamp(),
   primary key (line_user_id, id)

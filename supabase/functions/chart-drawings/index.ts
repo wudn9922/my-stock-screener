@@ -1,5 +1,6 @@
+import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount } from "../_shared/accountIdentity.ts";
 import { createClient } from "@supabase/supabase-js";
-import { DeviceSessionError, resolveLineUser } from "../_shared/deviceSession.ts";
+import { DeviceSessionError } from "../_shared/deviceSession.ts";
 import { StorageAccessError, adminLineId, requireCloudStorage } from "../_shared/storageAccess.ts";
 import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
 
@@ -75,9 +76,7 @@ Deno.serve(async (request: Request) => {
       body.action ?? "",
     ).trim();
 
-    const idToken = String(
-      body.idToken ?? "",
-    ).trim();
+    const credential = readAccountCredential(request.headers, body.idToken);
 
     const ticker = String(
       body.ticker ?? "",
@@ -91,7 +90,7 @@ Deno.serve(async (request: Request) => {
       body.marketKey ?? "",
     ).trim();
 
-    if (!idToken) {
+    if (!credential.token) {
       return jsonResponse(
         {
           ok: false,
@@ -152,16 +151,16 @@ Deno.serve(async (request: Request) => {
     );
 
     // A remembered-device token resolves to its LINE account; the grant check below still applies.
-    const lineUserId = await resolveLineUser(supabase, idToken, verifyLineIdToken);
+    const accountKey = requireAccountKey(await resolveAccount(supabase, credential, verifyLineIdToken));
 
     // Shared with user-settings: legacy and Atlas routes cannot bypass an owner's grant.
-    await requireCloudStorage(supabase, lineUserId, adminLineId(Deno.env.get("ADMIN_LINE_USER_ID")));
+    await requireCloudStorage(supabase, accountKey, adminLineId(Deno.env.get("ADMIN_LINE_USER_ID")));
 
     if (action === "atlas.list") {
       const { data, error } = await supabase
         .from("chart_drawings")
         .select("ticker, drawings, updated_at")
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .eq("timeframe", ATLAS_TIMEFRAME)
         .limit(ATLAS_MAX_RECORDS);
 
@@ -214,7 +213,7 @@ Deno.serve(async (request: Request) => {
       const { data: existing, error: readError } = await supabase
         .from("chart_drawings")
         .select("drawings, updated_at")
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .eq("ticker", symbol)
         .eq("timeframe", ATLAS_TIMEFRAME)
         .maybeSingle();
@@ -238,7 +237,7 @@ Deno.serve(async (request: Request) => {
         .from("chart_drawings")
         .upsert(
           {
-            line_user_id: lineUserId,
+            line_user_id: accountKey,
             ticker: symbol,
             timeframe: ATLAS_TIMEFRAME,
             market_key: null,
@@ -263,7 +262,7 @@ Deno.serve(async (request: Request) => {
         .select(
           "drawings, updated_at, market_key",
         )
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .eq("ticker", ticker)
         .eq("timeframe", timeframe)
         .maybeSingle();
@@ -322,7 +321,7 @@ Deno.serve(async (request: Request) => {
         .from("chart_drawings")
         .upsert(
           {
-            line_user_id: lineUserId,
+            line_user_id: accountKey,
             ticker,
             timeframe,
             market_key: marketKey || null,
@@ -353,6 +352,8 @@ Deno.serve(async (request: Request) => {
       400,
     );
   } catch (error) {
+    if (error instanceof AccountIdentityError)
+      return jsonResponse({ ok: false, error: error.message, code: error.code }, error.status);
     if (error instanceof StorageAccessError) {
       return jsonResponse({ ok: false, error: error.message, code: error.code }, error.status);
     }

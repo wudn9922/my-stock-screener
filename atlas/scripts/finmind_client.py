@@ -103,9 +103,31 @@ class Http:
                 return error.code, b""
 
 
-def request_url(dataset, code, start_date):
+class BudgetUsedUp(RuntimeError):
+    """The requested run budget is exhausted."""
+
+
+class BudgetHttp(Http):
+    """Limit each network attempt to the time remaining in the run."""
+
+    def __init__(self, deadline, clock):
+        super().__init__()
+        self.deadline, self.clock = deadline, clock
+        self.max_timeout = self.timeout
+
+    def get(self, url, headers):
+        remaining = self.deadline - self.clock()
+        if remaining <= 0:
+            raise BudgetUsedUp()
+        self.timeout = min(self.max_timeout, remaining)
+        return super().get(url, headers)
+
+
+def request_url(dataset, code, start_date, end_date=None):
     """code None / "": no data_id, i.e. every stock (datasets of FinMind's "Free" tier without data_id)."""
     params = {"dataset": dataset, "data_id": code, "start_date": start_date} if code else {"dataset": dataset, "start_date": start_date}
+    if end_date is not None:
+        params["end_date"] = end_date
     return API_URL + "?" + urllib.parse.urlencode(params)
 
 
@@ -119,7 +141,7 @@ def limit_used(counter):
     return counter.get("limit") is not None and counter["requests"] >= counter["limit"]
 
 
-def fetch_rows(http, dataset, code, start_date, token, sleep, log, counter):
+def fetch_rows(http, dataset, code, start_date, token, sleep, log, counter, *, end_date=None):
     """One stock of one dataset → FinMind rows (transient errors retried RETRIES times); RateLimited / AuthError /
     FinMindError / LimitReached (counter["limit"] requests used up). counter: {"requests": n, "limit": n or None}."""
     headers = {"Accept": "application/json", "Accept-Encoding": "gzip", "User-Agent": USER_AGENT}
@@ -131,7 +153,7 @@ def fetch_rows(http, dataset, code, start_date, token, sleep, log, counter):
             raise LimitReached(f"--limit {counter['limit']} requests")
         counter["requests"] += 1
         try:
-            status, body = http.get(request_url(dataset, code, start_date), headers)
+            status, body = http.get(request_url(dataset, code, start_date, end_date), headers)
         except (OSError, HTTPException, ValueError) as error:
             problem = f"{type(error).__name__}: {error}"
         else:

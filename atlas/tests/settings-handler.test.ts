@@ -1,3 +1,4 @@
+import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
@@ -11,7 +12,7 @@ import * as alertSettings from '../../supabase/functions/user-settings/alertSett
 
 type Row = Record<string, unknown>;
 /** Exercise the deployed handler's validation and ownership predicates with an offline database. */
-function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, tableName = 'stocks') {
+function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, tableName = 'stocks', email = false) {
   const rows = structuredClone(seed);
   let handler!: (request: Request) => Promise<Response>;
   const from = (table: string) => {
@@ -53,6 +54,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
         return query;
       },
       then: (resolve: (result: { data: Row[] | Row | null; error: null; count?: number }) => unknown) => {
+        if (table === 'atlas_account_links' && email) return Promise.resolve(resolve({ data: null, error: null }));
         if (table === 'atlas_storage_access') return Promise.resolve(resolve({ data: null, error: null }));
         if (table !== tableName) throw new Error(`Unexpected table ${table}`);
         let matched = rows.filter((row) => filters.every((filter) => filter(row)));
@@ -96,13 +98,18 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
         handler = callback;
       },
     },
-    createClient: () => ({ from }),
+    createClient: () => ({
+      from,
+      auth: { getUser: async () => ({ data: { user: email ? {
+        id: 'a3dc82ec-d1fd-4cb0-8cf0-e1fe1faad7aa', email: 'fixture@example.invalid', email_confirmed_at: 'fixture',
+      } : null }, error: null }) },
+    }),
     watchlistId,
     watchlistVersion,
     ...alertSettings,
     ...storageAccess,
     ...lineHandoff,
-    ...deviceSession,
+    ...accountIdentity, ...deviceSession,
     ...lineIdToken,
     Request,
     Response,
@@ -114,6 +121,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     const response = await handler(
       new Request('https://test.invalid', {
         method: 'POST',
+        headers: email ? { Authorization: 'Bearer offline-test-email-token' } : {},
         body: JSON.stringify({ idToken: 'offline-test-token', ...body }),
       }),
     );
@@ -121,6 +129,12 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
   };
   return { rows, request };
 }
+
+it('returns needsLink for verified email and forbids personal reads before onboarding', async () => {
+  const fixture = handlerFixture([], 0, true, 'stocks', true);
+  expect(await fixture.request({ action: 'account.status' })).toMatchObject({ status: 200, body: { data: { needsLink: true } } });
+  expect(await fixture.request({ action: 'stocks.list' })).toMatchObject({ status: 403, body: { code: 'ACCOUNT_LINK_REQUIRED' } });
+});
 
 describe('user-settings per-list notification settings', () => {
   const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;

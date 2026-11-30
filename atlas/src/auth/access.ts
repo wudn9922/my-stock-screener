@@ -1,5 +1,7 @@
 import { SCREENER_HOSTING } from '../app/HostingMode';
-import { refreshLineIdentity, type LineIdentity } from '../cloud/lineIdentity';
+import { isLineClient, lineGuestOnly, refreshLineIdentity, type LineIdentity } from '../cloud/lineIdentity';
+import { ACCOUNT_KEY, accountPost, SETTINGS_URL, type AccountIdentity } from './accountCredential';
+import { emailAuthEnabled, emailAccessToken, emailAccountAction, emailSession, subscribeEmailAuth } from './emailAuth';
 import { forgetDevice } from '../cloud/deviceSession';
 
 export type StorageMode = 'none' | 'device' | 'cloud';
@@ -13,6 +15,7 @@ export interface AccessSnapshot {
   revision: string;
   epoch: number;
   error: string | null;
+  emailAccount?: { email: string; authUserId: string; needsLink: boolean | null; lineUserId: string | null };
 }
 export interface VerifiedAccess {
   userId: string;
@@ -20,14 +23,13 @@ export interface VerifiedAccess {
   storageMode: StorageMode;
   revision: string;
 }
-const ACCESS_URL = 'https://bxhqpfeberqbtxymghyt.supabase.co/functions/v1/user-settings';
 const USER_ID = /^U[0-9a-f]{32}$/;
 
-/** Every grant is resolved from a server-verified LINE or remembered-device token. Nothing is restored from browser grants. */
+/** Every grant is resolved from a server-verified account credential. */
 export class AccessController {
   private snapshot: AccessSnapshot;
   private listeners = new Set<() => void>();
-  private identity: LineIdentity | null = null;
+  private identity: AccountIdentity | null = null;
   private request = 0;
   private initial: Promise<AccessSnapshot> | null = null;
   constructor(
@@ -44,7 +46,7 @@ export class AccessController {
   getSnapshot = () => this.snapshot;
   private publish(next: Omit<AccessSnapshot, 'epoch' | 'settled'>, settled = this.snapshot.settled) {
     const previous = this.snapshot;
-    const changed = previous.ready !== next.ready || previous.userId !== next.userId || previous.storageMode !== next.storageMode || previous.isAdmin !== next.isAdmin || previous.revision !== next.revision;
+    const changed = previous.ready !== next.ready || previous.userId !== next.userId || previous.storageMode !== next.storageMode || previous.isAdmin !== next.isAdmin || previous.revision !== next.revision || previous.emailAccount?.authUserId !== next.emailAccount?.authUserId;
     this.snapshot = { ...next, settled, epoch: previous.epoch + Number(changed) };
     this.listeners.forEach((listener) => listener());
     return this.snapshot;
@@ -62,25 +64,55 @@ export class AccessController {
   async refresh(): Promise<AccessSnapshot> {
     if (!this.scoped) return this.snapshot;
     const request = ++this.request;
-    let candidate: LineIdentity | null;
-    try { candidate = await this.identify(); }
-    catch { candidate = null; }
+    let candidate: AccountIdentity | null = null;
+    let emailAccount: AccessSnapshot['emailAccount'];
+    try {
+      const session = emailAuthEnabled && !lineGuestOnly() && !isLineClient() ? await emailSession() : null;
+      if (request !== this.request) return this.snapshot;
+      if (session?.user.email) {
+        const authUserId = session.user.id;
+        emailAccount = { authUserId, email: session.user.email, needsLink: null, lineUserId: null };
+        if (this.snapshot.emailAccount?.authUserId !== authUserId) {
+          this.identity = null;
+          this.publish({ ready: true, userId: null, isAdmin: false, storageMode: 'none', revision: 'unverified', error: null, emailAccount });
+        } else {
+          emailAccount = this.snapshot.emailAccount;
+        }
+        const account = await emailAccountAction('account.status', session.access_token, {}, this.fetcher);
+        if (request !== this.request || !emailAccessToken(authUserId)) return this.snapshot;
+        emailAccount = { ...emailAccount, needsLink: account.needsLink, lineUserId: account.needsLink ? null : account.lineUserId };
+        if (account.needsLink) {
+          this.identity = null;
+          return this.publish({ ready: true, userId: null, isAdmin: false, storageMode: 'none', revision: 'needs-link', error: null, emailAccount }, true);
+        }
+        candidate = { kind: 'email', userId: account.accountKey, idToken: () => emailAccessToken(authUserId) };
+      } else {
+        candidate = await this.identify();
+      }
+    } catch (error) {
+      if (request !== this.request) return this.snapshot;
+      this.identity = null;
+      if (emailAccount || this.snapshot.emailAccount) {
+        return this.publish({ ready: true, userId: null, isAdmin: false, storageMode: 'none', revision: 'unverified',
+          emailAccount: emailAccount ?? this.snapshot.emailAccount, error: error instanceof Error ? error.message : '無法確認信箱登入。' }, true);
+      }
+    }
     if (request !== this.request) return this.snapshot;
     // Drop old account views before asking for a new account's grant.
-    if (candidate?.userId !== this.identity?.userId) {
+    if (candidate?.userId !== this.identity?.userId || candidate?.kind !== this.identity?.kind) {
       this.identity = null;
-      this.temporary(candidate?.userId ?? null);
+      if (emailAccount) this.publish({ ready: true, userId: null, isAdmin: false, storageMode: 'none', revision: 'unverified', error: null, emailAccount });
+      else this.temporary(candidate?.userId ?? null);
     }
     const token = candidate?.idToken();
-    if (!candidate || !USER_ID.test(candidate.userId) || !token) {
+    if (!candidate || !(candidate.kind === 'email' ? ACCOUNT_KEY : USER_ID).test(candidate.userId) || !token) {
       this.identity = null;
       return this.temporary(null, null, true);
     }
     this.identity = candidate;
     try {
-      const response = await this.fetcher(import.meta.env?.VITE_SETTINGS_API_URL || ACCESS_URL, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'access.get', idToken: token }),
+      const response = await this.fetcher(import.meta.env?.VITE_SETTINGS_API_URL || SETTINGS_URL, {
+        ...accountPost('access.get', token, candidate.kind === 'email'),
         signal: AbortSignal.timeout(15000), cache: 'no-store',
       });
       const envelope = await response.json() as { ok?: boolean; data?: Partial<VerifiedAccess>; error?: string };
@@ -98,10 +130,12 @@ export class AccessController {
       const grant = envelope.data;
       if (!response.ok || !envelope.ok || !grant || grant.userId !== candidate.userId || typeof grant.isAdmin !== 'boolean' || !['none', 'device', 'cloud'].includes(grant.storageMode ?? '') || typeof grant.revision !== 'string')
         throw new Error('無法確認儲存授權，目前操作僅暫存。');
-      return this.publish({ ready: true, userId: grant.userId, isAdmin: grant.isAdmin, storageMode: grant.storageMode as StorageMode, revision: grant.revision, error: null }, true);
+      return this.publish({ ready: true, userId: grant.userId, isAdmin: grant.isAdmin, storageMode: grant.storageMode as StorageMode, revision: grant.revision, error: null, emailAccount }, true);
     } catch (error) {
       if (request !== this.request) return this.snapshot;
-      return this.temporary(candidate.userId, error instanceof Error ? error.message : '無法確認儲存授權，目前操作僅暫存。', true);
+      const message = error instanceof Error ? error.message : '無法確認儲存授權，目前操作僅暫存。';
+      if (emailAccount) return this.publish({ ready: true, userId: null, isAdmin: false, storageMode: 'none', revision: 'unverified', error: message, emailAccount }, true);
+      return this.temporary(candidate.userId, message, true);
     }
   }
   authenticatedIdentity() {
@@ -129,5 +163,8 @@ export function startAccessRefresh() {
   document.addEventListener('visibilitychange', refresh);
   window.addEventListener('focus', refresh);
   const timer = setInterval(refresh, 60_000);
-  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', refresh); window.removeEventListener('focus', refresh); };
+  const unsubscribeEmail = emailAuthEnabled && !isLineClient() && !lineGuestOnly()
+    ? subscribeEmailAuth(() => { void refreshAccess(); })
+    : undefined;
+  return () => { unsubscribeEmail?.(); clearInterval(timer); document.removeEventListener('visibilitychange', refresh); window.removeEventListener('focus', refresh); };
 }

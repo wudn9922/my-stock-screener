@@ -38,7 +38,7 @@ export function CloudRestoreNotice() {
   if (!access.ready) return null;
   if (SCREENER_HOSTING && (!userId || access.storageMode === 'none') && access.settled && hadAccount()) {
     return <section className="console-card" aria-label="個人清單登入提示">
-      <p>目前未登入，個人清單已隱藏；登入 LINE 後會恢復</p>
+      <p>目前未登入，個人清單已隱藏；登入後會恢復</p>
       {userId && <p className="muted">若已登入，請確認帳號的儲存授權。</p>}
       <StorageNotice variant="prompt" />
     </section>;

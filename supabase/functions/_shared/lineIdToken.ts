@@ -3,7 +3,7 @@
  * a rejected token (401) from an unavailable verifier (503) through DeviceSessionError.
  */
 import { DeviceSessionError } from './deviceSession.ts';
-import { parseStorageUserId } from './storageAccess.ts';
+import { LINE_USER_ID_PATTERN } from './accountKeys.ts';
 
 export const LINE_VERIFY_URL = 'https://api.line.me/oauth2/v2.1/verify';
 const LINE_VERIFY_TIMEOUT_MS = 8000;
@@ -44,9 +44,8 @@ export async function verifyLineIdTokenWith(idToken: string, options: LineVerify
     if (signal.aborted || !(error instanceof SyntaxError)) throw unavailable();
     return null;
   }) as { sub?: unknown } | null;
-  try {
-    return parseStorageUserId(typeof identity?.sub === 'string' ? identity.sub.trim() : '');
-  } catch {
+  const lineId = typeof identity?.sub === 'string' ? identity.sub.trim() : '';
+  if (!LINE_USER_ID_PATTERN.test(lineId))
     throw new LineIdTokenError(401, '登入已失效，請重新登入。', 'Invalid LINE User ID');
-  }
+  return lineId;
 }

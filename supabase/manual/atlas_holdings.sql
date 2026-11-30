@@ -2,7 +2,7 @@
 -- No prices, watchlists, grants, drawings, or existing account tables are changed.
 begin;
 create table if not exists public.atlas_holding_accounts (
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   id uuid not null,
   definition jsonb not null check (jsonb_typeof(definition) = 'object' and octet_length(definition::text) <= 4096),
   revision bigint not null default 0 check (revision >= 0),
@@ -44,7 +44,7 @@ declare
   total_count integer;
   document_value jsonb;
 begin
-  if owner_id is null or owner_id !~ '^U[0-9a-f]{32}$' or jsonb_typeof(payload) is distinct from 'object'
+  if owner_id is null or owner_id !~ '^[UE][0-9a-f]{32}$' or jsonb_typeof(payload) is distinct from 'object'
     or operation is null
     or octet_length(payload::text) > 1048576 then
     return jsonb_build_object('status','invalid');

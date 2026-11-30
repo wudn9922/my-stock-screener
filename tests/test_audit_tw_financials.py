@@ -81,6 +81,13 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(audit.main(["--report-dir", str(self.root), "--strict"]), 1)
             self.assertEqual(audit.main(["--report-dir", str(self.root)]), 0)
 
+    def test_ifrs_annual_coverage_includes_2013_and_2014(self):
+        self.doc["annual"] = block([2013, 2014], revenue=[10, None], epsBasic=[1, 2])
+        self.write("financials/2317.TW.json", self.doc)
+        result = audit.audit(self.root)
+        self.assertEqual(result["annual_periods_by_year"], {"2013": 1, "2014": 1})
+        self.assertEqual(result["annual_null_by_year"]["2014"]["revenue"], 1)
+
     def test_legacy_yahoo_without_src(self):
         del self.doc["annual"]["src"]
         del self.doc["quarterly"]["src"]

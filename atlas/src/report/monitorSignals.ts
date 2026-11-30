@@ -1,3 +1,4 @@
+import { accountPost } from '../auth/accountCredential';
 import { z } from 'zod';
 import { accessState, currentIdentity, initializeAccess, requireCloudAccess } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
@@ -96,7 +97,7 @@ export async function fetchMonitorSignals(signal?: AbortSignal, fetcher: typeof 
     const idToken = identity?.idToken();
     if (!idToken || currentIdentity()?.userId !== identity.userId || abort.signal.aborted || context !== getStorageContextKey()) throw new Error('cancelled');
     const response = await fetcher(import.meta.env.VITE_MONITOR_SIGNALS_API_URL || MONITOR_API_URL, {
-      method: 'POST', body: JSON.stringify({ action: 'list', idToken }), headers: { 'Content-Type': 'application/json' },
+      ...accountPost('list', idToken, identity.kind === 'email'),
       signal: abort.signal, cache: 'no-store', redirect: 'error',
     });
     if (response.status === 404) return { status: 'error', message: '監控訊號讀取服務尚未啟用，請維護者先完成設定。' };

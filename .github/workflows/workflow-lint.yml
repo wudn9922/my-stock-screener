@@ -1,7 +1,7 @@
 name: Workflow syntax verification
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/atlas-account-identity, codex/atlas-account-email]
     paths:
       - '.github/workflows/**'
       - '.github/actions/**'

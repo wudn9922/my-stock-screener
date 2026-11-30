@@ -91,6 +91,13 @@ class MergeTest(unittest.TestCase):
 
 
 class BatchTest(unittest.TestCase):
+    def test_ifrs_request_start_differs_by_market(self):
+        due = list(backfill.requests_due(date(2016, 11, 30)))
+        for market in ("sii", "otc", "rotc"):
+            first = next(key for key, typek in due if typek == market)
+            self.assertEqual(first, "2015Q1" if market == "rotc" else "2013Q1")
+        self.assertNotIn(("2016Q4", "sii"), due)
+
     def prepare(self, root, changes=()):
         fin.write_atomic(str(root / "fundamentals/tw.json"), tw.empty_store() | {
             "fetch": {"2026Q2": {"sii": {"final": True, "n": 20}}},
