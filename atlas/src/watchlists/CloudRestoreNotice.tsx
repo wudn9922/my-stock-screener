@@ -1,0 +1,82 @@
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { usePageActive } from '../app/pageActivity';
+import { SCREENER_HOSTING } from '../app/HostingMode';
+import { accessState } from '../auth/access';
+import { getStorageContextKey } from '../auth/storage';
+import { StorageNotice } from '../auth/StorageNotice';
+import type { CloudWatchlist } from './cloud';
+import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from './restore';
+import { watchlistStore } from './store';
+
+function hadAccount() {
+  try { return globalThis.localStorage.getItem('atlas-had-account') === '1'; }
+  catch { return false; }
+}
+
+export function CloudRestoreNotice() {
+  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  const active = usePageActive();
+  const store = watchlistStore();
+  useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const context = getStorageContextKey();
+  const userId = access.userId;
+  const enabled = access.ready && access.storageMode === 'cloud' && !!userId;
+  const [result, setResult] = useState<{ context: string; rows: CloudWatchlist[] } | null>(null);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ context: string; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!active || !enabled || !userId || cloudRestoreSession.isDismissed(userId)) return;
+    let live = true;
+    void cloudRestoreSession.discover(access, store).then(rows => {
+      if (live && context === getStorageContextKey()) setResult({ context, rows });
+    });
+    return () => { live = false; };
+  }, [active, enabled, userId, context, access, store]);
+
+  if (!access.ready) return null;
+  if (SCREENER_HOSTING && (!userId || access.storageMode === 'none') && access.settled && hadAccount()) {
+    return <section className="console-card" aria-label="個人清單登入提示">
+      <p>目前未登入，個人清單已隱藏；登入 LINE 後會恢復</p>
+      {userId && <p className="muted">若已登入，請確認帳號的儲存授權。</p>}
+      <StorageNotice variant="prompt" />
+    </section>;
+  }
+  if (!enabled || !userId) return null;
+  const rows = result?.context === context && dismissed !== userId && !cloudRestoreSession.isDismissed(userId)
+    ? cloudRestoreSession.available(userId, result.rows, store) : [];
+  const message = feedback?.context === context ? feedback.text : '';
+  if (!rows.length && !message) return null;
+  const dismiss = () => {
+    cloudRestoreSession.dismiss(userId);
+    setDismissed(userId);
+  };
+  const restore = async () => {
+    setBusy(true);
+    try {
+      const outcome = await importCloudWatchlists(store, rows);
+      if (context !== getStorageContextKey()) return;
+      const parts = [`已還原 ${outcome.restored.length} 份清單。`];
+      if (outcome.skipped.length) parts.push(`格式無法辨識，已跳過：${outcome.skipped.join('、')}。`);
+      if (outcome.failed.length) parts.push(`本機儲存失敗：${outcome.failed.join('、')}。`);
+      if (outcome.existing.length) parts.push('本機已有的清單未覆蓋。');
+      setFeedback({ context, text: parts.join('') });
+      dismiss();
+    } catch (error) {
+      if (context === getStorageContextKey()) setFeedback({ context, text: error instanceof Error ? error.message : '還原未完成，本機資料仍保留。' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <section className="console-card" aria-label="雲端清單還原">
+    {!!rows.length && <>
+      <p>雲端有 {rows.length} 份清單尚未在此裝置：{rows.map(cloudRowName).join('、')}</p>
+      <div className="console-actions">
+        <button type="button" className="primary-button" disabled={busy} onClick={() => void restore()}>全部還原</button>
+        <button type="button" className="ghost-button" disabled={busy} onClick={dismiss}>稍後</button>
+      </div>
+    </>}
+    {message && <p role="status">{message}</p>}
+  </section>;
+}

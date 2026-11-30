@@ -22,6 +22,15 @@ function applyRemember(identity: LineIdentity | null, remember: boolean) {
  */
 export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' | 'alerts' | 'prompt' }) {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  useEffect(() => {
+    // Only the site account UI records this non-identifying hint. Never write from the
+    // authorization controller or in guest/denied mode, and never treat it as a grant.
+    if (!access.ready || !access.settled || !access.userId || access.storageMode === 'none' || !currentIdentity()) return;
+    try {
+      if (globalThis.localStorage.getItem('atlas-had-account') !== '1')
+        globalThis.localStorage.setItem('atlas-had-account', '1');
+    } catch { /* Storage can be disabled. */ }
+  }, [access]);
   const compact = useCompactLayout();
   useSyncExternalStore(subscribeDeviceSession, deviceSessionVersion);
   const [remember, setRemember] = useState(true);
