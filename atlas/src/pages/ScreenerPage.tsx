@@ -1,3 +1,5 @@
+import { useMonthlyRevenue } from '../ui/useMonthlyRevenue';
+import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { screenerCsv, screenerCsvName } from './screenerCsv';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type UIEvent } from 'react';
@@ -45,6 +47,7 @@ import {
   gateCoverage,
   streakCoverage,
   needsGrowth,
+  needsMonthlyRevenue,
   parseFilters,
   removeFilter,
   serializeFilters,
@@ -544,7 +547,8 @@ function ScreenerView({
   const peFigures = useScreenerPe(!!filters.pe || sheetOpen, market, groupItems);
   const observationDate = sourceMarketData?.asOf;
   const peRiver = useScreenerPeRiver(!!filters.per || sheetOpen, market);
-  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
+  const monthlyRevenue = useMonthlyRevenue(market === 'TW' && (sheetOpen || needsMonthlyRevenue(filters)));
+  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
   const availability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
   const chips = useMemo(() => activeChips(filters, availability, market, hasFixedMAs), [filters, availability, market, hasFixedMAs]);
   const filtered = useMemo(() => applyFilters(viewItems, filters, context), [viewItems, filters, context]);
@@ -951,6 +955,7 @@ function ScreenerView({
         countFor={countFor}
         growth={growth}
         growthLoading={growthLoading}
+        monthlyRevenueNotice={monthlyRevenueCoverageNotice(monthlyRevenue)}
         coverage={coverage}
         onNeedGrowth={onNeedGrowth}
         shortHighWindow={shortHighWindow(groupItems)}

@@ -1,3 +1,4 @@
+import { loadMonthlyRevenue } from '../report/monthlyRevenue';
 import { DataFacts, DisplaySettings } from '../ui/DisplaySettings';
 import { rememberConsoleListScroll } from '../app/consoleListScroll';
 import { InstallPanel } from '../pwa/InstallPanel';
@@ -201,7 +202,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         : undefined;
       const pe = parseFilters(selected.filters).pe ? await getScreenerPeFigures(items, selected.market) : undefined;
       const peRiver = parseFilters(selected.filters).per ? await loadPeRiverFile(selected.market) : undefined;
-      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver);
+      const filters = parseFilters(selected.filters);
+      const monthlyRevenue = selected.market === 'TW' && (filters.mrev || filters.mrev3 != null) ? await loadMonthlyRevenue() : undefined;
+      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue);
       if (!active) return;
       const latest = store.getSnapshot().document.lists.find((entry) => entry.id === selected.id);
       if (!latest || latest.filters !== selected.filters || latest.group !== selected.group) return;
@@ -220,7 +223,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         members,
         dataDate.slice(0, 10),
       );
-      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe });
+      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe, monthlyRevenue });
       store.save(result.list);
       setVisit({ ...result, reasons });
       try {

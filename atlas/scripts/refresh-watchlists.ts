@@ -1,3 +1,4 @@
+import { parseMonthlyRevenue } from "../src/report/monthlyRevenue";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -281,6 +282,7 @@ export async function refreshSavedWatchlists() {
           fixedMAs,
           parseFilters(list.filters).pe ? await getScreenerPeFigures(items, list.market, valuations) : undefined,
           parseFilters(list.filters).per ? await loadPeRiverFile(list.market, "/valuation/", collectorValuationFetch(root)) : undefined,
+          list.market === "TW" && (parseFilters(list.filters).mrev || parseFilters(list.filters).mrev3 != null) ? parseMonthlyRevenue(await json("docs/report/tw-monthly-revenue.json").catch(() => null)) : undefined,
         );
         let previousSession: string | null = null;
         try {
