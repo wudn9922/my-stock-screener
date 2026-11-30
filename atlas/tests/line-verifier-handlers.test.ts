@@ -1,3 +1,4 @@
+import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
@@ -17,7 +18,7 @@ function fixture(endpoint: string, fetch: typeof globalThis.fetch) {
   const rpc = vi.fn(async () => ({ data: { status: 'active', userId: USER }, error: null }));
   const source = readFileSync(new URL(`../../supabase/functions/${endpoint}/index.ts`, import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...deviceSession,
+    ...accountIdentity, ...deviceSession,
     ...lineVerifier,
     ...storageAccess,
     LineHandoffError,
