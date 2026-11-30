@@ -375,6 +375,21 @@ class GrowthTest(unittest.TestCase):
         stale, _ = fm.growth_candidates(fm.dump_store(market("quarter")[1]), {"1100": "1100.TW"}, later, log=QUIET)
         self.assertIsNone(stale["1100.TW"][1])
 
+    def test_2014_growth_uses_2013_and_leaves_2015q1_values_unchanged(self):
+        row = {f"{year}Q{quarter}": [value, value / 100, value * 10, 0]
+               for year, value in ((2013, 100), (2014, 150)) for quarter in range(1, 5)}
+        row["2015Q1"] = [210, 2.1, 2100, 0]
+        recent = {key: value for key, value in row.items() if key >= "2014Q1"}
+        today = date(2015, 6, 30)
+        (_, annual), _, _, _ = self.blocks(row, today=today)
+        (_, without_base), _, _, _ = self.blocks(recent, today=today)
+        self.assertEqual(annual["rev"][0], 50.0)
+        self.assertIsNone(without_base)
+        modes = dict.fromkeys(fm.FIELDS, "quarter")
+        old, _ = fm.company_periods({"2015Q1": row["2015Q1"]}, modes)
+        combined, _ = fm.company_periods(row, modes)
+        self.assertEqual(old[0], next(item for item in combined if item["end"] == "2015-03-31"))
+
     def test_cross_check_with_the_official_file(self):
         truths, store = market("quarter")
         document = fm.dump_store(store)
@@ -505,7 +520,7 @@ class StoreAndPlanTest(unittest.TestCase):
         }}
         plan = fm.plan_fetches(store, ["A", "B", "C", "D", "E", "F", "G"], TODAY, force={"D"})
         self.assertEqual(plan, [("D", fm.START_DATE, "forced"), ("G", fm.START_DATE, "new"),
-                                ("B", "2026-03-31", "behind 2026Q2"), ("E", fm.START_DATE, "empty")])
+                                ("B", "2026-03-31", "behind 2026Q2"), ("E", fm.LEGACY_START_DATE, "empty")])
         # In the 2026Q3 filing window (ended 30+ days ago): A is waited for, re-checked every 7 days
         plan = fm.plan_fetches(store, ["A"], date(2026, 11, 1))
         self.assertEqual(plan, [("A", "2026-06-30", "filing window 2026Q3")])
@@ -587,7 +602,7 @@ class RunTest(unittest.TestCase):
         self.assertTrue(all(abs(wait - 12.63) < 0.05 for wait in clock.slept), clock.slept)
         self.assertNotIn("Authorization", http.requests[0][1])
         self.assertEqual(http.requests[0][0], {"dataset": "TaiwanStockFinancialStatements", "data_id": "1101",
-                                               "start_date": "2015-01-01"})
+                                               "start_date": "2013-01-01"})
         self.assertTrue(any("NOT DONE: 3/9" in line for line in logs), logs[-3:])
         document = self.stored()
         self.assertEqual(sorted(document["fetch"]), ["1101", "1102", "1103"])
@@ -599,6 +614,41 @@ class RunTest(unittest.TestCase):
         self.assertTrue(any('"淨收益": 6' in line for line in logs))
         code, http, _, _ = self.go()                   # same day: nothing due
         self.assertEqual((code, http.requests), (0, []))
+
+    def test_history_priority_resume_and_no_change_to_recent_seasons(self):
+        self.assertEqual(self.go()[0], 0)
+        saved = self.stored()
+        for code in ("1102", "1103"):
+            saved["historyStart"].pop(code)
+        fm.write_atomic(self.out, saved)
+        original = fm.load_store(saved)["data"]
+        os.makedirs(os.path.join(self.report, "financials"))
+        finance = {"version": 1, "fetch": {"1102": ["2026-10-01", "2026Q2", "ok"]}}
+        finance_path = os.path.join(self.report, "fundamentals", "tw-financials-finmind.json")
+        fm.write_atomic(finance_path, finance)
+        fm.write_atomic(os.path.join(self.report, "financials", "1102.TW.json"), {"quality": {"issues": []}})
+        self.assertEqual(self.go()[1].requests, [])
+
+        finance["interestRules"] = {"1102": 1}
+        fm.write_atomic(finance_path, finance)
+        for code in ("1102", "1103"):
+            history = finmind_rows(code, truth(int(code), years=range(2013, 2016)))
+            self.answers[code] = lambda query, history=history: history
+        code, http, _, _ = self.go(limit=1)
+        self.assertEqual(code, 0)
+        self.assertEqual([q for q, _ in http.requests],
+                         [{"dataset": fm.DATASET, "data_id": "1102", "start_date": "2013-01-01",
+                           "end_date": "2014-12-31"}])
+        intermediate = fm.load_store(self.stored())
+        self.assertNotIn("1103", intermediate["historyStart"])
+        self.assertNotIn("2015Q1", intermediate["data"]["1102"])
+        self.assertEqual(self.go()[0], 0)
+        result = fm.load_store(self.stored())
+        for stock in ("1102", "1103"):
+            self.assertIn("2013Q1", result["data"][stock])
+            self.assertEqual({key: val for key, val in result["data"][stock].items() if key >= "2015Q1"},
+                             original[stock])
+        self.assertEqual(self.go()[1].requests, [])
 
     def test_new_season_is_fetched_from_the_newest_stored_one(self):
         self.go()

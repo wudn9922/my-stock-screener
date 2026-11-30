@@ -33,23 +33,14 @@ def emit(**record):
     print(json.dumps(record, ensure_ascii=False))
 
 
-class WindowHttp(Http):
-    def __init__(self, end):
-        super().__init__()
-        self.end = end
-
-    def get(self, url, headers):
-        return super().get(f"{url}&end_date={self.end}", headers)
-
-
 def fetch_sample(sample, codes):
     token = os.environ.get("FINMIND_TOKEN", "").strip()
     if not token:
         raise SystemExit("FINMIND_TOKEN is unavailable")
     counter = {"requests": 0, "limit": 2 * len(codes) * len(fm.DATASETS) + 20}
+    http = Http()
     for label, (start, end) in WINDOWS.items():
         statements = sample.setdefault(label, {})
-        http = WindowHttp(end)
         for code in codes:
             stock = statements.setdefault(code, {})
             for name, dataset in fm.DATASETS.items():
@@ -57,7 +48,7 @@ def fetch_sample(sample, codes):
                     continue
                 if counter["requests"]:
                     time.sleep(request_interval(token))
-                rows = fetch_rows(http, dataset, code, start, token, time.sleep, print, counter)
+                rows = fetch_rows(http, dataset, code, start, token, time.sleep, print, counter, end_date=end)
                 dates = [row["date"] for row in rows if isinstance(row, dict) and isinstance(row.get("date"), str)]
                 stock[name] = [row for row in rows if isinstance(row, dict) and start <= str(row.get("date") or "") <= end]
                 emit(window=label, code=code, statement=name, received=len(rows),

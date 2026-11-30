@@ -1,5 +1,5 @@
 """
-Builds docs/report/fundamentals/tw-finmind.json: about ten years of quarterly revenue, basic EPS and net
+Builds docs/report/fundamentals/tw-finmind.json: quarterly revenue, basic EPS and net
 income attributable to the parent of every Taiwan listed / OTC common stock (universe.json), from FinMind
 (TaiwanStockFinancialStatements, data republished from 公開資訊觀測站). build_growth.py turns it into the
 quarterly / annual EPS and revenue YoY of growth.json (src "finmind").
@@ -29,6 +29,7 @@ Plan per run (each stock at most once):
   3. during a filing window (quarter ended >= OPEN_AFTER_DAYS ago, deadline not yet passed): stocks without
      the new quarter, every RECHECK_DAYS;
   4. stocks FinMind had nothing for: every SLOW_RECHECK_DAYS.
+  5. stocks still missing the 2013–2014 window, once the interest-expense backfill is complete.
 Inside each group the stocks checked longest ago come first.
 
 Rows → one entry per quarter (the date is the quarter end): eps = 基本每股盈餘 (type EPS); ni = 淨利（淨損）
@@ -77,7 +78,7 @@ import build_growth as growth
 from build_valuation_us import read_json, write_atomic
 from finmind_client import (  # noqa: F401 - re-exported: the client is shared with build_financials_tw_finmind
     API_URL, AUTH_MARKERS, HOURLY_LIMIT, LIMIT_MARKERS, RATE_SAFETY, RETRIES, RETRY_WAIT, USER_AGENT,
-    AuthError, FinMindError, Http, LimitReached, RateLimited, fetch_rows, limit_used, parse_response,
+    AuthError, BudgetHttp, BudgetUsedUp, FinMindError, Http, LimitReached, RateLimited, fetch_rows, limit_used, parse_response,
     request_interval, request_url as client_request_url,
 )
 
@@ -85,7 +86,9 @@ VERSION = 1
 FILE_NAME = "tw-finmind.json"
 SRC = "finmind"
 DATASET = "TaiwanStockFinancialStatements"
-START_DATE = "2015-01-01"
+START_DATE = f"{tw.FIRST_IFRS_YEAR}-01-01"
+LEGACY_START_DATE = "2015-01-01"
+HISTORY_END_DATE = "2014-12-31"
 SOURCE = "FinMind TaiwanStockFinancialStatements（資料源自公開資訊觀測站）"
 UNITS = "as published by FinMind (rev / ni: NT$ or NT$ thousand, checked by --verify; eps: NT$)"
 FIELDS = ["rev", "eps", "ni"]
@@ -263,7 +266,29 @@ def parse_rows(rows, code):
 # Store
 # ---------------------------------------------------------------------------------------------
 def empty_store():
-    return {"fetch": {}, "data": {}, "types": {}}
+    return {"fetch": {}, "data": {}, "types": {}, "historyStart": {}}
+
+
+def history_starts(document, fetch):
+    starts = document.get("historyStart")
+    return {code: start for code, start in starts.items() if code in fetch and growth.parse_day(start)} \
+        if isinstance(starts, dict) else {}
+
+
+def history_due(fetch, starts, codes):
+    """Eligible stocks with earlier FinMind history still to fetch, least recently checked first."""
+    due = (code for code in codes if code in fetch and starts.get(code, LEGACY_START_DATE) > START_DATE)
+    return sorted(due, key=lambda code: (fetch[code][0], code))
+
+
+def historical_season(key):
+    return f"{tw.FIRST_IFRS_YEAR}Q1" <= key < "2015Q1"
+
+
+def history_rows(rows):
+    """Defensively bound the answer even if an upstream response includes other years."""
+    return [row for row in rows if isinstance(row, dict)
+            and START_DATE <= str(row.get("date") or "")[:10] <= HISTORY_END_DATE]
 
 
 def load_store(document):
@@ -298,7 +323,8 @@ def load_store(document):
             checked[code] = [info[0], info[1] if len(info) > 1 and tw.parse_season(info[1]) else None,
                              info[2] if len(info) > 2 and isinstance(info[2], int) else 0]
     types = document.get("types") if isinstance(document.get("types"), dict) else {}
-    return {"fetch": checked, "data": loaded, "types": {str(k): str(v) for k, v in types.items()}}
+    return {"fetch": checked, "data": loaded, "types": {str(k): str(v) for k, v in types.items()},
+            "historyStart": history_starts(document, checked)}
 
 
 def dump_store(store):
@@ -325,6 +351,7 @@ def dump_store(store):
         "kinds": list(tw.REVENUE_KINDS), "start": START_DATE, "seasons": seasons,
         "types": {key: store["types"][key] for key in sorted(store["types"])},
         "fetch": {code: store["fetch"][code] for code in sorted(store["fetch"])},
+        "historyStart": dict(sorted(store.get("historyStart", {}).items())),
         "data": data,
     }
 
@@ -343,6 +370,14 @@ def merge_stock(store, code, entries, today):
     store["fetch"][code] = [today.isoformat(), newest_season(row), len(entries)]
 
 
+def merge_history(store, code, entries):
+    existing = store["data"].get(code, {})
+    history = {key: entry for key, entry in entries.items() if historical_season(key) and key not in existing}
+    if history:
+        store["data"].setdefault(code, {}).update(history)
+    store["historyStart"][code] = START_DATE
+
+
 def plan_fetches(store, codes, today, force=()):
     """[(code, start_date, reason)] for this run, most needed first (see the module notes)."""
     target, window = due_season(today), open_season(today)
@@ -357,9 +392,9 @@ def plan_fetches(store, codes, today, force=()):
         last = newest_season(store["data"].get(code, {}))
         if last is None:
             if age >= SLOW_RECHECK_DAYS:
-                empty.append((info[0], code, START_DATE, "empty"))
+                empty.append((info[0], code, LEGACY_START_DATE, "empty"))
             continue
-        start = tw.quarter_end(*tw.parse_season(last)).isoformat()
+        start = max(LEGACY_START_DATE, tw.quarter_end(*tw.parse_season(last)).isoformat())
         gap = season_number(target) - season_number(last)
         if gap > 0:
             if checked < due_date(target) or age >= (RECHECK_DAYS if gap == 1 else SLOW_RECHECK_DAYS):
@@ -690,20 +725,23 @@ def growth_candidates(document, symbols, today, official=None, log=print, divide
     the revenue verdict is not decisive or the cross-check with the official file fails.
     """
     store = load_store(document)
-    modes, report = detect_modes(store["data"])
+    # Keep the pre-extension sample behind the existing mode and source checks.
+    comparison = {code: {key: value for key, value in row.items() if key >= "2015Q1"}
+                  for code, row in store["data"].items()}
+    modes, report = detect_modes(comparison)
     for line in describe_modes(report):
         log(line)
     info = {"modes": modes, "rows": 0}
     if modes["rev"] is None:
         log("::warning::FinMind not used: single quarter / year-to-date could not be decided from the data")
         return {}, info
-    check = cross_check(store["data"], modes, official)
+    check = cross_check(comparison, modes, official)
     info["check"] = {key: check[key] for key in ("count", "median", "scale", "within2pct", "epsWithin2c")}
     if check["count"] >= CROSS_CHECK_MIN and not check["ok"]:
         log(f"::warning::FinMind not used: its year-to-date revenue differs from the official tw.json one "
             f"(median ratio {check['median']} over {check['count']} companies)")
         return {}, info
-    bad = contradicting(store["data"], modes["rev"])
+    bad = contradicting(comparison, modes["rev"])
     if bad:
         log(f"::warning::FinMind: {len(bad)} stocks contradict the {modes['rev']} verdict and are left out: {sorted(bad)[:12]}")
     info["excluded"] = len(bad)
@@ -778,13 +816,13 @@ def combine(official_rows, finmind_rows):
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def request_url(code, start_date):
-    return client_request_url(DATASET, code, start_date)
+def request_url(code, start_date, end_date=None):
+    return client_request_url(DATASET, code, start_date, end_date)
 
 
-def fetch_stock(http, code, start_date, token, sleep, log, counter):
+def fetch_stock(http, code, start_date, token, sleep, log, counter, *, end_date=None):
     """One stock → FinMind rows of the statements dataset (see finmind_client.fetch_rows)."""
-    return fetch_rows(http, DATASET, code, start_date, token, sleep, log, counter)
+    return fetch_rows(http, DATASET, code, start_date, token, sleep, log, counter, end_date=end_date)
 
 
 def universe_codes(universe):
@@ -986,28 +1024,48 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     token = token if token is not None else (os.environ.get("FINMIND_TOKEN") or "").strip() or None
     interval = request_interval(token)
     plan = plan_fetches(store, sorted(codes), today, set(args.codes or ()))
+    if not args.codes:
+        daily_codes = {code for code, *_ in plan}
+        backlog = history_due(store["fetch"], store["historyStart"], set(codes) - daily_codes)
+        if backlog:
+            from build_financials_tw_finmind import interest_backfill_pending
+
+            if interest_backfill_pending(args.report_dir, universe):
+                log("FinMind historical extension is waiting for the interest-expense backfill")
+            else:
+                plan.extend((code, START_DATE, "history") for code in backlog)
     log(f"FinMind plan: {len(plan)} stocks ({Counter(reason.split(' ')[0] for _, _, reason in plan)}), "
         f"{'with' if token else 'without'} token, one request every {interval:.1f}s, budget {args.budget:.0f}s")
-    http = http or Http()
     counter = {"requests": 0, "limit": args.limit}
     deadline = clock() + args.budget
+    http = http or BudgetHttp(deadline, clock)
     done, errors, consecutive, stopped, next_at, halted = 0, 0, 0, None, clock(), False
     types_seen, skipped, conflicts = Counter(), Counter(), 0
     written, size, refused = False, None, False
+
+    def retry_wait(wait):
+        if clock() + wait >= deadline:
+            raise BudgetUsedUp()
+        sleep(wait)
+
     try:
         for index, (code, start_date, reason) in enumerate(plan):
             if args.limit is not None and counter["requests"] >= args.limit:
                 stopped = f"--limit {args.limit} requests ({len(plan) - index} stocks left)"
                 break
             wait = max(0.0, next_at - clock())
-            if clock() + wait > deadline:
+            if clock() + wait >= deadline:
                 stopped = f"time budget ({len(plan) - index} stocks left for the next run)"
                 break
             if wait:
                 sleep(wait)
             before = counter["requests"]
             try:
-                rows = fetch_stock(http, code, start_date, token, sleep, log, counter)
+                rows = fetch_stock(http, code, start_date, token, retry_wait, log, counter,
+                                   end_date=HISTORY_END_DATE if reason == "history" else None)
+            except BudgetUsedUp:
+                stopped = f"time budget ({len(plan) - index} stocks left)"
+                break
             except LimitReached:
                 stopped = f"--limit {args.limit} requests ({len(plan) - index} stocks left)"
                 break
@@ -1029,15 +1087,20 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
             finally:
                 next_at = clock() + interval * max(1, counter["requests"] - before)
             consecutive = 0
-            parsed = parse_rows(rows, code)
-            merge_stock(store, code, parsed["entries"], today)
+            parsed = parse_rows(history_rows(rows) if reason == "history" else rows, code)
+            if reason == "history":
+                merge_history(store, code, parsed["entries"])
+            else:
+                merge_stock(store, code, parsed["entries"], today)
+                if start_date == START_DATE:
+                    store["historyStart"][code] = START_DATE
             for type_name, name in parsed["names"].items():
                 store["types"].setdefault(type_name, name)
             types_seen.update(parsed["types"])
             skipped.update(parsed["skipped"])
             conflicts += parsed["conflicts"]
             done += 1
-            if done % SAVE_EVERY == 0:
+            if reason == "history" or done % SAVE_EVERY == 0:
                 written_now, size, previous_body = save(store, out, previous_body)
                 written = written or written_now
                 log(f"FinMind progress: {done} stocks this run, {counter['requests']} requests, last {code} ({reason})")
