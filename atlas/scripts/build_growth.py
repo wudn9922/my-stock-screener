@@ -191,7 +191,7 @@ def read_periods(section, quarterly, market=None):
             # a gated Q4 still anchors this filing block's recency (dropping it could switch to a shorter block)
             "gatedQ4Eps": bool(gated and q4),
             "gatedEps": gated,
-            "src": src if src in ("sec", "finmind") else "yahoo",
+            "src": src if src in ("sec", "finmind", "mops") else "yahoo",
         })
     return periods
 

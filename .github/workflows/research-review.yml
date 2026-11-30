@@ -75,6 +75,9 @@ jobs:
       - name: Offline official Taiwan annual EPS dry-run
         if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
         run: python atlas/scripts/build_financials_tw_finmind.py --official-eps-dry-run
+      - name: Offline comparison of final MOPS statements and FinMind
+        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        run: python atlas/scripts/audit_tw_financials.py --mops-finmind docs/report/fundamentals/tw.json
       - uses: actions/setup-node@v4
         if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
         with:

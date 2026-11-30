@@ -451,18 +451,26 @@ export const ISSUE_TEXT: Record<string, string> = {
 };
 export const issueText = (code: string) => ISSUE_TEXT[code] ?? `其他資料提示（${code}）。`;
 
-const SOURCE_NAMES = { sec: 'SEC EDGAR', finmind: '公開資訊觀測站（FinMind）', yahoo: 'Yahoo Finance' } as const;
+const SOURCE_NAMES = {
+  sec: 'SEC EDGAR', finmind: '公開資訊觀測站（FinMind）', mops: '公開資訊觀測站（MOPS）', yahoo: 'Yahoo Finance',
+} as const;
 
 /** Short source name of one period (the statement table's 來源 row and the detail card). */
-export const SOURCE_LABEL: Record<PeriodSource, string> = { sec: 'SEC', finmind: 'FinMind', yahoo: 'Yahoo' };
+export const SOURCE_LABEL: Record<PeriodSource, string> = { sec: 'SEC', finmind: 'FinMind', mops: 'MOPS', yahoo: 'Yahoo' };
 
-/** A row can contain attributed Yahoo fields without changing the official row source. */
+function fieldsFrom(series: FinancialHistory[PeriodKind], index: number, origin: PeriodSource): string[] {
+  if (origin === series.src[index]) return [];
+  return Object.entries(series.fieldSrc?.[index] ?? {}).filter(([field, source]) =>
+    source === origin && series.values[field as keyof typeof series.values]?.[index] != null,
+  ).map(([field]) => field);
+}
+
+/** Supplemented fields have their own source. */
 export function periodSourceText(series: FinancialHistory[PeriodKind], index: number): string {
   const source = series.src[index] ?? 'yahoo';
-  const supplemented = Object.entries(series.fieldSrc?.[index] ?? {}).some(([field, origin]) =>
-    origin === 'yahoo' && origin !== source && series.values[field as keyof typeof series.values]?.[index] != null,
-  );
-  return SOURCE_LABEL[source] + (supplemented ? ' ＋ Yahoo 欄位回補' : '');
+  const supplements = (['yahoo', 'mops'] as const).filter((origin) => fieldsFrom(series, index, origin).length)
+    .map((origin) => ` ＋ ${SOURCE_LABEL[origin]} 欄位回補`);
+  return SOURCE_LABEL[source] + supplements.join('');
 }
 
 /** 「資料來源：SEC EDGAR（FY2015–FY2020）＋ Yahoo Finance（FY2021–FY2024）」 */
@@ -486,15 +494,14 @@ export function provenanceText(history: FinancialHistory, kind: PeriodKind): str
     const to = labelOf.get(span.to) ?? span.to;
     return `${name}（${from === to ? from : `${from}–${to}`}）`;
   });
-  const overrides = series.fieldSrc?.flatMap((sources, index) => {
-    const fields = Object.entries(sources).filter(([field, source]) =>
-      source === 'yahoo' && source !== series.src[index] &&
-      series.values[field as keyof typeof series.values]?.[index] != null,
-    ).map(([field]) => FIELD_LABELS[field as keyof typeof FIELD_LABELS] ?? field);
-    return fields.length ? [`${labelOf.get(series.end[index]!) ?? series.end[index]}：${fields.join('、')}`] : [];
-  }) ?? [];
-  const detail = overrides.length ? `；Yahoo Finance ${kind === 'annual' ? '年度' : '季度'}欄位回補（${overrides.join('；')}），其餘欄位依原列來源` : '';
-  return `資料來源：${parts.join(' ＋ ')}${detail}`;
+  const details = (['yahoo', 'mops'] as const).flatMap((origin) => {
+    const overrides = series.end.flatMap((end, index) => {
+      const fields = fieldsFrom(series, index, origin).map((field) => FIELD_LABELS[field as keyof typeof FIELD_LABELS] ?? field);
+      return fields.length ? [`${labelOf.get(end) ?? end}：${fields.join('、')}`] : [];
+    });
+    return overrides.length ? [`${SOURCE_NAMES[origin]} ${kind === 'annual' ? '年度' : '季度'}欄位回補（${overrides.join('；')}）`] : [];
+  });
+  return `資料來源：${parts.join(' ＋ ')}${details.length ? `；${details.join('；')}，其餘欄位依原列來源` : ''}`;
 }
 
 /** A whole number as is; any other factor to two decimals (「2.50」). */
@@ -518,6 +525,9 @@ export function depthText(history: FinancialHistory, kind: PeriodKind): string {
   if (kind === 'quarterly') return `目前 ${count} 季（${first} 起）；之後每季自動累積。`;
   const years = count;
   if (hasSecHistory(history)) return `含 SEC 申報歷史，共約 ${years} 年（${first} 起）；之後每季自動累積。`;
+  if (series.src.includes('mops') || series.fieldSrc?.some((sources) => Object.values(sources).includes('mops'))) {
+    return `含公開資訊觀測站（MOPS）申報歷史，共約 ${years} 年（${first} 起）；之後每季自動累積。`;
+  }
   if (hasFinmindHistory(history)) return `含 FinMind（公開資訊觀測站）申報歷史，共約 ${years} 年（${first} 起）；之後每季自動累積。`;
   return `目前約 ${years} 年（${first} 起）；Yahoo 只回溯約 4 年，之後每季自動累積。`;
 }

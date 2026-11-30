@@ -7,7 +7,7 @@
     "daily": ["docs/index.html", "docs/wsj.png", "docs/barrons.png", "docs/wsj.jpg", "docs/barrons.jpg", "docs/report/latest.json", "docs/report/trending-stocks.json", "docs/report/news-digest.json", "docs/report/universe.json", "docs/report/series/**", "docs/report/themes.json", "docs/report/rates.json", "docs/report/rates-history.json", "docs/report/jp-rates.json", "docs/report/yield-band-params.json"],
     "atlas": ["docs/atlas/**", "docs/index.html"],
     "financials": ["docs/report/growth.json"],
-    "fundamentals": ["docs/report/fundamentals/tw.json", "docs/report/fundamentals/us-sec.json", "docs/report/fundamentals/tw-finmind.json", "docs/report/growth.json", "docs/report/tw-monthly-revenue.json"],
+    "fundamentals": ["docs/report/fundamentals/tw.json", "docs/report/fundamentals/us-sec.json", "docs/report/fundamentals/tw-finmind.json", "docs/report/fundamentals/tw-mops-backfill.json", "docs/report/growth.json", "docs/report/tw-monthly-revenue.json"],
     "universe": [
       "docs/report/universe.json",
       "docs/report/breadth.json",
