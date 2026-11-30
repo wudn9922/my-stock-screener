@@ -1,3 +1,6 @@
+## Taiwan FinMind interest expense
+Primary self-review. Verified signed cash-flow derivation, source protections, resumable CF-only updates and a 30-stock replay against copied records.
+
 ## Notification chart reload
 Primary self-review. Added a browser regression for notification navigation from a previously opened chart and reloading the requested stock.
 

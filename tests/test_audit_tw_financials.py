@@ -100,6 +100,15 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(coverage["unattributed_finmind"], 1)
         self.assertNotIn("files_confirmed_yahoo_only", coverage)
 
+    def test_interest_expense_reports_each_explicit_source(self):
+        block = self.doc["annual"]
+        block["values"]["interestExpense"] = [4, 5, None]
+        block["fieldSrc"] = [{"interestExpense": "finmind"}, {"interestExpense": "yahoo"}, None]
+        self.write("financials/2317.TW.json", self.doc)
+        coverage = audit.audit(self.root)["field_coverage"]["annual"]["interestExpense"]
+        self.assertEqual({field: coverage[field] for field in ("finmind", "yahoo", "files_with_finmind", "files_with_yahoo")},
+                         dict.fromkeys(("finmind", "yahoo", "files_with_finmind", "files_with_yahoo"), 1))
+
 
 if __name__ == "__main__":
     unittest.main()
