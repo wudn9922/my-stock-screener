@@ -20,6 +20,28 @@ const horizontalOverflow = (page: Page) => page.evaluate(() => {
   return Math.max(document.scrollingElement!.scrollWidth - innerWidth, main.scrollWidth - main.clientWidth);
 });
 
+test('340px search opens 台積電 with one selection and reaches the 5m login prompt', async ({ page, isMobile }) => {
+  await page.setViewportSize({ width: 340, height: 740 });
+  const requests = await signedOutChart(page);
+  await page.goto('./?page=watchlist');
+  const search = page.locator('.site-topbar').getByRole('button', { name: '搜尋股票', exact: true });
+  if (isMobile) await search.tap();
+  else await search.click();
+  const dialog = page.getByRole('dialog', { name: '搜尋股票' });
+  await dialog.getByRole('combobox', { name: '搜尋股票' }).fill('台積電');
+  const result = dialog.getByRole('option', { name: /2330.*台積電/ });
+  if (isMobile) await result.tap();
+  else await result.click();
+  await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D$/);
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const period = page.getByRole('button', { name: '週期 5m', exact: true });
+  if (isMobile) await period.tap();
+  else await period.click();
+  await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=5m$/);
+  await expect(page.locator('.market-login-overlay')).toContainText('此週期需登入');
+  expect(requests).toEqual([]);
+});
+
 for (const height of [740, 400]) test(`signed-out 340x${height} intraday chart recovers to daily with one click`, async ({ page, isMobile }, info) => {
   await page.setViewportSize({ width: 340, height });
   const requests = await signedOutChart(page);
