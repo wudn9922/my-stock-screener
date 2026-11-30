@@ -290,10 +290,11 @@ def fetch_page(http, store, key, market, *, today=None, deadline=None, clock=tim
 
 
 def requests_due(today):
-    for year in range(tw.FIRST_ANNUAL_YEAR, today.year + 1):
+    for year in range(tw.FIRST_IFRS_YEAR, today.year + 1):
         for q in (1, 2, 3, 4):
             if today >= tw.final_date(year, q):
-                yield from ((tw.season_key(year, q), market) for market in MARKETS)
+                yield from ((tw.season_key(year, q), market) for market in MARKETS
+                            if market != tw.HISTORY_TYPEK or year >= tw.FIRST_ROTC_YEAR)
 
 
 def corrected_cells(report_dir):

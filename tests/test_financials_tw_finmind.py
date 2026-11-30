@@ -354,6 +354,37 @@ class MergeTest(unittest.TestCase):
         annual_p, quarterly_p = ftw.periods_of(annual, quarterly)
         return annual_p, quarterly_p, flags
 
+    def test_history_only_updates_old_periods_and_is_idempotent(self):
+        modes = {"pl": "quarter", "cf": "ytd"}
+        recent, _ = parsed_of("2330", "quarter", 7, years=range(2015, 2017))
+        early_and_recent, _ = parsed_of("2330", "quarter", 13, years=range(2013, 2017))
+        annual, quarterly, flags = ftw.derive(recent, modes)
+        ftw.write_stock(self.out, "2330.TW", *ftw.periods_of(annual, quarterly), flags, NOW, TODAY)
+        before = self.read()
+        before["quarterly"]["fieldSrc"] = [{"revenue": "mops"}] + [None] * 7
+        before["annual"]["values"]["interestExpense"] = [None, None]
+        fin.write_atomic(self.path(), before)
+        official = {2013: 14.2, 2014: 15.3, 2015: 999}
+        self.assertEqual(ftw.write_history(self.out, "2330.TW", early_and_recent, modes, official, NOW, True),
+                         "written")
+        updated = self.read()
+        self.assertEqual(updated["annual"]["fy"], list(range(2013, 2017)))
+        self.assertEqual(updated["annual"]["values"]["epsBasic"][:2], [14.2, 15.3])
+        self.assertEqual(updated["annual"]["fieldSrc"][:2], [{"epsBasic": "mops"}] * 2)
+        for kind in ("annual", "quarterly"):
+            count = len(before[kind]["end"])
+            for field, cells in before[kind]["values"].items():
+                self.assertEqual(updated[kind]["values"][field][-count:], cells)
+            for key, value in before[kind].items():
+                if key != "values":
+                    self.assertEqual(updated[kind][key][-count:], value)
+        same_input = {name: {**early_and_recent[name], **recent[name]} for name in ftw.DATASETS}
+        _, combined, _ = ftw.derive(same_input, modes)
+        self.assertEqual(quarterly[2015, 1], combined[2015, 1])
+        self.assertEqual(ftw.write_history(self.out, "2330.TW", early_and_recent, modes, official, NOW, True),
+                         "unchanged")
+        self.assertEqual(self.read(), updated)
+
     def test_interest_replaces_only_yahoo_and_preserves_official_cells_and_metadata(self):
         annual = [fin.period(f"{year}-12-31", {"interestExpense": year, "revenue": 25}, source)
                   for year, source in ((2021, "finmind"), (2022, "mops"), (2023, "sec"),
@@ -623,11 +654,46 @@ class RunTest(unittest.TestCase):
         self.assertEqual([(dataset, code) for dataset, code, _ in client.requests], [(ftw.DATASETS["cf"], "1102")])
         self.assertEqual(self.state()["interestRules"], dict.fromkeys(("1101", "1102", "1103"), ftw.RULES_VERSION))
         before = {code: path.read_bytes() for code, path in files.items()}
+        state = self.state()
+        state["historyStart"].update(dict.fromkeys(state["fetch"], ftw.START_DATE))
+        fin.write_atomic(os.path.join(self.report, "fundamentals", ftw.STATE_FILE), state)
         state_bytes = Path(self.report, "fundamentals", ftw.STATE_FILE).read_bytes()
         result, client, _ = self.go()
         self.assertEqual((result, client.requests), (0, []))
         self.assertEqual({code: path.read_bytes() for code, path in files.items()}, before)
         self.assertEqual(Path(self.report, "fundamentals", ftw.STATE_FILE).read_bytes(), state_bytes)
+
+    def test_backfill_waits_for_interest_and_resumes_each_three_request_stock(self):
+        files, _ = self.interest_migration_fixture()
+        initial = {code: files[code].read_bytes() for code in ("1102", "1103")}
+        queries = []
+        for code in initial:
+            for name, dataset in ftw.DATASETS.items():
+                ordinary = self.answers[dataset, code]
+                earlier, _ = statements_of(code, "ytd", 10, years=range(2013, 2016))
+
+                def response(query, ordinary=ordinary, historical=earlier[name]):
+                    queries.append(query)
+                    return historical if query.get("end_date") else ordinary
+
+                self.answers[dataset, code] = response
+        result, _, _ = self.go()
+        self.assertEqual(result, 0)
+        self.assertFalse(any(query.get("end_date") for query in queries))
+        self.assertEqual(set(self.state()["historyStart"]), {"1101"})
+        after_interest = files["1102"].read_bytes()
+
+        result, _, _ = self.go(limit=4)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.state()["historyStart"], dict.fromkeys(("1101", "1103"), ftw.START_DATE))
+        self.assertEqual(files["1102"].read_bytes(), after_interest)
+        self.assertIn(2013, json.loads(files["1103"].read_bytes())["annual"]["fy"])
+        historical = [query for query in queries if query.get("end_date")]
+        self.assertTrue(all(query["start_date"] == "2013-01-01" and query["end_date"] == "2014-12-31"
+                            for query in historical))
+        self.assertEqual(self.go()[0], 0)
+        self.assertIn("1102", self.state()["historyStart"])
+        self.assertEqual(self.go()[1].requests, [])
 
     def financial_sector_record(self):
         parsed, _ = parsed_of("2881", "quarter", 7, finance=True, years=range(2015, 2020), extra=())

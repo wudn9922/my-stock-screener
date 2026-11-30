@@ -1,6 +1,6 @@
 """
 Taiwan statements from FinMind → docs/report/financials/<code>.TW.json / <code>.TWO.json: the income statement,
-balance sheet and cash flow statement of every Taiwan listed / OTC common stock (universe.json), from 2015Q1, as
+balance sheet and cash flow statement of every Taiwan listed / OTC common stock (universe.json), from 2013Q1, as
 "finmind" periods (official, see build_financials.py). Yahoo's daily run then fills their null values and adds
 newer periods; it never replaces a FinMind value. The growth figures of growth.json read the same files.
 
@@ -14,7 +14,8 @@ newer periods; it never replaces a FinMind value. The growth figures of growth.j
   Env: FINMIND_TOKEN (optional; raises the hourly limit to 600). Standard library + the build_* modules.
 
 Fetching: three requests per stock, one per dataset (TaiwanStockFinancialStatements = pl,
-TaiwanStockBalanceSheet = bs, TaiwanStockCashFlowsStatement = cf), start_date 2015-01-01. Pacing, retries and
+TaiwanStockBalanceSheet = bs, TaiwanStockCashFlowsStatement = cf). New stocks start in 2013. Existing stocks
+get the regular updates, then the interest-expense backfill, then a bounded 2013–2014 request. Pacing, retries and
 refusals are finmind_client.py's. A stock is written only when its three datasets were answered (an empty
 answer is a real "no data"); each file is written as soon as its stock is done, so an interrupted run loses at
 most the stock in progress. Exit codes: 0 (also when paused or stopped with the progress saved), 1 when FinMind
@@ -42,7 +43,8 @@ src/fundamentals/epsBasis.ts (build_growth.recompute_derived_q4 for the YoY). Sp
 split-adjusted, so split.adjusted is false (not carried over from a Yahoo-era file, build_financials.split_adjusted).
 
 State: <report-dir>/fundamentals/tw-financials-finmind.json: the verdicts (with evidence), per stock
-[checked day, newest quarter, "ok" | "empty"], and the type / origin_name pairs seen per dataset.
+[checked day, newest quarter, "ok" | "empty"], historyStart for completed history windows, and the type / origin_name
+pairs seen per dataset.
 Status lines: "FinMind statements DONE" (every listed stock fetched once), "PAUSED" (time budget, --limit, or
 FinMind's request limit: run the same command again), "STOPPED" (token refused, or failures in a row).
 """
@@ -61,8 +63,8 @@ import build_fundamentals_tw as tw
 import build_fundamentals_tw_finmind as fmo
 import build_growth as growth
 from build_valuation_us import read_json, write_atomic
-from finmind_client import (HOURLY_LIMIT, AuthError, FinMindError, Http, LimitReached, RateLimited, fetch_rows,
-                            request_interval)
+from finmind_client import (HOURLY_LIMIT, AuthError, BudgetHttp, BudgetUsedUp, FinMindError, Http, LimitReached,
+                            RateLimited, fetch_rows, request_interval)
 
 VERSION = 1
 RULES_VERSION = 1
@@ -71,7 +73,7 @@ INTEREST_EXCLUSIONS = ("利息收入", "支付", "付息", "收取", "收到", "
 FINANCIAL_CORRECTIONS = "tw-financial-sector-corrections.json"
 STATE_FILE = "tw-financials-finmind.json"
 SRC = "finmind"
-START_DATE = "2015-01-01"
+START_DATE = fmo.START_DATE
 DATASETS = {"pl": "TaiwanStockFinancialStatements", "bs": "TaiwanStockBalanceSheet",
             "cf": "TaiwanStockCashFlowsStatement"}
 DEFAULT_BUDGET_SECONDS = 600
@@ -612,6 +614,81 @@ def write_interest(out_dir, symbol, amounts, differences):
     return "written"
 
 
+def merge_historical_section(section, incoming, kind, protected):
+    """Fill historical cells while retaining stored dates, labels and explicit null columns."""
+    periods, extras = fin.read_section(section)
+    by_end = {item["end"]: item for item in periods}
+    changed = False
+    for candidate in incoming:
+        end = candidate["end"]
+        if not START_DATE <= end <= fmo.HISTORY_END_DATE:
+            continue
+        item = by_end.get(end)
+        if item is None:
+            if any(abs(fin.days_between(end, other)) <= fin.SAME_PERIOD_DAYS for other in by_end):
+                continue
+            item = fin.period(end, {}, SRC)
+        origins = candidate["extra"].get("fieldSrc") or {}
+        for field, value in candidate["values"].items():
+            if value is None or field in item["values"] or (kind, end, field) in protected:
+                continue
+            item["values"][field] = value
+            source = origins.get(field, SRC)
+            if item["src"] != source or field == INTEREST_FIELD:
+                item["extra"]["fieldSrc"] = {**(item["extra"].get("fieldSrc") or {}), field: source}
+            changed = True
+        if item["values"]:
+            by_end[end] = item
+    if not changed:
+        return section
+    section = section or {}
+    ends = section.get("end", [])
+    labels = dict(zip(ends, zip(section.get("fy", []), section.get("fq", [None] * len(ends)))))
+    for end, item in by_end.items():
+        item["fy"], item["fq"] = labels.get(end, fin.fiscal_quarter(end, 12))
+    result = fin.write_section([by_end[end] for end in sorted(by_end)], extras, kind == "quarterly")
+    for field in section.get("values", {}):
+        result["values"].setdefault(field, [None] * len(by_end))
+    return result
+
+
+def write_history(out_dir, symbol, parsed, modes, official, now, include_interest):
+    """Install only 2013–2014 periods. An existing value or correction takes precedence."""
+    history = {name: {key: value for key, value in parsed[name].items() if fmo.historical_season(key)}
+               for name in DATASETS}
+    annual, quarterly, flags = derive(history, modes, official)
+    annual, quarterly = periods_of(annual, quarterly)
+    if not annual and not quarterly:
+        return "unchanged"
+    path = os.path.join(out_dir, symbol + ".json")
+    status, previous = fin.load_document(path, symbol)
+    if status == "corrupt":
+        return status
+    interest = interest_periods(history["cf"]) if include_interest else None
+    if status == "missing":
+        return write_stock(out_dir, symbol, annual, quarterly, flags, now, now.date(), interest=interest)
+    if previous.get("currency") != "TWD" or previous.get("market") != "TW":
+        return "unchanged"
+    protected = {(item.get("period"), item.get("end"), item.get("field"))
+                 for item in previous.get("sourceCorrections") or () if isinstance(item, dict)}
+    document = dict(previous)
+    for kind, items in (("annual", annual), ("quarterly", quarterly)):
+        for item in items:
+            year, quarter = fin.fiscal_quarter(item["end"], 12)
+            key = year if kind == "annual" else (year, quarter)
+            if interest and key in interest[kind]:
+                item["values"][INTEREST_FIELD] = interest[kind][key]
+            if kind == "annual" and key in official and item["values"].get("epsBasic") is not None:
+                item["extra"]["fieldSrc"] = {"epsBasic": "mops"}
+        section = merge_historical_section(previous.get(kind), items, kind, protected)
+        if section is not None:
+            document[kind] = section
+    if document == previous:
+        return "unchanged"
+    write_atomic(path, document)
+    return "written"
+
+
 def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, interest=None, differences=None):
     """Merges the FinMind periods into the stock's file (Yahoo periods fill nulls and newer quarters) and writes it
     when the content changed → 'written' | 'unchanged' | 'corrupt' (a file that cannot be read is never touched)."""
@@ -762,7 +839,8 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
 # State and plan
 # ---------------------------------------------------------------------------------------------
 def empty_state():
-    return {"modes": {"pl": None, "cf": None, "evidence": {}}, "fetch": {}, "types": {}, "interestRules": {}}
+    return {"modes": {"pl": None, "cf": None, "evidence": {}}, "fetch": {}, "types": {},
+            "interestRules": {}, "historyStart": {}}
 
 
 def load_state(document):
@@ -787,6 +865,7 @@ def load_state(document):
         "interestRules": {code: version for code, version in interest_rules.items()
                           if code in checked and type(version) is int and version > 0}
                          if isinstance(interest_rules, dict) else {},
+        "historyStart": fmo.history_starts(document, checked),
     }
 
 
@@ -799,6 +878,7 @@ def dump_state(state, now):
         "fetch": {code: state["fetch"][code] for code in sorted(state["fetch"])},
         "types": {dataset: state["types"][dataset] for dataset in sorted(state["types"])},
         "interestRules": dict(sorted(state.get("interestRules", {}).items())),
+        "historyStart": dict(sorted(state.get("historyStart", {}).items())),
     }
 
 
@@ -885,6 +965,21 @@ def interest_plan(state, listing, out_dir, exclusions, daily):
     return sorted(pending, key=lambda code: (state["fetch"][code][0], code))
 
 
+def interest_backfill_pending(report_dir, universe):
+    """The growth history step waits for the same #411 backlog as the statement step."""
+    saved = read_json(os.path.join(report_dir, "fundamentals", STATE_FILE))
+    if saved is None:
+        return True
+    out_dir = os.path.join(report_dir, "financials")
+    listing = tw_listing(universe)
+    try:
+        state = load_state(saved)
+        exclusions = financial_sector_exclusions(universe, report_dir, out_dir, listing)
+    except (StoreError, KeyError, TypeError, AttributeError):
+        return True
+    return bool(interest_plan(state, listing, out_dir, exclusions, ()))
+
+
 def status_line(state, listing):
     fetched = sum(1 for code in listing if code in state["fetch"])
     remaining = len(listing) - fetched
@@ -950,26 +1045,6 @@ def dry_run(state, listing, codes, today, token, log, forced=()):
 # ---------------------------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------------------------
-class BudgetUsedUp(RuntimeError):
-    """The --budget seconds are used up (checked before every request)."""
-
-
-class BudgetHttp(Http):
-    """Limit each network attempt to the time remaining in the scheduled run."""
-
-    def __init__(self, deadline, clock):
-        super().__init__()
-        self.deadline, self.clock = deadline, clock
-        self.max_timeout = self.timeout
-
-    def get(self, url, headers):
-        remaining = self.deadline - self.clock()
-        if remaining <= 0:
-            raise BudgetUsedUp()
-        self.timeout = min(self.max_timeout, remaining)
-        return super().get(url, headers)
-
-
 def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=print, token=None):
     now = now or datetime.now(timezone.utc).replace(microsecond=0)
     today = now.date()
@@ -1040,10 +1115,15 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         log(f"::warning::not in universe.json, skipped: {unknown}")
     daily = plan(state, codes, today, forced & set(listing))
     backlog = interest_plan(state, listing, out_dir, exclusions, daily) if not args.tickers else []
-    chosen = daily + [(code, "interest CF rules") for code in backlog]
+    history = []
+    if (not args.tickers and state["modes"]["pl"] and state["modes"]["cf"]
+            and not interest_plan(state, listing, out_dir, exclusions, ())):
+        history = fmo.history_due(state["fetch"], state["historyStart"], set(listing) - {code for code, _ in daily})
+    chosen = daily + [(code, "interest CF rules") for code in backlog] + [(code, "history") for code in history]
     interval = request_interval(token)
     log(f"FinMind statements plan: {len(daily)} daily stocks (3 requests each), {len(backlog)} interest CF stocks "
-        f"(1 request each), {'with' if token else 'without'} token, one request every {interval:.1f}s, "
+        f"(1 request each), {len(history)} historical stocks (3 requests each), "
+        f"{'with' if token else 'without'} token, one request every {interval:.1f}s, "
         f"budget {args.budget:.0f}s; verdicts: income statement {state['modes']['pl']}, cash flow {state['modes']['cf']}")
     counter = {"requests": 0, "limit": args.limit}
     deadline = clock() + args.budget
@@ -1081,12 +1161,15 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     def record_interest_version(code):
         state["interestRules"][code] = max(RULES_VERSION, state["interestRules"].get(code, 0))
 
-    def finish(code, symbol, parsed, reason):
+    def finish(code, symbol, parsed):
         """Writes one stock (verdicts known) and records it in the state."""
+        is_new = code not in state["fetch"]
         annual, quarterly, flags = derive(parsed, state["modes"], official_annual.get(code))
         annual_p, quarterly_p = periods_of(annual, quarterly)
         if not annual_p and not quarterly_p:
             state["fetch"][code] = [today.isoformat(), None, "empty"]
+            if is_new:
+                state["historyStart"][code] = START_DATE
             outcomes["empty"] += 1
             return
         interest = interest_periods(parsed["cf"]) if symbol not in exclusions else None
@@ -1098,6 +1181,8 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
             return
         newest = max((key for key in quarterly), default=None)
         state["fetch"][code] = [today.isoformat(), tw.season_key(*newest) if newest else None, "ok"]
+        if is_new:
+            state["historyStart"][code] = START_DATE
         if interest is not None:
             record_interest_version(code)
         outcomes[outcome] += 1
@@ -1105,15 +1190,19 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     try:
         for position, (code, reason) in enumerate(chosen):
             symbol = listing[code]
-            interest_only = position >= len(daily)
+            interest_only = reason == "interest CF rules"
+            historical = reason == "history"
             datasets = {"cf": DATASETS["cf"]} if interest_only else DATASETS
+            start = START_DATE if historical or reason == "new" else fmo.LEGACY_START_DATE
+            end = fmo.HISTORY_END_DATE if historical else None
             rows = {}
             try:
                 for name, dataset in datasets.items():
                     before = counter["requests"]
                     turn()
                     try:
-                        rows[name] = fetch_rows(http, dataset, code, START_DATE, token, retry_wait, log, counter)
+                        answer = fetch_rows(http, dataset, code, start, token, retry_wait, log, counter, end_date=end)
+                        rows[name] = fmo.history_rows(answer) if historical else answer
                     finally:
                         if counter["requests"] > before:
                             next_at = clock() + interval * (counter["requests"] - before)
@@ -1153,6 +1242,17 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
                     log(f"::warning::{symbol}.json cannot receive interest backfill ({outcome})")
                 continue
             parsed = parse_stock(code, rows)
+            if historical:
+                outcome = write_history(out_dir, symbol, parsed, state["modes"], official_annual.get(code, {}),
+                                        now, symbol not in exclusions)
+                outcomes[f"history {outcome}"] += 1
+                done += 1
+                if outcome in ("written", "unchanged"):
+                    state["historyStart"][code] = START_DATE
+                    save()
+                else:
+                    log(f"::warning::{symbol}.json cannot receive historical backfill ({outcome})")
+                continue
             for name in DATASETS:
                 types_seen[name].update(parsed["parsed"][name]["types"])
                 unmatched.update({f"{name} {type_name} | {origin}": n for (type_name, origin), n in
@@ -1170,7 +1270,7 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
                     state["modes"] = {"pl": modes["pl"], "cf": modes["cf"], "evidence": evidence}
                     if state["modes"]["pl"] and state["modes"]["cf"]:
                         for item in held:
-                            finish(item[0], item[1], item[2], reason)
+                            finish(*item)
                         held = []
                     elif len(held) >= WARMUP_LIMIT:
                         log("::error::FinMind verdicts (single quarter or cumulative) not decided from "
@@ -1178,7 +1278,7 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
                         stopped, refused = "verdicts undecided", True
                         break
                 continue
-            finish(code, symbol, parsed, reason)
+            finish(code, symbol, parsed)
             if done % SAVE_EVERY == 0:
                 save()
                 log(f"FinMind statements progress: {done} stocks this run, {counter['requests']} requests, "

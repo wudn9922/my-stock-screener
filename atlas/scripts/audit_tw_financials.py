@@ -162,6 +162,7 @@ def audit(report_dir, check=None):
     examples = defaultdict(list)
     eps_by_year = defaultdict(Counter)
     annual_null = Counter()
+    annual_periods_by_year = Counter()
     annual_null_explicit, annual_null_absent = Counter(), Counter()
     annual_null_by_year = defaultdict(Counter)
     coverage = {freq: {field: Counter() for field in PROVENANCE_FIELDS} for freq in ("annual", "quarterly")}
@@ -238,6 +239,7 @@ def audit(report_dir, check=None):
                 continue
             row = annual[year]
             totals["annual_periods"] += 1
+            annual_periods_by_year[str(year)] += 1
             for field in fields:
                 if row.get(field) is None:
                     annual_null[field] += 1
@@ -328,6 +330,7 @@ def audit(report_dir, check=None):
         errors.append("no Taiwan financial statement files")
     return {"totals": dict(totals), "finmind_state": dict(fetch_counts),
             "eps_null_by_year": dict(sorted(eps_by_year.items())),
+            "annual_periods_by_year": dict(sorted(annual_periods_by_year.items())),
             "annual_null": dict(annual_null), "annual_null_by_year": dict(sorted(annual_null_by_year.items())),
             "annual_null_explicit": dict(annual_null_explicit), "annual_null_absent": dict(annual_null_absent),
             "field_coverage": coverage, "examples": dict(examples),

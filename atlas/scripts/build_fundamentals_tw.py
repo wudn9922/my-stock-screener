@@ -37,7 +37,7 @@ are NOT restated: the EPS YoY of such a pair is lower than the company's own res
 Store (compact): {"version": 1, "source", "units", "fields": ["rev", "eps", "ni"], "seasons": [...],
   "fetch": {season: {typek|"openapi": {"src", "at", "n", "final"}}}, "data": {code: [entry|null per season]}}
   entry = [rev, eps, ni] or [rev, eps, ni, flags]: flags bit 0 = from OpenAPI, bits 1-3 = revenue kind.
-Kept: the last RECENT_SEASONS seasons and the Q4 from FIRST_ANNUAL_YEAR onward, every code (興櫃 history
+Kept: the last RECENT_SEASONS seasons and the Q4 from FIRST_IFRS_YEAR onward, every code (興櫃 history
 included: the year-ago figures of companies listed since). The file is only rewritten when it changed,
 and never when the stored one cannot be read (fix or delete it by hand).
 Exit codes: 0 done (also when a source was skipped), 1 the stored file is unreadable or nothing worked.
@@ -91,7 +91,8 @@ MOPS_POST_TIMEOUT = 180.0
 MAX_MOPS_ERRORS = 3
 DEFAULT_BUDGET_SECONDS = 600
 RECENT_SEASONS = 11
-FIRST_ANNUAL_YEAR = 2015
+FIRST_IFRS_YEAR = 2013
+FIRST_ROTC_YEAR = 2015
 # Final once fetched on / after this date (statutory deadline, financial companies included, + margin)
 FINAL_DATES = {1: (6, 30), 2: (9, 30), 3: (12, 31), 4: (4, 30)}
 QUARTER_END = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
@@ -181,10 +182,10 @@ def last_ended_season(today):
 
 
 def target_seasons(today):
-    """Seasons kept and fetched, newest first: the last RECENT_SEASONS + the Q4 from FIRST_ANNUAL_YEAR onward."""
+    """Seasons kept and fetched, newest first: the recent quarters and the annual IFRS reports."""
     newest = season_number(*last_ended_season(today))
     numbers = {newest - k for k in range(RECENT_SEASONS)}
-    numbers |= {season_number(year, 4) for year in range(FIRST_ANNUAL_YEAR, today.year)}
+    numbers |= {season_number(year, 4) for year in range(FIRST_IFRS_YEAR, today.year)}
     return [season_key(*from_number(number)) for number in sorted(numbers, reverse=True)]
 
 
@@ -587,7 +588,7 @@ def mops_plan(store, today, force=()):
     missing, refresh, history = [], [], []
     for key in target_seasons(today):
         year, quarter = parse_season(key)
-        if today <= quarter_end(year, quarter):
+        if year < FIRST_IFRS_YEAR or today <= quarter_end(year, quarter):
             continue
         fetched = store["fetch"].get(key, {})
         for typek in LISTED_TYPEKS:
@@ -596,7 +597,7 @@ def mops_plan(store, today, force=()):
                 missing.append((key, typek))
             elif key in force or (not info.get("final") and info.get("at") != today.isoformat()):
                 refresh.append((key, typek))
-        if today >= final_date(year, quarter) and (HISTORY_TYPEK not in fetched or key in force):
+        if year >= FIRST_ROTC_YEAR and today >= final_date(year, quarter) and (HISTORY_TYPEK not in fetched or key in force):
             history.append((key, HISTORY_TYPEK))
     return missing + refresh + history
 
