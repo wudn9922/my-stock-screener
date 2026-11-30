@@ -7,7 +7,7 @@ revoke all on schema atlas_private from public, anon, authenticated;
 grant usage on schema atlas_private to service_role;
 create table if not exists atlas_private.device_sessions (
   token_hash text primary key check (token_hash ~ '^[0-9a-f]{64}$'),
-  user_id text not null check (user_id ~ '^U[0-9a-f]{32}$'),
+  user_id text not null check (user_id ~ '^[UE][0-9a-f]{32}$'),
   user_agent text check (length(user_agent) <= 200),
   created_at timestamptz not null default clock_timestamp(),
   last_used_at timestamptz not null default clock_timestamp(),
@@ -29,7 +29,7 @@ begin
     raise exception 'Invalid device session' using errcode = '22023';
   end if;
   if operation = 'create' then
-    if line_user_id is null or line_user_id !~ '^U[0-9a-f]{32}$' then
+    if line_user_id is null or line_user_id !~ '^[UE][0-9a-f]{32}$' then
       raise exception 'Invalid device session owner' using errcode = '22023';
     end if;
     delete from atlas_private.device_sessions s where s.expires_at <= clock_timestamp();

@@ -3,6 +3,8 @@
  * `atlasdev.` prefix) stands in for a LINE ID token; only its SHA-256 hash is stored. It proves the
  * LINE account only: callers still check the storage grant on every request.
  */
+import { ACCOUNT_KEY_PATTERN } from './accountKeys.ts';
+
 interface RpcDatabase {
   rpc(
     name: string,
@@ -19,7 +21,6 @@ export class DeviceSessionError extends Error {
 }
 export const DEVICE_TOKEN_PREFIX = 'atlasdev.';
 const DEVICE_TOKEN = /^atlasdev\.[A-Za-z0-9_-]{43}$/;
-const LINE_USER = /^U[0-9a-f]{32}$/;
 
 export const isDeviceToken = (token: string) => token.startsWith(DEVICE_TOKEN_PREFIX);
 
@@ -46,7 +47,7 @@ export async function resolveLineUser(
   if (!isDeviceToken(token)) return verifyLineIdToken(token);
   if (!DEVICE_TOKEN.test(token)) throw new DeviceSessionError(401, '此裝置的登入已失效，請重新登入。');
   const result = await deviceRpc(database, { operation: 'use', session_hash: await tokenHash(token) });
-  if (result.status !== 'active' || !LINE_USER.test(result.userId ?? '')) throw new DeviceSessionError(401, '此裝置的登入已失效，請重新登入。');
+  if (result.status !== 'active' || !ACCOUNT_KEY_PATTERN.test(result.userId ?? '')) throw new DeviceSessionError(401, '此裝置的登入已失效，請重新登入。');
   return result.userId!;
 }
 

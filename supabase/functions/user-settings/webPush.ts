@@ -1,7 +1,7 @@
 /**
  * Atlas phone notifications through standard Web Push (no Firebase project or third-party account).
  *
- * Browser actions (verified LINE identity + cloud grant, checked by index.ts):
+ * Browser actions (verified account identity + cloud grant, checked by index.ts):
  *   push.subscribe   { subscription: { endpoint, keys: { p256dh, auth } }, label }
  *   push.unsubscribe { id } | { endpoint }
  *   push.status      { endpoint? }      this account's devices, never endpoints or keys
@@ -12,6 +12,7 @@
  * Subscriptions live in atlas_private.web_push_subscriptions behind public.atlas_web_push
  * (service_role only). The VAPID private key exists only as a Supabase secret.
  */
+import { ACCOUNT_KEY_PATTERN } from '../_shared/accountKeys.ts';
 import { encryptPushPayload, base64UrlDecode, base64UrlEncode, importP256Public, loadVapidKeys, vapidAuthorization, vapidJwt, type VapidKeys } from './webPushCrypto.ts';
 
 export const MAX_SUBSCRIPTIONS_PER_USER = 10;
@@ -19,7 +20,6 @@ export const MAX_SUBSCRIPTIONS_PER_USER = 10;
 export const MAX_PAYLOAD_BYTES = 3072;
 export const ATLAS_ORIGIN = 'https://wudn9922.github.io';
 export const ATLAS_PATH = '/my-stock-screener/atlas/';
-const LINE_USER = /^U[0-9a-f]{32}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TAG = /^[A-Za-z0-9._:^=-]{1,64}$/;
 const SEND_TIMEOUT_MS = 8000;
@@ -261,9 +261,9 @@ export const TEST_MESSAGE: PushMessage = {
   tag: 'atlas-test',
 };
 
-/** Browser actions; the caller has verified the LINE identity and the cloud grant. */
+/** Browser actions; the caller has verified the account identity and the cloud grant. */
 export async function handlePushAction(action: string, lineUserId: string, body: Record<string, unknown>, deps: PushDeps) {
-  if (!LINE_USER.test(lineUserId)) throw new WebPushError(401, 'LINE 帳號驗證失敗。');
+  if (!ACCOUNT_KEY_PATTERN.test(lineUserId)) throw new WebPushError(401, '帳號驗證失敗。');
   if (action === 'push.subscribe') {
     const subscription = await validateSubscription(body.subscription);
     const result = await rpc(deps.db, 'subscribe', lineUserId, { ...subscription, label: deviceLabel(body.label), limit: MAX_SUBSCRIPTIONS_PER_USER }) as { id?: string; count?: number } | null;
@@ -322,20 +322,28 @@ export async function serverKeyAccepted(header: string | null, deps: PushDeps) {
   return true;
 }
 
-/** Cloud Run alert sender. Authorization is a Supabase server key: constant-time match, else verified by PostgREST. */
-export async function handlePushNotify(
-  request: Request, body: Record<string, unknown>, deps: PushDeps,
-  requireCloud: (lineUserId: string) => Promise<unknown>,
-) {
+export async function requirePushServerKey(request: Request, deps: PushDeps) {
   const authorization = request.headers.get('authorization');
   if (!(await bearerMatches(authorization, serverKeys(deps.env))) && !(await serverKeyAccepted(authorization, deps)))
     throw new WebPushError(401, 'Unauthorized', 'unauthorized');
+}
+
+/** Cloud Run alert sender. Authorization is a Supabase server key: constant-time match, else verified by PostgREST. */
+export async function handlePushNotify(
+  request: Request, body: Record<string, unknown>, deps: PushDeps,
+  requireCloud: (accountKey: string) => Promise<unknown>,
+  sendLine?: (accountKey: string, message: PushMessage) => Promise<void>,
+) {
+  await requirePushServerKey(request, deps);
   const lineUserId = String(body.line_user_id ?? '');
-  if (!LINE_USER.test(lineUserId)) throw new WebPushError(400, 'Invalid line_user_id');
+  if (!ACCOUNT_KEY_PATTERN.test(lineUserId)) throw new WebPushError(400, 'Invalid line_user_id');
   // Same rule as every private table: a revoked cloud grant also stops notifications.
   try { await requireCloud(lineUserId); }
   catch { return { devices: 0, sent: 0, removed: 0, failed: 0, skipped: 'storage' }; }
-  return sendToUser(deps, lineUserId, {
-    title: body.title as string, body: body.body as string, url: body.url as string, tag: body.tag as string,
-  });
+  const message = { title: clip(body.title, 100), body: clip(body.body, 400), url: validateAtlasUrl(body.url), tag: String(body.tag ?? '') };
+  if (!sendLine) return sendToUser(deps, lineUserId, message);
+  buildPayload(message, deps.now?.() ?? Date.now());
+  const [web] = await Promise.allSettled([sendToUser(deps, lineUserId, message), sendLine(lineUserId, message)]);
+  if (web.status === 'rejected') throw web.reason;
+  return web.value;
 }

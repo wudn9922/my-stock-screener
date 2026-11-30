@@ -3,7 +3,7 @@
 -- No row means "所有清單都通知" (today's behaviour), so nothing stops before a user opts in.
 begin;
 create table if not exists public.atlas_alert_settings (
-  line_user_id text primary key check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text primary key check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   settings jsonb not null check (jsonb_typeof(settings) = 'object'),
   updated_at timestamptz not null default clock_timestamp()
 );

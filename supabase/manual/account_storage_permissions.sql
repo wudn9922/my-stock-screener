@@ -8,11 +8,11 @@
 begin;
 
 create table if not exists public.atlas_storage_access (
-  line_user_id text primary key check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text primary key check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   storage_mode text not null check (storage_mode in ('none', 'device', 'cloud')),
   label text not null default '' check (char_length(label) <= 80),
   updated_at timestamptz not null default clock_timestamp(),
-  updated_by text not null check (updated_by ~ '^U[0-9a-f]{32}$')
+  updated_by text not null check (updated_by ~ '^[UE][0-9a-f]{32}$')
 );
 alter table public.atlas_storage_access enable row level security;
 revoke all on public.atlas_storage_access from public, anon, authenticated;
@@ -70,7 +70,7 @@ begin
       raise exception using errcode = '42501', message = 'Personal data account cannot be changed';
     end if;
   end if;
-  if target is null or target !~ '^U[0-9a-f]{32}$' then
+  if target is null or target !~ '^[UE][0-9a-f]{32}$' then
     raise exception using errcode = '42501', message = 'Invalid storage account';
   end if;
   -- The same lock is acquired by grant/revoke. Once a revoke commits, no older writer can

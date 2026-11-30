@@ -1,6 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
-import { resolveLineUser, DeviceSessionError } from '../_shared/deviceSession.ts';
-import { adminLineId, parseStorageUserId } from '../_shared/storageAccess.ts';
+import { requireAccountKey, resolveAccount } from '../_shared/accountIdentity.ts';
+import { DeviceSessionError } from '../_shared/deviceSession.ts';
+import { LINE_USER_ID_PATTERN } from '../_shared/accountKeys.ts';
+import { adminLineId } from '../_shared/storageAccess.ts';
 import { createMonitorHandler } from './handler.ts';
 
 // Reuse existing identity/grant helpers without changing the login endpoints.
@@ -24,8 +26,9 @@ Deno.serve(async request => {
     });
     const identity = await response.json().catch(() => null);
     if (!response.ok || !identity || typeof identity.sub !== 'string') throw new DeviceSessionError(401, '登入已失效，請重新開啟 Atlas。');
-    try { return parseStorageUserId(identity.sub); } catch { throw new DeviceSessionError(401, '登入已失效，請重新開啟 Atlas。'); }
+    if (!LINE_USER_ID_PATTERN.test(identity.sub)) throw new DeviceSessionError(401, '登入已失效，請重新開啟 Atlas。');
+    return identity.sub;
   };
-  return createMonitorHandler({ database, verifyIdentity: token => resolveLineUser(database, token, verify),
+  return createMonitorHandler({ database, verifyIdentity: async (token, bearer = false) => requireAccountKey(await resolveAccount(database, { token, bearer }, verify)),
     adminId: adminLineId(Deno.env.get('ADMIN_LINE_USER_ID')) })(request);
 });

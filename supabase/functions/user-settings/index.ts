@@ -1,3 +1,5 @@
+import { sendLinePush } from "./linePush.ts";
+import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount, handleAccountAction, resolveLineRecipient } from "../_shared/accountIdentity.ts";
 import { handleSinopac } from './sinopac.ts';
 import { handleStatement } from './statement.ts';
 import { createClient } from "@supabase/supabase-js";
@@ -6,9 +8,9 @@ import { MexcError, handleMexc } from "./mexc.ts";
 import { LineHandoffError, lineLoginHandoff } from "../_shared/lineLoginHandoff.ts";
 import { validateWatchlist, watchlistId, watchlistVersion } from "./watchlists.ts";
 import { ALERT_SETTINGS_DEFAULT, validateAlertSettings } from "./alertSettings.ts";
-import { DeviceSessionError, createDeviceSession, resolveLineUser, revokeDeviceSession } from "../_shared/deviceSession.ts";
-import { WebPushError, handlePushAction, handlePushNotify, type PushDeps } from "./webPush.ts";
-import { StorageAccessError, adminLineId, getStorageAccess, listStorageGrants, requireCloudStorage, saveStorageGrant } from "../_shared/storageAccess.ts";
+import { DeviceSessionError, createDeviceSession, revokeDeviceSession } from "../_shared/deviceSession.ts";
+import { WebPushError, handlePushAction, handlePushNotify, requirePushServerKey, type PushDeps } from "./webPush.ts";
+import { StorageAccessError, adminLineId, getStorageAccess, listStorageGrants, parseStorageUserId, requireCloudStorage, saveStorageGrant } from "../_shared/storageAccess.ts";
 import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
 
 /**
@@ -36,7 +38,7 @@ import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.
  *   push.notify                                           僅限 Cloud Run 提醒服務（service-role key，不用 idToken）
  *   holdings.statement.status / link / apply / unlink     僅擁有者：Email 對帳單同步（見 statement.ts）
  *
- * idToken 也可以是 deviceToken（atlasdev. 開頭）；儲存授權仍在每次請求重新檢查。
+ * 信箱登入以 Authorization: Bearer 傳送。LINE 登入仍用 idToken 或 atlasdev. 裝置 token。
  */
 
 const corsHeaders = {
@@ -225,22 +227,28 @@ Deno.serve(async (request: Request) => {
     ).then((result) => new Response(JSON.stringify(result.body), { status: result.status, headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } }));
     const pushDeps = (db: PushDeps["db"]): PushDeps => ({ db, env: (name) => Deno.env.get(name), fetch: (input, init) => fetch(input, init) });
 
-    // The breakout_alert service authenticates with the service-role key it already holds; no LINE token.
-    if (action === "push.notify") {
+    // Scheduled notification services authenticate with their existing service-role key.
+    if (action === "push.notify" || action === "push.lineRecipient") {
       return pushResponse(async () => {
         const url = Deno.env.get("SUPABASE_URL"), secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
         if (!url || !secret) throw new WebPushError(503, "手機通知服務尚未就緒。");
         const database = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
+        const dependencies = pushDeps(database);
+        if (action === "push.lineRecipient") {
+          await requirePushServerKey(request, dependencies);
+          return { lineUserId: await resolveLineRecipient(database, parseStorageUserId(body.accountKey)) };
+        }
         const adminId = adminLineId(Deno.env.get("ADMIN_LINE_USER_ID"));
-        return handlePushNotify(request, body, pushDeps(database), (userId) => requireCloudStorage(database, userId, adminId));
+        const lineToken = Deno.env.get("ATLAS_LINE_CHANNEL_ACCESS_TOKEN");
+        return handlePushNotify(request, body, dependencies,
+          (accountKey) => requireCloudStorage(database, accountKey, adminId),
+          lineToken ? (accountKey, message) => sendLinePush(database, accountKey, message, lineToken, fetch) : undefined);
       });
     }
 
-    const idToken = String(
-      body.idToken ?? "",
-    ).trim();
+    const credential = readAccountCredential(request.headers, body.idToken);
 
-    if (!idToken) {
+    if (!credential.token) {
       throw new HttpError(401, "Missing LIFF ID Token");
     }
 
@@ -269,44 +277,50 @@ Deno.serve(async (request: Request) => {
       },
     );
 
+    if (action.startsWith("account.")) {
+      const data = await handleAccountAction(supabase, credential, verifyLineIdToken, action, body);
+      return new Response(JSON.stringify({ ok: true, data }), { headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+
     // Remembering a device proves the LINE account only; it never reads or changes a grant.
     if (action === "device.session.create") {
-      const data = await createDeviceSession(supabase, idToken, verifyLineIdToken, request.headers.get("user-agent"));
+      if (credential.bearer) throw new HttpError(400, "請先使用 LINE 登入，再記住這台裝置。");
+      const data = await createDeviceSession(supabase, credential.token, verifyLineIdToken, request.headers.get("user-agent"));
       return new Response(JSON.stringify({ ok: true, data }), { headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
     }
     if (action === "device.session.revoke") {
-      const data = await revokeDeviceSession(supabase, idToken);
+      const data = await revokeDeviceSession(supabase, credential.bearer ? "" : credential.token);
       return jsonResponse({ ok: true, data });
     }
 
-    const lineUserId = await resolveLineUser(supabase, idToken, verifyLineIdToken);
+    const accountKey = requireAccountKey(await resolveAccount(supabase, credential, verifyLineIdToken));
 
     const adminId = adminLineId(Deno.env.get("ADMIN_LINE_USER_ID"));
     // Login/access discovery is read-only. An ungranted user is never enrolled automatically.
     if (action === "access.get") {
-      const data = await getStorageAccess(supabase, lineUserId, adminId);
+      const data = await getStorageAccess(supabase, accountKey, adminId);
       return jsonResponse({ ok: true, data });
     }
     // Policy administration is independent of the owner's personal data storage mode.
     if (action === "admin.access.list") {
-      const data = await listStorageGrants(supabase, lineUserId, adminId);
+      const data = await listStorageGrants(supabase, accountKey, adminId);
       return jsonResponse({ ok: true, data });
     }
     if (action === "admin.access.save") {
-      const data = await saveStorageGrant(supabase, lineUserId, adminId, body);
+      const data = await saveStorageGrant(supabase, accountKey, adminId, body);
       return jsonResponse({ ok: true, data });
     }
     // This gate also covers legacy clients and reads of former cloud data after revocation.
     // It is intentionally checked on every request, not cached at login.
-    await requireCloudStorage(supabase, lineUserId, adminId);
+    await requireCloudStorage(supabase, accountKey, adminId);
 
     if (action.startsWith("push.")) {
-      return pushResponse(() => handlePushAction(action, lineUserId, body, pushDeps(supabase)));
+      return pushResponse(() => handlePushAction(action, accountKey, body, pushDeps(supabase)));
     }
 
     if (action.startsWith('holdings.sinopac.')) {
       try {
-        const data = await handleSinopac(supabase, lineUserId, body);
+        const data = await handleSinopac(supabase, accountKey, body);
         return new Response(JSON.stringify({ok:true,data}), {headers:{...corsHeaders,'Content-Type':'application/json','Cache-Control':'no-store'}});
       } catch (error) {
         const known = error instanceof HoldingsError;
@@ -316,7 +330,7 @@ Deno.serve(async (request: Request) => {
 
     if (action.startsWith('holdings.statement.')) {
       try {
-        const data = await handleStatement(supabase, lineUserId, adminId, body);
+        const data = await handleStatement(supabase, accountKey, adminId, body);
         return new Response(JSON.stringify({ ok: true, data }), { headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
       } catch (error) {
         // Trades and positions never reach the generic logger.
@@ -329,8 +343,8 @@ Deno.serve(async (request: Request) => {
 
     if (action.startsWith('holdings.mexc.')) {
       try {
-        const data = await handleMexc(supabase, lineUserId, body, Deno.env.get('HOLDINGS_ENCRYPTION_KEY'),
-          () => requireCloudStorage(supabase, lineUserId, adminId));
+        const data = await handleMexc(supabase, accountKey, body, Deno.env.get('HOLDINGS_ENCRYPTION_KEY'),
+          () => requireCloudStorage(supabase, accountKey, adminId));
         return new Response(JSON.stringify({ ok: true, data }), { headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
       } catch (error) {
         // Never pass credentials, upstream signed URLs or balances to the generic logger.
@@ -346,7 +360,7 @@ Deno.serve(async (request: Request) => {
       // Personal positions never enter generic database-error logging. POST-only,
       // no-store, normalized payloads; the RPC transaction owns limits and CAS.
       try {
-        const data = await handleHoldings(supabase, lineUserId, body);
+        const data = await handleHoldings(supabase, accountKey, body);
         return new Response(JSON.stringify({ ok: true, data }), { headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
       } catch (error) {
         const known = error instanceof HoldingsError;
@@ -372,7 +386,7 @@ Deno.serve(async (request: Request) => {
         .from("groups")
         .select("id")
         .eq("id", Number(match[1]))
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .maybeSingle();
 
       if (error) {
@@ -390,7 +404,7 @@ Deno.serve(async (request: Request) => {
       };
       if (action === "alerts.settings.get") {
         const { data, error } = await supabase.from("atlas_alert_settings").select("settings,updated_at")
-          .eq("line_user_id", lineUserId).maybeSingle();
+          .eq("line_user_id", accountKey).maybeSingle();
         if (error) tableError(error);
         let settings: unknown = ALERT_SETTINGS_DEFAULT;
         try { if (data?.settings) settings = validateAlertSettings(data.settings); } catch { settings = ALERT_SETTINGS_DEFAULT; }
@@ -400,7 +414,7 @@ Deno.serve(async (request: Request) => {
       try { settings = validateAlertSettings(body.settings); }
       catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "通知設定格式不正確"); }
       const { data, error } = await supabase.from("atlas_alert_settings")
-        .upsert({ line_user_id: lineUserId, settings }, { onConflict: "line_user_id" }).select("settings,updated_at").maybeSingle();
+        .upsert({ line_user_id: accountKey, settings }, { onConflict: "line_user_id" }).select("settings,updated_at").maybeSingle();
       if (error) tableError(error);
       return jsonResponse({ ok: true, data });
     }
@@ -413,7 +427,7 @@ Deno.serve(async (request: Request) => {
       };
       if (action === "watchlists.list") {
         const { data, error } = await supabase.from("atlas_watchlists")
-          .select("id,definition,updated_at").eq("line_user_id", lineUserId).order("updated_at", { ascending: false });
+          .select("id,definition,updated_at").eq("line_user_id", accountKey).order("updated_at", { ascending: false });
         if (error) dbError(error);
         return jsonResponse({ ok: true, data: data ?? [] });
       }
@@ -423,15 +437,15 @@ Deno.serve(async (request: Request) => {
         try { definition = validateWatchlist(body.definition); expected = body.expectedUpdatedAt == null ? null : watchlistVersion(body.expectedUpdatedAt); }
         catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "清單格式不正確"); }
         if (expected === null) {
-          const { count, error: countError } = await supabase.from("atlas_watchlists").select("id", { count: "exact", head: true }).eq("line_user_id", lineUserId);
+          const { count, error: countError } = await supabase.from("atlas_watchlists").select("id", { count: "exact", head: true }).eq("line_user_id", accountKey);
           if (countError) dbError(countError);
           if ((count ?? 0) >= 30) throw new HttpError(400, "雲端清單最多 30 組");
-          const { data, error } = await supabase.from("atlas_watchlists").insert({ id: definition.id, line_user_id: lineUserId, definition }).select("id,definition,updated_at").single();
+          const { data, error } = await supabase.from("atlas_watchlists").insert({ id: definition.id, line_user_id: accountKey, definition }).select("id,definition,updated_at").single();
           if (error) dbError(error);
           return jsonResponse({ ok: true, data });
         }
         const { data, error } = await supabase.from("atlas_watchlists").update({ definition })
-          .eq("line_user_id", lineUserId).eq("id", definition.id).eq("updated_at", expected).select("id,definition,updated_at").maybeSingle();
+          .eq("line_user_id", accountKey).eq("id", definition.id).eq("updated_at", expected).select("id,definition,updated_at").maybeSingle();
         if (error) dbError(error);
         if (!data) throw new HttpError(409, "雲端清單已在其他裝置更新；本機資料未覆寫，請先載入雲端版本");
         return jsonResponse({ ok: true, data });
@@ -440,12 +454,12 @@ Deno.serve(async (request: Request) => {
         let id: string, expected: string;
         try { id = watchlistId(body.id); expected = watchlistVersion(body.expectedUpdatedAt); }
         catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "版本不正確"); }
-        const { data, error } = await supabase.from("atlas_watchlists").delete().eq("line_user_id", lineUserId)
+        const { data, error } = await supabase.from("atlas_watchlists").delete().eq("line_user_id", accountKey)
           .eq("id", id).eq("updated_at", expected).select("id");
         if (error) dbError(error);
         if (!data?.length) {
           const { data: current, error: readError } = await supabase.from("atlas_watchlists").select("id")
-            .eq("line_user_id", lineUserId).eq("id", id).maybeSingle();
+            .eq("line_user_id", accountKey).eq("id", id).maybeSingle();
           if (readError) dbError(readError);
           if (current) throw new HttpError(409, "雲端版本已變更，請重新載入再刪除");
           // A list already deleted on another device is successfully absent.
@@ -459,7 +473,7 @@ Deno.serve(async (request: Request) => {
       const { data, error } = await supabase
         .from("groups")
         .select("id, name, line_user_id, ma1, ma2, ma3, ma4")
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .order("created_at", { ascending: true });
 
       if (error) {
@@ -475,7 +489,7 @@ Deno.serve(async (request: Request) => {
       const { count, error: countError } = await supabase
         .from("groups")
         .select("id", { count: "exact", head: true })
-        .eq("line_user_id", lineUserId);
+        .eq("line_user_id", accountKey);
 
       if (countError) {
         throw countError;
@@ -489,7 +503,7 @@ Deno.serve(async (request: Request) => {
         .from("groups")
         .insert({
           name,
-          line_user_id: lineUserId,
+          line_user_id: accountKey,
           ma1: 5,
           ma2: 10,
           ma3: 20,
@@ -513,7 +527,7 @@ Deno.serve(async (request: Request) => {
         .from("groups")
         .update({ name })
         .eq("id", id)
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .select("id, name");
 
       if (error) {
@@ -528,7 +542,7 @@ Deno.serve(async (request: Request) => {
       const { count, error: countError } = await supabase
         .from("stocks")
         .select("id", { count: "exact", head: true })
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .eq("group_id", `custom_${id}`);
 
       if (countError) {
@@ -543,7 +557,7 @@ Deno.serve(async (request: Request) => {
         .from("groups")
         .delete()
         .eq("id", id)
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .select("id");
 
       if (error) {
@@ -557,7 +571,7 @@ Deno.serve(async (request: Request) => {
       const { data, error } = await supabase
         .from("stocks")
         .select("id, ticker, group_id, ma1, ma2, ma3, ma4")
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .neq("group_id", ADMIN_GROUP_ID)
         .order("ticker", { ascending: true });
 
@@ -583,7 +597,7 @@ Deno.serve(async (request: Request) => {
       }
 
       const saveData = {
-        line_user_id: lineUserId,
+        line_user_id: accountKey,
         ticker,
         group_id: groupId,
         ...mas,
@@ -596,7 +610,7 @@ Deno.serve(async (request: Request) => {
           .from("stocks")
           .update(saveData)
           .eq("id", id)
-          .eq("line_user_id", lineUserId)
+          .eq("line_user_id", accountKey)
           .neq("group_id", ADMIN_GROUP_ID)
           .select("id");
 
@@ -609,12 +623,12 @@ Deno.serve(async (request: Request) => {
 
       // An existing preference remains editable even when the stock limit is reached.
       const { data: existing, error: existingError } = await supabase.from("stocks").select("id")
-        .eq("line_user_id", lineUserId).eq("ticker", ticker).eq("group_id", groupId).maybeSingle();
+        .eq("line_user_id", accountKey).eq("ticker", ticker).eq("group_id", groupId).maybeSingle();
       if (existingError) throw existingError;
       const { count, error: countError } = await supabase
         .from("stocks")
         .select("id", { count: "exact", head: true })
-        .eq("line_user_id", lineUserId);
+        .eq("line_user_id", accountKey);
 
       if (countError) {
         throw countError;
@@ -645,7 +659,7 @@ Deno.serve(async (request: Request) => {
         .from("stocks")
         .delete()
         .eq("id", id)
-        .eq("line_user_id", lineUserId)
+        .eq("line_user_id", accountKey)
         .neq("group_id", ADMIN_GROUP_ID)
         .select("id");
 
@@ -657,7 +671,7 @@ Deno.serve(async (request: Request) => {
     }
 
     if (action === "admin.index.list") {
-      if (lineUserId !== adminId) {
+      if (accountKey !== adminId) {
         throw new HttpError(403, "僅管理員可查看大盤參數");
       }
 
@@ -673,7 +687,7 @@ Deno.serve(async (request: Request) => {
     }
 
     if (action === "admin.index.save") {
-      if (lineUserId !== adminId) {
+      if (accountKey !== adminId) {
         throw new HttpError(403, "僅管理員可修改大盤參數");
       }
 
@@ -707,6 +721,8 @@ Deno.serve(async (request: Request) => {
 
     throw new HttpError(400, "Invalid action");
   } catch (error) {
+    if (error instanceof AccountIdentityError)
+      return jsonResponse({ ok: false, error: error.message, code: error.code }, error.status);
     if (error instanceof LineHandoffError) return new Response(JSON.stringify({ ok: false, error: error.message }), { status: error.status, headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
     if (error instanceof StorageAccessError) {
       return jsonResponse({ ok: false, error: error.message, code: error.code }, error.status);
@@ -724,7 +740,7 @@ Deno.serve(async (request: Request) => {
       );
     }
 
-    console.error(error);
+    console.error("User settings operation failed", error && typeof error === "object" && "code" in error ? error.code : undefined);
 
     // 資料庫錯誤只回傳通用訊息，細節留在函式記錄
     if (

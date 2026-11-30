@@ -1,5 +1,6 @@
 import requests
 from dify_config import LINE_ACCESS_TOKEN, LINE_USER_ID
+from line_messaging import resolve_line_recipient
 
 
 def split_line_text(text, max_length=4900):
@@ -91,6 +92,9 @@ def build_line_messages(message, image_urls, as_flex=True):
 
 def push_line_messages(messages):
     """推播至 LINE，失敗時回傳 response 給呼叫端判斷。"""
+    recipient = resolve_line_recipient(str(LINE_USER_ID or "").strip())
+    if recipient is None:
+        return None
     # LINE 一次最多傳送 5 個 message objects；本流程通常只有 2 則
     return requests.post(
         "https://api.line.me/v2/bot/message/push",
@@ -99,7 +103,7 @@ def push_line_messages(messages):
             "Content-Type": "application/json",
         },
         json={
-            "to": LINE_USER_ID,
+            "to": recipient,
             "messages": messages[:5],
         },
         timeout=30,
