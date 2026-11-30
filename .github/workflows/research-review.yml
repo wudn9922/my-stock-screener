@@ -23,6 +23,58 @@ concurrency:
   group: research-python-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
+  pr5-ifrs-validation:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/tw-financials-ifrs-2013'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [finmind, mops]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore five previously sampled stocks
+        if: matrix.source == 'finmind'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46424556537
+          name: pr5-finmind-ifrs-probe
+          path: ${{ runner.temp }}/existing-probe
+      - name: Measure target-field coverage across 20 stocks
+        if: matrix.source == 'finmind'
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: |
+          python -u scripts/probe_tw_ifrs_history.py --input "$RUNNER_TEMP/existing-probe/finmind-ifrs-probe.json.gz" \
+            --expand --output "$RUNNER_TEMP/finmind-ifrs-expanded.json.gz"
+      - name: Restore generated official snapshot
+        if: matrix.source == 'mops'
+        env:
+          GENERATED_BRANCH_MODE: '1'
+        run: |
+          python scripts/generated_branch.py restore
+          cp docs/report/fundamentals/tw.json "$RUNNER_TEMP/tw-ifrs-probe.json"
+          pip install curl_cffi requests
+      - name: Run the official Q4 parser on a temporary snapshot
+        if: matrix.source == 'mops'
+        run: |
+          python -u scripts/pr5_mops_validation.py --seasons 2013Q4,2014Q4 --no-openapi --budget 840 \
+            --out "$RUNNER_TEMP/tw-ifrs-probe.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr5-${{ matrix.source }}-validation
+          path: |
+            ${{ runner.temp }}/finmind-ifrs-expanded.json.gz
+            ${{ runner.temp }}/tw-ifrs-probe.json
+          retention-days: 3
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 5
