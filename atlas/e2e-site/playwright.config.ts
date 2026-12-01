@@ -24,14 +24,14 @@ export default defineConfig({
     { name: 'iphone-webkit', use: { ...devices['iPhone 13'] } },
     {
       name: 'ipad-air-portrait-webkit',
-      testMatch: 'financials.spec.ts',
-      grep: /\[PR419\]|Taiwan statement table choices/,
+      testMatch: ['financials.spec.ts', 'screener-monthly-revenue.spec.ts'],
+      grep: /\[PR419\]|\[MR-FAILSAFE\]|Taiwan statement table choices/,
       use: { ...devices['iPad (gen 7)'], viewport: { width: 820, height: 1180 }, contextOptions: { screen: { width: 820, height: 1180 } } },
     },
     {
       name: 'ipad-air-landscape-webkit',
-      testMatch: 'financials.spec.ts',
-      grep: /\[PR419\]|Taiwan statement table choices/,
+      testMatch: ['financials.spec.ts', 'screener-monthly-revenue.spec.ts'],
+      grep: /\[PR419\]|\[MR-FAILSAFE\]|Taiwan statement table choices/,
       use: { ...devices['iPad (gen 7) landscape'], viewport: { width: 1180, height: 820 }, contextOptions: { screen: { width: 1180, height: 820 } } },
     },
   ],
