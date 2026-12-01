@@ -58,6 +58,8 @@ export interface GrowthRecord {
 export interface GrowthFile {
   generatedAt: string | null;
   source: string | null;
+  /** Present for market-specific sources; growth.json can contain both markets. */
+  market?: 'TW' | 'US';
   items: ReadonlyMap<string, GrowthRecord>;
 }
 
@@ -120,6 +122,7 @@ export function parseGrowthFile(data: unknown): GrowthFile | null {
   return {
     generatedAt: typeof document.generatedAt === 'string' ? document.generatedAt : null,
     source: typeof document.source === 'string' ? document.source : null,
+    market: 'US',
     items,
   };
 }

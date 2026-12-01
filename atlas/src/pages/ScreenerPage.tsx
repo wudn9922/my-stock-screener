@@ -44,6 +44,7 @@ import {
   activeChips,
   applyFilters,
   filterAvailability,
+  growthRecordFor,
   growthSourceFields,
   GROWTH_NUMERIC_KEYS,
   GROWTH_SOURCE_KEYS,
@@ -554,14 +555,19 @@ function ScreenerView({
   // Preserve the strict group-wide reasons for saved-watchlist baseline protection.
   // The screener evaluates missing comparisons per stock once the required source fields exist.
   const sourceAvailability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
-  const growthFields = useMemo(() => growth ? growthSourceFields(growth) : null, [growth]);
+  const growthFields = useMemo(() => growth ? growthSourceFields(growth, market) : null, [growth, market]);
+  // Numeric values may all be null inside a valid group; that is per-stock missingness.
+  // A group with no matching records at all is unverified and must remain blocked.
+  const growthGroupHasRecords = !!growth && groupItems.some(item => growthRecordFor(item, growth) !== null);
   const availability = useMemo(() => {
     const shown = market === 'TW' && monthlyRevenue
       ? { ...sourceAvailability, mrev: null, mrev3: null }
       : { ...sourceAvailability };
-    if (growthFields) for (const key of GROWTH_NUMERIC_KEYS) if (growthFields[key]) shown[key] = null;
+    if (growthFields && growthGroupHasRecords) {
+      for (const key of GROWTH_NUMERIC_KEYS) if (growthFields[key]) shown[key] = null;
+    }
     return shown;
-  }, [market, monthlyRevenue, sourceAvailability, growthFields]);
+  }, [market, monthlyRevenue, sourceAvailability, growthFields, growthGroupHasRecords]);
   const monthlyMissingReasons = useMemo(() => market === 'TW' && monthlyRevenue ? [
     filters.mrev ? sourceAvailability.mrev : null,
     filters.mrev3 != null ? sourceAvailability.mrev3 : null,

@@ -528,11 +528,23 @@ describe('applied growth source safety', () => {
 
   it('distinguishes Yahoo-only quarterly fields from absent annual fields, including repeated year gates', () => {
     const yahooOnly = mergeGrowth(yahoo, null)!;
-    expect(growthSourceFields(yahooOnly)).toMatchObject({
+    expect(yahooOnly.market).toBe('US');
+    expect(growthSourceFields(yahooOnly, 'TW')).toMatchObject({
+      eps: false, rev: false, accel: false, epsY: false, revY: false, epss: false, accelY: false,
+    });
+    expect(growthSourceFields(yahooOnly, 'US')).toMatchObject({
       eps: true, rev: true, accel: true, epsY: false, revY: false, epss: false, accelY: false,
     });
     const source = [plain('MSFT')];
     const context = { market: 'US' as const, growth: yahooOnly };
+    const wrongMarket = { market: 'TW' as const, growth: yahooOnly };
+    const taiwanSource = [plain('2330.TW')];
+    expect(filterAvailability(taiwanSource, wrongMarket).eps).toBe(NO_GROWTH_REASON);
+    for (const token of ['eps:1:0', 'eps:1:0;nd:keep', 'revy:2:10;nd:keep']) {
+      expect(applyFilters(taiwanSource, state(token), wrongMarket)).toEqual([]);
+      const list = createWatchlist({ name: '錯市場保留基準', market: 'TW', group: 'tw_g1', filters: token });
+      expect(() => evaluateWatchlist(list, taiwanSource, yahooOnly)).toThrow('保留上次清單');
+    }
     expect(symbols(applyFilters(source, state('eps:1:0'), context))).toEqual(['MSFT']);
     for (const filter of [
       'epsy:2:10', 'revy:2:10', 'epsy:2:10;epsy:1:10',
@@ -541,6 +553,7 @@ describe('applied growth source safety', () => {
       const key = filter.startsWith('revy:') ? 'revY' : filter.startsWith('epss:') ? 'epss' : filter.startsWith('accy:') ? 'accelY' : 'epsY';
       expect(filterAvailability(source, context)[key]).not.toBeNull();
       expect(applyFilters(source, state(filter), context)).toEqual([]);
+      expect(applyFilters(source, state(`${filter};nd:keep`), context)).toEqual([]);
       const list = createWatchlist({ name: '年度缺檔保護', market: 'US', group: 'universe-us', filters: filter });
       expect(() => evaluateWatchlist(list, source, yahooOnly)).toThrow('保留上次清單');
     }
@@ -558,7 +571,12 @@ describe('applied growth source safety', () => {
     })!;
     const rows = [plain('2330.TW'), plain('1101.TW')];
     const context = { market: 'TW' as const, growth: data };
-    expect(growthSourceFields(data)).toMatchObject({
+    const disjoint = [plain('9999.TW')];
+    expect(applyFilters(disjoint, state('eps:4:10'), context)).toEqual([]);
+    expect(applyFilters(disjoint, state('eps:4:10;nd:keep'), context)).toEqual([]);
+    const lostGroup = createWatchlist({ name: '未知群組保留基準', market: 'TW', group: 'tw_g1', filters: 'eps:4:10;nd:keep' });
+    expect(() => evaluateWatchlist(lostGroup, disjoint, data)).toThrow('保留上次清單');
+    expect(growthSourceFields(data, 'TW')).toMatchObject({
       eps: true, rev: true, epsY: true, revY: true, epss: true, accel: true, accelY: true,
     });
     expect(filterAvailability(rows, context)).toMatchObject({

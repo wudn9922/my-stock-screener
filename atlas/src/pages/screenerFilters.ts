@@ -616,8 +616,9 @@ export const NO_GROWTH_ROWS_REASON = '這個群組的股票沒有這項基本面
  */
 export const GROWTH_NUMERIC_KEYS = ['eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY'] as const;
 export const GROWTH_SOURCE_KEYS = [...GROWTH_NUMERIC_KEYS, 'fq', 'fqeps'] as const;
-export function growthSourceFields(growth: GrowthFile): Record<(typeof GROWTH_NUMERIC_KEYS)[number], boolean> {
-  const records = [...growth.items.values()];
+export function growthSourceFields(growth: GrowthFile, market: 'TW' | 'US'): Record<(typeof GROWTH_NUMERIC_KEYS)[number], boolean> {
+  // A Yahoo-only US document is not evidence for Taiwan, even if it contains valid YoY arrays.
+  const records = growth.market && growth.market !== market ? [] : [...growth.items.values()];
   const epsQ = records.some(record => record.epsYoY.length > 0 || record.epsTurnQ.some(Boolean));
   const revQ = records.some(record => record.revYoY.length > 0);
   const epsY = records.some(record => record.epsYoYAnnual.length > 0 || record.epsTurnAnnual.some(Boolean));
@@ -634,7 +635,7 @@ export function filterAvailability(items: readonly GroupItem[], context: FilterC
   // Fundamentals: the data must be loaded and some row must have the specific number.
   const fundamentals = (has: (record: GrowthRecord) => boolean): string | null => {
     if (context.growthLoading || context.growth === undefined) return '基本面資料載入中…';
-    if (context.growth === null) return NO_GROWTH_REASON;
+    if (context.growth === null || (context.growth.market && context.growth.market !== context.market)) return NO_GROWTH_REASON;
     return items.some((item) => {
       const record = growthRecordFor(item, context.growth);
       return record !== null && has(record);
@@ -728,6 +729,22 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
     || state.rs !== null || state.rs1 !== null || state.rs3 !== null;
   if (context.asOf && dateSensitive) items = items.filter(item => item.asOf === context.asOf);
   const available = filterAvailability(items, context);
+  // Source absence, a wrong-market file, or an absent metric *field* cannot be
+  // reinterpreted as per-stock missing data (not even with nd:keep). The caller
+  // must surface an unverified-source status instead of exporting these rows.
+  if (needsGrowth(state)) {
+    if (!context.growth || (context.growth.market && context.growth.market !== context.market)) return [];
+    const fields = growthSourceFields(context.growth, context.market);
+    // An entirely disjoint group cannot establish that this source covers any of its stocks.
+    // This is different from matching records whose individual YoY slots are all null.
+    if (!items.some(item => growthRecordFor(item, context.growth) !== null)) return [];
+    if ((state.eps && !fields.eps) || (state.rev && !fields.rev) ||
+      (state.epsY && !fields.epsY) || (state.revY && !fields.revY) ||
+      (state.epss !== null && !fields.epss) || (state.accel && !fields.accel) ||
+      (state.accelY && !fields.accelY) ||
+      (state.extraGates ?? []).some(({ kind }) => !fields[kind]) ||
+      (state.fq && !!available.fq) || (state.fqeps && !!available.fqeps)) return [];
+  }
   const tests: ((item: GroupItem) => boolean)[] = [];
   const ema20 = state.ema20;
   if (ema20 && !available.ema20) tests.push((item) => inRange(screenerMa(item, context.fixedMAs).distance, ema20));

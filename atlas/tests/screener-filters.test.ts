@@ -296,11 +296,25 @@ describe('applyFilters', () => {
       expect(judged.length).toBeGreaterThanOrEqual(1);
       for (const slot of judged) expect(record.epsYoY[slot] === null ? record.epsTurn : record.epsYoY[slot]! >= 20).toBe(true);
     }
-    // Taiwan rows have no record in the US file: nothing there to filter on, so the condition is skipped and flagged.
-    expect(applyFilters(TW, gate, { market: 'TW', growth })).toHaveLength(TW.length);
-    expect(filterAvailability(TW, { market: 'TW', growth }).eps).toBe(NO_GROWTH_ROWS_REASON);
-    // Data missing or still loading → skipped, flagged.
-    expect(applyFilters(US, gate, { market: 'US', growth: null })).toHaveLength(US.length);
+    // Old behavior passed all 160 Taiwanese rows with a *US-only* growth file.
+    // That falsely represented unverified rows as matches and is intentionally retired.
+    const wrongMarket = { market: 'TW' as const, growth };
+    expect(growth.market).toBe('US');
+    expect(filterAvailability(TW, wrongMarket).eps).toBe(NO_GROWTH_REASON);
+    for (const token of ['eps:2:20', 'eps:2:20;nd:keep', 'rev:1:10;nd:keep']) {
+      expect(applyFilters(TW, state(token), wrongMarket)).toEqual([]);
+    }
+    // Even an otherwise correctly-marked US file with no matching group records
+    // is not proof that a disjoint group has been screened.
+    const disjoint = [item('UNKNOWN', null)];
+    expect(applyFilters(disjoint, gate, us)).toEqual([]);
+    expect(applyFilters(disjoint, state('eps:2:20;nd:keep'), us)).toEqual([]);
+    // A genuinely absent source is likewise unverified regardless of keepMissing.
+    for (const source of [null, undefined]) {
+      expect(applyFilters(US, gate, { market: 'US', growth: source })).toEqual([]);
+      expect(applyFilters(US, state('eps:2:20;nd:keep'), { market: 'US', growth: source })).toEqual([]);
+    }
+    expect(applyFilters(US, EMPTY_FILTERS, { market: 'US', growth: null })).toEqual(US);
     expect(filterAvailability(US, { market: 'US', growth: null }).eps).toBe(NO_GROWTH_REASON);
     expect(filterAvailability(US, { market: 'US', growthLoading: true }).rev).toMatch(/載入中/);
     const revenue = applyFilters(US, state('rev:1:10'), us);
@@ -316,6 +330,10 @@ describe('applyFilters', () => {
     expect(strict.map((row) => row.symbol)).toEqual(['TSLA']);
     const keep = applyFilters([rivian, tesla, intel], state('eps:3:-1000;nd:keep'), us);
     expect(keep.map((row) => row.symbol)).toEqual(['RIVN', 'TSLA', 'INTC']);
+    // Within an otherwise valid same-market file, only the missing stock may be
+    // retained by explicit policy; it does not count as a proven numeric pass.
+    expect(applyFilters([rivian, tesla], state('eps:3:-1000'), us)).toEqual([tesla]);
+    expect(applyFilters([rivian, tesla], state('eps:3:-1000;nd:keep'), us)).toEqual([rivian, tesla]);
     // A loss-to-profit turn is growth in a one-quarter gate (含虧轉盈 on) …
     expect(applyFilters([intel], state('eps:1:25'), us)).toEqual([intel]);
     // … and a decline with the switch off, which the keep switch does not rescue (it is not missing data)
