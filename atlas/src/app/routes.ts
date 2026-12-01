@@ -19,6 +19,7 @@ export const CONSOLE_VIEWS = ['parameters', 'lists', 'notifications', 'app', 'st
 const CONSOLE_VIEW_ALIASES: Record<string, ConsoleView> = { groups: 'lists' };
 export type ConsoleView = (typeof CONSOLE_VIEWS)[number];
 export type FinancialsDisplayMode = 'chart' | 'table';
+export type FinancialStatement = 'income' | 'balance' | 'cashflow';
 
 export type Route =
   | { page: 'markets'; market: MarketKey }
@@ -32,7 +33,7 @@ export type Route =
   | { page: 'warrants'; symbol?: string }
   | { page: 'chart'; symbol?: string; tf?: Timeframe }
   /** q/a stores the period choice; US defaults to quarters, Taiwan to annual. tf returns to the chart. */
-  | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode };
+  | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode; statement?: FinancialStatement };
 
 export const DEFAULT_MARKET: MarketKey = 'tw';
 const GROUP_KEY = /^[A-Za-z0-9_.:-]{1,80}$/;
@@ -191,7 +192,8 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     const p = params.get('p')?.trim().toLowerCase();
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
     const view = params.get('view')?.trim().toLowerCase();
-    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(p === 'q' || p === 'a' ? { p } : {}), ...(view === 'chart' || view === 'table' ? { view } : {}) };
+    const statement = params.get('statement')?.trim().toLowerCase();
+    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(p === 'q' || p === 'a' ? { p } : {}), ...(view === 'chart' || view === 'table' ? { view } : {}), ...(statement === 'balance' || statement === 'cashflow' ? { statement } : {}) };
   } else route = { page };
   const canonical = serializeRoute(route);
   const current = normalizeSearch(search);
@@ -224,6 +226,7 @@ export function serializeRoute(route: Route): string {
     if (route.tf) params.set('tf', route.tf);
     if (route.p) params.set('p', route.p);
     if (route.view) params.set('view', route.view);
+    if (route.statement) params.set('statement', route.statement);
   }
   // `^TWII` reads better unescaped and is valid in a query string.
   return `?${params.toString().replace(/%5E/gi, '^')}`;

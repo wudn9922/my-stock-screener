@@ -1,4 +1,4 @@
-import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { accountPreference, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -387,6 +387,132 @@ test('Taiwan financials retain the quarterly controls and do not show a Futu lin
   await expect(page.locator('.fin-quarter')).toBeVisible();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: '在富途 App 開啟' })).toHaveCount(0);
+});
+
+test('Taiwan statement table choices have shareable URLs and survive reloads and a new session', async ({ page, browser }) => {
+  await mockFinancials(page);
+  await page.goto('./?page=financials&symbol=2330.TW&p=q&view=table');
+  const statements = page.getByRole('group', { name: '報表' });
+  await expect(statements.getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await statements.getByRole('button', { name: '資產負債', exact: true }).click();
+  await expect(page).toHaveURL(/symbol=2330\.TW&p=q&view=table&statement=balance$/);
+  await expect(page.getByRole('region', { name: '資產負債數字表，可左右捲動' })).toBeVisible();
+  await page.reload();
+  await expect(statements.getByRole('button', { name: '資產負債', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await statements.getByRole('button', { name: '現金流', exact: true }).click();
+  await expect(page).toHaveURL(/symbol=2330\.TW&p=q&view=table&statement=cashflow$/);
+  await expect(page.getByRole('region', { name: '現金流數字表，可左右捲動' })).toBeVisible();
+  const sharedUrl = page.url();
+  const freshContext = await browser.newContext();
+  const freshPage = await freshContext.newPage();
+  await mockFinancials(freshPage);
+  await freshPage.goto(sharedUrl);
+  await expect(freshPage.getByRole('group', { name: '報表' }).getByRole('button', { name: '現金流', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(freshPage.getByRole('region', { name: '現金流數字表，可左右捲動' })).toBeVisible();
+  await freshPage.goto(sharedUrl.replace('statement=cashflow', 'statement=unknown'));
+  await expect(freshPage.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await freshContext.close();
+});
+
+for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現金流']] as const) {
+  test(`[PR419] saved table preference shares ${statement} from a legacy URL to a fresh visitor`, async ({ page, browser }) => {
+    await mockDeviceAccount(page);
+    await mockFinancials(page);
+    const legacyUrl = './?page=financials&symbol=2330.TW&p=q';
+    await page.goto(legacyUrl);
+    await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true }).click();
+    const preferenceKey = accountPreference('atlas-financials-view-v1');
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBe('table');
+    await page.goto('./?page=financials&symbol=2330.TW&p=q&view=chart&statement=cashflow');
+    await expect(page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    // Re-enter an old link with no display mode; the sender's saved preference supplies it.
+    await page.goto(legacyUrl);
+    await expect(page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    expect(new URL(page.url()).searchParams.has('view')).toBe(false);
+    await page.getByRole('group', { name: '報表' }).getByRole('button', { name: label, exact: true }).click();
+    await expect(page.getByRole('region', { name: `${label}數字表，可左右捲動` })).toBeVisible();
+    const sharedUrl = page.url();
+    expect(new URL(sharedUrl).searchParams.get('statement')).toBe(statement);
+    expect.soft(new URL(sharedUrl).searchParams.get('view'), 'The shared link must include the effective table mode').toBe('table');
+
+    // Keep the project device settings but explicitly remove all account/preference storage.
+    const freshContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    try {
+      const freshPage = await freshContext.newPage();
+      await mockFinancials(freshPage);
+      await freshPage.goto(sharedUrl);
+      expect(await freshPage.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBeNull();
+      await expect(freshPage.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(freshPage.getByRole('group', { name: '報表' }).getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(freshPage.getByRole('region', { name: `${label}數字表，可左右捲動` })).toBeVisible();
+    } finally {
+      await freshContext.close();
+    }
+  });
+
+  test(`[PR419] explicit ${statement} link survives periods, reload, K-line and a fresh visitor`, async ({ page, browser }) => {
+    await mockMarketLogin(page);
+    await mockFinancials(page);
+    await page.goto(`./?page=financials&symbol=2330.TW&tf=1W&p=q&view=table&statement=${statement}`);
+    const assertStatement = async (target: Page, period: 'q' | 'a') => {
+      await expect(target.getByRole('group', { name: '報表' }).getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(target.getByRole('region', { name: `${label}數字表，可左右捲動` })).toBeVisible();
+      await expect(target.getByRole('group', { name: '期間' }).getByRole('button', { name: period === 'q' ? '季度' : '年度', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      const params = new URL(target.url()).searchParams;
+      expect(Object.fromEntries(params)).toMatchObject({ symbol: '2330.TW', tf: '1W', p: period, view: 'table', statement });
+      expect(await noHorizontalScroll(target)).toBeLessThanOrEqual(0);
+      const scroller = target.getByRole('region', { name: `${label}數字表，可左右捲動` });
+      const canScroll = await scroller.evaluate((element) => element.scrollWidth > element.clientWidth);
+      if (canScroll) {
+        await scroller.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
+        await expect.poll(() => scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+      }
+    };
+    await assertStatement(page, 'q');
+    for (const period of ['a', 'q'] as const) {
+      await page.getByRole('group', { name: '期間' }).getByRole('button', { name: period === 'q' ? '季度' : '年度', exact: true }).click();
+      await assertStatement(page, period);
+      await page.reload();
+      await assertStatement(page, period);
+    }
+    await page.getByRole('navigation', { name: '個股頁面' }).getByRole('button', { name: 'K線', exact: true }).click();
+    await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1W$/);
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ', { timeout: 20000 });
+    await page.getByRole('navigation', { name: '個股頁面' }).getByRole('button', { name: '財務', exact: true }).click();
+    await assertStatement(page, 'q');
+    const freshContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    try {
+      const freshPage = await freshContext.newPage();
+      await mockFinancials(freshPage);
+      await freshPage.goto(page.url());
+      await assertStatement(freshPage, 'q');
+    } finally {
+      await freshContext.close();
+    }
+  });
+}
+
+test('[PR419] legacy and invalid parameters fall back without overriding an explicit chart choice', async ({ page }) => {
+  await mockFinancials(page);
+  const display = page.getByRole('group', { name: '顯示方式' });
+  await page.goto('./?page=financials&symbol=2330.TW&p=q');
+  await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goto('./?page=financials&symbol=2330.TW&p=q&view=table');
+  await expect(page.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goto('./?page=financials&symbol=2330.TW&p=invalid&view=invalid&statement=unknown');
+  await expect(page).toHaveURL(/page=financials&symbol=2330\.TW$/);
+  await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('group', { name: '期間' }).getByRole('button', { name: '年度', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goto('./?page=financials&symbol=2330.TW&p=q&view=chart&statement=cashflow');
+  await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await display.getByRole('button', { name: '表格', exact: true }).click();
+  await expect(page.getByRole('region', { name: '現金流數字表，可左右捲動' })).toBeVisible();
+  await page.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表', exact: true }).click();
+  await expect(page.getByRole('region', { name: '損益表數字表，可左右捲動' })).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('statement')).toBe(false);
+  expect(new URL(page.url()).searchParams.get('view')).toBe('table');
 });
 
 test('Taiwan annual charts can show all years and a shared table URL survives reload', async ({ page }) => {

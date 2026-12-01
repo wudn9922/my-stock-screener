@@ -243,9 +243,9 @@ export function Site() {
     [openChart],
   );
   // 「K線｜財務」 round trips keep the financials display choices without adding them to the chart URL.
-  const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view'>>({});
+  const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view' | 'statement'>>({});
   useEffect(() => {
-    if (route.page === 'financials') financialsMemory.current = { p: route.p, view: route.view };
+    if (route.page === 'financials') financialsMemory.current = { p: route.p, view: route.view, statement: route.statement };
   }, [route]);
   const onChartState = useCallback(
     (symbol: string, tf: Timeframe) => {
@@ -425,7 +425,7 @@ export function Site() {
           <RouteBoundary key={route.page}>
             {listNav}
             <Suspense fallback={pageFallback}>
-              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view}
+              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement}
                 onExit={chartBack}
                 onStockView={(view) => { pendingView.current = view; setStockView(view); }} />
             </Suspense>
