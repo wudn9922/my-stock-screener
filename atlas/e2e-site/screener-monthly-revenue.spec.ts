@@ -113,5 +113,6 @@ test('valid monthly data keeps the existing per-stock keepMissing policy', async
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
   await page.goto(`${url};nd:keep`);
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330', '1101']);
-  await expect(page.locator('.result-count')).toHaveText('2 / 2 檔');
+  await expect(page.locator('.result-count')).toHaveText('2 檔');
+  await expect(page.getByRole('group', { name: '已套用的篩選條件' })).toContainText('符合 2 / 2');
 });
