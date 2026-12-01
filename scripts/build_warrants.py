@@ -9,11 +9,15 @@ from datetime import date, datetime
 from decimal import Decimal
 import html
 import json
-import re
-import sys
 from pathlib import Path
+import re
+import socket
+import ssl
+import sys
 from tempfile import TemporaryDirectory
+from time import sleep
 import unicodedata
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
@@ -206,6 +210,27 @@ def fetch(url, params=None, *, timeout=45, max_bytes=64 * 1024 * 1024):
     return body.decode("utf-8-sig")
 
 
+def fetch_issuer_names():
+    url = f"{MOPS}/t110sb02"
+    try:
+        body = fetch(url, max_bytes=1_000_000)
+    except OSError as exc:
+        # HTTP status, certificate errors, and invalid responses are not transport retries.
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        retryable = (
+            isinstance(reason, (TimeoutError, ConnectionError, ssl.SSLEOFError))
+            or (isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
+            or (isinstance(reason, ssl.SSLError)
+                and getattr(reason, "reason", None) == "SSLV3_ALERT_HANDSHAKE_FAILURE")
+        )
+        if isinstance(exc, HTTPError) or not retryable:
+            raise
+        print("MOPS issuer selector transport error; retrying once in 10 seconds.", file=sys.stderr)
+        sleep(10)
+        body = fetch(url, max_bytes=1_000_000)
+    return parse_issuer_names(body)
+
+
 def fetch_mops_options(item):
     issuer_code, warrant_class = item
     params = {
@@ -392,7 +417,7 @@ def main():
             print(f"Official directory {suffix}: {exc}. Using checked-in directory for this source.", file=sys.stderr)
     previous = read_previous(args.output, as_of)
     issuers = defaultdict(set)
-    issuer_names = parse_issuer_names(fetch(f"{MOPS}/t110sb02", max_bytes=1_000_000))
+    issuer_names = fetch_issuer_names()
     # MOPS exposes the warrant selector per issuer and type, so one request covers many codes.
     with ThreadPoolExecutor(max_workers=3) as pool:
         tasks = {

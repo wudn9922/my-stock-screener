@@ -22,10 +22,10 @@ MARKETS = {"TW": "^TWII", "US": "^GSPC"}
 TYPES = ("ambush-v1", "daily-scan-v1")
 HORIZONS = (1, 5, 20)
 MIN_SAMPLE = 20
-# Individual signals can lack bars for ordinary reasons (trading halts, zero-volume days excluded
-# from the archive, quarantined bars, delistings). Those signals are left out and counted; only a
-# broad gap, which points to an archive or ledger problem, keeps the previous report.
+# Missing or quarantined bars indicate an archive gap. Observed zero-volume stock bars are
+# present but unusable, so guard each cause separately; a broad zero-volume issue is still unsafe.
 MAX_UNAVAILABLE_SHARE = .05
+ZERO_VOLUME = object()
 NAME = re.compile(r"(TW|US)-(\d{4}-\d{2}-\d{2})-(ambush-v1|daily-scan-v1)\.json")
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.^=-]{0,31}")
 LABEL = "signal outcomes"
@@ -166,14 +166,17 @@ def archive_reader(archive, start, end):
     def bars(symbol):
         if symbol not in cache:
             rows = symbol_rows(archive, symbol, years=years)
-            cache[symbol] = {row[0]: tuple(float(v) for v in row[1:5]) for row in rows
-                             if row[0] not in blocked[symbol] and (symbol in MARKETS.values() or row[5] != "0")}
+            cache[symbol] = {
+                row[0]: ZERO_VOLUME if row[5] == "0" and symbol not in MARKETS.values()
+                else tuple(float(v) for v in row[1:5])
+                for row in rows if row[0] not in blocked[symbol]
+            }
         return cache[symbol]
     return bars
 
 
 def evaluate(stamp, symbol, dates, through, bars, benchmark):
-    """Mature only at the exact exchange session; None when the stock lacks a needed bar."""
+    """Mature at the exact session; distinguish missing from observed zero-volume-only bars."""
     future = dates[dates.index(stamp) + 1:][:20]
     due = [d for d in future if d <= through]
     if not due:
@@ -182,7 +185,9 @@ def evaluate(stamp, symbol, dates, through, bars, benchmark):
     needed = [stamp, *due]
     require(all(d in index for d in needed), LABEL, f"{benchmark} missing bars for {stamp}")
     if not all(d in stock for d in needed):
-        return None  # never jump over a missing bar; the caller counts it as unavailable
+        return None  # missing/quarantined wins even if another required bar has zero volume
+    if any(stock[d] is ZERO_VOLUME for d in needed):
+        return ZERO_VOLUME  # no outcome without trades at every needed session
     base, ref = stock[stamp][3], index[stamp][3]
     result = {}
     for n in HORIZONS:
@@ -258,7 +263,7 @@ def build(root, archive):
         require(anchor in dates, LABEL, "non-session report anchor")
         cutoffs = {str(m): months_before(day(anchor), m).isoformat() for m in (1, 3, 6)}
         types = {}
-        evaluated = unavailable = 0
+        evaluated = archive_missing = zero_volume_only = 0
         for kind in TYPES:
             batches = cohorts.get((market, kind), [])
             if not batches:
@@ -270,16 +275,25 @@ def build(root, archive):
                 require(stamp in dates, LABEL, "signal date is not a market session")
                 for symbol, _observed_close in rows:
                     results.append((stamp, evaluate(stamp, symbol, dates, through, bars, benchmark)))
-            missing = [stamp for stamp, r in results if r is None]
             evaluated += len(results)
-            unavailable += len(missing)
+            archive_missing += sum(r is None for _, r in results)
+            zero_volume_only += sum(r is ZERO_VOLUME for _, r in results)
+            unavailable = [stamp for stamp, r in results if r is None or r is ZERO_VOLUME]
             types[kind] = {"startDate": batches[0][0], "lastSignalDate": batches[-1][0],
                            "capturedSessions": len(batches),
-                           "windows": {m: dict(summarize([r for stamp, r in results if stamp >= cutoff and r is not None]),
-                                               unavailable=sum(stamp >= cutoff for stamp in missing))
+                           "windows": {m: dict(summarize([r for stamp, r in results if stamp >= cutoff
+                                                           and r is not None and r is not ZERO_VOLUME]),
+                                               unavailable=sum(stamp >= cutoff for stamp in unavailable))
                                        for m, cutoff in cutoffs.items()}}
-        require(unavailable <= MAX_UNAVAILABLE_SHARE * evaluated, LABEL,
-                f"{market} {unavailable}/{evaluated} signals lack archive bars (over {MAX_UNAVAILABLE_SHARE:.0%})")
+        detail = (f"{market} {archive_missing + zero_volume_only}/{evaluated} signals unavailable: "
+                  f"{archive_missing} missing or quarantined, {zero_volume_only} zero-volume only")
+        if archive_missing or zero_volume_only:
+            print(detail)
+        archive_evaluated = evaluated - zero_volume_only
+        require(archive_missing <= MAX_UNAVAILABLE_SHARE * archive_evaluated, LABEL,
+                f"{detail} ({archive_missing}/{archive_evaluated} archive gaps over {MAX_UNAVAILABLE_SHARE:.0%})")
+        require(zero_volume_only <= MAX_UNAVAILABLE_SHARE * evaluated, LABEL,
+                f"{detail} (zero-volume-only signals over {MAX_UNAVAILABLE_SHARE:.0%})")
         markets[market] = {"observedThrough": through, "asOf": anchor, "benchmark": benchmark, "signals": types}
     require(bool(markets) and set(previous.get("markets", {})) <= set(markets), LABEL, "market coverage lost")
     document = {"version": 1, "generatedAt": datetime.now(timezone.utc).isoformat(), "minSample": MIN_SAMPLE,

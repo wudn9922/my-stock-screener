@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { reportUrl } from './loadReport';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
-const amount = z.number().finite().nonnegative();
+const amount = z.number().refine(Number.isSafeInteger);
 const percent = z.number().finite().nullable();
 const row = z.object({
   month, revenue: amount, priorMonthRevenue: amount.nullable(), priorYearRevenue: amount.nullable(),

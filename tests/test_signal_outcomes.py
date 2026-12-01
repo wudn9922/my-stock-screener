@@ -1,4 +1,6 @@
 """Offline fixtures; no price download or production writes."""
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import sys
@@ -101,13 +103,13 @@ class SignalOutcomesTests(unittest.TestCase):
             for symbol in ("AAPL", "^GSPC"):
                 path = archive / "us" / symbol / "2026.csv"
                 path.parent.mkdir(parents=True)
+                volume = 0 if symbol == "^GSPC" else 100  # index volume is not required
                 path.write_text("Date,Open,High,Low,Close,Volume\n" +
-                                "".join(f"{d},50.0000,55.0000,49.0000,50.0000,100\n" for d in dates))
+                                "".join(f"{d},50.0000,55.0000,49.0000,50.0000,{volume}\n" for d in dates))
             result = so.build(root, archive)
             self.assertEqual(result["markets"]["US"]["signals"]["ambush-v1"]["windows"]["3"]["samples"], 1)
             output = report / "signal-outcomes.json"
-            old = output.read_bytes()
-            # A single stock without a needed bar is left out and counted, not fatal.
+            # Individual unavailable signals are left out and counted, not fatal.
             dump(ledger / f"US-{stamp}-daily-scan-v1.json", {"version": 1, "market": "US", "signalType": "daily-scan-v1",
                                                             "triggerDate": stamp, "rows": [["AAPL", 100]]})
             for symbol in ("MSFT",) + tuple(f"S{i:02d}" for i in range(19)):
@@ -118,18 +120,42 @@ class SignalOutcomesTests(unittest.TestCase):
             rows = [[s, 100] for s in ["AAPL", "MSFT"] + [f"S{i:02d}" for i in range(19)]]
             dump(ledger / name, {"version": 1, "market": "US", "signalType": "ambush-v1",
                                  "triggerDate": stamp, "rows": rows})
-            path = archive / "us/MSFT/2026.csv"
-            lines = path.read_text().splitlines()
-            path.write_text("\n".join(lines[:2] + lines[3:]) + "\n")
-            result = so.build(root, archive)
+            msft = archive / "us/MSFT/2026.csv"
+            complete_msft = msft.read_text()
+            lines = complete_msft.splitlines()
+            # A mixed missing + zero-volume signal counts as an archive gap. The
+            # separate zero-volume-only signal pushes total unavailable over 5%.
+            msft.write_text("\n".join(lines[:2] + [lines[3].rsplit(",", 1)[0] + ",0"] + lines[4:]) + "\n")
+            zero = archive / "us/S00/2026.csv"
+            lines = zero.read_text().splitlines()
+            zero.write_text("\n".join(lines[:1] + [lines[1].rsplit(",", 1)[0] + ",0"] + lines[2:]) + "\n")
+            with redirect_stdout(io.StringIO()) as stdout:
+                result = so.build(root, archive)
             window = result["markets"]["US"]["signals"]["ambush-v1"]["windows"]["3"]
-            self.assertEqual((window["samples"], window["unavailable"]), (20, 1))
+            self.assertEqual((window["samples"], window["unavailable"]), (19, 2))
+            self.assertEqual(window["horizons"]["20"]["mature"], 19)
+            self.assertIn("2/22 signals unavailable: 1 missing or quarantined, 1 zero-volume only", stdout.getvalue())
             old = output.read_bytes()
-            # A broad gap (AAPL is in both cohorts: 3 of 22 signals, over 5%) keeps the previous report.
+            # Quarantine wins even for a zero-volume bar (S00), so the same
+            # total splits differently and now the archive-gap gate rejects it.
+            dump(archive / so.LOG, {"version": 1, "quarantined": [
+                {"symbol": "S00", "date": stamp, "reason": "fixture"}], "events": []})
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                    OutputRejected, "2 missing or quarantined, 0 zero-volume only"):
+                so.build(root, archive)
+            self.assertEqual(old, output.read_bytes())
+            # A broad gap (AAPL appears in both cohorts) keeps the previous report.
+            dump(archive / so.LOG, {"version": 1, "quarantined": [
+                {"symbol": "AAPL", "date": stamp, "reason": "fixture"}], "events": []})
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "archive gaps over 5%"):
+                so.build(root, archive)
+            self.assertEqual(old, output.read_bytes())
+            # A systemic zero-volume anomaly also keeps the previous report.
+            dump(archive / so.LOG, {"version": 1, "quarantined": [], "events": []})
+            msft.write_text(complete_msft)
             path = archive / "us/AAPL/2026.csv"
-            lines = path.read_text().splitlines()
-            path.write_text("\n".join(lines[:2] + lines[3:]) + "\n")
-            with self.assertRaises(OutputRejected):
+            path.write_text(zero.read_text())
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "zero-volume-only signals over 5%"):
                 so.build(root, archive)
             self.assertEqual(old, output.read_bytes())
             (ledger / name).unlink()

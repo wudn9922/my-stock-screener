@@ -15,14 +15,28 @@ describe('monthly revenue', () => {
     const file = parseMonthlyRevenue(fixture)!;
     expect(monthlyYoYs(file, '2330.TW', 3)).toEqual([10, null, 10]);
     expect(parseMonthlyRevenue({ ...fixture, items: { '2330.TW': { rows: [row('2026-10', 10), row('2026-10', 11)], yoy3: null } } })).toBeNull();
-    expect(parseMonthlyRevenue({ ...fixture, items: { '2330.TW': { rows: [{ ...row('2026-10', 10), revenue: -1 }], yoy3: null } } })).toBeNull();
+    expect(parseMonthlyRevenue({ ...fixture, items: { '2330.TW': { rows: [{ ...row('2026-10', 10), revenue: -1.5 }], yoy3: null } } })).toBeNull();
+  });
+  it('preserves signed TWD amounts and blank growth from an official negative month', () => {
+    const signed = { ...row('2026-10', null), revenue: -689729000,
+      priorMonthRevenue: -Number.MAX_SAFE_INTEGER, priorYearRevenue: -125906000, mom: null };
+    const file = parseMonthlyRevenue({ ...fixture, items: { '6901.TW': { rows: [signed], yoy3: null } } });
+    expect(file?.items['6901.TW']).toEqual({ rows: [signed], yoy3: null });
+    expect(monthlyYoYs(file, '6901.TW', 1)).toEqual([null]);
+    for (const key of ['revenue', 'priorMonthRevenue', 'priorYearRevenue']) {
+      for (const unsafe of [Number.MAX_SAFE_INTEGER + 1, -Number.MAX_SAFE_INTEGER - 1]) {
+        expect(parseMonthlyRevenue({ ...fixture, items: { '6901.TW': {
+          rows: [{ ...signed, [key]: unsafe }], yoy3: null,
+        } } })).toBeNull();
+      }
+    }
   });
   it('isolates invalid symbols and rows without losing valid siblings', () => {
     const file = parseMonthlyRevenue({ ...fixture, items: {
       ...fixture.items,
       '1101.TW': { rows: [row('2026-11', 10)], yoy3: null },
       'bad-symbol': fixture.items['2330.TW'],
-      '9999.TWO': { rows: [{ ...row('2026-10', 10), revenue: -1 }], yoy3: null },
+      '9999.TWO': { rows: [{ ...row('2026-10', 10), revenue: -1.5 }], yoy3: null },
       '9998.TWO': { rows: [row('2026-10', 10), row('2026-10', 10)], yoy3: null },
     } });
     expect(Object.keys(file!.items)).toEqual(['2330.TW', '2317.TW']);

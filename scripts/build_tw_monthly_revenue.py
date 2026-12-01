@@ -5,15 +5,16 @@ known on cold start. Missing months are not invented.
 import argparse
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 
 try:
-    from .output_guard import OutputRejected, finite, require, retain_keys, unique_keys
+    from .output_guard import OutputRejected, require, retain_keys, unique_keys
 except ImportError:
-    from output_guard import OutputRejected, finite, require, retain_keys, unique_keys
+    from output_guard import OutputRejected, require, retain_keys, unique_keys
 
 SOURCES = {
     "TW": "https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
@@ -24,6 +25,12 @@ MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 SYMBOL = re.compile(r"^\d{4,6}[A-Z]?\.(TW|TWO)$")
 ANCHORS = {"2330.TW", "2317.TW"}
 OUTPUT = Path("docs/report/tw-monthly-revenue.json")
+MAX_SAFE_INTEGER = 9_007_199_254_740_991
+SOURCE_AMOUNTS = {
+    "revenue": "營業收入-當月營收",
+    "priorMonthRevenue": "營業收入-上月營收",
+    "priorYearRevenue": "營業收入-去年當月營收",
+}
 
 
 def month_offset(month, delta):
@@ -41,13 +48,19 @@ def official_month(value):
 
 
 def amount(value, *, optional=False):
-    raw = str(value).strip().replace(",", "") if value is not None else ""
+    raw = str(value).strip() if value is not None else ""
     if optional and raw in {"", "-", "--", "不適用", "N/A"}:
         return None
-    require(re.fullmatch(r"\d+", raw), LABEL, f"invalid revenue amount {value!r}")
-    number = int(raw) * 1000
-    require(number <= 9_007_199_254_740_991, LABEL, "amount exceeds safe integer")
+    if not re.fullmatch(r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)", raw):
+        raise ValueError(f"invalid revenue amount {value!r}")
+    number = int(raw.replace(",", "")) * 1000
+    if abs(number) > MAX_SAFE_INTEGER:
+        raise ValueError("amount exceeds safe integer")
     return number
+
+
+def safe_amount(value):
+    return type(value) is int and abs(value) <= MAX_SAFE_INTEGER
 
 
 def dated_rows(rows, suffix):
@@ -64,6 +77,8 @@ def parse_source(rows, suffix, *, as_of=None):
     latest = as_of or max(month for month, _ in dated)
     cutoff = month_offset(latest, -1)
     result = {}
+    seen = {}
+    malformed = {}
     ignored = 0
     for month, row in dated:
         if month < cutoff:
@@ -72,22 +87,35 @@ def parse_source(rows, suffix, *, as_of=None):
         code = str(row.get("公司代號", "")).strip()
         symbol = f"{code}.{suffix}"
         require(SYMBOL.fullmatch(symbol), LABEL, f"invalid company {symbol!r}")
-        by_symbol = result.setdefault(month, {})
-        require(symbol not in by_symbol, LABEL, f"duplicate company {symbol} in {month}")
-        by_symbol[symbol] = {
-            "month": month,
-            "revenue": amount(row.get("營業收入-當月營收")),
-            "priorMonthRevenue": amount(row.get("營業收入-上月營收"), optional=True),
-            "priorYearRevenue": amount(row.get("營業收入-去年當月營收"), optional=True),
-            "reported": True,
-        }
+        month_symbols = seen.setdefault(month, set())
+        require(symbol not in month_symbols, LABEL, f"duplicate company {symbol} in {month}")
+        month_symbols.add(symbol)
+        entry = {"month": month, "reported": True}
+        try:
+            for key, column in SOURCE_AMOUNTS.items():
+                entry[key] = amount(row.get(column), optional=key != "revenue")
+        except ValueError as exc:
+            detail = f"{symbol} {month} ({column}): {exc}"
+            require(symbol not in ANCHORS, LABEL, f"invalid anchor {detail}")
+            malformed.setdefault(month, []).append(detail)
+            continue
+        result.setdefault(month, {})[symbol] = entry
     print(f"{LABEL} {suffix}: ignored {ignored} rows older than {cutoff}")
+    for month, failures in sorted(malformed.items()):
+        total = len(seen[month])
+        # Allow one isolated bad issuer in a small feed; large feeds get at most 1%, capped at five.
+        limit = min(5, max(1, total // 100))
+        require(result.get(month) and len(failures) <= limit, LABEL,
+                f"{suffix} {month}: {len(failures)}/{total} malformed revenue rows "
+                f"(limit {limit}; at least one valid row required): {'; '.join(failures[:5])}")
+        print(f"{LABEL} {suffix}: excluding {len(failures)}/{total} malformed rows from {month} refresh: "
+              f"{'; '.join(failures)}", file=sys.stderr)
     require(result, LABEL, f"{suffix} no valid rows in latest two months")
     return result
 
 
 def growth(current, prior):
-    if current is None or prior is None or prior == 0:
+    if current is None or prior is None or prior <= 0:
         return None
     return round((current / prior - 1) * 100, 6)
 
@@ -109,11 +137,11 @@ def read_previous(previous):
         history = {}
         for row in rows:
             month = month_offset(row["month"], 0)
-            require(month <= as_of and finite(row.get("revenue")) and row["revenue"] >= 0
+            require(month <= as_of and safe_amount(row.get("revenue"))
                     and isinstance(row.get("reported"), bool), LABEL, "invalid previous revenue")
             for key in ("priorMonthRevenue", "priorYearRevenue"):
                 value = row.get(key)
-                require(value is None or (finite(value) and value >= 0), LABEL, "invalid comparison")
+                require(value is None or safe_amount(value), LABEL, "invalid comparison")
             history[month] = dict(row)
         items[symbol] = history
     return as_of, items
