@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseMonthlyRevenue, monthlyYoYs, monthlyRevenueCoverageNotice } from '../src/report/monthlyRevenue';
-import { applyFilters, parseFilters, serializeFilters, activeChips, removeFilter } from '../src/pages/screenerFilters';
+import { applyFilters, parseFilters, serializeFilters, activeChips, filterAvailability, removeFilter } from '../src/pages/screenerFilters';
+import { createWatchlist, evaluateWatchlist } from '../src/watchlists/model';
 import { groupItemSchema } from '../src/report/schema';
 
 const row = (month: string, yoy: number | null) => ({ month, revenue: 1000, priorMonthRevenue: 1000, priorYearRevenue: 1000, reported: true, mom: 0, yoy });
@@ -37,6 +38,31 @@ describe('monthly revenue', () => {
     const context = { market: 'TW' as const, monthlyRevenue: file };
     expect(applyFilters(items, parseFilters('mrev:1:10'), context).map(i => i.symbol)).toEqual(['2330.TW', '2317.TW']);
     expect(applyFilters(items, parseFilters('mrev:1:10;nd:keep'), context).map(i => i.symbol)).toEqual(['2330.TW', '2317.TW', '1101.TW']);
+  });
+  it('applies both Taiwan monthly gates when a valid file has no comparable values for the entire group', () => {
+    const file = parseMonthlyRevenue({ ...fixture, items: Object.fromEntries(
+      Object.keys(fixture.items).map(symbol => [symbol, { rows: [row('2026-10', null)], yoy3: null }]),
+    ) })!;
+    const context = { market: 'TW' as const, monthlyRevenue: file };
+    for (const token of ['mrev:3:10', 'mrev3:10']) {
+      const availability = filterAvailability(items, context);
+      expect(availability[token.startsWith('mrev3:') ? 'mrev3' : 'mrev']).toContain('此群組沒有可用');
+      expect(applyFilters(items, parseFilters(token), context)).toEqual([]);
+      expect(applyFilters(items, parseFilters(`${token};nd:keep`), context)).toEqual(items);
+      // A saved watchlist must not turn whole-group absence into false exits.
+      const list = createWatchlist({ name: '月營收保護', market: 'TW', group: 'tw_g1', filters: token });
+      const before = JSON.stringify(list);
+      expect(() => evaluateWatchlist(list, items, undefined, undefined, undefined, undefined, file))
+        .toThrow('保留上次清單');
+      expect(JSON.stringify(list)).toBe(before);
+      expect(() => evaluateWatchlist({ ...list, filters: `${token};nd:keep` }, items,
+        undefined, undefined, undefined, undefined, file)).toThrow('保留上次清單');
+    }
+    // The unavailable/failed source still blocks watchlist evaluations.
+    const list = createWatchlist({ name: '月營收來源故障', market: 'TW', group: 'tw_g1', filters: 'mrev:3:10' });
+    for (const source of [undefined, null]) expect(() => evaluateWatchlist(list, items,
+      undefined, undefined, undefined, undefined, source)).toThrow('保留上次清單');
+    expect(applyFilters(items, parseFilters('mrev:3:10'), { market: 'US', monthlyRevenue: file })).toEqual(items);
   });
   it('round trips, filters at inclusive boundaries and preserves missing policy', () => {
     const filters = parseFilters('mrev:3:10;mrev3:10;nd:keep');

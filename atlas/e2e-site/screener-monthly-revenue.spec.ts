@@ -115,4 +115,37 @@ test('valid monthly data keeps the existing per-stock keepMissing policy', async
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330', '1101']);
   await expect(page.locator('.result-count')).toHaveText('2 檔');
   await expect(page.getByRole('group', { name: '已套用的篩選條件' })).toContainText('符合 2 / 2');
+  await expect(page.getByRole('status').filter({ hasText: '資料不足時保留' })).toContainText('並不代表其營收年增率達標');
 });
+
+const allMissingRevenue = {
+  ...revenue,
+  items: Object.fromEntries(['2330.TW', '1101.TW'].map(symbol => [symbol, {
+    rows: [row('2026-08', null), row('2026-09', null), row('2026-10', null)], yoy3: null,
+  }])),
+};
+
+for (const condition of ['mrev:3:10', 'mrev3:10'] as const) {
+  test(`[MR-FAILSAFE] valid Taiwan file with no comparison values applies ${condition} and keeps only explicit nd:keep`, async ({ page }) => {
+    await setup(page);
+    await page.route('**/report/tw-monthly-revenue.json', route => route.fulfill({ json: allMissingRevenue }));
+    const route = `./?page=screener&group=tw_g1&f=${condition}`;
+    const chips = page.getByRole('group', { name: '已套用的篩選條件' });
+    await page.goto(route);
+    // A 200/schema-valid file is not a pending or failed source: the missing policy is evaluated.
+    await expect(page.locator('.result-count')).toHaveText('0 / 2 檔');
+    await expect(page.locator('.screener-row')).toHaveCount(0);
+    await expect(chips).toContainText('符合 0 / 2');
+    await expect(chips).not.toContainText('未套用');
+    await expect(page.getByRole('status').filter({ hasText: '此群組沒有可用' })).toContainText('資料不足時排除');
+    await expect(page.getByRole('button', { name: '匯出 CSV', exact: true })).toBeDisabled();
+    await expect(page.locator('.screener-chart-toggle')).toHaveCount(0);
+    // Explicitly retaining missing fundamentals is not evidence of meeting the monthly thresholds.
+    await page.goto(`${route};nd:keep`);
+    await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330', '1101']);
+    await expect(page.locator('.result-count')).toHaveText('2 檔');
+    await expect(chips).toContainText('依缺值設定保留 2 / 2（非營收達標）');
+    await expect(chips).not.toContainText('未套用');
+    await expect(page.getByRole('status').filter({ hasText: '此群組沒有可用' })).toContainText('並不代表其營收年增率達標');
+  });
+}

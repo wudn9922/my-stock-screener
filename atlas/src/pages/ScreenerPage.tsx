@@ -555,7 +555,16 @@ function ScreenerView({
     if (monthlyRevenueBlocked) setCharts(false);
   }, [monthlyRevenueBlocked]);
   const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
-  const availability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
+  // Keep the group-wide missing-value reasons for explanations and saved-list safeguards.
+  // On the interactive screener, a valid source still applies the monthly predicates per stock.
+  const sourceAvailability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
+  const availability = useMemo(() => market === 'TW' && monthlyRevenue
+    ? { ...sourceAvailability, mrev: null, mrev3: null }
+    : sourceAvailability, [market, monthlyRevenue, sourceAvailability]);
+  const monthlyMissingReasons = useMemo(() => market === 'TW' && monthlyRevenue ? [
+    filters.mrev ? sourceAvailability.mrev : null,
+    filters.mrev3 != null ? sourceAvailability.mrev3 : null,
+  ].filter((reason): reason is string => !!reason) : [], [market, monthlyRevenue, filters.mrev, filters.mrev3, sourceAvailability]);
   const chips = useMemo(() => activeChips(filters, availability, market, hasFixedMAs), [filters, availability, market, hasFixedMAs]);
   const filtered = useMemo(() => applyFilters(viewItems, filters, context), [viewItems, filters, context]);
   const items = useMemo(
@@ -801,7 +810,9 @@ function ScreenerView({
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
           <span className="active-filters-count" aria-live="polite">
-            {monthlyRevenueBlocked ? '月營收條件尚未驗證' : <>符合 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}</>}
+            {monthlyRevenueBlocked ? '月營收條件尚未驗證' : monthlyMissingReasons.length && filters.keepMissing
+              ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非營收達標）</>
+              : <>符合 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}</>}
           </span>
           {chips.map((chip) => (
             <button
@@ -823,6 +834,14 @@ function ScreenerView({
             </button>
           )}
         </div>
+      )}
+      {((monthlyMissingReasons.length > 0) || (market === 'TW' && !!monthlyRevenue && filters.keepMissing && needsMonthlyRevenue(filters))) && (
+        <p className="screener-date-notice" role="status">
+          {monthlyMissingReasons.length > 0 && `${monthlyMissingReasons.join('；')}。`}
+          {filters.keepMissing
+            ? '「資料不足時保留」已啟用；清單可能包含缺少月營收比較值的股票，並不代表其營收年增率達標。'
+            : '缺少月營收比較值的股票依「資料不足時排除」不列入結果。'}
+        </p>
       )}
       {universeMarketData && (
         <p className="screener-meta" title={universeMarketData.universe}>

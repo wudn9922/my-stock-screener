@@ -703,7 +703,9 @@ const TREND_TESTS: Record<TrendFlag, (item: GroupItem) => boolean> = {
 
 /**
  * Rows that pass every usable condition (see `filterAvailability`). A stock missing the value a
- * condition needs is excluded; fundamentals follow `keepMissing`.
+ * condition needs is excluded; fundamentals follow `keepMissing`. A valid Taiwan monthly source
+ * must evaluate missing values per stock even when the whole group lacks comparable numbers.
+ * Watchlist baseline protection still uses `filterAvailability` before calling this evaluator.
  */
 export function applyFilters(items: readonly GroupItem[], state: FilterState, context: FilterContext): GroupItem[] {
   const dateSensitive = state.vol !== null || state.vr !== null
@@ -747,11 +749,11 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
       return growthGatePasses(r?.epsYoYAnnual, epsY, keepMissing, r?.epsTurnAnnual ?? [], turn);
     });
   if (epss !== null && !available.epss) tests.push((item) => streakPasses(record(item), epss, keepMissing, turn));
-  if (state.mrev && !available.mrev) {
+  if (state.mrev && context.market === 'TW' && context.monthlyRevenue) {
     const gate = state.mrev;
     tests.push(item => growthGatePasses(monthlyYoYs(context.monthlyRevenue, item.symbol, gate.months), { quarters: gate.months, min: gate.min }, keepMissing));
   }
-  if (state.mrev3 != null && !available.mrev3) {
+  if (state.mrev3 != null && context.market === 'TW' && context.monthlyRevenue) {
     const min = state.mrev3;
     tests.push(item => { const value = context.monthlyRevenue?.items[item.symbol]?.yoy3; return value == null ? keepMissing : value >= min; });
   }
