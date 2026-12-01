@@ -29,3 +29,16 @@ it.each(['absent','network','missing-file'])('C3 %s archive uses the existing da
   const result=await getWatchlistDailyResult('NEW');
   expect(result.bars.slice(-2)).toEqual(sample().bars.slice(-2));expect(getBars).toHaveBeenCalledExactlyOnceWith('NEW','1D');
 });
+
+it('an interrupted archive history stays retryable without switching data source', async () => {
+  const getBars = vi.fn();
+  const aborted = new DOMException('Page left', 'AbortError');
+  const getDaily = vi.fn().mockRejectedValueOnce(aborted).mockResolvedValueOnce(sample());
+  vi.doMock('../src/market-data/KlineArchive', () => ({ klineArchive: () => ({ getDaily }) }));
+  vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => ({ getBars }) }));
+  const { getWatchlistDailyResult } = await import('../src/app/dataSources');
+  await expect(getWatchlistDailyResult('NVDA')).rejects.toBe(aborted);
+  await expect(getWatchlistDailyResult('NVDA')).resolves.toMatchObject({ source: 'archive' });
+  expect(getDaily).toHaveBeenCalledTimes(2);
+  expect(getBars).not.toHaveBeenCalled();
+});

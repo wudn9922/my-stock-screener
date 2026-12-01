@@ -33,6 +33,7 @@ import {
   Share,
   Star,
 } from 'lucide-react';
+import { useChartHistoryLoad } from '../market-data/useChartHistoryLoad';
 import { getChartStore, initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import { cloudSyncState, type CloudSyncState } from '../cloud/startDrawingSync';
@@ -280,6 +281,7 @@ export function App({
   const [catalogEntries, setCatalogEntries] = useState<SymbolCatalogEntry[]>([]);
   const refreshController = useRef<AbortController | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const loadHistory = useChartHistoryLoad(active && !result && !refreshing);
   useEffect(() => {
     setRefreshing(false);
     return () => {
@@ -491,10 +493,9 @@ export function App({
         abort.abort();
       };
     }
-    void (provider as MarketDataProvider)
-      .getBars(symbol, tf, undefined, abort.signal)
-      .then((result) => {
-        if (!live) return;
+    const stopHistory = loadHistory(
+      () => provider.getBars(symbol, tf, undefined, abort.signal),
+      (result) => {
         const settings = store.symbol(symbol);
         chart.load(
           symbol,
@@ -551,20 +552,21 @@ export function App({
           .catch((error: unknown) => {
             if (live) setEventsStatus(isMarketLoginRequired(error) ? '公司事件：登入後可查看' : '公司事件：來源暫時無法使用');
           });
-      })
-      .catch((e) => {
-        if (live) {
-          if (isMarketLoginRequired(e)) setLoginRequired(true);
-          else setDataError(reportError('market', e));
-          setLoading(false);
-        }
-      });
+      },
+      (error) => {
+        if (isMarketLoginRequired(error)) setLoginRequired(true);
+        else setDataError(reportError('market', error));
+        setLoading(false);
+      },
+      () => { setDataError(''); setLoading(true); },
+    );
     return () => {
+      stopHistory();
       live = false;
       abort.abort();
       chart.flushView();
     };
-  }, [state.ready, symbol, tf, providerId, reloadToken]);
+  }, [state.ready, symbol, tf, providerId, reloadToken, loadHistory]);
   // Header quote (daily change, independent of the chart interval) and P/E.
   useEffect(() => {
     if (!state.ready) return;
