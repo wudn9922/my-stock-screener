@@ -610,6 +610,52 @@ export const NO_METRICS_REASON = '此群組的每日報告尚未包含這項指�
 export const NO_GROWTH_REASON = '基本面資料（財報成長）尚未產生或暫時無法取得。';
 export const NO_GROWTH_ROWS_REASON = '這個群組的股票沒有這項基本面資料。';
 
+/** Source-wide field coverage, not whether this group's stocks have a comparable number.
+ * An all-null array means the field exists and per-stock keepMissing rules still apply;
+ * Yahoo-only US growth has no annual arrays and cannot verify annual conditions at all.
+ */
+export const GROWTH_NUMERIC_KEYS = ['eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY'] as const;
+export const GROWTH_SOURCE_KEYS = [...GROWTH_NUMERIC_KEYS, 'fq', 'fqeps'] as const;
+export function growthSourceFields(growth: GrowthFile, market: 'TW' | 'US'): Record<(typeof GROWTH_NUMERIC_KEYS)[number], boolean> {
+  // A Yahoo-only US document is not evidence for Taiwan, even if it contains valid YoY arrays.
+  const records = growth.market && growth.market !== market ? [] : [...growth.items.values()];
+  const epsQ = records.some(record => record.epsYoY.length > 0 || record.epsTurnQ.some(Boolean));
+  const revQ = records.some(record => record.revYoY.length > 0);
+  const epsY = records.some(record => record.epsYoYAnnual.length > 0 || record.epsTurnAnnual.some(Boolean));
+  const revY = records.some(record => record.revYoYAnnual.length > 0);
+  return { eps: epsQ, rev: revQ, epsY, revY, epss: epsY, accel: epsQ, accelY: epsY };
+}
+
+/**
+ * Quality gates are exclusions, not numeric growth thresholds. A group with matching
+ * records but unknown individual quality can still use a same-market quality source.
+ * Saved watchlists deliberately retain the stricter group-wide filterAvailability check.
+ */
+export function growthQualityAvailability(items: readonly GroupItem[], context: FilterContext): Pick<FilterAvailability, 'fq' | 'fqeps'> {
+  const { growth, market } = context;
+  const unavailable = (reason: string) => ({ fq: reason, fqeps: reason });
+  if (context.growthLoading || growth === undefined) return unavailable('基本面資料載入中…');
+  if (!growth || (growth.market && growth.market !== market)) return unavailable(NO_GROWTH_REASON);
+  if (!items.some(item => growthRecordFor(item, growth) !== null)) return unavailable(NO_GROWTH_ROWS_REASON);
+  let hasQuality = false;
+  let hasExclusions = false;
+  for (const [symbol, record] of growth.items) {
+    // growth.json contains both markets; its Taiwan keys use the normalized -TW/-TWO suffix.
+    const recordMarket = /^\d{4,6}[A-Z]?-(?:TW|TWO)$/.test(symbol) ? 'TW' : 'US';
+    if (!growth.market && recordMarket !== market) continue;
+    if (record.quality !== null) {
+      hasQuality = true;
+      hasExclusions = true;
+      break;
+    }
+    if (recentExcludedEps(record) !== 0) hasExclusions = true;
+  }
+  return {
+    fq: hasQuality ? null : NO_GROWTH_ROWS_REASON,
+    fqeps: hasExclusions ? null : NO_GROWTH_ROWS_REASON,
+  };
+}
+
 export function filterAvailability(items: readonly GroupItem[], context: FilterContext): FilterAvailability {
   const any = (value: (item: GroupItem) => number | null | undefined) => items.some((item) => {
     const v = value(item);
@@ -619,7 +665,7 @@ export function filterAvailability(items: readonly GroupItem[], context: FilterC
   // Fundamentals: the data must be loaded and some row must have the specific number.
   const fundamentals = (has: (record: GrowthRecord) => boolean): string | null => {
     if (context.growthLoading || context.growth === undefined) return '基本面資料載入中…';
-    if (context.growth === null) return NO_GROWTH_REASON;
+    if (context.growth === null || (context.growth.market && context.growth.market !== context.market)) return NO_GROWTH_REASON;
     return items.some((item) => {
       const record = growthRecordFor(item, context.growth);
       return record !== null && has(record);
@@ -703,8 +749,8 @@ const TREND_TESTS: Record<TrendFlag, (item: GroupItem) => boolean> = {
 
 /**
  * Rows that pass every usable condition (see `filterAvailability`). A stock missing the value a
- * condition needs is excluded; fundamentals follow `keepMissing`. A valid Taiwan monthly source
- * must evaluate missing values per stock even when the whole group lacks comparable numbers.
+ * condition needs is excluded; fundamentals follow `keepMissing`. A valid growth or Taiwan
+ * monthly source must evaluate missing values per stock even if this group has no comparisons.
  * Watchlist baseline protection still uses `filterAvailability` before calling this evaluator.
  */
 export function applyFilters(items: readonly GroupItem[], state: FilterState, context: FilterContext): GroupItem[] {
@@ -713,6 +759,25 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
     || state.rs !== null || state.rs1 !== null || state.rs3 !== null;
   if (context.asOf && dateSensitive) items = items.filter(item => item.asOf === context.asOf);
   const available = filterAvailability(items, context);
+  // Source absence, a wrong-market file, or an absent metric *field* cannot be
+  // reinterpreted as per-stock missing data (not even with nd:keep). The caller
+  // must surface an unverified-source status instead of exporting these rows.
+  if (needsGrowth(state)) {
+    if (!context.growth || (context.growth.market && context.growth.market !== context.market)) return [];
+    const fields = growthSourceFields(context.growth, context.market);
+    // An entirely disjoint group cannot establish that this source covers any of its stocks.
+    // This is different from matching records whose individual YoY slots are all null.
+    if (!items.some(item => growthRecordFor(item, context.growth) !== null)) return [];
+    if ((state.eps && !fields.eps) || (state.rev && !fields.rev) ||
+      (state.epsY && !fields.epsY) || (state.revY && !fields.revY) ||
+      (state.epss !== null && !fields.epss) || (state.accel && !fields.accel) ||
+      (state.accelY && !fields.accelY) ||
+      (state.extraGates ?? []).some(({ kind }) => !fields[kind])) return [];
+    if (state.fq || state.fqeps) {
+      const quality = growthQualityAvailability(items, context);
+      if ((state.fq && quality.fq) || (state.fqeps && quality.fqeps)) return [];
+    }
+  }
   const tests: ((item: GroupItem) => boolean)[] = [];
   const ema20 = state.ema20;
   if (ema20 && !available.ema20) tests.push((item) => inRange(screenerMa(item, context.fixedMAs).distance, ema20));
@@ -733,22 +798,22 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
   if (state.per) tests.push(item => item.status !== 'failed' && inRange(peRiverPercentile(context.peRiver, item.symbol), state.per!));
   if (state.amt != null && !available.amt) tests.push(item => (item.metrics?.turnover20 ?? -Infinity) >= state.amt!);
   const record = (item: GroupItem) => growthRecordFor(item, context.growth);
-  if (state.fq && !available.fq) tests.push(item => {
+  if (state.fq) tests.push(item => {
     const quality = record(item)?.quality;
     return quality == null || (state.fq === 'good' ? quality === 'good' : quality !== 'limited');
   });
-  if (state.fqeps && !available.fqeps) tests.push(item => recentExcludedEps(record(item)) === 0);
-  if (eps && !available.eps)
+  if (state.fqeps) tests.push(item => recentExcludedEps(record(item)) === 0);
+  if (eps && context.growth)
     tests.push((item) => {
       const r = record(item);
       return growthGatePasses(r?.epsYoY, eps, keepMissing, r?.epsTurnQ ?? [], turn);
     });
-  if (epsY && !available.epsY)
+  if (epsY && context.growth)
     tests.push((item) => {
       const r = record(item);
       return growthGatePasses(r?.epsYoYAnnual, epsY, keepMissing, r?.epsTurnAnnual ?? [], turn);
     });
-  if (epss !== null && !available.epss) tests.push((item) => streakPasses(record(item), epss, keepMissing, turn));
+  if (epss !== null && context.growth) tests.push((item) => streakPasses(record(item), epss, keepMissing, turn));
   if (state.mrev && context.market === 'TW' && context.monthlyRevenue) {
     const gate = state.mrev;
     tests.push(item => growthGatePasses(monthlyYoYs(context.monthlyRevenue, item.symbol, gate.months), { quarters: gate.months, min: gate.min }, keepMissing));
@@ -757,20 +822,20 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
     const min = state.mrev3;
     tests.push(item => { const value = context.monthlyRevenue?.items[item.symbol]?.yoy3; return value == null ? keepMissing : value >= min; });
   }
-  if (rev && !available.rev) tests.push((item) => growthGatePasses(record(item)?.revYoY, rev, keepMissing));
-  if (revY && !available.revY) tests.push((item) => growthGatePasses(record(item)?.revYoYAnnual, revY, keepMissing));
-  if (accel && !available.accel)
+  if (rev && context.growth) tests.push((item) => growthGatePasses(record(item)?.revYoY, rev, keepMissing));
+  if (revY && context.growth) tests.push((item) => growthGatePasses(record(item)?.revYoYAnnual, revY, keepMissing));
+  if (accel && context.growth)
     tests.push((item) => {
       const status = epsAccelStatus(record(item), turn);
       return status === 'yes' || (status === 'unknown' && keepMissing);
     });
-  if (state.accelY && !available.accelY)
+  if (state.accelY && context.growth)
     tests.push((item) => {
       const status = epsAccelStatus(record(item), turn, 'annual');
       return status === 'yes' || (status === 'unknown' && keepMissing);
     });
   for (const { kind, gate } of state.extraGates ?? []) {
-    if (available[kind]) continue;
+    if (!context.growth) continue;
     tests.push((item) => {
       const r = record(item);
       const values = kind === 'eps' ? r?.epsYoY : kind === 'epsY' ? r?.epsYoYAnnual : kind === 'rev' ? r?.revYoY : r?.revYoYAnnual;

@@ -9,7 +9,6 @@ import {
   FILTER_STORAGE_KEY,
   NO_METRICS_REASON,
   NO_GROWTH_REASON,
-  NO_GROWTH_ROWS_REASON,
   VOLUME_PRESETS,
   activeChips,
   amountThresholdOf,
@@ -17,6 +16,7 @@ import {
   applyFilters,
   countFilters,
   filterAvailability,
+  growthQualityAvailability,
   growthGatePasses,
   isCustomVolume,
   maDeviation,
@@ -34,6 +34,7 @@ import { parseUniverse } from '../src/report/universe';
 import { groupItemSchema, type GroupItem } from '../src/report/schema';
 import { parseReportGrowth, parseGrowthFile } from '../src/fundamentals/GrowthProvider';
 import { parseRoute, serializeRoute } from '../src/app/routes';
+import { createWatchlist, evaluateWatchlist } from '../src/watchlists/model';
 
 const universe = parseUniverse(JSON.parse(readFileSync('tests/fixtures/screener/universe.json', 'utf8')));
 if (universe.status !== 'ok') throw new Error('universe fixture');
@@ -296,11 +297,25 @@ describe('applyFilters', () => {
       expect(judged.length).toBeGreaterThanOrEqual(1);
       for (const slot of judged) expect(record.epsYoY[slot] === null ? record.epsTurn : record.epsYoY[slot]! >= 20).toBe(true);
     }
-    // Taiwan rows have no record in the US file: nothing there to filter on, so the condition is skipped and flagged.
-    expect(applyFilters(TW, gate, { market: 'TW', growth })).toHaveLength(TW.length);
-    expect(filterAvailability(TW, { market: 'TW', growth }).eps).toBe(NO_GROWTH_ROWS_REASON);
-    // Data missing or still loading → skipped, flagged.
-    expect(applyFilters(US, gate, { market: 'US', growth: null })).toHaveLength(US.length);
+    // Old behavior passed all 160 Taiwanese rows with a *US-only* growth file.
+    // That falsely represented unverified rows as matches and is intentionally retired.
+    const wrongMarket = { market: 'TW' as const, growth };
+    expect(growth.market).toBe('US');
+    expect(filterAvailability(TW, wrongMarket).eps).toBe(NO_GROWTH_REASON);
+    for (const token of ['eps:2:20', 'eps:2:20;nd:keep', 'rev:1:10;nd:keep']) {
+      expect(applyFilters(TW, state(token), wrongMarket)).toEqual([]);
+    }
+    // Even an otherwise correctly-marked US file with no matching group records
+    // is not proof that a disjoint group has been screened.
+    const disjoint = [item('UNKNOWN', null)];
+    expect(applyFilters(disjoint, gate, us)).toEqual([]);
+    expect(applyFilters(disjoint, state('eps:2:20;nd:keep'), us)).toEqual([]);
+    // A genuinely absent source is likewise unverified regardless of keepMissing.
+    for (const source of [null, undefined]) {
+      expect(applyFilters(US, gate, { market: 'US', growth: source })).toEqual([]);
+      expect(applyFilters(US, state('eps:2:20;nd:keep'), { market: 'US', growth: source })).toEqual([]);
+    }
+    expect(applyFilters(US, EMPTY_FILTERS, { market: 'US', growth: null })).toEqual(US);
     expect(filterAvailability(US, { market: 'US', growth: null }).eps).toBe(NO_GROWTH_REASON);
     expect(filterAvailability(US, { market: 'US', growthLoading: true }).rev).toMatch(/載入中/);
     const revenue = applyFilters(US, state('rev:1:10'), us);
@@ -316,6 +331,10 @@ describe('applyFilters', () => {
     expect(strict.map((row) => row.symbol)).toEqual(['TSLA']);
     const keep = applyFilters([rivian, tesla, intel], state('eps:3:-1000;nd:keep'), us);
     expect(keep.map((row) => row.symbol)).toEqual(['RIVN', 'TSLA', 'INTC']);
+    // Within an otherwise valid same-market file, only the missing stock may be
+    // retained by explicit policy; it does not count as a proven numeric pass.
+    expect(applyFilters([rivian, tesla], state('eps:3:-1000'), us)).toEqual([tesla]);
+    expect(applyFilters([rivian, tesla], state('eps:3:-1000;nd:keep'), us)).toEqual([rivian, tesla]);
     // A loss-to-profit turn is growth in a one-quarter gate (含虧轉盈 on) …
     expect(applyFilters([intel], state('eps:1:25'), us)).toEqual([intel]);
     // … and a decline with the switch off, which the keep switch does not rescue (it is not missing data)
@@ -652,7 +671,7 @@ describe('turnover and financial quality gates', () => {
     expect(applyFilters([rows[2]!], filters, { market: 'US' })).toEqual([rows[2]]);
     expect(activeChips(filters, filterAvailability([rows[2]!], { market: 'US' }))[0]?.unavailable).toBeTruthy();
   });
-  it('keeps unknown quality, checks the four latest mask bits and skips a wholly unknown group', () => {
+  it('keeps unknown individual quality with a usable same-market source and checks the four latest mask bits', () => {
     const rows = ['A', 'B', 'C', 'D', 'E'].map(symbol => item(symbol, null));
     const growth = parseReportGrowth({ version: 1, fields: ['symbol','lv','gQ'],
       rows: [['A','good',0], ['B','partial',8], ['C','limited',0], ['D',null,0], ['E','good',16]] })!;
@@ -660,7 +679,27 @@ describe('turnover and financial quality gates', () => {
     expect(applyFilters(rows, state('fq:partial'), ctx).map(row => row.symbol)).toEqual(['A','B','D','E']);
     expect(applyFilters(rows, state('fq:good;fqeps:1'), ctx).map(row => row.symbol)).toEqual(['A','D','E']);
     expect(applyFilters(rows, state('fqeps:1'), ctx).map(row => row.symbol)).toEqual(['A','C','D','E']);
-    expect(filterAvailability([rows[3]!], ctx).fq).toBeTruthy();
-    expect(applyFilters([rows[3]!], state('fq:good'), ctx)).toEqual([rows[3]]);
+    const unknown = [rows[3]!];
+    // The stricter group-wide observation check still protects saved baselines.
+    expect(filterAvailability(unknown, ctx).fq).toBeTruthy();
+    expect(filterAvailability(unknown, ctx).fqeps).toBeTruthy();
+    expect(growthQualityAvailability(unknown, ctx)).toEqual({ fq: null, fqeps: null });
+    for (const token of ['fq:good', 'fq:partial', 'fqeps:1', 'fq:good;fqeps:1']) {
+      expect(applyFilters(unknown, state(token), ctx)).toEqual(unknown);
+      const list = createWatchlist({ name: '品質未知保留基準', market: 'US', group: 'universe-us', filters: token });
+      expect(() => evaluateWatchlist(list, unknown, growth)).toThrow('保留上次清單');
+    }
+
+    const otherMarketQuality = parseReportGrowth({ version: 1, fields: ['symbol', 'lv', 'gQ'],
+      rows: [['D', null, 0], ['2330.TW', 'good', 0]] })!;
+    for (const source of [null, undefined, { ...growth, market: 'TW' as const }, otherMarketQuality]) {
+      const invalid = { market: 'US' as const, growth: source };
+      expect(growthQualityAvailability(unknown, invalid).fq).toBeTruthy();
+      expect(growthQualityAvailability(unknown, invalid).fqeps).toBeTruthy();
+      for (const token of ['fq:good', 'fqeps:1', 'fq:good;nd:keep'])
+        expect(applyFilters(unknown, state(token), invalid)).toEqual([]);
+    }
+    // A quality-only file does not provide the numeric fields demanded by a combined gate.
+    expect(applyFilters(unknown, state('fq:good;epsy:2:10;nd:keep'), ctx)).toEqual([]);
   });
 });
