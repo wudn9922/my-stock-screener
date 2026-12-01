@@ -167,3 +167,71 @@ test('[GROWTH-FAILSAFE] US Yahoo growth can still satisfy a quarterly filter if 
   await expect(page.getByRole('alert').filter({ hasText: '基本面資料（財報成長）尚未產生或暫時無法取得' })).toHaveCount(0);
   await expect(page.getByRole('group', { name: '已套用的篩選條件' })).not.toContainText('未套用');
 });
+
+test('[GROWTH-FAILSAFE] US Yahoo-only quarters must not validate absent annual EPS, revenue or stacked year gates', async ({ page }) => {
+  await setup(page);
+  await page.route('**/report/growth.json', route => route.fulfill({ status: 404, body: '' }));
+  const root = './?page=screener&group=universe-us&f=';
+  // The Yahoo fallback really is usable for quarterly EPS; this control must not be blocked.
+  await page.goto(`${root}eps:1:0`);
+  await expect(page.locator('.screener-row').first()).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: '所選財報成長條件缺少比較資料' })).toHaveCount(0);
+  for (const token of [
+    'epsy:2:10', 'revy:2:10',
+    'epsy:2:10;epsy:1:10', 'revy:2:10;revy:1:10',
+    'eps:1:0;epsy:2:10', 'epsy:2:10;nd:keep',
+  ]) {
+    await page.goto(`${root}${token}`);
+    await expect(page.getByRole('alert').filter({ hasText: '所選財報成長條件缺少比較資料' })).toBeVisible();
+    await expect(page.locator('.result-count')).toHaveText('所選財報成長條件缺少比較資料');
+    await expect(page.locator('.screener-row')).toHaveCount(0);
+    const chips = page.getByRole('group', { name: '已套用的篩選條件' });
+    await expect(chips).toContainText('財報成長條件尚未驗證');
+    await expect(chips).not.toContainText('符合');
+    await expect(page.getByRole('button', { name: '匯出 CSV', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '存成自選清單', exact: true })).toBeDisabled();
+    await expect(page.locator('.screener-chart-toggle')).toHaveCount(0);
+  }
+});
+
+test('[GROWTH-FAILSAFE] TW valid year data with all-null quarterly comparisons respects exclude/keep and stacked gates', async ({ page }) => {
+  await setup(page);
+  const noQuarterly = { ...growth, rows: growth.rows.map(row => {
+    const next = [...row];
+    next[5] = [null, null, null, null]; // epsQ field is present, but no stock has a comparable quarter
+    next[6] = [null, null, null, null]; // revQ likewise; annual EPS/revenue remain valid
+    next[9] = 0; // No turnaround proxy for an unknown EPS YoY
+    return next;
+  }) };
+  await page.route('**/report/growth.json', route => route.fulfill({ json: noQuarterly }));
+  for (const condition of [
+    'eps:4:10', 'rev:4:10',
+    'eps:4:10;eps:1:10', 'rev:4:10;rev:1:10',
+  ]) {
+    const target = `${groupUrl}&f=${condition}`;
+    await page.goto(target);
+    const chips = page.getByRole('group', { name: '已套用的篩選條件' });
+    await expect(page.locator('.screener-row')).toHaveCount(0);
+    await expect(page.locator('.result-count')).toHaveText('0 / 2 檔');
+    await expect(chips).toContainText('符合 0 / 2');
+    await expect(chips).not.toContainText('未套用');
+    await expect(page.getByRole('button', { name: '匯出 CSV', exact: true })).toBeDisabled();
+    await expect(page.locator('.screener-chart-toggle')).toHaveCount(0);
+    await page.goto(`${target};nd:keep`);
+    await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330', '1101']);
+    await expect(page.locator('.result-count')).toHaveText('2 檔');
+    await expect(chips).toContainText('依缺值設定保留 2 / 2（非全數有數值達標）');
+    await expect(chips).not.toContainText('未套用');
+    await expect(page.getByRole('status').filter({ hasText: '資料不足時保留' }))
+      .toContainText('不代表該股票已達成門檻');
+  }
+  // Annual controls still evaluate the genuine pass/fail values in this same valid file.
+  for (const condition of [
+    'epsy:2:10;revy:2:10', 'epsy:2:10;epsy:1:10', 'revy:2:10;revy:1:10',
+  ]) {
+    await page.goto(`${groupUrl}&f=${condition}`);
+    await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
+    await expect(page.locator('.result-count')).toHaveText('1 / 2 檔');
+    await expect(page.getByRole('group', { name: '已套用的篩選條件' })).not.toContainText('未套用');
+  }
+});

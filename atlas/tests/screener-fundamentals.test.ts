@@ -13,6 +13,7 @@ import {
   epsAccelStatus,
   epsStreak,
   filterAvailability,
+  growthSourceFields,
   gateCountText,
   gateCoverage,
   gateSentence,
@@ -28,6 +29,7 @@ import {
   serializeFilters,
   streakPasses,
   NO_GROWTH_REASON,
+  NO_GROWTH_ROWS_REASON,
   type FilterState,
 } from '../src/pages/screenerFilters';
 import { metricPill, rowMetricPills, filterAndSortItems, gateForPill } from '../src/pages/screenerItems';
@@ -442,7 +444,7 @@ describe('fundamental filters on the market lists', () => {
     // A group none of whose rows is in the file
     const unknown = [plain('9999.TW')];
     expect(filterAvailability(unknown, tw).accel).toMatch(/沒有/);
-    expect(applyFilters(unknown, state('epsy:3:10'), tw)).toEqual(unknown); // skipped, not "exclude all"
+    expect(applyFilters(unknown, state('epsy:3:10'), tw)).toEqual([]); // valid source: missing comparisons obey default exclusion
     // Only annual data around: quarterly conditions are flagged, annual ones work
     const annualOnly: GrowthFile = {
       generatedAt: null,
@@ -522,6 +524,58 @@ describe('applied growth source safety', () => {
     }
   });
 });
+
+
+  it('distinguishes Yahoo-only quarterly fields from absent annual fields, including repeated year gates', () => {
+    const yahooOnly = mergeGrowth(yahoo, null)!;
+    expect(growthSourceFields(yahooOnly)).toMatchObject({
+      eps: true, rev: true, accel: true, epsY: false, revY: false, epss: false, accelY: false,
+    });
+    const source = [plain('MSFT')];
+    const context = { market: 'US' as const, growth: yahooOnly };
+    expect(symbols(applyFilters(source, state('eps:1:0'), context))).toEqual(['MSFT']);
+    for (const filter of [
+      'epsy:2:10', 'revy:2:10', 'epsy:2:10;epsy:1:10',
+      'revy:2:10;revy:1:10', 'eps:1:0;epsy:2:10', 'epss:2', 'accy:1',
+    ]) {
+      const key = filter.startsWith('revy:') ? 'revY' : filter.startsWith('epss:') ? 'epss' : filter.startsWith('accy:') ? 'accelY' : 'epsY';
+      expect(filterAvailability(source, context)[key]).not.toBeNull();
+      expect(applyFilters(source, state(filter), context)).toEqual([]);
+      const list = createWatchlist({ name: '年度缺檔保護', market: 'US', group: 'universe-us', filters: filter });
+      expect(() => evaluateWatchlist(list, source, yahooOnly)).toThrow('保留上次清單');
+    }
+  });
+
+  it('applies full-null Taiwan quarterly comparisons per stock without disabling the predicates', () => {
+    const fields = ['symbol', 'lv', 'src', 'qEnd', 'yEnd', 'epsQ', 'revQ', 'epsY', 'revY', 'tQ', 'tY', 'srcY'];
+    const data = parseReportGrowth({
+      version: 1, fields, rows: [
+        ['2330.TW', 'good', 'mops', '2026-09-30', '2025-12-31',
+          [null, null, null, null], [null, null, null, null], [30, 20], [22, 18], 0, 0, 'mops'],
+        ['1101.TW', 'limited', 'mops', '2026-09-30', '2025-12-31',
+          [null, null, null, null], [null, null, null, null], [-15, -10], [-5, -4], 0, 0, 'mops'],
+      ],
+    })!;
+    const rows = [plain('2330.TW'), plain('1101.TW')];
+    const context = { market: 'TW' as const, growth: data };
+    expect(growthSourceFields(data)).toMatchObject({
+      eps: true, rev: true, epsY: true, revY: true, epss: true, accel: true, accelY: true,
+    });
+    expect(filterAvailability(rows, context)).toMatchObject({
+      eps: NO_GROWTH_ROWS_REASON, rev: NO_GROWTH_ROWS_REASON,
+    });
+    for (const filter of ['eps:4:10', 'rev:4:10', 'eps:4:10;eps:1:10', 'rev:4:10;rev:1:10']) {
+      expect(applyFilters(rows, state(filter), context)).toEqual([]);
+      expect(applyFilters(rows, state(`${filter};nd:keep`), context)).toEqual(rows);
+      // Saved lists still refuse to decide "all exited" on a group with no comparisons.
+      const list = createWatchlist({ name: '全組季度缺值保護', market: 'TW', group: 'tw_g1', filters: filter });
+      expect(() => evaluateWatchlist(list, rows, data)).toThrow('保留上次清單');
+      expect(() => evaluateWatchlist({ ...list, filters: `${filter};nd:keep` }, rows, data)).toThrow('保留上次清單');
+    }
+    for (const filter of ['epsy:2:10;revy:2:10', 'epsy:2:10;epsy:1:10', 'revy:2:10;revy:1:10']) {
+      expect(symbols(applyFilters(rows, state(filter), context))).toEqual(['2330.TW']);
+    }
+  });
 
 describe('1-month relative strength', () => {
   const rows = [

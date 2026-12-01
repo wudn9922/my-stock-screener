@@ -44,6 +44,9 @@ import {
   activeChips,
   applyFilters,
   filterAvailability,
+  growthSourceFields,
+  GROWTH_NUMERIC_KEYS,
+  GROWTH_SOURCE_KEYS,
   gateCoverage,
   streakCoverage,
   needsGrowth,
@@ -547,23 +550,32 @@ function ScreenerView({
   // Source-wide loading/failure is not a per-stock missing value: no result can be verified yet.
   const monthlyRevenueBlocked = market === 'TW' && needsMonthlyRevenue(filters) && !monthlyRevenue;
   // Sorting by EPS, opening the sheet, or displaying a growth pill alone does not apply a growth filter.
-  const growthBlocked = needsGrowth(filters) && !growth;
-  const resultsBlocked = monthlyRevenueBlocked || growthBlocked;
-  useEffect(() => {
-    if (resultsBlocked) setCharts(false);
-  }, [resultsBlocked]);
   const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
-  // Keep the group-wide missing-value reasons for explanations and saved-list safeguards.
-  // On the interactive screener, a valid source still applies the monthly predicates per stock.
+  // Preserve the strict group-wide reasons for saved-watchlist baseline protection.
+  // The screener evaluates missing comparisons per stock once the required source fields exist.
   const sourceAvailability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
-  const availability = useMemo(() => market === 'TW' && monthlyRevenue
-    ? { ...sourceAvailability, mrev: null, mrev3: null }
-    : sourceAvailability, [market, monthlyRevenue, sourceAvailability]);
+  const growthFields = useMemo(() => growth ? growthSourceFields(growth) : null, [growth]);
+  const availability = useMemo(() => {
+    const shown = market === 'TW' && monthlyRevenue
+      ? { ...sourceAvailability, mrev: null, mrev3: null }
+      : { ...sourceAvailability };
+    if (growthFields) for (const key of GROWTH_NUMERIC_KEYS) if (growthFields[key]) shown[key] = null;
+    return shown;
+  }, [market, monthlyRevenue, sourceAvailability, growthFields]);
   const monthlyMissingReasons = useMemo(() => market === 'TW' && monthlyRevenue ? [
     filters.mrev ? sourceAvailability.mrev : null,
     filters.mrev3 != null ? sourceAvailability.mrev3 : null,
   ].filter((reason): reason is string => !!reason) : [], [market, monthlyRevenue, filters.mrev, filters.mrev3, sourceAvailability]);
   const chips = useMemo(() => activeChips(filters, availability, market, hasFixedMAs), [filters, availability, market, hasFixedMAs]);
+  const growthUnavailableFor = useCallback((state: FilterState) => needsGrowth(state) &&
+    (!growth || activeChips(state, availability, market, hasFixedMAs).some(chip =>
+      chip.id !== 'turn' && GROWTH_SOURCE_KEYS.some(key => key === chip.key) && !!chip.unavailable)),
+  [growth, availability, market, hasFixedMAs]);
+  const growthBlocked = growthUnavailableFor(filters);
+  const resultsBlocked = monthlyRevenueBlocked || growthBlocked;
+  useEffect(() => {
+    if (resultsBlocked) setCharts(false);
+  }, [resultsBlocked]);
   const growthKeepMissing = !!growth && filters.keepMissing && !!(filters.eps || filters.rev || filters.epsY ||
     filters.revY || filters.epss !== null || filters.accel || filters.accelY || filters.extraGates?.length);
   const filtered = useMemo(() => applyFilters(viewItems, filters, context), [viewItems, filters, context]);
@@ -574,10 +586,10 @@ function ScreenerView({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      (needsGrowth(draft) && !growth)
+      growthUnavailableFor(draft)
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [market, monthlyRevenue, growth, viewItems, context, query],
+    [market, monthlyRevenue, growthUnavailableFor, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({
@@ -670,7 +682,8 @@ function ScreenerView({
     ? (monthlyRevenue === undefined ? '月營收資料載入中…' : '月營收資料無法取得')
     : null;
   const growthStatus = growthBlocked
-    ? (growth === undefined ? '財報成長資料載入中…' : '財報成長資料無法取得')
+    ? (growth === undefined ? '財報成長資料載入中…' :
+      growth === null ? '財報成長資料無法取得' : '所選財報成長條件缺少比較資料')
     : null;
   const latestReportDay = [report.reportDate, universeData?.reportDate, sourceMarketData?.asOf].filter((date): date is string => !!date).sort().at(-1);
   // The stock list's data day(s): the same text as the date line under the toolbar.
@@ -919,9 +932,13 @@ function ScreenerView({
       ) : growthBlocked ? (
         <PageState
           kind={growth === undefined ? 'loading' : 'error'}
-          title={growth === undefined ? '載入基本面資料（財報成長）…' : '基本面資料（財報成長）尚未產生或暫時無法取得'}
-          message="已套用的財報成長條件尚未驗證；請等待資料、重試或移除條件。不會顯示未經篩選的結果。"
-          onRetry={growth === null ? () => setGrowthAttempt(attempt => attempt + 1) : undefined}
+          title={growth === undefined ? '載入基本面資料（財報成長）…'
+            : growth === null ? '基本面資料（財報成長）尚未產生或暫時無法取得'
+              : '所選財報成長條件缺少比較資料'}
+          message={growth
+            ? '已取得部分成長資料，但所選條件的比較欄位或群組財報品質資料無法驗證；請重試或移除條件。不會顯示未經驗證的結果。'
+            : '已套用的財報成長條件尚未驗證；請等待資料、重試或移除條件。不會顯示未經篩選的結果。'}
+          onRetry={growth !== undefined ? () => setGrowthAttempt(attempt => attempt + 1) : undefined}
         />
       ) : filters.pe && peFigures === undefined ? (
         <PageState kind="loading" title="載入本益比資料…" />
