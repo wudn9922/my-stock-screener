@@ -228,7 +228,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     writeMode(next);
   };
   const onStatement = (next: StatementId) => {
-    navigateWithView({ page: 'financials', symbol, p, tf, statement: next === 'income' ? undefined : next }, { replace: true });
+    navigateWithView({ page: 'financials', symbol, p, tf, view: 'table', statement: next === 'income' ? undefined : next }, { replace: true });
   };
   // Changing the stock keeps the period type but not the chart timeframe, which belonged to the previous symbol.
   const onSymbol = (picked: SearchResult) => navigateWithView({
