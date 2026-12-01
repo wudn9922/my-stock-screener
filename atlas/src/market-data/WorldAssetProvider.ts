@@ -5,6 +5,17 @@ import { reportUrl } from '../report/loadReport';
 import { filterBarsByRange, getMarketProfile, normalizeMarketRange, type Bar, type BarResult, type MarketDataProvider, type MarketRange, type Quote, type Timeframe } from './MarketDataProvider';
 import { worldAssetFor } from './worldAssets';
 
+export function worldAssetFreshness(asset: WorldAsset) {
+  if (asset.status === 'stale') return '沿用有效報價';
+  if (asset.asOf && Date.now() - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
+  return '';
+}
+
+function quoteSource(asset: WorldAsset) {
+  const freshness = worldAssetFreshness(asset);
+  return freshness ? `${asset.source}（${freshness}）` : asset.source;
+}
+
 export function validateWorldAsset(asset: WorldAsset, sourceSymbol: string) {
   if (asset.symbol !== sourceSymbol) throw new Error('商品代號不符，暫不顯示行情。');
   if (sourceSymbol === 'CRYPTO-BTCUSDT' && (asset.providerSymbol !== 'BTCUSDT' || asset.baseCurrency !== 'BTC' ||
@@ -55,7 +66,7 @@ export class WorldAssetProvider implements MarketDataProvider {
     const bars = filterBarsByRange(timeframe === '1D' ? daily : aggregateBars(daily, timeframe as '1W' | '1M', getMarketProfile(symbol)), requested);
     if (!bars.length) throw new Error('此區間沒有商品 K 線資料。');
     const quote = daily.length > 1 ? this.quote(symbol, daily, asset) : undefined;
-    return { bars, quote, source: `${asset.source}${asset.status === 'stale' ? '（來源過期）' : ''}`, session: 'regular', delayed: true, adjusted: false,
+    return { bars, quote, source: quoteSource(asset), session: 'regular', delayed: true, adjusted: false,
       priceBasis: 'unknown', dataState: 'delayed', asOf: daily.at(-1)!.time, latestBarAt: bars.at(-1)!.time };
   }
 
@@ -65,7 +76,7 @@ export class WorldAssetProvider implements MarketDataProvider {
     // With only one source row there is no daily change; do not invent a previous close.
     if (previous === undefined) throw new Error('缺少前一日報價，暫無法計算漲跌。');
     return { symbol: worldAssetFor(symbol)!.symbol, price: last.close, change: last.close - previous, changePercent: (last.close / previous - 1) * 100,
-      asOf: last.time, source: asset.source, dataState: 'delayed' };
+      asOf: last.time, source: quoteSource(asset), dataState: 'delayed' };
   }
   async getQuote(symbol: string, signal?: AbortSignal) {
     const loaded = await this.load(symbol, signal);

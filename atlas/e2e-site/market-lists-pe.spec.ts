@@ -85,6 +85,60 @@ test('FX and commodities start as lists, offer a continuous gallery and open the
   await page.screenshot({ path: info.outputPath('fx-workbench.png') });
 });
 
+test('world lists recheck the published snapshot and retain only a dated verified price on failure', async ({ page }) => {
+  await setup(page);
+  await page.clock.setFixedTime(new Date('2026-10-24T12:00:00Z'));
+  let mode: 'good' | 'mismatch' | 'offline' | 'updated' = 'good';
+  await page.route('**/report/research/world-assets.json', route => {
+    if (mode === 'offline') return route.fulfill({ status: 503 });
+    const index = JSON.parse(researchFixtureBody('world-assets.json').toString());
+    if (mode !== 'good') Object.assign(index.series.wti, { asOf: '2026-10-23', latest: 101.25 });
+    return route.fulfill({ json: index });
+  });
+  await page.route('**/report/research/candles/wti.json', route => {
+    const file = JSON.parse(researchFixtureBody('candles/wti.json').toString());
+    if (mode === 'updated') file.bars.push(['2026-10-23', 100, 102, 99, 101.25, null]);
+    return route.fulfill({ json: file });
+  });
+  await page.goto('./?page=world&view=commodities');
+  const wti = page.getByRole('button', { name: /WTI 原油/ });
+  const refresh = page.getByRole('button', { name: '重新讀取快照' });
+  await expect(wti).toContainText('99.47');
+  await expect(wti).toContainText('資料日 2026-10-22');
+  await expect(wti).not.toContainText('資料較舊');
+  mode = 'mismatch';
+  await refresh.click();
+  await expect(wti).toContainText('沿用上次報價');
+  await expect(wti).toContainText('資料日 2026-10-22');
+  await expect(wti).not.toContainText('101.25');
+  mode = 'offline';
+  await refresh.click();
+  await expect(page.getByText('公開快照讀取失敗，沿用上次讀取的快照。')).toBeVisible();
+  await expect(wti).toContainText('99.47');
+  const nav = page.getByRole('navigation', { name: '主要頁面' }).filter({ visible: true });
+  await nav.getByRole('button', { name: '選股', exact: true }).click();
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'screener');
+  mode = 'updated';
+  await nav.getByRole('button', { name: '市場', exact: true }).click();
+  await expect(wti).toContainText('101.25');
+  await expect(wti).toContainText('資料日 2026-10-23');
+  await expect(wti).not.toContainText('沿用');
+  await page.getByRole('button', { name: /連續看全部圖表/ }).click();
+  const chart = page.locator('.world-candle-card').first();
+  await expect(chart.locator('.candle-ohlc')).toContainText('101.25');
+  mode = 'mismatch';
+  await refresh.click();
+  await expect(chart).toContainText('更新失敗，沿用上次日線');
+  await expect(chart.locator('.candle-ohlc')).toContainText('101.25');
+  await page.clock.setFixedTime(new Date('2026-11-15T12:00:00Z'));
+  await page.route('**/report/research/candles/usdjpy.json', route => route.fulfill({ status: 503 }));
+  await page.getByRole('button', { name: '匯率', exact: true }).click();
+  await expect(page.getByRole('button', { name: /USD.TWD/ }).first()).toContainText('資料較舊');
+  const missing = page.getByRole('button', { name: /USD.JPY/ }).first();
+  await expect(missing).toContainText('暫無有效報價');
+  await expect(missing.locator('span b').last()).toHaveText('—');
+});
+
 test('permission display is immediately before data health at the foot of every page, and stock list uses most of the viewport', async ({ page }) => {
   await setup(page);
   for (const route of ['markets', 'world&view=fx', 'themes', 'screener', 'watchlist', 'console', 'chart&symbol=AAPL']) {

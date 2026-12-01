@@ -1,3 +1,6 @@
+## 原物料與匯率的日線更新
+已自行核對來源時區、排程與公開快照，並用離線測試驗證保留舊價與日期。尚無獨立人工審查。
+
 ## Taiwan IFRS history backfill
 Primary self-review. Verified 20-stock target coverage, four official MOPS Q4 reports, and an idempotent replay that preserves every stored cell from 2015 onward.
 
