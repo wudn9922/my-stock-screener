@@ -392,6 +392,11 @@ h3 {
 .site.on-chart .chart-page-host { flex: none; min-height: 0; height: auto; }
 .site-account-flow { flex: none; display: flow-root; }
 .site.on-chart .chart-page-layout { height: var(--chart-viewport-height, 100dvh); }
+@media (max-width: 1099px) and (max-height: 300px) {
+  /* Keep the plot and its sign-in actions above the toolbar in the page's scroll flow. */
+  .site.on-chart .chart-page-layout { height: auto; }
+  .site.on-chart .app-shell:not(.chart-focus) .chart-stage { min-height: 160px; }
+}
 .chart-pe-history { margin: 16px; padding: 14px; min-width: 0; }
 .chart-pe-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .chart-pe-heading h2 { font-size: 16px; margin: 0; }

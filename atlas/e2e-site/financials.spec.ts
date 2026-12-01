@@ -389,6 +389,38 @@ test('Taiwan financials retain the quarterly controls and do not show a Futu lin
   await expect(page.getByRole('link', { name: '在富途 App 開啟' })).toHaveCount(0);
 });
 
+test('Taiwan annual charts can show all years and a shared table URL survives reload', async ({ page }) => {
+  await page.setViewportSize({ width: 340, height: 740 });
+  const tcc = readFileSync(resolve(import.meta.dirname, '../../docs/report/financials/1101.TW.json'), 'utf8');
+  await mockFinancials(page, {}, { '1101.TW': tcc });
+  await page.goto('./?page=financials&symbol=1101.TW&tf=1W&p=a');
+  await page.getByRole('group', { name: '成長指標', exact: true }).getByRole('button', { name: '營收', exact: true }).click();
+  const revenue = page.getByRole('group', { name: '營收直條圖', exact: true });
+  await expect(revenue.locator('.fin-bar')).toHaveCount(10);
+  const span = page.getByRole('group', { name: '圖表區間' });
+  await span.getByRole('button', { name: '全部年份', exact: true }).click();
+  await expect(span.getByRole('button', { name: '全部年份', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(revenue.locator('.fin-bar')).toHaveCount(JSON.parse(tcc).annual.end.length);
+  await expect(revenue.getByRole('button', { name: /FY2013 營收/ })).toHaveCount(1);
+  await expect(revenue.getByRole('button', { name: /FY2014 營收/ })).toHaveCount(1);
+  await expect(page.locator('.fin-range .fin-range-note')).toContainText('已全部顯示');
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+
+  const mode = page.getByRole('group', { name: '顯示方式' });
+  await mode.getByRole('button', { name: '表格', exact: true }).click();
+  await expect(page).toHaveURL(/symbol=1101\.TW&tf=1W&p=a&view=table$/);
+  await page.reload();
+  await expect(mode.getByRole('button', { name: '表格', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const table = page.locator('.fin-table');
+  await expect(table.getByRole('columnheader', { name: /FY2013/ })).toHaveCount(1);
+  await expect(table.getByRole('columnheader', { name: /FY2014/ })).toHaveCount(1);
+  await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '季度' }).click();
+  await expect(page).toHaveURL(/symbol=1101\.TW&tf=1W&p=q&view=table$/);
+  await expect(table.locator('thead th').nth(1)).toContainText(/Q[1-4]/);
+  await mode.getByRole('button', { name: '圖表', exact: true }).click();
+  await expect(page).toHaveURL(/symbol=1101\.TW&tf=1W&p=q&view=chart$/);
+});
+
 const stockTabs = (page: Page) => page.getByRole('navigation', { name: '個股頁面' });
 
 test('K線｜財務 keeps the symbol, timeframe and quarterly selection', async ({ page }) => {

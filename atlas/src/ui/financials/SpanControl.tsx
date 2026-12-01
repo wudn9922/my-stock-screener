@@ -1,4 +1,4 @@
-import { spanLabel, spanOptions } from './financialsView';
+import { spanLabel, spanOptions, type ChartSpan } from './financialsView';
 import type { PeriodKind } from '../../fundamentals/FinancialHistory';
 
 /**
@@ -14,12 +14,12 @@ export function SpanControl({
   kind: PeriodKind;
   /** Periods the file holds for this kind. */
   count: number;
-  span: number;
-  onSpan: (span: number) => void;
+  span: ChartSpan;
+  onSpan: (span: ChartSpan) => void;
 }) {
   const options = spanOptions(kind, count);
   const unit = kind === 'annual' ? '年' : '季';
-  const short = count < span;
+  const all = span === 'all';
   return (
     <div className="fin-range">
       <span className="fin-range-label" id="fin-range-label">
@@ -42,8 +42,13 @@ export function SpanControl({
             </button>
           );
         })}
+        {kind === 'annual' && (
+          <button type="button" className={all ? 'active' : ''} aria-pressed={all} onClick={() => onSpan('all')}>
+            全部年份
+          </button>
+        )}
       </div>
-      <span className="fin-range-note">{short ? `共 ${count} ${unit}，已全部顯示` : `共 ${count} ${unit}，顯示近 ${span} ${unit}`}</span>
+      <span className="fin-range-note">{all || count < span ? `共 ${count} ${unit}，已全部顯示` : `共 ${count} ${unit}，顯示近 ${span} ${unit}`}</span>
     </div>
   );
 }
