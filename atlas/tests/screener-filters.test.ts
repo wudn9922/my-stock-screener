@@ -9,7 +9,6 @@ import {
   FILTER_STORAGE_KEY,
   NO_METRICS_REASON,
   NO_GROWTH_REASON,
-  NO_GROWTH_ROWS_REASON,
   VOLUME_PRESETS,
   activeChips,
   amountThresholdOf,
