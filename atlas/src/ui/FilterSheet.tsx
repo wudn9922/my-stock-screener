@@ -61,7 +61,7 @@ export interface FilterSheetProps {
   value: FilterState;
   availability: FilterAvailability;
   /** Rows the draft would show (group rows, text search included). */
-  countFor: (state: FilterState) => number;
+  countFor: (state: FilterState) => number | null;
   growth: GrowthFile | null | undefined;
   growthLoading: boolean;
   monthlyRevenueNotice?: string | null;
@@ -521,7 +521,7 @@ export function FilterSheet(props: FilterSheetProps) {
   useEffect(() => {
     if (open) onNeedGrowth();
   }, [open, onNeedGrowth]);
-  const count = useMemo(() => (open ? props.countFor(draft) : 0), [open, draft, props.countFor]);
+  const count = useMemo(() => (open ? props.countFor(draft) : null), [open, draft, props.countFor]);
   if (!open) return null;
 
   const update = (patch: Partial<FilterState>) => setDraft((previous) => ({ ...previous, ...patch }));
@@ -1161,7 +1161,7 @@ export function FilterSheet(props: FilterSheetProps) {
             重設
           </button>
           <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || amountInvalid || peInvalid || perInvalid || (!!draft.pe && !!availability.pe) || (!!draft.per && !!availability.per)} onClick={() => props.onApply(draft)}>
-            {(wantsGrowth && (growth === undefined || growthLoading)) || (draft.pe && availability.pe) ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
+            {(wantsGrowth && (growth === undefined || growthLoading)) || (draft.pe && availability.pe) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
           </button>
         </footer>
       </div>

@@ -547,19 +547,36 @@ function ScreenerView({
   const peFigures = useScreenerPe(!!filters.pe || sheetOpen, market, groupItems);
   const observationDate = sourceMarketData?.asOf;
   const peRiver = useScreenerPeRiver(!!filters.per || sheetOpen, market);
-  const monthlyRevenue = useMonthlyRevenue(market === 'TW' && (sheetOpen || needsMonthlyRevenue(filters)));
+  const [monthlyRevenueAttempt, setMonthlyRevenueAttempt] = useState(0);
+  const monthlyRevenue = useMonthlyRevenue(market === 'TW' && (sheetOpen || needsMonthlyRevenue(filters)), monthlyRevenueAttempt);
+  // Source-wide loading/failure is not a per-stock missing value: no result can be verified yet.
+  const monthlyRevenueBlocked = market === 'TW' && needsMonthlyRevenue(filters) && !monthlyRevenue;
+  useEffect(() => {
+    if (monthlyRevenueBlocked) setCharts(false);
+  }, [monthlyRevenueBlocked]);
   const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
-  const availability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
+  // Keep the group-wide missing-value reasons for explanations and saved-list safeguards.
+  // On the interactive screener, a valid source still applies the monthly predicates per stock.
+  const sourceAvailability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
+  const availability = useMemo(() => market === 'TW' && monthlyRevenue
+    ? { ...sourceAvailability, mrev: null, mrev3: null }
+    : sourceAvailability, [market, monthlyRevenue, sourceAvailability]);
+  const monthlyMissingReasons = useMemo(() => market === 'TW' && monthlyRevenue ? [
+    filters.mrev ? sourceAvailability.mrev : null,
+    filters.mrev3 != null ? sourceAvailability.mrev3 : null,
+  ].filter((reason): reason is string => !!reason) : [], [market, monthlyRevenue, filters.mrev, filters.mrev3, sourceAvailability]);
   const chips = useMemo(() => activeChips(filters, availability, market, hasFixedMAs), [filters, availability, market, hasFixedMAs]);
   const filtered = useMemo(() => applyFilters(viewItems, filters, context), [viewItems, filters, context]);
   const items = useMemo(
-    () => filterAndSortItems(filtered, query, activeSort, { growth, asOf: observationDate, fixedMAs }),
-    [filtered, query, activeSort, growth, observationDate, fixedMAs],
+    () => monthlyRevenueBlocked ? [] : filterAndSortItems(filtered, query, activeSort, { growth, asOf: observationDate, fixedMAs }),
+    [monthlyRevenueBlocked, filtered, query, activeSort, growth, observationDate, fixedMAs],
   );
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
-    (draft: FilterState) => filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [viewItems, context, query],
+    (draft: FilterState) => market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue
+      ? null
+      : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
+    [market, monthlyRevenue, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({
@@ -648,6 +665,9 @@ function ScreenerView({
   const universePending = !!sourceMarket && !sourceMarketData;
   const groupPending = universePending || (isTrending && !trendingData);
   const appliedCount = chips.filter((chip) => !chip.unavailable).length;
+  const monthlyRevenueStatus = monthlyRevenueBlocked
+    ? (monthlyRevenue === undefined ? '月營收資料載入中…' : '月營收資料無法取得')
+    : null;
   const latestReportDay = [report.reportDate, universeData?.reportDate, sourceMarketData?.asOf].filter((date): date is string => !!date).sort().at(-1);
   // The stock list's data day(s): the same text as the date line under the toolbar.
   const groupDateText = groupDates.length
@@ -660,11 +680,13 @@ function ScreenerView({
   };
   // The list actions (存成自選清單, 匯出 CSV, 連續看圖) sit in a toolbar row on wide screens and in the dock on phones and tablets.
   const toggleSaving = () => {
+    if (monthlyRevenueBlocked) return;
     setSavingList((previous) => !previous);
     setListName(group.name);
   };
   // Public market rows exactly as listed (filters, search and sort applied); nothing personal.
   const exportCsv = () => {
+    if (monthlyRevenueBlocked) return;
     const url = URL.createObjectURL(new Blob([screenerCsv(items)], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -673,16 +695,17 @@ function ScreenerView({
     URL.revokeObjectURL(url);
   };
   const csvTitle = '下載目前列表（已套用篩選與排序）';
-  const showChartToggle = !groupPending && (items.length > 0 || charts);
-  const saveForm = savingList && <form className="save-watchlist" onSubmit={(event) => {
+  const showChartToggle = !groupPending && !monthlyRevenueBlocked && (items.length > 0 || charts);
+  const saveForm = savingList && !monthlyRevenueBlocked && <form className="save-watchlist" onSubmit={(event) => {
     event.preventDefault();
+    if (monthlyRevenueBlocked) return;
     try {
       const list = createWatchlist({ name: listName, market, group: group.key, filters: serializeFilters(filters), maList: group.maList.length ? group.maList.slice(0, 4) : [20, 50, 200],
         ...(isTrending ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
       watchlistStore().save(list); navigate({ page: 'watchlist', list: list.id });
     } catch (error) { setSaveError(error instanceof Error ? error.message : '清單儲存失敗'); }
   }}><input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required /><button type="submit" className="primary-button">儲存並追蹤清單</button></form>;
-  const changes = !isTrending && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
+  const changes = !isTrending && !monthlyRevenueBlocked && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
   const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
@@ -751,12 +774,12 @@ function ScreenerView({
             ))}
           </select>
         </label>
-        <span className="result-count">{filters.pe && peFigures === undefined ? '本益比載入中…' : filters.pe && peFigures === null ? '本益比資料無法取得' : filters.per && peRiver === undefined ? '河流分位載入中…' : filters.per && peRiver === null ? '河流分位資料無法取得' : resultCountText(items, viewItems.length, activeView, hasUnmatched)}</span>
+        <span className="result-count">{monthlyRevenueStatus ?? (filters.pe && peFigures === undefined ? '本益比載入中…' : filters.pe && peFigures === null ? '本益比資料無法取得' : filters.per && peRiver === undefined ? '河流分位載入中…' : filters.per && peRiver === null ? '河流分位資料無法取得' : resultCountText(items, viewItems.length, activeView, hasUnmatched))}</span>
       </div>
       {!compact && <div className="save-watchlist">
-        <button type="button" className="ghost-button" disabled={groupPending} onClick={toggleSaving}>存成自選清單</button>
+        <button type="button" className="ghost-button" disabled={groupPending || monthlyRevenueBlocked} onClick={toggleSaving}>存成自選清單</button>
         <button type="button" className="text-button" onClick={() => navigate({ page: 'watchlist' })}>開啟自選清單</button>
-        <button type="button" className="text-button" disabled={groupPending || !items.length} title={csvTitle} onClick={exportCsv}>匯出 CSV</button>
+        <button type="button" className="text-button" disabled={groupPending || monthlyRevenueBlocked || !items.length} title={csvTitle} onClick={exportCsv}>匯出 CSV</button>
         {saveForm}
         {saveError && <span role="alert">{saveError}</span>}
       </div>}
@@ -787,7 +810,9 @@ function ScreenerView({
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
           <span className="active-filters-count" aria-live="polite">
-            符合 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}
+            {monthlyRevenueBlocked ? '月營收條件尚未驗證' : monthlyMissingReasons.length && filters.keepMissing
+              ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非營收達標）</>
+              : <>符合 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}</>}
           </span>
           {chips.map((chip) => (
             <button
@@ -809,6 +834,14 @@ function ScreenerView({
             </button>
           )}
         </div>
+      )}
+      {((monthlyMissingReasons.length > 0) || (market === 'TW' && !!monthlyRevenue && filters.keepMissing && needsMonthlyRevenue(filters))) && (
+        <p className="screener-date-notice" role="status">
+          {monthlyMissingReasons.length > 0 && `${monthlyMissingReasons.join('；')}。`}
+          {filters.keepMissing
+            ? '「資料不足時保留」已啟用；清單可能包含缺少月營收比較值的股票，並不代表其營收年增率達標。'
+            : '缺少月營收比較值的股票依「資料不足時排除」不列入結果。'}
+        </p>
       )}
       {universeMarketData && (
         <p className="screener-meta" title={universeMarketData.universe}>
@@ -865,6 +898,13 @@ function ScreenerView({
           onRetry={trending ? retryTrending : undefined} />
       ) : universePending ? (
         <UniverseStatus state={universe} market={sourceMarket!} onRetry={retryUniverse} />
+      ) : monthlyRevenueBlocked ? (
+        <PageState
+          kind={monthlyRevenue === undefined ? 'loading' : 'error'}
+          title={monthlyRevenue === undefined ? '載入月營收資料…' : '月營收資料尚未產生或暫時無法取得'}
+          message="月營收條件尚未驗證；請等待資料、重試或移除條件。不會顯示未經篩選的結果。"
+          onRetry={monthlyRevenue === null ? () => setMonthlyRevenueAttempt(attempt => attempt + 1) : undefined}
+        />
       ) : filters.pe && peFigures === undefined ? (
         <PageState kind="loading" title="載入本益比資料…" />
       ) : filters.pe && peFigures === null ? (
@@ -936,10 +976,10 @@ function ScreenerView({
               </button>
             )}
             {/* Reads 存成清單 like the reference; the accessible name stays 存成自選清單 as on wide screens. */}
-            <button type="button" className="screener-dock-save" aria-label="存成自選清單" disabled={groupPending} onClick={toggleSaving}>
+            <button type="button" className="screener-dock-save" aria-label="存成自選清單" disabled={groupPending || monthlyRevenueBlocked} onClick={toggleSaving}>
               存成清單
             </button>
-            <button type="button" className="screener-dock-csv" aria-label="匯出 CSV" disabled={groupPending || !items.length} title={csvTitle} onClick={exportCsv}>
+            <button type="button" className="screener-dock-csv" aria-label="匯出 CSV" disabled={groupPending || monthlyRevenueBlocked || !items.length} title={csvTitle} onClick={exportCsv}>
               CSV
             </button>
           </div>
