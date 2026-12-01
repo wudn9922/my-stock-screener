@@ -505,6 +505,24 @@ describe('fundamental filters on the market lists', () => {
   });
 });
 
+describe('applied growth source safety', () => {
+  it('protects all growth-dependent conditions and saved watchlist baselines on unavailable sources', () => {
+    for (const filter of [
+      'eps:4:10', 'rev:4:10', 'epsy:2:10', 'revy:2:10', 'epss:2',
+      'acc:1', 'accy:1', 'fq:good', 'fqeps:1', 'eps:4:10;eps:1:15',
+    ]) {
+      expect(needsGrowth(state(filter))).toBe(true);
+      const list = createWatchlist({ name: '成長資料保護', market: 'TW', group: 'universe-tw', filters: filter });
+      for (const source of [undefined, null]) {
+        expect(() => evaluateWatchlist(list, TW, source)).toThrow('保留上次清單');
+      }
+    }
+    for (const filter of ['', 'rs:80', 'mrev:3:10', 'vol:100000']) {
+      expect(needsGrowth(state(filter))).toBe(false);
+    }
+  });
+});
+
 describe('1-month relative strength', () => {
   const rows = [
     groupItemSchema.parse({ symbol: 'A', close: 1, changePct: 0, maList: [], maValues: {}, metrics: { rs21: 3 } }),

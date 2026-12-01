@@ -199,13 +199,17 @@ test('US full-market list: growth.json first, the Yahoo quarters only where they
   await expect(fundamentals).not.toContainText('年度累計數相減');
 });
 
-test('a missing growth file blocks only the fundamentals block, the list keeps working', async ({ page }) => {
+test('a missing growth source blocks applied fundamentals, but not an unfiltered list', async ({ page }) => {
   await mockSite(page, { report: buildReport(20), fundamentals: { growth: 'missing' } });
   await page.goto('./?page=screener&group=universe-tw&f=epsy:2:10');
-  await expect(page.locator('.screener-row').first()).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: '基本面資料（財報成長）尚未產生或暫時無法取得' })).toBeVisible();
+  await expect(page.locator('.screener-row')).toHaveCount(0);
   const sheet = await openSheet(page);
   await expect(sheet.getByRole('region', { name: '基本面（EPS／營收成長）' })).toContainText('尚未產生或暫時無法取得');
   await expect(sheet.getByRole('region', { name: '量比' })).toBeVisible();
+  await sheet.getByRole('button', { name: '關閉篩選', exact: true }).click();
+  await page.getByRole('button', { name: /移除條件：EPS 年增/ }).click();
+  await expect(page.locator('.screener-row').first()).toBeVisible();
 });
 
 test('the filter sheet fits the screen: no sideways overflow in the fundamentals block', async ({ page }, info) => {
