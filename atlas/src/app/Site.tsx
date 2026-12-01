@@ -242,11 +242,10 @@ export function Site() {
     (result: SearchResult) => openChart({ symbol: result.symbol, name: result.name }),
     [openChart],
   );
-  // 「K線｜財務」 round trips keep the annual/quarterly choice of the financials page. It is remembered here
-  // (the chart URL stays as it was); the financials URL itself carries `p`.
-  const periodMemory = useRef<'q' | 'a' | undefined>(undefined);
+  // 「K線｜財務」 round trips keep the financials display choices without adding them to the chart URL.
+  const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view'>>({});
   useEffect(() => {
-    if (route.page === 'financials') periodMemory.current = route.p;
+    if (route.page === 'financials') financialsMemory.current = { p: route.p, view: route.view };
   }, [route]);
   const onChartState = useCallback(
     (symbol: string, tf: Timeframe) => {
@@ -256,7 +255,7 @@ export function Site() {
   );
   const openFinancials = useCallback(
     (symbol: string, tf?: Timeframe) =>
-      navigateStock({ page: 'financials', symbol, ...(tf ? { tf } : {}), ...(periodMemory.current ? { p: periodMemory.current } : {}) }),
+      navigateStock({ page: 'financials', symbol, tf, ...financialsMemory.current }),
     [navigateStock],
   );
   // Previous/next in the list: same timeframe, same K線／價量／研究 view (or the financials page); the entry is
@@ -264,7 +263,7 @@ export function Site() {
   const stepList = useCallback((item: ChartListItem) => {
     const state = listState(window.history.state);
     if (route.page === 'financials')
-      navigate({ page: 'financials', symbol: item.symbol, ...(route.tf ? { tf: route.tf } : {}), ...(route.p ? { p: route.p } : {}) }, { replace: true, state });
+      navigate({ ...route, symbol: item.symbol }, { replace: true, state });
     else {
       pendingView.current = stockView;
       navigate({ page: 'chart', symbol: item.symbol, ...(route.page === 'chart' && route.tf ? { tf: route.tf } : {}) }, { replace: true, state });
@@ -426,7 +425,7 @@ export function Site() {
           <RouteBoundary key={route.page}>
             {listNav}
             <Suspense fallback={pageFallback}>
-              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf}
+              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view}
                 onExit={chartBack}
                 onStockView={(view) => { pendingView.current = view; setStockView(view); }} />
             </Suspense>

@@ -37,6 +37,7 @@ import { toneClass } from '../format';
 
 /** Default bars per chart: annual 10 years, quarterly five years (the table shows every period). */
 export const CHART_PERIODS: Record<PeriodKind, number> = { annual: 10, quarterly: 20 };
+export type ChartSpan = number | 'all';
 /** Range choices offered on the charts: years for annual, quarters for quarterly. */
 export const SPAN_OPTIONS: Record<PeriodKind, readonly number[]> = { annual: [5, 10, 15], quarterly: [12, 20, 40, 60] };
 
@@ -92,14 +93,14 @@ export interface FinancialsView {
 export function buildView(
   history: FinancialHistory,
   kind: PeriodKind,
-  span: number = CHART_PERIODS[kind],
+  span: ChartSpan = CHART_PERIODS[kind],
   epsBasis: EpsDisplayBasis = 'restated',
 ): FinancialsView {
   const ctx = contextOf(history, kind, epsBasis);
   const labels = periodLabels(history, kind);
   const ends = ctx.series.end;
   const count = ends.length;
-  const window = windowIndices(count, span);
+  const window = windowIndices(count, span === 'all' ? count : span);
   const quarters = labels.map((label) => label.fq);
   const metrics = {} as Record<MetricId, MetricView>;
   for (const group of METRIC_GROUPS)

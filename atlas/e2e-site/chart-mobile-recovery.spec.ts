@@ -76,7 +76,7 @@ test('a slow timeframe lookup cannot restore the previous stock after a search',
   }
 });
 
-for (const height of [740, 400]) test(`signed-out 340x${height} intraday chart recovers to daily with one click`, async ({ page, isMobile }, info) => {
+for (const height of [740, 400, 234]) test(`signed-out 340x${height} intraday chart recovers to daily with one click`, async ({ page, isMobile }, info) => {
   await page.setViewportSize({ width: 340, height });
   const requests = await signedOutChart(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=5m');
