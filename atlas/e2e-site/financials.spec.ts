@@ -403,7 +403,7 @@ test('Taiwan annual charts can show all years and a shared table URL survives re
   await expect(revenue.locator('.fin-bar')).toHaveCount(JSON.parse(tcc).annual.end.length);
   await expect(revenue.getByRole('button', { name: /FY2013 營收/ })).toHaveCount(1);
   await expect(revenue.getByRole('button', { name: /FY2014 營收/ })).toHaveCount(1);
-  await expect(page.locator('.fin-range .fin-range-note')).toContainText('已全部顯示');
+  await expect(page.getByText(/^共 \d+ 年，已全部顯示$/)).toBeVisible();
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 
   const mode = page.getByRole('group', { name: '顯示方式' });
