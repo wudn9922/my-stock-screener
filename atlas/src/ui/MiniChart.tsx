@@ -21,6 +21,7 @@ import { sma } from '../indicators/MovingAverage';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
 import './mini-chart-controls.css';
 import { miniChartStart } from './miniChartRange';
+import { useChartHistoryLoad } from '../market-data/useChartHistoryLoad';
 import { usePageActive } from '../app/pageActivity';
 import { isMarketLoginRequired, isMarketQuotaError } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
@@ -91,6 +92,8 @@ export function MiniChart({
   const { ref, near, visible } = useNearViewport<HTMLDivElement>();
   // A hidden kept page takes no part in the live refresh.
   const pageActive = usePageActive();
+  const loadHistory = useChartHistoryLoad(pageActive && visible);
+  const [attempt, setAttempt] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const viewRef = useRef<{ symbol: string; range: LogicalRange | null } | null>(null);
@@ -129,16 +132,13 @@ export function MiniChart({
   };
   useEffect(() => {
     if (!near) return;
-    let live = true;
     recentRef.current = null; barsRef.current = null; archivedThrough.current = undefined;
     splitPending.current = false; setSourceNote('');
     setBars(null); setBlocked(null);
-    setStatus('loading');
-    statusRef.current?.('loading', null);
     // Long configured MAs need historical warm-up; the visible chart still starts at six months.
-    (Math.max(0, ...maPeriods) > 126 || (interactive && initialMonths !== 6) ? getDailyBarResult(symbol) : getWatchlistDailyResult(symbol))
-      .then((result) => {
-        if (!live) return;
+    return loadHistory(
+      () => Math.max(0, ...maPeriods) > 126 || (interactive && initialMonths !== 6) ? getDailyBarResult(symbol) : getWatchlistDailyResult(symbol),
+      (result) => {
         archivedThrough.current = result.archive?.lastDate;
         const recent = recentRef.current;
         const merged = result.archive && recent ? mergeArchiveDaily(result.bars, recent.bars, symbol, result.archive.lastDate) : null;
@@ -148,17 +148,15 @@ export function MiniChart({
         if (merged?.splitMismatch) replaceSplitHistory();
         setStatus(next.length ? 'ready' : 'error');
         statusRef.current?.(next.length ? 'ready' : 'error', next);
-      })
-      .catch((error: unknown) => {
-        if (!live) return;
+      },
+      (error) => {
         setBlocked(isMarketLoginRequired(error) ? { login: true } : isMarketQuotaError(error) ? { message: error.message } : null);
         setStatus('error');
         statusRef.current?.('error', null);
-      });
-    return () => {
-      live = false;
-    };
-  }, [near, symbol, maKey, interactive, initialMonths]);
+      },
+      () => { setStatus('loading'); statusRef.current?.('loading', null); },
+    );
+  }, [near, symbol, maKey, interactive, initialMonths, attempt, loadHistory]);
   useEffect(() => {
     if (!visible || !pageActive) return;
     return liveQuotes().subscribe(symbol, value => {
@@ -302,7 +300,10 @@ export function MiniChart({
       ) : status === 'error' && blocked && 'login' in blocked ? (
         <div className="mini-chart-login"><MarketLoginPrompt compact /></div>
       ) : status === 'error' ? (
-        <span className="mini-chart-empty">{blocked && 'message' in blocked ? blocked.message : '暫無圖表資料'}</span>
+        <span className="mini-chart-empty">
+          {blocked && 'message' in blocked ? blocked.message : '暫無圖表資料'}
+          {!blocked && <button type="button" className="text-button" onClick={() => setAttempt(value => value + 1)}>重試</button>}
+        </span>
       ) : (
         <span className="skeleton mini-chart-skeleton" aria-hidden="true" />
       )}

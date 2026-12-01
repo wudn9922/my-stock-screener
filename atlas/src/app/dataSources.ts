@@ -58,7 +58,12 @@ export function getWatchlistDailyResult(symbol: string): Promise<BarResult> {
   if (!request) {
     request = (async () => {
       let archived: BarResult | null = null;
-      try { if (!worldAssetFor(symbol)) archived = await klineArchive().getDaily(symbol, sixMonthRange()); } catch { /* old provider remains the fallback */ }
+      try {
+        if (!worldAssetFor(symbol)) archived = await klineArchive().getDaily(symbol, sixMonthRange());
+      } catch (error) {
+        // Leaving the page canceled the archive read. Keep it retryable on return.
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+      }
       if (archived?.archive?.incomplete) archived = null;
       const result = archived ?? await getLegacyDailyResult(symbol);
       const bars = result.bars.slice(-126);
