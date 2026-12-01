@@ -1,10 +1,14 @@
 from collections import defaultdict
 from datetime import date
+from io import BytesIO
 import json
 from pathlib import Path
+import socket
+import ssl
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 from scripts import build_warrants as w
 
@@ -33,6 +37,14 @@ ISSUES = {
               "LatestExercisePrice": "250", "Latest ExerciseRatio": "0.02"},
 }
 ISSUER = "元大證券股份有限公司"
+ISSUER_SELECTOR_URL = f"{w.MOPS}/t110sb02"
+ISSUER_SELECTOR = f'<select name="co_id"><option value="9800">{ISSUER}</option></select>'.encode()
+
+
+def tls_alert(reason):
+    exc = ssl.SSLError(ssl.SSL_ERROR_SSL, reason)
+    exc.reason = reason
+    return URLError(exc)
 
 
 class WarrantTests(unittest.TestCase):
@@ -114,6 +126,44 @@ class WarrantTests(unittest.TestCase):
             with self.subTest(code=code), self.assertRaises(ValueError):
                 w.parse_issuer_options(raw, code, "1")
 
+    def test_issuer_selector_retries_only_the_same_get_after_transport_error(self):
+        for exc in (tls_alert("SSLV3_ALERT_HANDSHAKE_FAILURE"), TimeoutError(),
+                    URLError(ConnectionResetError()), URLError(socket.gaierror(socket.EAI_AGAIN, "temporary"))):
+            with self.subTest(exc=exc):
+                opener = Mock()
+                opener.open.side_effect = [exc, BytesIO(ISSUER_SELECTOR)]
+                with patch.object(w, "build_opener", return_value=opener), patch.object(w, "sleep") as wait:
+                    self.assertEqual(w.fetch_issuer_names(), {"9800": ISSUER})
+                self.assertEqual([(args[0].get_method(), args[0].full_url) for args, _ in opener.open.call_args_list],
+                                 [("GET", ISSUER_SELECTOR_URL)] * 2)
+                wait.assert_called_once_with(10)
+
+    def test_issuer_selector_stops_after_one_retry(self):
+        with patch.object(w, "fetch", side_effect=TimeoutError) as fetch, patch.object(w, "sleep") as wait:
+            with self.assertRaises(TimeoutError):
+                w.fetch_issuer_names()
+        self.assertEqual(fetch.call_count, 2)
+        wait.assert_called_once_with(10)
+
+    def test_issuer_selector_never_retries_http_cert_or_invalid_body(self):
+        outcomes = [
+            (HTTPError(ISSUER_SELECTOR_URL, 503, "unavailable", {}, None), HTTPError),
+            (URLError(ssl.SSLCertVerificationError("certificate verify failed")), URLError),
+            (tls_alert("WRONG_VERSION_NUMBER"), URLError),
+            (BytesIO(b""), ValueError),
+            (BytesIO(b"x" * 1_000_001), ValueError),
+            (BytesIO(b"<html>FOR SECURITY REASONS</html>"), ValueError),
+        ]
+        for response, error in outcomes:
+            with self.subTest(response=response):
+                opener = Mock()
+                opener.open.side_effect = [response]
+                with patch.object(w, "build_opener", return_value=opener), patch.object(w, "sleep") as wait:
+                    with self.assertRaises(error):
+                        w.fetch_issuer_names()
+                opener.open.assert_called_once()
+                wait.assert_not_called()
+
     def test_mops_detail_uses_issuer_and_not_the_appointed_broker(self):
         body = f"""<table><tr><td>權證代號</td><td>066186</td></tr>
           <tr><td>申請機構名稱</td><td>{ISSUER}</td></tr>
@@ -147,7 +197,6 @@ class WarrantTests(unittest.TestCase):
             self.assertEqual([p.name for p in target.iterdir()], ["3526.TWO.json"])
 
     def test_rejects_oversized_upstream_body(self):
-        from io import BytesIO
         opener = type("Opener", (), {"open": lambda _self, *_args, **_kwargs: BytesIO(b"123")})()
         with patch.object(w, "build_opener", return_value=opener), self.assertRaises(ValueError):
             w.fetch(w.MASTERS["TWSE"], max_bytes=2)

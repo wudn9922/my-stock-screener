@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from scripts.build_tw_monthly_revenue import build, run, SOURCES
+from scripts.build_tw_monthly_revenue import build, run, MAX_SAFE_INTEGER, SOURCES
 from scripts.output_guard import OutputRejected
 
 
@@ -63,7 +63,10 @@ def test_threshold_inclusive_and_preserve_unreported_stock():
         build(exact, full, now=NOW)
 
 
-@pytest.mark.parametrize("failure", ["anchor", "empty", "duplicate", "negative", "nan", "month", "regress"])
+@pytest.mark.parametrize("failure", [
+    "anchor", "empty", "duplicate", "duplicate_malformed", "nan", "multiple_malformed",
+    "all_malformed", "invalid_symbol", "month", "regress",
+])
 def test_rejected_publication_preserves_bytes(tmp_path, failure):
     output = tmp_path / "monthly.json"
     old = build(sources(), now=NOW)
@@ -76,8 +79,17 @@ def test_rejected_publication_preserves_bytes(tmp_path, failure):
         new["TWO"] = []
     elif failure == "duplicate":
         new["TW"].append(new["TW"][0])
-    elif failure in {"negative", "nan"}:
-        new["TW"][0]["營業收入-當月營收"] = "-1" if failure == "negative" else "NaN"
+    elif failure == "duplicate_malformed":
+        new["TW"][2] = row("3000", revenue="bad")
+        new["TW"].append(row("3000"))
+    elif failure == "nan":
+        new["TW"][0] = row("2330", revenue="NaN")
+    elif failure == "multiple_malformed":
+        new["TW"][2:4] = [row("3000", revenue="bad"), row("3001", prior="bad")]
+    elif failure == "all_malformed":
+        new["TWO"] = [row("6488", revenue="bad")]
+    elif failure == "invalid_symbol":
+        new["TW"][2] = row("bad", revenue="bad")
     elif failure == "month":
         new["TWO"][0]["資料年月"] = "11513"
     elif failure == "regress":
@@ -95,6 +107,68 @@ def test_zero_revenue_is_not_missing():
     assert last["revenue"] == 0
     assert last["yoy"] is None
     assert last["mom"] == -100
+
+
+def test_official_signed_revenue_round_trips_through_workflow_output(tmp_path):
+    data = sources()
+    # Official 6901 October 2026 amounts; September/August comparison data below is synthetic.
+    data["TW"].extend([
+        row("6901", revenue="-689729", prior="341457", year="-125906"),
+        row("6901", "11509", revenue="341457", prior="-1,000", year="100"),
+    ])
+    august = sources("11508")
+    august["TW"].append(row("6901", "11508", revenue="-1000", year="100"))
+    output = tmp_path / "monthly.json"
+    output.write_text(json.dumps(build(august, now=NOW)), encoding="utf-8")
+
+    def fetch(url):
+        return data[next(k for k, v in SOURCES.items() if v == url)]
+
+    item = run(output, fetch=fetch)["items"]["6901.TW"]
+    assert item["rows"][-1] == {
+        "month": "2026-10", "revenue": -689729000, "priorMonthRevenue": 341457000,
+        "priorYearRevenue": -125906000, "reported": True, "mom": -301.995859, "yoy": None,
+    }
+    assert item["rows"][-2]["priorMonthRevenue"] == -1000000
+    assert item["rows"][-2]["mom"] is None
+    assert item["yoy3"] is None  # non-positive sum of prior-year comparisons
+    assert next(r for r in item["rows"] if r["month"] == "2025-10")["revenue"] == -125906000
+    assert json.loads(output.read_text(encoding="utf-8"))["items"]["6901.TW"] == item
+    assert run(output, fetch=fetch)["items"]["6901.TW"] == item
+
+
+def test_single_malformed_nonanchor_keeps_last_good_values_and_is_logged(capsys):
+    original = build(sources(), now=NOW)
+    data = sources()
+    data["TW"][2] = row("3000", year="1,2")
+    result = build(data, original, now=NOW)
+    assert result["items"]["3000.TW"] == original["items"]["3000.TW"]
+    assert result["coverageByMarket"]["TW"]["reported"] == 19
+    log = capsys.readouterr().err
+    assert "excluding 1/20 malformed rows" in log
+    assert "3000.TW 2026-10 (營業收入-去年當月營收)" in log
+    assert "3000.TW" not in build(data, now=NOW)["items"]
+
+
+@pytest.mark.parametrize("sign", ["", "-"])
+def test_source_amount_safe_integer_limits(sign):
+    data = sources()
+    data["TW"][0] = row("2330", revenue=sign + str(MAX_SAFE_INTEGER // 1000))
+    result = build(data, now=NOW)
+    assert abs(result["items"]["2330.TW"]["rows"][-1]["revenue"]) <= MAX_SAFE_INTEGER
+    data["TW"][0] = row("2330", revenue=sign + str(MAX_SAFE_INTEGER // 1000 + 1))
+    with pytest.raises(OutputRejected, match="safe integer"):
+        build(data, now=NOW)
+
+
+@pytest.mark.parametrize("key", ["revenue", "priorMonthRevenue", "priorYearRevenue"])
+@pytest.mark.parametrize("value", [-MAX_SAFE_INTEGER - 1, MAX_SAFE_INTEGER + 1, True, 1.5])
+def test_previous_snapshot_rejects_unsafe_amounts(key, value):
+    data = sources()
+    old = build(data, now=NOW)
+    old["items"]["2330.TW"]["rows"][-1][key] = value
+    with pytest.raises(OutputRejected, match="invalid comparison|invalid previous revenue"):
+        build(data, old, now=NOW)
 
 
 def test_rollover_partial_mixed_growing_and_shrink(capsys):
