@@ -2,7 +2,7 @@ import { userStorage } from '../auth/storage';
 import type { StockView } from '../ui/StockTabs';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { PageProps } from './pageProps';
-import type { FinancialsDisplayMode } from '../app/routes';
+import type { FinancialStatement, FinancialsDisplayMode } from '../app/routes';
 import { PageState, Skeleton } from '../ui/PageState';
 import { emptySeries, financialsKey, loadFinancials, type FinancialsLoadResult, type PeriodKind } from '../fundamentals/FinancialHistory';
 import { METRIC_GROUPS, type MetricGroupId, type MetricId } from '../fundamentals/financialMetrics';
@@ -21,6 +21,7 @@ import { SpanControl } from '../ui/financials/SpanControl';
 import { EpsBasisToggle, readEpsBasis, writeEpsBasis } from '../ui/financials/EpsBasisToggle';
 import { hasEpsRestatement, restatedEpsLabel, twSplitNote, type EpsDisplayBasis } from '../fundamentals/epsBasis';
 import { StatementTable } from '../ui/financials/StatementTable';
+import type { StatementId } from '../fundamentals/financialStatements';
 import { PeRiverCard } from '../ui/financials/PeRiverCard';
 import { ConservativePeCard } from '../ui/financials/ConservativePeCard';
 import { SummaryChips } from '../ui/financials/SummaryChips';
@@ -44,6 +45,8 @@ export interface FinancialsPageProps extends PageProps {
   p?: 'q' | 'a';
   /** Explicit display mode for shared links and reloads. */
   view?: FinancialsDisplayMode;
+  /** Explicit statement selection for shared table links and reloads. */
+  statement?: FinancialStatement;
   /** Chart timeframe the 「K線」 tab returns to (`?tf=`). */
   tf?: Timeframe;
   /** Handles the stock header's back button. */
@@ -99,7 +102,7 @@ function cardNote(group: MetricGroupId, issues: readonly string[], foreignReport
   return null;
 }
 
-export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, onExit, onStockView }: FinancialsPageProps) {
+export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onStockView }: FinancialsPageProps) {
   const isTaiwanSymbol = !!symbol && (TAIWAN_SYMBOL_REGEX.test(symbol) || /^\d{4,6}[A-Z]?$/.test(symbol));
   const key = financialsKey(symbol);
   const showQuarterly = key !== null || isTaiwanSymbol;
@@ -107,8 +110,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const [preferredMode, setPreferredMode] = useState(readMode);
   const mode = routeView ?? preferredMode;
   const navigateWithView = useCallback<PageProps['navigate']>((next, options) => {
-    navigate(next.page === 'financials' && routeView ? { view: routeView, ...next } : next, options);
-  }, [navigate, routeView]);
+    navigate(next.page === 'financials' ? { ...(routeView ? { view: routeView } : {}), ...(routeStatement ? { statement: routeStatement } : {}), ...next } : next, options);
+  }, [navigate, routeView, routeStatement]);
   const [loaded, setLoaded] = useState<{ symbol: string; result: FinancialsLoadResult } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [directoryName, setDirectoryName] = useState<{ symbol: string; name: string } | null>(null);
@@ -224,6 +227,9 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     setPreferredMode(next);
     writeMode(next);
   };
+  const onStatement = (next: StatementId) => {
+    navigateWithView({ page: 'financials', symbol, p, tf, statement: next === 'income' ? undefined : next }, { replace: true });
+  };
   // Changing the stock keeps the period type but not the chart timeframe, which belonged to the previous symbol.
   const onSymbol = (picked: SearchResult) => navigateWithView({
     page: 'financials',
@@ -288,7 +294,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           />
         )}
         {mode === 'table' ? (
-          <StatementTable history={displayHistory} view={view} epsBasis={epsBasis} />
+          <StatementTable history={displayHistory} view={view} epsBasis={epsBasis} statement={routeStatement} onStatement={onStatement} />
         ) : (
           <>
             <SpanControl

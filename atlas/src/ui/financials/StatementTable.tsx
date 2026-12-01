@@ -44,8 +44,9 @@ const writeShowYoy = (show: boolean) => {
 const adjustedTitle = (result: MetricResult): string | undefined =>
   result.basis === 'restated' || (result.comparable != null && result.comparable !== result.value) ? result.notes.join('；') : undefined;
 
-export function StatementTable({ history, view, epsBasis = 'restated' }: { history: FinancialHistory; view: FinancialsView; epsBasis?: EpsDisplayBasis }) {
-  const [statement, setStatement] = useState<StatementId>('income');
+export function StatementTable({ history, view, epsBasis = 'restated', statement: controlledStatement, onStatement }: { history: FinancialHistory; view: FinancialsView; epsBasis?: EpsDisplayBasis; statement?: StatementId; onStatement?: (statement: StatementId) => void }) {
+  const [localStatement, setLocalStatement] = useState<StatementId>('income');
+  const statement = controlledStatement ?? localStatement;
   const [showYoy, setShowYoy] = useState<boolean>(readShowYoy);
   const [hasOverflow, setHasOverflow] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -83,7 +84,10 @@ export function StatementTable({ history, view, epsBasis = 'restated' }: { histo
               type="button"
               className={tab.id === statement ? 'active' : ''}
               aria-pressed={tab.id === statement}
-              onClick={() => setStatement(tab.id)}
+              onClick={() => {
+                if (onStatement) onStatement(tab.id);
+                else setLocalStatement(tab.id);
+              }}
             >
               {tab.label}
             </button>

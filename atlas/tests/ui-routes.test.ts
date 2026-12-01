@@ -42,13 +42,15 @@ describe('site routes', () => {
     expect(parseRoute('?symbol=2330.TW&tf=1D').rewrite).toBe(true);
   });
 
-  it('round-trips a financial statement display mode with the period and return timeframe', () => {
-    const view = { page: 'financials', symbol: '1101.TW', tf: '1W', p: 'a', view: 'table' } as const;
-    const url = '?page=financials&symbol=1101.TW&tf=1W&p=a&view=table';
+  it('round-trips financial table choices with the period and return timeframe', () => {
+    const view = { page: 'financials', symbol: '1101.TW', tf: '1W', p: 'a', view: 'table', statement: 'cashflow' } as const;
+    const url = '?page=financials&symbol=1101.TW&tf=1W&p=a&view=table&statement=cashflow';
     expect(serializeRoute(view)).toBe(url);
     expect(parseRoute(url)).toEqual({ route: view, rewrite: false });
     expect(route('?page=financials&symbol=1101.TW&view=chart')).toEqual({ page: 'financials', symbol: '1101.TW', view: 'chart' });
     expect(route('?page=financials&symbol=1101.TW&view=other')).toEqual({ page: 'financials', symbol: '1101.TW' });
+    expect(route('?page=financials&symbol=1101.TW&statement=income')).toEqual({ page: 'financials', symbol: '1101.TW' });
+    expect(route('?page=financials&symbol=1101.TW&statement=other')).toEqual({ page: 'financials', symbol: '1101.TW' });
   });
 
   it('unwraps LINE LIFF liff.state (path + query, encoded once or twice)', () => {
