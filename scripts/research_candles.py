@@ -4,7 +4,7 @@ Futures are Yahoo's provider-stitched front contracts, not spot/back-adjusted co
 contracts. Never synthesize OHLC from statistical single-price observations.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import csv
 import hashlib
 import io
@@ -53,10 +53,8 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
                      and not (period.get("start", float("inf")) <= ts and clock.timestamp() < period.get("end", 0))]
         data = item["indicators"]["quote"][0]
         rows, excluded = {}, 0
-        for i, ts in enumerate(item["timestamp"]):
-            day = datetime.fromtimestamp(ts, zone).date()
-            if day >= today or (period.get("start", float("inf")) <= ts and clock.timestamp() < period.get("end", 0)):
-                continue  # forming session excluded; date is the source's calendar date
+        for i in completed:
+            day = datetime.fromtimestamp(item["timestamp"][i], zone).date()
             if day.isoformat() in excluded_dates:
                 continue
             values = [data[k][i] for k in ("open", "high", "low", "close")]
@@ -90,7 +88,10 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
             rows[day.isoformat()] = [day.isoformat(), o, h, l, c, volume]
         if not rows:
             raise SourceError("No completed daily OHLC observations")
-        return [rows[d] for d in sorted(rows)], dict(info, excludedInvalidOHLC=excluded)
+        latest_completed = max(datetime.fromtimestamp(item["timestamp"][i], zone).date() for i in completed)
+        return [rows[d] for d in sorted(rows)], dict(
+            info, excludedInvalidOHLC=excluded, latestCompletedDate=latest_completed.isoformat()
+        )
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise SourceError("World OHLC response schema changed") from exc
 
@@ -156,7 +157,8 @@ def save_csv(path, rows, now=None, zone="America/New_York", source_url=None):
         temp.unlink(missing_ok=True)
 
 
-def build_world_candles(out, data_dir=None, http=None):
+def build_world_candles(out, data_dir=None, http=None, now=None):
+    clock = now or datetime.now(timezone.utc)
     out = Path(out)
     data_dir = Path(data_dir or ROOT / "data" / "world")
     previous = read(out, {})
@@ -169,7 +171,7 @@ def build_world_candles(out, data_dir=None, http=None):
         try:
             if blocked is not None:
                 raise blocked
-            fresh, info = parse_ohlc(http.json(url), ticker, refetch=lambda: http.json(url))
+            fresh, info = parse_ohlc(http.json(url), ticker, now=clock, refetch=lambda: http.json(url))
             kind = "forex" if identity.startswith("FX-") else "futures"
             if info.get("instrumentType") != (
                 "CURRENCY" if kind == "forex" else "FUTURE"
@@ -181,7 +183,7 @@ def build_world_candles(out, data_dir=None, http=None):
             rows = {r[0]: r for r in read_csv(path)}
             rows.update({r[0]: r for r in fresh})
             rows = [rows[d] for d in sorted(rows)]
-            save_csv(path, rows)
+            save_csv(path, rows, now=clock, zone=info["exchangeTimezoneName"])
             # Build the snapshot from the permanent record itself, so a bar the record
             # deferred (unfinished session) can never appear in the chart snapshot.
             rows = read_csv(path)
@@ -189,17 +191,28 @@ def build_world_candles(out, data_dir=None, http=None):
             excluded_dates = kline.quarantined_dates(identity)
             usable = [r for r in rows if r[0] not in excluded_dates
                       and not kline.violation(dict(zip(FIELDS[1:], r[1:])))
-                      and kline.session_complete(r[0], identity, zone=info["exchangeTimezoneName"])]
+                      and kline.session_complete(r[0], identity, now=clock, zone=info["exchangeTimezoneName"])]
             if not usable:
                 raise SourceError("No usable, completed world candles")
             candle = dict(version=1, symbol=identity, interval="1D", fields=FIELDS, bars=usable)
             write(out.parent / relative, candle)
             body = (out.parent / relative).read_bytes()
+            asof = usable[-1][0]
+            local_today = clock.astimezone(ZoneInfo(info["exchangeTimezoneName"])).date()
+            reason = None
+            if fresh[-1][0] < info["latestCompletedDate"]:
+                reason = f'{info["latestCompletedDate"]} 的來源日線未通過驗證，顯示最後有效報價。'
+            elif fresh[-1][0] < asof:
+                reason = "來源回傳較早的日線，保留已驗證的報價。"
+            elif (local_today - date.fromisoformat(asof)).days > 10:
+                reason = "最近有效日線已超過十天。"
             assets[key] = dict(
                 meta(
                     "Yahoo Finance daily OHLC",
                     "https://finance.yahoo.com/quote/" + quote(ticker, safe=""),
-                    usable[-1][0],
+                    asof,
+                    status="stale" if reason else "ok",
+                    reason=reason,
                     fetched=stamp(),
                 ),
                 name=name,
@@ -234,9 +247,10 @@ def build_world_candles(out, data_dir=None, http=None):
                 blocked = exc
             print(key, str(exc), flush=True)
             # Preserve previously validated candle snapshots and their real dates.
-            assets[key] = retain(old, "Yahoo Finance daily OHLC", url, exc)
+            last_good = old if old and old.get("asOf") and old.get("latest") is not None else None
+            assets[key] = retain(last_good, "Yahoo Finance daily OHLC", url, exc)
     from research_crypto import build_btc_usdt
-    assets["btcusdt"] = build_btc_usdt(out, data_dir, http, previous.get("series", {}).get("btcusdt"))
+    assets["btcusdt"] = build_btc_usdt(out, data_dir, http, previous.get("series", {}).get("btcusdt"), now=clock)
     write(
         out,
         dict(

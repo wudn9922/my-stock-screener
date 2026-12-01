@@ -321,6 +321,16 @@ class StablePublication(unittest.TestCase):
         self.assertEqual(
             [v["cron"] for v in trigger["schedule"]], ["23 11 * * 1-5", "23 5 * * 2-6"]
         )
+        # Execute the read-only plan for each configured window, without running any collector.
+        import json
+        for schedule in trigger["schedule"]:
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "outputs"
+                subprocess.run(["bash", "-eu", "-c", wf["jobs"]["plan"]["steps"][0]["run"]],
+                               env={**os.environ, "GITHUB_OUTPUT": str(output), "SCHEDULE": schedule["cron"]},
+                               check=True)
+                plan = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertIn("world", json.loads(plan["modules"]), schedule["cron"])
         self.assertEqual(wf["permissions"], {"contents": "read"})
         self.assertEqual(
             [
