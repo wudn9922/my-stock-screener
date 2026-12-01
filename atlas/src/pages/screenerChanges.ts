@@ -11,6 +11,7 @@ import {
   applyFilters,
   EMPTY_FILTERS,
   filterAvailability,
+  growthQualityAvailability,
   type FilterContext,
   type FilterState,
   type FilterChip,
@@ -80,17 +81,26 @@ export function compareScreenerResults(
   filters: FilterState,
 ) {
   const chips = activeChips(filters, undefined, next.context.market).filter((chip) => chip.id !== "turn");
-  const unavailable = [previous, next].flatMap((side) =>
-    activeChips(filters, filterAvailability(side.items, side.context), side.context.market)
+  const sides = [previous, next].map((side) => ({
+    ...side,
+    observed: side.items.filter(
+      (item) => item.status !== "failed" && item.asOf === side.context.asOf,
+    ),
+  }));
+  const unavailable = sides.flatMap((side) => {
+    const availability = filterAvailability(side.items, side.context);
+    // Keep the existing conservative check for numeric historical comparisons;
+    // quality exclusions use the same source/unknown policy as the core evaluator.
+    if (filters.fq || filters.fqeps)
+      Object.assign(availability, growthQualityAvailability(side.observed, side.context));
+    return activeChips(filters, availability, side.context.market)
       .filter((chip) => chip.id !== "turn" && chip.unavailable)
-      .map((chip) => `${chip.label}：${chip.unavailable}`),
-  );
+      .map((chip) => `${chip.label}：${chip.unavailable}`);
+  });
   if (unavailable.length)
     return { error: [...new Set(unavailable)].join("；"), rows: [] };
-  const sets = [previous, next].map((side) => {
-    const observed = side.items.filter(
-      (item) => item.status !== "failed" && item.asOf === side.context.asOf,
-    );
+  const sets = sides.map((side) => {
+    const observed = side.observed;
     return {
       items: new Map(side.items.map((item) => [item.symbol, item])),
       observed: new Set(observed.map((item) => item.symbol)),

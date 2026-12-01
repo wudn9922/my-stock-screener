@@ -4,14 +4,20 @@ import { buildReport, mockSite } from './mocks';
 const groupUrl = './?page=screener&group=tw_g1';
 const filteredUrl = `${groupUrl}&f=eps:4:10;rev:4:10`;
 const fields = ['symbol', 'lv', 'src', 'qEnd', 'yEnd', 'epsQ', 'revQ', 'epsY', 'revY', 'tQ', 'tY', 'srcY', 'dQ', 'gQ'];
-const growth = {
-  version: 1, generatedAt: '2026-11-01T00:00:00Z', source: 'MOPS test fixture', fields,
-  rows: [
+type GrowthFixtureRow = [
+  symbol: string, quality: 'good' | 'partial' | 'limited' | null, source: string,
+  quarterEnd: string, yearEnd: string,
+  epsQ: (number | null)[], revQ: (number | null)[], epsY: (number | null)[], revY: (number | null)[],
+  turnQ: number, turnY: number, yearSource: string, derivedQ: number, excludedEpsQ: number,
+];
+const growthRows: GrowthFixtureRow[] = [
     ['2330.TW', 'good', 'mops', '2026-09-30', '2025-12-31',
       [25, 20, 15, 10], [20, 18, 16, 12], [30, 20, 10], [22, 18, 11], 0, 0, 'mops', 0, 0],
     ['1101.TW', 'limited', 'mops', '2026-09-30', '2025-12-31',
       [-15, -10, -5, 0], [-5, -4, -3, -2], [-15, -10, -5], [-5, -4, -3], 0, 0, 'mops', 0, 1],
-  ],
+];
+const growth = {
+  version: 1, generatedAt: '2026-11-01T00:00:00Z', source: 'MOPS test fixture', fields, rows: growthRows,
 };
 
 async function setup(page: Page) {
@@ -197,7 +203,7 @@ test('[GROWTH-FAILSAFE] US Yahoo-only quarters must not validate absent annual E
 test('[GROWTH-FAILSAFE] TW valid year data with all-null quarterly comparisons respects exclude/keep and stacked gates', async ({ page }) => {
   await setup(page);
   const noQuarterly = { ...growth, rows: growth.rows.map(row => {
-    const next = [...row];
+    const next: GrowthFixtureRow = [...row];
     next[5] = [null, null, null, null]; // epsQ field is present, but no stock has a comparable quarter
     next[6] = [null, null, null, null]; // revQ likewise; annual EPS/revenue remain valid
     next[9] = 0; // No turnaround proxy for an unknown EPS YoY
@@ -234,4 +240,25 @@ test('[GROWTH-FAILSAFE] TW valid year data with all-null quarterly comparisons r
     await expect(page.locator('.result-count')).toHaveText('1 / 2 檔');
     await expect(page.getByRole('group', { name: '已套用的篩選條件' })).not.toContainText('未套用');
   }
+});
+
+test('[GROWTH-FAILSAFE] same-market quality coverage keeps individually unknown quality in the list and preview', async ({ page }) => {
+  await setup(page);
+  const known: GrowthFixtureRow = [...growth.rows[0]!];
+  known[0] = '2317.TW'; // known quality exists in the source, but outside tw_g1
+  const unknown = growth.rows.map((row): GrowthFixtureRow => {
+    const next: GrowthFixtureRow = [...row];
+    next[1] = null;
+    next[13] = 0;
+    return next;
+  });
+  await page.route('**/report/growth.json', route => route.fulfill({ json: { ...growth, rows: [...unknown, known] } }));
+  await page.goto(`${groupUrl}&f=fq:good;fqeps:1`);
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330', '1101']);
+  await expect(page.locator('.result-count')).toHaveText('2 檔');
+  const chips = page.getByRole('group', { name: '已套用的篩選條件' });
+  await expect(chips).not.toContainText('未套用');
+  await expect(page.getByRole('status').filter({ hasText: '財報品質未知的股票' })).toContainText('不代表其品質已確認良好');
+  await page.getByRole('button', { name: /篩選條件/ }).click();
+  await expect(page.getByRole('dialog', { name: '篩選條件' }).getByRole('button', { name: '套用（2 檔）', exact: true })).toBeVisible();
 });

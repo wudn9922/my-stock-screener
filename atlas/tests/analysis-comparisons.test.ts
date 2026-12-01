@@ -5,6 +5,7 @@ import {
   snapshotReferenceBars,
 } from "../src/pages/screenerChanges";
 import { parseFilters } from "../src/pages/screenerFilters";
+import { parseReportGrowth } from "../src/fundamentals/GrowthProvider";
 import {
   parseHistoryIndex,
   parseScreenerSnapshot,
@@ -125,6 +126,25 @@ describe("historical screener results", () => {
       parseFilters(""),
     );
     expect(gap.rows.every((row) => row.kind === "unavailable")).toBe(true);
+  });
+  it("retains unknown quality with a usable same-market source but blocks an unverifiable quality history", () => {
+    const before = [item("D", "2026-10-27", 2)];
+    const after = [item("D", "2026-10-28", 2)];
+    const growth = parseReportGrowth({
+      version: 1, fields: ["symbol", "lv", "gQ"],
+      rows: [["A", "good", 0], ["D", null, 0]],
+    })!;
+    const previous = { items: before, context: { market: "US" as const, asOf: "2026-10-27", growth } };
+    const next = { items: after, context: { market: "US" as const, asOf: "2026-10-28", growth } };
+    for (const token of ["fq:good", "fqeps:1"]) {
+      const filters = parseFilters(token);
+      const result = compareScreenerResults(previous, next, filters);
+      expect(result.error).toBeNull();
+      expect(result.rows).toMatchObject([{ symbol: "D", kind: "retained" }]);
+      const missing = compareScreenerResults(previous, { ...next, context: { ...next.context, growth: null } }, filters);
+      expect(missing.error).toBeTruthy();
+      expect(missing.rows).toEqual([]);
+    }
   });
   it("blocks unsupported historical conditions instead of silently dropping them", () => {
     const rows = [item("A", "2026-10-28", 2)];

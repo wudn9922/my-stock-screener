@@ -16,6 +16,7 @@ import {
   applyFilters,
   countFilters,
   filterAvailability,
+  growthQualityAvailability,
   growthGatePasses,
   isCustomVolume,
   maDeviation,
@@ -33,6 +34,7 @@ import { parseUniverse } from '../src/report/universe';
 import { groupItemSchema, type GroupItem } from '../src/report/schema';
 import { parseReportGrowth, parseGrowthFile } from '../src/fundamentals/GrowthProvider';
 import { parseRoute, serializeRoute } from '../src/app/routes';
+import { createWatchlist, evaluateWatchlist } from '../src/watchlists/model';
 
 const universe = parseUniverse(JSON.parse(readFileSync('tests/fixtures/screener/universe.json', 'utf8')));
 if (universe.status !== 'ok') throw new Error('universe fixture');
@@ -669,7 +671,7 @@ describe('turnover and financial quality gates', () => {
     expect(applyFilters([rows[2]!], filters, { market: 'US' })).toEqual([rows[2]]);
     expect(activeChips(filters, filterAvailability([rows[2]!], { market: 'US' }))[0]?.unavailable).toBeTruthy();
   });
-  it('keeps unknown quality, checks the four latest mask bits and skips a wholly unknown group', () => {
+  it('keeps unknown individual quality with a usable same-market source and checks the four latest mask bits', () => {
     const rows = ['A', 'B', 'C', 'D', 'E'].map(symbol => item(symbol, null));
     const growth = parseReportGrowth({ version: 1, fields: ['symbol','lv','gQ'],
       rows: [['A','good',0], ['B','partial',8], ['C','limited',0], ['D',null,0], ['E','good',16]] })!;
@@ -677,7 +679,27 @@ describe('turnover and financial quality gates', () => {
     expect(applyFilters(rows, state('fq:partial'), ctx).map(row => row.symbol)).toEqual(['A','B','D','E']);
     expect(applyFilters(rows, state('fq:good;fqeps:1'), ctx).map(row => row.symbol)).toEqual(['A','D','E']);
     expect(applyFilters(rows, state('fqeps:1'), ctx).map(row => row.symbol)).toEqual(['A','C','D','E']);
-    expect(filterAvailability([rows[3]!], ctx).fq).toBeTruthy();
-    expect(applyFilters([rows[3]!], state('fq:good'), ctx)).toEqual([rows[3]]);
+    const unknown = [rows[3]!];
+    // The stricter group-wide observation check still protects saved baselines.
+    expect(filterAvailability(unknown, ctx).fq).toBeTruthy();
+    expect(filterAvailability(unknown, ctx).fqeps).toBeTruthy();
+    expect(growthQualityAvailability(unknown, ctx)).toEqual({ fq: null, fqeps: null });
+    for (const token of ['fq:good', 'fq:partial', 'fqeps:1', 'fq:good;fqeps:1']) {
+      expect(applyFilters(unknown, state(token), ctx)).toEqual(unknown);
+      const list = createWatchlist({ name: '品質未知保留基準', market: 'US', group: 'universe-us', filters: token });
+      expect(() => evaluateWatchlist(list, unknown, growth)).toThrow('保留上次清單');
+    }
+
+    const otherMarketQuality = parseReportGrowth({ version: 1, fields: ['symbol', 'lv', 'gQ'],
+      rows: [['D', null, 0], ['2330.TW', 'good', 0]] })!;
+    for (const source of [null, undefined, { ...growth, market: 'TW' as const }, otherMarketQuality]) {
+      const invalid = { market: 'US' as const, growth: source };
+      expect(growthQualityAvailability(unknown, invalid).fq).toBeTruthy();
+      expect(growthQualityAvailability(unknown, invalid).fqeps).toBeTruthy();
+      for (const token of ['fq:good', 'fqeps:1', 'fq:good;nd:keep'])
+        expect(applyFilters(unknown, state(token), invalid)).toEqual([]);
+    }
+    // A quality-only file does not provide the numeric fields demanded by a combined gate.
+    expect(applyFilters(unknown, state('fq:good;epsy:2:10;nd:keep'), ctx)).toEqual([]);
   });
 });

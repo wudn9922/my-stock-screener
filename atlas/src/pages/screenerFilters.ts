@@ -626,6 +626,36 @@ export function growthSourceFields(growth: GrowthFile, market: 'TW' | 'US'): Rec
   return { eps: epsQ, rev: revQ, epsY, revY, epss: epsY, accel: epsQ, accelY: epsY };
 }
 
+/**
+ * Quality gates are exclusions, not numeric growth thresholds. A group with matching
+ * records but unknown individual quality can still use a same-market quality source.
+ * Saved watchlists deliberately retain the stricter group-wide filterAvailability check.
+ */
+export function growthQualityAvailability(items: readonly GroupItem[], context: FilterContext): Pick<FilterAvailability, 'fq' | 'fqeps'> {
+  const { growth, market } = context;
+  const unavailable = (reason: string) => ({ fq: reason, fqeps: reason });
+  if (context.growthLoading || growth === undefined) return unavailable('基本面資料載入中…');
+  if (!growth || (growth.market && growth.market !== market)) return unavailable(NO_GROWTH_REASON);
+  if (!items.some(item => growthRecordFor(item, growth) !== null)) return unavailable(NO_GROWTH_ROWS_REASON);
+  let hasQuality = false;
+  let hasExclusions = false;
+  for (const [symbol, record] of growth.items) {
+    // growth.json contains both markets; its Taiwan keys use the normalized -TW/-TWO suffix.
+    const recordMarket = /^\d{4,6}[A-Z]?-(?:TW|TWO)$/.test(symbol) ? 'TW' : 'US';
+    if (!growth.market && recordMarket !== market) continue;
+    if (record.quality !== null) {
+      hasQuality = true;
+      hasExclusions = true;
+      break;
+    }
+    if (recentExcludedEps(record) !== 0) hasExclusions = true;
+  }
+  return {
+    fq: hasQuality ? null : NO_GROWTH_ROWS_REASON,
+    fqeps: hasExclusions ? null : NO_GROWTH_ROWS_REASON,
+  };
+}
+
 export function filterAvailability(items: readonly GroupItem[], context: FilterContext): FilterAvailability {
   const any = (value: (item: GroupItem) => number | null | undefined) => items.some((item) => {
     const v = value(item);
@@ -742,8 +772,11 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
       (state.epsY && !fields.epsY) || (state.revY && !fields.revY) ||
       (state.epss !== null && !fields.epss) || (state.accel && !fields.accel) ||
       (state.accelY && !fields.accelY) ||
-      (state.extraGates ?? []).some(({ kind }) => !fields[kind]) ||
-      (state.fq && !!available.fq) || (state.fqeps && !!available.fqeps)) return [];
+      (state.extraGates ?? []).some(({ kind }) => !fields[kind])) return [];
+    if (state.fq || state.fqeps) {
+      const quality = growthQualityAvailability(items, context);
+      if ((state.fq && quality.fq) || (state.fqeps && quality.fqeps)) return [];
+    }
   }
   const tests: ((item: GroupItem) => boolean)[] = [];
   const ema20 = state.ema20;
@@ -765,11 +798,11 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
   if (state.per) tests.push(item => item.status !== 'failed' && inRange(peRiverPercentile(context.peRiver, item.symbol), state.per!));
   if (state.amt != null && !available.amt) tests.push(item => (item.metrics?.turnover20 ?? -Infinity) >= state.amt!);
   const record = (item: GroupItem) => growthRecordFor(item, context.growth);
-  if (state.fq && !available.fq) tests.push(item => {
+  if (state.fq) tests.push(item => {
     const quality = record(item)?.quality;
     return quality == null || (state.fq === 'good' ? quality === 'good' : quality !== 'limited');
   });
-  if (state.fqeps && !available.fqeps) tests.push(item => recentExcludedEps(record(item)) === 0);
+  if (state.fqeps) tests.push(item => recentExcludedEps(record(item)) === 0);
   if (eps && context.growth)
     tests.push((item) => {
       const r = record(item);

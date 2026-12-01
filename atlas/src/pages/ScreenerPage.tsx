@@ -44,6 +44,7 @@ import {
   activeChips,
   applyFilters,
   filterAvailability,
+  growthQualityAvailability,
   growthRecordFor,
   growthSourceFields,
   GROWTH_NUMERIC_KEYS,
@@ -566,8 +567,10 @@ function ScreenerView({
     if (growthFields && growthGroupHasRecords) {
       for (const key of GROWTH_NUMERIC_KEYS) if (growthFields[key]) shown[key] = null;
     }
-    return shown;
-  }, [market, monthlyRevenue, sourceAvailability, growthFields, growthGroupHasRecords]);
+    // Unlike numeric gates, the quality exclusions retain unknown individual quality
+    // when the same-market source is usable. Use the actual candidate rows, as applyFilters does.
+    return { ...shown, ...growthQualityAvailability(viewItems, context) };
+  }, [market, monthlyRevenue, sourceAvailability, growthFields, growthGroupHasRecords, viewItems, context]);
   const monthlyMissingReasons = useMemo(() => market === 'TW' && monthlyRevenue ? [
     filters.mrev ? sourceAvailability.mrev : null,
     filters.mrev3 != null ? sourceAvailability.mrev3 : null,
@@ -871,6 +874,11 @@ function ScreenerView({
       {growthKeepMissing && !resultsBlocked && (
         <p className="screener-date-notice" role="status">
           「資料不足時保留」已啟用；部分股票可能因缺少 EPS／營收成長比較值而保留，不代表該股票已達成門檻。
+        </p>
+      )}
+      {!resultsBlocked && (filters.fq || filters.fqeps) && items.some(item => growthRecordFor(item, growth)?.quality == null) && (
+        <p className="screener-date-notice" role="status">
+          財報品質未知的股票依排除規則保留，不代表其品質已確認良好。
         </p>
       )}
       {universeMarketData && (
