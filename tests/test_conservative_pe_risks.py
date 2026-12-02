@@ -1,5 +1,4 @@
 """Offline contracts for cited 10-K risks and mechanical stress."""
-import datetime as dt
 import json
 import os
 import sys
