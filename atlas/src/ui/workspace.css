@@ -2493,3 +2493,33 @@
   margin-top: 8px;
   padding: 0 12px;
 }
+
+/* The toggle lives in the existing Indicators panel, never in the chart's flow.
+   Only an enabled overlay adds a readout; the disabled chart keeps its original height. */
+.ma-return-panel-control .ma-return-toggle {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 8px;
+}
+.ma-return-panel-control .ma-return-toggle[aria-pressed='true'] {
+  color: #f0b35b;
+  border-color: #f0b35b;
+}
+.ma-return-panel-control .ma-return-help {
+  margin: 4px 0 8px;
+  overflow-wrap: anywhere;
+}
+.ma-return-readout {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  background: #14161b;
+  color: #a4aec3;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  max-height: 4.5em;
+  overflow-y: auto;
+  line-height: 1.5;
+  padding: 0 8px 4px;
+}
+.ma-return-readout[hidden] { display: none; }
