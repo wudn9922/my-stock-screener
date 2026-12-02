@@ -44,7 +44,8 @@ const percentText = (value: number | null | undefined, digits = 1) =>
 function marginText(margin: BreakoutWarningMargin | null | undefined) {
   if (!margin) return '資料不足';
   if (margin.state === 'cold') return `過冷 ${percentText(margin.coldMdd, 0)}`;
-  return `${margin.state === 'hot' ? '過熱' : '不熱不冷'} ${rank(margin.heatPct)}`;
+  const heat = margin.heatPct === null ? '資料不足' : rankFormat(margin.heatPct);
+  return `${margin.state === 'hot' ? '過熱' : '不熱不冷'} ${heat}`;
 }
 
 function ContextLine({ label, point, marketKey }: {

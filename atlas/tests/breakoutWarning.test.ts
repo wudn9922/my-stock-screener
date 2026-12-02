@@ -67,7 +67,7 @@ const v2Stats = {
   ],
   list: [
     { ...stats.list[0]!, retest: true, bearSwingAny: true, bearSwingDay40: false, bearTrend: false, fromHigh60: -0.138,
-      margin: { heatPct: 97, coldMdd: -0.01, state: 'hot' } },
+      margin: { heatPct: 96.77, coldMdd: -0.01, state: 'hot' } },
     { ...stats.list[1]!, retest: null, bearSwingAny: false, bearSwingDay40: null, bearTrend: null, fromHigh60: null, margin: null },
   ],
 };
