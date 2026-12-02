@@ -1,3 +1,9 @@
+## MOPS 損益回補離峰與請求節奏
+自我審查：沿用 03:37 排程，回補窗口、實際 POST 冷卻、間隔及單次重試均受原預算與截止時間限制；新增離線測試，CI 待驗證，無獨立審查。
+
+## 原物料與匯率的日線更新
+已自行核對來源時區、排程與公開快照，並用離線測試驗證保留舊價與日期。尚無獨立人工審查。
+
 ## Taiwan IFRS history backfill
 Primary self-review. Verified 20-stock target coverage, four official MOPS Q4 reports, and an idempotent replay that preserves every stored cell from 2015 onward.
 

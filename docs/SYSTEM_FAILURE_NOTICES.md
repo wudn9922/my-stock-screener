@@ -28,7 +28,7 @@ Embed 只含 workflow、觸發事件、失敗 job／step、run URL、台北時�
 | `daily-watchdog.yml` | 失敗／取消；新增資料過期／恢復／每日缺報檢查，通知與 cache 失敗只警告 |
 | `data-status.yml` | 失敗／取消 |
 | `financials.yml` | 失敗／取消 |
-| `fundamentals.yml` | 失敗／取消；部分失敗：Taiwan official statements (MOPS / OpenAPI)、US SEC XBRL frames、Taiwan history (FinMind, resumable)、Taiwan statements (FinMind, resumable) |
+| `fundamentals.yml` | 失敗／取消；部分失敗：Taiwan official statements (MOPS / OpenAPI)、US SEC XBRL frames、Taiwan history (FinMind, resumable)、Taiwan statements (FinMind, resumable)、Taiwan stock dividends (FinMind, resumable)、Backfill Taiwan income statement gaps (MOPS)；回補非離峰、預算不足或官方 transport gate 跳過不算部分失敗 |
 | `generated-pages.yml` | 失敗／取消 |
 | `generated-squash.yml` | 失敗／取消 |
 | `keepalive.yml` | 失敗／取消 |

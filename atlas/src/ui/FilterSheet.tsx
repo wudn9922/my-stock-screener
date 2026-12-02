@@ -62,6 +62,10 @@ export interface FilterSheetProps {
   availability: FilterAvailability;
   /** Rows the draft would show (group rows, text search included). */
   countFor: (state: FilterState) => number | null;
+  /** Unverified valuation draft: loading, source failure, or unavailable comparison data. */
+  valuationStatusFor: (state: FilterState) => string | null;
+  retryPe?: () => void;
+  retryPeRiver?: () => void;
   growth: GrowthFile | null | undefined;
   growthLoading: boolean;
   monthlyRevenueNotice?: string | null;
@@ -524,6 +528,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const count = useMemo(() => (open ? props.countFor(draft) : null), [open, draft, props.countFor]);
   if (!open) return null;
 
+  const valuationDraftStatus = props.valuationStatusFor(draft);
   const update = (patch: Partial<FilterState>) => setDraft((previous) => ({ ...previous, ...patch }));
   const volumeUnit = marketVolumeUnit(market);
   const volumeInvalid = volumeThresholdOf(volumeText, market) === undefined;
@@ -957,7 +962,8 @@ export function FilterSheet(props: FilterSheetProps) {
 
           </div>
           <div hidden={category === 'technical'}>
-          <Section title="本益比" unavailable={availability.pe} hint="與清單本益比欄位相同，優先採用近四季 TTM；TTM 缺值且非虧損時，使用最近完整年度。虧損與缺少本益比的股票固定排除，不受成長條件的「資料不足時排除」開關影響。">
+          <Section title="本益比" notice={availability.pe} hint="與清單本益比欄位相同，優先採用近四季 TTM；TTM 缺值且非虧損時，使用最近完整年度。虧損與缺少本益比的股票固定排除，不受成長條件的「資料不足時排除」開關影響。">
+            {props.retryPe && <button type="button" className="text-button" onClick={props.retryPe}>重新載入</button>}
             <div className="fs-chips" role="group" aria-label="本益比上限">
               {[null, 10, 15, 20, 30].map(max => {
                 const active = max === null ? !draft.pe : draft.pe?.min === null && draft.pe.max === max;
@@ -976,7 +982,8 @@ export function FilterSheet(props: FilterSheetProps) {
             {peInvalid && <p id="fs-pe-error" className="fs-unavailable" role="alert">請輸入非負數（最多兩位小數），下限不可大於上限。</p>}
             <p className="fs-hint">上下限皆包含；留白表示不限。虧損或缺少本益比資料的股票不會入選。</p>
           </Section>
-          <Section title="本益比河流分位" unavailable={availability.per} hint="目前本益比在這檔股票自己歷史本益比中的百分位（0＝歷史最便宜，100＝最貴），與個股頁「本益比河流圖」的 P10／P30／P50／P70／P90 同一套算法。篩選資料以永久封存週線（2021 年起）每日計算；個股頁另併入較早的週線，分位可能略有差異。">
+          <Section title="本益比河流分位" notice={availability.per} hint="目前本益比在這檔股票自己歷史本益比中的百分位（0＝歷史最便宜，100＝最貴），與個股頁「本益比河流圖」的 P10／P30／P50／P70／P90 同一套算法。篩選資料以永久封存週線（2021 年起）每日計算；個股頁另併入較早的週線，分位可能略有差異。">
+            {props.retryPeRiver && <button type="button" className="text-button" onClick={props.retryPeRiver}>重新載入</button>}
             <div className="fs-chips" role="group" aria-label="本益比河流分位">
               {[null, ...PE_RIVER_PRESETS].map(preset => {
                 const range = preset?.range ?? null;
@@ -1157,11 +1164,13 @@ export function FilterSheet(props: FilterSheetProps) {
         </div>
         </div>
         <footer className="fs-foot">
-          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); }}>
+          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); setPerLower(''); setPerUpper(''); }}>
             重設
           </button>
-          <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || amountInvalid || peInvalid || perInvalid || (!!draft.pe && !!availability.pe) || (!!draft.per && !!availability.per)} onClick={() => props.onApply(draft)}>
-            {(wantsGrowth && (growth === undefined || growthLoading)) || (draft.pe && availability.pe) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
+          <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || amountInvalid || peInvalid || perInvalid || valuationDraftStatus !== null} onClick={() => {
+            if (!valuationDraftStatus) props.onApply(draft);
+          }}>
+            {valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
           </button>
         </footer>
       </div>

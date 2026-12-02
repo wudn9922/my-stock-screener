@@ -331,6 +331,7 @@ class RunTest(unittest.TestCase):
                 result = tw.run_mops(store, http, TODAY, 600, (), self.fail, lambda: 0, lambda _: None)
                 self.assertEqual(result["done"], [f"2026Q3:sii:{status}:{count}"])
                 self.assertEqual(result["blocked"], 0)
+                self.assertEqual(result["requests"], 1)
                 self.assertEqual(len(store["data"]), count)
                 self.assertEqual(store["fetch"]["2026Q3"]["sii"]["n"], count)
                 self.assertFalse(store["fetch"]["2026Q3"]["sii"]["final"])
@@ -361,6 +362,7 @@ class RunTest(unittest.TestCase):
                 summary = json.loads(logs[-1])
                 self.assertEqual(summary["mops"]["errors"], 0)
                 self.assertEqual(summary["mops"]["done"], [])
+                self.assertEqual(summary["mops"]["requests"], len(http.calls))
                 self.assertFalse(summary["written"])
                 self.assertEqual(tw.read_json(args.out), document)
 
@@ -426,6 +428,22 @@ class RunTest(unittest.TestCase):
             mops_calls = [call for call in http.calls if call[0] == "POST"]
             self.assertEqual(mops_calls[0][2:], ("115", "03", "sii"))
             self.assertTrue(all(call[1] == tw.MOPS_URLS[0] for call in mops_calls))
+
+    def test_actions_output_counts_actual_posts_not_planned_reports_or_openapi(self):
+        now = datetime(2026, 10, 15, tzinfo=timezone.utc)
+        page = (200, fixture("mops_t163sb04_small.html"), "text/html")
+        for plan, budget, count in (([], 600, 0), ([("2026Q3", "sii")], 0, 0),
+                                    ([("2026Q3", "sii")], 600, 1)):
+            with self.subTest(plan=plan, budget=budget), tempfile.TemporaryDirectory() as tmp, \
+                 patch.object(tw, "mops_plan", return_value=plan), \
+                 patch.dict(os.environ, {"GITHUB_OUTPUT": os.path.join(tmp, "output")}):
+                http = FakeHttp(mops={"*": page})
+                args = self.args(tmp, actions_output=True, budget=budget)
+                tw.run(args, http, now, self.fail, lambda: 0, lambda _: None)
+                self.assertEqual(sum(call[0] == "POST" for call in http.calls), count)
+                self.assertTrue(any(call[0] == "GET" for call in http.calls))
+                with open(os.environ["GITHUB_OUTPUT"], encoding="utf-8") as output:
+                    self.assertIn(f"mops_requests={count}", output.read().splitlines())
 
     def test_unreadable_store_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:

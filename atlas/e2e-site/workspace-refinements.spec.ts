@@ -32,6 +32,10 @@ test('stock controls share one compact row and the normal chart fills the space 
     const compact = await page.getByTestId('stock-more-toggle').isVisible();
     await expect(controls.getByRole('button')).toHaveText(compact ? ['K線', '財務', '價量', '研究'] : ['K線', '財務', '價量', '研究', '建議均線', '波動率']);
     await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
+    // The optional MA display starts off and must not add even an empty row to the plot.
+    const maReadout = page.getByTestId('ma-return-readout');
+    await expect(maReadout).toBeHidden();
+    expect(await maReadout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
     const bounds = await page.evaluate(() => {
       const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
       const buttons = [...document.querySelectorAll('.ws-stock-controls > .stock-tabs > button, .stock-tabs .stock-tab-trigger')].map(button => button.getBoundingClientRect());
