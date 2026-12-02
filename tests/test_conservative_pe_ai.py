@@ -665,6 +665,26 @@ class InputTests(unittest.TestCase):
             self.assertEqual(sec.segments(dict(PUBLIC, symbol="OLD"), NOW.date())["metric"], "operating-income")
             self.assertIsNone(sec.segments(dict(PUBLIC, symbol="BAD"), NOW.date()))
 
+    def test_published_parser_3_cache_preserves_existing_segment_contract(self):
+        risk = "This filing risk is not yet report evidence."
+        operating = cached_row(parser=3, metric="operating-income", riskFactors=[risk])
+        revenue = cached_row(parser=3, facts={}, metric="pre-tax-income", alternativeFacts={"Cloud pre-tax income": 0.4},
+                             riskFactors=[risk])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"TEST": operating, "REV": revenue,
+                               "BAD": dict(revenue, alternativeFacts={"Cloud pre-tax income": 1.1}),
+                               "FUTURE": dict(operating, parser=4), "STRING": dict(operating, parser="3")})
+            sec = m.SecSegments(path)
+            evidence = sec.segments(PUBLIC, NOW.date())
+            self.assertEqual(evidence["facts"], SEGMENTS["facts"])
+            self.assertNotIn("riskFactors", evidence)
+            prompt, _ = m.build_prompt(PUBLIC, NEWS, evidence)
+            self.assertNotIn(risk, prompt)
+            self.assertEqual(sec.segments(dict(PUBLIC, symbol="REV"), NOW.date())["metric"], "pre-tax-income")
+            for symbol in ("BAD", "FUTURE", "STRING"):
+                self.assertIsNone(sec.segments(dict(PUBLIC, symbol=symbol), NOW.date()))
+
     def test_offline_coverage_counts_only_us_attempts(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "segments.json"

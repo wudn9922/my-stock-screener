@@ -415,7 +415,8 @@ def valid_segment_row(row):
         return False
     if "parser" not in row or type(row["parser"]) is int and row["parser"] == 1:
         return "alternativeFacts" not in row and "metric" not in row
-    if type(row["parser"]) is not int or row["parser"] != SEGMENT_PARSER_VERSION:
+    # Parser 3 adds risk factors but keeps the parser 2 segment evidence schema.
+    if type(row["parser"]) is not int or row["parser"] not in (SEGMENT_PARSER_VERSION, 3):
         return False
     metric, reason = row.get("metric"), row.get("reason")
     if "alternativeFacts" in row:
