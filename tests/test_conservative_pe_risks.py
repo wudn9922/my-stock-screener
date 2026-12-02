@@ -52,17 +52,40 @@ class RiskTests(unittest.TestCase):
         self.assertTrue(m.valid_segment_row(cached_row(parser=3, metric="operating-income", riskFactors=[], riskReason="risk-section-not-found")))
 
     def test_exact_risk_and_segment_when_news_is_empty(self):
-        answer = dict(ANSWER, riskEvidence=RISK, news=[])
+        answer = dict(ANSWER, riskEvidence=RISK, news=[], affectedEarningsRatio=0.2)
         result = m.validate_answer(json.dumps(answer), [], SOURCES)
-        self.assertEqual((result["riskEvidence"], result["affectedEarningsRatio"], result["confidence"]), (RISK, 0.3, "low"))
+        self.assertEqual((result["riskEvidence"], result["affectedEarningsRatio"], result["confidence"]), (RISK, 0.2, "low"))
         for changes, code in [
             (dict(riskEvidence=RISK[:-1]), "risk-not-in-input"),
             (dict(segmentEvidence=None), "news-count"),
-            (dict(affectedEarningsRatio=0.41), "ratio-exceeds-segment"),
+            (dict(affectedEarningsRatio=0.200001), "ratio-exceeds-filing-cap"),
+            (dict(affectedEarningsRatio=0.41), "ratio-exceeds-filing-cap"),
         ]:
             with self.subTest(code=code), self.assertRaisesRegex(m.ProviderInvalid, code):
                 m.validate_answer(json.dumps(answer | changes), [], SOURCES)
         self.assertEqual(m.validate_answer(json.dumps(ANSWER | {"riskEvidence": RISK}), NEWS, SOURCES)["confidence"], "medium")
+
+    def test_filing_only_cap_is_half_of_the_cited_segment_not_the_company(self):
+        self.assertEqual(m.FILING_ONLY_MAX_SHARE, 0.5)
+        answer = dict(ANSWER, riskEvidence=RISK, news=[], affectedEarningsRatio=0.5)
+        sole = SOURCES | {"facts": {ANSWER["segmentEvidence"]: 1.0}}
+        result = m.validate_answer(json.dumps(answer), NEWS, sole)
+        self.assertEqual((result["affectedEarningsRatio"], result["news"], result["confidence"]), (0.5, [], "low"))
+        with self.assertRaisesRegex(m.ProviderInvalid, "validation:ratio-exceeds-filing-cap"):
+            m.validate_answer(json.dumps(answer | {"affectedEarningsRatio": 0.50001}), NEWS, sole)
+        cited = ANSWER | {"affectedEarningsRatio": 0.4}
+        self.assertEqual(m.validate_answer(json.dumps(cited), NEWS, SOURCES)["affectedEarningsRatio"], 0.4)
+        with self.assertRaisesRegex(m.ProviderInvalid, "validation:ratio-exceeds-segment"):
+            m.validate_answer(json.dumps(cited | {"affectedEarningsRatio": 0.40001}), NEWS, SOURCES)
+        with self.assertRaisesRegex(m.ProviderInvalid, "validation:citation-not-in-input"):
+            m.validate_answer(json.dumps(cited | {"news": [{"url": NEWS[0]["url"], "date": "2026-11-26"}]}),
+                              NEWS, SOURCES)
+
+    def test_prompt_clarifies_filing_cap_and_exact_news_copying(self):
+        prompt, _, _ = m.build_prompt(PUBLIC, NEWS, SOURCES)
+        for rule in ("cannot exceed 50%", "assumed segment profit decline", "SAME input news item",
+                     "Use news: [] only when BOTH", "omit title"):
+            self.assertIn(rule, prompt)
 
     def test_trims_news_before_risks_and_preserves_evidence_order(self):
         news = NEWS + [dict(NEWS[0], title="長" * 8000, url="https://example.net/headline")]
@@ -75,19 +98,25 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(kept_segments["facts"], SOURCES["facts"])
         self.assertNotIn(risks[1], prompt)
 
-    def test_stale_prompt_version_has_baseline_change_priority(self):
+    def test_old_prompt_versions_are_prioritized_over_new_coverage(self):
         with TemporaryDirectory() as directory:
             out = Path(directory)
             answer = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS) | dict(provider="groq-qwen", model="mock")
-            for symbol in ("NEW", "OLD"):
+            self.assertEqual(m.PROMPT_VERSION, 3)
+            symbols = ("CURRENT", "OLD", "ONE", "TWO", "UNREPORTED")
+            for symbol in symbols[:-1]:
                 m.write_report(out / f"{symbol}.json", PUBLIC | {"symbol": symbol}, answer, NOW)
-            path = out / "OLD.json"
-            report = json.loads(path.read_text())
-            del report["promptVersion"]
-            m.write_json(path, report)
+            for symbol, version in [("OLD", None), ("ONE", 1), ("TWO", 2)]:
+                path = out / f"{symbol}.json"
+                report = json.loads(path.read_text())
+                if version is None:
+                    del report["promptVersion"]
+                else:
+                    report["promptVersion"] = version
+                m.write_json(path, report)
             self.assertEqual([x["symbol"] for x in m.plan_reports(
-                {x: PUBLIC | {"symbol": x} for x in ("NEW", "OLD")}, m.empty_budget(NOW), 30, out, NOW
-            )], ["OLD"])
+                {x: PUBLIC | {"symbol": x} for x in symbols}, m.empty_budget(NOW), 3, out, NOW
+            )], ["OLD", "ONE", "TWO"])
 
     def test_news_noise_bilingual_preserves_material_news(self):
         for title, reason in [
@@ -150,14 +179,16 @@ class RiskTests(unittest.TestCase):
     def test_cloudflare_408_and_three_distinct_failures(self):
         cloudflare = configured("cloudflare-qwen")[0]
         session = Mock()
-        session.post.side_effect = [response(408), response(429)]
+        session.post.return_value = response(408)
         provider = m.Providers(session, {"CLOUDFLARE_API_TOKEN": "fake", "CLOUDFLARE_ACCOUNT_ID": "a" * 32},
                                config=[cloudflare], current=lambda: NOW, sleep=Mock(), clock=lambda: 0)
-        with self.assertRaisesRegex(m.ProviderTransient, "http-429"):
+        with self.assertRaisesRegex(m.ProviderTransient, "http-408"):
             provider.call(cloudflare["id"], "supplied evidence", "ABC")
-        self.assertEqual(session.post.call_count, 2)
-        self.assertEqual(provider.state["providers"][cloudflare["id"]], 1)
-        self.assertIn(cloudflare["id"], provider.disabled)
+        session.post.assert_called_once()
+        self.assertEqual(provider.state["providers"][cloudflare["id"]], 0)
+        self.assertEqual(m.provider_usage(provider.state, cloudflare, NOW)["attempts"], 1)
+        self.assertIn(cloudflare["id"], provider.cooling)
+        self.assertNotIn(cloudflare["id"], provider.disabled)
 
         stamp = [0.]
         session = Mock()
