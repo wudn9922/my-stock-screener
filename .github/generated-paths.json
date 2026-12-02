@@ -25,6 +25,7 @@
     "usSegments": ["docs/report/fundamentals/us-segments.json"],
     "conservativePeAi": ["docs/report/conservative-pe/*.json"],
     "conservativePeAiBudget": ["docs/report/conservative-pe-budget.json"],
+    "conservativePeStress": ["docs/report/conservative-pe-stress.json"],
     "warrants": ["docs/report/warrants/*.json"],
     "research": ["docs/report/research/**"],
     "chips": ["docs/report/tw-chips.json"],

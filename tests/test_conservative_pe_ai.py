@@ -23,7 +23,7 @@ NEWS = [{"url": "https://news.google.com/rss/articles/a", "date": "2026-11-25", 
 SEGMENTS = dict(url="https://www.sec.gov/Archives/edgar/test.htm", date="2026-02-05",
                 periodEnd="2025-12-31", facts={"Segment operating income": 0.4})
 ANSWER = dict(concern="風險", evidence="假設", affectedEarningsRatio=0.3, confidence="high",
-              news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence="Segment operating income")
+              news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence="Segment operating income", riskEvidence=None)
 PUBLIC = dict(symbol="TEST", market="US", companyName="Test Inc.", baseline=BASELINE)
 
 
@@ -241,7 +241,8 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual([p.name for p in output.iterdir()], ["THIRD.json"])
             self.assertEqual(publish.call_count, 4)
             self.assertEqual(state["used"], 4)
-        self.assertTrue(m.exceeds_failure_threshold(counts))
+        self.assertFalse(m.exceeds_failure_threshold(counts))
+        self.assertTrue(m.exceeds_failure_threshold({"attempted": 5, "failed": 2}))
         self.assertFalse(m.exceeds_failure_threshold({"attempted": 10, "failed": 3}))
         self.assertTrue(m.exceeds_failure_threshold({"attempted": 10, "failed": 4}))
 
@@ -339,7 +340,11 @@ class ScenarioTests(unittest.TestCase):
                     self.assertEqual(provider.failures, {key: {reason: attempts}})
                     self.assertEqual(session.post.call_count, attempts)
                     self.assertEqual(provider.retries.get(key, 0), attempts - 1)
-                    self.assertEqual(bool(provider.disabled), reason.startswith("http-") or reason in ("timeout", "connection"))
+                    self.assertEqual(bool(provider.disabled), reason == "http-429")
+                    if attempts == 3:
+                        self.assertEqual(provider.transient_streak[key], 1)
+                        self.assertEqual(provider.state["providers"][key], 0)
+                        self.assertEqual(provider.cooling[key], provider.clock() + m.PROVIDER_COOLDOWN)
                     with TemporaryDirectory() as directory:
                         path = Path(directory) / "summary"
                         m.summary({"GITHUB_STEP_SUMMARY": str(path)}, content)
@@ -382,12 +387,13 @@ class ScenarioTests(unittest.TestCase):
                   patch.object(m.requests, "Session", return_value=session),
                   patch.object(m, "Providers", return_value=provider),
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
+                  patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
                   patch.object(m, "evidence_for", return_value=(PUBLIC, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
         self.assertIn("| gemini-hydrogen | http-429 | 1 |", content)
         self.assertIn("| gemini-hydrogen | http-503 | 1 |", content)
-        self.assertIn("| gemini-hydrogen | 2 | 1 | 2 |", content)
+        self.assertIn("| gemini-hydrogen | 2 | 1 | 1 |", content)
         self.assertIn("| gemini-flash | invalid-json | 2 |", content)
         self.assertNotIn("not JSON", content)
         self.assertEqual(session.post.call_count, 4)
@@ -401,8 +407,8 @@ class ScenarioTests(unittest.TestCase):
                          model_answer("gemini", json.dumps(ANSWER))])
 
         def post(*args, **kwargs):
-            self.assertEqual(publish.call_count, session.post.call_count)
-            self.assertEqual(provider.state["providers"][key], session.post.call_count)
+            self.assertEqual(publish.call_count, session.post.call_count * 2 - 1)
+            self.assertEqual(provider.state["providers"][key], 1)
             self.assertEqual(kwargs["timeout"], 90)
             return next(outcomes)
 
@@ -429,7 +435,9 @@ class ScenarioTests(unittest.TestCase):
                 content = m.probe({"TEST": PUBLIC}, Mock(), Mock(), provider, current=lambda: NOW)
             self.assertIn("| TEST | http-503 |", content)
             self.assertEqual([c.args[0] for c in provider.sleep.call_args_list], [0, 20, 40])
-            self.assertEqual(provider.disabled, {key})
+            self.assertNotIn(key, provider.disabled)
+            self.assertEqual(provider.transient_streak[key], 1)
+            self.assertEqual(provider.state["providers"][key], 0)
             self.assertEqual(provider.retries, {key: 2})
             self.assertEqual(session.post.call_count, 3)
 
@@ -454,13 +462,17 @@ class ScenarioTests(unittest.TestCase):
                 provider.deadline = m.MIN_REMAINING + 10
             else:
                 provider.rows[key] = dict(provider.rows[key], daily_limit=1)
-            session.post.return_value = response(503)
+                session.post.side_effect = [response(503), response(503), response(503)]
+            if limited == "deadline":
+                session.post.return_value = response(503)
             with self.assertRaisesRegex(m.ProviderTransient, "http-503"):
                 provider.call(key, "public")
-            session.post.assert_called_once()
-            publish.assert_called_once()
-            self.assertEqual(provider.used, {key: 1})
-            self.assertEqual(provider.retries, {})
+            attempts = 1 if limited == "deadline" else 3
+            self.assertEqual(session.post.call_count, attempts)
+            self.assertEqual(publish.call_count, attempts * 2)
+            self.assertEqual(provider.used, {key: attempts})
+            self.assertEqual(provider.retries.get(key, 0), attempts - 1)
+            self.assertEqual(provider.state["providers"][key], 0)
             self.assertNotIn(key, provider.disabled)
 
     def test_timeout_config_and_reasoning_output(self):
@@ -508,9 +520,9 @@ class ScenarioTests(unittest.TestCase):
         # Force the TPM constraint to bind before the shared byte limit.
         tight = dict(row, max_output_tokens=6500)
         news = NEWS + [dict(NEWS[0], title="中" * 1000, url="https://example.com/extra")]
-        shared, _ = m.build_prompt(PUBLIC, news, SEGMENTS)
+        shared, _, _ = m.build_prompt(PUBLIC, news, SEGMENTS)
         self.assertGreater(m.request_tokens(tight, shared), m.GROQ_MINUTE_TOKENS)
-        prompt, sources = m.build_prompt(PUBLIC, news, SEGMENTS, tight)
+        prompt, sources, _ = m.build_prompt(PUBLIC, news, SEGMENTS, tight)
         self.assertEqual(sources, NEWS)
         self.assertLessEqual(m.request_tokens(tight, prompt), m.GROQ_MINUTE_TOKENS)
         session = Mock()
@@ -612,7 +624,7 @@ class InputTests(unittest.TestCase):
             result = sec.segments(company, NOW.date())
             self.assertEqual(result["periodEnd"], "2025-09-27")
             self.assertEqual(result["facts"], SEGMENTS["facts"])
-            prompt, _ = m.build_prompt(company, NEWS, result)
+            prompt, _, _ = m.build_prompt(company, NEWS, result)
             self.assertIn("Segment operating income", prompt)
             self.assertIn(row["url"], prompt)
             self.assertEqual(sec.company_name(dict(company, companyName=None)), "Apple Inc.")
@@ -831,7 +843,7 @@ class SegmentBuilderTests(unittest.TestCase):
             self.assertEqual(builder.refresh({"AAPL": dict(PUBLIC, symbol="AAPL")}, {"AAPL": 320193}, path, client, NOW), 0)
             self.assertEqual(client.get.call_count, 2)
             row = json.loads(path.read_text())["rows"]["AAPL"]
-            self.assertEqual((row["parser"], row["reason"]), (2, "no-segment-facts"))
+            self.assertEqual((row["parser"], row["reason"]), (m.SEGMENT_PARSER_VERSION, "no-segment-facts"))
 
     def test_new_accession_refreshes_and_block_keeps_old_and_completed_rows(self):
         builder = self.builder()

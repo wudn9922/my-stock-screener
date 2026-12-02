@@ -16,8 +16,9 @@ on:
       - 'atlas/scripts/seed_financials_sec.py'
       - 'config/conservative-pe-providers.json'
       - 'atlas/src/ui/financials/ConservativePeAiPanel.tsx'
+      - 'atlas/src/ui/financials/ConservativePeCard.tsx'
       - 'atlas/e2e-site/financials.spec.ts'
-      - 'tests/test_conservative_pe_ai.py'
+      - 'tests/test_conservative_pe*.py'
       - 'atlas/scripts/select-conservative-pe.ts'
       - 'atlas/src/fundamentals/conservativePe*.ts'
       - '.github/workflows/conservative-pe-ai.yml'
@@ -42,7 +43,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install requests lxml
-      - run: python -m unittest discover -s tests -p test_conservative_pe_ai.py -v
+      - run: python -m unittest discover -s tests -p 'test_conservative_pe*.py' -v
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -105,6 +106,9 @@ jobs:
       - name: Publish completed reports even after a partial failure
         if: always() && !cancelled() && inputs.mode != 'probe' && steps.analyze.outputs.publish_reports == 'true'
         run: python scripts/generated_branch.py publish conservativePeAi
+      - name: Publish mechanical stress separately from AI
+        if: always() && !cancelled() && inputs.mode != 'probe' && steps.analyze.outputs.publish_stress == 'true'
+        run: python scripts/generated_branch.py publish conservativePeStress
       - name: Report partial analysis failure after publishing successful results
         if: always() && !cancelled() && steps.analyze.outputs.failure_threshold_exceeded == 'true'
         run: exit 1
