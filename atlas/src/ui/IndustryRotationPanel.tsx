@@ -3,6 +3,7 @@ import {
   fetchIndustryRotation,
   headlineReturn,
   industryMethodNote,
+  rotationCoverage,
   sortIndustryRotation,
   type IndustryRotation,
 } from "../report/industryRotation";
@@ -126,8 +127,7 @@ function IndustryComparison({ market }: { market: "TW" | "US" }) {
                   {row.momentumChange === null
                     ? "兩期行情不足，暫無動能變化"
                     : `較前期${row.momentumChange >= 0 ? "改善" : "減弱"} ${Math.abs(row.momentumChange).toFixed(2)} 個百分點`}{" "}
-                  · 報酬 {row.validCount}/{row.count} 檔 · 量能{" "}
-                  {row.volumeCount}/{row.count} 檔
+                  · {rotationCoverage(row)}
                 </p>
                 {row.medianReturnPct !== undefined && (
                   <p className="analysis-secondary">

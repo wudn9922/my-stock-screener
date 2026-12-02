@@ -45,6 +45,15 @@ export type IndustryRotation = z.infer<typeof schema>;
 export type IndustryRotationRow = z.infer<typeof row>;
 export type IndustryRotationMethod = z.infer<typeof method>;
 /** Headline return: the median when the file carries it (even if null = unranked), else the legacy mean. */
+/**
+ * "報酬 3/3 檔 · 量能 3/3 檔（流動性合格 3/35 檔）". Since the liquidity filter, validCount and volumeCount
+ * count liquid members only; dividing them by every member read as 32 stocks missing data.
+ */
+export function rotationCoverage(r: Pick<IndustryRotationRow, "count" | "validCount" | "volumeCount" | "liquidCount">): string {
+  if (r.liquidCount === undefined) return `報酬 ${r.validCount}/${r.count} 檔 · 量能 ${r.volumeCount}/${r.count} 檔`;
+  return `報酬 ${r.validCount}/${r.liquidCount} 檔 · 量能 ${r.volumeCount}/${r.liquidCount} 檔（流動性合格 ${r.liquidCount}/${r.count} 檔）`;
+}
+
 export function headlineReturn(r: IndustryRotationRow): number | null {
   return r.medianReturnPct === undefined ? r.returnPct : r.medianReturnPct;
 }
