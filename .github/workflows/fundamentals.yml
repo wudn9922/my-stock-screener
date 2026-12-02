@@ -89,7 +89,10 @@ jobs:
         name: Backfill Taiwan income statement gaps (MOPS)
         if: contains(inputs.markets || 'TW,US', 'TW') && steps.notice_soft_01.outcome == 'success' && steps.notice_soft_01.outputs.mops_transport_ok == 'true'
         continue-on-error: true
-        run: python -u atlas/scripts/backfill_financials_tw_mops.py
+        # The script enforces Taiwan 00:00–07:59 at actual execution time (not the cron trigger time).
+        env:
+          OFFICIAL_MOPS_REQUESTS: ${{ steps.notice_soft_01.outputs.mops_requests }}
+        run: python -u atlas/scripts/backfill_financials_tw_mops.py --official-mops-requests "${OFFICIAL_MOPS_REQUESTS:-0}"
 
       - id: mops_transaction
         name: Check MOPS table installation before publishing

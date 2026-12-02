@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import gzip
 import json
 import os
@@ -26,6 +26,22 @@ FINANCIAL_SAMPLES = {"2801", "2881", "2882", "6005", "2832"}
 CORRECTIONS_FILE = "tw-financial-sector-corrections.json"
 TRANSACTION_DIR = ".tw-mops-backfill-transaction"
 MAX_REJECTIONS = 3
+# Taiwan UTC+8: 00:00 inclusive to 08:00 exclusive is 16:00–24:00 UTC.
+BACKFILL_START_UTC_HOUR = 16
+BACKFILL_END_UTC_HOUR = 24
+BACKFILL_COOLDOWN = 120.0
+BACKFILL_COOLDOWN_JITTER = 60.0
+BACKFILL_DELAY = 15.0
+BACKFILL_JITTER = 5.0
+
+
+def window_remaining_seconds(now):
+    """Seconds left in the UTC window, zero outside it (including the 08:00 Taiwan boundary)."""
+    utc = now.astimezone(timezone.utc)
+    if not BACKFILL_START_UTC_HOUR <= utc.hour < BACKFILL_END_UTC_HOUR:
+        return 0.0
+    end = utc.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=BACKFILL_END_UTC_HOUR)
+    return (end - utc).total_seconds()
 
 
 class ValidationError(ValueError):
@@ -42,15 +58,25 @@ class PacedRequests:
     def __init__(self, http, limit, deadline, sleep, clock):
         self.http, self.limit, self.sleep, self.calls = http, limit, sleep, 0
         self.deadline, self.clock = deadline, clock
+        self.retry_waited = False
 
-    def post(self, url, data, headers, timeout):
+    def wait(self, seconds):
         if self.calls >= self.limit:
             raise RequestLimit("request limit reached")
-        delay = tw.MOPS_DELAY + random.random() * tw.MOPS_JITTER if self.calls else 0
-        if self.clock() + delay >= self.deadline:
-            raise tw.MopsBudgetExceeded("time budget")
-        if delay:
-            self.sleep(delay)
+        if self.clock() + seconds >= self.deadline:
+            raise tw.MopsBudgetExceeded("time budget or Taiwan 08:00 cutoff")
+        if seconds:
+            self.sleep(seconds)
+
+    def wait_for_retry(self):
+        self.wait(tw.BLOCK_WAIT)
+        # BLOCK_WAIT already exceeds the ordinary POST interval.
+        self.retry_waited = True
+
+    def post(self, url, data, headers, timeout):
+        delay = BACKFILL_DELAY + random.random() * BACKFILL_JITTER if self.calls and not self.retry_waited else 0
+        self.wait(delay)
+        self.retry_waited = False
         timeout = min(timeout, self.deadline - self.clock())
         if timeout <= 0:
             raise tw.MopsBudgetExceeded("time budget")
@@ -374,8 +400,15 @@ def commit_table(report_dir, updates, checkpoint):
     shutil.rmtree(journal)
 
 
-def run(report_dir, limit, today=None, http=None, sleep=time.sleep, log=print, *, clock=time.monotonic):
-    today = today or date.today()
+def run(report_dir, limit, today=None, http=None, sleep=time.sleep, log=print, *,
+        clock=time.monotonic, now=None, official_mops_requests=0):
+    now = now if now is not None else datetime.now(timezone.utc)
+    remaining = window_remaining_seconds(now)
+    if remaining <= 0:
+        log(f"MOPS backfill skipped: outside Taiwan 00:00–07:59 (UTC {now.astimezone(timezone.utc):%Y-%m-%d %H:%M:%S})")
+        return 0
+    deadline = clock() + min(tw.DEFAULT_BUDGET_SECONDS, remaining)
+    today = today or now.astimezone(timezone.utc).date()
     recover_transaction(report_dir)
     state_path = report_dir / STATE_FILE
     pages, rejections, first_writes = read_state(state_path)
@@ -391,16 +424,30 @@ def run(report_dir, limit, today=None, http=None, sleep=time.sleep, log=print, *
         return 0
     protected = corrected_cells(report_dir)
     store = tw.load_store(json.loads((report_dir / "fundamentals/tw.json").read_text(encoding="utf-8")))
-    deadline = clock() + tw.DEFAULT_BUDGET_SECONDS
     client = PacedRequests(http or tw.Http(), limit, deadline, sleep, clock)
     accepted = 0
+    if official_mops_requests > 0:
+        delay = BACKFILL_COOLDOWN + random.random() * BACKFILL_COOLDOWN_JITTER
+        try:
+            log(f"MOPS backfill: cooling down {delay:.1f}s after {official_mops_requests} official MOPS POST(s)")
+            client.wait(delay)
+        except tw.MopsBudgetExceeded as error:
+            log(f"MOPS backfill skipped: insufficient budget for cooldown ({error})")
+            return 0
     for key, market in due:
         if client.calls >= limit:
             break
         request = (key, market)
         label = ":".join(request)
         try:
-            page = fetch_page(client, store, key, market, today=today, deadline=deadline, clock=clock)
+            try:
+                page = fetch_page(client, store, key, market, today=today, deadline=deadline, clock=clock)
+            except tw.MopsBudgetExceeded:
+                raise
+            except tw.MopsTransportError as error:
+                log(f"MOPS backfill {key} {market}: {error}; waiting {tw.BLOCK_WAIT:.0f}s before one retry")
+                client.wait_for_retry()
+                page = fetch_page(client, store, key, market, today=today, deadline=deadline, clock=clock)
             stats = page_statistics(page, key, market, log)
             staged = pages | {request: page["entries"]}
             updates = plan_updates(report_dir, staged, log=log, only=request, protected=protected, table_stats=stats)
@@ -463,13 +510,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report-dir", default=Path(tw.REPO_ROOT) / "docs/report", type=Path)
     parser.add_argument("--limit", default=MAX_REQUESTS, choices=range(1, MAX_REQUESTS + 1), type=int)
+    parser.add_argument("--official-mops-requests", default=0, type=int,
+                        help="actual POST count from the preceding official MOPS step (cool down if positive)")
     parser.add_argument("--verify", nargs="+", type=fixture_arg, metavar="SEASON:MARKET:PATH",
                         help="replay final .html.gz fixtures offline and report without writing")
     args = parser.parse_args(argv)
+    if args.official_mops_requests < 0:
+        parser.error('--official-mops-requests must be non-negative')
     try:
         if args.verify:
             return verify(args.report_dir, args.verify)
-        return run(args.report_dir, args.limit)
+        return run(args.report_dir, args.limit, official_mops_requests=args.official_mops_requests)
     except (ValidationError, tw.MopsFormatError, tw.StoreError, OSError, EOFError) as error:
         print(f"::error::{error}")
         return 1
