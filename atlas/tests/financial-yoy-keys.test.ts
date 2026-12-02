@@ -131,6 +131,11 @@ describe('chart range', () => {
     expect(windowIndices(0, 10)).toEqual([]);
   });
 
+  it('shows all 13 annual periods when the file is shorter than a 15-year range', () => {
+    const view = buildView(history(annualRows(13)), 'annual', 'all');
+    expect(view.metrics.revenue.window).toEqual([...Array(13).keys()]);
+  });
+
   it('options are enabled only when the file has at least that many periods', () => {
     expect(spanOptions('annual', 19)).toEqual([
       { span: 5, enabled: true },

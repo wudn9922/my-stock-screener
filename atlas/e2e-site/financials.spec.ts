@@ -1,8 +1,8 @@
-import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { accountPreference, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { mockSite, yahooChart } from './mocks';
 
 /** Synthetic financials files (made-up numbers in the builder's format), keyed by file name. */
 const fixtures: Record<string, string> = Object.fromEntries(
@@ -389,6 +389,164 @@ test('Taiwan financials retain the quarterly controls and do not show a Futu lin
   await expect(page.getByRole('link', { name: '在富途 App 開啟' })).toHaveCount(0);
 });
 
+test('Taiwan statement table choices have shareable URLs and survive reloads and a new session', async ({ page, browser }) => {
+  await mockFinancials(page);
+  await page.goto('./?page=financials&symbol=2330.TW&p=q&view=table');
+  const statements = page.getByRole('group', { name: '報表' });
+  await expect(statements.getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await statements.getByRole('button', { name: '資產負債', exact: true }).click();
+  await expect(page).toHaveURL(/symbol=2330\.TW&p=q&view=table&statement=balance$/);
+  await expect(page.getByRole('region', { name: '資產負債數字表，可左右捲動' })).toBeVisible();
+  await page.reload();
+  await expect(statements.getByRole('button', { name: '資產負債', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await statements.getByRole('button', { name: '現金流', exact: true }).click();
+  await expect(page).toHaveURL(/symbol=2330\.TW&p=q&view=table&statement=cashflow$/);
+  await expect(page.getByRole('region', { name: '現金流數字表，可左右捲動' })).toBeVisible();
+  const sharedUrl = page.url();
+  const freshContext = await browser.newContext();
+  const freshPage = await freshContext.newPage();
+  await mockFinancials(freshPage);
+  await freshPage.goto(sharedUrl);
+  await expect(freshPage.getByRole('group', { name: '報表' }).getByRole('button', { name: '現金流', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(freshPage.getByRole('region', { name: '現金流數字表，可左右捲動' })).toBeVisible();
+  await freshPage.goto(sharedUrl.replace('statement=cashflow', 'statement=unknown'));
+  await expect(freshPage.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await freshContext.close();
+});
+
+for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現金流']] as const) {
+  test(`[PR419] saved table preference shares ${statement} from a legacy URL to a fresh visitor`, async ({ page, browser }) => {
+    await mockDeviceAccount(page);
+    await mockFinancials(page);
+    const legacyUrl = './?page=financials&symbol=2330.TW&p=q';
+    await page.goto(legacyUrl);
+    await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true }).click();
+    const preferenceKey = accountPreference('atlas-financials-view-v1');
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBe('table');
+    await page.goto('./?page=financials&symbol=2330.TW&p=q&view=chart&statement=cashflow');
+    await expect(page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    // Re-enter an old link with no display mode; the sender's saved preference supplies it.
+    await page.goto(legacyUrl);
+    await expect(page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    expect(new URL(page.url()).searchParams.has('view')).toBe(false);
+    await page.getByRole('group', { name: '報表' }).getByRole('button', { name: label, exact: true }).click();
+    await expect(page.getByRole('region', { name: `${label}數字表，可左右捲動` })).toBeVisible();
+    const sharedUrl = page.url();
+    expect(new URL(sharedUrl).searchParams.get('statement')).toBe(statement);
+    expect.soft(new URL(sharedUrl).searchParams.get('view'), 'The shared link must include the effective table mode').toBe('table');
+
+    // Keep the project device settings but explicitly remove all account/preference storage.
+    const freshContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    try {
+      const freshPage = await freshContext.newPage();
+      await mockFinancials(freshPage);
+      await freshPage.goto(sharedUrl);
+      expect(await freshPage.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBeNull();
+      await expect(freshPage.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(freshPage.getByRole('group', { name: '報表' }).getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(freshPage.getByRole('region', { name: `${label}數字表，可左右捲動` })).toBeVisible();
+    } finally {
+      await freshContext.close();
+    }
+  });
+
+  test(`[PR419] explicit ${statement} link survives periods, reload, K-line and a fresh visitor`, async ({ page, browser }) => {
+    await mockMarketLogin(page);
+    await mockFinancials(page);
+    await page.goto(`./?page=financials&symbol=2330.TW&tf=1W&p=q&view=table&statement=${statement}`);
+    const assertStatement = async (target: Page, period: 'q' | 'a') => {
+      await expect(target.getByRole('group', { name: '報表' }).getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(target.getByRole('region', { name: `${label}數字表，可左右捲動` })).toBeVisible();
+      await expect(target.getByRole('group', { name: '期間' }).getByRole('button', { name: period === 'q' ? '季度' : '年度', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      const params = new URL(target.url()).searchParams;
+      expect(Object.fromEntries(params)).toMatchObject({ symbol: '2330.TW', tf: '1W', p: period, view: 'table', statement });
+      expect(await noHorizontalScroll(target)).toBeLessThanOrEqual(0);
+      const scroller = target.getByRole('region', { name: `${label}數字表，可左右捲動` });
+      const canScroll = await scroller.evaluate((element) => element.scrollWidth > element.clientWidth);
+      if (canScroll) {
+        await scroller.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
+        await expect.poll(() => scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+      }
+    };
+    await assertStatement(page, 'q');
+    for (const period of ['a', 'q'] as const) {
+      await page.getByRole('group', { name: '期間' }).getByRole('button', { name: period === 'q' ? '季度' : '年度', exact: true }).click();
+      await assertStatement(page, period);
+      await page.reload();
+      await assertStatement(page, period);
+    }
+    await page.getByRole('navigation', { name: '個股頁面' }).getByRole('button', { name: 'K線', exact: true }).click();
+    await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1W$/);
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ', { timeout: 20000 });
+    await page.getByRole('navigation', { name: '個股頁面' }).getByRole('button', { name: '財務', exact: true }).click();
+    await assertStatement(page, 'q');
+    const freshContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    try {
+      const freshPage = await freshContext.newPage();
+      await mockFinancials(freshPage);
+      await freshPage.goto(page.url());
+      await assertStatement(freshPage, 'q');
+    } finally {
+      await freshContext.close();
+    }
+  });
+}
+
+test('[PR419] legacy and invalid parameters fall back without overriding an explicit chart choice', async ({ page }) => {
+  await mockFinancials(page);
+  const display = page.getByRole('group', { name: '顯示方式' });
+  await page.goto('./?page=financials&symbol=2330.TW&p=q');
+  await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goto('./?page=financials&symbol=2330.TW&p=q&view=table');
+  await expect(page.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goto('./?page=financials&symbol=2330.TW&p=invalid&view=invalid&statement=unknown');
+  await expect(page).toHaveURL(/page=financials&symbol=2330\.TW$/);
+  await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('group', { name: '期間' }).getByRole('button', { name: '年度', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goto('./?page=financials&symbol=2330.TW&p=q&view=chart&statement=cashflow');
+  await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await display.getByRole('button', { name: '表格', exact: true }).click();
+  await expect(page.getByRole('region', { name: '現金流數字表，可左右捲動' })).toBeVisible();
+  await page.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表', exact: true }).click();
+  await expect(page.getByRole('region', { name: '損益表數字表，可左右捲動' })).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('statement')).toBe(false);
+  expect(new URL(page.url()).searchParams.get('view')).toBe('table');
+});
+
+test('Taiwan annual charts can show all years and a shared table URL survives reload', async ({ page }) => {
+  await page.setViewportSize({ width: 340, height: 740 });
+  const tcc = readFileSync(resolve(import.meta.dirname, '../../docs/report/financials/1101.TW.json'), 'utf8');
+  await mockFinancials(page, {}, { '1101.TW': tcc });
+  await page.goto('./?page=financials&symbol=1101.TW&tf=1W&p=a');
+  await page.getByRole('group', { name: '成長指標', exact: true }).getByRole('button', { name: '營收', exact: true }).click();
+  const revenue = page.getByRole('group', { name: '營收直條圖', exact: true });
+  await expect(revenue.locator('.fin-bar')).toHaveCount(10);
+  const span = page.getByRole('group', { name: '圖表區間' });
+  await span.getByRole('button', { name: '全部年份', exact: true }).click();
+  await expect(span.getByRole('button', { name: '全部年份', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(revenue.locator('.fin-bar')).toHaveCount(JSON.parse(tcc).annual.end.length);
+  await expect(revenue.getByRole('button', { name: /FY2013 營收/ })).toHaveCount(1);
+  await expect(revenue.getByRole('button', { name: /FY2014 營收/ })).toHaveCount(1);
+  await expect(page.getByText(/^共 \d+ 年，已全部顯示$/)).toBeVisible();
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+
+  const mode = page.getByRole('group', { name: '顯示方式' });
+  await mode.getByRole('button', { name: '表格', exact: true }).click();
+  await expect(page).toHaveURL(/symbol=1101\.TW&tf=1W&p=a&view=table$/);
+  await page.reload();
+  await expect(mode.getByRole('button', { name: '表格', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const table = page.locator('.fin-table');
+  await expect(table.getByRole('columnheader', { name: /FY2013/ })).toHaveCount(1);
+  await expect(table.getByRole('columnheader', { name: /FY2014/ })).toHaveCount(1);
+  await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '季度' }).click();
+  await expect(page).toHaveURL(/symbol=1101\.TW&tf=1W&p=q&view=table$/);
+  await expect(table.locator('thead th').nth(1)).toContainText(/Q[1-4]/);
+  await mode.getByRole('button', { name: '圖表', exact: true }).click();
+  await expect(page).toHaveURL(/symbol=1101\.TW&tf=1W&p=q&view=chart$/);
+});
+
 const stockTabs = (page: Page) => page.getByRole('navigation', { name: '個股頁面' });
 
 test('K線｜財務 keeps the symbol, timeframe and quarterly selection', async ({ page }) => {
@@ -732,4 +890,184 @@ test('annual provenance identifies Yahoo fields inside official rows', async ({ 
   await expect(page.locator('.fin-card[data-group="growth"] .fin-detail .fin-source')).toContainText('SEC ＋ Yahoo 欄位回補');
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   await expect(page.locator('.fin-table').getByText('SEC ＋ Yahoo 欄位回補', { exact: true })).toBeVisible();
+});
+
+function conservativePeFinancials() {
+  const fixture = JSON.parse(fixtures.AAPL!);
+  fixture.annual = {
+    end: Array.from({ length: 10 }, (_, i) => `${2016 + i}-12-31`),
+    fy: Array.from({ length: 10 }, (_, i) => 2016 + i),
+    fq: Array(10).fill(null), src: Array(10).fill('sec'),
+    values: { epsDiluted: Array(10).fill(10) },
+  };
+  fixture.quarterly = {
+    end: Array.from({ length: 7 }, (_, i) => `${2024 + Math.floor(i / 4)}-${['03-31', '06-30', '09-30', '12-31'][i % 4]}`),
+    fy: Array.from({ length: 7 }, (_, i) => 2024 + Math.floor(i / 4)),
+    fq: Array.from({ length: 7 }, (_, i) => i % 4 + 1),
+    src: Array(7).fill('sec'), values: { epsDiluted: [10, 10, 10, 20, 11, 12, 13] },
+  };
+  fixture.quality.issues = [];
+  return JSON.stringify(fixture);
+}
+
+test('conservative PE explains eligibility and both inertia calculations at 390px', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const section = page.locator('[data-group="conservative-pe"]');
+  await expect(section).toContainText('符合適用條件');
+  await openFold(section);
+  await expect(section).toContainText(/估值參考（日 K 收盤）：USD .* · 2026-10-08 · Yahoo/);
+  await expect(section.getByRole('region', { name: '季度慣性本益比' })).toContainText('下一期年增率 40%');
+  await expect(section.getByRole('region', { name: '季度慣性本益比' })).toContainText('本益比分母 EPS 64');
+  await expect(section.getByRole('region', { name: '年度慣性本益比' })).toContainText('本益比分母 EPS 10');
+  await expect(section).toContainText('尚未產生');
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  await section.scrollIntoViewIfNeeded();
+  if (info.project.name.includes('webkit') && process.env.ATLAS_CONSERVATIVE_PE_SCREENSHOT === '1')
+    await page.screenshot({ path: info.outputPath('conservative-pe-390.png'), scale: 'css' });
+});
+
+test('AI conservative PE uses the financial period and suppresses a stale scenario at 390px', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
+  const report = {
+    version: 1, symbol: 'AAPL', generatedAt: '2026-11-27T00:00:00Z',
+    baseline: { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31', currency: 'USD', shareBasis: 'us-reported', adrRatio: null },
+    scenarioEps: 7, affectedEarningsRatio: 0.3, concern: '新機換機需求疲弱，可能壓縮相關市場的獲利。',
+    evidence: '依測試財報的分部營業利益與公開新聞標題，假設合併盈餘減少三成。',
+    confidence: 'medium', provider: 'gemini-hydrogen', model: 'gemini-4-hydrogen',
+    news: [{ url: 'https://news.google.com/rss/articles/example', date: '2026-11-25', title: 'Apple earnings — scenario fixture' }],
+    segment: { url: 'https://www.sec.gov/Archives/edgar/test.htm', date: '2026-02-05', periodEnd: '2025-12-31',
+      metric: 'operating-income', excerpt: 'Segment operating income 40 USD out of consolidated 100 USD', maxRatio: 0.4 },
+  };
+  let data = report;
+  await page.route('**/my-stock-screener/report/conservative-pe/AAPL.json', route => route.fulfill({ json: data }));
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const card = page.locator('[data-group="conservative-pe"]');
+  await openFold(card);
+  const panel = card.getByRole('region', { name: '市場擔憂情境' });
+  const close = yahooChart('AAPL', '1d').chart.result[0]!.meta.regularMarketPrice;
+  await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(2)} 倍`);
+  await expect(panel).toContainText('基期 EPS USD 10.0000（年度，2025-12-31）');
+  await expect(panel).toContainText('假設盈餘損失 30.0%');
+  await expect(panel).toContainText('AI 分析 2026-11-27 · gemini-4-hydrogen');
+  await panel.getByText('財報分部營業利益', { exact: true }).click();
+  await expect(panel.getByRole('link', { name: '2025-12-31 財報' })).toBeVisible();
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  if (info.project.name.includes('webkit') && process.env.ATLAS_CONSERVATIVE_PE_AI_SCREENSHOT === '1') {
+    await card.getByRole('heading', { name: '方法二：市場擔憂情境' }).evaluate(element => element.scrollIntoView({ block: 'start' }));
+    await page.screenshot({ path: info.outputPath('conservative-pe-ai-390.png'), scale: 'css' });
+  }
+  data = { ...report, generatedAt: '2026-11-18T00:00:00Z', news: [{ ...report.news[0]!, date: '2026-11-17' }] };
+  await page.reload();
+  await openFold(card);
+  // 9 days is within the 21-day frontend grace period.
+  await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(2)} 倍`);
+  await expect(panel).toContainText('AI 分析 2026-11-18');
+  data = { ...report, generatedAt: '2026-11-06T00:00:00Z', news: [{ ...report.news[0]!, date: '2026-11-05' }] };
+  await page.reload();
+  await openFold(card);
+  await expect(card).toContainText('AI 分析已逾期，等待重新分析');
+  await expect(panel).toHaveCount(0);
+  await expect(card).not.toContainText(report.concern);
+});
+
+
+test('stock digest displays only current-symbol recent rows and hides missing data', async ({ page }, info) => {
+  await mockFinancials(page);
+  await page.route('**/report/stock-digest.json', route => {
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.now());
+    return route.fulfill({ json: { version: 1, generatedAt: new Date().toISOString(), stocks: {
+      AAPL: [{ kind: 'gross-margin', date: today, period: '2026Q3', before: 42.1, after: 38.6 },
+        { kind: 'sec-restatement', date: '2000-01-01', period: '1999-12-31' }],
+    } } });
+  });
+  await page.goto('./?page=financials&symbol=AAPL');
+  const banner = page.getByRole('region', { name: '近期異動摘要' });
+  await expect(banner).toContainText('2026Q3 毛利率 42.1% → 38.6%');
+  await expect(banner.locator('li')).toHaveCount(1);
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  if (info.project.name === 'mobile-chromium' && page.viewportSize()?.width === 390)
+    await page.screenshot({ path: info.outputPath('stock-digest-390.png') });
+  const response = page.waitForResponse(r => r.url().endsWith('/stock-digest.json'));
+  await page.goto('./?page=financials&symbol=JPM');
+  await response;
+  await expect(page.locator('.fin-title')).toContainText('JPM');
+  await expect(banner).toHaveCount(0);
+});
+
+test('Taiwan monthly revenue chart preserves gaps and reuses financial time controls', async ({ page }) => {
+  await mockFinancials(page);
+  const rows = ['2025-10', '2026-09', '2026-10'].map((month, i) => ({
+    month, revenue: i === 2 ? -689729000 : (i + 1) * 100000000, priorMonthRevenue: 100000000,
+    priorYearRevenue: i === 2 ? -125906000 : 100000000, reported: true,
+    mom: i === 2 ? -789.729 : i * 100, yoy: i === 2 ? null : i * 100,
+  }));
+  await page.route('**/my-stock-screener/report/tw-monthly-revenue.json', route => route.fulfill({ json: {
+    version: 1, unit: 'TWD', asOf: '2026-10', generatedAt: '2026-11-29',
+    coverage: { month: '2026-10', reported: 1, expected: 10 },
+    items: { '2330.TW': { rows, yoy3: null } },
+  } }));
+  await page.goto('./?page=financials&symbol=2330.TW&p=a');
+  const card = page.getByRole('region', { name: '台股月營收' });
+  await expect(card).toContainText('10 月營收公布中（1/10 家）');
+  await expect(card).toContainText('2026-10：-6.9 億元');
+  await expect(card).toContainText('年增 —%');
+  await expect(card.getByRole('button', { name: '2026-10 營收 -6.9 億元，年增 —%' })).toHaveClass(/negative/);
+  const axis = card.getByRole('group', { name: '月營收與年增率時間軸' });
+  await expect(axis).toContainText('12 月');
+  await axis.getByRole('button', { name: '縮小時間軸' }).click();
+  await expect(axis).not.toContainText('12 月');
+  await axis.getByRole('button', { name: '重設時間軸' }).click();
+  await expect(axis).toContainText('12 月');
+  await expect(card.getByRole('group', { name: '月營收與年增率', exact: true })).toBeVisible();
+});
+
+test('conservative PE shows exact filing risk and separate US-only mechanical stress', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
+  const baseline = { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31', currency: 'USD',
+    shareBasis: 'us-reported', adrRatio: null };
+  const segment = { url: 'https://www.sec.gov/Archives/edgar/test.htm', date: '2026-02-05', periodEnd: '2025-12-31',
+    metric: 'operating-income', excerpt: 'Hardware: reported operating income share of 40%', maxRatio: 0.4 };
+  const risk = 'Loss of key customers could materially reduce demand for our products.';
+  const generatedAt = '2026-11-27T00:00:00Z';
+  await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: {
+    version: 1, promptVersion: 2, symbol: 'AAPL', generatedAt, baseline, scenarioEps: 7, affectedEarningsRatio: 0.3,
+    concern: '公司揭露的可能性，不代表風險已發生。', evidence: '引用公開財報已知分部與風險。', confidence: 'low',
+    provider: 'groq-qwen', model: 'mock', news: [], riskEvidence: risk, segment,
+  } }));
+  let stressRequests = 0;
+  await page.route('**/report/conservative-pe-stress.json', route => {
+    stressRequests++;
+    return route.fulfill({ json: { version: 1, generatedAt, haircut: 0.3, rows: {
+      AAPL: { baseline, stressRatio: 0.12, stressEps: 8.8,
+        segment: { name: 'Hardware', metric: segment.metric, excerpt: segment.excerpt,
+          ratio: 0.4, url: segment.url, date: segment.date, periodEnd: segment.periodEnd } },
+    } } });
+  });
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const card = page.locator('[data-group="conservative-pe"]');
+  await openFold(card);
+  const scenario = card.getByRole('region', { name: '市場擔憂情境' });
+  await expect(scenario.getByText(`引用的風險因素：${risk}`, { exact: true })).toBeVisible();
+  await expect(scenario).toContainText('信心：低');
+  await expect(scenario.getByText('新聞來源（標題）')).toHaveCount(0);
+  const stress = card.locator('[aria-label="機械壓力測試"]');
+  await expect(stress).toContainText('機械壓力測試（非 AI、非預測）：最大部門利潤減少 30%');
+  const close = yahooChart('AAPL', '1d').chart.result[0]!.meta.regularMarketPrice;
+  await expect(stress).toContainText(`壓力本益比 ${(close / 8.8).toLocaleString('zh-TW', { maximumFractionDigits: 4 })} 倍`);
+  await expect(stress.getByRole('link', { name: 'Hardware（40%）' })).toBeVisible();
+  await expect(scenario.locator('[aria-label="機械壓力測試"]')).toHaveCount(0);
+  expect(stressRequests).toBe(1);
+  await page.goto('./?page=financials&symbol=2330.TW&p=a');
+  await openFold(card);
+  await expect(card).toContainText('市場擔憂情境');
+  await expect(stress).toHaveCount(0);
+  expect(stressRequests).toBe(1);
 });

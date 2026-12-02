@@ -1,3 +1,5 @@
+import * as accountSearch from '../../supabase/functions/user-settings/adminAccountSearch';
+import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
@@ -12,6 +14,9 @@ import * as holdings from '../../supabase/functions/user-settings/holdings';
 const OWNER = policy.DEFAULT_ADMIN_LINE_ID;
 const A = 'U11111111111111111111111111111111';
 const B = 'U22222222222222222222222222222222';
+const AUTH_USER = '33333333-3333-4333-8333-333333333333';
+const EMAIL_KEY = 'E' + AUTH_USER.replaceAll('-', '');
+const SEARCH_EMAIL = 'storage-search@example.invalid';
 const REVISION = '2026-10-23T08:00:00.000Z';
 type Row = Record<string, unknown>;
 type DbError = { code?: string; message?: string };
@@ -29,8 +34,19 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
   const deviceSessions = new Map<string, string>();
   const portfolios = new Map<string, holdings.HoldingsDocument>();
   const db = {
+    auth: { getUser: async (token: string) => ({
+      data: { user: token === 'verified-email-fixture'
+        ? { id: AUTH_USER, email: SEARCH_EMAIL, email_confirmed_at: REVISION }
+        : null },
+      error: null,
+    }) },
     rpc: async (name: string, parameters: Row): Promise<{ data: unknown; error: DbError | null }> => {
       rpcCalls.push({ name, parameters });
+      if (name === 'atlas_admin_find_accounts') {
+        const term = String(parameters.search_text).toLowerCase();
+        const match = term === SEARCH_EMAIL || term === EMAIL_KEY.toLowerCase();
+        return { data: match ? [{ account_key: EMAIL_KEY, email: SEARCH_EMAIL }] : [], error: null };
+      }
       if (name === 'atlas_holdings_action') {
         const owner = String(parameters.owner_id), operation = parameters.operation;
         const document: holdings.HoldingsDocument = structuredClone(portfolios.get(owner) ?? { version: 1, accounts: [] });
@@ -43,10 +59,14 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
           if ((current?.revision ?? null) !== parameters.expected_revision || (!current && operation !== 'replaceAccount')) return result('conflict');
           if (account) {
             if (!current && document.accounts.length >= holdings.HOLDINGS_LIMITS.accounts) return result('limit');
+            if (account.principal === undefined && current?.account.principal !== undefined) account.principal = current.account.principal;
             const next = holdings.validateAccountState({ account, holdings: payload.holdings, revision: (current?.revision ?? 0) + 1 });
             document.accounts = [...document.accounts.filter(entry => entry.account.id !== accountId), next];
           } else if (current) {
-            if (operation === 'upsert') {
+            if (operation === 'setPrincipal') {
+              if (payload.principal === null) delete current.account.principal;
+              else current.account.principal = holdings.holdingDecimal(payload.principal);
+            } else if (operation === 'upsert') {
               const next = holdings.validateHolding(payload.holding, current.account);
               current.holdings = [...current.holdings.filter(item => item.id !== next.id), next];
             } else if (operation === 'delete') current.holdings = current.holdings.filter(item => item.id !== payload.holdingId);
@@ -114,7 +134,7 @@ function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Recor
   let serve!: (request: Request) => Promise<Response>;
   const source = readFileSync(new URL(`../../supabase/functions/${kind}/index.ts`, import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...policy, ...watchlists, ...lineHandoff, ...deviceSession, ...lineIdToken, ...holdings,
+    ...policy, ...watchlists, ...lineHandoff, ...accountIdentity, ...accountSearch, ...deviceSession, ...lineIdToken, ...holdings,
     Deno: { env: { get: (key: string) => key === 'ADMIN_LINE_USER_ID' ? OWNER : key === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? '1' : 'offline-test-only' }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => fixture.db,
     fetch: async (_url: string, init: RequestInit) => {
@@ -129,13 +149,36 @@ function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Recor
     errorLogs,
     async request(body: Row, headers: HeadersInit = { 'cf-connecting-ip': '203.0.113.21' }) {
       const response = await serve(new Request('https://offline.invalid/', { method: 'POST', headers, body: JSON.stringify({ idToken: 'verified-by-fixture', ...body }) }));
-      return { status: response.status, body: await response.json() };
+      return { status: response.status, body: await response.json(), cacheControl: response.headers.get('Cache-Control') };
     },
   };
 }
 
 describe('holdings actual request handler', () => {
   const create = { action: 'holdings.replaceAccount', account: holdingAccount, holdings: [holdingRow], expectedRevision: null };
+  it('validates, reads, preserves, changes and clears principal through the actual handler', async () => {
+    const fixture = handler('user-settings', A, { atlas_storage_access: [grant(A, 'cloud')] });
+    for (const principal of [0, null, '0', '-1', '1e3', '0.1234567890123456789']) {
+      expect((await fixture.request({ ...create, account: { ...holdingAccount, principal } })).status).toBe(400);
+    }
+    expect(fixture.rpcCalls).toHaveLength(0);
+    expect((await fixture.request({ ...create, account: { ...holdingAccount, principal: '1234.567' } })).status).toBe(200);
+    const read = async () => (await fixture.request({ action: 'holdings.list' })).body.data.accounts[0].account;
+    expect((await read()).principal).toBe('1234.567');
+    expect((await fixture.request({ ...create, expectedRevision: 1 })).status).toBe(200);
+    expect((await read()).principal).toBe('1234.567');
+    expect((await fixture.request({ action: 'holdings.upsert', holding: { ...holdingRow, quantity: '2' }, expectedRevision: 2 })).status).toBe(200);
+    expect((await read()).principal).toBe('1234.567');
+    expect((await fixture.request({ action: 'holdings.delete', accountId: holdingAccount.id, holdingId: holdingRow.id, expectedRevision: 3 })).status).toBe(200);
+    expect((await read()).principal).toBe('1234.567');
+    const set = { action: 'holdings.setPrincipal', accountId: holdingAccount.id, expectedRevision: 4 };
+    expect((await fixture.request({ ...set, principal: '0' })).status).toBe(400);
+    expect((await fixture.request({ ...set, principal: '9000', expectedRevision: 3 })).status).toBe(409);
+    expect((await fixture.request({ ...set, principal: '9000' })).status).toBe(200);
+    expect((await read()).principal).toBe('9000');
+    expect((await fixture.request({ ...set, expectedRevision: 5, principal: null })).status).toBe(200);
+    expect(await read()).not.toHaveProperty('principal');
+  });
   it('scopes every action to the verified owner, ignoring forged ownership, and replaces rather than appends', async () => {
     const fixture = handler('user-settings', A, { atlas_storage_access: [grant(A, 'cloud')] });
     fixture.portfolios.set(B, { version: 1, accounts: [{ account: { ...holdingAccount, name: 'B only' }, holdings: [holdingRow], revision: 1 }] });
@@ -330,6 +373,43 @@ describe('storage authorization is enforced by deployed private-data handlers', 
     const fixture = handler('user-settings', A, { atlas_storage_access: [grant(A, 'cloud')] });
     expect((await fixture.request({ action, userId: OWNER, storageMode: 'cloud', isAdmin: true })).status).toBe(403);
     expect(fixture.calls).toHaveLength(0);
+  });
+
+  it('rejects non-admin account search before making a database request', async () => {
+    const fixture = handler('user-settings', A, { atlas_storage_access: [grant(A, 'cloud')] });
+    const response = await fixture.request({ action: 'admin.access.search', query: SEARCH_EMAIL, userId: OWNER, isAdmin: true });
+    expect(response).toMatchObject({ status: 403, body: { code: 'ADMIN_REQUIRED' } });
+    expect(JSON.stringify(response.body)).not.toContain(SEARCH_EMAIL);
+    expect(fixture.rpcCalls).toHaveLength(0);
+    expect(fixture.calls).toHaveLength(0);
+  });
+
+  it('finds a linked account by email or key for the verified admin even without a cloud grant', async () => {
+    const fixture = handler('user-settings', OWNER, { atlas_storage_access: [grant(OWNER, 'device')] });
+    for (const query of [SEARCH_EMAIL.toUpperCase(), EMAIL_KEY]) {
+      const response = await fixture.request({ action: 'admin.access.search', query, actor_key: A });
+      expect(response).toMatchObject({ status: 200, cacheControl: 'private, no-store', body: {
+        data: [{ userId: EMAIL_KEY, email: SEARCH_EMAIL }],
+      } });
+      expect(fixture.rpcCalls.at(-1)).toEqual({ name: 'atlas_admin_find_accounts', parameters: { actor_key: OWNER, search_text: query } });
+    }
+    expect((await fixture.request({ action: 'admin.access.search', query: '%' })).status).toBe(400);
+    expect(fixture.rpcCalls).toHaveLength(2);
+    expect(fixture.calls).toHaveLength(0);
+  });
+
+  it('uses the linked account key as admin identity for email login', async () => {
+    const search = { action: 'admin.access.search', query: SEARCH_EMAIL };
+    const headers = { Authorization: 'Bearer verified-email-fixture' };
+    for (const accountKey of [OWNER, EMAIL_KEY]) {
+      const fixture = handler('user-settings', A, {
+        atlas_account_links: [{ auth_user_id: AUTH_USER, account_key: accountKey, line_user_id: OWNER }],
+      });
+      const result = await fixture.request(search, headers);
+      expect(result.status).toBe(accountKey === OWNER ? 200 : 403);
+      expect(fixture.rpcCalls).toHaveLength(accountKey === OWNER ? 1 : 0);
+      expect(fixture.lineVerifications).toHaveLength(0);
+    }
   });
 
   it('lets the verified owner administer grants while personally using none mode', async () => {

@@ -500,9 +500,18 @@
 }
 .chart-loading.error {
   flex-direction: column;
-  padding: 30px;
+  justify-content: flex-start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 24px 16px;
   text-align: center;
 }
+.chart-loading.error > * {
+  flex-shrink: 0;
+}
+/* Auto margins center short messages and collapse when the actions need to scroll into view. */
+.chart-loading.error > :first-child { margin-top: auto; }
+.chart-loading.error > :last-child { margin-bottom: auto; }
 .floating-drawing-toolbar {
   position: absolute;
   right: 85px;
@@ -1155,11 +1164,35 @@
   align-items: center;
   gap: 2px;
   min-width: 0;
+}
+.timeframe-primary,
+.timeframe-intraday {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.timeframe-primary {
+  flex-shrink: 0;
+}
+.timeframe-intraday-wrap {
+  display: flex;
+  align-items: center;
+  min-width: 52px;
+}
+.timeframe-intraday {
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
-.timeframe-buttons::-webkit-scrollbar {
+.timeframe-intraday::-webkit-scrollbar {
   display: none;
+}
+.timeframe-scroll-hint {
+  flex: 0 0 16px;
+  color: var(--accent-text);
+  text-align: center;
+  font-size: 15px;
+  pointer-events: none;
 }
 .timeframe-buttons button {
   flex-shrink: 0;
@@ -2372,8 +2405,7 @@
   .chart-overlay :is(.indicator-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
   .chart-overlay .manage-indicators { display: none; }
 
-  /* Toolbar docked under the plot: timeframes, then 指標 and 繪圖. Full screen and 更多面板 are in the ⋯ menu
-     (and back here in full-screen mode, where the header is hidden). */
+  /* Keep day/week/month outside the intraday scroller; tablets also expose full screen directly. */
   .app-shell > .chart-toolbar { order: 2; }
   .chart-toolbar {
     height: 56px;
@@ -2390,6 +2422,17 @@
     padding: 2px;
     border-radius: 10px;
     background: var(--surface);
+  }
+  .chart-toolbar .timeframe-primary {
+    order: -1;
+    gap: 0;
+  }
+  .chart-toolbar .timeframe-intraday {
+    gap: 0;
+  }
+  .chart-toolbar .timeframe-intraday-wrap {
+    border-left: 1px solid var(--border-strong);
+    margin-left: 2px;
   }
   .chart-toolbar .timeframe-buttons button {
     position: relative;
@@ -2425,6 +2468,22 @@
   .app-shell:not(.chart-focus) > .chart-toolbar > .chart-toolbar-right { display: none; }
   .chart-toolbar-right .icon-button { width: 44px; height: 44px; }
 }
+@media (min-width: 768px) and (max-width: 1099px) {
+  .app-shell:not(.chart-focus) > .chart-toolbar > .chart-toolbar-right { display: flex; }
+  .app-shell:not(.chart-focus) > .chart-toolbar > .chart-toolbar-right > :not(.focus-toggle) { display: none; }
+}
+@media (max-width: 767px) {
+  .chart-toolbar .timeframe-buttons button { padding: 0 8px; }
+  /* The full-screen exit controls need their own space on phones without hiding public intervals. */
+  .app-shell.chart-focus > .chart-toolbar {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .app-shell.chart-focus > .chart-toolbar > .timeframe-buttons { flex: 1 0 100%; }
+}
 /* 分享個股連結 inside the desktop 行情資料說明 menu (phone/tablet share from the header icon). */
 .source-details .ws-share-link {
   display: inline-flex;
@@ -2434,3 +2493,33 @@
   margin-top: 8px;
   padding: 0 12px;
 }
+
+/* The toggle lives in the existing Indicators panel, never in the chart's flow.
+   Only an enabled overlay adds a readout; the disabled chart keeps its original height. */
+.ma-return-panel-control .ma-return-toggle {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 8px;
+}
+.ma-return-panel-control .ma-return-toggle[aria-pressed='true'] {
+  color: #f0b35b;
+  border-color: #f0b35b;
+}
+.ma-return-panel-control .ma-return-help {
+  margin: 4px 0 8px;
+  overflow-wrap: anywhere;
+}
+.ma-return-readout {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  background: #14161b;
+  color: #a4aec3;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  max-height: 4.5em;
+  overflow-y: auto;
+  line-height: 1.5;
+  padding: 0 8px 4px;
+}
+.ma-return-readout[hidden] { display: none; }

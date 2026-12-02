@@ -10,7 +10,7 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
  * `?page=financials&symbol=AAPL&p=q` (not in the bottom bar; opened from the chart header). Legacy report links (`?symbol=…&tf=…`) open the chart.
  * LINE LIFF wraps the original path and query in `liff.state`, which is unwrapped first.
  */
-export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console'] as const;
+export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants'] as const;
 export type Page = (typeof PAGES)[number];
 
 /** Phone/tablet 我的 sub-views (`?page=console&view=status`); the desktop page keeps its tabs and ignores this. */
@@ -18,6 +18,8 @@ export const CONSOLE_VIEWS = ['parameters', 'lists', 'notifications', 'app', 'st
 /** Old 我的 links: 自訂分組 is now part of 清單. */
 const CONSOLE_VIEW_ALIASES: Record<string, ConsoleView> = { groups: 'lists' };
 export type ConsoleView = (typeof CONSOLE_VIEWS)[number];
+export type FinancialsDisplayMode = 'chart' | 'table';
+export type FinancialStatement = 'income' | 'balance' | 'cashflow';
 
 export type Route =
   | { page: 'markets'; market: MarketKey }
@@ -28,9 +30,10 @@ export type Route =
   | { page: 'screener'; group?: string; f?: string }
   | { page: 'console'; view?: ConsoleView }
   | { page: 'watchlist'; list?: string }
+  | { page: 'warrants'; symbol?: string }
   | { page: 'chart'; symbol?: string; tf?: Timeframe }
   /** q/a stores the period choice; US defaults to quarters, Taiwan to annual. tf returns to the chart. */
-  | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe };
+  | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode; statement?: FinancialStatement };
 
 export const DEFAULT_MARKET: MarketKey = 'tw';
 const GROUP_KEY = /^[A-Za-z0-9_.:-]{1,80}$/;
@@ -54,6 +57,7 @@ const pageAliases: Record<string, Page> = {
   chart: 'chart',
   financials: 'financials',
   financial: 'financials',
+  warrants: 'warrants',
 };
 /** Page aliases that also select a sub-view of their page (rates is the world page's default view, so no `view`). */
 const viewAliases: Record<string, { page: Page; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' }> = {
@@ -86,6 +90,7 @@ export function defaultRoute(page: Page): Route {
     case 'watchlist':
       return { page };
     case 'financials':
+    case 'warrants':
       return { page };
   }
 }
@@ -181,10 +186,14 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     // US rates (including the old `view=rates`) remains the default `{ page: 'world' }`.
     const view = resolved?.page === 'world' && resolved.view ? resolved.view : params.get('view')?.trim().toLowerCase();
     route = view === 'indices' || view === 'commodities' || view === 'fx' || view === 'jp-bonds' ? { page, view } : { page };
+  } else if (page === 'warrants') {
+    route = { page, ...(symbol && /^(?:[0-9]{4,6}[A-Z]?\.TWO?|\^[A-Z0-9]{1,12}|IX[0-9]{4})$/.test(symbol) ? { symbol } : {}) };
   } else if (page === 'financials') {
     const p = params.get('p')?.trim().toLowerCase();
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
-    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(p === 'q' || p === 'a' ? { p } : {}) };
+    const view = params.get('view')?.trim().toLowerCase();
+    const statement = params.get('statement')?.trim().toLowerCase();
+    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(p === 'q' || p === 'a' ? { p } : {}), ...(view === 'chart' || view === 'table' ? { view } : {}), ...(statement === 'balance' || statement === 'cashflow' ? { statement } : {}) };
   } else route = { page };
   const canonical = serializeRoute(route);
   const current = normalizeSearch(search);
@@ -211,10 +220,13 @@ export function serializeRoute(route: Route): string {
     if (route.symbol) params.set('symbol', route.symbol);
     if (route.tf) params.set('tf', route.tf);
   }
+  if (route.page === 'warrants' && route.symbol) params.set('symbol', route.symbol);
   if (route.page === 'financials') {
     if (route.symbol) params.set('symbol', route.symbol);
     if (route.tf) params.set('tf', route.tf);
     if (route.p) params.set('p', route.p);
+    if (route.view) params.set('view', route.view);
+    if (route.statement) params.set('statement', route.statement);
   }
   // `^TWII` reads better unescaped and is valid in a query string.
   return `?${params.toString().replace(/%5E/gi, '^')}`;

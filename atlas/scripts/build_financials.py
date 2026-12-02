@@ -74,10 +74,11 @@ SOURCE = "Yahoo Finance fundamentals-timeseries"
 SOURCE_MIXED = "SEC EDGAR companyfacts + Yahoo Finance"
 SOURCE_FINMIND = "FinMind（公開資訊觀測站）"
 SOURCE_FINMIND_MIXED = "FinMind（公開資訊觀測站）+ Yahoo Finance"
+SOURCE_MOPS = "公開資訊觀測站（MOPS）"
 # Official periods: src "sec" (seed_financials_sec.py) and src "finmind" (build_financials_tw_finmind.py).
 # Yahoo never replaces or removes them (it only fills their null values), and they are never trimmed.
-OFFICIAL_SOURCES = ("sec", "finmind")
-SOURCE_VALUES = ("sec", "yahoo", "finmind")
+OFFICIAL_SOURCES = ("sec", "finmind", "mops")
+SOURCE_VALUES = (*OFFICIAL_SOURCES, "yahoo")
 # index.json item: date of the last SEC companyfacts check (seed_financials_sec.py --due). Kept apart from
 # checkedAt, which is the Yahoo check date; run_refresh and seed_financials_sec.update_index carry it over
 SEC_CHECKED_KEY = "secCheckedAt"
@@ -487,6 +488,8 @@ def source_label(periods, filled=()):
         yahoo = bool(filled) or any(p["src"] == "yahoo" or
             "yahoo" in (p.get("extra", {}).get("fieldSrc") or {}).values() for p in periods)
         return SOURCE_FINMIND_MIXED if yahoo else SOURCE_FINMIND
+    if any(p["src"] == "mops" for p in periods):
+        return SOURCE_MOPS + (" + Yahoo Finance" if filled or any(p["src"] == "yahoo" for p in periods) else "")
     return SOURCE
 
 
@@ -588,16 +591,23 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
                     if filled is not None:
                         filled.append((target["end"], field))
             continue
+        sources = target["extra"].get("fieldSrc") or {}
+        values = {field: value for field, value in item["values"].items()
+                  if sources.get(field) != "mops"
+                  and not (field == "interestExpense" and sources.get(field) == "finmind")}
         for field in ("revenue", "netIncome"):
-            old_value, new_value = target["values"].get(field), item["values"].get(field)
+            old_value, new_value = target["values"].get(field), values.get(field)
             if old_value is not None and new_value is not None:
                 if relative_change(old_value, new_value) > RESTATE_TOLERANCE:
                     revisions.append(revision("restated", frequency, item["end"], field,
                                               old_value, new_value, today_iso))
-        target["values"].update(item["values"])
-        if target["end"] != item["end"] and renamed is not None:
+        if not values:
+            continue
+        target["values"].update(values)
+        if target["end"] != item["end"] and renamed is not None and "mops" not in sources.values():
             renamed[target["end"]] = item["end"]
-        target["end"] = item["end"]
+        if "mops" not in sources.values():
+            target["end"] = item["end"]
     periods.sort(key=lambda p: p["end"])
     # Every previously stored financial period is a permanent record. Display
     # windows may be bounded; storage is never trimmed by those window sizes.

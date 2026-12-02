@@ -2,11 +2,12 @@
 // directly because of CORS). GET ?symbol=&interval=&range=&events=1 → Yahoo's raw chart JSON.
 // GET ?quotes=AAPL,2330.TW → { results: { SYMBOL: slim chart JSON }, errors: { SYMBOL: code } }
 // with the last month of daily rows per symbol (the site's once-a-minute live refresh).
+// GET ?warrantQuotes=066186.TW,714060.TWO → Taiwan MIS best bids and asks.
 // Every request needs a signed-in Atlas user (X-Atlas-Token: LINE ID token or atlasdev. device token)
 // and passes the per-user / site-wide usage quota in access.ts. Atlas normalizes and validates the
 // payload client-side.
 import { createClient } from "@supabase/supabase-js";
-import { resolveLineUser } from "../_shared/deviceSession.ts";
+import { readAccountCredential, requireAccountKey, resolveAccount } from "../_shared/accountIdentity.ts";
 import { verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
 import { adminLineId, getStorageAccess } from "../_shared/storageAccess.ts";
 import {
@@ -32,6 +33,7 @@ import {
   slimChartPayload,
   validateChartRequest,
   validateQuotesRequest,
+  validateWarrantQuotesRequest,
   YAHOO_HOSTS,
 } from "./validate.ts";
 import {
@@ -76,12 +78,12 @@ function createGate() {
   });
   const channelId = Deno.env.get("LINE_LOGIN_CHANNEL_ID");
   return createMarketChartGate({
-    resolveUser: (token) =>
-      resolveLineUser(
+    resolveUser: async (token, bearer = false) =>
+      requireAccountKey(await resolveAccount(
         database,
-        token,
+        { token, bearer },
         (idToken) => verifyLineIdTokenWith(idToken, { channelId }),
-      ),
+      )),
     getStorageMode: async (userId) =>
       (await getStorageAccess(database, userId, adminId)).storageMode,
     consumeQuota: (request) => consumeQuotaRpc(database, request),
@@ -303,12 +305,35 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method !== "GET") {
     return errorResponse(origin, 405, "method_not_allowed", "Use GET");
   }
+  const credential = readAccountCredential(req.headers, req.headers.get(ATLAS_TOKEN_HEADER));
   const access = gate
-    ? await gate.check(req.headers.get(ATLAS_TOKEN_HEADER))
+    ? await gate.check(credential.token, credential.bearer)
     : GATE_UNAVAILABLE;
   if (!access.ok) return gateResponse(origin, access);
 
   const params = new URL(req.url).searchParams;
+  if (params.has("warrantQuotes")) {
+    const validation = validateWarrantQuotesRequest(params);
+    if (!validation.ok) {
+      return errorResponse(
+        origin,
+        validation.status,
+        validation.code,
+        validation.message,
+      );
+    }
+    return new Response(
+      JSON.stringify(await mis.getWarrantQuotes(validation.symbols)),
+      {
+        status: 200,
+        headers: {
+          ...corsHeaders(origin, allowedOrigins),
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "private, no-store",
+        },
+      },
+    );
+  }
   const quotes = params.get("quotes");
   if (quotes !== null) return quoteBatch(origin, quotes);
 

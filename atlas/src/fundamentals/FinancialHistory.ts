@@ -73,7 +73,7 @@ export interface TwSplitEvent {
 }
 
 export type PeriodKind = 'annual' | 'quarterly';
-export type PeriodSource = 'sec' | 'finmind' | 'yahoo';
+export type PeriodSource = 'sec' | 'finmind' | 'mops' | 'yahoo';
 export type QualityLevel = 'good' | 'partial' | 'limited';
 
 /** Retention limits of the builder (SEC-seeded files keep the longest history). */
@@ -98,7 +98,7 @@ export interface FinancialSeries {
   fy: (number | null)[];
   /** Fiscal quarter as written by the builder; all null for annual periods. */
   fq: (number | null)[];
-  /** Where each period came from; Yahoo unless the file says "sec" or "finmind" (official sources). */
+  /** Where each period came from. Older files without a source default to Yahoo. */
   src: PeriodSource[];
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
   epsQuality?: (EpsQuality | null)[];
@@ -299,7 +299,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
       const sources: Partial<Record<RawField, PeriodSource>> = {};
       for (const field of RAW_FIELDS) {
         const source = rawSources[field];
-        if (source === 'sec' || source === 'finmind' || source === 'yahoo') sources[field] = source;
+        if (source === 'sec' || source === 'finmind' || source === 'mops' || source === 'yahoo') sources[field] = source;
       }
       (out.fieldSrc ??= []).push(sources);
     }
@@ -307,7 +307,8 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
     out.fy.push(year !== null && Number.isInteger(year) ? year : null);
     const quarter = finiteOrNull(fq[index]);
     out.fq.push(kind === 'quarterly' && quarter !== null && [1, 2, 3, 4].includes(quarter) ? quarter : null);
-    out.src.push(src[index] === 'sec' ? 'sec' : src[index] === 'finmind' ? 'finmind' : 'yahoo');
+    const source = src[index];
+    out.src.push(source === 'sec' || source === 'finmind' || source === 'mops' ? source : 'yahoo');
     (out.epsQuality ??= []).push(parseQuality(qualities[index]));
     RAW_FIELDS.forEach((field, column) => {
       let value = finiteOrNull(columns[column]![index]);

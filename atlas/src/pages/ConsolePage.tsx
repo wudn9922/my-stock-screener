@@ -1,3 +1,4 @@
+import { loadMonthlyRevenue } from '../report/monthlyRevenue';
 import { DataFacts, DisplaySettings } from '../ui/DisplaySettings';
 import { rememberConsoleListScroll } from '../app/consoleListScroll';
 import { InstallPanel } from '../pwa/InstallPanel';
@@ -11,6 +12,7 @@ import { useCompactLayout } from '../ui/useCompactLayout';
 import type { ConsoleView, Route } from '../app/routes';
 import { DataStatusPanel } from '../ui/DataStatusPanel';
 import { WatchlistBoard } from '../ui/WatchlistBoard';
+import { UpcomingEventsCard } from '../ui/UpcomingEventsCard';
 import { WatchlistChanges } from '../ui/WatchlistChanges';
 import { explainWatchlistChanges, type WatchlistChangeReasons } from '../watchlists/reasons';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
@@ -21,7 +23,9 @@ import { ParameterConsole } from '../ui/ParameterConsole';
 import { ListManager } from '../ui/ListManager';
 import { watchlistStore } from '../watchlists/store';
 import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistSchema, type WatchlistVisit } from '../watchlists/model';
-import { refreshCloudWatchlist } from '../watchlists/cloud';
+import { refreshCloudWatchlist, type CloudWatchlist } from '../watchlists/cloud';
+import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
+import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from '../watchlists/restore';
 import { watchlistCloudSync } from '../watchlists/sync';
 import { activeChips, needsGrowth, parseFilters } from './screenerFilters';
 import { loadUniverse, UNIVERSE_GROUP_KEYS, universeMarketOf } from '../report/universe';
@@ -36,7 +40,7 @@ import { FixedStockParameters } from '../ui/FixedStockParameters';
 import { formatDateTime, displayTicker } from '../ui/format';
 import type { GroupItem } from '../report/schema';
 import '../ui/research.css';
-import { accessState, requireCloudAccess } from '../auth/access';
+import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
 import { StorageAdminPanel } from '../ui/StorageAdminPanel';
 import { PageFooterNote } from '../ui/PageFooterNote';
@@ -52,7 +56,7 @@ import { useWhileActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
 import { watchlistActionsRequest } from '../app/watchlistActionsRequest';
 
-type CloudList = { id: string; definition: unknown; updated_at: string };
+type CloudList = CloudWatchlist;
 
 export default function ConsolePage({ report, navigate, openChart, list: requested, section = 'settings', view }: PageProps & {
   list?: string;
@@ -84,7 +88,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const [attempt, setAttempt] = useState(0);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudMessage, setCloudMessage] = useState('');
-  const [cloudLists, setCloudLists] = useState<CloudList[]>([]);
+  const context = getStorageContextKey();
+  const [loadedCloud, setLoadedCloud] = useState<{ context: string; rows: CloudList[] } | null>(null);
+  const cloudLists = loadedCloud?.context === context ? loadedCloud.rows : [];
   const [creating, setCreating] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const pendingActions = useSyncExternalStore(watchlistActionsRequest.subscribe, watchlistActionsRequest.getSnapshot);
@@ -196,7 +202,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         : undefined;
       const pe = parseFilters(selected.filters).pe ? await getScreenerPeFigures(items, selected.market) : undefined;
       const peRiver = parseFilters(selected.filters).per ? await loadPeRiverFile(selected.market) : undefined;
-      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver);
+      const filters = parseFilters(selected.filters);
+      const monthlyRevenue = selected.market === 'TW' && (filters.mrev || filters.mrev3 != null) ? await loadMonthlyRevenue() : undefined;
+      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue);
       if (!active) return;
       const latest = store.getSnapshot().document.lists.find((entry) => entry.id === selected.id);
       if (!latest || latest.filters !== selected.filters || latest.group !== selected.group) return;
@@ -215,7 +223,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         members,
         dataDate.slice(0, 10),
       );
-      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe });
+      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe, monthlyRevenue });
       store.save(result.list);
       setVisit({ ...result, reasons });
       try {
@@ -271,12 +279,11 @@ export default function ConsolePage({ report, navigate, openChart, list: request
     });
   const importCloud = (row: CloudList) =>
     void cloud(async () => {
-      const identity = await requireCloudAccess();
-      const definition = watchlistSchema.parse(row.definition);
-      store.save({
-        ...definition,
-        cloud: { userId: identity.userId, version: row.updated_at },
-      });
+      const result = await importCloudWatchlists(store, [row], true);
+      if (!result.restored.length) throw new Error(result.skipped.length
+        ? `格式無法辨識，已跳過：${result.skipped.join('、')}`
+        : `本機儲存失敗：${result.failed.join('、')}`);
+      if (context !== getStorageContextKey()) return;
       navigate({ page: 'watchlist', list: row.id });
       setAttempt((value) => value + 1);
       setCloudMessage('雲端清單已匯入；之後開啟會先讀取每日紀錄，再比較上次開啟時的名單。');
@@ -342,6 +349,73 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         : '已儲存的選股群組'
     : '';
 
+  const cloudManagement = cloudAllowed && (
+            <details className="research-disclosure">
+              <summary>載入與管理雲端清單</summary>
+              <div className="research-disclosure-body">
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={cloudBusy}
+                  onClick={() =>
+                    void cloud(async () => {
+                      const rows = await settingsApi<CloudList[]>('watchlists.list');
+                      if (context !== getStorageContextKey()) return;
+                      setLoadedCloud({ context, rows });
+                      setCloudMessage(`已載入 ${rows.length} 組雲端清單；選擇匯入後才會更新本機。`);
+                    })
+                  }
+                >
+                  載入雲端清單
+                </button>
+                {cloudLists.map((row) => {
+                  const parsed = watchlistSchema.safeParse(row.definition);
+                  return (
+                    <div className="console-actions" key={row.id}>
+                      <span>{parsed.success ? parsed.data.name : `格式無法辨識：${cloudRowName(row)}`}</span>
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        disabled={!parsed.success || cloudBusy}
+                        onClick={() => {
+                          if (parsed.success && confirm('匯入會更新本機同 ID 的清單，是否繼續？'))
+                            action(() => {
+                              importCloud(row);
+                            });
+                        }}
+                      >
+                        匯入本機
+                      </button>
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={cloudBusy}
+                        onClick={() => {
+                          if (confirm('確定刪除這組清單並停止其突破監控？同 ID 的本機清單也會刪除，個股固定參數會保留。'))
+                            void cloud(async () => {
+                              const local = store.getSnapshot().document.lists.find((entry) => entry.id === row.id);
+                              if (local?.cloud) await sync.remove(row.id);
+                              else {
+                                await settingsApi('watchlists.delete', {
+                                  id: row.id,
+                                  expectedUpdatedAt: row.updated_at,
+                                });
+                                if (local) store.remove(row.id);
+                              }
+                              if (access.userId) cloudRestoreSession.forget(access.userId, row.id);
+                              if (context === getStorageContextKey()) setLoadedCloud({ context, rows: cloudLists.filter(entry => entry.id !== row.id) });
+                            });
+                        }}
+                      >
+                        刪除雲端清單
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </details>
+          );
+
   if (me) {
     const reportDate = report.status === 'ok' ? report.report.reportDate : null;
     // A sub-view entry the list pushed marks itself, so Back can pop to the list; a deep link, reload of an older
@@ -359,7 +433,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'parameters':
           return <ParameterConsole part="stocks" />;
         case 'lists':
-          return <ListManager openChart={openChart} navigate={navigate} />;
+          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
         case 'notifications':
           return <div className="console-card me-app"><PushPanel /></div>;
         case 'app':
@@ -378,6 +452,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           );
         case 'backup':
           return (
+            <>
             <section className="console-card me-backup" aria-label="清單備份">
               {(error || storageError) && <p role="alert" className="console-message">{error || storageError}</p>}
               <p className="muted">備份與還原你的自選與條件清單；匯入會取代目前的條件清單，建議先匯出備份。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
@@ -389,6 +464,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                   onChange={(event) => { importFile(event.target.files?.[0]); event.target.value = ''; }} />
               </div>
             </section>
+            {cloudManagement}
+            {cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}
+            </>
           );
         case 'admin':
           return access.isAdmin ? <StorageAdminPanel /> : <p className="muted">此帳號沒有管理員權限。</p>;
@@ -403,6 +481,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             {/* The top bar already names the page; the heading stays in the document for assistive technology and tests. */}
             <div className="page-head"><div><h2 className="page-title">我的</h2></div></div>
             <PageFooterNote><p>設定選股條件、追蹤名單變化；保存方式由帳號授權決定。</p></PageFooterNote>
+            <UpcomingEventsCard lists={document.lists} />
             <MeGroup label="個人化">
               {/* One place for 自選清單, 分組 and 圖表收藏 (the old 自訂分組 row and ?view=groups open it). */}
               <MeRow label="清單" route={{ page: 'console', view: 'lists' }} navigate={go}
@@ -449,10 +528,14 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           <button type="button" onClick={() => { setActionsOpen(false); imported.current?.click(); }}>匯入備份</button>
         </section>
       </div>}
+      {section === 'lists' && listsView === 'lists' && <CloudRestoreNotice />}
       {section === 'lists' && (
         <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
           onSelectList={id => navigate({ page: 'watchlist', list: id })} openChart={openChart} navigate={navigate} />
       )}
+      {/* 清單 tab: below the list (in 持股 the panel renders later and must stay first on phones).
+          Desktop 我的 is the settings section; the compact 我的 overview renders its own card above. */}
+      {(section === 'lists' ? listsView === 'lists' : section === 'settings' && !compact) && <UpcomingEventsCard lists={document.lists} />}
       {section === 'settings' && <a className="console-card console-watchlist-link" href="?page=watchlist" onClick={event => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault(); navigate({ page: 'watchlist' });
@@ -579,6 +662,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                     if (confirm(`確定刪除清單「${selected.name}」？已連結的 Supabase 清單也會一起刪除；個股固定參數會保留。`))
                       void cloud(async () => {
                         await sync.remove(selected.id);
+                        if (access.userId) cloudRestoreSession.forget(access.userId, selected.id);
                         navigate({ page: 'watchlist' });
                         setCloudMessage('清單已刪除；個股固定參數仍保留。');
                       });
@@ -776,70 +860,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               </details>
             </section>
           )}
-          {cloudAllowed && (
-            <details className="research-disclosure">
-              <summary>載入與管理雲端清單</summary>
-              <div className="research-disclosure-body">
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={cloudBusy}
-                  onClick={() =>
-                    void cloud(async () => {
-                      const rows = await settingsApi<CloudList[]>('watchlists.list');
-                      setCloudLists(rows);
-                      setCloudMessage(`已載入 ${rows.length} 組雲端清單；選擇匯入後才會更新本機。`);
-                    })
-                  }
-                >
-                  載入雲端清單
-                </button>
-                {cloudLists.map((row) => {
-                  const parsed = watchlistSchema.safeParse(row.definition);
-                  return (
-                    <div className="console-actions" key={row.id}>
-                      <span>{parsed.success ? parsed.data.name : '格式無法辨識的清單'}</span>
-                      <button
-                        type="button"
-                        className="ghost-button"
-                        disabled={!parsed.success || cloudBusy}
-                        onClick={() => {
-                          if (parsed.success && confirm('匯入會更新本機同 ID 的清單，是否繼續？'))
-                            action(() => {
-                              importCloud(row);
-                            });
-                        }}
-                      >
-                        匯入本機
-                      </button>
-                      <button
-                        type="button"
-                        className="text-button"
-                        disabled={cloudBusy}
-                        onClick={() => {
-                          if (confirm('確定刪除這組清單並停止其突破監控？同 ID 的本機清單也會刪除，個股固定參數會保留。'))
-                            void cloud(async () => {
-                              const local = store.getSnapshot().document.lists.find((entry) => entry.id === row.id);
-                              if (local?.cloud) await sync.remove(row.id);
-                              else {
-                                await settingsApi('watchlists.delete', {
-                                  id: row.id,
-                                  expectedUpdatedAt: row.updated_at,
-                                });
-                                if (local) store.remove(row.id);
-                              }
-                              setCloudLists((previous) => previous.filter((entry) => entry.id !== row.id));
-                            });
-                        }}
-                      >
-                        刪除雲端清單
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </details>
-          )}
+          {cloudManagement}
           {syncCount > 0 && <p role="status">正在自動同步清單設定…</p>}
           {editingStock && selected && (
             <FixedStockParameters

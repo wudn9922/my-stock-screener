@@ -34,6 +34,8 @@ export async function startDrawingSync(store: SyncStore) {
   const api = createDrawingCloudApi(
     () => isCurrent() ? currentIdentity()!.idToken() : null,
     import.meta.env?.VITE_DRAWINGS_URL || DEFAULT_DRAWINGS_URL,
+    undefined,
+    () => currentIdentity()?.kind === 'email',
   );
   const metadata = {
     getItem: (key: string) => isCurrent() ? userStorage.getItem(key) : null,

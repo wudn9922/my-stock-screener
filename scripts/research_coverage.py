@@ -3,7 +3,6 @@
 import json, sys
 from pathlib import Path
 from collections import Counter
-from datetime import datetime, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from research_io import read, write, universe

@@ -41,6 +41,89 @@ test('the open chart takes the fresh price at once, keeping its loaded history',
   expect(batches).toContainEqual(['AAPL']);
 });
 
+test('leaving aborts the pending quote and pageshow refreshes it without a late request', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.clock.install({ time: new Date('2026-11-04T16:00:00Z') });
+  await page.addInitScript(() => {
+    const state = window as unknown as { quoteRequests: number; quoteAborts: number };
+    state.quoteRequests = state.quoteAborts = 0;
+    const fetcher = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (String(input).includes('/market-chart?quotes=')) {
+        state.quoteRequests++;
+        init?.signal?.addEventListener('abort', () => state.quoteAborts++, { once: true });
+      }
+      return fetcher(input, init);
+    };
+  });
+  await mockSite(page);
+  await liveQuotes(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route('https://edge.test/functions/v1/market-chart?quotes=**', async route => {
+    if (++requests === 1) await pending;
+    return route.fallback();
+  });
+  try {
+    await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+    await expect.poll(() => requests).toBe(1);
+    const departing = await page.evaluate(() => {
+      const state = window as unknown as { quoteRequests: number; quoteAborts: number };
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return { requests: state.quoteRequests, aborted: state.quoteAborts, prompted: event.defaultPrevented };
+    });
+    expect(departing).toEqual({ requests: 1, aborted: 1, prompted: false });
+    release();
+    await page.clock.fastForward(1_000);
+    expect(requests).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+    await page.clock.fastForward(600);
+    await expect(page.getByTestId('ohlc-header')).toContainText('1234.50');
+    expect(requests).toBe(2);
+    expect(errors).toEqual([]);
+  } finally {
+    release();
+  }
+});
+
+test('Taiwan opens with the MIS quote while intraday history is still loading', async ({ page }) => {
+  await page.clock.install({ time: new Date(MIS_NOW) });
+  await mockSite(page);
+  let releaseLive!: () => void, releaseHistory!: () => void;
+  const liveResponse = new Promise<void>(resolve => { releaseLive = resolve; });
+  const historyResponse = new Promise<void>(resolve => { releaseHistory = resolve; });
+  let requested = false;
+  await page.route('https://edge.test/functions/v1/market-chart**', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('quotes')?.split(',').includes('2330.TW')) {
+      requested = true;
+      await liveResponse;
+      const stock = misRows().find(row => row.c === '2330')!;
+      const row = parseMisRow({ ...stock, z: '1828' }, '2330.TW', MIS_NOW)!;
+      return route.fulfill({ json: { results: { '2330.TW': overlayMis(misYahoo('2330.TW', true), row) } } });
+    }
+    if (params.get('symbol') === '2330.TW' && params.get('interval') === '5m') await historyResponse;
+    return route.fallback();
+  });
+  try {
+    await page.goto('./?page=chart&symbol=2330.TW&tf=5m');
+    await expect.poll(() => requested).toBe(true);
+    await expect(page.getByText('報價載入中…')).toBeVisible();
+    releaseLive();
+    await expect(page.getByTestId('header-quote')).toContainText('1,828.00');
+    await expect(page.getByTestId('live-time')).toContainText('即時報價');
+    releaseHistory();
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    await expect(page.getByTestId('header-quote')).toContainText('1,828.00');
+  } finally {
+    releaseLive();
+    releaseHistory();
+  }
+});
+
 test('watchlist rows on screen show the fresh price in one batched request', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-04T16:00:00Z') });
   await mockSite(page);

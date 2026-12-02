@@ -1,6 +1,5 @@
 """Candle provenance, source quality, retention and publication contracts."""
 
-import copy
 import hashlib
 import json
 import os
@@ -224,8 +223,7 @@ class CandleSources(unittest.TestCase):
                 overlay(root / "artifacts", root / "published", root / "retained")
 
     def test_snapshot_never_contains_a_bar_the_record_deferred(self):
-        """FX sessions are judged in New York time for the record but in the
-        exchange zone for the snapshot; the snapshot must follow the record."""
+        """A completed London FX date can still be forming in New York futures."""
         import research_candles
 
         class Transport:
@@ -257,8 +255,51 @@ class CandleSources(unittest.TestCase):
             for key, asset in ASSETS.items():
                 record = read_csv(data / (asset[2] + ".csv"))
                 bars = json.loads((out.parent / f"candles/{key}.json").read_text())["bars"]
-                self.assertNotIn(latest, [r[0] for r in record])
+                dates = [r[0] for r in record]
+                self.assertEqual(latest in dates, asset[2].startswith("FX-"), key)
                 self.assertEqual(bars, record, key)
+
+    def test_london_finished_session_invalid_latest_and_weekend_carry(self):
+        # Monday night in New York is already Tuesday in the FX source timezone.
+        def packet(ticker, zone, instrument, currency):
+            body = payload(ticker)
+            item = body["chart"]["result"][0]
+            item["meta"].update(exchangeTimezoneName=zone, instrumentType=instrument, currency=currency)
+            item["timestamp"] = [int(datetime.fromisoformat(day + "T12:00:00+00:00").timestamp())
+                                 for day in ("2026-11-26", "2026-11-27", "2026-11-30")]
+            return body
+
+        from unittest.mock import Mock
+        def response(url):
+            if "TWD%3DX" in url:
+                return packet("TWD=X", "Europe/London", "CURRENCY", "TWD")
+            if "EURUSD%3DX" in url:
+                body = packet("EURUSD=X", "Europe/London", "CURRENCY", "USD")
+                body["chart"]["result"][0]["indicators"]["quote"][0]["high"][-1] = 1
+                return body
+            if "CL%3DF" in url:
+                return packet("CL=F", "America/New_York", "FUTURE", "USD")
+            raise SourceError("fixture source unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out, data = root / "research/world-assets.json", root / "records"
+            http = Mock()
+            http.json.side_effect = response
+            build_world_candles(out, data, http, now=datetime(2026, 12, 1, 1, tzinfo=timezone.utc))
+            series = read(out)["series"]
+            self.assertEqual((series["usdtwd"]["asOf"], series["usdtwd"]["status"]), ("2026-11-30", "ok"))
+            self.assertEqual((series["wti"]["asOf"], series["wti"]["status"]), ("2026-11-27", "ok"))
+            self.assertEqual((series["eurusd"]["asOf"], series["eurusd"]["status"]), ("2026-11-27", "stale"))
+            self.assertIn("2026-11-30", series["eurusd"]["missingReason"])
+            self.assertEqual(series["usdjpy"]["status"], "unavailable")
+            self.assertNotIn("latest", series["usdjpy"])
+            http.json.side_effect = SourceError("fixture outage")
+            build_world_candles(out, data, http, now=datetime(2026, 12, 2, 1, tzinfo=timezone.utc))
+            retained = read(out)["series"]["usdtwd"]
+            self.assertEqual(retained["status"], "stale")
+            self.assertEqual((retained["asOf"], retained["latest"]), ("2026-11-30", 13))
+            self.assertEqual(read(out)["series"]["usdjpy"]["status"], "unavailable")
 
     def test_all_committed_candles_have_real_bounds_and_matching_records(self):
         root = Path(__file__).resolve().parents[1]

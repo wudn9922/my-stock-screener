@@ -35,6 +35,7 @@ import { requestWatchlistActions, watchlistActionsRequest } from './watchlistAct
 const MarketsPage = lazy(() => import('../pages/MarketsPage'));
 const WorldPage = lazy(() => import('../pages/WorldPage'));
 const ThemesPage = lazy(() => import('../pages/ThemesPage'));
+const WarrantsPage = lazy(() => import('../pages/WarrantsPage'));
 const ScreenerPage = lazy(() => import('../pages/ScreenerPage'));
 // Not in the bottom bar; opened from the chart header (financials of the chart's symbol).
 const FinancialsPage = lazy(() => import('../pages/FinancialsPage'));
@@ -59,6 +60,7 @@ const PAGE_TITLES: Record<Page, string> = {
   markets: '市場',
   world: '世界指數',
   themes: '題材輪動',
+  warrants: '權證查詢',
   screener: '選股',
   chart: '圖表',
   financials: '財報分析',
@@ -125,7 +127,14 @@ export function Site() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const preferences = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get);
-  const [chartRequest, setChartRequest] = useState<ChartRequest | null>(null);
+  // The kept chart workspace must see the request in the same render that reactivates it.
+  // Otherwise it can write the previous stock to the URL before the new request is applied.
+  const chartRequest = useMemo<ChartRequest | null>(
+    () => route.page === 'chart' && route.symbol
+      ? { id: navId, symbol: route.symbol, timeframe: route.tf, source: navSource }
+      : null,
+    [navId, navSource, route],
+  );
   // 「K線｜價量｜研究」 view of the chart page. Opening a stock shows K線 unless the financials tabs asked for a view.
   const [stockView, setStockView] = useState<StockView>('chart');
   const pendingView = useRef<StockView | null>(null);
@@ -137,13 +146,11 @@ export function Site() {
   useEffect(() => {
     if (route.page !== 'watchlist') watchlistActionsRequest.consume();
   }, [route.page]);
-  // A navigation that names a symbol becomes one chart request (URL syncs never repeat it).
+  // Only a new navigation can reset the chart view.
   useEffect(() => {
     if (route.page !== 'chart' || !route.symbol) return;
-    setChartRequest({ id: navId, symbol: route.symbol, timeframe: route.tf, source: navSource });
     setStockView(pendingView.current ?? 'chart');
     pendingView.current = null;
-    // Only a new navigation id issues a request; the route is read at that moment.
   }, [navId]);
   // The shell scrolls inside <main>. Returning to a kept page puts back its scroll (same view only); any other page,
   // and another market/group/view/symbol within a page, starts at the top.
@@ -235,11 +242,10 @@ export function Site() {
     (result: SearchResult) => openChart({ symbol: result.symbol, name: result.name }),
     [openChart],
   );
-  // 「K線｜財務」 round trips keep the annual/quarterly choice of the financials page. It is remembered here
-  // (the chart URL stays as it was); the financials URL itself carries `p`.
-  const periodMemory = useRef<'q' | 'a' | undefined>(undefined);
+  // 「K線｜財務」 round trips keep the financials display choices without adding them to the chart URL.
+  const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view' | 'statement'>>({});
   useEffect(() => {
-    if (route.page === 'financials') periodMemory.current = route.p;
+    if (route.page === 'financials') financialsMemory.current = { p: route.p, view: route.view, statement: route.statement };
   }, [route]);
   const onChartState = useCallback(
     (symbol: string, tf: Timeframe) => {
@@ -249,7 +255,7 @@ export function Site() {
   );
   const openFinancials = useCallback(
     (symbol: string, tf?: Timeframe) =>
-      navigateStock({ page: 'financials', symbol, ...(tf ? { tf } : {}), ...(periodMemory.current ? { p: periodMemory.current } : {}) }),
+      navigateStock({ page: 'financials', symbol, tf, ...financialsMemory.current }),
     [navigateStock],
   );
   // Previous/next in the list: same timeframe, same K線／價量／研究 view (or the financials page); the entry is
@@ -257,7 +263,7 @@ export function Site() {
   const stepList = useCallback((item: ChartListItem) => {
     const state = listState(window.history.state);
     if (route.page === 'financials')
-      navigate({ page: 'financials', symbol: item.symbol, ...(route.tf ? { tf: route.tf } : {}), ...(route.p ? { p: route.p } : {}) }, { replace: true, state });
+      navigate({ ...route, symbol: item.symbol }, { replace: true, state });
     else {
       pendingView.current = stockView;
       navigate({ page: 'chart', symbol: item.symbol, ...(route.page === 'chart' && route.tf ? { tf: route.tf } : {}) }, { replace: true, state });
@@ -328,6 +334,7 @@ export function Site() {
   const keptContent = (shown: Route): ReactNode => {
     switch (shown.page) {
       case 'markets': return <MarketsPage {...pageProps} market={shown.market} />;
+      case 'warrants': return <WarrantsPage {...pageProps} symbol={shown.symbol} />;
       case 'world': return <WorldPage {...pageProps} view={shown.view} />;
       case 'themes': return <ThemesPage {...pageProps} theme={shown.theme} market={shown.market} view={shown.v} />;
       case 'screener': return <ScreenerPage {...pageProps} group={shown.group} f={shown.f} />;
@@ -399,7 +406,7 @@ export function Site() {
       <main className="site-main" id="main">
         {/* Full account controls on 我的; elsewhere only an in-progress login or handoff shows. */}
         <div className="site-account-flow">{SCREENER_HOSTING && <StorageNotice variant={route.page === 'console' && !(mobile && route.view) ? 'full' : 'alerts'} />}<MarketQuotaNotice /></div>
-        {(route.page === 'markets' || route.page === 'world' || route.page === 'themes') &&
+        {(route.page === 'markets' || route.page === 'world' || route.page === 'themes' || route.page === 'warrants') &&
           <div className="market-head">
             {reportDate && <span className="market-head-date">資料日 {formatDateTime(reportDate, false)}</span>}
             <MarketSectionNav active={marketSection!} routes={routeMemory.current.sections} navigate={navigate} />
@@ -418,7 +425,7 @@ export function Site() {
           <RouteBoundary key={route.page}>
             {listNav}
             <Suspense fallback={pageFallback}>
-              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf}
+              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement}
                 onExit={chartBack}
                 onStockView={(view) => { pendingView.current = view; setStockView(view); }} />
             </Suspense>

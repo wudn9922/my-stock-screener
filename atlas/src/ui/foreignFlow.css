@@ -1,0 +1,15 @@
+.foreign-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 2px 10px;
+  padding: 4px 8px;
+  border-top: 1px solid #2a303a;
+  color: #b7bfcd;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.foreign-flow a { color: #aecaf1; }
+.foreign-flow-value { color: #f1f3f6; font-variant-numeric: tabular-nums; }
+.foreign-flow small { font-size: inherit; }

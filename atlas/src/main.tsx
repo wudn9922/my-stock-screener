@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AccessBoundary } from './auth/AccessBoundary';
 import { applyColorConvention } from './app/sitePreferences';
 import { SCREENER_HOSTING } from './app/HostingMode';
+import { finishEmailLineLink, linkingLineCallback } from './auth/emailLineLink';
 import { accessState, initializeAccess } from './auth/access';
 import { retireScreenerWorker } from './auth/retireWorker';
 import { DEFAULT_LIFF_ID, hasLineLoginCallback, needsLineIdentityBeforeRouting, startLineIdentity } from './cloud/lineIdentity';
@@ -46,7 +47,10 @@ async function render() {
         startLineIdentity(import.meta.env.VITE_LIFF_ID || DEFAULT_LIFF_ID).then(async identity => {
           prepareIncomingLineHandoff(identity);
           // A same-window OAuth return that started with 「記住這台裝置」 checked.
-          if (oauthReturn) await completeRememberAfterRedirect(identity);
+          if (oauthReturn) {
+            if (linkingLineCallback()) await finishEmailLineLink(identity);
+            else await completeRememberAfterRedirect(identity);
+          }
           return true;
         }),
         new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 15000); }),

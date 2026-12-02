@@ -3,7 +3,7 @@ import { groupItemSchema } from '../src/report/schema';
 import { createWatchlist, evaluateWatchlist, visitWatchlist } from '../src/watchlists/model';
 import { explainWatchlistChanges } from '../src/watchlists/reasons';
 import { ambushPreset, parseFilters, serializeFilters } from '../src/pages/screenerFilters';
-import { parseGrowthFile } from '../src/fundamentals/GrowthProvider';
+import { parseReportGrowth, parseGrowthFile } from '../src/fundamentals/GrowthProvider';
 import { readFileSync } from 'node:fs';
 
 const row = (symbol: string, metrics: Record<string, unknown> = {}) => groupItemSchema.parse({ symbol, name: symbol, close: 100, maList: [20], maValues: { '20': 99 }, metrics: { rsRank: 90, volumeAvg20: 20_000, ema20: 1, ...metrics } });
@@ -53,6 +53,20 @@ describe('watchlist transition evidence', () => {
     expect(reasons.exited.AAPL.conditions[0]).toMatchObject({ passed: false, value: 'RS 百分位 未提供' });
     expect(() => evaluateWatchlist(list, [row('AAPL', { rsRank: null })], undefined)).toThrow();
   });
+  it('distinguishes missing Taiwan TTM from proven losses in watchlist exit reasons', () => {
+    const list = listOf('pe:10:20', 'TW');
+    const items = [row('2330.TW'), row('2317.TW'), row('2002.TW')];
+    const base = { pe: 15, peTtm: null, peLoss: false, peTtmLoss: false, peTtmMissing: false, reason: null, fiscalYear: 2025, source: 'TWSE', asOf: '2026-10-30' };
+    const context = { market: 'TW' as const, pe: {
+      '2330.TW': { ...base, peTtmMissing: true, reason: '近四季 EPS 資料不足' },
+      '2317.TW': { ...base, peTtmLoss: true, reason: '虧損，本益比不適用' },
+      '2002.TW': { ...base, peTtm: 15 },
+    } };
+    const reasons = explainWatchlistChanges(visit(list, ['2330.TW', '2317.TW'], ['2002.TW']), list, items, context);
+    expect(reasons.exited['2330.TW'].conditions[0]).toMatchObject({ passed: false, value: '近四季 EPS 資料不足' });
+    expect(reasons.exited['2317.TW'].conditions[0]).toMatchObject({ passed: false, value: '近四季虧損，本益比不適用' });
+    expect(reasons.entered['2002.TW'].conditions[0]).toMatchObject({ passed: true, value: '本益比 15 倍' });
+  });
   it('explains repeated growth gates separately using the original shared evaluator', () => {
     const growth = parseGrowthFile(JSON.parse(readFileSync('tests/fixtures/screener/us-growth.json', 'utf8')))!;
     const record = growth.items.get('AAPL')!;
@@ -96,4 +110,17 @@ describe('watchlist transition evidence', () => {
     ]);
     expect(reasons.exited['2317.TW'].conditions.map(check => check.passed)).toEqual([false, false, false]);
   });
+});
+
+
+it('explains actual local turnover and quality independently', () => {
+  const list = listOf('amt:1000000;fq:good;fqeps:1', 'TW');
+  const items = [row('2330.TW',{turnover20:1000000}), row('2317.TW',{turnover20:999999})];
+  const growth = parseReportGrowth({ version:1, fields:['symbol','lv','gQ'], rows:[['2330.TW','good',0],['2317.TW','limited',8]] })!;
+  const reasons = explainWatchlistChanges(visit(list,['2317.TW'],['2330.TW']),list,items,{market:'TW',growth});
+  expect(reasons.entered['2330.TW'].conditions.map(x => x.passed)).toEqual([true,true,true]);
+  expect(reasons.exited['2317.TW'].conditions.map(x => x.passed)).toEqual([false,false,false]);
+  expect(reasons.entered['2330.TW'].conditions[0]?.value).toContain('1 百萬元');
+  expect(reasons.exited['2317.TW'].conditions[1]?.value).toContain('有限');
+  expect(reasons.exited['2317.TW'].conditions[2]?.value).toContain('低信心');
 });

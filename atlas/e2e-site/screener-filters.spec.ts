@@ -5,6 +5,41 @@ import { buildReport, mockSite, screenerFixtures } from './mocks';
 // Set SCREENSHOT_DIR to keep a picture of the sheet (used for manual visual checks, not by CI).
 const shotDir = process.env.SCREENSHOT_DIR;
 
+test('growth grades and sources can be read by tapping a growth value', async ({ page }, info) => {
+  await mockSite(page, { report: buildReport(20), fundamentals: true });
+  const growth = screenerFixtures.growth() as { fields: string[]; rows: unknown[][] };
+  growth.fields.push('gQ');
+  const rivian = growth.rows.find((row) => row[0] === 'RIVN')!;
+  rivian[growth.fields.indexOf('lv')] = 'partial';
+  rivian[growth.fields.indexOf('epsQ')] = [45, null, 25];
+  rivian[growth.fields.indexOf('gQ')] = 0b10;
+  await page.route('**/my-stock-screener/report/growth.json', (route) => route.fulfill({ json: growth }));
+  await page.goto('./?page=screener&group=universe-us&f=eps:4:20');
+  await page.getByRole('searchbox', { name: '在群組內篩選' }).fill('RIVN');
+
+  const row = page.locator('.screener-row', { hasText: 'RIVN' });
+  const details = row.getByRole('button', { name: /EPS .*推 低 部分缺漏 資料說明/ });
+  await expect(details).toBeVisible();
+  await expect(details.locator('.growth-pill-marks')).toHaveText('推低部分缺漏');
+  await expect(page.getByText('推＝含推算第 4 季', { exact: false })).toBeVisible();
+  if (process.env.GROWTH_GRADE_SCREENSHOT && info.project.name === 'iphone-webkit') {
+    expect(page.viewportSize()?.width).toBe(390);
+    await page.screenshot({ path: process.env.GROWTH_GRADE_SCREENSHOT, scale: 'css' });
+  }
+
+  if (info.project.use.hasTouch) await details.tap();
+  else await details.click();
+  const dialog = page.getByRole('dialog', { name: 'RIVN 成長率資料' });
+  await expect(dialog).toContainText('低信心排除 1 季、缺資料 1 季');
+  await expect(dialog).toContainText('含以全年減前三季推算的第 4 季');
+  await expect(dialog).toContainText('財報品質：部分缺漏');
+  await expect(dialog).toContainText('來源：季度 SEC XBRL frames');
+  await dialog.getByRole('button', { name: '關閉' }).click();
+  await expect(dialog).toHaveCount(0);
+  await row.getByRole('link', { name: /RIVN.*圖表/ }).click();
+  await expect(page).toHaveURL(/page=chart&symbol=RIVN/);
+});
+
 test('temporary filters reset across groups and markets, start from the URL on fresh visits, survive a nav round trip and reset on a repeated nav tap', async ({ page }) => {
   await mockDeviceAccount(page);
   const key = accountPreference('atlas-screener-filters-v1');
@@ -289,4 +324,67 @@ test('unavailable full-market data with a moving-average filter never loops para
   await page.getByRole('combobox', { name: '排序' }).selectOption('gain');
   await page.getByRole('combobox', { name: '排序' }).selectOption('loss');
   expect(parameterReads).toBe(0);
+});
+
+
+test('turnover and financial quality conditions apply and survive a reload', async ({ page }, info) => {
+  await mockSite(page, { report: buildReport(20), fundamentals: true });
+  const growth = screenerFixtures.growth() as { fields: string[]; rows: unknown[][] };
+  const qualityIndex = growth.fields.indexOf('lv');
+  for (const row of growth.rows) if (qualityIndex >= 0) row[qualityIndex] = 'good';
+  await page.route('**/report/growth.json', route => route.fulfill({json:growth}));
+  await page.goto('./?page=screener&group=universe-us');
+  await page.getByRole('button', { name: /篩選條件/ }).click();
+  const sheet = page.getByRole('dialog', {name:'篩選條件'});
+  await sheet.getByRole('textbox', {name:'自訂20日平均成交金額下限（百萬美元）'}).fill('1');
+  await sheet.getByRole('group',{name:'財報品質門檻'}).getByRole('button',{name:'只留良好'}).click();
+  await sheet.locator('label.fs-switch').filter({ has: page.getByRole('switch', { name: '排除近4季低信心 EPS' }) }).click();
+  await expect(sheet.getByRole('switch', { name: '排除近4季低信心 EPS' })).toBeChecked();
+  if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
+    await sheet.getByRole('group',{name:'財報品質門檻'}).scrollIntoViewIfNeeded();
+    await page.screenshot({path:info.outputPath('screener-quality-390.png'),scale:'css'});
+  }
+  await sheet.getByRole('button',{name:/^套用/}).click();
+  const chips = page.getByRole('group',{name:'已套用的篩選條件'});
+  await expect(chips).toContainText('20 日均額 ≥1 百萬美元');
+  await expect(chips).toContainText('財報品質：只留良好');
+  await expect(chips).toContainText('排除近4季低信心 EPS');
+  expect(new URL(page.url()).searchParams.get('f')).toBe('amt:1000000;fq:good;fqeps:1');
+  await page.reload();
+  await expect(chips).toContainText('財報品質：只留良好');
+  await expect(chips.getByRole('button',{name:/移除條件/})).toHaveCount(3);
+});
+
+
+test('Taiwan monthly revenue filters retain their URL and chips', async ({ page }, info) => {
+  const report = buildReport(20);
+  const groups = report.groups as { key: string; items: unknown[] }[];
+  groups.find(group => group.key === 'tw_g1')!.items = [
+    { symbol: '2330.TW', name: '月營收達標股', close: 110, changePct: 1, maList: [20], maValues: { 20: 100 } },
+    { symbol: '1101.TW', name: '月營收未達標股', close: 100, changePct: 1, maList: [20], maValues: { 20: 100 } },
+  ];
+  await mockSite(page, { report, fundamentals: true });
+  const rows = (yoy: number) => ['2026-08', '2026-09', '2026-10'].map(month => ({ month, revenue: 1000000, priorMonthRevenue: 1000000, priorYearRevenue: 1000000, reported: true, mom: 0, yoy }));
+  await page.route('**/my-stock-screener/report/tw-monthly-revenue.json', route => route.fulfill({ json: {
+    version: 1, unit: 'TWD', asOf: '2026-10', generatedAt: '2026-11-29',
+    coverage: { month: '2026-10', reported: 2, expected: 10 }, items: {
+      '2330.TW': { rows: rows(10), yoy3: 10 }, '1101.TW': { rows: rows(9), yoy3: 9 },
+    },
+  } }));
+  await page.goto('./?page=screener&group=tw_g1');
+  await page.getByRole('button', { name: /篩選條件/ }).click();
+  const sheet = page.getByRole('dialog', { name: '篩選條件' });
+  await expect(sheet.getByRole('region', { name: '台股月營收' })).toContainText('10 月營收公布中（2/10 家）');
+  await sheet.getByRole('textbox', { name: '月營收年增率門檻', exact: true }).fill('10');
+  await sheet.getByRole('textbox', { name: '三月累計營收年增率門檻' }).fill('10');
+  if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
+    await sheet.getByRole('region', { name: '台股月營收' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('monthly-revenue-390.png'), scale: 'css' });
+  }
+  await sheet.getByRole('button', { name: /^套用/ }).click();
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
+  await expect(page.getByRole('group', { name: '已套用的篩選條件' })).toContainText('近 3 月營收年增 ≥10%');
+  expect(new URL(page.url()).searchParams.get('f')).toBe('mrev:3:10;mrev3:10');
+  await page.reload();
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
 });

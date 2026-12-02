@@ -19,14 +19,17 @@ export function IndicatorPanel({
   symbol,
   timeframe,
   indicators,
+  maReturnOverlay,
 }: {
   store: AppStore;
   symbol: string;
   timeframe: Timeframe;
   indicators: IndicatorInstance[];
+  maReturnOverlay?: { enabled: boolean; onToggle: () => void };
 }) {
   const periodId = useId();
   const typeId = useId();
+  const maReturnHelpId = useId();
   const [period, setPeriod] = useState('24');
   const [indicatorType, setIndicatorType] = useState<IndicatorType>('SMA');
   const [editing, setEditing] = useState<string | null>(null);
@@ -156,6 +159,18 @@ export function IndicatorPanel({
           新增
         </button>
       </form>
+      {maReturnOverlay && (
+        <div className="ma-return-panel-control">
+          <button type="button" className="ghost-button ma-return-toggle"
+            data-testid="ma-return-toggle" aria-pressed={maReturnOverlay.enabled}
+            aria-describedby={maReturnHelpId} onClick={maReturnOverlay.onToggle}>
+            穿越後收回距離
+          </button>
+          <p id={maReturnHelpId} className="muted small ma-return-help">
+            已收盤 K 棒回原側才標記；非交易訊號。
+          </p>
+        </div>
+      )}
       {indicators.length === 0 && (
         <div className="empty-state">
           加入第一條 SMA

@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import { ChevronLeft, Info, Search, X } from 'lucide-react';
 import type { FinancialHistory, PeriodKind } from '../../fundamentals/FinancialHistory';
+import type { FinancialsDisplayMode } from '../../app/routes';
 import { SymbolSearch, type LocalSymbol, type SearchResult } from '../SymbolSearch';
 import { StockTabs, type StockView } from '../StockTabs';
 import { displayTicker } from '../format';
 import { adrRatioText, type TwAdrListing } from '../../fundamentals/adrListings';
-import { LEVEL_TEXT, issueText, revisionText } from './financialsView';
+import { issueText, revisionText } from './financialsView';
+import { LEVEL_TEXT } from './qualityLabels';
 import { FinancialNote } from './FinancialNote';
 import '../stockHeader.css';
-
-export type DisplayMode = 'chart' | 'table';
 
 export interface FinancialsHeaderProps {
   symbol: string | undefined;
@@ -18,7 +18,7 @@ export interface FinancialsHeaderProps {
   kind: PeriodKind;
   showQuarterly: boolean;
   futuHref: string | null;
-  mode: DisplayMode;
+  mode: FinancialsDisplayMode;
   localSymbols: readonly LocalSymbol[];
   /** Taiwan listing of the ADR being viewed: the header links to its financials. */
   homeListing?: TwAdrListing | null;
@@ -28,7 +28,7 @@ export interface FinancialsHeaderProps {
   /** The chart page offers 價量／研究 views (site build); otherwise only 「K線｜財務」. */
   stockViews?: boolean;
   onKind: (kind: PeriodKind) => void;
-  onMode: (mode: DisplayMode) => void;
+  onMode: (mode: FinancialsDisplayMode) => void;
   onSymbol: (result: SearchResult) => void;
   onHomeListing?: (listing: TwAdrListing) => void;
 }

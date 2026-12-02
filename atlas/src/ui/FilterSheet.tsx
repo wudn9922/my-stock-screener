@@ -16,6 +16,10 @@ import {
   TREND_LABELS,
   VOLUME_PRESETS,
   SHARE_VOLUME_PRESETS,
+  AMOUNT_PRESETS,
+  amountUnit,
+  amountThresholdOf,
+  formatAmount,
   YEAR_PRESETS,
   activeChips,
   ambushPreset,
@@ -57,9 +61,14 @@ export interface FilterSheetProps {
   value: FilterState;
   availability: FilterAvailability;
   /** Rows the draft would show (group rows, text search included). */
-  countFor: (state: FilterState) => number;
+  countFor: (state: FilterState) => number | null;
+  /** Unverified valuation draft: loading, source failure, or unavailable comparison data. */
+  valuationStatusFor: (state: FilterState) => string | null;
+  retryPe?: () => void;
+  retryPeRiver?: () => void;
   growth: GrowthFile | null | undefined;
   growthLoading: boolean;
+  monthlyRevenueNotice?: string | null;
   /** How many of the group's rows have the data a growth condition needs (the rest are excluded, or kept with `nd:keep`). */
   coverage: (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => { covered: number; total: number };
   /** The draft uses a fundamental condition: load the growth file. */
@@ -78,10 +87,11 @@ function Hint({ children, title = '說明' }: { children: ReactNode; title?: str
   return <details className="fs-details fs-help"><summary>{title}</summary><div className="fs-hint">{children}</div></details>;
 }
 
-function Section({ title, hint, unavailable, children }: { title: string; hint?: ReactNode; unavailable?: string | null; children: ReactNode }) {
+function Section({ title, hint, unavailable, notice, children }: { title: string; hint?: ReactNode; unavailable?: string | null; notice?: string | null; children: ReactNode }) {
   return (
     <section className={`fs-section ${unavailable ? 'is-unavailable' : ''}`} aria-label={title}>
       <h3 className="fs-section-title">{title}</h3>
+      {notice && <p className="fs-hint fs-coverage">{notice}</p>}
       {unavailable ? <p className="fs-unavailable">{unavailable}</p> : children}
       {hint && !unavailable && <Hint title={`${title}說明`}>{hint}</Hint>}
     </section>
@@ -459,10 +469,12 @@ export function FilterSheet(props: FilterSheetProps) {
   const { open, market, value, availability, growth, growthLoading, onNeedGrowth, onClose } = props;
   const [draft, setDraft] = useState<FilterState>(value);
   const [volumeText, setVolumeText] = useState(value.vol === null ? '' : String(marketVolumeValue(value.vol, market)));
+  const [amountText, setAmountText] = useState(value.amt == null ? '' : String(value.amt / 1_000_000));
   const [peLower, setPeLower] = useState(String(value.pe?.min ?? ''));
   const [peUpper, setPeUpper] = useState(String(value.pe?.max ?? ''));
   const [perLower, setPerLower] = useState(String(value.per?.min ?? ''));
   const [perUpper, setPerUpper] = useState(String(value.per?.max ?? ''));
+  const [monthlyCount, setMonthlyCount] = useState(value.mrev?.months ?? 3);
   const [terms, setTerms] = useState<GateTermsMap>(() => termsOf(value));
   const [category, setCategory] = useState<'all' | 'technical' | 'fundamental'>('all');
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -473,11 +485,13 @@ export function FilterSheet(props: FilterSheetProps) {
     if (!open) return;
     setDraft(value);
     setVolumeText(value.vol === null ? '' : String(marketVolumeValue(value.vol, market)));
+    setAmountText(value.amt == null ? '' : String(value.amt / 1_000_000));
     setPeLower(String(value.pe?.min ?? ''));
     setPeUpper(String(value.pe?.max ?? ''));
     setPerLower(String(value.per?.min ?? ''));
     setPerUpper(String(value.per?.max ?? ''));
     setTerms(termsOf(value));
+    setMonthlyCount(value.mrev?.months ?? 3);
   }, [open]);
   useDialogFocus(open, DIALOG_ID);
   useEffect(() => {
@@ -511,12 +525,15 @@ export function FilterSheet(props: FilterSheetProps) {
   useEffect(() => {
     if (open) onNeedGrowth();
   }, [open, onNeedGrowth]);
-  const count = useMemo(() => (open ? props.countFor(draft) : 0), [open, draft, props.countFor]);
+  const count = useMemo(() => (open ? props.countFor(draft) : null), [open, draft, props.countFor]);
   if (!open) return null;
 
+  const valuationDraftStatus = props.valuationStatusFor(draft);
   const update = (patch: Partial<FilterState>) => setDraft((previous) => ({ ...previous, ...patch }));
   const volumeUnit = marketVolumeUnit(market);
   const volumeInvalid = volumeThresholdOf(volumeText, market) === undefined;
+  const amountInvalid = amountThresholdOf(amountText) === undefined;
+  const amountCurrency = amountUnit(market);
   const peInvalid = peRangeOf(peLower, peUpper) === undefined;
   const setPeRange = (range: FilterRange | null) => {
     setPeLower(String(range?.min ?? ''));
@@ -691,7 +708,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const revenueChips = draftChips.filter((chip) => chip.key === 'rev' || chip.key === 'revY');
   const revenueCount = revenueChips.length;
   const revenueSummary = revenueChips.map((chip) => chip.label).join('；');
-  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY'].includes(chip.key)).length;
+  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'fq', 'fqeps', 'mrev', 'mrev3'].includes(chip.key)).length;
 
   return createPortal(
     <div className="fs-backdrop" ref={backdropRef} onClick={onClose}>
@@ -739,6 +756,7 @@ export function FilterSheet(props: FilterSheetProps) {
             const next = removeFilter(draft, chip.id);
             setDraft(next);
             if (chip.id === 'vol') setVolumeText('');
+            if (chip.id === 'amt') setAmountText('');
             if (chip.id === 'pe') { setPeLower(''); setPeUpper(''); }
             if (chip.id === 'per') { setPerLower(''); setPerUpper(''); }
             setTerms(termsOf(next));
@@ -786,6 +804,20 @@ export function FilterSheet(props: FilterSheetProps) {
               </label>
             </div>
             {volumeInvalid && <p id="fs-volume-error" className="fs-unavailable" role="alert">請輸入有效的非負{volumeUnit}數{market === 'TW' ? '（最小 0.001 張）' : '（整數）'}。</p>}
+          </Section>
+          <Section title={`20 日平均成交金額（${amountCurrency}）`} unavailable={availability.amt}
+            hint="最近完整 20 個交易日，每日收盤價乘成交量後取平均；以原始市場幣別計算，不使用匯率。留白或 0 為不限。">
+            <Choice label="平均成交金額門檻" value={draft.amt ?? null}
+              options={[{ value: null, label: '不限' }, ...AMOUNT_PRESETS.map(value => ({ value, label: `≥${formatAmount(value, market)}` }))]}
+              onChange={value => { const amt = toggleVolume(draft.amt ?? null, value); setAmountText(amt == null ? '' : String(amt / 1_000_000)); update({ amt }); }} />
+            <div className="fs-number-row"><label className="fs-number"><span>至少</span>
+              <input type="text" inputMode="decimal" placeholder="不限" aria-label={`自訂20日平均成交金額下限（${amountCurrency}）`}
+                aria-invalid={amountInvalid} value={amountText} onChange={event => {
+                  const text = event.target.value; setAmountText(text);
+                  const amt = amountThresholdOf(text); if (amt !== undefined) update({ amt });
+                }} /><span>{amountCurrency}</span>
+            </label></div>
+            {amountInvalid && <p className="fs-unavailable" role="alert">請輸入有效的非負金額（最多六位小數）。</p>}
           </Section>
           <Section
             title="波動收斂"
@@ -930,7 +962,8 @@ export function FilterSheet(props: FilterSheetProps) {
 
           </div>
           <div hidden={category === 'technical'}>
-          <Section title="本益比" unavailable={availability.pe} hint="與清單本益比欄位相同，優先採用近四季 TTM；TTM 缺值且非虧損時，使用最近完整年度。虧損與缺少本益比的股票固定排除，不受成長條件的「資料不足時排除」開關影響。">
+          <Section title="本益比" notice={availability.pe} hint="與清單本益比欄位相同，優先採用近四季 TTM；TTM 缺值且非虧損時，使用最近完整年度。虧損與缺少本益比的股票固定排除，不受成長條件的「資料不足時排除」開關影響。">
+            {props.retryPe && <button type="button" className="text-button" onClick={props.retryPe}>重新載入</button>}
             <div className="fs-chips" role="group" aria-label="本益比上限">
               {[null, 10, 15, 20, 30].map(max => {
                 const active = max === null ? !draft.pe : draft.pe?.min === null && draft.pe.max === max;
@@ -949,7 +982,8 @@ export function FilterSheet(props: FilterSheetProps) {
             {peInvalid && <p id="fs-pe-error" className="fs-unavailable" role="alert">請輸入非負數（最多兩位小數），下限不可大於上限。</p>}
             <p className="fs-hint">上下限皆包含；留白表示不限。虧損或缺少本益比資料的股票不會入選。</p>
           </Section>
-          <Section title="本益比河流分位" unavailable={availability.per} hint="目前本益比在這檔股票自己歷史本益比中的百分位（0＝歷史最便宜，100＝最貴），與個股頁「本益比河流圖」的 P10／P30／P50／P70／P90 同一套算法。篩選資料以永久封存週線（2021 年起）每日計算；個股頁另併入較早的週線，分位可能略有差異。">
+          <Section title="本益比河流分位" notice={availability.per} hint="目前本益比在這檔股票自己歷史本益比中的百分位（0＝歷史最便宜，100＝最貴），與個股頁「本益比河流圖」的 P10／P30／P50／P70／P90 同一套算法。篩選資料以永久封存週線（2021 年起）每日計算；個股頁另併入較早的週線，分位可能略有差異。">
+            {props.retryPeRiver && <button type="button" className="text-button" onClick={props.retryPeRiver}>重新載入</button>}
             <div className="fs-chips" role="group" aria-label="本益比河流分位">
               {[null, ...PE_RIVER_PRESETS].map(preset => {
                 const range = preset?.range ?? null;
@@ -968,6 +1002,31 @@ export function FilterSheet(props: FilterSheetProps) {
             </div>
             {perInvalid && <p id="fs-per-error" className="fs-unavailable" role="alert">請輸入 0～100（最多一位小數），下限不可大於上限。</p>}
             <p className="fs-hint">上下限皆包含；留白表示不限。歷史太短畫不出河流、虧損或目前沒有可用 EPS 的股票不會入選。</p>
+          </Section>
+          <Section title="財報品質" unavailable={availability.fq && availability.fqeps && !growthPending ? availability.fq : null}
+            hint="良好／部分缺漏／有限取自 growth.json。非財報檔來源或沒有品質標籤的股票預設保留；低信心開關只排除近四個季度有 gQ 排除紀錄的股票。">
+            {availability.fq && !growthPending ? <p className="fs-unavailable">{availability.fq}</p> :
+              <div className="fs-chips" role="group" aria-label="財報品質門檻">
+                {([{ value: null, label: '不限' }, { value: 'partial', label: '排除有限' }, { value: 'good', label: '只留良好' }] as const).map(option =>
+                  <button type="button" key={option.value ?? 'all'} className={`fs-chip ${(draft.fq ?? null) === option.value ? 'active' : ''}`}
+                    aria-pressed={(draft.fq ?? null) === option.value} onClick={() => update({ fq: option.value })}>{option.label}</button>)}
+              </div>}
+            {availability.fqeps && !growthPending ? <p className="fs-unavailable">{availability.fqeps}</p> :
+              <label className="fs-switch"><input type="checkbox" role="switch" aria-label="排除近4季低信心 EPS"
+                checked={!!draft.fqeps} onChange={event => update({ fqeps: event.target.checked })} />
+                <span className="fs-switch-track" aria-hidden="true" /><span>排除近4季低信心 EPS</span></label>}
+          </Section>
+          <Section title="台股月營收" notice={market === 'TW' ? props.monthlyRevenueNotice : null} unavailable={market === 'US' ? '美股不適用' : availability.mrev && availability.mrev3 ? availability.mrev : null} hint="最近 N 個月的已知年增率須全部達標；至少有一半月份有資料才判定，否則依資料不足設定。三月累計以三個連續月份的營收總額對去年同期總額。">
+            {!availability.mrev && <div className="fs-block">
+              <label>最近月份數 <select aria-label="月營收月份數" value={monthlyCount} onChange={event => {
+                const months = Number(event.target.value);
+                setMonthlyCount(months);
+                if (draft.mrev) update({ mrev: { ...draft.mrev, months } });
+              }}>{Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}</select></label>
+              <TermInput label="月營收年增率門檻" value={draft.mrev?.min ?? null} unit="%" min={-100} max={1000000} allowEmpty hint="留白為不限" onCommit={min => update({ mrev: min === null ? null : { months: monthlyCount, min } })} />
+            </div>}
+            {!availability.mrev3 && <TermInput label="三月累計營收年增率門檻" value={draft.mrev3 ?? null} unit="%" min={-100} max={1000000} allowEmpty hint="留白為不限" onCommit={mrev3 => update({ mrev3 })} />}
+            {fundamentalsBlocked && <label className="fs-switch"><input type="checkbox" role="switch" checked={!draft.keepMissing} aria-label="資料不足時排除" onChange={event => update({ keepMissing: !event.target.checked })} /><span className="fs-switch-track" aria-hidden="true" /><span>資料不足時排除</span></label>}
           </Section>
           <Section title="基本面（EPS／營收成長）" unavailable={fundamentalsBlocked}>
             <Hint title="多重條件說明">同一指標可新增多個條件，全部同時滿足才入選。例如：近 5 年 EPS 年增皆 ≥ 10%，且最近 1 年 ≥ 20%。</Hint>
@@ -1105,11 +1164,13 @@ export function FilterSheet(props: FilterSheetProps) {
         </div>
         </div>
         <footer className="fs-foot">
-          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setVolumeText(''); setPeLower(''); setPeUpper(''); }}>
+          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); setPerLower(''); setPerUpper(''); }}>
             重設
           </button>
-          <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || peInvalid || perInvalid || (!!draft.pe && !!availability.pe) || (!!draft.per && !!availability.per)} onClick={() => props.onApply(draft)}>
-            {(wantsGrowth && (growth === undefined || growthLoading)) || (draft.pe && availability.pe) ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
+          <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || amountInvalid || peInvalid || perInvalid || valuationDraftStatus !== null} onClick={() => {
+            if (!valuationDraftStatus) props.onApply(draft);
+          }}>
+            {valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
           </button>
         </footer>
       </div>

@@ -3,7 +3,7 @@
 -- Holds parsed broker trades (no PDFs, no passwords, no e-mail bodies).
 begin;
 create table if not exists public.atlas_statement_links (
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   account_id uuid not null,
   broker text not null check (broker in ('cathay','sinopac','kgi')),
   market text not null check (market in ('TW','US')),
@@ -12,7 +12,7 @@ create table if not exists public.atlas_statement_links (
   unique (line_user_id, broker, market)
 );
 create table if not exists public.atlas_statement_trades (
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   broker text not null check (broker in ('cathay','sinopac','kgi')),
   market text not null check (market in ('TW','US')),
   trade_key text not null check (length(trade_key) between 1 and 80),
@@ -31,7 +31,7 @@ create table if not exists public.atlas_statement_trades (
   primary key (line_user_id, broker, market, trade_key)
 );
 create table if not exists public.atlas_statement_messages (
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   message_id text not null check (length(message_id) between 1 and 200),
   broker text check (broker in ('cathay','sinopac','kgi')),
   received_at timestamptz,
@@ -45,7 +45,7 @@ create table if not exists public.atlas_statement_messages (
 -- Full long-position list a broker prints after the day's trades (永豐「庫存明細」). Applying it sets the
 -- account to exactly these quantities, which also absorbs stock dividends, splits and missed e-mails.
 create table if not exists public.atlas_statement_snapshots (
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   broker text not null check (broker in ('cathay','sinopac','kgi')),
   market text not null check (market in ('TW','US')),
   report_date date not null,
@@ -59,7 +59,7 @@ create table if not exists public.atlas_statement_snapshots (
 -- Masked word boxes (digits → 9, letters → A/a) of reports the parser could not read, kept 14 days
 -- so the parser can be fixed without handling the PDF. Holds no amounts, tickers or account numbers.
 create table if not exists public.atlas_statement_layouts (
-  line_user_id text not null check (line_user_id ~ '^U[0-9a-f]{32}$'),
+  line_user_id text not null check (line_user_id ~ '^[UE][0-9a-f]{32}$'),
   message_id text not null check (length(message_id) between 1 and 200),
   code text not null check (length(code) between 1 and 40),
   detail text check (length(detail) <= 200),
@@ -114,7 +114,7 @@ declare
   symbol_key text;
   missing integer := 0;
 begin
-  if owner_id is null or owner_id !~ '^U[0-9a-f]{32}$' then return jsonb_build_object('status','invalid'); end if;
+  if owner_id is null or owner_id !~ '^[UE][0-9a-f]{32}$' then return jsonb_build_object('status','invalid'); end if;
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('atlas-statement:' || owner_id, 0));
   if not public.atlas_statement_policy_ok(owner_id) then return jsonb_build_object('status','forbidden'); end if;
   select * into link from public.atlas_statement_links l

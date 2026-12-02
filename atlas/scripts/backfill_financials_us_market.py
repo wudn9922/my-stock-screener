@@ -28,7 +28,6 @@ import re
 import sys
 import tempfile
 import time
-import shutil
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -1276,7 +1275,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         return run_batch(args)
-    except SECForbidden as error:
+    except SECForbidden:
         print(f"STOPPED: SEC returned HTTP 403. Full headers/body are in {args.progress}; no further SEC request was made.", flush=True)
         return 2
     except (sec.FetchError, sec.TooManyFailures, OSError, ValueError, RuntimeError) as error:

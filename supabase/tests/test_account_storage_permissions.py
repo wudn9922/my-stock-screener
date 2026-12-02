@@ -587,6 +587,51 @@ class HoldingsSqlTests(_PostgresFixture):
         replaced = self.replace([holding("2a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "2317.TW")], revision=1)
         self.assertEqual([h["symbol"] for h in replaced["document"]["accounts"][0]["holdings"]], ["2317.TW"])
 
+    def test_principal_validation_preservation_and_clear(self):
+        account = {"id": ACCOUNT, "name": "凱基", "kind": "tw-broker", "currency": "TWD", "broker": "kgi"}
+        for invalid in (None, 12, "0", "-1", "1e3", "0.1234567890123456789"):
+            self.assertEqual(self.action("replaceAccount", payload={"account": dict(account, principal=invalid), "holdings": []})["status"], "invalid")
+        created = self.action("replaceAccount", payload={"account": dict(account, principal="10000.0001"), "holdings": []})
+        self.assertEqual(created["status"], "ok")
+        replaced = self.replace([], revision=1)
+        self.assertEqual(replaced["document"]["accounts"][0]["account"]["principal"], "10000.0001")
+        row = holding("0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "2330.TW")
+        upserted = self.action("upsert", payload={"accountId": ACCOUNT, "holding": row}, revision=2)
+        self.assertEqual(upserted["document"]["accounts"][0]["account"]["principal"], "10000.0001")
+        deleted = self.action("delete", payload={"accountId": ACCOUNT, "holdingId": row["id"]}, revision=3)
+        self.assertEqual(deleted["document"]["accounts"][0]["account"]["principal"], "10000.0001")
+        self.assertEqual(self.action("setPrincipal", payload={"accountId": ACCOUNT, "principal": "0"}, revision=4)["status"], "invalid")
+        self.assertEqual(self.action("setPrincipal", payload={"accountId": ACCOUNT}, revision=4)["status"], "invalid")
+        self.assertEqual(self.action("setPrincipal", OTHER, {"accountId": ACCOUNT, "principal": "99"}, 4)["status"], "conflict")
+        self.assertEqual(self.action("setPrincipal", payload={"accountId": ACCOUNT, "principal": "99"}, revision=3)["status"], "conflict")
+        edited = self.action("setPrincipal", payload={"accountId": ACCOUNT, "principal": "99.12"}, revision=4)
+        self.assertEqual(edited["document"]["accounts"][0]["account"]["principal"], "99.12")
+        cleared = self.action("setPrincipal", payload={"accountId": ACCOUNT, "principal": None}, revision=5)
+        self.assertNotIn("principal", cleared["document"]["accounts"][0]["account"])
+        self.assertNotIn("principal", self.action("list")["document"]["accounts"][0]["account"])
+
+    def test_principal_edit_keeps_mexc_snapshot_revision_and_sync_preserves_principal(self):
+        self.run_sql((MIGRATION.parent / "atlas_mexc_holdings.sql").read_text())
+        try:
+            account = {"id": ACCOUNT, "name": "MEXC", "kind": "crypto-exchange", "currency": "USDT", "broker": "mexc"}
+            self.assertEqual(self.action("replaceAccount", payload={"account": account, "holdings": []})["status"], "ok")
+            self.run_sql(f"insert into atlas_private.atlas_mexc_connections(line_user_id,account_id,credential,key_last4,snapshot_id,holding_revision,needs_review,balances,quotes) values ('{USER}','{ACCOUNT}','{{}}','test','{ACCOUNT}',1,false,'[]','{{}}');")
+            result = self.action("setPrincipal", payload={"accountId": ACCOUNT, "principal": "2000"}, revision=1)
+            self.assertEqual(result["document"]["accounts"][0]["revision"], 2)
+            self.assertEqual(self.run_sql("select holding_revision || ':' || needs_review::text from atlas_private.atlas_mexc_connections;"), "2:false")
+            def mexc(operation, payload):
+                body = json.dumps(payload).replace("'", "''")
+                return json.loads(self.run_sql(f"set role service_role; select public.atlas_mexc_action('{operation}','{USER}','{body}'::jsonb);").splitlines()[-1])
+            request_id = "1a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"
+            args = {"accountId": ACCOUNT, "purpose": "sync", "requestId": request_id}
+            self.assertEqual(mexc("claim", args)["status"], "ok")
+            sync = mexc("finish", dict(args, expectedRevision=2, balances=[], quotes={}))
+            self.assertEqual(sync["status"], "ok")
+            self.assertEqual(sync["document"]["accounts"][0]["account"]["principal"], "2000")
+            self.assertEqual(sync["connections"][0]["holdingRevision"], 3)
+        finally:
+            self.run_sql("drop function public.atlas_mexc_action(text,text,jsonb); drop table atlas_private.atlas_mexc_connections,atlas_private.atlas_mexc_rate_limits;")
+
     def test_invalid_market_and_duplicates_change_nothing(self):
         self.replace([holding("0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "2330.TW")])
         wrong = holding("1a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "AAPL", market="US", currency="USD")
@@ -610,6 +655,112 @@ class DeviceSessionSqlTests(_PostgresFixture):
         self.assertEqual(call("use"), {"status": "active", "userId": USER})
         self.assertEqual(call("revoke")["status"], "revoked")
         self.assertEqual(call("use")["status"], "missing")
+
+
+
+class AccountLinksSqlTests(_PostgresFixture):
+    def test_upgrade_preserves_legacy_rows_and_enforces_account_link_rules(self):
+        auth_a = "a3dc82ec-d1fd-4cb0-8cf0-e1fe1faad7aa"
+        auth_b = "b3dc82ec-d1fd-4cb0-8cf0-e1fe1faad7bb"
+        email_key = "E" + auth_b.replace("-", "")
+        self.run_sql(f'''
+          create schema auth;
+          create table auth.users (id uuid primary key);
+          insert into auth.users values ('{auth_a}'), ('{auth_b}');
+          alter table public.atlas_watchlists add constraint existing_owner_check
+            check (line_user_id ~ '^U[0-9a-f]{{32}}$');
+          insert into public.atlas_watchlists (line_user_id, value) values ('{OWNER}', 'legacy');
+        ''')
+        quota = (MIGRATION.parent / "atlas_market_chart_quota.sql").read_text()
+        self.run_sql(quota.replace("^[UE][0-9a-f]{32}$", "^U[0-9a-f]{32}$"))
+        migration = (MIGRATION.parent / "atlas_account_links.sql").read_text()
+        self.run_sql(migration)
+        self.run_sql(migration)
+        self.assertEqual(self.run_sql("select value from public.atlas_watchlists"), "legacy")
+        self.assertEqual(self.run_sql('''
+          select relrowsecurity from pg_class where oid = 'public.atlas_account_links'::regclass;
+        '''), "t")
+        for role in ("anon", "authenticated"):
+            self.assertIn("permission denied", self.run_sql(
+                f"set role {role}; select * from public.atlas_account_links;", success=False,
+            ))
+            self.assertIn("permission denied", self.run_sql(
+                f"set role {role}; select public.atlas_update_account_link('account.createEmailAccount', '{auth_a}', null);",
+                success=False,
+            ))
+        def action(operation, auth, recipient=None):
+            line_arg = f"'{recipient}'" if recipient else "null"
+            return f"set role service_role; select public.atlas_update_account_link('{operation}', '{auth}', {line_arg});"
+
+        self.assertEqual(json.loads(self.run_sql(action("account.linkLine", auth_a, OWNER)).splitlines()[-1]),
+                         {"accountKey": OWNER, "lineUserId": OWNER})
+        self.assertIn("duplicate key", self.run_sql(action("account.linkLine", auth_b, OWNER), success=False))
+        self.assertEqual(json.loads(self.run_sql(action("account.createEmailAccount", auth_b)).splitlines()[-1]),
+                         {"accountKey": email_key, "lineUserId": None})
+        self.assertEqual(json.loads(self.run_sql(action("account.linkLine", auth_b, USER)).splitlines()[-1]),
+                         {"accountKey": email_key, "lineUserId": USER})
+        self.assertEqual(json.loads(self.run_sql(action("account.unlinkLine", auth_b, USER)).splitlines()[-1]),
+                         {"accountKey": email_key, "lineUserId": None})
+        self.assertEqual(json.loads(self.run_sql(action("account.unlinkLine", auth_a, OWNER)).splitlines()[-1]), {"needsLink": True})
+        self.assertEqual(self.run_sql("select line_user_id from public.atlas_watchlists where value = 'legacy'"), OWNER)
+
+        self.run_sql(f'''
+          insert into public.atlas_storage_access (line_user_id, storage_mode, updated_by)
+            values ('{email_key}', 'cloud', '{OWNER}');
+          set role service_role;
+          insert into public.atlas_watchlists (line_user_id, value) values ('{email_key}', 'email');
+        ''')
+        answer = self.run_sql(f'''
+          set role service_role;
+          select public.atlas_market_chart_quota('{email_key}', 10, 10, 10)::jsonb->>'allowed';
+        ''')
+        self.assertEqual(answer.splitlines()[-1], "true")
+
+
+
+class AccountSearchSqlTests(_PostgresFixture):
+    def test_admin_search_restricts_and_joins_linked_email(self):
+        auth_user = "c4dc82ec-d1fd-4cb0-8cf0-e1fe1faad7cc"
+        account = "E" + auth_user.replace("-", "")
+        email = "atlas-search@example.invalid"
+        self.run_sql(f'''
+          create schema auth;
+          create table auth.users (id uuid primary key, email text);
+          insert into auth.users values ('{auth_user}', '{email}');
+        ''')
+        self.run_sql((MIGRATION.parent / "atlas_account_links.sql").read_text())
+        sql = (MIGRATION.parent / "atlas_admin_account_search.sql").read_text()
+        self.run_sql(sql)
+        self.run_sql(sql)
+        self.run_sql(f'''
+          insert into public.atlas_account_links (auth_user_id, account_key) values ('{auth_user}', '{account}');
+          insert into public.atlas_storage_access (line_user_id, storage_mode, updated_by) values ('{USER}', 'device', '{OWNER}');
+        ''')
+        for role in ("anon", "authenticated"):
+            for rpc in ("public.atlas_admin_find_accounts", "atlas_private.find_atlas_accounts"):
+                denied = self.run_sql(
+                    f"set role {role}; select * from {rpc}('{OWNER}', '{email}');", success=False,
+                )
+                self.assertIn("permission denied", denied)
+        denied = self.run_sql(
+            f"set role service_role; select * from public.atlas_admin_find_accounts('{USER}', '{email}');", success=False,
+        )
+        self.assertIn("Admin account required", denied)
+        self.assertEqual(self.run_sql("select has_column_privilege('service_role', 'auth.users', 'email', 'select')"), "f")
+        for query in (account, email.upper()):
+            found = self.run_sql(
+                f"set role service_role; select row_to_json(result) from public.atlas_admin_find_accounts('{OWNER}', '{query}') result;",
+            ).splitlines()[-1]
+            self.assertEqual(json.loads(found), {"account_key": account, "email": email})
+        for key in (OWNER, USER):
+            found = self.run_sql(
+                f"set role service_role; select row_to_json(result) from public.atlas_admin_find_accounts('{OWNER}', '{key}') result;",
+            ).splitlines()[-1]
+            self.assertEqual(json.loads(found), {"account_key": key, "email": None})
+        invalid = self.run_sql(
+            f"set role service_role; select * from public.atlas_admin_find_accounts('{OWNER}', '%');", success=False,
+        )
+        self.assertIn("Invalid account query", invalid)
 
 
 if __name__ == "__main__":

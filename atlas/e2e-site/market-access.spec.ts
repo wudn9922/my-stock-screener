@@ -56,7 +56,8 @@ test('signed in: every market-chart request carries X-Atlas-Token', async ({ pag
   await mockSite(page);
   const requests = marketRequests(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
-  await expect(page.getByTestId('ohlc-header')).toBeVisible();
+  // A mounted header can be empty while the archive lookup precedes the chart request.
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await expect(loginPrompt(page)).toHaveCount(0);
   await expect.poll(() => requests.some((request) => new URL(request.url()).searchParams.has('quotes'))).toBe(true);
   expect(requests.length).toBeGreaterThan(1);

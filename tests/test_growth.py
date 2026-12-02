@@ -446,6 +446,32 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(summary["coverage"]["TW"]["srcQ:mops"], 2)
         self.assertEqual(data["fields"], growth.FIELDS)
 
+    def test_mops_annual_growth_uses_the_retained_2015_q4_as_the_base(self):
+        import build_fundamentals_tw as tw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fin, fundamentals = os.path.join(tmp, "financials"), os.path.join(tmp, "fundamentals")
+            os.makedirs(fin)
+            os.makedirs(fundamentals)
+            store = tw.empty_store()
+            now = datetime(2019, 10, 15, tzinfo=timezone.utc)
+            figures = {2015: 8, 2016: 10, 2017: 12, 2018: 15}
+            store["data"]["2317"] = {f"{year}Q4": [100, eps, 10 * eps, 0] for year, eps in figures.items()}
+            with open(os.path.join(fundamentals, "tw.json"), "w", encoding="utf-8") as file:
+                json.dump(tw.dump_store(store, tw.target_seasons(TODAY)), file)
+            universe = os.path.join(tmp, "universe.json")
+            with open(universe, "w", encoding="utf-8") as file:
+                json.dump({"fields": ["symbol"], "markets": {"TW": {"rows": [["2317.TW"]]}}}, file)
+            out = os.path.join(tmp, "growth.json")
+            growth.run(fin, out, now, fundamentals, universe)
+            with open(out, encoding="utf-8") as file:
+                data = json.load(file)
+        self.assertEqual(len(data["rows"]), 1)
+        row = dict(zip(data["fields"], data["rows"][0]))
+        self.assertEqual(row["srcY"], "mops")
+        self.assertEqual(row["yEnd"], "2018-12-31")
+        self.assertEqual(row["epsY"], [25.0, 20.0, 25.0])
+
     def test_a_broken_official_file_is_skipped_with_a_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
             fin, fundamentals = os.path.join(tmp, "financials"), os.path.join(tmp, "fundamentals")
@@ -586,6 +612,30 @@ if __name__ == "__main__":
 
 
 class EpsGradeTests(unittest.TestCase):
+    def test_quarterly_mask_flags_a_low_confidence_prior_period(self):
+        doc = document([q(2025, 2, 2, 100), q(2026, 2, 3, 115), q(2025, 3, 2, 100), q(2026, 3, 4, 120)])
+        doc["quarterly"]["epsQuality"] = [{"epsDiluted": "C", "epsBasic": "C"}]
+        result = row_of(doc)
+        self.assertEqual(result["gQ"], 0b10)
+        self.assertEqual(result["epsQ"], [100.0])
+        self.assertEqual(result["revQ"], [20.0, 15.0])
+
+    def test_quarterly_mask_skips_missing_values_and_usable_basic_eps(self):
+        doc = document([q(2025, 2, None, 100), q(2026, 2, 3, 115), q(2025, 3, 2, 100), q(2026, 3, 4, 120)])
+        doc["quarterly"]["epsQuality"] = [{}, {"epsDiluted": "C", "epsBasic": "C"}, {}, {"epsDiluted": "B"}]
+        result = row_of(doc)
+        self.assertEqual(result["gQ"], 0)
+        self.assertEqual(result["epsQ"], [100.0])
+
+    def test_quarterly_mask_flags_an_excluded_q4_and_keeps_its_slot(self):
+        doc = document([q(2024, 4, 2), q(2025, 4, 4), q(2024, 3, 2), q(2025, 3, 3)])
+        doc["quarterly"]["epsQuality"] = [{}, {"epsDiluted": "D", "epsBasic": "D"}]
+        result = row_of(doc, today=SPRING)
+        self.assertEqual(result["qEnd"], "2025-12-31")
+        self.assertEqual(result["gQ"], 0b01)
+        self.assertEqual(result["epsQ"], [None, 50.0])
+        self.assertEqual(growth.FIELDS[-1], "gQ")
+
     def test_c_b_and_d_never_count_for_us_filers(self):
         for grade in ("B", "C", "D"):
             self.assertFalse(growth.eps_usable(grade, us=True, q4=False))

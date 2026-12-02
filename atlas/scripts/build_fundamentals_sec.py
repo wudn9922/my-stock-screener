@@ -60,7 +60,7 @@ import json
 import os
 import sys
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import build_growth as growth
 from build_financials import financials_key, finite_number, market_of, universe_rows

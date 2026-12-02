@@ -1,3 +1,4 @@
+import { AccountIdentityError, readAccountCredential } from '../_shared/accountIdentity.ts';
 import { StorageAccessError, requireCloudStorage, type PolicyDatabase } from '../_shared/storageAccess.ts';
 import { DeviceSessionError } from '../_shared/deviceSession.ts';
 import { projectSignal, type MonitorSignal, type MonitorSnapshot } from './contract.ts';
@@ -21,7 +22,7 @@ const ORIGINS = new Set(['https://wudn9922.github.io', 'http://localhost:5173', 
 /** All personal reads use the verified owner, never a caller-supplied user or group. */
 export function createMonitorHandler(deps: {
   database: PolicyDatabase;
-  verifyIdentity: (token: string) => Promise<string>;
+  verifyIdentity: (token: string, bearer?: boolean) => Promise<string>;
   adminId: string;
   now?: () => number;
 }) {
@@ -30,7 +31,7 @@ export function createMonitorHandler(deps: {
     const headers = {
       'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Origin',
       ...(origin && ORIGINS.has(origin) ? { 'Access-Control-Allow-Origin': origin } : {}),
-      'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'authorization, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS',
     };
     const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers });
     if (origin && !ORIGINS.has(origin)) return reply({ ok: false, error: '不支援的網站來源。' }, 403);
@@ -56,9 +57,10 @@ export function createMonitorHandler(deps: {
       const raw = new TextDecoder().decode(bytes);
       let body;
       try { body = JSON.parse(raw); } catch { throw new SignalError(400, '查詢格式不正確。'); }
-      if (!body || body.action !== 'list' || typeof body.idToken !== 'string' || !body.idToken || body.idToken.length > 8192)
+      const credential = readAccountCredential(request.headers, body?.idToken);
+      if (!body || body.action !== 'list' || credential.token.length > 8192 || (!credential.token && !credential.bearer))
         throw new SignalError(400, '缺少有效的唯讀查詢。');
-      const owner = await deps.verifyIdentity(body.idToken);
+      const owner = await deps.verifyIdentity(credential.token, credential.bearer);
       await requireCloudStorage(deps.database, owner, deps.adminId);
       const now = (deps.now ?? Date.now)();
       const windowStart = new Date(now - WINDOW_DAYS * 86_400_000).toISOString();
@@ -84,6 +86,7 @@ export function createMonitorHandler(deps: {
       const data: MonitorSnapshot = { version: 1, generatedAt: new Date(now).toISOString(), windowStart, signals, truncated };
       return reply({ ok: true, data });
     } catch (error) {
+      if (error instanceof AccountIdentityError) return reply({ ok: false, code: error.code, error: error.message }, error.status);
       if (error instanceof SignalError || error instanceof StorageAccessError || error instanceof DeviceSessionError)
         return reply({ ok: false, error: error.message }, error.status);
       return reply({ ok: false, error: '監控訊號暫時無法讀取，請稍後重試。' }, 503);

@@ -28,7 +28,7 @@ Embed 只含 workflow、觸發事件、失敗 job／step、run URL、台北時�
 | `daily-watchdog.yml` | 失敗／取消；新增資料過期／恢復／每日缺報檢查，通知與 cache 失敗只警告 |
 | `data-status.yml` | 失敗／取消 |
 | `financials.yml` | 失敗／取消 |
-| `fundamentals.yml` | 失敗／取消；部分失敗：Taiwan official statements (MOPS / OpenAPI)、US SEC XBRL frames、Taiwan history (FinMind, resumable)、Taiwan statements (FinMind, resumable) |
+| `fundamentals.yml` | 失敗／取消；部分失敗：Taiwan official statements (MOPS / OpenAPI)、US SEC XBRL frames、Taiwan history (FinMind, resumable)、Taiwan statements (FinMind, resumable)、Taiwan stock dividends (FinMind, resumable)、Backfill Taiwan income statement gaps (MOPS)；回補非離峰、預算不足或官方 transport gate 跳過不算部分失敗 |
 | `generated-pages.yml` | 失敗／取消 |
 | `generated-squash.yml` | 失敗／取消 |
 | `keepalive.yml` | 失敗／取消 |
@@ -80,6 +80,13 @@ PR review 工作 **atlas-review、research-review、generated-verify、kline-arc
 進場成功率採單獨的週更門檻，不套用其他每日來源的 >1 交易日警示；即使進場成功率因 gate 略過，風險警示、其他資料更新與 owner 發布仍照常運行。
 
 日曆需涵蓋市場當地今天；日曆讀不到、過期或沒有已收盤 session 時，通知「交易日曆不可用」，不把未檢查來源誤報為已恢復。來源缺檔／缺資料日也會明確列異常。日曆只保留約30天過去資料，長時間落後以已知 session 計算「至少落後 N 日」，仍可判定超過1日；不宣稱精確總天數。
+
+### 外部心跳監控
+
+Healthchecks.io 獨立監控 watchdog 是否完成；資料過期仍由現有通知處理，非容許失敗的步驟失敗則送出 fail 心跳。
+1. 建立 Healthchecks.io check：Period 1 day、Grace 2 hours（26 小時未收到即告警）。
+2. 設定 Email 或 Discord 告警通道。
+3. 將 ping URL 存為 repo Actions secret `HEALTHCHECK_PING_URL`；未設定時跳過。
 
 ### 同日一次與恢復通知
 

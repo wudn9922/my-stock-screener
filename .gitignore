@@ -38,6 +38,7 @@ docs/report/**/*.tmp
 /docs/atlas/
 /docs/report/latest.json
 /docs/report/trending-stocks.json
+/docs/report/news-digest.json
 /docs/report/universe.json
 /docs/report/breadth.json
 /docs/report/breadth-signals.json
@@ -52,7 +53,9 @@ docs/report/**/*.tmp
 /docs/report/growth.json
 /docs/report/fundamentals/tw.json
 /docs/report/fundamentals/us-sec.json
+/docs/report/fundamentals/us-segments.json
 /docs/report/fundamentals/tw-finmind.json
+/docs/report/fundamentals/tw-mops-backfill.json
 /docs/report/breakouts.json
 /docs/report/breakouts-history.json
 /docs/report/market-warnings.json
@@ -65,9 +68,22 @@ docs/report/**/*.tmp
 /docs/report/ma-selector/
 # Status-owned generated derivatives; main stores code/tests only.
 /docs/report/data-status.json
+/docs/report/tw-cash-dividends.json
 /docs/report/market-calendar.json
 /docs/report/industry-rotation.json
 /docs/report/screener-history/*.json
+/docs/report/signal-ledger/*.json
+/docs/report/signal-outcomes.json
+/docs/report/upcoming-events.json
+/docs/report/stock-digest.json
+# Generator-only digest baseline (covered by .cache/; excluded from Pages).
+/.cache/stock-digest-state.json
 # Public display-only IPO/extended-session snapshots (generated owner: marketExtras).
 /docs/report/ipo-watch.json
 /docs/report/extended-quotes/*.json
+/docs/report/warrants/*.json
+/docs/report/conservative-pe/
+/docs/report/conservative-pe-budget.json
+/docs/report/conservative-pe-stress.json
+
+/docs/report/tw-monthly-revenue.json

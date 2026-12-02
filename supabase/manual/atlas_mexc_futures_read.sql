@@ -24,7 +24,7 @@ declare
   credential_value jsonb;
   quota atlas_private.atlas_mexc_futures_limits%rowtype;
 begin
-  if owner_id is null or owner_id !~ '^U[0-9a-f]{32}$'
+  if owner_id is null or owner_id !~ '^[UE][0-9a-f]{32}$'
     or operation is null or operation not in ('claim','verify','backoff')
     or jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text)>8192
     then return jsonb_build_object('status','invalid'); end if;

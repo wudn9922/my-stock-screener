@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { UserRound } from 'lucide-react';
 import { useCompactLayout } from '../ui/useCompactLayout';
-import { acceptLineHandoff, isLineInAppBrowser, lineLoginError, loginLineIdentity, logoutLineIdentity, refreshLineIdentity, type LineIdentity } from '../cloud/lineIdentity';
+import { acceptLineHandoff, isLineClient, isLineInAppBrowser, lineLoginError, loginLineIdentity, logoutLineIdentity, refreshLineIdentity, type LineIdentity } from '../cloud/lineIdentity';
 import { DEVICE_SESSION_DAYS, deviceSessionVersion, forgetDevice, rememberAfterRedirect, rememberDevice, rememberedDevice, subscribeDeviceSession } from '../cloud/deviceSession';
 import { beginSeparateLineLogin, cancelIncomingLineHandoff, completeIncomingLineHandoff, incomingLineApproval, incomingLineConfirmationCode, lineHandoffMessage, linePairingCode, needsSeparateLineLogin, type LineCodeChallenge, type LoginCandidate } from '../cloud/lineLoginHandoff';
 import { accessState, currentIdentity, refreshAccess } from './access';
+import { EmailCodeForm } from './EmailCodeForm';
+import { emailAccessToken, emailAccountAction, emailAuthEnabled, signOutEmail } from './emailAuth';
+import { clearEmailLineLink, emailLineLinkMessage, linkEmailToLine, noteEmailLineLink } from './emailLineLink';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import './storageNotice.css';
 
@@ -22,6 +25,15 @@ function applyRemember(identity: LineIdentity | null, remember: boolean) {
  */
 export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' | 'alerts' | 'prompt' }) {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  useEffect(() => {
+    // Only the site account UI records this non-identifying hint. Never write from the
+    // authorization controller or in guest/denied mode, and never treat it as a grant.
+    if (!access.ready || !access.settled || !access.userId || access.storageMode === 'none' || !currentIdentity()) return;
+    try {
+      if (globalThis.localStorage.getItem('atlas-had-account') !== '1')
+        globalThis.localStorage.setItem('atlas-had-account', '1');
+    } catch { /* Storage can be disabled. */ }
+  }, [access]);
   const compact = useCompactLayout();
   useSyncExternalStore(subscribeDeviceSession, deviceSessionVersion);
   const [remember, setRemember] = useState(true);
@@ -29,6 +41,10 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [candidate, setCandidate] = useState<LoginCandidate | null>(null);
+  const [linkOwner, setLinkOwner] = useState<string | null>(null);
+  const [reauthenticate, setReauthenticate] = useState(false);
+  const emailAccount = access.emailAccount;
+  const canUseEmail = emailAuthEnabled && !isLineClient();
   const [loginUrl, setLoginUrl] = useState<string | null>(null);
   const [launchMissed, setLaunchMissed] = useState(false);
   const [senderState, setSenderState] = useState({ busy: false });
@@ -69,9 +85,10 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
   const description = compact && variant === 'full'
     ? access.storageMode === 'cloud' ? '已獲雲端儲存授權' : access.storageMode === 'device' ? '僅保存在此裝置' : '操作只暫存到重新整理為止'
     : label;
-  const login = async () => {
+  const login = async (linkTo?: string) => {
     if (pending.current) return;
     setCandidate(null);
+    setLinkOwner(linkTo ?? null);
     setBusy(true); setError(null);
     try {
       if (needsSeparateLineLogin()) {
@@ -84,15 +101,25 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
         finally { pending.current = null; setBusy(false); setLoginUrl(null); setLaunchMissed(false); setCodeChallenge(null); setCode(''); setCheckingCode(false); }
         return;
       }
-      rememberAfterRedirect(remember);
-      const result = await loginLineIdentity();
+      if (linkTo) noteEmailLineLink(linkTo);
+      else rememberAfterRedirect(remember);
+      const result = await loginLineIdentity(undefined, !!linkTo);
       if (result === 'authenticated') {
-        rememberAfterRedirect(false);
-        applyRemember(await refreshLineIdentity(), remember);
+        if (linkTo) {
+          clearEmailLineLink();
+          const line = await refreshLineIdentity();
+          const token = line?.kind !== 'device' ? line?.idToken() : null;
+          if (!token) throw new Error('這次 LINE 登入沒有取得驗證憑證，請重試。');
+          await linkEmailToLine(linkTo, token);
+        } else {
+          rememberAfterRedirect(false);
+          applyRemember(await refreshLineIdentity(), remember);
+        }
         await refreshAccess(); setBusy(false);
       }
     } catch (cause) {
-      rememberAfterRedirect(false);
+      if (linkTo) clearEmailLineLink();
+      else rememberAfterRedirect(false);
       setError(cause instanceof Error ? cause.message : 'LINE 登入未完成，請稍後重試。');
       setBusy(false);
     }
@@ -101,8 +128,12 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
     if (!candidate) return;
     setBusy(true); setError(null);
     try {
-      acceptLineHandoff(candidate); setCandidate(null);
-      applyRemember(await refreshLineIdentity(), remember);
+      if (linkOwner) await linkEmailToLine(linkOwner, candidate.idToken);
+      else {
+        acceptLineHandoff(candidate);
+        applyRemember(await refreshLineIdentity(), remember);
+      }
+      setCandidate(null);
       await refreshAccess();
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'LINE 登入未完成。'); }
@@ -110,13 +141,19 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
   };
   const logout = async () => {
     setBusy(true); setError(null);
-    try { logoutLineIdentity(); }
-    catch { setError('LINE 登出未能完成，請關閉此頁後再試。'); }
+    try {
+      if (emailAccount) {
+        await signOutEmail();
+        setReauthenticate(false);
+      }
+      logoutLineIdentity();
+    }
+    catch { setError('登出未能完成，請稍後再試。'); }
     finally { await refreshAccess(); setBusy(false); }
   };
   const rememberNow = async () => {
     const identity = currentIdentity();
-    if (!identity) return;
+    if (!identity || identity.kind === 'email') return;
     setRememberBusy(true); setError(null);
     if (!await rememberDevice(identity)) setError('無法記住這台裝置，請稍後重試。');
     setRememberBusy(false);
@@ -126,7 +163,18 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
     try { await completeIncomingLineHandoff(); }
     finally { setSenderState({ busy: false }); }
   };
-  const message = error || access.error || lineLoginError();
+  const createEmailAccount = async () => {
+    const token = emailAccount && emailAccessToken(emailAccount.authUserId);
+    if (!token || busy) return;
+    setBusy(true); setError(null);
+    try {
+      await emailAccountAction('account.createEmailAccount', token);
+      await refreshAccess();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '無法建立帳號，請稍後再試。');
+    } finally { setBusy(false); }
+  };
+  const message = error || access.error || emailLineLinkMessage() || lineLoginError();
   const remembered = !!access.userId && rememberedDevice()?.userId === access.userId;
   const flows = <>
     {lineHandoffMessage() && <p role="status">{lineHandoffMessage()}</p>}
@@ -139,9 +187,9 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
       <button type="button" className="ghost-button" disabled={senderState.busy} onClick={() => void approveSender()}>確認登入原來的 Atlas</button>
       <button type="button" className="ghost-button" disabled={senderState.busy} onClick={() => { cancelIncomingLineHandoff(); setSenderState({ busy: false }); }}>取消交接</button>
     </div>}
-    {candidate && <div className="line-login-candidate" role="group" aria-label="確認 LINE 登入帳號">
+    {candidate && <div className="line-login-candidate" role="group" aria-label={linkOwner ? '確認 LINE 連結帳號' : '確認 LINE 登入帳號'}>
       <span>LINE 帳號：{candidate.displayName || candidate.userId.slice(-6)}</span>
-      <button type="button" className="ghost-button" disabled={busy} onClick={() => void confirm()}>確認登入此帳號</button>
+      <button type="button" className="ghost-button" disabled={busy} onClick={() => void confirm()}>{linkOwner ? '確認連結此帳號' : '確認登入此帳號'}</button>
       <button type="button" className="ghost-button" disabled={busy} onClick={() => setCandidate(null)}>取消</button>
     </div>}
     {codeChallenge && <form className="line-login-candidate" aria-label="輸入 LINE 確認碼" onSubmit={event => {
@@ -163,11 +211,40 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
       {flows}
     </div>;
   }
+  const emailForm = canUseEmail && !emailAccount && !access.userId
+    ? <EmailCodeForm onVerified={async () => { await refreshAccess(); }} />
+    : null;
+  const emailControls = emailAccount && <div className="email-account-details">
+    <p className="email-account-address">{emailAccount.email}</p>
+    {emailAccount.needsLink === true ? <>
+      <h2>是否已有 LINE 帳號？</h2>
+      <p>連結原本的 LINE 帳號可取回既有的清單、畫線、持股與設定。</p>
+      <button className="primary-button" type="button" onClick={() => void login(emailAccount.authUserId)} disabled={busy}>連結 LINE</button>
+      <button className="ghost-button" type="button" onClick={() => void createEmailAccount()} disabled={busy || !!candidate}>建立新帳號</button>
+    </> : emailAccount.needsLink === false ? <>
+      <p>LINE {emailAccount.lineUserId ? '已連結' : '尚未連結'}</p>
+      {emailAccount.lineUserId
+        ? !reauthenticate && <button className="ghost-button" type="button" onClick={() => setReauthenticate(true)} disabled={busy}>解除 LINE 連結</button>
+        : <button className="ghost-button" type="button" onClick={() => void login(emailAccount.authUserId)} disabled={busy}>連結 LINE</button>}
+      {reauthenticate && <EmailCodeForm fixedEmail={emailAccount.email} onCancel={() => setReauthenticate(false)} onVerified={async (session) => {
+        if (session.user.id !== emailAccount.authUserId) throw new Error('驗證的信箱與目前帳號不符。');
+        await emailAccountAction('account.unlinkLine', session.access_token);
+        setReauthenticate(false);
+        await refreshAccess();
+      }} />}
+    </> : null}
+    {(emailAccount.needsLink === null || access.error) && <button className="ghost-button" type="button" onClick={() => void refreshAccess()}>重新確認帳號</button>}
+    <button type="button" className="ghost-button account-secondary" disabled={busy} onClick={() => void logout()}>登出</button>
+  </div>;
   if (variant === 'prompt') {
+    if (emailAccount && access.userId) return null;
     return <div className="market-login-actions">
       {message && <p role="status">{message}</p>}
       {flows}
-      <button type="button" className="primary-button" disabled={busy} onClick={() => void login()}>{busy ? '正在開啟 LINE 登入…' : '使用 LINE 登入'}</button>
+      {emailControls ?? <>
+        {emailForm}
+        <button type="button" className={emailForm ? 'ghost-button' : 'primary-button'} disabled={busy} onClick={() => void login()}>{busy ? '正在開啟 LINE 登入…' : '使用 LINE 登入'}</button>
+      </>}
     </div>;
   }
   const rememberChoice = <label className="remember-device">
@@ -186,17 +263,18 @@ export function StorageNotice({ variant = 'full' }: { variant?: 'full' | 'gate' 
         </span>
       </p>}
     {flows}
-    <div className="pwa-login-actions">{access.userId
+    {emailControls ?? <div className="pwa-login-actions">{access.userId
       ? <>
         <button type="button" className="ghost-button account-secondary" disabled={busy} onClick={() => void logout()}>{isLineInAppBrowser() ? '登出 Atlas' : '登出 LINE'}</button>
         {!remembered && currentIdentity()?.kind !== 'device' && !isLineInAppBrowser() &&
           <button type="button" className="ghost-button account-primary" disabled={busy || rememberBusy} onClick={() => void rememberNow()}>記住這台裝置</button>}
       </>
       : <>
-        <button type="button" className={variant === 'gate' ? 'primary-button' : 'ghost-button account-primary'} disabled={busy} onClick={() => void login()}>{busy ? '正在開啟 LINE 登入…' : '使用 LINE 登入'}</button>
+        {emailForm}
+        <button type="button" className={emailForm ? 'ghost-button account-secondary' : variant === 'gate' ? 'primary-button' : 'ghost-button account-primary'} disabled={busy} onClick={() => void login()}>{busy ? '正在開啟 LINE 登入…' : '使用 LINE 登入'}</button>
         {!isLineInAppBrowser() && rememberChoice}
         <HelpDisclosure label="登入說明">點選登入後會啟用 LINE 登入所需的瀏覽器儲存；個人操作的保存仍需帳號授權。勾選「記住這台裝置」時，這台裝置會保存一組登入憑證，{DEVICE_SESSION_DAYS} 天內未使用才需重新登入；按「登出」即刪除。</HelpDisclosure>
       </>}
-    </div>
+    </div>}
   </div>;
 }

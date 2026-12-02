@@ -7,6 +7,19 @@ import { worldAssetFor } from './worldAssets';
 import { calendarSessionOpen, marketCalendar, type MarketCalendarStore } from './MarketCalendar';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type MarketProxyAccess } from './marketProxyAccess';
 
+// WebKit can reject a fetch from a departing document before pagehide. Keep the
+// old signal aborted after BFCache restoration so pending work cannot resume it.
+const pageLifetime = typeof window === 'undefined' ? undefined : { current: new AbortController() };
+if (pageLifetime) {
+  const lifetime = pageLifetime;
+  const leave = () => lifetime.current.abort();
+  window.addEventListener('beforeunload', leave);
+  window.addEventListener('pagehide', leave);
+  window.addEventListener('pageshow', () => {
+    if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
+  });
+}
+
 /**
  * Live refresh of the stocks on screen: one batched `market-chart?quotes=` request returns the last
  * month of daily rows for up to MAX_BATCH symbols. Symbols are fetched as soon as something
@@ -29,6 +42,8 @@ export interface LiveDaily {
 export type LiveListener = (value: LiveDaily) => void;
 export interface LiveSubscriptionOptions {
   onError?: () => void;
+  /** Chart entry may reuse a recent batch, but asks now if the retained quote is older. */
+  freshOnSubscribe?: boolean;
   /** Minimum source refresh interval; the shortest active subscriber wins for this symbol. */
   minIntervalMs?: number;
 }
@@ -111,7 +126,7 @@ export function quotesUrl(proxyUrl: string, symbols: readonly string[]): string 
   return `${proxyUrl}${separator}quotes=${symbols.map(encodeURIComponent).join(',')}`;
 }
 
-/** Normalizes one symbol of a batch with the same validation as the chart; invalid rows give null. */
+/** Normalizes one symbol of a batch with the same validation as the chart; returns null when no usable response remains. */
 export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number): LiveDaily | null {
   try {
     const result: BarResult = normalizeYahooResponse(raw, retrievedAt, '1D', symbol);
@@ -139,6 +154,8 @@ export interface LiveQuoteFeedOptions {
   calendar?: MarketCalendarStore;
   /** Login/quota gate; default the site-wide `marketProxyAccess`. */
   access?: MarketProxyAccess;
+  /** Document lifetime; each run retains the signal it started with. */
+  lifetime?: () => AbortSignal | undefined;
 }
 
 export class LiveQuoteFeed {
@@ -151,11 +168,13 @@ export class LiveQuoteFeed {
   private readonly inSession: (symbol: string, nowMs: number) => boolean;
   private readonly calendar: MarketCalendarStore;
   private readonly loadCalendar: boolean;
+  private readonly lifetime: () => AbortSignal | undefined;
   private interval = LIVE_INTERVAL_MS;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private kickTimer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> | null = null;
   private onVisibility: (() => void) | null = null;
+  private onPageShow: (() => void) | null = null;
   private stopAccess: (() => void) | null = null;
   private readonly access: MarketProxyAccess;
   private readonly updateListeners = new Set<(atMs: number) => void>();
@@ -169,6 +188,7 @@ export class LiveQuoteFeed {
     this.visible = options.visible ?? (() => typeof document === 'undefined' || !document.hidden);
     this.calendar = options.calendar ?? marketCalendar;
     this.access = options.access ?? marketProxyAccess;
+    this.lifetime = options.lifetime ?? (() => pageLifetime?.current.signal);
     this.loadCalendar = !options.inSession;
     this.inSession = options.inSession ?? ((symbol, nowMs) => calendarSessionOpen(this.calendar, getMarketProfile(symbol), nowMs)
       ?? inRegularSession(getMarketProfile(symbol), nowMs));
@@ -204,9 +224,11 @@ export class LiveQuoteFeed {
     } else if (entry.last && requested < this.minimumInterval(entry) && this.now()-entry.fetchedAt >= FRESH_MS) {
       entry.fetchedAt = 0;
     }
-    entry.listeners.set(listener, options);
     const last = entry.last;
-    if (last) queueMicrotask(() => entry!.listeners.has(listener) && listener(last));
+    const recent = last && this.now() - last.retrievedAt * 1000 < FRESH_MS;
+    if (options.freshOnSubscribe && !recent) entry.fetchedAt = 0;
+    entry.listeners.set(listener, options);
+    if (last && (!options.freshOnSubscribe || recent)) queueMicrotask(() => entry!.listeners.has(listener) && listener(last));
     this.start();
     this.kick();
     let subscribed = true;
@@ -255,6 +277,11 @@ export class LiveQuoteFeed {
     if (this.kickTimer) return;
     this.kickTimer = setTimeout(() => {
       this.kickTimer = null;
+      if (this.running) {
+        // A symbol opened mid-batch still needs its first fetch once that batch finishes.
+        void this.running.finally(() => { if (this.entries.size) this.kick(); });
+        return;
+      }
       void this.poll(false);
     }, 250);
   }
@@ -262,6 +289,11 @@ export class LiveQuoteFeed {
   private start() {
     // Signing in (or a quota window reopening) fetches the symbols that are still waiting.
     this.stopAccess ??= this.access.subscribe(() => { if (this.access.canRequest()) this.kick(); });
+    if (typeof window !== 'undefined' && !this.onPageShow) {
+      // kick waits for an aborted batch to settle before starting the restored page.
+      this.onPageShow = () => this.kick();
+      window.addEventListener('pageshow', this.onPageShow);
+    }
     if (this.timer) return;
     this.schedule();
     if (typeof document !== 'undefined' && !this.onVisibility) {
@@ -280,6 +312,8 @@ export class LiveQuoteFeed {
     this.stopAccess = null;
     if (this.onVisibility) document.removeEventListener('visibilitychange', this.onVisibility);
     this.onVisibility = null;
+    if (this.onPageShow) window.removeEventListener('pageshow', this.onPageShow);
+    this.onPageShow = null;
   }
 
   private schedule() {
@@ -300,11 +334,13 @@ export class LiveQuoteFeed {
   }
 
   private async run(periodic: boolean) {
-    if (!this.visible()) return;
+    const lifetime = this.lifetime();
+    if (lifetime?.aborted || !this.visible()) return;
     // Signed out or over quota: nothing is due and nothing is marked as fetched.
     if (!this.access.canRequest()) try { await this.access.authorize(); } catch { return; }
+    if (lifetime?.aborted) return;
     if (this.loadCalendar) await this.calendar.ensure(this.now());
-    if (!this.visible()) return;
+    if (lifetime?.aborted || !this.visible()) return;
     const now = this.now();
     const due = [...this.entries].filter(([symbol, entry]) =>
       now - entry.fetchedAt >= FRESH_MS &&
@@ -316,17 +352,21 @@ export class LiveQuoteFeed {
       .map(([symbol]) => symbol);
     let failed = false;
     for (let i = 0; i < due.length; i += MAX_BATCH) {
+      if (lifetime?.aborted) return;
       const batch = due.slice(i, i + MAX_BATCH);
       for (const symbol of batch) {
         const entry = this.entries.get(symbol);
         if (entry) entry.fetchedAt = now;
       }
       const controller = new AbortController();
+      const signal = lifetime ? AbortSignal.any([controller.signal, lifetime]) : controller.signal;
       const timeout = setTimeout(() => controller.abort(new DOMException('Quote batch timed out', 'TimeoutError')), this.timeoutMs);
       try {
-        const response = await this.access.fetch(this.fetcher, quotesUrl(this.proxyUrl, batch), { headers: { Accept: 'application/json' }, signal: controller.signal });
+        const response = await this.access.fetch(this.fetcher, quotesUrl(this.proxyUrl, batch), { headers: { Accept: 'application/json' }, signal });
+        lifetime?.throwIfAborted();
         if (!response.ok) throw new Error(`quotes ${response.status}`);
         const body = (await response.json()) as { results?: Record<string, unknown>; errors?: Record<string, string> };
+        lifetime?.throwIfAborted();
         if (Object.values(body.errors ?? {}).includes('rate_limited')) failed = true;
         const retrievedAt = this.now() / 1000;
         this.lastUpdatedAt = retrievedAt * 1000;
@@ -345,6 +385,15 @@ export class LiveQuoteFeed {
         }
         for (const listener of [...this.updateListeners]) listener(this.lastUpdatedAt);
       } catch (error) {
+        if (lifetime?.aborted) {
+          // Departure is not an upstream failure, and an interrupted fetch is not
+          // fresh. Unsubscribe may already have moved its timestamp to warm.
+          for (const symbol of batch) {
+            const entry = this.entries.get(symbol) ?? this.warm.get(symbol);
+            if (entry?.fetchedAt === now) entry.fetchedAt = 0;
+          }
+          return;
+        }
         // Retried on the next tick even outside the session (an unanswered first fetch counts as none).
         // A 401/429 closes the gate instead: nothing is retried until it reopens.
         const signedOut = isMarketLoginRequired(error);

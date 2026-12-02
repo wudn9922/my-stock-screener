@@ -22,6 +22,18 @@ export default defineConfig({
     { name: 'desktop-chromium', use: { ...devices['Desktop Chrome'], ...chromiumLaunch, viewport: { width: 1440, height: 900 } } },
     { name: 'mobile-chromium', use: { ...devices['iPhone 13'], ...chromiumLaunch, defaultBrowserType: 'chromium' } },
     { name: 'iphone-webkit', use: { ...devices['iPhone 13'] } },
+    {
+      name: 'ipad-air-portrait-webkit',
+      testMatch: ['chart-resume.spec.ts', 'foreign-flow.spec.ts', 'financials.spec.ts', 'screener-monthly-revenue.spec.ts', 'screener-growth-source.spec.ts', 'screener-pe.spec.ts'],
+      grep: /\[foreign-flow\]|\[chart-resume\]|\[PR419\]|\[MR-FAILSAFE\]|\[GROWTH-FAILSAFE\]|\[VALUATION-FAILSAFE\]|Taiwan statement table choices/,
+      use: { ...devices['iPad (gen 7)'], viewport: { width: 820, height: 1180 }, contextOptions: { screen: { width: 820, height: 1180 } } },
+    },
+    {
+      name: 'ipad-air-landscape-webkit',
+      testMatch: ['chart-resume.spec.ts', 'foreign-flow.spec.ts', 'financials.spec.ts', 'screener-monthly-revenue.spec.ts', 'screener-growth-source.spec.ts', 'screener-pe.spec.ts'],
+      grep: /\[foreign-flow\]|\[chart-resume\]|\[PR419\]|\[MR-FAILSAFE\]|\[GROWTH-FAILSAFE\]|\[VALUATION-FAILSAFE\]|Taiwan statement table choices/,
+      use: { ...devices['iPad (gen 7) landscape'], viewport: { width: 1180, height: 820 }, contextOptions: { screen: { width: 1180, height: 820 } } },
+    },
   ],
   webServer: {
     command: 'node e2e-site/serve.mjs',

@@ -36,7 +36,8 @@ jobs:
           if [ "$SCHEDULE" = '23 11 * * 1-5' ]; then
             echo 'taiwan=true' >> "$GITHUB_OUTPUT"
             echo 'market=TW' >> "$GITHUB_OUTPUT"
-            echo 'modules=["volume","alerts"]' >> "$GITHUB_OUTPUT"
+            # Recheck completed world sessions in both existing windows if the earlier cron is delayed.
+            echo 'modules=["volume","alerts","world"]' >> "$GITHUB_OUTPUT"
           elif [ "$SCHEDULE" = '23 5 * * 2-6' ]; then
             echo 'taiwan=false' >> "$GITHUB_OUTPUT"
             echo 'market=US' >> "$GITHUB_OUTPUT"
@@ -113,6 +114,7 @@ jobs:
           python-version: '3.12'
       - run: pip install pandas requests openpyxl xlrd lxml
       - uses: actions/cache/restore@v4
+        if: matrix.module != 'world'
         with:
           path: .cache/universe-full
           key: research-read-full-market-${{ github.run_id }}-${{ matrix.module }}

@@ -2,7 +2,6 @@
 import copy
 from datetime import datetime, timezone
 from decimal import Decimal
-import io
 import json
 from pathlib import Path
 import subprocess
@@ -21,7 +20,7 @@ import repair_kline_archive as repair
 import official_tw_quotes as official
 import market_sessions as sessions
 import scan_market_closures as scan
-from test_kline_archive import _ArchiveCase, row, git, frame
+from test_kline_archive import _ArchiveCase, row, frame
 
 DAY = '2021-04-06'
 NEIGHBORS = ['2021-03-31', '2021-04-01', '2021-04-07', '2021-04-08']

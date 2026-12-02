@@ -1,3 +1,4 @@
+import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
@@ -25,7 +26,7 @@ const ENV: Record<string, string> = {
 };
 
 /** An offline stand-in for public.atlas_web_push plus the storage-policy table and the push services. */
-function fixture(options: { grants?: Row[]; status?: number | ((endpoint: string) => number); reason?: (endpoint: string) => string; env?: Record<string, string> } = {}) {
+function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string) => number); reason?: (endpoint: string) => string; env?: Record<string, string> } = {}) {
   const env = { ...ENV, ...options.env };
   const devices: Row[] = [];
   const rpcCalls: { operation: string; account: string; payload: Row }[] = [];
@@ -33,10 +34,10 @@ function fixture(options: { grants?: Row[]; status?: number | ((endpoint: string
   const logs: unknown[][] = [];
   const probes: string[] = [];
   const db = {
-    from: () => {
+    from: (table: string) => {
       const query = {
         select: () => query, eq: () => query, maybeSingle: () => query,
-        then: (resolve: (value: unknown) => unknown) => resolve({ data: (options.grants ?? [])[0] ?? null, error: null }),
+        then: (resolve: (value: unknown) => unknown) => resolve({ data: (table === 'atlas_account_links' ? options.links : options.grants)?.[0] ?? null, error: null }),
       };
       return query;
     },
@@ -68,7 +69,7 @@ function fixture(options: { grants?: Row[]; status?: number | ((endpoint: string
   let serve!: (request: Request) => Promise<Response>;
   const source = readFileSync(new URL('../../supabase/functions/user-settings/index.ts', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...policy, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
+    ...policy, ...accountIdentity, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
     Deno: { env: { get: (name: string) => env[name] }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => db,
     // LINE verification for browser actions; every other fetch is a push service.
@@ -253,4 +254,12 @@ describe('browser push actions', () => {
     const bad = await fixture(cloud).request({ action: 'push.subscribe', idToken: 'line-token', subscription: subscription('https://169.254.169.254/x') });
     expect(bad).toMatchObject({ status: 400, body: { code: 'unsupported_service' } });
   });
+});
+
+it('exposes LINE recipients only to a verified notification service', async () => {
+  const emailKey = 'E' + '2'.repeat(32);
+  const fx = fixture({ links: [{ account_key: emailKey, line_user_id: A }] });
+  const request = { action: 'push.lineRecipient', accountKey: emailKey };
+  expect((await fx.request(request, bearer('not-a-service-token'))).status).toBe(401);
+  expect(await fx.request(request, bearer())).toMatchObject({ status: 200, body: { data: { lineUserId: A } } });
 });

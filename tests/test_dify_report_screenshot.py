@@ -2,6 +2,9 @@ import os
 import sys
 import types
 import unittest
+import json
+import tempfile
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -17,6 +20,7 @@ if "playwright.sync_api" not in sys.modules:
     sys.modules["playwright.sync_api"] = fake_api
 
 import dify_report  # noqa: E402
+import news_screenshots  # noqa: E402
 
 
 class FakeFrame:
@@ -167,7 +171,7 @@ class BlockedPageTest(unittest.TestCase):
 class WaybackSnapshotTest(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 10, 25, 9, 30, tzinfo=timezone.utc)
-        clock = mock.patch.object(dify_report, "datetime", wraps=datetime)
+        clock = mock.patch.object(news_screenshots, "datetime", wraps=datetime)
         self.addCleanup(clock.stop)
         clock.start().now.return_value = self.now
 
@@ -179,7 +183,7 @@ class WaybackSnapshotTest(unittest.TestCase):
             return FakeResponse(cdx_payload(captures, now=self.now))
 
         with mock.patch.object(
-            dify_report.requests, "get", side_effect=fake_get,
+            news_screenshots.requests, "get", side_effect=fake_get,
         ):
             return dify_report.get_wayback_snapshot(
                 "wsj.com", "https://www.wsj.com/", max_age_hours=36
@@ -217,7 +221,7 @@ class WaybackSnapshotTest(unittest.TestCase):
             (2, "200", "application/pdf"),
         ]
         with mock.patch.object(
-            dify_report.requests, "get",
+            news_screenshots.requests, "get",
             return_value=FakeResponse(cdx_payload(captures, now=self.now)),
         ) as get, mock.patch("builtins.print") as log:
             url, snapshot_time = dify_report.get_wayback_snapshot(
@@ -246,9 +250,9 @@ class WaybackSnapshotTest(unittest.TestCase):
         self.assertIn("mimetype application/pdf", logs)
 
     def test_capture_at_max_age_is_accepted(self):
-        with mock.patch.object(dify_report, "WAYBACK_MAX_AGE_HOURS", 12):
+        with mock.patch.object(news_screenshots, "WAYBACK_MAX_AGE_HOURS", 12):
             with mock.patch.object(
-                dify_report.requests, "get",
+                news_screenshots.requests, "get",
                 return_value=FakeResponse(cdx_payload(
                     [(12, "200", "text/html")], now=self.now
                 )),
@@ -261,13 +265,13 @@ class WaybackSnapshotTest(unittest.TestCase):
 
     def test_cdx_error_retries_then_falls_back_to_available(self):
         with mock.patch.object(
-            dify_report.requests, "get", side_effect=[
+            news_screenshots.requests, "get", side_effect=[
                 FakeResponse(status=503),
-                dify_report.requests.Timeout("CDX timeout"),
+                news_screenshots.requests.Timeout("CDX timeout"),
                 FakeResponse(status=503),
                 FakeResponse(snapshot_payload(5, now=self.now)),
             ],
-        ) as get, mock.patch.object(dify_report.time, "sleep") as sleep:
+        ) as get, mock.patch.object(news_screenshots.time, "sleep") as sleep:
             url, snapshot_time = dify_report.get_wayback_snapshot(
                 "wsj.com", "https://www.wsj.com/", max_age_hours=36
             )
@@ -285,11 +289,11 @@ class WaybackSnapshotTest(unittest.TestCase):
 
     def test_cdx_retry_success_does_not_call_available(self):
         with mock.patch.object(
-            dify_report.requests, "get", side_effect=[
+            news_screenshots.requests, "get", side_effect=[
                 FakeResponse(status=503),
                 FakeResponse(cdx_payload([(2, "200", "text/html")], now=self.now)),
             ],
-        ) as get, mock.patch.object(dify_report.time, "sleep") as sleep:
+        ) as get, mock.patch.object(news_screenshots.time, "sleep") as sleep:
             _, snapshot_time = dify_report.get_wayback_snapshot(
                 "wsj.com", "https://www.wsj.com/", max_age_hours=36
             )
@@ -331,13 +335,13 @@ class SequencedPage(FakePage):
 class CaptureFlowTest(unittest.TestCase):
     def capture(self, page):
         with mock.patch.object(
-            dify_report, "sync_playwright", fake_playwright(page)
+            news_screenshots, "sync_playwright", fake_playwright(page)
         ), mock.patch.object(
-            dify_report.requests, "get",
+            news_screenshots.requests, "get",
             return_value=FakeResponse(cdx_payload([(2, "200", "text/html")])),
         ), mock.patch.object(
-            dify_report, "publish_screenshots"
-        ) as publish, mock.patch.object(dify_report.os, "makedirs"):
+            news_screenshots, "publish_screenshots"
+        ) as publish, mock.patch.object(news_screenshots.os, "makedirs"):
             captured, failures = dify_report.capture_and_upload_screenshots()
 
         return captured, failures, publish
@@ -436,7 +440,7 @@ class PublishScreenshotsTest(unittest.TestCase):
         items = [dict(item) for item in self.ITEMS]
 
         with mock.patch.dict(os.environ, env, clear=False), \
-             mock.patch.object(dify_report.subprocess, "run", fake_run):
+             mock.patch.object(news_screenshots.subprocess, "run", fake_run):
             dify_report.publish_screenshots(items)
 
         return items, calls
@@ -573,9 +577,9 @@ class NewsDedupTest(unittest.TestCase):
             f.write(b"wsj")
         captured = [{"name": "WSJ", "path": "docs/wsj.jpg", "url": None}]
         failures = [{"name": "Barron's", "reason": "HTTP 401"}]
-        with mock.patch.object(dify_report, "capture_and_upload_screenshots",
+        with mock.patch.object(news_screenshots, "capture_and_upload_screenshots",
                                return_value=(captured, failures)), \
-             mock.patch.object(dify_report, "publish_screenshots") as publish:
+             mock.patch.object(news_screenshots, "publish_screenshots") as publish:
             send, no_news = dify_report.capture_prepare_and_publish(self.NOW)
             self.assertEqual([i["name"] for i in send], ["WSJ"])
             self.assertTrue(os.path.exists(send[0]["publish_path"]))
@@ -588,3 +592,37 @@ class NewsDedupTest(unittest.TestCase):
         self.assertEqual(publish.call_count, 2)
         state = dify_report.load_news_state()
         self.assertEqual(state["sources"]["Barron's"]["failStreak"], 2)
+
+
+class NewsDigestTest(unittest.TestCase):
+    def test_public_report_history_images_and_empty_retention(self):
+        from breakout_alert.account_permissions import DEFAULT_ADMIN_LINE_ID
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"ADMIN_LINE_USER_ID": DEFAULT_ADMIN_LINE_ID}):
+            root = Path(folder)
+            news = root / "news"
+            news.mkdir()
+            path = root / "news-digest.json"
+            image = news / "wsj-20261128-abc.jpg"
+            image.write_bytes(b"fixture")
+            now = datetime(2026, 11, 28, tzinfo=timezone.utc)
+            item = {"name": "WSJ", "publish_path": str(image), "url": "https://example.invalid/image.jpg", "snapshot": now.isoformat()}
+            state = {"sources": {"WSJ": {"file": str(image), "sentAt": now.isoformat()}}}
+            def save(text, **kwargs):
+                return dify_report.save_news_digest(text, [item], source_user_id=DEFAULT_ADMIN_LINE_ID, path=path,
+                    news_dir=news, state=state, **kwargs)
+            self.assertTrue(save("📰 Barron's：今日無新聞（網站擋下截圖）\n\n摘要\n\n📈 Atlas 圖表\nhttps://example.invalid", now=now))
+            first = json.loads(path.read_text())["latest"]
+            self.assertEqual(first["text"], "📰 Barron's：今日無新聞（網站擋下截圖）\n\n摘要")
+            self.assertEqual(first["screenshots"], [{"source": "WSJ", "file": image.name, "snapshot": now.isoformat(), "sentAt": now.isoformat()}])
+            raw = path.read_bytes()
+            self.assertFalse(save("", now=now + timedelta(days=1)))
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertFalse(dify_report.save_news_digest("private", [], source_user_id="private", path=path))
+            self.assertEqual(path.read_bytes(), raw)
+            image.unlink()
+            self.assertTrue(save("new", now=now + timedelta(days=1)))
+            value = json.loads(path.read_text())
+            self.assertEqual(value["latest"]["screenshots"], [])
+            self.assertEqual(value["history"][0]["screenshots"], [])
+            self.assertTrue(save("later", now=now + timedelta(days=16)))
+            self.assertEqual(json.loads(path.read_text())["history"], [])

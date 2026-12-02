@@ -24,7 +24,7 @@ from .repository import Repository, RepositoryError
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
-OWNER = re.compile(r"^U[0-9a-f]{32}$")
+OWNER = re.compile(r"^[UE][0-9a-f]{32}$")
 APPLY_DONE = {"ok", "no-account", "oversell", "conflict"}
 
 
@@ -71,7 +71,7 @@ def ingest():
             code = "forbidden"
             return jsonify(code=code, done=False), 403
         owner = env("STATEMENT_OWNER_ID")
-        if not OWNER.match(owner) or not env("SUPABASE_URL") or not env("SUPABASE_SERVICE_ROLE_KEY"):
+        if not OWNER.fullmatch(owner) or not env("SUPABASE_URL") or not env("SUPABASE_SERVICE_ROLE_KEY"):
             return jsonify(code=code, done=False), 503
         body = request.get_json(silent=True)
         if not isinstance(body, dict) or not isinstance(body.get("messageId"), str) or not 1 <= len(body["messageId"]) <= 200:

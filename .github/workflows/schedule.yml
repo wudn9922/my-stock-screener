@@ -92,13 +92,15 @@ jobs:
 
       - name: Check Python Syntax
         if: steps.guard.outputs.skip != 'true'
-        run: python -m py_compile main.py dify_report.py
+        run: python -m py_compile main.py dify_report.py news_screenshots.py trending_stocks.py us_rates_report.py dify_client.py report_line_messages.py dify_config.py
 
       
       # 這裡把 Supabase 金鑰直接餵給 Python
       - name: Run Screener
         if: steps.guard.outputs.skip != 'true'
         env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
           LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           SUPABASE_USER_ID: ${{ secrets.SUPABASE_USER_ID }}
@@ -117,8 +119,11 @@ jobs:
         if: steps.guard.outputs.skip != 'true'
         env:
           DIFY_API_KEY: ${{ secrets.DIFY_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          ADMIN_LINE_USER_ID: ${{ vars.ADMIN_LINE_USER_ID || 'Ua0037dbd5037b64fc76804c60520ad76' }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           FED_TARGET_LOWER_FALLBACK: ${{ vars.FED_TARGET_LOWER_FALLBACK }}
           FED_TARGET_UPPER_FALLBACK: ${{ vars.FED_TARGET_UPPER_FALLBACK }}
@@ -171,6 +176,7 @@ jobs:
           # data/*.csv 是永久 K 線紀錄，不再清除過期檔；開關關閉時仍與報告一起留 main。
           git add -A docs/report data
           if [ -f docs/report/trending-stocks.json ]; then git add -f docs/report/trending-stocks.json; fi
+          if [ -f docs/report/news-digest.json ]; then git add -f docs/report/news-digest.json; fi
           for report in docs/report/jp-rates.json docs/report/yield-band-params.json; do
             if [ -f "$report" ]; then git add -f -- "$report"; fi
           done
@@ -186,13 +192,19 @@ jobs:
           done
           exit 1
 
+      - name: Check daily report output failures after publication
+        id: notice_soft_04
+        if: always() && !cancelled() && steps.guard.outputs.skip != 'true'
+        continue-on-error: true
+        run: python scripts/report_run_status.py
+
       - name: Collect partial failure outcomes without changing this job result
         id: collect_notification_outcomes
         if: always() && !cancelled()
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands"}'
+          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication"}'
         run: |
           python - <<'PY'
           import json, os

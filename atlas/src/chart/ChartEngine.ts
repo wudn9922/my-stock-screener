@@ -23,6 +23,10 @@ import { DrawingStateMachine } from '../drawing/DrawingStateMachine';
 import { DrawingPrimitive } from '../drawing/DrawingPrimitive';
 import { DrawingController } from '../drawing/DrawingController';
 import { IndicatorEngine } from '../indicators/IndicatorEngine';
+import { collectMaReturnEvents, formatMaReturnDistance } from './MaReturnExcursions';
+import { maReturnGaps } from './MaReturnCoverage';
+import { closedBars } from '../market-data/MarketTiming';
+import { marketCalendar } from '../market-data/MarketCalendar';
 import {
   drawingVisible,
   controlAnchors,
@@ -59,6 +63,12 @@ export class ChartEngine {
   private researchMarkers: SeriesMarker<Time>[] = [];
   private eventMarkers: SeriesMarker<Time>[] = [];
   private corporateMarkers: SeriesMarker<Time>[] = [];
+  private maReturnMarkers: SeriesMarker<Time>[] = [];
+  private maReturnReadout: HTMLElement | null = null;
+  private maReturnResult: BarResult | null = null;
+  private maReturnDetails = new Map<number, string[]>();
+  private maReturnSelectedTime: number | null = null;
+  private maReturnSignature = '';
   controller: DrawingController | null = null;
   mapper: TimeMapper | null = null;
   private symbol = '';
@@ -209,6 +219,7 @@ export class ChartEngine {
     this.researchMarkers = [];
     this.eventMarkers = [];
     this.corporateMarkers = [];
+    this.clearMaReturnData();
     this.markers.setMarkers([]);
     this.candles.setData([]);
     this.volume.setData([]);
@@ -244,6 +255,7 @@ export class ChartEngine {
     this.researchMarkers = [];
     this.eventMarkers = [];
     this.corporateMarkers = [];
+    this.clearMaReturnData();
     this.markers.setMarkers([]);
     this.suppressCrosshairReadout = true;
     this.chart.clearCrosshairPosition();
@@ -305,6 +317,8 @@ export class ChartEngine {
       this.callbacks.tool,
     );
     this.indicators.sync(indicators, result.bars, timeframe, this.revision);
+    this.maReturnResult = result;
+    this.refreshMaReturns();
     this.syncLegacyVolumeVisibility(indicators, legacyVolume);
     this.chart.timeScale().setVisibleLogicalRange(restoreViewRange(range, result.bars.length));
     // Native price-axis dragging disables autoscale on the reused series. That
@@ -343,6 +357,8 @@ export class ChartEngine {
     this.legacyVolumeValues = new Map(volumeData.map((point) => [point.time, point.value]));
     this.legacyVolumeAverageValues = new Map(volumeAverageData.map((point) => [point.time, point.value]));
     this.indicators.sync(this.indicatorInstances, bars, this.timeframe, this.revision);
+    this.maReturnResult = result;
+    this.refreshMaReturns();
     if (view) this.chart.timeScale().setVisibleLogicalRange(view);
     if (following) this.ohlcBar = bars.at(-1)!;
     this.controller.refresh();
@@ -373,6 +389,8 @@ export class ChartEngine {
   }
   /** Refresh metadata even when the latest delayed OHLCV has not changed. */
   refreshSource(result: BarResult) {
+    this.maReturnResult = result;
+    this.refreshMaReturns();
     this.renderSource(result, result.market ?? getMarketProfile(this.symbol));
   }
   private renderSource(result: BarResult, market: MarketProfile) {
@@ -406,6 +424,7 @@ export class ChartEngine {
       m.select(null);
     }
     this.indicators.sync(indicators, this.bars, this.timeframe, this.revision);
+    this.refreshMaReturns();
     this.syncLegacyVolumeVisibility(indicators, legacyVolume);
     this.controller.refresh();
     this.renderHeader();
@@ -502,9 +521,97 @@ export class ChartEngine {
     });
     this.refreshMarkers();
   }
+  /** Optional, chart-local display. No alert, signal or preference mutation. */
+  setMaReturnOverlay(readout: HTMLElement | null) {
+    if (this.maReturnReadout === readout) return;
+    const previous = this.maReturnReadout;
+    if (previous) this.chart.unsubscribeClick(this.maReturnClick);
+    this.maReturnReadout = readout;
+    this.maReturnMarkers = [];
+    this.maReturnDetails.clear();
+    this.maReturnSignature = '';
+    this.maReturnSelectedTime = null;
+    if (readout) {
+      this.chart.subscribeClick(this.maReturnClick);
+      this.refreshMaReturns();
+      this.renderMaReturnReadout();
+    } else if (previous) {
+      previous.textContent = '';
+      this.refreshMarkers();
+    }
+  }
+  refreshMaReturnCoverage() {
+    if (!this.maReturnReadout) return;
+    this.maReturnSignature = '';
+    this.refreshMaReturns();
+  }
+  private clearMaReturnData() {
+    this.maReturnResult = null;
+    this.maReturnMarkers = [];
+    this.maReturnDetails.clear();
+    this.maReturnSelectedTime = null;
+    this.maReturnSignature = '';
+  }
+  private refreshMaReturns() {
+    const result = this.maReturnResult;
+    if (!this.maReturnReadout || !result) return;
+    const instances = this.indicatorInstances.filter(i => i.symbol === this.symbol && i.visible &&
+      (i.type === 'SMA' || i.type === 'EMA') && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
+    const asOf = result.asOf ?? Math.floor(Date.now() / 1000);
+    const signature = JSON.stringify([this.revision, asOf, result.closedSessions, result.sessionCloseObservations,
+      instances.map(i => [i.id, i.type, i.period, i.source, i.color])]);
+    if (signature === this.maReturnSignature) return;
+    const market = result.market ?? getMarketProfile(this.symbol);
+    const bars = instances.length ? closedBars({ ...result, market }, this.timeframe, asOf) : [];
+    const gaps = maReturnGaps(bars, this.timeframe, market, new Set(result.closedSessions ?? []),
+      date => marketCalendar.session(market, Date.parse(date + 'T12:00:00Z')));
+    const observations = new Set(result.sessionCloseObservations ?? []);
+    const events = collectMaReturnEvents(bars, instances, this.symbol, this.timeframe,
+      (id, time) => observations.has(time) ? null : this.indicators.valueAt(id, time), gaps);
+    const date = new Intl.DateTimeFormat('zh-TW', {
+      timeZone: market.market === 'TW' ? market.timezone : 'UTC',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      ...(!['1D', '1W', '1M'].includes(this.timeframe) ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const : {}),
+    });
+    const formatTime = (time: number) => date.format(new Date(time * 1000));
+    this.maReturnDetails.clear();
+    this.maReturnMarkers = events.map((event): SeriesMarker<Time> => {
+      const distance = formatMaReturnDistance(event.distance);
+      const details = this.maReturnDetails.get(event.peakTime) ?? [];
+      details.push(`${event.label} ${formatTime(event.peakTime)} ${distance}（穿越 ${formatTime(event.startTime)}，收回 ${formatTime(event.returnTime)}）`);
+      this.maReturnDetails.set(event.peakTime, details);
+      return {
+        time: event.peakTime as UTCTimestamp,
+        position: event.distance > 0 ? 'aboveBar' : 'belowBar',
+        shape: 'circle',
+        color: event.color,
+        text: distance,
+        id: `ma-return-${event.indicatorId}-${event.startTime}`,
+      };
+    });
+    if (this.maReturnSelectedTime !== null && !this.maReturnDetails.has(this.maReturnSelectedTime)) this.maReturnSelectedTime = null;
+    this.maReturnSignature = signature;
+    this.refreshMarkers();
+    this.renderMaReturnReadout();
+  }
+  private maReturnClick = (param: MouseEventParams) => {
+    if (!this.maReturnReadout) return;
+    this.maReturnSelectedTime = typeof param.time === 'number' && this.maReturnDetails.has(param.time) ? param.time : null;
+    this.scheduleVisualFrame();
+  };
+  private renderMaReturnReadout() {
+    const element = this.maReturnReadout;
+    if (!element) return;
+    const count = this.maReturnMarkers.length;
+    const details = this.maReturnSelectedTime === null ? undefined : this.maReturnDetails.get(this.maReturnSelectedTime);
+    const message = !this.maReturnResult ? '等待 K 線資料…' :
+      `已完成 ${count} 次穿越後收回${details ? ' · ' + details.join('；') :
+        count ? ' · 滑鼠移至或觸碰標記查看' : ' · 尚無符合區段，請確認本週期有啟用均線。'}`;
+    if (element.textContent !== message) element.textContent = message;
+  }
   private refreshMarkers() {
     this.markers.setMarkers(
-      [...this.eventMarkers, ...this.corporateMarkers, ...this.researchMarkers].sort(
+      [...this.eventMarkers, ...this.corporateMarkers, ...this.researchMarkers, ...this.maReturnMarkers].sort(
         (a, b) => Number(a.time) - Number(b.time),
       ),
     );
@@ -543,6 +650,9 @@ export class ChartEngine {
   }
   private crosshair = (param: MouseEventParams) => {
     if (this.suppressCrosshairReadout || !this.bars.length) return;
+    if (this.maReturnReadout && typeof param.time === 'number' && this.maReturnDetails.has(param.time)) {
+      this.maReturnSelectedTime = param.time;
+    }
     const data = param.seriesData.get(this.candles);
     this.ohlcBar = data && 'open' in data ? (data as unknown as Bar) : (this.bars.at(-1) ?? null);
     this.scheduleVisualFrame();
@@ -593,6 +703,7 @@ export class ChartEngine {
   private logicalRangeChanged = () => this.scheduleStrokeRefresh();
   private scaleSizeChanged = () => this.scheduleStrokeRefresh();
   private renderHeader() {
+    this.renderMaReturnReadout();
     this.refreshStrokeWidths();
     const b = this.ohlcBar;
     if (!b) {
@@ -708,6 +819,8 @@ export class ChartEngine {
     }
   }
   destroy() {
+    this.setMaReturnOverlay(null);
+    this.clearMaReturnData();
     this.flushView();
     this.detachController();
     this.cancelOhlcFrame();

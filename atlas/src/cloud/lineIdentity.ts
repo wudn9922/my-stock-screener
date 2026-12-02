@@ -62,6 +62,10 @@ function isLiffClient(liff: LiffSdk): boolean {
   return liff.isInClient?.() ?? isLineInAppBrowser();
 }
 
+export function isLineClient() {
+  return isLineInAppBrowser() || Boolean(initializedSdk && isLiffClient(initializedSdk));
+}
+
 /** The SDK owns code/PKCE validation. These markers only preserve its handoff before routing. */
 export function hasLineLoginCallback(search = globalThis.location?.search ?? ''): boolean {
   const params = new URLSearchParams(search);
@@ -221,7 +225,7 @@ function identityFromSdk(liff: LiffSdk, now: () => number): LineIdentity | null 
 }
 
 /** Only called by the explicit login button, whose nearby copy discloses LINE's login storage. */
-export async function loginLineIdentity(liffId = import.meta.env?.VITE_LIFF_ID || DEFAULT_LIFF_ID): Promise<'authenticated' | 'redirecting'> {
+export async function loginLineIdentity(liffId = import.meta.env?.VITE_LIFF_ID || DEFAULT_LIFF_ID, linkAccount = false): Promise<'authenticated' | 'redirecting'> {
   guestOnly = false;
   signedOut = false;
   loginError = null;
@@ -252,6 +256,7 @@ export async function loginLineIdentity(liffId = import.meta.env?.VITE_LIFF_ID |
   }
   callback.hash = '';
   callback.searchParams.set(LOGIN_RETURN_PARAM, '1');
+  if (linkAccount) callback.searchParams.set('atlasLinkLine', '1');
   liff.login({ redirectUri: callback.href });
   return 'redirecting';
 }

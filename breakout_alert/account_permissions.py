@@ -11,6 +11,7 @@ import requests
 
 DEFAULT_ADMIN_LINE_ID = "Ua0037dbd5037b64fc76804c60520ad76"
 LINE_USER_ID = re.compile(r"U[0-9a-f]{32}\Z")
+ACCOUNT_KEY = re.compile(r"[UE][0-9a-f]{32}\Z")
 STORAGE_MODES = frozenset({"none", "device", "cloud"})
 MISSING_TABLE_CODES = frozenset({"42P01", "PGRST205"})
 
@@ -37,7 +38,7 @@ def storage_mode(user_id, rest_url, *, headers=None, request=None):
     real owner's explicit `device`/`none` row overrides that default. Transport,
     malformed responses, and all other database errors deny access to everyone.
     """
-    if not LINE_USER_ID.fullmatch(str(user_id or "")):
+    if not ACCOUNT_KEY.fullmatch(str(user_id or "")):
         return "none"
     if not str(rest_url).startswith("https://"):
         return "none"

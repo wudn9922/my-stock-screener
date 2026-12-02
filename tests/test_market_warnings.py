@@ -238,6 +238,33 @@ class SafetyTest(unittest.TestCase):
         self.assertEqual(row['breakout_count_per_1000'],10)
 
 
+class IndexCloseTest(unittest.TestCase):
+    def test_each_index_series_contains_actual_close_or_null_not_proxy_price(self):
+        bars = frame(range(100, 280))
+        spec = {'frames': {'A': bars, 'B': bars}, 'listed': 2, 'listingAsOf': '2022-09-01'}
+        params = {**mw.PARAMS, 'minEvaluated': 1}
+        now = datetime(2022, 10, 1, tzinfo=timezone.utc)
+        for market in ('tw', 'us'):
+            with self.subTest(market=market):
+                indices = {}
+                for i, symbol in enumerate(params['markets'][market]['indices']):
+                    price = frame(np.arange(100, 280) + i * 100)
+                    price = price.drop(price.index[70])
+                    indices[symbol] = price
+                if market == 'us':
+                    indices['SOXX'] = frame(np.arange(100, 280) + 1000)
+                result = mw.build_market(spec, indices, market, now, params)
+                for symbol, index in result['indices'].items():
+                    by_date = {str(day.date()): float(value) for day, value in indices[symbol].Close.items()}
+                    self.assertTrue(index['series'])
+                    for row in index['series']:
+                        self.assertIn('close', row)
+                        self.assertEqual(row['close'], by_date.get(row['date']))
+                    self.assertTrue(any(row['close'] is None for row in index['series']))
+                    self.assertEqual(index['latest'], index['series'][-1])
+                    self.assertIsNotNone(index['latest']['close'])
+
+
 class DownloadIsolationTest(unittest.TestCase):
     def previous(self):
         value = json.loads((Path(__file__).resolve().parents[1] / 'atlas/tests/fixtures/market-warnings.sample.json').read_text())

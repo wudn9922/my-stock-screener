@@ -1,5 +1,6 @@
 import { userStorage } from '../../auth/storage';
-import { useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight } from 'lucide-react';
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import type { MetricResult } from '../../fundamentals/financialMetrics';
 import { RESTATED_EPS_HELP, type EpsDisplayBasis } from '../../fundamentals/epsBasis';
@@ -43,9 +44,25 @@ const writeShowYoy = (show: boolean) => {
 const adjustedTitle = (result: MetricResult): string | undefined =>
   result.basis === 'restated' || (result.comparable != null && result.comparable !== result.value) ? result.notes.join('；') : undefined;
 
-export function StatementTable({ history, view, epsBasis = 'restated' }: { history: FinancialHistory; view: FinancialsView; epsBasis?: EpsDisplayBasis }) {
-  const [statement, setStatement] = useState<StatementId>('income');
+export function StatementTable({ history, view, epsBasis = 'restated', statement: controlledStatement, onStatement }: { history: FinancialHistory; view: FinancialsView; epsBasis?: EpsDisplayBasis; statement?: StatementId; onStatement?: (statement: StatementId) => void }) {
+  const [localStatement, setLocalStatement] = useState<StatementId>('income');
+  const statement = controlledStatement ?? localStatement;
   const [showYoy, setShowYoy] = useState<boolean>(readShowYoy);
+  const [hasOverflow, setHasOverflow] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const scrollHintId = useId();
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const table = tableRef.current;
+    if (!scroller || !table) return;
+    const measure = () => setHasOverflow(scroller.clientWidth > 0 && scroller.scrollWidth > scroller.clientWidth + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    observer.observe(table);
+    measure();
+    return () => observer.disconnect();
+  }, []);
   const onShowYoy = (next: boolean) => {
     setShowYoy(next);
     writeShowYoy(next);
@@ -67,7 +84,10 @@ export function StatementTable({ history, view, epsBasis = 'restated' }: { histo
               type="button"
               className={tab.id === statement ? 'active' : ''}
               aria-pressed={tab.id === statement}
-              onClick={() => setStatement(tab.id)}
+              onClick={() => {
+                if (onStatement) onStatement(tab.id);
+                else setLocalStatement(tab.id);
+              }}
             >
               {tab.label}
             </button>
@@ -77,8 +97,12 @@ export function StatementTable({ history, view, epsBasis = 'restated' }: { histo
           顯示年增率
         </button>
       </div>
-      <div className="table-scroll fin-table-scroll" tabIndex={0} aria-label={`${title}數字表，可左右捲動`}>
-        <table className="fin-table">
+      {hasOverflow && <p id={scrollHintId} className="fin-table-scroll-hint">
+        <ArrowLeftRight size={16} aria-hidden="true" />
+        左右滑動查看其他{quarterly ? '季度' : '年度'}
+      </p>}
+      <div ref={scrollRef} className="table-scroll fin-table-scroll" role="region" tabIndex={0} aria-label={`${title}數字表，可左右捲動`} aria-describedby={hasOverflow ? scrollHintId : undefined}>
+        <table ref={tableRef} className="fin-table">
           <thead>
             <tr>
               <th scope="col" className="fin-sticky">
@@ -155,7 +179,7 @@ export function StatementTable({ history, view, epsBasis = 'restated' }: { histo
         </table>
       </div>
       <FinancialNote className="source-note fin-table-note" label="數字表說明"><p>
-        數字表顯示所有已取得期別（圖表只畫近期）。最新期在最左側，向右捲動看較早期別。資本支出、股利、庫藏股以正數表示流出。「—」為無資料或不適用，滑鼠移上或長按可看原因。每格下方的小字為年增率（同期比較：季度對去年同季；年度對前一年），可用右上角「顯示年增率」關閉。
+        數字表顯示所有已取得期別。最新期在最左側，向右捲動看較早期別。資本支出、股利、庫藏股以正數表示流出。「—」為無資料或不適用，滑鼠移上或長按可看原因。每格下方的小字為年增率（同期比較：季度對去年同季；年度對前一年），可用右上角「顯示年增率」關閉。
       </p></FinancialNote>
     </div>
   );

@@ -2,6 +2,7 @@ import { userStorage } from '../auth/storage';
 import type { StockView } from '../ui/StockTabs';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { PageProps } from './pageProps';
+import type { FinancialStatement, FinancialsDisplayMode } from '../app/routes';
 import { PageState, Skeleton } from '../ui/PageState';
 import { emptySeries, financialsKey, loadFinancials, type FinancialsLoadResult, type PeriodKind } from '../fundamentals/FinancialHistory';
 import { METRIC_GROUPS, type MetricGroupId, type MetricId } from '../fundamentals/financialMetrics';
@@ -10,17 +11,21 @@ import { twListingForAdr } from '../fundamentals/adrListings';
 import type { Report } from '../report/schema';
 import type { LocalSymbol, SearchResult } from '../ui/SymbolSearch';
 import { formatDateTime } from '../ui/format';
-import { FinancialsHeader, type DisplayMode } from '../ui/financials/FinancialsHeader';
+import { FinancialsHeader } from '../ui/financials/FinancialsHeader';
 import { FinancialNote } from '../ui/financials/FinancialNote';
 import { KeyMetrics } from '../ui/financials/KeyMetrics';
+import { MonthlyRevenueCard } from '../ui/financials/MonthlyRevenueCard';
 import { MetricCard } from '../ui/financials/MetricCard';
 import { QuarterStrip } from '../ui/financials/QuarterStrip';
 import { SpanControl } from '../ui/financials/SpanControl';
 import { EpsBasisToggle, readEpsBasis, writeEpsBasis } from '../ui/financials/EpsBasisToggle';
 import { hasEpsRestatement, restatedEpsLabel, twSplitNote, type EpsDisplayBasis } from '../fundamentals/epsBasis';
 import { StatementTable } from '../ui/financials/StatementTable';
+import type { StatementId } from '../fundamentals/financialStatements';
 import { PeRiverCard } from '../ui/financials/PeRiverCard';
+import { ConservativePeCard } from '../ui/financials/ConservativePeCard';
 import { SummaryChips } from '../ui/financials/SummaryChips';
+import { StockDigestBanner } from '../ui/research/StockDigestBanner';
 import { VolumePanel } from '../ui/research/VolumePanel';
 import { InstitutionPanel } from '../ui/research/InstitutionPanel';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
@@ -29,7 +34,7 @@ import { ChipsSection } from '../ui/financials/ChipsCard';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
-import { CHART_PERIODS, adrEpsNote, buildView, cardSummaryLine, depthText, provenanceText } from '../ui/financials/financialsView';
+import { CHART_PERIODS, adrEpsNote, buildView, cardSummaryLine, depthText, provenanceText, type ChartSpan } from '../ui/financials/financialsView';
 import '../ui/financials.css';
 import { dataHealth } from '../report/dataHealth';
 
@@ -38,6 +43,10 @@ export interface FinancialsPageProps extends PageProps {
   symbol?: string;
   /** Explicit period selection; US defaults to quarters and Taiwan to annual. */
   p?: 'q' | 'a';
+  /** Explicit display mode for shared links and reloads. */
+  view?: FinancialsDisplayMode;
+  /** Explicit statement selection for shared table links and reloads. */
+  statement?: FinancialStatement;
   /** Chart timeframe the 「K線」 tab returns to (`?tf=`). */
   tf?: Timeframe;
   /** Handles the stock header's back button. */
@@ -47,14 +56,14 @@ export interface FinancialsPageProps extends PageProps {
 }
 
 const VIEW_KEY = 'atlas-financials-view-v1';
-const readMode = (): DisplayMode => {
+const readMode = (): FinancialsDisplayMode => {
   try {
     return userStorage.getItem(VIEW_KEY) === 'table' ? 'table' : 'chart';
   } catch {
     return 'chart';
   }
 };
-const writeMode = (mode: DisplayMode) => {
+const writeMode = (mode: FinancialsDisplayMode) => {
   try {
     userStorage.setItem(VIEW_KEY, mode);
   } catch {
@@ -93,17 +102,21 @@ function cardNote(group: MetricGroupId, issues: readonly string[], foreignReport
   return null;
 }
 
-export default function FinancialsPage({ report, navigate, symbol, p, tf, onExit, onStockView }: FinancialsPageProps) {
+export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onStockView }: FinancialsPageProps) {
   const isTaiwanSymbol = !!symbol && (TAIWAN_SYMBOL_REGEX.test(symbol) || /^\d{4,6}[A-Z]?$/.test(symbol));
   const key = financialsKey(symbol);
   const showQuarterly = key !== null || isTaiwanSymbol;
   const kind: PeriodKind = p === 'a' ? 'annual' : p === 'q' || !isTaiwanSymbol ? 'quarterly' : 'annual';
-  const [mode, setMode] = useState<DisplayMode>(readMode);
+  const [preferredMode, setPreferredMode] = useState(readMode);
+  const mode = routeView ?? preferredMode;
+  const navigateWithView = useCallback<PageProps['navigate']>((next, options) => {
+    navigate(next.page === 'financials' ? { ...(routeView ? { view: routeView } : {}), ...(routeStatement ? { statement: routeStatement } : {}), ...next } : next, options);
+  }, [navigate, routeView, routeStatement]);
   const [loaded, setLoaded] = useState<{ symbol: string; result: FinancialsLoadResult } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [directoryName, setDirectoryName] = useState<{ symbol: string; name: string } | null>(null);
   const [metricOf, setMetricOf] = useState<Partial<Record<MetricGroupId, MetricId>>>({});
-  const [spans, setSpans] = useState<Record<PeriodKind, number>>({ annual: CHART_PERIODS.annual, quarterly: CHART_PERIODS.quarterly });
+  const [spans, setSpans] = useState<Record<PeriodKind, ChartSpan>>({ ...CHART_PERIODS });
   const [epsBasisChoice, setEpsBasisChoice] = useState<EpsDisplayBasis>(readEpsBasis);
   const localSymbols = useMemo(() => reportSymbols(report.status === 'ok' ? report.report : null), [report]);
 
@@ -126,13 +139,13 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, onExit
       .then((module) => module.searchStocks(symbol, 10))
       .then((entries) => {
         const match = entries.find((entry) => entry.symbol.startsWith(`${symbol}.`));
-        if (active && match) navigate({ page: 'financials', symbol: match.symbol, ...(p ? { p } : {}) }, { replace: true });
+        if (active && match) navigateWithView({ page: 'financials', symbol: match.symbol, p, tf }, { replace: true });
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [symbol, key, p, navigate]);
+  }, [symbol, key, p, tf, navigateWithView]);
 
   const reportName = symbol ? (localSymbols.find((item) => item.symbol === symbol)?.name ?? null) : null;
   useEffect(() => {
@@ -193,12 +206,12 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, onExit
 
   useEffect(() => {
     if (showQuarterly || p !== 'q') return;
-    navigate({ page: 'financials', ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}) }, { replace: true });
-  }, [showQuarterly, p, navigate, symbol, tf]);
+    navigateWithView({ page: 'financials', symbol, tf }, { replace: true });
+  }, [showQuarterly, p, navigateWithView, symbol, tf]);
 
   const onKind = useCallback(
     (next: PeriodKind) =>
-      navigate(
+      navigateWithView(
         {
           page: 'financials',
           ...(symbol ? { symbol } : {}),
@@ -207,20 +220,24 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, onExit
         },
         { replace: true },
       ),
-    [navigate, symbol, tf, showQuarterly],
+    [navigateWithView, symbol, tf],
   );
-  const onMode = (next: DisplayMode) => {
-    setMode(next);
+  const onMode = (next: FinancialsDisplayMode) => {
+    navigateWithView({ page: 'financials', symbol, p, tf, view: next }, { replace: true });
+    setPreferredMode(next);
     writeMode(next);
   };
+  const onStatement = (next: StatementId) => {
+    navigateWithView({ page: 'financials', symbol, p, tf, view: 'table', statement: next === 'income' ? undefined : next }, { replace: true });
+  };
   // Changing the stock keeps the period type but not the chart timeframe, which belonged to the previous symbol.
-  const onSymbol = (picked: SearchResult) => navigate({
+  const onSymbol = (picked: SearchResult) => navigateWithView({
     page: 'financials',
     symbol: picked.symbol,
     p: effectiveKind === 'quarterly' ? 'q' : 'a',
   });
   const homeListing = twListingForAdr(symbol);
-  const onHomeListing = (listing: { tw: string }) => navigate({ page: 'financials', symbol: listing.tw, ...(p ? { p } : {}) });
+  const onHomeListing = (listing: { tw: string }) => navigateWithView({ page: 'financials', symbol: listing.tw, p });
   const onBack = (view: StockView = 'chart') => {
     onStockView?.(view);
     navigate(symbol ? { page: 'chart', symbol, ...(tf ? { tf } : {}) } : { page: 'chart' });
@@ -277,7 +294,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, onExit
           />
         )}
         {mode === 'table' ? (
-          <StatementTable history={displayHistory} view={view} epsBasis={epsBasis} />
+          <StatementTable history={displayHistory} view={view} epsBasis={epsBasis} statement={routeStatement} onStatement={onStatement} />
         ) : (
           <>
             <SpanControl
@@ -290,6 +307,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, onExit
           </>
         )}
         <div className="fin-folds">
+          <ConservativePeCard history={displayHistory} />
           <KeyMetrics history={displayHistory} view={view} />
           <SummaryChips history={displayHistory} annual={annualView} current={view} />
           <PeRiverCard history={history.market === 'US' ? { ...displayHistory, quarterly: emptySeries() } : displayHistory} />
@@ -339,11 +357,13 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, onExit
         onHomeListing={onHomeListing}
       />
       <div className="page financials-page-body">
+        {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
+        {symbol && /\.(TW|TWO)$/.test(symbol) && <MonthlyRevenueCard key={symbol} symbol={symbol} />}
         {symbol && isChipsPageSymbol(symbol) && <><ChipsSection symbol={symbol} /><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
         {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
-        {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigate} />}
+        {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
         <footer className="page-foot fin-foot">
           <FinancialNote label="資料限制與研究說明">
             <p>
