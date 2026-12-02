@@ -142,12 +142,12 @@ class ScenarioTests(unittest.TestCase):
             session = Mock()
             session.post.return_value = model_answer("gemini", raw)
             with self.assertRaises(m.Invalid):
-                self.provider(session).analyze(PUBLIC, NEWS, SEGMENTS)
+                self.provider(session, {"GEMINI_API_KEY": "fake"}).analyze(PUBLIC, NEWS, SEGMENTS)
             session.post.assert_called_once()
         session = Mock()
         session.post.return_value = response(payload={"candidates": [{"finishReason": "STOP",
             "content": {"parts": [{"text": "private reasoning", "thought": True}, {"text": json.dumps(ANSWER)}]}}]})
-        result = self.provider(session).analyze(PUBLIC, NEWS, SEGMENTS)
+        result = self.provider(session, {"GEMINI_API_KEY": "fake"}).analyze(PUBLIC, NEWS, SEGMENTS)
         self.assertEqual(result["affectedEarningsRatio"], 0.3)
         self.assertNotIn("private reasoning", json.dumps(result))
         self.assertEqual(session.post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"]["includeThoughts"], False)
@@ -187,7 +187,7 @@ class ScenarioTests(unittest.TestCase):
             next_day = NOW + dt.timedelta(days=1)
             self.assertEqual(m.budget_state(path, next_day)["used"], 0)
             state = m.empty_budget(NOW + dt.timedelta(hours=23))
-            row = m.load_providers()[0]
+            row = configured("gemini-hydrogen")[0]  # Pacific quota window
             m.reserve_provider(state, row, NOW + dt.timedelta(hours=23), "public", Mock())
             m.write_json(path, state)
             next_state = m.budget_state(path, next_day)
@@ -215,7 +215,7 @@ class ScenarioTests(unittest.TestCase):
             state["attempted"]["NEW"] = state["day"]
             state["used"] = 29
             self.assertEqual([p["symbol"] for p in m.plan_reports(selected, state, 30, output, NOW)], ["CHANGE"])
-            state["used"] = 30
+            state["used"] = m.DAILY_LIMIT
             self.assertEqual(m.plan_reports(selected, state, 100, output, NOW), [])
 
     def test_us_first_within_same_priority(self):
@@ -248,10 +248,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_probe_uses_identical_prompt_and_no_publisher(self):
         session = Mock()
-        session.post.side_effect = [model_answer("gemini", json.dumps(ANSWER)),
-                                    model_answer("gemini", json.dumps(ANSWER)),
-                                    model_answer("groq", json.dumps(ANSWER)),
-                                    model_answer("groq", json.dumps(ANSWER))]
+        session.post.side_effect = [model_answer(row["type"], json.dumps(ANSWER)) for row in m.load_providers()]
         provider = self.provider(session)
         sec = Mock()
         sec.company_name.return_value = PUBLIC["companyName"]
@@ -409,7 +406,7 @@ class ScenarioTests(unittest.TestCase):
         def post(*args, **kwargs):
             self.assertEqual(publish.call_count, session.post.call_count * 2 - 1)
             self.assertEqual(provider.state["providers"][key], 1)
-            self.assertEqual(kwargs["timeout"], 90)
+            self.assertEqual(kwargs["timeout"], 60)
             return next(outcomes)
 
         session.post.side_effect = post
@@ -477,7 +474,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_timeout_config_and_reasoning_output(self):
         config = m.load_providers()
-        for row, timeout in zip(config, (90, 180, 180, 180)):
+        for row, timeout in zip(config, (180, 60, 180, 180)):
             session = Mock()
             raw = json.dumps(ANSWER)
             if row["type"] == "gemini":
@@ -540,7 +537,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_config_validation_and_news_pacing(self):
         config = m.load_providers()
-        self.assertEqual([r["id"] for r in config], ["gemini-hydrogen", "groq-qwen", "cloudflare-qwen", "gemini-flash"])
+        self.assertEqual([r["id"] for r in config], ["groq-qwen", "gemini-hydrogen", "cloudflare-qwen", "gemini-flash"])
         with TemporaryDirectory() as directory:
             path = Path(directory) / "providers.json"
             m.write_json(path, [dict(config[0], base_url="https://unreviewed.example")])
@@ -685,6 +682,32 @@ class InputTests(unittest.TestCase):
             self.assertEqual(m.segment_coverage(companies, m.SecSegments(path), NOW.date()),
                              "US stocks attempted with usable segment data: 1/2")
 
+    def test_cached_rollup_cannot_be_cited_or_selected_for_stress(self):
+        generic_rollup = "Reportable Segments Total: 120 USD operating income; consolidated operating income 100 USD"
+        child = "Service Center: 80 USD operating income; consolidated operating income 100 USD"
+        named_parent = "Total Optum: 50 USD operating income; consolidated operating income 100 USD"
+        composite = "Retail And Foodservice Combined: 110 USD pre-tax income; consolidated pre-tax income 100 USD"
+        other_child = "Retail Segment: 78 USD pre-tax income; consolidated pre-tax income 100 USD"
+        base = cached_row(facts={generic_rollup: 1, child: .8, named_parent: .5})
+        alt = cached_row(cik=57515, parser=2, metric="pre-tax-income", facts={},
+                         alternativeFacts={composite: 1, other_child: .78},
+                         accession="0000057515-25-000026",
+                         url="https://www.sec.gov/Archives/edgar/data/57515/000005751525000026/test.htm")
+        with TemporaryDirectory() as directory, patch.object(requests.Session, "get", side_effect=AssertionError("network")):
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"TEST": base, "ALT": alt, "ONLY": cached_row(facts={generic_rollup: 1})})
+            sec = m.SecSegments(path)
+            evidence = sec.segments(PUBLIC, NOW.date())
+            self.assertEqual(evidence["facts"], {child: .8, named_parent: .5})
+            self.assertEqual(sec.row(PUBLIC)["facts"], base["facts"])
+            self.assertEqual(sec.segments(dict(PUBLIC, symbol="ALT"), NOW.date())["facts"], {other_child: .78})
+            self.assertIsNone(sec.segments(dict(PUBLIC, symbol="ONLY"), NOW.date()))
+            with self.assertRaisesRegex(m.ProviderInvalid, "segment"):
+                m.validate_answer(json.dumps(dict(ANSWER, segmentEvidence=generic_rollup)), NEWS, evidence)
+            stress = m.stress_report({"TEST": PUBLIC}, sec, NOW)["rows"]["TEST"]
+            self.assertEqual(stress["segment"]["excerpt"], child)
+            self.assertAlmostEqual(stress["stressRatio"], .24)
+
 
 def cached_row(**changes):
     row = dict(cik=320193, name="Apple Inc.", accession="0000320193-25-000026",
@@ -723,12 +746,24 @@ class SegmentParserTests(unittest.TestCase):
                 f'{value}</ix:nonFraction>')
 
     @staticmethod
-    def parse(*parts):
+    def parse(*parts, cik=None):
         document = ('<html xmlns:test="https://example.com/xbrl">'
                     '<xbrli:unit id="u"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>'
                     '<xbrli:unit id="c"><xbrli:measure>test:segment</xbrli:measure></xbrli:unit>'
                     + "".join(parts) + "</html>")
-        return m.operating_segments(document.encode(), "2025-12-31", "USD")
+        return m.operating_segments(document.encode(), "2025-12-31", "USD", cik=cik)
+
+    def test_excludes_explicit_rollups_without_using_a_generic_total_or_ratio_heuristic(self):
+        c, f = self.context, self.fact
+        parts = [c("t"), c("a", "ReportableSegmentsTotal"), c("b", "TotalOptum"),
+                 c("c", "RetailAndFoodserviceCombined"), c("d", "RealDivision"),
+                 f("t", "100"), f("a", "170"), f("b", "50"), f("c", "75"), f("d", "120")]
+        def names(result):
+            return {text.split(":")[0]: ratio for text, ratio in result.facts.items()}
+        self.assertEqual(names(self.parse(*parts, cik=57515)), {"Total Optum": .5, "Real Division": 1.0})
+        self.assertEqual(names(self.parse(*parts, cik=123)),
+                         {"Total Optum": .5, "Retail And Foodservice Combined": .75, "Real Division": 1.0})
+        self.assertFalse(self.parse(c("t"), c("a", "ReportableSegments"), f("t", "100"), f("a", "100")).facts)
 
     def test_reason_codes(self):
         c, f = self.context, self.fact

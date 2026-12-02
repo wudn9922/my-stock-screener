@@ -13,7 +13,8 @@ const episodeSchema = z.object({
   date,
   rate: z.number().min(0).max(1),
   pct: z.number().min(0).max(100),
-  drawdown: z.number().max(0).nullable(),
+  // Lowest forward low relative to entry close can be positive after a gap up.
+  drawdown: z.number().nullable(),
   hit: z.boolean().nullable(),
 });
 const methodSchema = z.object({
@@ -62,6 +63,10 @@ export type BreakoutWarningRow = z.infer<typeof rowSchema>;
 export type BreakoutWarningResult = { data: BreakoutWarning; error?: never } | { data?: never; error: string };
 
 const ascending = (rows: readonly { date: string }[]) => rows.every((row, i) => i === 0 || row.date > rows[i - 1]!.date);
+// The producer uses the unrounded percentile for `low`, but exposes one decimal
+// for `pct`. A displayed value exactly at the limit can represent either side.
+const lowMatches = (row: BreakoutWarningRow, limit: number) =>
+  row.pct === limit || row.low === (row.pct !== null && row.pct < limit);
 
 export function parseBreakoutWarning(raw: unknown): BreakoutWarningResult {
   const result = warningSchema.safeParse(raw);
@@ -75,7 +80,7 @@ export function parseBreakoutWarning(raw: unknown): BreakoutWarningResult {
       const last = method.rows.at(-1)!;
       if (!ascending(method.rows) || last.date !== method.latest.date || last.date > market.asOf)
         return { error: '突破達成率警示歷史資料日期不一致。' };
-      if (method.rows.some(row => row.low !== (row.pct !== null && row.pct <= limit)) || method.latest.low !== last.low ||
+      if (method.rows.some(row => !lowMatches(row, limit)) || !lowMatches(method.latest, limit) || method.latest.low !== last.low ||
         (method.latest.lowDays > 0) !== method.latest.low)
         return { error: '突破達成率警示狀態與門檻不一致。' };
     }

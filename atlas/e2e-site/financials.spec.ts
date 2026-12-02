@@ -1037,11 +1037,13 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
     metric: 'operating-income', excerpt: 'Hardware: reported operating income share of 40%', maxRatio: 0.4 };
   const risk = 'Loss of key customers could materially reduce demand for our products.';
   const generatedAt = '2026-11-27T00:00:00Z';
-  await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: {
-    version: 1, promptVersion: 2, symbol: 'AAPL', generatedAt, baseline, scenarioEps: 7, affectedEarningsRatio: 0.3,
+  const valid = {
+    version: 1, promptVersion: 3, symbol: 'AAPL', generatedAt, baseline, scenarioEps: 8, affectedEarningsRatio: 0.2,
     concern: '公司揭露的可能性，不代表風險已發生。', evidence: '引用公開財報已知分部與風險。', confidence: 'low',
     provider: 'groq-qwen', model: 'mock', news: [], riskEvidence: risk, segment,
-  } }));
+  };
+  let report = valid;
+  await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: report }));
   let stressRequests = 0;
   await page.route('**/report/conservative-pe-stress.json', route => {
     stressRequests++;
@@ -1057,6 +1059,7 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   const scenario = card.getByRole('region', { name: '市場擔憂情境' });
   await expect(scenario.getByText(`引用的風險因素：${risk}`, { exact: true })).toBeVisible();
   await expect(scenario).toContainText('信心：低');
+  await expect(scenario).toContainText('假設盈餘損失 20.0%');
   await expect(scenario.getByText('新聞來源（標題）')).toHaveCount(0);
   const stress = card.locator('[aria-label="機械壓力測試"]');
   await expect(stress).toContainText('機械壓力測試（非 AI、非預測）：最大部門利潤減少 30%');
@@ -1065,9 +1068,16 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   await expect(stress.getByRole('link', { name: 'Hardware（40%）' })).toBeVisible();
   await expect(scenario.locator('[aria-label="機械壓力測試"]')).toHaveCount(0);
   expect(stressRequests).toBe(1);
+  report = { ...valid, promptVersion: 2, scenarioEps: 7, affectedEarningsRatio: 0.3 };
+  await page.reload();
+  await openFold(card);
+  await expect(card).toContainText('尚未產生（資料暫時無法取得）');
+  await expect(scenario).toHaveCount(0);
+  await expect(stress).toBeVisible();
+  expect(stressRequests).toBe(2);
   await page.goto('./?page=financials&symbol=2330.TW&p=a');
   await openFold(card);
   await expect(card).toContainText('市場擔憂情境');
   await expect(stress).toHaveCount(0);
-  expect(stressRequests).toBe(1);
+  expect(stressRequests).toBe(2);
 });

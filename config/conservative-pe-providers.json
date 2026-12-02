@@ -1,16 +1,5 @@
 [
   {
-    "id": "gemini-hydrogen",
-    "type": "gemini",
-    "base_url": "https://generativelanguage.googleapis.com/v1beta",
-    "model": "gemini-4-hydrogen",
-    "secret": "GEMINI_API_KEY",
-    "daily_limit": 18,
-    "min_interval_seconds": 15,
-    "max_output_tokens": 8192,
-    "thinking_level": "MEDIUM"
-  },
-  {
     "id": "groq-qwen",
     "type": "openai-compatible",
     "base_url": "https://api.groq.com/openai/v1",
@@ -21,6 +10,18 @@
     "max_output_tokens": 4500,
     "reasoning_effort": "low",
     "timeout_seconds": 180
+  },
+  {
+    "id": "gemini-hydrogen",
+    "type": "gemini",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta",
+    "model": "gemini-4-hydrogen",
+    "secret": "GEMINI_API_KEY",
+    "daily_limit": 18,
+    "min_interval_seconds": 15,
+    "max_output_tokens": 8192,
+    "thinking_level": "MEDIUM",
+    "timeout_seconds": 60
   },
   {
     "id": "cloudflare-qwen",

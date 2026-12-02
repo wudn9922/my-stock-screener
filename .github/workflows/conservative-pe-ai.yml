@@ -2,6 +2,7 @@ name: Conservative PE AI
 on:
   schedule:
     - cron: '17 3 * * *'
+    - cron: '43 15 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -83,16 +84,35 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install requests lxml
+      - run: python scripts/generated_branch.py restore
+      - name: Check remaining UTC budget for the second sweep
+        id: budget
+        if: github.event_name == 'schedule' && github.event.schedule == '43 15 * * *'
+        env:
+          CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.build_conservative_pe import BUDGET, followup_has_budget, now
+          available = followup_has_budget(BUDGET, now(), os.environ)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+              print(f"analyze={str(available).lower()}", file=stream)
+          if not available:
+              print("No remaining UTC stock or provider budget; second sweep skipped.")
+          PY
       - uses: actions/setup-node@v4
+        if: steps.budget.outputs.analyze != 'false'
         with:
           node-version: '22'
       - run: npm ci
+        if: steps.budget.outputs.analyze != 'false'
         working-directory: atlas
       - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
+        if: steps.budget.outputs.analyze != 'false'
         working-directory: atlas
-      - run: python scripts/generated_branch.py restore
       - name: Analyze eligible public financial records
         id: analyze
+        if: steps.budget.outputs.analyze != 'false'
         run: python -u scripts/build_conservative_pe.py --selector /tmp/conservative-pe-selector.mjs --mode "$ANALYSIS_MODE"
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

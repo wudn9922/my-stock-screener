@@ -45,6 +45,8 @@ export function conservativePeScenarioBaseline(history: FinancialHistory): Scena
 }
 
 const segmentMetric = z.enum(['operating-income', 'pre-tax-income', 'net-income', 'issuer-reported-profit']);
+// Keep in sync with the report writer. Apply to legacy scenarios too.
+const FILING_ONLY_MAX_SHARE = 0.5;
 
 export const scenarioSchema = z.object({
   version: z.literal(1),
@@ -75,7 +77,8 @@ export const scenarioSchema = z.object({
   if (!value.news.length && (!value.riskEvidence || !value.segment || value.confidence !== 'low')) return false;
   if (value.scenarioEps === null || value.affectedEarningsRatio === null)
     return value.scenarioEps === null && value.affectedEarningsRatio === null && value.confidence === 'low';
-  return value.segment !== null && value.confidence !== 'high' && value.affectedEarningsRatio <= value.segment.maxRatio
+  return value.segment !== null && value.confidence !== 'high'
+    && value.affectedEarningsRatio <= value.segment.maxRatio * (value.news.length ? 1 : FILING_ONLY_MAX_SHARE)
     && Math.abs(value.scenarioEps - value.baseline.eps * (1 - value.affectedEarningsRatio)) <= 1e-8;
 });
 
