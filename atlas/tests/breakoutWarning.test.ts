@@ -32,6 +32,28 @@ describe('突破達成率警示資料契約', () => {
     expect(parseBreakoutWarning(bad({ latest: { ...rows[2], lowDays: 0 } })).error).toBeTruthy();
     expect(parseBreakoutWarning(bad({ latest: { ...rows[1], lowDays: 1 } })).error).toBeTruthy();
   });
+  it.each([false, true])('保留四捨五入後 P10 的原始狀態 %s', low => {
+    const latest = { ...rows[2]!, pct: 10, low, lowDays: low ? 2 : 0 };
+    const method = { ...tw.methods.ema20, rows: [rows[0], rows[1], latest], latest };
+    const input = { ...payload, markets: { tw: { ...tw, methods: { ema20: method } } } };
+    const result = parseBreakoutWarning(input);
+    expect(result.data?.markets.tw?.methods.ema20?.latest).toEqual(latest);
+  });
+  it.each([[9.9, false], [10.1, true], [null, true]] as const)('仍拒絕無法由門檻捨入解釋的狀態 %s / %s', (pct, low) => {
+    const badRow = { ...rows[0]!, pct, low };
+    const method = { ...tw.methods.ema20, rows: [badRow, ...rows.slice(1)] };
+    expect(parseBreakoutWarning({ ...payload, markets: { tw: { ...tw, methods: { ema20: method } } } }).error)
+      .toContain('狀態與門檻不一致');
+  });
+  it('保留正的期間最低價變動，不算跌幅命中', () => {
+    const episode = { date: '2023-03-29', rate: .4396, pct: 9.7, drawdown: .0011, hit: false };
+    const method = { ...tw.methods.ema20, stats: { ...stats, list: [...stats.list, episode] } };
+    const data = parseBreakoutWarning({ ...payload, markets: { tw: { ...tw, methods: { ema20: method } } } }).data;
+    expect(data?.markets.tw?.methods.ema20?.stats.list.at(-1)).toEqual(episode);
+    const html = renderToStaticMarkup(createElement(WarningBody, { data: data!, market: data!.markets.tw! }));
+    expect(html).toContain('最低價相對起點');
+    expect(html).toContain('+0.11%');
+  });
 });
 
 describe('突破達成率警示卡片', () => {

@@ -2,7 +2,7 @@ import ambushV2 from '../../../config/ambush-v2.json' with { type: 'json' };
 import { monthlyYoYs, type MonthlyRevenueFile } from '../report/monthlyRevenue';
 import { userStorage } from '../auth/storage';
 import type { GroupItem, MetricMa } from '../report/schema';
-import { formatMarketVolume, maDistance, maValue } from '../ui/format';
+import { formatMarketVolume, formatMarketVolumeDetail, maDistance, maValue } from '../ui/format';
 import { growthKey, type GrowthFile, type GrowthRecord } from '../fundamentals/GrowthProvider';
 import { screenerPeValue, type ScreenerPeFigures } from '../fundamentals/peFigures';
 import { peRiverPercentile, type PeRiverFile } from '../fundamentals/peRiverRank';
@@ -863,6 +863,8 @@ export interface FilterChip {
   id: ChipId;
   key: FilterKey;
   label: string;
+  /** Exact threshold when the display rounds fractional lots. */
+  detail?: string;
   /** Why the condition is not applied to the current rows; null when it is. */
   unavailable: string | null;
 }
@@ -929,7 +931,11 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
   if (state.rs1 !== null)
     chips.push({ id: 'rs1', key: 'rs1', label: state.rs1 === 0 ? '1月強於大盤' : `1月相對強弱 >${signed(state.rs1)}%` });
   if (state.vr !== null) chips.push({ id: 'vr', key: 'vr', label: `量比 ≥${formatNumber(state.vr)}` });
-  if (state.vol !== null) chips.push({ id: 'vol', key: 'vol', label: `20 日均量 ≥${formatMarketVolume(state.vol, market)}` });
+  if (state.vol !== null) chips.push({
+    id: 'vol', key: 'vol', label: `20 日均量 ≥${formatMarketVolume(state.vol, market)}`,
+    ...(market === 'TW' && state.vol >= 1000 && state.vol % 1000 !== 0
+      ? { detail: `實際門檻：${formatMarketVolumeDetail(state.vol, market)}` } : {}),
+  });
   if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
   if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：只留良好' : '財報品質：排除有限' });
   if (state.fqeps) chips.push({ id: 'fqeps', key: 'fqeps', label: '排除近4季低信心 EPS' });

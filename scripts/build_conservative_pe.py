@@ -27,7 +27,8 @@ OUTPUT = ROOT / "docs/report/conservative-pe"
 BUDGET = ROOT / "docs/report/conservative-pe-budget.json"
 STRESS_OUTPUT = ROOT / "docs/report/conservative-pe-stress.json"
 STRESS_HAIRCUT = 0.30
-PROMPT_VERSION = 2
+FILING_ONLY_MAX_SHARE = 0.5
+PROMPT_VERSION = 3
 PROVIDER_COOLDOWN = 300
 PROVIDER_FAILURE_LIMIT = 3
 UTC = dt.timezone.utc
@@ -36,7 +37,8 @@ CONFIG = ROOT / "config/conservative-pe-providers.json"
 FINANCIALS = ROOT / "docs/report/financials"
 US_SEGMENTS = ROOT / "docs/report/fundamentals/us-segments.json"
 BASELINE_FIELDS = ("eps", "basis", "end", "annualEnd", "currency", "shareBasis", "adrRatio")
-DAILY_LIMIT = 30
+DAILY_LIMIT = 45
+SLOW_FLASH_SECONDS = 100
 REFRESH_DAYS = 14  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
 MAX_ELIGIBLE = 600
 LEGACY_WEEKLY_LIMIT = 20
@@ -337,6 +339,25 @@ SEGMENT_REASONS = frozenset({
     "single-segment", "unit-or-period-mismatch", "all-segments-non-positive",
     "conflicting-segment-facts",
 })
+# These exact labels describe a roll-up, not a named reportable business. Do not
+# infer roll-ups from a capped share, arithmetic alone, or words like “Total”.
+REPORTABLE_SEGMENT_ROLLUPS = frozenset({
+    "reportable segments", "reportable segments total",
+    "reportable segment aggregation before other operating segment",
+})
+# Verified issuer-specific composite members. Keep these scoped by SEC CIK so
+# a similarly worded reportable business at another issuer remains eligible.
+ISSUER_SEGMENT_ROLLUPS = {
+    57515: frozenset({"retail and foodservice combined"}),  # Lancaster Colony
+    920760: frozenset({"lennar homebuilding east central west houstonand other"}),
+}
+
+
+def segment_rollup(label, cik):
+    key = " ".join(label.casefold().split())
+    return key in REPORTABLE_SEGMENT_ROLLUPS or key in ISSUER_SEGMENT_ROLLUPS.get(cik, ())
+
+
 SEGMENT_CONCEPTS = {
     "us-gaap:OperatingIncomeLoss": ("operating-income", "operating income"),
     "ifrs-full:ProfitLossFromOperatingActivities": ("operating-income", "operating income"),
@@ -470,7 +491,7 @@ def segment_count(fact, measure):
     return int(raw) if re.fullmatch(r"[1-9][0-9]?", raw) else None
 
 
-def operating_segments(body, period_end, currency):
+def operating_segments(body, period_end, currency, *, cik=None):
     """Parse comparable annual profits and identify why a filing has no usable evidence."""
     if not date(period_end):
         return SegmentParse({}, "unit-or-period-mismatch")
@@ -542,12 +563,14 @@ def operating_segments(body, period_end, currency):
             continue
         result = {}
         for member, observations in same_period:
+            local = member.split(":", 1)[1].removesuffix("Member")
+            segment = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", local)[:120]
+            if segment_rollup(segment, cik):
+                continue
             value = resolve_amount(observations)
             if value is None:
                 failures.add("conflicting-segment-facts")
             elif value > 0:
-                local = member.split(":", 1)[1].removesuffix("Member")
-                segment = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", local)[:120]
                 excerpt = f"{segment}: {value:,.0f} {currency} {label}; consolidated {label} {total:,.0f} {currency}"
                 result[excerpt] = float(min(1, value / total))
             else:
@@ -570,6 +593,12 @@ def operating_segments(body, period_end, currency):
 
 def segment_row_facts(row):
     return row.get("alternativeFacts", row["facts"])
+
+
+def usable_segment_facts(row):
+    """Filter already-published cache rows without altering the audited source evidence."""
+    return {text: ratio for text, ratio in segment_row_facts(row).items()
+            if not segment_rollup(text.partition(":")[0], row["cik"])}
 
 
 def valid_segment_facts(facts):
@@ -641,7 +670,7 @@ class SecSegments:
 
     def segments(self, public, today):
         row = self.row(public)
-        if not row or not (facts := segment_row_facts(row)):
+        if not row or not (facts := usable_segment_facts(row)):
             return None
         annual = dt.date.fromisoformat(public["baseline"]["annualEnd"])
         end = dt.date.fromisoformat(row["periodEnd"])
@@ -702,8 +731,11 @@ def validate_answer(raw, news, segments):
         maximum = segments["facts"][excerpt]
         segment = dict(url=segments["url"], date=segments["date"], periodEnd=segments["periodEnd"],
                        metric=segments.get("metric", "operating-income"), excerpt=excerpt, maxRatio=maximum)
-        if ratio is not None and ratio > maximum:
-            raise ProviderInvalid("validation:ratio-exceeds-segment")
+        if ratio is not None:
+            if not selected and ratio > FILING_ONLY_MAX_SHARE * maximum:
+                raise ProviderInvalid("validation:ratio-exceeds-filing-cap")
+            if selected and ratio > maximum:
+                raise ProviderInvalid("validation:ratio-exceeds-segment")
         if ratio is not None and selected and answer["confidence"] != "low":
             confidence = "medium"
     else:
@@ -829,12 +861,19 @@ def build_prompt(public, news, segments, row=None):
               "downside concern and its plausible share of total baseline net earnings lost, NOT its share of revenue. "
               "A company-disclosed risk plus a segment fact may support an explicitly hypothetical conservative ratio, "
               "not a claim that the risk occurred. Without a concrete recent corroborating headline, confidence MUST be low. "
-              "For a filing-based estimate cite BOTH the exact complete riskFactors entry and exact segment facts key; "
-              "otherwise cite concrete supplied news and the segment fact. If unsupported, set affectedEarningsRatio to null. "
+              "For a filing-only estimate, cite BOTH the exact full riskFactors entry and exact segment facts key. "
+              f"Without concrete corroborating news, the loss ratio cannot exceed {FILING_ONLY_MAX_SHARE:.0%} of that segment fact value. "
+              "With corroborating news, the segment fact value remains the ceiling. Never assume the whole segment loses all profit "
+              "unless concrete cited news supports that. In evidence state the assumed segment profit decline and the resulting "
+              "total earnings impact (例如：假設美國部門營業利益減少 10%，約影響總淨利 6.5%). "
+              "If unsupported, set affectedEarningsRatio to null. "
               "Do not calculate EPS or PE. Return JSON only with exactly concern (Traditional Chinese), "
               "evidence (Traditional Chinese, explicit assumptions), affectedEarningsRatio (0..1 or null), confidence (low/medium/high), "
-              "news (array of exact input {url,date}, empty if relying only on filing), segmentEvidence (exact facts key or null), "
-              "riskEvidence (exact complete riskFactors entry or null). Each segment fact value is a ceiling, not a net-earnings share. "
+              "news (array of 0 to 20 {url,date} objects), segmentEvidence (exact facts key or null), "
+              "riskEvidence (exact complete riskFactors entry or null). Copy url and date verbatim from the SAME input news item; "
+              "omit title, never rewrite citations, and do not cite unrelated headlines. Use news: [] only when BOTH exact filing "
+              "quotes are supplied (also when the input news array is empty); otherwise cite supplied relevant news, not an empty "
+              "array. Each segment fact value is a ceiling, not a net-earnings share. "
               "Without a segment fact use null for affectedEarningsRatio and segmentEvidence. Keep URLs only in structured citations. Input:\n")
     included = None
     if segments:
@@ -881,6 +920,7 @@ class Providers:
         self.deadline = deadline if deadline is not None else clock() + RUN_SECONDS
         self.next = {}
         self.latency = {}
+        self.slow_flash = False
         self.disabled = set()
         self.cooling = {}
         self.transient_streak = {}
@@ -902,8 +942,12 @@ class Providers:
         current = self.current()
         if current.date().isoformat() != self.state["day"] or self.deadline - self.clock() < MIN_REMAINING:
             raise StopRun()
-        return [key for key, row in self.rows.items()
-                if key not in self.disabled and provider_available(self.state, row, current, prompt)]
+        candidates = [key for key, row in self.rows.items()
+                      if key not in self.disabled and provider_available(self.state, row, current, prompt)]
+        if self.slow_flash:
+            # Stable across the rest of this run, even with a different config order.
+            candidates.sort(key=lambda key: key == "gemini-flash")
+        return candidates
 
     def available(self, prompt=None, *, wait=False):
         candidates = self.candidates(prompt)
@@ -1029,6 +1073,8 @@ class Providers:
             finally:
                 elapsed = self.clock() - started
                 self.latency[provider] += elapsed
+                if provider == "gemini-flash" and elapsed > SLOW_FLASH_SECONDS:
+                    self.slow_flash = True
                 print(f"provider_request provider={provider} symbol={normalize(symbol) or '-'} "
                       f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt)).lower()}", flush=True)
             last_error = self.failure(provider, reason, ProviderTransient)
@@ -1036,7 +1082,9 @@ class Providers:
                 self.disabled.add(provider)
                 raise last_error
             refund_provider(self.state, row, reserved_at, self.publish)
-            if attempt == 2:
+            # Cloudflare has already spent its upstream timeout on this stock.
+            # Refund our reservation but keep the gross physical-attempt cap.
+            if attempt == 2 or reason == "http-408":
                 self.cool_down(provider, symbol)
                 raise last_error
             delay = 20 * (attempt + 1)
@@ -1219,6 +1267,13 @@ def analysis_limit(env):
     return min(DAILY_LIMIT, max(0, int(env.get("CONSERVATIVE_PE_AI_LIMIT") or DAILY_LIMIT)))
 
 
+def followup_has_budget(path, current, env):
+    """Check the restored daily ledger before setting up the scheduled second analysis."""
+    state = budget_state(path, current)
+    return (state["used"] < analysis_limit(env)
+            and any(provider_available(state, row, current) for row in load_providers()))
+
+
 def plan_reports(selected, state, limit, output, current):
     remaining = max(0, min(limit, DAILY_LIMIT) - state["used"])
     candidates = []
@@ -1234,7 +1289,16 @@ def plan_reports(selected, state, limit, output, current):
             stamp = dt.datetime.fromisoformat(old["generatedAt"])
             if stamp.tzinfo is None or stamp > current or old["version"] != 1:
                 raise ValueError("invalid report")
-            priority = 1 if old["baseline"] != company["baseline"] or old.get("promptVersion") != PROMPT_VERSION else 2
+            prompt_version = old.get("promptVersion", 1)
+            if type(prompt_version) is not int or prompt_version < 1:
+                raise ValueError("invalid prompt version")
+            baseline_changed = old["baseline"] != company["baseline"]
+            # A policy migration can hide existing estimates in Atlas. Refresh those
+            # before expanding coverage or doing the ordinary age-based refresh.
+            if prompt_version < PROMPT_VERSION:
+                priority = -1
+            else:
+                priority = 1 if baseline_changed or prompt_version != PROMPT_VERSION else 2
             age = stamp.timestamp()
         except (OSError, ValueError, KeyError, TypeError):
             priority, age = 0, 0
@@ -1276,10 +1340,31 @@ def evidence_for(public, session, sec, current):
         if str(error) == "Public company name unavailable":
             raise Skipped("Public company name unavailable") from None
         raise
+    except (requests.RequestException, ET.ParseError):
+        raise Invalid("RSS unavailable") from None
     segments = sec.segments(public, current.date())
     if not news and not (segments and segments["facts"] and segments.get("riskFactors")):
         raise Skipped("No recent public evidence")
     return public, news, segments
+
+
+def stock_failure_reason(error):
+    # Never print arbitrary exceptions (HTTP clients include URLs/headers, JSON
+    # errors can include model output). ProviderInvalid contains vetted codes
+    # only: validate_answer's fixed codes or incomplete_reason's enumerations.
+    if isinstance(error, ProviderInvalid):
+        return str(error)
+    if isinstance(error, StopRun):
+        return "Run time or UTC day limit"
+    if isinstance(error, Exhausted):
+        return "All providers unavailable"
+    if isinstance(error, (Skipped, Invalid, Transient)) and str(error) in {
+        "Public company name unavailable", "No recent public evidence", "RSS unavailable",
+        "Public evidence is too large for the free-tier request", "Invalid calculated EPS",
+        "No provider completed this stock; remaining providers may recover",
+    }:
+        return str(error)
+    return "Invalid public data" if isinstance(error, (Invalid, KeyError, TypeError, ValueError)) else "Analysis unavailable"
 
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now):
@@ -1288,28 +1373,32 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         try:
             if not providers.available(wait=True):
                 break
-            stamp = current()
-            if stamp.date().isoformat() != state["day"]:
-                break
-            state["used"] += 1
-            state["attempted"][company["symbol"]] = state["day"]
-            publish(state)  # Reserve the stock slot before any external request.
-            counts["attempted"] += 1
+        except StopRun:
+            break
+        stamp = current()
+        if stamp.date().isoformat() != state["day"]:
+            break
+        symbol = company["symbol"]
+        state["used"] += 1
+        state["attempted"][symbol] = state["day"]
+        publish(state)  # Fail closed if the reservation cannot be published.
+        counts["attempted"] += 1
+        stop = False
+        try:
             public, news, segments = evidence_for(company, session, sec, stamp)
             answer = providers.analyze(public, news, segments)
             write_report(output / (public["symbol"] + ".json"), public, answer, current())
-            counts["written"] += 1
-        except Skipped:
-            counts["skipped"] += 1
-        except Exhausted:
-            counts["failed"] += 1
+            status, reason = "written", "Report written"
+        except (Skipped, StopRun) as error:
+            status, reason = "skipped", stock_failure_reason(error)
+            stop = isinstance(error, StopRun)
+        except (Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
+            status, reason = "failed", stock_failure_reason(error)
+            stop = isinstance(error, Exhausted)
+        counts[status] += 1
+        print(f"stock_result symbol={normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
+        if stop:
             break
-        except StopRun:
-            if counts["attempted"] > counts["written"] + counts["skipped"] + counts["failed"]:
-                counts["skipped"] += 1
-            break
-        except (Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError):
-            counts["failed"] += 1
     return counts
 
 

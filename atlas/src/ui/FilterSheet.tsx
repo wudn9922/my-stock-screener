@@ -754,7 +754,7 @@ export function FilterSheet(props: FilterSheetProps) {
         </nav>
         {draftChips.length > 0 && <div className="fs-selection" aria-label="草稿條件">
           <span>已選 {draftChips.length} 項<span className="fs-and">全部滿足</span></span>
-          <div>{draftChips.map((chip) => <button key={chip.id} type="button" title={chip.unavailable ?? undefined} aria-label={`移除${chip.label}`} onClick={() => {
+          <div>{draftChips.map((chip) => <button key={chip.id} type="button" title={chip.unavailable ?? chip.detail} aria-description={chip.unavailable ? undefined : chip.detail} aria-label={`移除${chip.label}`} onClick={() => {
             const next = removeFilter(draft, chip.id);
             setDraft(next);
             if (chip.id === 'vol') setVolumeText('');
@@ -776,7 +776,7 @@ export function FilterSheet(props: FilterSheetProps) {
               貼近MA20＋MA20上彎{market === 'TW' ? `＋20 日均量 ≥${formatMarketVolume(AMBUSH_MIN_VOLUME_TW, market)}` : `＋20 日均額 ≥${formatAmount(AMBUSH_MIN_TURNOVER_US, market)}`}，依 RS 百分位由強到弱；會取代目前條件，各項之後可個別移除。
             </p>
           </Section>
-          <Section title={`20 日平均成交量（${volumeUnit}）`} unavailable={availability.vol} hint="以含資料日在內、最近完整 20 個交易日的平均成交量篩選。台股以張顯示（1 張＝1,000 股），美股以股顯示；未滿 20 日不提供均量。留白或輸入 0 可取消門檻。">
+          <Section title={`20 日平均成交量（${volumeUnit}）`} unavailable={availability.vol} hint="以含資料日在內、最近完整 20 個交易日的平均成交量篩選。台股顯示整張（1 張＝1,000 股），不足一張顯示股數；自訂仍可輸入小數張數。美股以股顯示；未滿 20 日不提供均量。留白或輸入 0 可取消門檻。">
             <Choice
               label="平均成交量門檻"
               value={draft.vol}
