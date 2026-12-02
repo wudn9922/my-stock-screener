@@ -38,6 +38,7 @@ import { getChartStore, initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import { cloudSyncState, type CloudSyncState } from '../cloud/startDrawingSync';
 import { ChartEngine } from '../chart/ChartEngine';
+import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import { DemoProvider } from '../market-data/DemoProvider';
 import { YahooProvider } from '../market-data/YahooProvider';
 import { SnapshotProvider } from '../market-data/SnapshotProvider';
@@ -605,12 +606,13 @@ export function App({
   const liveKey = `${symbol}:${tf}:${providerId}`;
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
+  const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
   // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
-    state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol));
+    state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
   const sameTime = useMemo(() => volumeBars ? sameTimeVolume(volumeBars, symbol) : null, [volumeBars, symbol]);
-  const indexVolume = useMemo(() => tf === '1D' && result && isIndexSymbol(symbol)
-    ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol]);
+  const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
+    ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
   indexVolumeRef.current = indexVolume;
   const liveChart = state.ready && providerId === 'market' && !!result
@@ -1243,11 +1245,11 @@ export function App({
       onChange={(watchlist) => store.updateApp({ watchlist })}
     />
   );
-  const chartIndicators = [...activeIndicators].sort(
+  const chartIndicators = activeIndicators.filter((i) => !unverifiedChartVolume || i.type !== 'Volume').sort(
     (a, b) => Number(a.type === 'Volume') - Number(b.type === 'Volume'),
   );
   const showLegacyVolume =
-    legacyVolumeFor(symbol, s.preferences, tf) && !activeIndicators.some((i) => i.type === 'Volume');
+    !unverifiedChartVolume && legacyVolumeFor(symbol, s.preferences, tf) && !activeIndicators.some((i) => i.type === 'Volume');
   const changeTone = toneClass(headerQuote?.change);
   // The star opens 加入清單 and is filled when this symbol is in any list (favourites, watchlists or a group).
   const inAnyList = symbolInAnyList(symbol, { favorites: state.app.watchlist, watchlists: savedLists.lists, stocks: parameters.stocks });
@@ -1694,7 +1696,13 @@ export function App({
                 <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" />
                 <div className="indicator-chips" ref={legendRef}>
                   {/* First, so the narrow mobile legend row shows it without scrolling. */}
-                  {(showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
+                  {unverifiedChartVolume && (
+                    <div className="volume-readout-chip muted" data-testid="rut-volume-unverified"
+                      title="目前來源未能確認這是羅素 2000 專屬成交量；價格仍正常顯示，未用 ETF 或其他指數的量替代。">
+                      <span className="indicator-name">量能無法驗證</span>
+                    </div>
+                  )}
+                  {!unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
                     <SameTimeVolumeChip symbol={symbol} ratio={sameTime} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}

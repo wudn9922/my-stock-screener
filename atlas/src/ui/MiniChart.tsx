@@ -16,6 +16,7 @@ import { LIVE_INTERVAL_MS, liveQuotes, mergeDailyBars, sameBars, type LiveDaily 
 import { mergeArchiveDaily } from '../market-data/KlineArchive';
 import { sitePreferences, upDownColors } from '../app/sitePreferences';
 import { AXIS_FONT_FAMILY } from '../chart/AxisAppearance';
+import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { sma } from '../indicators/MovingAverage';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
@@ -89,6 +90,8 @@ export function MiniChart({
   /** Keep the latest daily bar moving with the site's once-a-minute live refresh (market cards). */
   live?: boolean;
 }) {
+  const volumeUnverified = showVolume && hasUnverifiedChartVolume(symbol);
+  const drawVolume = showVolume && !volumeUnverified;
   const { ref, near, visible } = useNearViewport<HTMLDivElement>();
   // A hidden kept page takes no part in the live refresh.
   const pageActive = usePageActive();
@@ -187,7 +190,7 @@ export function MiniChart({
       },
       grid: { vertLines: { visible: false }, horzLines: { color: '#1E232B' } },
       crosshair: { mode: interactive ? CrosshairMode.Normal : CrosshairMode.Hidden },
-      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: showVolume ? 0.25 : 0.08 } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: drawVolume ? 0.25 : 0.08 } },
       timeScale: { borderVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true },
       handleScroll: interactive ? { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false,
       handleScale: interactive ? { mouseWheel: wheelZoom, pinch: true, axisPressedMouseMove: { time: true, price: false } } : false,
@@ -212,7 +215,7 @@ export function MiniChart({
         lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
       }) }));
     let volume: ISeriesApi<'Histogram'> | null = null;
-    if (showVolume) {
+    if (drawVolume) {
       volume = chart.addSeries(HistogramSeries, {
         priceScaleId: 'volume', priceFormat: { type: 'volume' },
         priceLineVisible: false, lastValueVisible: false,
@@ -273,7 +276,7 @@ export function MiniChart({
       drawnRef.current = null;
       chart.remove();
     };
-  }, [bars, colors, maKey, interactive, showVolume, wheelZoom, initialMonths]);
+  }, [bars, colors, maKey, interactive, drawVolume, wheelZoom, initialMonths]);
   const zoom = (factor: number) => {
     const scale = chartRef.current?.timeScale();
     const range = scale?.getVisibleLogicalRange();
@@ -286,7 +289,7 @@ export function MiniChart({
   return (
     <div ref={ref} className={`mini-chart${interactive ? ' mini-chart-interactive' : ''}`} style={{ height: `var(--mini-chart-height, ${height}px)` }} data-status={status} title={sourceNote}>
       {interactive && <div className="mini-chart-controls" role="group" aria-label={`${symbol} 圖表縮放`}>
-        <span>日 K{showVolume ? ' · 成交量' : ''}</span>
+        <span>日 K{volumeUnverified ? ' · 量能無法驗證' : drawVolume ? ' · 成交量' : ''}</span>
         <button type="button" aria-label="縮小圖表" title="縮小（顯示更多 K 線）" disabled={status !== 'ready'} onClick={() => zoom(1.5)}>−</button>
         <button type="button" aria-label="放大圖表" title="放大（顯示較少 K 線）" disabled={status !== 'ready'} onClick={() => zoom(2 / 3)}>＋</button>
         <button type="button" disabled={status !== 'ready'} onClick={() => {
