@@ -126,6 +126,25 @@ def rollout_dates(marker):
     return starts
 
 
+def next_rollout_dates(ledger, now):
+    starts = {market: now.astimezone(ZoneInfo(zone)).date() for market, zone in MARKET_TZ.items()}
+    for path in ledger.glob("*-ambush-v1.json"):
+        matched = NAME.fullmatch(path.name)
+        require(matched is not None, LABEL, f"unexpected signal shard {path.name}")
+        market, stamp, _ = matched.groups()
+        # The old publisher may already have captured the current exchange-local day.
+        # Keep that date (and its immutable v1 payload) out of the new cohort.
+        starts[market] = max(starts[market], day(stamp) + timedelta(days=1))
+    return {market: start.isoformat() for market, start in starts.items()}
+
+
+def check_ambush_boundary(market, stamp, kind, starts):
+    if kind == "ambush-v2":
+        require(market in starts and stamp >= starts[market], LABEL, "v2 shard outside its rollout boundary")
+    if kind == "ambush-v1" and market in starts:
+        require(stamp < starts[market], LABEL, "v1 shard overlaps the v2 rollout boundary")
+
+
 def capture(root, *, now=None):
     # A first deployment must not reinterpret the retained history as v2. Use the exchange's
     # actual date, not the newest snapshot (which may be stale after a holiday or outage).
@@ -140,9 +159,15 @@ def capture(root, *, now=None):
     new_marker = not marker.exists()
     if new_marker:
         require(not any(ledger.glob("*-ambush-v2.json")), LABEL, "v2 ledger missing rollout marker")
-        starts = {market: now.astimezone(ZoneInfo(zone)).date().isoformat() for market, zone in MARKET_TZ.items()}
+        starts = next_rollout_dates(ledger, now)
     else:
         starts = rollout_dates(marker)
+        for path in ledger.glob("*-ambush-v?.json"):
+            matched = NAME.fullmatch(path.name)
+            require(matched is not None, LABEL, f"unexpected signal shard {path.name}")
+            market, stamp, kind = matched.groups()
+            day(stamp)
+            check_ambush_boundary(market, stamp, kind, starts)
     staged = []
     for market in MARKETS:
         rollout = starts[market]
@@ -183,8 +208,7 @@ def read_ledger(folder, prior):
         require(match is not None, LABEL, f"unexpected signal shard {path.name}")
         market, stamp, kind = match.groups()
         day(stamp)
-        if kind == "ambush-v2":
-            require(market in starts and stamp >= starts[market], LABEL, "v2 shard outside its rollout boundary")
+        check_ambush_boundary(market, stamp, kind, starts)
         doc = load(path)
         require(doc["version"] == 1 and (doc["market"], doc["triggerDate"], doc["signalType"]) ==
                 (market, stamp, kind), LABEL, "signal shard identity mismatch")

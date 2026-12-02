@@ -1,4 +1,4 @@
-import ambushV2 from '../../../config/ambush-v2.json';
+import ambushV2 from '../../../config/ambush-v2.json' with { type: 'json' };
 import { monthlyYoYs, type MonthlyRevenueFile } from '../report/monthlyRevenue';
 import { userStorage } from '../auth/storage';
 import type { GroupItem, MetricMa } from '../report/schema';

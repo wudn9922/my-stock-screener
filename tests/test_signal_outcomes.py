@@ -124,6 +124,47 @@ class SignalOutcomesTests(unittest.TestCase):
             with self.assertRaisesRegex(OutputRejected, "missing rollout marker"):
                 run([old, launch, later], now)
 
+    def test_first_rollout_does_not_duplicate_already_captured_exchange_day(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            report = root / "docs/report"
+            history, ledger = report / "screener-history", report / "signal-ledger"
+            marker = report / "signal-ledger-meta/ambush-v2.json"
+            previous, release = "2026-12-01", "2026-12-02"
+            legacy = ledger / f"US-{previous}-ambush-v1.json"
+            dump(legacy, {"version": 1, "market": "US", "signalType": "ambush-v1",
+                          "triggerDate": previous, "rows": [["AAPL", 84]]})
+            before = legacy.read_bytes()
+
+            def write_index(*dates):
+                dump(history / "index.json", {"version": 1, "markets": {"TW": [], "US": list(dates)}})
+                for d in dates:
+                    value = snapshot(d)
+                    value["universe"]["fields"].append("turnover20")
+                    for row in value["universe"]["markets"]["US"]["rows"]:
+                        row.append(1_000_000)
+                    dump(history / f"US-{d}.json", value)
+
+            write_index(previous)
+            first = datetime.fromisoformat("2026-12-02T00:35:00+00:00")  # Dec 1 New York, Dec 2 Taipei.
+            self.assertEqual(so.capture(root, now=first), 1)  # Only the not-yet-captured daily scan.
+            self.assertEqual(so.load(marker), {"TW": release, "US": release})
+            self.assertFalse((ledger / f"US-{previous}-ambush-v2.json").exists())
+
+            write_index(previous, release)
+            self.assertEqual(so.capture(root, now=datetime(2026, 12, 3, tzinfo=timezone.utc)), 2)
+            self.assertEqual(legacy.read_bytes(), before)
+            self.assertFalse((ledger / f"US-{release}-ambush-v1.json").exists())
+            self.assertTrue((ledger / f"US-{release}-ambush-v2.json").exists())
+            self.assertEqual(len(so.read_ledger(ledger, {})[1]), 4)
+            dump(marker, {"US": previous, "TW": release})
+            # A corrupt rollout must never append a parallel record of an immutable v1 date.
+            with self.assertRaisesRegex(OutputRejected, "v1 shard overlaps the v2 rollout boundary"):
+                so.capture(root, now=first)
+            with self.assertRaisesRegex(OutputRejected, "v1 shard overlaps the v2 rollout boundary"):
+                so.read_ledger(ledger, {})
+            self.assertFalse((ledger / f"US-{previous}-ambush-v2.json").exists())
+
     def test_exact_exchange_sessions_split_adjustment_and_maturity(self):
         dates = sorted(so.exchange_sessions("us", "2026-07-02", "2026-09-01"))
         self.assertEqual(dates[:2], ["2026-07-02", "2026-07-06"])  # Independence Day observed
