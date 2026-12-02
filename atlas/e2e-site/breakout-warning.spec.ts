@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { mockSite } from './mocks';
 
+// Keep only the explicit 390px success screenshot for this layout change.
+test.use({ screenshot: 'off' });
+
 const params = { windowDays: 21, observationDays: 5, minSignals: 15, rule: 'hold5', percentileWindow: 504, percentileMinValid: 252,
   lowPercentile: 10, horizonDays: 40, drawdown: 0.07, episodeGapDays: 20, jumpLimit: 0.3 };
 const days = Array.from({ length: 300 }, (_, i) => new Date(Date.UTC(2025, 8, 1) + i * 86_400_000).toISOString().slice(0, 10));
@@ -52,10 +55,6 @@ test('US breakout achievement-rate warning shows both methods, history and fits 
   await combined.getByRole('button', {name:'重設'}).click();
   await expect(count).toHaveText('300');
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
-  if (info.project.name === 'iphone-webkit') {
-    await card.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: info.outputPath('breakout-warning-390.png') });
-  }
   expect(errors).toEqual([]);
 });
 
@@ -64,4 +63,122 @@ test('a missing warning file leaves a quiet status line', async ({ page }) => {
   await page.route('**/my-stock-screener/report/breakout-warning.json', route => route.fulfill({ status: 404, body: '' }));
   await page.goto('./?page=markets&market=tw');
   await expect(page.getByTestId('breakout-warning-card')).toContainText('尚未產生');
+});
+
+const v2Stats = (legacy: ReturnType<typeof method>['stats'], tw: boolean) => ({
+  ...legacy,
+  byDay: [
+    { day: 1, n: 12, hit7: 5, retest: 4, bearSwingAny: 6, bearSwingDay40: 3, bearTrend: 2 },
+    { day: 11, n: 8, hit7: 4, retest: 3, bearSwingAny: 5, bearSwingDay40: 2, bearTrend: 1 },
+    { day: 21, n: 0, hit7: 0, retest: 0, bearSwingAny: 0, bearSwingDay40: 0, bearTrend: 0 },
+  ],
+  base: { n: 500, hit7Rate: 0.25, retestRate: 0.125, bearSwingAnyRate: 0.4, bearSwingDay40Rate: 0.2, bearTrendRate: 0.05 },
+  ...(tw ? { byStart: [{ group: 'hot', n: 3, hit7: 2, retest: 1, bearSwingDay40: 1 }] } : {}),
+  list: [
+    { ...legacy.list[0]!, retest: true, bearSwingAny: true, bearSwingDay40: false, bearTrend: false, fromHigh60: -0.138,
+      margin: tw ? { heatPct: 97, coldMdd: -0.01, state: 'hot' } : null },
+    { date: '2026-06-01', rate: 0.5, pct: 3, drawdown: null, hit: null, retest: null, bearSwingAny: false,
+      bearSwingDay40: null, bearTrend: null, fromHigh60: null, margin: null },
+  ],
+});
+function v2Method(label: string, lowFrom: number, active: boolean, episodeDay: number, tw: boolean) {
+  const legacy = method(label, lowFrom);
+  return { ...legacy, latest: { ...legacy.latest, active, episodeDay, episodeStart: days[280] }, stats: v2Stats(legacy.stats, tw) };
+}
+const v2Payload = { ...payload, params: { ...params, activeDays: { tw: 20, us: 40 } }, markets: {
+  tw: { ...payload.markets.us, index: { symbol: '^TWII', name: '加權指數' },
+    methods: { ema20: v2Method('突破20EMA', 290, true, 20, true) },
+    context: { fromHigh60: -0.138, margin: { heatPct: 80, coldMdd: -0.01, state: 'neutral' },
+      byMethod: { ema20: { fromHigh60: -0.15, margin: { heatPct: 10, coldMdd: -0.33, state: 'cold' } } } },
+    longHistory: [{ fromHigh: 'between-15-and-10', marginCold: true, n: 6, hit7: 2, retest: 1, bearSwingDay40: 1 }],
+  },
+  us: { ...payload.markets.us,
+    methods: { swing: v2Method('突破波段前高', 400, true, 20, false), ema20: v2Method('突破20EMA', 290, false, 41, false) },
+    context: { fromHigh60: -0.138, margin: null,
+      byMethod: { swing: { fromHigh60: -0.15, margin: null }, ema20: { fromHigh60: null, margin: null } } },
+  },
+} };
+
+test('v2 Taiwan warning: active day, context, expandable tables and contained horizontal scrolling', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  if (info.project.name === 'iphone-webkit') await page.setViewportSize({ width: 390, height: 844 });
+  await mockSite(page);
+  await page.route('**/my-stock-screener/report/breakout-warning.json', route => route.fulfill({ json: v2Payload }));
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByTestId('breakout-warning-card');
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute('data-ready', '');
+  if (await card.locator('.bw-summary').isVisible()) {
+    await expect(card.locator('.bw-summary')).toContainText('1／1 項提醒中');
+    await card.locator('.bw-summary').click();
+  }
+  await expect(card.locator('.bw-score')).toContainText('風險升高');
+  await expect(card.locator('.bw-method-head')).toContainText('第 20／20 天');
+  await expect(card.locator('.bw-context')).toContainText('過冷 −33%');
+  await expect(card.locator('.bw-context')).toContainText('不熱不冷 P80');
+  await expect(card.locator('.bw-context')).toContainText('−13.8%');
+  await expect(card.locator('.bw-day-table tr[data-current]')).toHaveCount(1);
+  await expect(card.locator('.bw-day-table tr[data-current]')).toContainText('第 11 天');
+  await expect(card.locator('.bw-day-table tr[data-current]')).toContainText('4/8');
+  await expect(card.locator('.bw-day-table tfoot')).toContainText('12.5%');
+  for (const title of ['依提醒開始時的狀態分組', '2007 年起：大盤已跌深時，融資冷不冷的差別', '歷次提醒']) {
+    const summary = card.locator('summary').filter({ hasText: title });
+    await expect(summary).toBeVisible();
+    await expect(summary.locator('..')).not.toHaveAttribute('open', '');
+    await summary.click();
+    await expect(summary.locator('..')).toHaveAttribute('open', '');
+  }
+  await expect(card.locator('.bw-episodes')).toContainText('過熱 P97');
+  await expect(card.locator('.bw-episodes tr[data-hit="pending"]')).toContainText('曾轉：未知');
+  await expect(card.locator('.bw-episodes tr[data-hit="pending"]')).toContainText('第 40 天：未知');
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  if (page.viewportSize()!.width <= 420) {
+    const scrolls = card.locator('.bw-table-scroll');
+    await expect(scrolls).toHaveCount(4);
+    for (const scroll of await scrolls.all()) {
+      const size = await scroll.evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth, mode: getComputedStyle(el).overflowX }));
+      expect(size.mode).toBe('auto');
+      expect(size.width).toBeGreaterThan(0);
+      const wide = await scroll.evaluate(el => !!el.querySelector('.bw-day-table') || !!el.closest('.bw-episodes'));
+      if (wide) expect(size.scroll).toBeGreaterThan(size.width);
+      // The smaller group tables may naturally fit; all four must contain any overflow.
+      if (size.scroll > size.width) {
+        await scroll.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+        expect(await scroll.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+        await scroll.evaluate(el => { el.scrollLeft = 0; });
+      }
+    }
+    expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  }
+  if (info.project.name === 'iphone-webkit' && process.env.ATLAS_BREAKOUT_SCREENSHOT === '1') {
+    await card.getByRole('region', { name: '提醒天數統計' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('breakout-warning-v2-390.png'), scale: 'css' });
+  }
+  expect(errors).toEqual([]);
+});
+
+test('v2 US warning: recovered active method, expired still-low method, no financing fields', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/my-stock-screener/report/breakout-warning.json', route => route.fulfill({ json: v2Payload }));
+  await page.goto('./?page=markets&market=us');
+  const card = page.getByTestId('breakout-warning-card');
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute('data-ready', '');
+  if (await card.locator('.bw-summary').isVisible()) await card.locator('.bw-summary').click();
+  await expect(card.locator('.bw-score')).toContainText('1／2 項提醒中');
+  const active = card.locator('[data-method="swing"]'), expired = card.locator('[data-method="ema20"]');
+  await expect(active).toHaveAttribute('data-state', 'low');
+  await expect(active).toContainText('第 20／40 天');
+  await expect(active).toContainText('已回升');
+  await expect(expired).toHaveAttribute('data-state', 'normal');
+  await expect(expired).toContainText('提醒期已過');
+  await expect(expired).toContainText('仍偏低');
+  await expect(active.locator('.bw-context')).toContainText('−13.8%');
+  await expect(card.locator('.bw-context').filter({ hasText: '融資' })).toHaveCount(0);
+  await expect(card.locator('.bw-groups')).toHaveCount(0);
+  await active.locator('.bw-episodes summary').click();
+  await expect(active.locator('.bw-episodes')).not.toContainText('融資（開始時）');
+  await expect(active.locator('.bw-episodes')).toContainText('離 60 日高點');
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
