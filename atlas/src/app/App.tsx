@@ -116,6 +116,7 @@ import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
+const ForeignFlow = lazy(() => import('../ui/ForeignFlow'));
 const StockResearch = lazy(() => import('../ui/research/StockResearch'));
 const RelativeStrengthPanel = lazy(() => import('../ui/RelativeStrengthPanel').then(module => ({ default: module.RelativeStrengthPanel })));
 type DockTab = 'watchlist' | Panel;
@@ -1715,6 +1716,13 @@ export function App({
                 </IconButton>
               </div>
               <div className="chart-host" ref={hostRef} data-testid="chart" />
+              {active && providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol) &&
+                loadedContext.current === `${symbol}:${tf}:${providerId}` && result && engine.current && (
+                  <Suspense fallback={null}>
+                    <ForeignFlow key={symbol} symbol={symbol} timeframe={tf} bars={result.bars}
+                      chart={engine.current.chart} colors={colorConvention} />
+                  </Suspense>
+                )}
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />

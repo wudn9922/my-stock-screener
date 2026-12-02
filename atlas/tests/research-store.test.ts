@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { fetchResearch } from "../src/report/research";
-import { decodeResearchRecord } from "../src/report/researchStore";
+import { decodeResearchRecord, fetchMarketRecord } from "../src/report/researchStore";
 const record = ["stock", "AAPL", "台積電", null];
 const body = JSON.stringify(record);
 const size = new TextEncoder().encode(body).byteLength;
@@ -45,6 +45,16 @@ describe("compact research Pages transport", () => {
         .mockResolvedValueOnce(new Response(JSON.stringify([record]))),
     );
     expect((await fetchResearch("volume/AAPL", schema)).symbol).toBe("AAPL");
+  });
+  it("cancels a full-market fallback for an automatic chart read", async () => {
+    const entireMarket = new Response(JSON.stringify([record]));
+    const cancel = vi.spyOn(entireMarket.body!, "cancel");
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(index)))
+      .mockResolvedValueOnce(entireMarket));
+    await expect(fetchMarketRecord("volume", "AAPL", path => path, undefined, true))
+      .rejects.toThrow("單檔股票");
+    expect(cancel).toHaveBeenCalledOnce();
   });
   it("reloads an index once if a deployment invalidates offsets", async () => {
     const fetch = vi
