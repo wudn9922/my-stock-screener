@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { assessEligibility, conservativeEps, conservativePeClose, conservativePePriceIssue, forecastInertia, type Forecast } from '../../fundamentals/conservativePe';
-import { conservativePeScenarioBaseline } from '../../fundamentals/conservativePeAi';
+import { conservativePeScenarioBaseline, fetchStress, mechanicalStressPe, sameScenarioBaseline, type StressRow } from '../../fundamentals/conservativePeAi';
 import { ConservativePeAiPanel } from './ConservativePeAiPanel';
 import { FoldCard } from './FoldCard';
 
@@ -23,6 +23,7 @@ function ForecastDetail({ title, result }: { title: string; result: Forecast }) 
 
 export function ConservativePeCard({ history }: { history: FinancialHistory }) {
   const [loaded, setLoaded] = useState<{ symbol: string; price: ReturnType<typeof conservativePeClose> } | null>(null);
+  const [stressLoaded, setStressLoaded] = useState<{ symbol: string; data: StressRow | null } | null>(null);
   const annual = useMemo(() => conservativeEps(history, 'annual'), [history]);
   const quarterly = useMemo(() => conservativeEps(history, 'quarterly'), [history]);
   const eligibility = useMemo(() => assessEligibility(annual), [annual]);
@@ -37,6 +38,19 @@ export function ConservativePeCard({ history }: { history: FinancialHistory }) {
     }).catch(() => { if (active) setLoaded({ symbol, price: null }); });
     return () => { active = false; };
   }, [symbol, eligibility.applicable, priceIssue]);
+  const stressEligible = history.market === 'US' && scenarioBaseline !== null;
+  useEffect(() => {
+    if (!stressEligible) return;
+    const controller = new AbortController();
+    void fetchStress(symbol, controller.signal).then(data => {
+      if (!controller.signal.aborted) setStressLoaded({ symbol, data });
+    }).catch(() => {
+      if (!controller.signal.aborted) setStressLoaded({ symbol, data: null });
+    });
+    return () => controller.abort();
+  }, [stressEligible, symbol]);
+  const stress = scenarioBaseline && stressEligible && stressLoaded?.symbol === symbol
+    && stressLoaded.data && sameScenarioBaseline(stressLoaded.data.baseline, scenarioBaseline) ? stressLoaded.data : null;
   const price = loaded?.symbol === symbol ? loaded.price : null;
   const priceValue = priceIssue ? null : price?.value ?? null;
   return <FoldCard title="保守本益比" summary={eligibility.applicable ? '符合適用條件' : '不適用'} dataAttributes={{ 'data-group': 'conservative-pe' }}>
@@ -49,6 +63,14 @@ export function ConservativePeCard({ history }: { history: FinancialHistory }) {
     </> : <p>不適用：{eligibility.reason}</p>}
     <h3>方法二：市場擔憂情境</h3>
     <ConservativePeAiPanel symbol={symbol} baseline={scenarioBaseline} price={priceIssue ? null : price} />
+    {stress && scenarioBaseline && (() => {
+      const pe = mechanicalStressPe(priceIssue ? null : price, stress, scenarioBaseline);
+      return <p aria-label="機械壓力測試"><strong>機械壓力測試（非 AI、非預測）：最大部門利潤減少 30%</strong>
+        {' · '}壓力本益比 {pe === null ? '暫無' : `${number(pe)} 倍`}
+        {' · '}EPS {number(stress.stressEps)}
+        {' · '}<a href={stress.segment.url} target="_blank" rel="noreferrer">{stress.segment.name}（{number(stress.segment.ratio * 100)}%）</a>
+      </p>;
+    })()}
     <p>盈餘慣性為數學外推，不保證為最差情況；僅供研究參考。</p>
   </FoldCard>;
 }
