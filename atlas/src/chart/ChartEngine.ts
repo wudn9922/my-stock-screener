@@ -45,7 +45,7 @@ import { averageTrueRange } from '../indicators/AverageTrueRange';
 import { getMarketProfile, type MarketProfile } from '../market-data/MarketProfile';
 import { marketTimeOptions } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice } from './AxisAppearance';
-import { formatMarketVolume } from '../ui/format';
+import { formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface ChartCallbacks {
   defaults?: (type: ToolKind) => Partial<DrawingStyle>;
@@ -719,6 +719,7 @@ export class ChartEngine {
   private renderLegend() {
     if (!this.legend) return;
     const bar = this.ohlcBar ?? this.bars.at(-1) ?? null;
+    const taiwanLots = marketVolumeUnit(this.symbol) === '張';
     const setValue = (
       target: Element | null,
       value: number | null,
@@ -733,6 +734,11 @@ export class ChartEngine {
           : format === 'volume'
             ? formatMarketVolume(value, this.symbol)
             : value.toFixed(2);
+      if (format === 'volume' && taiwanLots && !hidden && value !== null && Math.abs(value) >= 1000) {
+        target.setAttribute('title', formatMarketVolumeDetail(value, this.symbol));
+      } else if (target.hasAttribute('title')) {
+        target.removeAttribute('title');
+      }
     };
     const rows = this.legend.querySelectorAll<HTMLElement>('[data-indicator-id]');
     for (const row of rows) {
@@ -778,6 +784,7 @@ export class ChartEngine {
       ?.querySelectorAll('[data-indicator-value], [data-volume-average], [data-volume-value]')
       .forEach((target) => {
         target.textContent = 'N/A';
+        target.removeAttribute('title');
       });
   }
   private cancelOhlcFrame() {

@@ -223,6 +223,12 @@ test('average volume threshold is optional, customizable, persisted and removabl
   await page.getByRole('button', { name: '篩選條件' }).click();
   await custom.fill('100');
   await expect(sheet.getByRole('button', { name: '套用（3 檔）' })).toBeEnabled();
+  await custom.fill('0.999');
+  await expect(sheet.getByLabel('草稿條件')).toContainText('20 日均量 ≥999 股');
+  await custom.fill('100.001');
+  const fractionChip = sheet.getByLabel('草稿條件').getByRole('button', { name: '移除20 日均量 ≥100 張' });
+  await expect(fractionChip).toHaveAttribute('title', '實際門檻：100,001 股');
+  await expect(sheet.getByRole('button', { name: '套用（2 檔）' })).toBeEnabled();
   await custom.fill('0');
   await expect(sheet.getByRole('button', { name: '套用（6 檔）' })).toBeEnabled();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
