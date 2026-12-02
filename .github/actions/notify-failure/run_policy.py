@@ -103,9 +103,16 @@ def cancellation_decision(run_url, token, opener, hint='', needs=None):
         initial = decide(run, jobs, hint=hint, results=results)
         if initial['reason'] in ('failed-job', 'failed-run', 'timed-out'):
             return initial
-        query = urllib.parse.urlencode({'branch': run['head_branch'],
-                                        'created': '>=' + run['created_at']})
+        created_filter = '>=' + run['created_at']
+        completed_at = None
+        if run.get('status') == 'completed':
+            # A delayed fallback can see runs queued after this cancellation was over.
+            completed_at = timestamp(run['updated_at'])
+            created_filter = f"{run['created_at']}..{run['updated_at']}"
+        query = urllib.parse.urlencode({'branch': run['head_branch'], 'created': created_filter})
         for page in api.pages(f'workflows/{int(run["workflow_id"])}/runs?{query}', 'workflow_runs'):
+            if completed_at is not None:
+                page = [row for row in page if timestamp(row['created_at']) <= completed_at]
             decision = decide(run, jobs, page, hint=hint, results=results)
             if not decision['notify']:
                 return decision

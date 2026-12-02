@@ -82,6 +82,26 @@ class CancellationDecisionTest(unittest.TestCase):
         self.assertIn('superseded by run 12346', output)
         self.assertNotIn('::warning::', output)
 
+    def test_delayed_fallback_only_counts_runs_queued_by_cancellation_completion(self):
+        run = dict(RUN, status='completed', updated_at=NEXT['created_at'])
+        later = dict(NEXT, created_at='2026-11-06T01:01:01Z')
+        for candidates, expected_posts in (([later], 1), ([later, NEXT], 0)):
+            with self.subTest(candidates=candidates):
+                _, posts, _, opener = self.execute(run=run, newer=candidates)
+                self.assertEqual(len(posts), expected_posts)
+                url = next(url for _, url in opener.calls if '/workflows/' in url)
+                self.assertIn('created=2026-11-06T01%3A00%3A00Z..2026-11-06T01%3A01%3A00Z', url)
+
+    def test_active_run_update_time_is_not_a_cancellation_cutoff(self):
+        run = dict(RUN, status='in_progress', conclusion=None, updated_at=RUN['created_at'])
+        _, posts, _, _ = self.execute(run=run, hint='', needs={'build': {'result': 'cancelled'}})
+        self.assertEqual(posts, [])
+
+    def test_missing_completed_run_update_time_conservatively_notifies(self):
+        _, posts, output, _ = self.execute(run=dict(RUN, status='completed'))
+        self.assertEqual(len(posts), 1)
+        self.assertIn('保守通知一次', output)
+
     def test_manual_cancellation_without_a_later_matching_run_notifies_once(self):
         delivered, posts, _, _ = self.execute(newer=[])
         self.assertTrue(delivered)
