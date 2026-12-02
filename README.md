@@ -47,6 +47,17 @@ gcloud scheduler jobs create http daily-stock-screener \
 
 排程跑過後，到 Actions 頁面確認 `Daily Stock Screener` 的觸發事件是 `workflow_dispatch`，且開始時間約為 17:00。
 
+## MOPS 損益回補的外部排程（台灣時間 01:23、04:23）
+
+在 [cron-job.org](https://cron-job.org/en/) 建兩個每日排程，時區都選 `Asia/Taipei`，分別在 **01:23**、**04:23** 觸發。兩個排程的 HTTP 設定相同：
+
+- 方法／網址：`POST https://api.github.com/repos/wudn9922/my-stock-screener/actions/workflows/fundamentals.yml/dispatches`
+- Headers：`Authorization: Bearer <GITHUB_TOKEN>`、`Accept: application/vnd.github+json`、`Content-Type: application/json`、`X-GitHub-Api-Version: 2022-11-28`
+- Body：`{"ref":"main"}`，走 `fundamentals.yml` 的預設輸入。
+- Token 權限同上：fine-grained token 只選 `my-stock-screener`，僅授予 **Actions → Read and write**；不要把 token 寫進 repo 或公開的執行紀錄。見 [GitHub API 說明](https://docs.github.com/en/rest/actions/workflows?apiVersion=2022-11-28#create-a-workflow-dispatch-event)。
+
+驗證時，先看 cron-job.org 執行紀錄是否收到 HTTP 2xx，再到 [Official Fundamentals (TW / US)](https://github.com/wudn9922/my-stock-screener/actions/workflows/fundamentals.yml) 核對兩筆 `workflow_dispatch`、分支 `main` 與觸發時間。在各筆 Actions 紀錄檢查 `Backfill Taiwan income statement gaps (MOPS)` 是否實際執行或略過；收到 2xx 只代表 GitHub 接受觸發。回補仍須在台灣 **00:00–07:59** 內實際開始，且該輪台股官方抓取成功、MOPS 連線正常。既有 03:37 的 GitHub 排程保留。
+
 ## 環境變數
 
 見 `.env.example`。
