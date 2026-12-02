@@ -1,4 +1,5 @@
 import { MARKET_KEYS, type MarketKey } from '../report/schema';
+import { validMexcPair, type MexcMarket } from '../holdings/mexcPair';
 import { parseLaunchTimeframe } from './LaunchParams';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 
@@ -10,7 +11,7 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
  * `?page=financials&symbol=AAPL&p=q` (not in the bottom bar; opened from the chart header). Legacy report links (`?symbol=…&tf=…`) open the chart.
  * LINE LIFF wraps the original path and query in `liff.state`, which is unwrapped first.
  */
-export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants'] as const;
+export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
 export type Page = (typeof PAGES)[number];
 
 /** Phone/tablet 我的 sub-views (`?page=console&view=status`); the desktop page keeps its tabs and ignores this. */
@@ -30,6 +31,7 @@ export type Route =
   | { page: 'screener'; group?: string; f?: string }
   | { page: 'console'; view?: ConsoleView }
   | { page: 'watchlist'; list?: string }
+  | { page: 'mexc'; market?: MexcMarket; pair?: string }
   | { page: 'warrants'; symbol?: string }
   | { page: 'chart'; symbol?: string; tf?: Timeframe }
   /** q/a stores the period choice; US defaults to quarters, Taiwan to annual. tf returns to the chart. */
@@ -58,6 +60,7 @@ const pageAliases: Record<string, Page> = {
   financials: 'financials',
   financial: 'financials',
   warrants: 'warrants',
+  mexc: 'mexc',
 };
 /** Page aliases that also select a sub-view of their page (rates is the world page's default view, so no `view`). */
 const viewAliases: Record<string, { page: Page; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' }> = {
@@ -90,6 +93,7 @@ export function defaultRoute(page: Page): Route {
     case 'watchlist':
       return { page };
     case 'financials':
+    case 'mexc':
     case 'warrants':
       return { page };
   }
@@ -179,6 +183,11 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     route = page === 'watchlist' || (page === 'console' && validList)
       ? { page: 'watchlist', ...(validList ? { list: validList } : {}) }
       : { page: 'console', ...((CONSOLE_VIEWS as readonly string[]).includes(view) ? { view: view as ConsoleView } : {}) };
+  } else if (page === 'mexc') {
+    const market = params.get('market');
+    const pair = params.get('pair');
+    route = (market === 'spot' || market === 'futures') && pair && validMexcPair(market, pair)
+      ? { page, market, pair } : { page };
   } else if (page === 'chart') {
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
     route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}) };
@@ -216,6 +225,10 @@ export function serializeRoute(route: Route): string {
   if (route.page === 'screener' && route.f) params.set('f', route.f);
   if (route.page === 'watchlist' && route.list) params.set('list', route.list);
   if (route.page === 'console' && route.view) params.set('view', route.view);
+  if (route.page === 'mexc' && route.market && route.pair && validMexcPair(route.market, route.pair)) {
+    params.set('market', route.market);
+    params.set('pair', route.pair);
+  }
   if (route.page === 'chart') {
     if (route.symbol) params.set('symbol', route.symbol);
     if (route.tf) params.set('tf', route.tf);

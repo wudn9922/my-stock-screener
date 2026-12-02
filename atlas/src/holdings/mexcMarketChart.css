@@ -1,0 +1,20 @@
+.mexc-market-chart {
+  min-width: 0;
+  margin-block: 0.75rem;
+}
+
+.mexc-market-chart h2 {
+  overflow-wrap: anywhere;
+}
+
+.mexc-market-source,
+.mexc-market-last {
+  margin-block: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.mexc-market-plot {
+  width: 100%;
+  height: clamp(260px, 57vh, 520px);
+  min-width: 0;
+}

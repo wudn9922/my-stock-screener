@@ -35,6 +35,22 @@ Read-only Yahoo Finance history proxy with a best-effort Taiwan MIS overlay for 
 (no CORS), so Atlas (`atlas/src/market-data/EdgeYahooProvider.ts`) calls this function, which returns
 Yahoo's **raw** chart JSON. Atlas normalizes and validates it client-side.
 
+## MEXC 日 K 線（公開、僅讀取）
+
+```http
+GET /functions/v1/market-chart?mexcMarket=spot&mexcPair=BTC%2FUSDT
+GET /functions/v1/market-chart?mexcMarket=futures&mexcPair=BTC_USDT
+```
+
+登入、來源限制及每次請求的既有行情配額不變。每次只查一個 USDT 交易對，僅接受上方兩個參數。
+後端對固定的 `https://api.mexc.com` 送一個未簽名、無金鑰的 GET：現貨使用
+[Spot Klines](https://www.mexc.com/api-docs/spot-v3/market-data-endpoints/klinecandlestick-data)，
+合約使用 [Futures Candlestick Data](https://www.mexc.com/api-docs/futures/market-endpoints/get-candlestick-data)。
+最多取 180 根日 K 線，只回傳開盤時間及開高低收量（現貨時間用毫秒，合約用秒）；不接觸 MEXC 私有帳戶、不下單、不替換為其他來源。
+
+參數錯誤回 400 `mexc_invalid_request`，無交易對／日 K 線回 404 `mexc_pair_unavailable`，
+上游錯誤（含限流）回 502 `mexc_unavailable`，不影響其他行情提供者的共用額度狀態。
+
 ## Sign-in and usage quota
 
 Every request (except the `OPTIONS` preflight) needs header `X-Atlas-Token: <LINE ID token | atlasdev. device token>`.
@@ -100,6 +116,10 @@ supabase functions deploy market-chart --no-verify-jwt --project-ref bxhqpfeberq
 `--no-verify-jwt` is required: Atlas calls the function without a Supabase key. Automatic deployment:
 `.github/workflows/supabase-functions.yml` runs on pushes to `main` that touch this folder (or manually)
 once the repository secret `SUPABASE_ACCESS_TOKEN` exists; without it the workflow only prints a notice.
+
+MEXC does not require any new Supabase or exchange secrets. For a deployment that includes the MEXC chart UI,
+confirm `Supabase Edge Functions` deployed the updated `market-chart`. An authenticated GET to each MEXC route
+above should return HTTP 200 (without a token, HTTP 401); use BTC only, not a private holdings list.
 
 Smoke test after deploying:
 

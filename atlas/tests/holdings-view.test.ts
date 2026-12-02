@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ALL_ACCOUNTS, resolveView, validateViewPreference, defaultViewPreference } from '../src/holdings/viewPreference';
-import { holdingChartTarget } from '../src/holdings/chartTarget';
+import { holdingChartTarget, mexcChartTarget } from '../src/holdings/chartTarget';
 import { portfolioTotals } from '../src/holdings/portfolioTotals';
 import { valueHolding, type Holding, type FxRate } from '../src/holdings/model';
 import type { MexcFutures } from '../../supabase/functions/user-settings/mexcFuturesContract';
@@ -34,6 +34,17 @@ describe('holdings default view', () => {
 });
 
 describe('holding symbol to chart', () => {
+  it('opens verified MEXC stocks and exact crypto markets without guessing, and declines cash', () => {
+    const spot = (symbol: string) => holdingChartTarget({ market: 'CRYPTO', symbol }, 'mexc');
+    expect(spot('AAPLX/USDT')).toEqual({ kind: 'chart', symbol: 'AAPL' });
+    expect(mexcChartTarget('futures', 'TESLA_USDT')).toEqual({ kind: 'chart', symbol: 'TSLA' });
+    expect(spot('ETH/USDT')).toEqual({ kind: 'mexc', market: 'spot', pair: 'ETH/USDT' });
+    expect(mexcChartTarget('futures', 'ETH_USDT')).toEqual({ kind: 'mexc', market: 'futures', pair: 'ETH_USDT' });
+    expect(spot('STX/USDT')).toEqual({ kind: 'mexc', market: 'spot', pair: 'STX/USDT' });
+    expect(spot('USDT/USDT')).toBeNull();
+    expect(spot('ETH_USDT')).toBeNull();
+    expect(mexcChartTarget('futures', 'ETH/USDT')).toBeNull();
+  });
   it('maps TW and US symbols as Atlas expects and leaves unchartable crypto non-clickable', () => {
     expect(holdingChartTarget({ market: 'TW', symbol: '2330.TW' })).toEqual({ kind: 'chart', symbol: '2330.TW' });
     expect(holdingChartTarget({ market: 'TW', symbol: '6488.TWO' })).toEqual({ kind: 'chart', symbol: '6488.TWO' });

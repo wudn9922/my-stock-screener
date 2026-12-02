@@ -64,6 +64,19 @@
 .mexc-futures article { padding: 6px 8px; position: relative; }
 .mexc-position-head { display: flex; gap: 6px; align-items: start; justify-content: space-between; }
 .mexc-position-head h5 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px; font-size: 13px; }
+/* Keep the existing compact heading while giving the symbol a 44px touch target. */
+.mexc-position-head .holdings-symbol {
+  position: relative;
+  min-height: 0;
+  font: inherit;
+  line-height: inherit;
+}
+.mexc-position-head .holdings-symbol::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0 auto;
+  min-height: 44px;
+}
 .mexc-position-head h5 small { font-size: 10px; white-space: nowrap; }
 .mexc-position-head > div { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; overflow-wrap: anywhere; }
 .mexc-position-head > div > small { display: block; font-size: 10px; color: inherit; }

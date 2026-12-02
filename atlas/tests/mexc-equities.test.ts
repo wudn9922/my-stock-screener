@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { mexcUnderlying } from '../src/holdings/mexcEquities';
+
+describe('MEXC equity identity', () => {
+  it.each([
+    ['AAPLX/USDT', 'AAPL'],
+    ['spyx/usdt', 'SPY'],
+    ['NVDAON/USDT', 'NVDA'],
+    ['QQQON/USDT', 'QQQ'],
+    ['ATTON/USDT', 'T'],
+    ['CON/USDT', 'C'],
+    ['MSFTON/USDT', 'MSFT'],
+    ['TSMON/USDT', 'TSM'],
+    ['BILION/USDT', 'BILI'],
+  ])('opens the verified stock/ETF for spot %s', (pair, underlying) => {
+    expect(mexcUnderlying('spot', pair)).toBe(underlying);
+  });
+
+  it.each([
+    ['AAPLSTOCK_USDT', 'AAPL'],
+    ['NVIDIA_USDT', 'NVDA'],
+    ['TESLA_USDT', 'TSLA'],
+    ['COINBASE_USDT', 'COIN'],
+    ['ROBINHOOD_USDT', 'HOOD'],
+    ['QQQSTOCK_USDT', 'QQQ'],
+    ['AMDLSTOCK_USDT', 'AMDL'],
+  ])('opens the verified stock/ETF for futures %s', (pair, underlying) => {
+    expect(mexcUnderlying('futures', pair)).toBe(underlying);
+  });
+
+  it.each([
+    ['spot', 'BTC/USDT'], ['spot', 'ONDO/USDT'], ['spot', 'TON/USDT'], ['spot', 'STX/USDT'],
+    ['spot', 'AAPL/USDT'], ['spot', 'AMDX/USDT'], ['spot', 'QQQX/USDT'],
+    ['spot', 'QQQ/USDT'], ['spot', 'TESLA/USDT'], ['spot', 'AAPLX/USDC'], ['spot', 'AAPLX_USDT'],
+    ['futures', 'BTC_USDT'], ['futures', 'AAPLX_USDT'], ['futures', 'NVDA_USDT'],
+    ['futures', 'TSLASTOCK_USDT'], ['futures', 'FAKESTOCK_USDT'], ['futures', 'TESLA/USDT'],
+  ] as const)('does not infer a stock from %s %s', (market, pair) => {
+    expect(mexcUnderlying(market, pair)).toBeNull();
+  });
+});

@@ -10,7 +10,7 @@ export const isKeptPage = (page: Page): page is KeptPage => (KEPT_PAGES as reado
 export type NavPage = 'watchlist' | 'markets' | 'screener' | 'chart' | 'console';
 /** Existing detail pages light their parent primary section. */
 export const navPageOf = (page: Page): NavPage =>
-  page === 'financials' ? 'chart' : page === 'world' || page === 'themes' || page === 'warrants' ? 'markets' : page;
+  page === 'financials' || page === 'mexc' ? 'chart' : page === 'world' || page === 'themes' || page === 'warrants' ? 'markets' : page;
 
 export interface RouteMemory {
   /** The route each kept page showed last (what a nav tap reopens). */
@@ -84,6 +84,7 @@ export function scrollSection(route: Route): string {
     case 'world': return route.view ?? '';
     case 'themes': return route.market ?? '';
     case 'console': return route.view ?? '';
+    case 'mexc': return `${route.market ?? ''}:${route.pair ?? ''}`;
     case 'chart':
     case 'warrants': return route.symbol ?? '';
     default: return '';
