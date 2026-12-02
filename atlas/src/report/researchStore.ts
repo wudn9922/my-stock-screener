@@ -63,6 +63,7 @@ export async function fetchMarketRecord(
   symbol: string,
   url: (path: string) => string,
   signal?: AbortSignal,
+  rangeOnly = false,
 ): Promise<unknown> {
   const market =
     module === "volume"
@@ -89,6 +90,10 @@ export async function fetchMarketRecord(
       headers: { Range: `bytes=${offset}-${offset + length - 1}` },
     });
     requireResearchResponse(data);
+    if (rangeOnly && data.status !== 206) {
+      await data.body?.cancel();
+      throw new Error("資料站未提供單檔股票讀取，請稍後重試。");
+    }
     try {
       const body = await data.arrayBuffer();
       const json: unknown = JSON.parse(new TextDecoder().decode(body));
