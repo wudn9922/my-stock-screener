@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import statistics
+from zoneinfo import ZoneInfo
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +20,10 @@ import kline_integrity as ki
 from scripts.build_screener_history import write
 
 MARKETS = {"TW": "^TWII", "US": "^GSPC"}
-TYPES = ("ambush-v1", "daily-scan-v1")
+# Versioned configuration is also imported by the Atlas preset. Never change a published cohort.
+AMBUSH_V2 = json.loads((ROOT / "config/ambush-v2.json").read_text())
+TYPES = ("ambush-v1", "ambush-v2", "daily-scan-v1")
+MARKET_TZ = {"TW": "Asia/Taipei", "US": "America/New_York"}
 HORIZONS = (1, 5, 20)
 MIN_SAMPLE = 20
 # Missing or quarantined bars indicate an archive gap. Observed zero-volume stock bars are
@@ -32,7 +36,7 @@ MAX_UNAVAILABLE_SHARE = .05
 ZERO_VOLUME_WARN_SHARE = .05
 MAX_ZERO_VOLUME_SHARE = .15
 ZERO_VOLUME = object()
-NAME = re.compile(r"(TW|US)-(\d{4}-\d{2}-\d{2})-(ambush-v1|daily-scan-v1)\.json")
+NAME = re.compile(r"(TW|US)-(\d{4}-\d{2}-\d{2})-(ambush-v[12]|daily-scan-v1)\.json")
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.^=-]{0,31}")
 LABEL = "signal outcomes"
 
@@ -60,7 +64,7 @@ def positive(value):
     return finite(value) and value > 0
 
 
-def snapshot_cohorts(snapshot, market, stamp):
+def snapshot_cohorts(snapshot, market, stamp, *, ambush_type="ambush-v1"):
     """Atlas preset uses full-market metrics. Daily scan uses actual observed public group."""
     require(snapshot["version"] == 1 and snapshot["market"] == market and snapshot["dataDate"] == stamp,
             LABEL, "snapshot identity mismatch")
@@ -70,8 +74,14 @@ def snapshot_cohorts(snapshot, market, stamp):
         return {}  # liquid fallback is not full market
     fields = snapshot["universe"]["fields"]
     required = {"symbol", "close", "asOf", "ma20", "ma20Slope5"}
-    if market == "TW":
-        required.add("volumeAvg20")
+    require(ambush_type in ("ambush-v1", "ambush-v2"), LABEL, "unknown ambush version")
+    if ambush_type == "ambush-v2":
+        field, floor = (("volumeAvg20", AMBUSH_V2["twMinAverageShares"]) if market == "TW"
+                        else ("turnover20", AMBUSH_V2["usMinAverageTurnoverUsd"]))
+    else:
+        field, floor = ("volumeAvg20", 1_000_000) if market == "TW" else (None, None)
+    if field is not None:
+        required.add(field)
     require(required <= set(fields), LABEL, "snapshot missing preset columns")
     rows = [dict(zip(fields, row)) for row in source["rows"]]
     require(bool(rows), LABEL, "empty full universe")
@@ -83,13 +93,13 @@ def snapshot_cohorts(snapshot, market, stamp):
     current = {row["symbol"]: row for row in rows if row.get("asOf") == stamp
                and positive(row.get("close")) and valid_symbol(row["symbol"], market)}
     usable = [row for row in current.values() if finite(row.get("ma20")) and finite(row.get("ma20Slope5"))
-              and (market != "TW" or finite(row.get("volumeAvg20")))]
+              and (field is None or finite(row.get(field)))]
     # Newly listed and suspended stocks can lack a full 20-session window.
     require(len(usable) >= .5 * len(rows), LABEL, "preset input coverage below 50%")
     ambush = [(row["symbol"], row["close"]) for row in usable
               if -2 - 1e-9 <= row["ma20"] <= 1 + 1e-9 and row["ma20Slope5"] > 0
-              and (market != "TW" or row["volumeAvg20"] >= 1_000_000)]
-    result = {"ambush-v1": sorted(ambush)}
+              and (field is None or row[field] >= floor)]
+    result = {ambush_type: sorted(ambush)}
     groups = [g for g in snapshot["report"]["groups"]
               if g.get("key") == market.lower() + "_all" and g.get("market") == market and g.get("kind") == "scan"]
     require(len(groups) <= 1, LABEL, "duplicate public scan group")
@@ -108,28 +118,52 @@ def snapshot_cohorts(snapshot, market, stamp):
     return result
 
 
-def capture(root):
+def rollout_dates(marker):
+    starts = load(marker)
+    require(isinstance(starts, dict) and set(starts) == set(MARKETS), LABEL, "invalid v2 rollout marker")
+    for start in starts.values():
+        day(start)
+    return starts
+
+
+def capture(root, *, now=None):
+    # A first deployment must not reinterpret the retained history as v2. Use the exchange's
+    # actual date, not the newest snapshot (which may be stale after a holiday or outage).
+    # Persist this boundary even if snapshots on the first run lag or the market is closed.
+    now = now or datetime.now(timezone.utc)
     report = root / "docs/report"
     history = report / "screener-history"
     ledger = report / "signal-ledger"
     index = load(history / "index.json")
     require(index["version"] == 1, LABEL, "history index version")
+    marker = report / "signal-ledger-meta/ambush-v2.json"
+    new_marker = not marker.exists()
+    if new_marker:
+        require(not any(ledger.glob("*-ambush-v2.json")), LABEL, "v2 ledger missing rollout marker")
+        starts = {market: now.astimezone(ZoneInfo(zone)).date().isoformat() for market, zone in MARKET_TZ.items()}
+    else:
+        starts = rollout_dates(marker)
     staged = []
     for market in MARKETS:
+        rollout = starts[market]
         for stamp in sorted(unique_keys(index["markets"][market], LABEL)):
             day(stamp)
             if stamp not in exchange_sessions(market.lower(), stamp, stamp):
                 continue
             if stamp in verified_closures(market.lower()):
                 continue
-            paths = {kind: ledger / f"{market}-{stamp}-{kind}.json" for kind in TYPES}
+            ambush_type = "ambush-v2" if stamp >= rollout else "ambush-v1"
+            paths = {kind: ledger / f"{market}-{stamp}-{kind}.json" for kind in (ambush_type, "daily-scan-v1")}
             if all(p.exists() for p in paths.values()):
                 continue
-            cohorts = snapshot_cohorts(load(history / f"{market}-{stamp}.json"), market, stamp)
+            cohorts = snapshot_cohorts(load(history / f"{market}-{stamp}.json"), market, stamp, ambush_type=ambush_type)
             for kind, rows in cohorts.items():
                 if not paths[kind].exists():
                     staged.append((paths[kind], {"version": 1, "market": market, "signalType": kind,
                                                 "triggerDate": stamp, "rows": rows}))
+    if new_marker:
+        require(not marker.exists(), LABEL, "v2 rollout marker already exists")
+        write(marker, starts)
     for path, value in staged:
         require(not path.exists(), LABEL, f"signal shard already exists: {path.name}")
         write(path, value)
@@ -142,11 +176,15 @@ def read_ledger(folder, prior):
     require(set(prior.get("ledgerFiles", [])) <= names, LABEL, "previous signal shard missing")
     require(bool(paths), LABEL, "no signal records")
     cohorts = defaultdict(list)
+    marker = folder.parent / "signal-ledger-meta/ambush-v2.json"
+    starts = rollout_dates(marker) if marker.is_file() else {}
     for path in paths:
         match = NAME.fullmatch(path.name)
         require(match is not None, LABEL, f"unexpected signal shard {path.name}")
         market, stamp, kind = match.groups()
         day(stamp)
+        if kind == "ambush-v2":
+            require(market in starts and stamp >= starts[market], LABEL, "v2 shard outside its rollout boundary")
         doc = load(path)
         require(doc["version"] == 1 and (doc["market"], doc["triggerDate"], doc["signalType"]) ==
                 (market, stamp, kind), LABEL, "signal shard identity mismatch")

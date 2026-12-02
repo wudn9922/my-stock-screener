@@ -6,6 +6,7 @@ import { formatDateTime, formatMarketVolume, marketVolumeUnit, marketVolumeValue
 import type { GrowthFile } from '../fundamentals/GrowthProvider';
 import {
   AMBUSH_MIN_VOLUME_TW,
+  AMBUSH_MIN_TURNOVER_US,
   AMBUSH_PRESET_LABEL,
   EMPTY_FILTERS,
   GROWTH_PRESETS,
@@ -703,7 +704,8 @@ export function FilterSheet(props: FilterSheetProps) {
     );
   };
   // The preset needs the MA20 distance and slope; a group without them cannot show its result.
-  const presetBlocked = trendFlagUnavailable('near20', availability) ?? trendFlagUnavailable('slope', availability);
+  const presetBlocked = trendFlagUnavailable('near20', availability) ?? trendFlagUnavailable('slope', availability)
+    ?? (market === 'US' ? availability.amt : null);
   const draftChips = activeChips(draft, availability, market, props.hasFixedMAs);
   const revenueChips = draftChips.filter((chip) => chip.key === 'rev' || chip.key === 'revY');
   const revenueCount = revenueChips.length;
@@ -771,7 +773,7 @@ export function FilterSheet(props: FilterSheetProps) {
               </button>
             </div>
             <p className="fs-hint">
-              貼近MA20＋MA20上彎{market === 'TW' ? `＋20 日均量 ≥${formatMarketVolume(AMBUSH_MIN_VOLUME_TW, market)}` : ''}，依 RS 百分位由強到弱；會取代目前條件，各項之後可個別移除。
+              貼近MA20＋MA20上彎{market === 'TW' ? `＋20 日均量 ≥${formatMarketVolume(AMBUSH_MIN_VOLUME_TW, market)}` : `＋20 日均額 ≥${formatAmount(AMBUSH_MIN_TURNOVER_US, market)}`}，依 RS 百分位由強到弱；會取代目前條件，各項之後可個別移除。
             </p>
           </Section>
           <Section title={`20 日平均成交量（${volumeUnit}）`} unavailable={availability.vol} hint="以含資料日在內、最近完整 20 個交易日的平均成交量篩選。台股以張顯示（1 張＝1,000 股），美股以股顯示；未滿 20 日不提供均量。留白或輸入 0 可取消門檻。">
