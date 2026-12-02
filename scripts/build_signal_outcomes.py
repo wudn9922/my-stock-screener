@@ -25,6 +25,12 @@ MIN_SAMPLE = 20
 # Missing or quarantined bars indicate an archive gap. Observed zero-volume stock bars are
 # present but unusable, so guard each cause separately; a broad zero-volume issue is still unsafe.
 MAX_UNAVAILABLE_SHARE = .05
+# Thinly traded US listings report zero-volume sessions every day (about 70-90 of ~5,300 archive
+# symbols), so 7-8% of US signals have at least one zero-volume session in their 20-session
+# window. That steady level is reported and left out of outcomes; only a broader share, which
+# points at a data-source problem rather than illiquid listings, keeps the previous report.
+ZERO_VOLUME_WARN_SHARE = .05
+MAX_ZERO_VOLUME_SHARE = .15
 ZERO_VOLUME = object()
 NAME = re.compile(r"(TW|US)-(\d{4}-\d{2}-\d{2})-(ambush-v1|daily-scan-v1)\.json")
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.^=-]{0,31}")
@@ -292,8 +298,11 @@ def build(root, archive):
         archive_evaluated = evaluated - zero_volume_only
         require(archive_missing <= MAX_UNAVAILABLE_SHARE * archive_evaluated, LABEL,
                 f"{detail} ({archive_missing}/{archive_evaluated} archive gaps over {MAX_UNAVAILABLE_SHARE:.0%})")
-        require(zero_volume_only <= MAX_UNAVAILABLE_SHARE * evaluated, LABEL,
-                f"{detail} (zero-volume-only signals over {MAX_UNAVAILABLE_SHARE:.0%})")
+        require(zero_volume_only <= MAX_ZERO_VOLUME_SHARE * evaluated, LABEL,
+                f"{detail} (zero-volume-only signals over {MAX_ZERO_VOLUME_SHARE:.0%})")
+        if zero_volume_only > ZERO_VOLUME_WARN_SHARE * evaluated:
+            print(f"::warning::{LABEL}: {detail} (zero-volume-only signals over "
+                  f"{ZERO_VOLUME_WARN_SHARE:.0%}, below the {MAX_ZERO_VOLUME_SHARE:.0%} limit; left out of outcomes)")
         markets[market] = {"observedThrough": through, "asOf": anchor, "benchmark": benchmark, "signals": types}
     require(bool(markets) and set(previous.get("markets", {})) <= set(markets), LABEL, "market coverage lost")
     document = {"version": 1, "generatedAt": datetime.now(timezone.utc).isoformat(), "minSample": MIN_SAMPLE,

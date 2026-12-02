@@ -150,12 +150,23 @@ class SignalOutcomesTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "archive gaps over 5%"):
                 so.build(root, archive)
             self.assertEqual(old, output.read_bytes())
-            # A systemic zero-volume anomaly also keeps the previous report.
+            # The steady level of thinly traded listings (here 3/22, between 5% and 15%)
+            # is reported with a warning and left out of outcomes; the report updates.
             dump(archive / so.LOG, {"version": 1, "quarantined": [], "events": []})
             msft.write_text(complete_msft)
             path = archive / "us/AAPL/2026.csv"
             path.write_text(zero.read_text())
-            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "zero-volume-only signals over 5%"):
+            with redirect_stdout(io.StringIO()) as stdout:
+                result = so.build(root, archive)
+            self.assertIn("3/22 signals unavailable: 0 missing or quarantined, 3 zero-volume only", stdout.getvalue())
+            self.assertIn("::warning::signal outcomes", stdout.getvalue())
+            window = result["markets"]["US"]["signals"]["ambush-v1"]["windows"]["3"]
+            self.assertEqual((window["samples"], window["unavailable"]), (19, 2))
+            old = output.read_bytes()
+            # A systemic zero-volume anomaly (over 15%) still keeps the previous report.
+            for symbol in ("S01", "S02", "S03"):
+                (archive / "us" / symbol / "2026.csv").write_text(zero.read_text())
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "zero-volume-only signals over 15%"):
                 so.build(root, archive)
             self.assertEqual(old, output.read_bytes())
             (ledger / name).unlink()
