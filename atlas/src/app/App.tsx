@@ -333,6 +333,10 @@ export function App({
   const market = getMarketProfile(symbol);
   const asset = worldAssetFor(symbol);
   const isIndex = symbol.startsWith('^');
+  const maReturnKey = `${symbol}:${tf}:${providerId}`;
+  const [maReturnContexts, setMaReturnContexts] = useState<ReadonlySet<string>>(() => new Set());
+  const showMaReturnControl = !isIndexSymbol(symbol) && !asset;
+  const showMaReturns = showMaReturnControl && maReturnContexts.has(maReturnKey);
   // Indices and simulated data have no 價量／研究 views; the chart stays the only view there.
   const stockViews = !!onViewChange && !isIndex && providerId !== 'demo';
   const stockView: StockView = stockViews ? view : 'chart';
@@ -397,6 +401,7 @@ export function App({
   const hostRef = useRef<HTMLDivElement>(null),
     headerRef = useRef<HTMLDivElement>(null),
     legendRef = useRef<HTMLDivElement>(null),
+    maReturnReadoutRef = useRef<HTMLDivElement>(null),
     engine = useRef<ChartEngine | null>(null),
     importRef = useRef<HTMLInputElement>(null),
     drawingLauncherRef = useRef<HTMLButtonElement>(null);
@@ -749,6 +754,17 @@ export function App({
     );
   }, [s.drawings, s.indicators, s.preferences.magnet, s.preferences.legacyVolume, s.preferences.volumeOverrides, tf, tool]);
   useEffect(() => {
+    const chart = engine.current;
+    if (!chart) return;
+    chart.setMaReturnOverlay(showMaReturns ? maReturnReadoutRef.current : null);
+    if (!showMaReturns) return;
+    let live = true;
+    void marketCalendar.ensure(Date.now()).then(() => {
+      if (live && engine.current === chart) chart.refreshMaReturnCoverage();
+    });
+    return () => { live = false; };
+  }, [state.ready, showMaReturns, maReturnKey]);
+  useEffect(() => {
     if (!active) return;
     const keyboard = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -992,6 +1008,15 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
+      maReturnOverlay={showMaReturnControl ? {
+        enabled: showMaReturns,
+        onToggle: () => setMaReturnContexts(current => {
+          const next = new Set(current);
+          if (next.has(maReturnKey)) next.delete(maReturnKey);
+          else next.add(maReturnKey);
+          return next;
+        }),
+      } : undefined}
     />
   );
   const drawingPanel = (
@@ -1714,6 +1739,11 @@ export function App({
                   <Settings2 size={16} />
                 </IconButton>
               </div>
+              {showMaReturnControl && (
+                <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"
+                  data-testid="ma-return-readout" role="region" aria-label="均線穿越後收回距離明細"
+                  tabIndex={0} aria-live="off" />
+              )}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
               {(loading || !state.ready) && (
                 <div className="chart-loading">
