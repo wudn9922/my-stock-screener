@@ -1026,3 +1026,48 @@ test('Taiwan monthly revenue chart preserves gaps and reuses financial time cont
   await expect(axis).toContainText('12 月');
   await expect(card.getByRole('group', { name: '月營收與年增率', exact: true })).toBeVisible();
 });
+
+test('conservative PE shows exact filing risk and separate US-only mechanical stress', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
+  const baseline = { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31', currency: 'USD',
+    shareBasis: 'us-reported', adrRatio: null };
+  const segment = { url: 'https://www.sec.gov/Archives/edgar/test.htm', date: '2026-02-05', periodEnd: '2025-12-31',
+    metric: 'operating-income', excerpt: 'Hardware: reported operating income share of 40%', maxRatio: 0.4 };
+  const risk = 'Loss of key customers could materially reduce demand for our products.';
+  const generatedAt = '2026-11-27T00:00:00Z';
+  await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: {
+    version: 1, promptVersion: 2, symbol: 'AAPL', generatedAt, baseline, scenarioEps: 7, affectedEarningsRatio: 0.3,
+    concern: '公司揭露的可能性，不代表風險已發生。', evidence: '引用公開財報已知分部與風險。', confidence: 'low',
+    provider: 'groq-qwen', model: 'mock', news: [], riskEvidence: risk, segment,
+  } }));
+  let stressRequests = 0;
+  await page.route('**/report/conservative-pe-stress.json', route => {
+    stressRequests++;
+    return route.fulfill({ json: { version: 1, generatedAt, haircut: 0.3, rows: {
+      AAPL: { baseline, stressRatio: 0.12, stressEps: 8.8,
+        segment: { name: 'Hardware', metric: segment.metric, excerpt: segment.excerpt,
+          ratio: 0.4, url: segment.url, date: segment.date, periodEnd: segment.periodEnd } },
+    } } });
+  });
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const card = page.locator('[data-group="conservative-pe"]');
+  await openFold(card);
+  const scenario = card.getByRole('region', { name: '市場擔憂情境' });
+  await expect(scenario.getByText(`引用的風險因素：${risk}`, { exact: true })).toBeVisible();
+  await expect(scenario).toContainText('信心：低');
+  await expect(scenario.getByText('新聞來源（標題）')).toHaveCount(0);
+  const stress = card.locator('[aria-label="機械壓力測試"]');
+  await expect(stress).toContainText('機械壓力測試（非 AI、非預測）：最大部門利潤減少 30%');
+  const close = yahooChart('AAPL', '1d').chart.result[0]!.meta.regularMarketPrice;
+  await expect(stress).toContainText(`壓力本益比 ${(close / 8.8).toLocaleString('zh-TW', { maximumFractionDigits: 4 })} 倍`);
+  await expect(stress.getByRole('link', { name: 'Hardware（40%）' })).toBeVisible();
+  await expect(scenario.locator('[aria-label="機械壓力測試"]')).toHaveCount(0);
+  expect(stressRequests).toBe(1);
+  await page.goto('./?page=financials&symbol=2330.TW&p=a');
+  await openFold(card);
+  await expect(card).toContainText('市場擔憂情境');
+  await expect(stress).toHaveCount(0);
+  expect(stressRequests).toBe(1);
+});
