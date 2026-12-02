@@ -1715,7 +1715,6 @@ export function App({
                   <Settings2 size={16} />
                 </IconButton>
               </div>
-              <div className="chart-host" ref={hostRef} data-testid="chart" />
               {active && providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol) &&
                 loadedContext.current === `${symbol}:${tf}:${providerId}` && result && engine.current && (
                   <Suspense fallback={null}>
@@ -1723,6 +1722,7 @@ export function App({
                       chart={engine.current.chart} colors={colorConvention} />
                   </Suspense>
                 )}
+              <div className="chart-host" ref={hostRef} data-testid="chart" />
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />
