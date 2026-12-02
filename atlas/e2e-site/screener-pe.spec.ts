@@ -270,7 +270,7 @@ for (const source of valuationCases) {
       // Genuine zero uses a valid file and a bound below every known value.
       await page.getByRole('button', { name: /篩選條件/ }).click();
       const sheet = page.getByRole('dialog', { name: '篩選條件' });
-      await sheet.getByRole('navigation', { name: '篩選分類' }).getByRole('button', { name: '基本面', exact: true }).click();
+      await sheet.getByRole('navigation', { name: '篩選分類' }).getByRole('button', { name: /^基本面(?:\s+\d+)?$/ }).click();
       await sheet.getByRole('region', { name: source.region, exact: true }).getByRole('textbox', { name: source.upper, exact: true }).fill('1');
       await sheet.getByRole('button', { name: '套用（0 檔）', exact: true }).click();
       await expect(page.locator('.result-count')).toHaveText('0 / 6 檔');
