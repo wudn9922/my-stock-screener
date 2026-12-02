@@ -78,8 +78,9 @@ export async function getScreenerPeFigures(
   items: readonly { symbol: string; close: number | null }[],
   market: 'TW' | 'US',
   provider: ValuationProvider = valuationProvider(),
+  retryFailed = false,
 ): Promise<ScreenerPeFigures | null> {
-  if (!await provider.loadFile(market)) return null;
+  if (!await provider.loadFile(market, retryFailed)) return null;
   const source = provider.getValuation.bind(provider);
   return Object.fromEntries(await Promise.all(items.map(async item => [item.symbol, await getPeFigures(item.symbol, item.close, source)])));
 }

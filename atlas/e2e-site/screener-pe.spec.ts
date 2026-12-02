@@ -152,3 +152,171 @@ test('a delayed US valuation never leaks into Taiwan results after switching mar
     expect(new URL(page.url()).searchParams.get('f')).toBe('pe::10');
   } finally { release(); }
 });
+
+const valuationCases = [
+  { token: 'pe::20', path: 'us.json', region: '本益比', preset: '≤20 倍', upper: '本益比上限（倍）',
+    pending: '本益比載入中…', error: '本益比資料無法取得', loadingTitle: '載入本益比資料…',
+    errorTitle: '本益比資料尚未產生或暫時無法取得', chip: '本益比' },
+  { token: 'per::30', path: 'pe-river-us.json', region: '本益比河流分位', preset: '低於 P30', upper: '河流分位上限',
+    pending: '河流分位載入中…', error: '河流分位資料無法取得', loadingTitle: '載入本益比河流資料…',
+    errorTitle: '本益比河流資料尚未產生或暫時無法取得', chip: '河流分位' },
+] as const;
+
+function deferredResponse() {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  return { pending, release };
+}
+
+async function valuationFailsafeFixture(page: Page, source: typeof valuationCases[number]) {
+  await mockDeviceAccount(page);
+  const data = fixture('US');
+  await setup(page, data);
+  const river = { version: 1, market: 'US', generatedAt: '2026-11-07T00:00:00Z',
+    priceThrough: data.report.reportDate, basis: 'test',
+    items: Object.fromEntries(data.symbols.flatMap((symbol, index) =>
+      index === 4 ? [] : [[symbol, [[5, 25, 50, 80, 0, 15][index], 0]]])) };
+  await page.route('**/atlas/valuation/pe-river-us.json', route => route.fulfill({ json: river }));
+  const first = deferredResponse(), retry = deferredResponse();
+  let phase: 'first' | 'error' | 'retry' | 'valid' = 'first';
+  await page.route(`**/atlas/valuation/${source.path}`, async route => {
+    const current = phase;
+    if (current === 'first') await first.pending;
+    if (current === 'retry') await retry.pending;
+    if (current === 'first' || current === 'error') return route.fulfill({ status: 404, body: '' });
+    return route.fulfill({ json: source.token.startsWith('pe:') ? data.valuation : river });
+  });
+  return {
+    url: `./?page=screener&group=${data.group.key}`,
+    fail: () => { phase = 'error'; first.release(); },
+    startRetry: () => { phase = 'retry'; },
+    recover: () => { phase = 'valid'; retry.release(); },
+    releaseAll: () => { first.release(); retry.release(); },
+  };
+}
+
+const saveButton = (page: Page) => page.getByRole('button', { name: '存成自選清單', exact: true, includeHidden: true });
+const csvButton = (page: Page) => page.getByRole('button', { name: '匯出 CSV', exact: true, includeHidden: true });
+const saveSubmit = (page: Page) => page.getByRole('button', { name: '儲存並追蹤清單', includeHidden: true });
+const chartToggle = (page: Page) => page.locator('.screener-page .screener-chart-toggle');
+
+async function expectValuationActionsBlocked(page: Page) {
+  await expect(saveButton(page)).toBeDisabled();
+  await expect(csvButton(page)).toBeDisabled();
+  await expect(saveSubmit(page)).toHaveCount(0);
+  await expect(chartToggle(page)).toHaveCount(0);
+}
+
+async function expectValuationActionsReady(page: Page) {
+  await expect(saveButton(page)).toBeEnabled();
+  await expect(csvButton(page)).toBeEnabled();
+  await expect(chartToggle(page)).toBeVisible();
+}
+
+async function expectAppliedValuationBlocked(page: Page, status: string, title: string) {
+  await expect(page.locator('.result-count')).toHaveText(status);
+  const chips = page.getByRole('group', { name: '已套用的篩選條件' });
+  await expect(chips.locator('.active-filters-count')).toHaveText('估值條件尚未驗證');
+  await expect(chips).not.toContainText('符合 0');
+  await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
+  await expect(page.locator('.screener-row')).toHaveCount(0);
+  await expect(page.locator('.screener-charts')).toHaveCount(0);
+  await expectValuationActionsBlocked(page);
+}
+
+/** Simulate same-page history navigation, without remounting an already-open form. */
+async function applyValuationUrl(page: Page, token: string) {
+  await page.evaluate(f => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('f', f);
+    window.history.pushState(null, '', url);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, token);
+}
+
+for (const source of valuationCases) {
+  test(`[VALUATION-FAILSAFE] ${source.token}: applied pending, 404, removal, retry and verified zero`, async ({ page }) => {
+    const data = await valuationFailsafeFixture(page, source);
+    try {
+      await page.goto(data.url);
+      await expect(page.locator('.screener-row')).toHaveCount(6);
+      await saveButton(page).click();
+      await expect(saveSubmit(page)).toBeVisible();
+      await chartToggle(page).click();
+      await expect(page.locator('.screener-charts')).toBeVisible();
+      await applyValuationUrl(page, source.token);
+      await expectAppliedValuationBlocked(page, source.pending, source.loadingTitle);
+      data.fail();
+      await expectAppliedValuationBlocked(page, source.error, source.errorTitle);
+
+      await page.getByRole('button', { name: new RegExp('移除條件：' + source.chip) }).click();
+      await expect(page.locator('.screener-row')).toHaveCount(6);
+      await expectValuationActionsReady(page);
+      await expect(saveSubmit(page)).toBeVisible();
+
+      await applyValuationUrl(page, source.token);
+      await expectAppliedValuationBlocked(page, source.error, source.errorTitle);
+      data.startRetry();
+      await page.locator('.screener-body .page-state.error').getByRole('button', { name: '重新載入', exact: true }).click();
+      await expectAppliedValuationBlocked(page, source.pending, source.loadingTitle);
+      data.recover();
+      await expect(page.locator('.screener-row')).toHaveCount(3);
+      await expect(page.locator('.result-count')).toHaveText('3 / 6 檔');
+      await expect(page.locator('.active-filters-count')).toHaveText('符合 3 / 6');
+      await expectValuationActionsReady(page);
+      await expect(chartToggle(page)).not.toContainText('返回股票清單');
+      await expect(saveSubmit(page)).toBeVisible();
+
+      // Genuine zero uses a valid file and a bound below every known value.
+      await page.getByRole('button', { name: /篩選條件/ }).click();
+      const sheet = page.getByRole('dialog', { name: '篩選條件' });
+      await sheet.getByRole('navigation', { name: '篩選分類' }).getByRole('button', { name: '基本面', exact: true }).click();
+      await sheet.getByRole('region', { name: source.region, exact: true }).getByRole('textbox', { name: source.upper, exact: true }).fill('1');
+      await sheet.getByRole('button', { name: '套用（0 檔）', exact: true }).click();
+      await expect(page.locator('.result-count')).toHaveText('0 / 6 檔');
+      await expect(page.locator('.active-filters-count')).toHaveText('符合 0 / 6');
+      await expect(page.locator('.list-empty')).toContainText('沒有符合篩選條件的股票');
+      await expect(saveButton(page)).toBeEnabled();
+      await expect(csvButton(page)).toBeDisabled();
+      await expect(chartToggle(page)).toHaveCount(0);
+    } finally { data.releaseAll(); }
+  });
+
+  test(`[VALUATION-FAILSAFE] ${source.token}: draft never previews false zero and retries without losing the draft`, async ({ page }) => {
+    const data = await valuationFailsafeFixture(page, source);
+    try {
+      await page.goto(data.url);
+      await expect(page.locator('.screener-row')).toHaveCount(6);
+      await saveButton(page).click();
+      await expect(saveSubmit(page)).toBeVisible();
+      await page.getByRole('button', { name: '篩選條件', exact: true }).click();
+      const sheet = page.getByRole('dialog', { name: '篩選條件' });
+      await sheet.getByRole('navigation', { name: '篩選分類' }).getByRole('button', { name: '基本面', exact: true }).click();
+      const region = sheet.getByRole('region', { name: source.region, exact: true });
+      await region.getByRole('button', { name: source.preset, exact: true }).click();
+      await expect(sheet.getByRole('button', { name: `套用（${source.pending}）`, exact: true })).toBeDisabled();
+      await expect(sheet.getByRole('button', { name: '套用（0 檔）', exact: true })).toHaveCount(0);
+      await expectValuationActionsBlocked(page);
+      await expect(page.locator('.screener-row')).toHaveCount(6); // The draft does not change the applied list.
+      data.fail();
+      await expect(sheet.getByRole('button', { name: `套用（${source.error}）`, exact: true })).toBeDisabled();
+      await expectValuationActionsBlocked(page);
+      await region.getByRole('button', { name: '不限', exact: true }).click();
+      await expect(sheet.getByRole('button', { name: '套用（6 檔）', exact: true })).toBeEnabled();
+      await region.getByRole('button', { name: source.preset, exact: true }).click();
+      await expect(sheet.getByRole('button', { name: `套用（${source.error}）`, exact: true })).toBeDisabled();
+
+      data.startRetry();
+      await region.getByRole('button', { name: '重新載入', exact: true }).click();
+      await expect(sheet.getByRole('button', { name: `套用（${source.pending}）`, exact: true })).toBeDisabled();
+      data.recover();
+      await expect(sheet.getByRole('button', { name: '套用（3 檔）', exact: true })).toBeEnabled();
+      await expect(region.getByRole('button', { name: source.preset, exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await sheet.getByRole('button', { name: '套用（3 檔）', exact: true }).click();
+      await expect(page.locator('.screener-row')).toHaveCount(3);
+      await expectValuationActionsReady(page);
+      await expect(saveSubmit(page)).toBeVisible();
+      expect(new URL(page.url()).searchParams.get('f')).toBe(source.token);
+    } finally { data.releaseAll(); }
+  });
+}
