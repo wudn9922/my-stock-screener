@@ -36,7 +36,8 @@ export function maReturnExcursions(
       // The return bar is also the entry of the next opposite-side run.
       open = { startTime: bar.time, peakTime: bar.time, distance };
     } else if (open && Math.abs(distance) > Math.abs(open.distance)) {
-      open = { ...open, peakTime: bar.time, distance };
+      open.peakTime = bar.time;
+      open.distance = distance;
     }
     side = nextSide;
   }

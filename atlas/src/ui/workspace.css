@@ -2494,46 +2494,32 @@
   padding: 0 12px;
 }
 
-/* Optional individual-stock MA excursion readout, outside the plot and toolbar. */
-.ma-return-controls {
-  flex: 0 0 auto;
-  min-width: 0;
-  max-width: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
+/* The toggle lives in the existing Indicators panel, never in the chart's flow.
+   Only an enabled overlay adds a readout; the disabled chart keeps its original height. */
+.ma-return-panel-control .ma-return-toggle {
+  width: 100%;
+  min-height: 44px;
   padding: 0 8px;
-  background: #14161b;
-  color: #a4aec3;
-  font-size: 12px;
 }
-.ma-return-controls .ma-return-toggle {
-  flex: 0 0 auto;
-  min-height: 32px;
-  padding: 0 8px;
-  white-space: nowrap;
-}
-.ma-return-controls .ma-return-toggle[aria-pressed='true'] {
+.ma-return-panel-control .ma-return-toggle[aria-pressed='true'] {
   color: #f0b35b;
   border-color: #f0b35b;
 }
-.ma-return-help {
-  flex: 1 1 180px;
-  min-width: 0;
+.ma-return-panel-control .ma-return-help {
+  margin: 4px 0 8px;
   overflow-wrap: anywhere;
 }
 .ma-return-readout {
-  flex: 1 1 100%;
+  flex: 0 0 auto;
   min-width: 0;
+  max-width: 100%;
+  background: #14161b;
+  color: #a4aec3;
   font-size: 12px;
   overflow-wrap: anywhere;
   max-height: 4.5em;
   overflow-y: auto;
   line-height: 1.5;
-  padding-bottom: 4px;
+  padding: 0 8px 4px;
 }
 .ma-return-readout[hidden] { display: none; }
-@media (pointer: coarse) {
-  .ma-return-controls .ma-return-toggle { min-height: 44px; }
-}

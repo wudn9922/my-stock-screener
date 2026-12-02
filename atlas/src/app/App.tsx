@@ -1008,6 +1008,15 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
+      maReturnOverlay={showMaReturnControl ? {
+        enabled: showMaReturns,
+        onToggle: () => setMaReturnContexts(current => {
+          const next = new Set(current);
+          if (next.has(maReturnKey)) next.delete(maReturnKey);
+          else next.add(maReturnKey);
+          return next;
+        }),
+      } : undefined}
     />
   );
   const drawingPanel = (
@@ -1731,19 +1740,9 @@ export function App({
                 </IconButton>
               </div>
               {showMaReturnControl && (
-                <div className="ma-return-controls">
-                  <button type="button" className="ghost-button ma-return-toggle"
-                    data-testid="ma-return-toggle" aria-pressed={showMaReturns}
-                    onClick={() => setMaReturnContexts(current => {
-                      const next = new Set(current);
-                      if (next.has(maReturnKey)) next.delete(maReturnKey);
-                      else next.add(maReturnKey);
-                      return next;
-                    })}>穿越後收回距離</button>
-                  {showMaReturns && <span className="ma-return-help">已收盤 K 棒回原側才標記；非交易訊號。</span>}
-                  <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"
-                    data-testid="ma-return-readout" aria-live="off" />
-                </div>
+                <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"
+                  data-testid="ma-return-readout" role="region" aria-label="均線穿越後收回距離明細"
+                  tabIndex={0} aria-live="off" />
               )}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
               {(loading || !state.ready) && (

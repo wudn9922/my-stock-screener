@@ -156,18 +156,26 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await expect(ohlc).toContainText('O ');
   const toggle = page.getByTestId('ma-return-toggle');
   const readout = page.getByTestId('ma-return-readout');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect(readout).toBeHidden();
+  await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
   await openPanel(page, 'indicators');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toHaveAccessibleName('穿越後收回距離');
+  await expect(toggle).toHaveAccessibleDescription('已收盤 K 棒回原側才標記；非交易訊號。');
   const add = page.getByRole('button', { name: '新增 SMA', exact: true });
   for (const period of ['2', '3']) {
     await page.getByLabel('SMA 週期', { exact: true }).fill(period);
     await add.click();
   }
   await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 2', 'SMA 3']);
+  const activate = async () => {
+    await toggle.scrollIntoViewIfNeeded();
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    if (isMobile) await toggle.tap(); else await toggle.click();
+  };
+  await activate();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await closePanel(page);
-  await expect(toggle).toBeInViewport({ ratio: 1 });
-  if (isMobile) await toggle.tap(); else await toggle.click();
   await expect(readout).toContainText(/已完成 [1-9]\d* 次穿越後收回/);
 
   // Inspect real price-pane bars, not an injected readout or a simulated application callback.
@@ -189,17 +197,26 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
   await page.getByRole('button', { name: '週期 1W', exact: true }).click();
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect(readout).toBeHidden();
   await expect(ohlc).toContainText('O ');
-  await toggle.click();
+  await openPanel(page, 'indicators');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await activate();
+  await closePanel(page);
   await expect(readout).toContainText('已完成 0 次');
   await searchSymbol(page, 'NVDA');
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await expect(ohlc).toContainText('O ');
-  await toggle.click();
-  await expect(readout).toContainText('已完成 0 次');
-  await toggle.click();
   await expect(readout).toBeHidden();
+  await expect(ohlc).toContainText('O ');
+  await openPanel(page, 'indicators');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await activate();
+  await closePanel(page);
+  await expect(readout).toContainText('已完成 0 次');
+  await openPanel(page, 'indicators');
+  await activate();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await closePanel(page);
+  await expect(readout).toBeHidden();
+  await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
 });
