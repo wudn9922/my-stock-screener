@@ -142,12 +142,12 @@ class ScenarioTests(unittest.TestCase):
             session = Mock()
             session.post.return_value = model_answer("gemini", raw)
             with self.assertRaises(m.Invalid):
-                self.provider(session).analyze(PUBLIC, NEWS, SEGMENTS)
+                self.provider(session, {"GEMINI_API_KEY": "fake"}).analyze(PUBLIC, NEWS, SEGMENTS)
             session.post.assert_called_once()
         session = Mock()
         session.post.return_value = response(payload={"candidates": [{"finishReason": "STOP",
             "content": {"parts": [{"text": "private reasoning", "thought": True}, {"text": json.dumps(ANSWER)}]}}]})
-        result = self.provider(session).analyze(PUBLIC, NEWS, SEGMENTS)
+        result = self.provider(session, {"GEMINI_API_KEY": "fake"}).analyze(PUBLIC, NEWS, SEGMENTS)
         self.assertEqual(result["affectedEarningsRatio"], 0.3)
         self.assertNotIn("private reasoning", json.dumps(result))
         self.assertEqual(session.post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"]["includeThoughts"], False)
@@ -187,7 +187,7 @@ class ScenarioTests(unittest.TestCase):
             next_day = NOW + dt.timedelta(days=1)
             self.assertEqual(m.budget_state(path, next_day)["used"], 0)
             state = m.empty_budget(NOW + dt.timedelta(hours=23))
-            row = m.load_providers()[0]
+            row = configured("gemini-hydrogen")[0]  # Pacific quota window
             m.reserve_provider(state, row, NOW + dt.timedelta(hours=23), "public", Mock())
             m.write_json(path, state)
             next_state = m.budget_state(path, next_day)
@@ -215,7 +215,7 @@ class ScenarioTests(unittest.TestCase):
             state["attempted"]["NEW"] = state["day"]
             state["used"] = 29
             self.assertEqual([p["symbol"] for p in m.plan_reports(selected, state, 30, output, NOW)], ["CHANGE"])
-            state["used"] = 30
+            state["used"] = m.DAILY_LIMIT
             self.assertEqual(m.plan_reports(selected, state, 100, output, NOW), [])
 
     def test_us_first_within_same_priority(self):
@@ -248,10 +248,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_probe_uses_identical_prompt_and_no_publisher(self):
         session = Mock()
-        session.post.side_effect = [model_answer("gemini", json.dumps(ANSWER)),
-                                    model_answer("gemini", json.dumps(ANSWER)),
-                                    model_answer("groq", json.dumps(ANSWER)),
-                                    model_answer("groq", json.dumps(ANSWER))]
+        session.post.side_effect = [model_answer(row["type"], json.dumps(ANSWER)) for row in m.load_providers()]
         provider = self.provider(session)
         sec = Mock()
         sec.company_name.return_value = PUBLIC["companyName"]
@@ -409,7 +406,7 @@ class ScenarioTests(unittest.TestCase):
         def post(*args, **kwargs):
             self.assertEqual(publish.call_count, session.post.call_count * 2 - 1)
             self.assertEqual(provider.state["providers"][key], 1)
-            self.assertEqual(kwargs["timeout"], 90)
+            self.assertEqual(kwargs["timeout"], 60)
             return next(outcomes)
 
         session.post.side_effect = post
@@ -477,7 +474,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_timeout_config_and_reasoning_output(self):
         config = m.load_providers()
-        for row, timeout in zip(config, (90, 180, 180, 180)):
+        for row, timeout in zip(config, (180, 60, 180, 180)):
             session = Mock()
             raw = json.dumps(ANSWER)
             if row["type"] == "gemini":
@@ -540,7 +537,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_config_validation_and_news_pacing(self):
         config = m.load_providers()
-        self.assertEqual([r["id"] for r in config], ["gemini-hydrogen", "groq-qwen", "cloudflare-qwen", "gemini-flash"])
+        self.assertEqual([r["id"] for r in config], ["groq-qwen", "gemini-hydrogen", "cloudflare-qwen", "gemini-flash"])
         with TemporaryDirectory() as directory:
             path = Path(directory) / "providers.json"
             m.write_json(path, [dict(config[0], base_url="https://unreviewed.example")])

@@ -46,6 +46,21 @@ describe('scenario PE', () => {
     expect(scenarioPe(price, narrative, narrative.baseline, current)).toBeNull();
   });
 
+  it('hides legacy filing-only estimates above half the cited segment ceiling', () => {
+    const filing = { ...sample, promptVersion: 2, news: [], confidence: 'low', riskEvidence: 'The issuer identified a downside risk.' };
+    expect(scenarioSchema.safeParse(filing).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...filing, scenarioEps: 8, affectedEarningsRatio: 0.2 }).success).toBe(true);
+    // CCS had no cited news and its 43.45% estimate nearly equaled the entire segment ceiling.
+    expect(scenarioSchema.safeParse({
+      ...filing, symbol: 'CCS', scenarioEps: 10 * (1 - 0.4345), affectedEarningsRatio: 0.4345,
+      segment: { ...sample.segment, metric: 'pre-tax-income', maxRatio: 0.43452564656502685 },
+    }).success).toBe(false);
+    const sole = { ...filing, segment: { ...sample.segment, maxRatio: 1 } };
+    expect(scenarioSchema.safeParse({ ...sole, scenarioEps: 5, affectedEarningsRatio: 0.5 }).success).toBe(true);
+    expect(scenarioSchema.safeParse({ ...sole, scenarioEps: 4.99, affectedEarningsRatio: 0.501 }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...sample, scenarioEps: 6, affectedEarningsRatio: 0.4 }).success).toBe(true);
+  });
+
   it('withholds valuation for stale reports and changed periods, EPS or shares', () => {
     const data = scenarioSchema.parse(sample);
     expect(scenarioSchema.safeParse({ ...sample, provider: 'cloudflare-qwen', model: '@cf/qwen/qwen3.8-27b' }).success).toBe(true);
