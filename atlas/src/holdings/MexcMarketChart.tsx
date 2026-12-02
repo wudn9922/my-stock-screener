@@ -36,7 +36,7 @@ function Candles({ bars, label, quote }: { bars: Bar[]; label: string; quote: st
       handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: false },
     });
     const series = chart.addSeries(CandlestickSeries, {
-      priceFormat: { type: 'custom', base: displayPriceBase(bars), formatter: (value) => numberFormat.format(value) },
+      priceFormat: { type: 'custom', base: displayPriceBase(bars), formatter: (value: number) => numberFormat.format(value) },
     });
     series.setData(bars.map(({ time, open, high, low, close }) => ({ time: time as UTCTimestamp, open, high, low, close })));
     chart.timeScale().fitContent();
