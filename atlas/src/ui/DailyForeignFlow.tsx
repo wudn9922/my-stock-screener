@@ -1,13 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type MouseEventParams, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
-import type { Bar, Timeframe } from '../market-data/MarketDataProvider';
+import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
-import './foreignFlow.css';
 
-type Props = { symbol: string; timeframe: Timeframe; bars: Bar[]; chart: IChartApi; colors: ColorConvention };
+type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention };
 const source = 'https://data.gov.tw/dataset/11856';
 const signed = new Intl.NumberFormat('zh-TW', { signDisplay: 'exceptZero' });
 
@@ -21,7 +20,7 @@ function dailyFlow(bars: Bar[], rows: Institutions['rows'], symbol: string) {
   });
 }
 
-function DailyFlow({ symbol, bars, chart, colors }: Props) {
+export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props) {
   const [data, setData] = useState<Institutions>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -93,13 +92,4 @@ function DailyFlow({ symbol, bars, chart, colors }: Props) {
         <small>{available[0]!.date} 至 {available.at(-1)!.date} · {available.length} 日{data.status !== 'ok' && ' · 沿用快照'}</small>
       </> : <span>目前 K 線區間無資料</span>}
   </>;
-}
-
-export default function ForeignFlow(props: Props) {
-  return <section aria-label="外資買賣超" className="foreign-flow">
-    {props.symbol.endsWith('.TW') ? <>
-      <span>上市外資買賣超 · 公開顯示授權待確認</span>
-      <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
-    </> : props.timeframe !== '1D' ? <span>外資買賣超僅提供日線</span> : <DailyFlow {...props} />}
-  </section>;
 }

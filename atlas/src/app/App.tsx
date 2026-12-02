@@ -109,6 +109,7 @@ import { worldAssetFor } from '../market-data/worldAssets';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
+import '../ui/foreignFlow.css';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
 import { ListPicker } from '../ui/ListPicker';
@@ -116,7 +117,7 @@ import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
-const ForeignFlow = lazy(() => import('../ui/ForeignFlow'));
+const DailyForeignFlow = lazy(() => import('../ui/DailyForeignFlow'));
 const StockResearch = lazy(() => import('../ui/research/StockResearch'));
 const RelativeStrengthPanel = lazy(() => import('../ui/RelativeStrengthPanel').then(module => ({ default: module.RelativeStrengthPanel })));
 type DockTab = 'watchlist' | Panel;
@@ -1715,13 +1716,20 @@ export function App({
                   <Settings2 size={16} />
                 </IconButton>
               </div>
-              {active && providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol) &&
-                loadedContext.current === `${symbol}:${tf}:${providerId}` && result && engine.current && (
-                  <Suspense fallback={null}>
-                    <ForeignFlow key={symbol} symbol={symbol} timeframe={tf} bars={result.bars}
-                      chart={engine.current.chart} colors={colorConvention} />
-                  </Suspense>
-                )}
+              {active && providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol) && (
+                <section aria-label="外資買賣超" className="foreign-flow">
+                  {symbol.endsWith('.TW') ? <>
+                    <span>上市外資買賣超 · 公開顯示授權待確認</span>
+                    <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
+                  </> : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
+                    : loadedContext.current === `${symbol}:${tf}:${providerId}` && result && engine.current
+                      ? <Suspense fallback={<span>載入外資買賣超…</span>}>
+                          <DailyForeignFlow key={symbol} symbol={symbol} bars={result.bars}
+                            chart={engine.current.chart} colors={colorConvention} />
+                        </Suspense>
+                      : <span>外資買賣超 · 等待日 K 線</span>}
+                </section>
+              )}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
               {(loading || !state.ready) && (
                 <div className="chart-loading">
