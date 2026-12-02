@@ -29,6 +29,13 @@ class RiskTests(unittest.TestCase):
                 body += "<h2>Item 1B. Unresolved Staff Comments</h2></body></html>"
                 self.assertEqual(m.risk_factors(body.encode()), ([RISK], None))
 
+    def test_dash_boundary_and_split_heading_from_public_filing_patterns(self):
+        body = ("<div>Item 1A—Risk Factors</div><div><b>Our third parties may be subject to incidents,</b></div>"
+                "<div><b>and operational breaches that harm results.</b></div>"
+                f"<div><b>{RISK}</b></div><div>Item 1B—Unresolved Staff Comments</div>"
+                "<div><b>Unrelated business information should not be quoted.</b></div>")
+        self.assertEqual(m.risk_factors(body), ([RISK], None))
+
     def test_risk_limits_and_failure_are_independent_of_segments(self):
         titles = [f"Our supplier number {i} could disrupt access to critical production inputs " + "x" * 150
                   for i in range(25)]

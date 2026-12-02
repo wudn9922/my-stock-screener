@@ -206,6 +206,7 @@ RISK_REASONS = frozenset({"risk-section-not-found", "risk-section-end-not-found"
                           "risk-heading-not-found", "risk-parse-error"})
 RISK_START = re.compile(r"^item\s*1a\.?\s*[-–—:]?\s*risk factors\.?$", re.I)
 RISK_END = re.compile(r"^item\s*(?:1b|1c|2|3|4|5|6|7a?|8|9a?)\b(?:\.|\s|$)", re.I)
+RISK_DASH_END = re.compile(r"^item\s*(?:1b|1c|2|3|4|5|6|7a?|8|9a?)\b\s*[-–—]", re.I)
 RISK_CATEGORY = re.compile(
     r"^(?:risk factors|general risks?|other risks?|business risks?|operational risks?|"
     r"financial risks?|market risks?|legal risks?|regulatory risks?|strategic risks?|"
@@ -288,11 +289,25 @@ def risk_factors(body):
             end = next((i for i in range(start, len(blocks))
                         if len(blocks[i][1]) <= 150 and RISK_END.match(blocks[i][1])), None)
             if end is None:
+                end = next((i for i in range(start, len(blocks))
+                            if len(blocks[i][1]) <= 150 and RISK_DASH_END.match(blocks[i][1])), None)
+            if end is None:
                 continue
             bounded = True
             found, seen, size = [], set(), 0
+            continuation = False
             for block, _ in blocks[start:end]:
                 title = _risk_prefix(block)
+                if not title:
+                    continue
+                if continuation and title[0].islower():
+                    continuation = title.endswith((",", "，"))
+                    continue
+                continuation = title.endswith((",", "，"))
+                if continuation:
+                    # Visible page/paragraph fragments may split a single heading.
+                    # Do not quote a dangling phrase as its complete heading.
+                    continue
                 if (not 5 <= len(title.split()) or not 1 <= len(title) <= RISK_MAX_ITEM_CHARS
                         or RISK_CATEGORY.fullmatch(title) and not RISK_ASSERTION.search(title)
                         or re.match(r"^item\s+\d", title, re.I) or title.casefold() in seen):
