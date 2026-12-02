@@ -130,7 +130,7 @@ def refresh(selected, ciks, path, client, current):
                     print(f"{symbol}: unchanged {row['accession']}", flush=True)
                     continue
                 body = client.get(row["url"])
-                result = pe.operating_segments(body, row["periodEnd"], company["baseline"]["currency"])
+                result = pe.operating_segments(body, row["periodEnd"], company["baseline"]["currency"], cik=cik)
                 row["parser"] = pe.SEGMENT_PARSER_VERSION
                 if result.facts:
                     row["metric"] = result.metric
@@ -163,7 +163,7 @@ def refresh(selected, ciks, path, client, current):
             path.parent.mkdir(parents=True, exist_ok=True)
             pe.write_json(path, dict(version=1, generatedAt=current.isoformat(), source=SOURCE, rows=rows))
     valid = [rows[symbol] for symbol in us if pe.valid_segment_row(rows.get(symbol))]
-    present = sum(bool(pe.segment_row_facts(row)) for row in valid)
+    present = sum(bool(pe.usable_segment_facts(row)) for row in valid)
     empty = len(valid) - present
     print(f"US eligible: {len(us)}; with facts: {present}; confirmed empty: {empty}; uncached: {len(us)-present-empty}", flush=True)
     reasons = Counter(row["reason"] for row in valid if row.get("parser") == pe.SEGMENT_PARSER_VERSION and "reason" in row)

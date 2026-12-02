@@ -685,6 +685,32 @@ class InputTests(unittest.TestCase):
             self.assertEqual(m.segment_coverage(companies, m.SecSegments(path), NOW.date()),
                              "US stocks attempted with usable segment data: 1/2")
 
+    def test_cached_rollup_cannot_be_cited_or_selected_for_stress(self):
+        generic_rollup = "Reportable Segments Total: 120 USD operating income; consolidated operating income 100 USD"
+        child = "Service Center: 80 USD operating income; consolidated operating income 100 USD"
+        named_parent = "Total Optum: 50 USD operating income; consolidated operating income 100 USD"
+        composite = "Retail And Foodservice Combined: 110 USD pre-tax income; consolidated pre-tax income 100 USD"
+        other_child = "Retail Segment: 78 USD pre-tax income; consolidated pre-tax income 100 USD"
+        base = cached_row(facts={generic_rollup: 1, child: .8, named_parent: .5})
+        alt = cached_row(cik=57515, parser=2, metric="pre-tax-income", facts={},
+                         alternativeFacts={composite: 1, other_child: .78},
+                         accession="0000057515-25-000026",
+                         url="https://www.sec.gov/Archives/edgar/data/57515/000005751525000026/test.htm")
+        with TemporaryDirectory() as directory, patch.object(requests.Session, "get", side_effect=AssertionError("network")):
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"TEST": base, "ALT": alt, "ONLY": cached_row(facts={generic_rollup: 1})})
+            sec = m.SecSegments(path)
+            evidence = sec.segments(PUBLIC, NOW.date())
+            self.assertEqual(evidence["facts"], {child: .8, named_parent: .5})
+            self.assertEqual(sec.row(PUBLIC)["facts"], base["facts"])
+            self.assertEqual(sec.segments(dict(PUBLIC, symbol="ALT"), NOW.date())["facts"], {other_child: .78})
+            self.assertIsNone(sec.segments(dict(PUBLIC, symbol="ONLY"), NOW.date()))
+            with self.assertRaisesRegex(m.ProviderInvalid, "segment"):
+                m.validate_answer(json.dumps(dict(ANSWER, segmentEvidence=generic_rollup)), NEWS, evidence)
+            stress = m.stress_report({"TEST": PUBLIC}, sec, NOW)["rows"]["TEST"]
+            self.assertEqual(stress["segment"]["excerpt"], child)
+            self.assertAlmostEqual(stress["stressRatio"], .24)
+
 
 def cached_row(**changes):
     row = dict(cik=320193, name="Apple Inc.", accession="0000320193-25-000026",
@@ -723,12 +749,24 @@ class SegmentParserTests(unittest.TestCase):
                 f'{value}</ix:nonFraction>')
 
     @staticmethod
-    def parse(*parts):
+    def parse(*parts, cik=None):
         document = ('<html xmlns:test="https://example.com/xbrl">'
                     '<xbrli:unit id="u"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>'
                     '<xbrli:unit id="c"><xbrli:measure>test:segment</xbrli:measure></xbrli:unit>'
                     + "".join(parts) + "</html>")
-        return m.operating_segments(document.encode(), "2025-12-31", "USD")
+        return m.operating_segments(document.encode(), "2025-12-31", "USD", cik=cik)
+
+    def test_excludes_explicit_rollups_without_using_a_generic_total_or_ratio_heuristic(self):
+        c, f = self.context, self.fact
+        parts = [c("t"), c("a", "ReportableSegmentsTotal"), c("b", "TotalOptum"),
+                 c("c", "RetailAndFoodserviceCombined"), c("d", "RealDivision"),
+                 f("t", "100"), f("a", "170"), f("b", "50"), f("c", "75"), f("d", "120")]
+        def names(result):
+            return {text.split(":")[0]: ratio for text, ratio in result.facts.items()}
+        self.assertEqual(names(self.parse(*parts, cik=57515)), {"Total Optum": .5, "Real Division": 1.0})
+        self.assertEqual(names(self.parse(*parts, cik=123)),
+                         {"Total Optum": .5, "Retail And Foodservice Combined": .75, "Real Division": 1.0})
+        self.assertFalse(self.parse(c("t"), c("a", "ReportableSegments"), f("t", "100"), f("a", "100")).facts)
 
     def test_reason_codes(self):
         c, f = self.context, self.fact
