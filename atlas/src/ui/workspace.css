@@ -2493,3 +2493,47 @@
   margin-top: 8px;
   padding: 0 12px;
 }
+
+/* Optional individual-stock MA excursion readout, outside the plot and toolbar. */
+.ma-return-controls {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 0 8px;
+  background: #14161b;
+  color: #a4aec3;
+  font-size: 12px;
+}
+.ma-return-controls .ma-return-toggle {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.ma-return-controls .ma-return-toggle[aria-pressed='true'] {
+  color: #f0b35b;
+  border-color: #f0b35b;
+}
+.ma-return-help {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ma-return-readout {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  max-height: 4.5em;
+  overflow-y: auto;
+  line-height: 1.5;
+  padding-bottom: 4px;
+}
+.ma-return-readout[hidden] { display: none; }
+@media (pointer: coarse) {
+  .ma-return-controls .ma-return-toggle { min-height: 44px; }
+}
