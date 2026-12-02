@@ -73,6 +73,7 @@ docs/report/**/*.tmp
 /docs/report/industry-rotation.json
 /docs/report/screener-history/*.json
 /docs/report/signal-ledger/*.json
+/docs/report/signal-ledger-meta/ambush-v2.json
 /docs/report/signal-outcomes.json
 /docs/report/upcoming-events.json
 /docs/report/stock-digest.json
