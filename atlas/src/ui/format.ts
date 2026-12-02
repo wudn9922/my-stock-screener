@@ -67,14 +67,35 @@ export function marketVolumeUnit(symbolOrMarket: string): '張' | '股' | '口' 
   return /^(?:TW|TWO|TWSE|TPEX|\^TWII|\^TWOII)$|\.(?:TW|TWO)$/i.test(symbolOrMarket) ? '張' : '股';
 }
 
+/** Exact conversion for numeric inputs; never use a rounded display value for filters. */
 export function marketVolumeValue(shares: number | null | undefined, symbolOrMarket: string): number | null {
   if (shares == null || !Number.isFinite(shares)) return null;
   return shares / (marketVolumeUnit(symbolOrMarket) === '張' ? 1000 : 1);
 }
 
+const volumeFormats = new Map<number, Intl.NumberFormat>();
+function volumeNumber(value: number, digits: number) {
+  let format = volumeFormats.get(digits);
+  if (!format) {
+    format = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: digits });
+    volumeFormats.set(digits, format);
+  }
+  return format.format(value);
+}
+
 export function formatMarketVolume(shares: number | null | undefined, symbolOrMarket: string, digits = 3): string {
-  const value = marketVolumeValue(shares, symbolOrMarket);
-  return value === null ? '—' : `${value.toLocaleString('zh-TW', { maximumFractionDigits: digits })} ${marketVolumeUnit(symbolOrMarket)}`;
+  if (shares == null || !Number.isFinite(shares)) return '—';
+  const unit = marketVolumeUnit(symbolOrMarket);
+  if (unit === '張' && Math.abs(shares) >= 1000) {
+    return `${volumeNumber(shares / 1000, 0)} 張`;
+  }
+  return `${volumeNumber(shares, digits)} ${unit === '張' ? '股' : unit}`;
+}
+
+/** Preserve the original share count in detailed readouts when the overview rounds lots. */
+export function formatMarketVolumeDetail(shares: number | null | undefined, symbolOrMarket: string): string {
+  return shares != null && Number.isFinite(shares) && marketVolumeUnit(symbolOrMarket) === '張'
+    ? `${volumeNumber(shares, 3)} 股` : formatMarketVolume(shares, symbolOrMarket);
 }
 
 /** Moving-average value from a report record keyed `20`, `MA20`, `ma20` or `sma20`. */

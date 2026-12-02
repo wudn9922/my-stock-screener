@@ -5,6 +5,7 @@ import {
   type SameTimeVolume,
 } from "../../market-data/SameTimeVolume";
 import { loadFailureReason } from "../../market-data/loadFailureReason";
+import { formatMarketVolume, formatMarketVolumeDetail } from "../format";
 import { ResearchNote } from "./Common";
 
 export function SameTimeVolumePanel({
@@ -54,10 +55,12 @@ export function SameTimeVolumePanel({
     state?.symbol === symbol && state.provider === provider
       ? state.result
       : null;
-  const unit = /\.TWO?$/.test(symbol) ? 1000 : 1,
-    label = unit === 1000 ? "張" : "股";
-  const volume = (n: number) =>
-    `${(n / unit).toLocaleString("zh-TW", { maximumFractionDigits: 2 })} ${label}`;
+  const taiwanStock = /\.TWO?$/.test(symbol);
+  const volume = (value: number) =>
+    taiwanStock ? formatMarketVolume(value, symbol, 2)
+      : `${value.toLocaleString("zh-TW", { maximumFractionDigits: 2 })} 股`;
+  const exact = (value: number) =>
+    taiwanStock && value >= 1000 ? formatMarketVolumeDetail(value, symbol) : undefined;
   return (
     <section className="same-time-volume" aria-label="前一交易日同時間量比">
       <h3>前一交易日同時間量比</h3>
@@ -73,8 +76,8 @@ export function SameTimeVolumePanel({
             （交易所時間）
           </p>
           <p>
-            本次 {volume(result.currentVolume)} · 前次{" "}
-            {volume(result.previousVolume)}
+            本次 <span title={exact(result.currentVolume)}>{volume(result.currentVolume)}</span>
+            {" · 前次 "}<span title={exact(result.previousVolume)}>{volume(result.previousVolume)}</span>
           </p>
           {result.stale && (
             <p role="status">最近可用交易資料，非今日即時量比</p>

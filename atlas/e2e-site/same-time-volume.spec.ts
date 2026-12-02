@@ -55,8 +55,12 @@ test('the volume legend shows today’s volume against the previous session at t
     { date: '2026-10-08', buckets: 18, volume: () => 1350 },
   ]);
   await expect(page.getByTestId('same-time-volume')).toHaveText('量比(同時間)1.35×');
-  await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /開盤至 10:30/);
+  await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /開盤至 10:30.*24,300 股.*18,000 股/);
   expect(intraday).toEqual(['2330.TW']);
+  await page.getByTestId('stock-tab-volume').click();
+  const panel = page.getByRole('region', { name: '前一交易日同時間量比' });
+  await expect(panel).toContainText('本次 24 張 · 前次 18 張');
+  await expect(panel.getByText('24 張', { exact: true })).toHaveAttribute('title', '24,300 股');
 });
 
 const history = dailyBars('^TWII');

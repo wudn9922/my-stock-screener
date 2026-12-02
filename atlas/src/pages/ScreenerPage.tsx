@@ -876,7 +876,8 @@ function ScreenerView({
               key={chip.id}
               type="button"
               className={`filter-chip ${chip.unavailable ? 'unavailable' : ''}`}
-              title={chip.unavailable ?? '移除這個條件'}
+              title={chip.unavailable ?? chip.detail ?? '移除這個條件'}
+              aria-description={chip.unavailable ? undefined : chip.detail}
               aria-label={`移除條件：${chip.label}${chip.unavailable ? `（未套用：${chip.unavailable}）` : ''}`}
               onClick={() => setFilters(removeFilter(filters, chip.id as ChipId))}
             >
