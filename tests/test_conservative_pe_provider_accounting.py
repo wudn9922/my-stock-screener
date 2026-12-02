@@ -1,0 +1,166 @@
+import datetime as dt
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+import requests
+
+from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, configured, m, model_answer, response
+
+
+class ProviderAccountingTests(unittest.TestCase):
+    def providers(self, session, ids, *, limit=None, secret=None, post_time=None):
+        env = {"GEMINI_API_KEY": "mock-gemini", "GROQ_API_KEY": secret or "mock-groq",
+               "CLOUDFLARE_API_TOKEN": "mock-cf", "CLOUDFLARE_ACCOUNT_ID": "a" * 32}
+        clock = [0.] if post_time is None else post_time
+        rows = configured(*ids)
+        if limit is not None:
+            rows[0] = dict(rows[0], daily_limit=limit)
+        publish = Mock()
+        provider = m.Providers(session, env, config=rows, publish=publish, current=lambda: NOW,
+                               clock=lambda: clock[0], sleep=lambda n: clock.__setitem__(0, clock[0] + n))
+        return provider, rows[0], publish
+
+    def test_config_has_explicit_boolean_refund_policy_and_unchanged_limits(self):
+        rows = m.load_providers()
+        self.assertEqual([(r["daily_limit"], r["counts_failed_requests"]) for r in rows],
+                         [(25, False), (18, True), (7, False), (18, True)])
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / "providers.json"
+            for bad in (0, "false", None):
+                config.write_text(json.dumps([dict(rows[0], counts_failed_requests=bad)]))
+                with self.assertRaises(m.Invalid):
+                    m.load_providers(config)
+
+    def test_both_policies_share_a_durable_attempt_limit(self):
+        for key, expected in (("gemini-hydrogen", 2), ("groq-qwen", 0)):
+            with self.subTest(provider=key), TemporaryDirectory() as directory:
+                session = Mock()
+                session.post.side_effect = [response(503), requests.Timeout("never-logged")]
+                provider, row, publish = self.providers(session, [key], limit=2)
+                with self.assertRaisesRegex(m.ProviderTransient, "timeout"):
+                    provider.call(key, "mock")
+                self.assertEqual(session.post.call_count, 2)
+                usage = m.provider_usage(provider.state, row, NOW)
+                self.assertEqual((usage["used"], usage["attempts"]), (expected, 2))
+                self.assertEqual(usage["tokens"], 2 * m.request_tokens(row, "mock"))
+                self.assertEqual(publish.call_count, 2 if expected else 4)
+                path = Path(directory) / "budget.json"
+                m.write_json(path, provider.state)
+                restored = m.budget_state(path, NOW)
+                self.assertFalse(m.provider_available(restored, row, NOW))
+                next_day = NOW + dt.timedelta(days=1)
+                self.assertTrue(m.provider_available(m.budget_state(path, next_day), row, next_day))
+
+    def test_old_gemini_window_with_refunds_blocks_by_gross_attempts(self):
+        row = configured("gemini-hydrogen")[0]
+        state = m.empty_budget(NOW)
+        window = dict(day=m.quota_day(row, NOW), used=3, tokens=0, attempts=23)
+        state["windows"][m.quota_key(row)] = window
+        self.assertFalse(m.provider_available(state, row, NOW))
+        window.pop("attempts")
+        self.assertTrue(m.provider_available(state, row, NOW))
+
+    def test_groq_short_retry_respects_token_reset_and_logs_public_headers_only(self):
+        clock, starts = [0.], []
+        secret = "fake-secret-never-log"
+        headers = {"Retry-After": "10", "X-RateLimit-Remaining-Tokens": "1200",
+                   "x-ratelimit-reset-tokens": "59s", "x-ratelimit-limit-tokens": "8000",
+                   "x-ratelimit-limit-requests": secret, "x-ratelimit-reset-requests": "bad\ncommand",
+                   "X-Unrelated": "private-header", "Authorization": "Bearer " + secret}
+        outcomes = iter([response(429, {"message": "private-payload"}, headers),
+                         model_answer("groq", json.dumps(ANSWER))])
+        session = Mock()
+
+        def post(*args, **kwargs):
+            starts.append(clock[0])
+            clock[0] += 3.
+            return next(outcomes)
+
+        session.post.side_effect = post
+        provider, row, _ = self.providers(session, ["groq-qwen"], secret=secret, post_time=clock)
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], row["id"])
+        self.assertEqual(starts, [0., 62.])  # reset 59s after response, later than the 60s start-to-start floor
+        self.assertEqual(provider.retries, {row["id"]: 1})
+        self.assertEqual(m.provider_usage(provider.state, row, NOW)["used"], 2)
+        log = out.getvalue()
+        for expected in ('"retry-after": "10"', '"x-ratelimit-remaining-tokens": "1200"',
+                         '"x-ratelimit-reset-tokens": "59s"', '"x-ratelimit-limit-tokens": "8000"'):
+            self.assertIn(expected, log)
+        for private in (secret, "private-header", "private-payload", "Authorization", "bad"):
+            self.assertNotIn(private, log)
+
+    def test_groq_falls_back_after_long_wait_or_second_short_429_without_disabling(self):
+        for wait, calls in (("60", 2), ("61", 1)):
+            with self.subTest(retry_after=wait):
+                session = Mock()
+                session.post.side_effect = ([response(429, headers={"Retry-After": wait})] * calls
+                                            + [model_answer("gemini", json.dumps(ANSWER))])
+                provider, row, _ = self.providers(session, ["groq-qwen", "gemini-hydrogen"])
+                self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "gemini-hydrogen")
+                self.assertEqual(provider.used[row["id"]], calls)
+                self.assertEqual(session.post.call_count, calls + 1)
+                self.assertNotIn(row["id"], provider.disabled)
+                self.assertNotIn(row["id"], provider.available())
+                provider.sleep(int(wait))
+                self.assertIn(row["id"], provider.available())
+
+    def test_migration_priority_prefers_usable_us_segments_even_with_older_tw_attempt(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            selected = {symbol: dict(PUBLIC, symbol=symbol, market=market) for symbol, market in (
+                        ("1737.TW", "TW"), ("AAA", "US"), ("ZZZ", "US"), ("NEW", "US"))}
+            answer = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS) | {"provider": "mock", "model": "mock"}
+            for symbol in ("1737.TW", "AAA", "ZZZ"):
+                path = output / (symbol + ".json")
+                m.write_report(path, selected[symbol], answer, NOW - dt.timedelta(days=1))
+                m.write_json(path, dict(json.loads(path.read_text()), promptVersion=m.PROMPT_VERSION - 1))
+            state = m.empty_budget(NOW)
+            state["attempted"] = {"1737.TW": "2026-11-23", "AAA": "2026-11-24", "ZZZ": "2026-11-26"}
+            sec = Mock()
+            sec.segments.side_effect = lambda row, date: SEGMENTS if row["symbol"] == "ZZZ" else None
+            plan = m.plan_reports(selected, state, 10, output, NOW, sec=sec)
+            self.assertEqual([p["symbol"] for p in plan], ["ZZZ", "AAA", "1737.TW", "NEW"])
+            self.assertNotIn("1737.TW", [c.args[0]["symbol"] for c in sec.segments.call_args_list])
+
+    def test_no_filing_prompt_requires_real_citation_even_for_a_null_report(self):
+        public = dict(PUBLIC, symbol="1737.TW", market="TW")
+        prompt, refs, segments = m.build_prompt(public, NEWS, None)
+        self.assertIn("news MUST cite at least one supplied item", prompt)
+        self.assertIn("closest supplied headline as context only", prompt)
+        self.assertIn("affectedEarningsRatio to null", prompt)
+        answer = dict(ANSWER, segmentEvidence=None, affectedEarningsRatio=None)
+        self.assertIsNone(m.validate_answer(json.dumps(answer), refs, segments)["affectedEarningsRatio"])
+        with self.assertRaisesRegex(m.ProviderInvalid, "validation:news-count"):
+            m.validate_answer(json.dumps(dict(answer, news=[])), refs, segments)
+
+    def test_refresh_classifies_real_fallback_errors_and_keeps_validation_actionable(self):
+        chosen = [dict(PUBLIC, symbol=s) for s in ("AAA", "BBB", "CCC", "DDD", "EEE")]
+        for actionable in (0, 2, 3):
+            with self.subTest(actionable=actionable), TemporaryDirectory() as directory:
+                bad_answer = model_answer("groq", json.dumps(dict(ANSWER, news=[])))
+                session = Mock()
+                session.post.side_effect = [bad_answer] * actionable + [response(429)] * (5 - actionable)
+                provider, _, _ = self.providers(session, ["groq-qwen"])
+                with patch.object(m, "evidence_for", side_effect=lambda row, *_: (row, NEWS, SEGMENTS)):
+                    counts = m.refresh_reports(chosen, Path(directory), provider.state, Mock(), Mock(),
+                                               provider, Mock(), current=lambda: NOW)
+                self.assertEqual(counts, dict(attempted=5, failed=5, upstream_failed=5-actionable,
+                                              written=0, skipped=0))
+                self.assertEqual(m.exceeds_failure_threshold(counts), actionable == 3)
+
+    def test_mixed_per_stock_provider_failures_do_not_hide_non_capacity_errors(self):
+        for code, upstream in ((503, True), (401, False)):
+            with self.subTest(code=code):
+                session = Mock()
+                session.post.side_effect = [response(429)] + [response(code)] * 3
+                provider, _, _ = self.providers(session, ["groq-qwen", "gemini-hydrogen"])
+                with self.assertRaises(m.Transient) as caught:
+                    provider.analyze(PUBLIC, NEWS, SEGMENTS)
+                self.assertEqual(isinstance(caught.exception, m.UpstreamFailure), upstream)

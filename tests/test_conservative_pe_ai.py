@@ -237,7 +237,7 @@ class ScenarioTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(m, "news_items", side_effect=[[], NEWS, NEWS, NEWS, NEWS]):
             output = Path(directory)
             counts = m.refresh_reports(chosen, output, state, Mock(), sec, providers, publish, current=lambda: NOW)
-            self.assertEqual(counts, dict(attempted=4, written=1, skipped=1, failed=2))
+            self.assertEqual(counts, dict(attempted=4, written=1, skipped=1, failed=2, upstream_failed=0))
             self.assertEqual([p.name for p in output.iterdir()], ["THIRD.json"])
             self.assertEqual(publish.call_count, 4)
             self.assertEqual(state["used"], 4)
@@ -340,7 +340,7 @@ class ScenarioTests(unittest.TestCase):
                     self.assertEqual(bool(provider.disabled), reason == "http-429")
                     if attempts == 3:
                         self.assertEqual(provider.transient_streak[key], 1)
-                        self.assertEqual(provider.state["providers"][key], 0)
+                        self.assertEqual(provider.state["providers"][key], attempts)
                         self.assertEqual(provider.cooling[key], provider.clock() + m.PROVIDER_COOLDOWN)
                     with TemporaryDirectory() as directory:
                         path = Path(directory) / "summary"
@@ -349,7 +349,7 @@ class ScenarioTests(unittest.TestCase):
                     for forbidden in (secret, private, prompt_marker, header_marker, "Authorization", "x-goog-api-key"):
                         self.assertNotIn(forbidden, saved)
 
-    def test_probe_disabled_cells_do_not_count_additional_requests(self):
+    def test_probe_cooling_cells_do_not_count_additional_requests(self):
         session = Mock()
         session.post.return_value = response(429)
         provider = self.provider(session, {"GROQ_API_KEY": "fake"})
@@ -357,7 +357,7 @@ class ScenarioTests(unittest.TestCase):
             content = m.probe({s: dict(PUBLIC, symbol=s) for s in ("AAA", "BBB")}, Mock(), Mock(), provider,
                               current=lambda: NOW)
         self.assertIn("| AAA | http-429 |", content)
-        self.assertIn("| BBB | disabled |", content)
+        self.assertIn("| BBB | cooling-down |", content)
         self.assertEqual(provider.failures, {"groq-qwen": {"http-429": 1}})
         session.post.assert_called_once()
 
@@ -390,7 +390,7 @@ class ScenarioTests(unittest.TestCase):
             content = path.read_text(encoding="utf-8")
         self.assertIn("| gemini-hydrogen | http-429 | 1 |", content)
         self.assertIn("| gemini-hydrogen | http-503 | 1 |", content)
-        self.assertIn("| gemini-hydrogen | 2 | 1 | 1 |", content)
+        self.assertIn("| gemini-hydrogen | 2 | 1 | 2 |", content)
         self.assertIn("| gemini-flash | invalid-json | 2 |", content)
         self.assertNotIn("not JSON", content)
         self.assertEqual(session.post.call_count, 4)
@@ -404,8 +404,8 @@ class ScenarioTests(unittest.TestCase):
                          model_answer("gemini", json.dumps(ANSWER))])
 
         def post(*args, **kwargs):
-            self.assertEqual(publish.call_count, session.post.call_count * 2 - 1)
-            self.assertEqual(provider.state["providers"][key], 1)
+            self.assertEqual(publish.call_count, session.post.call_count)
+            self.assertEqual(provider.state["providers"][key], session.post.call_count)
             self.assertEqual(kwargs["timeout"], 60)
             return next(outcomes)
 
@@ -434,7 +434,7 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in provider.sleep.call_args_list], [0, 20, 40])
             self.assertNotIn(key, provider.disabled)
             self.assertEqual(provider.transient_streak[key], 1)
-            self.assertEqual(provider.state["providers"][key], 0)
+            self.assertEqual(provider.state["providers"][key], 3)
             self.assertEqual(provider.retries, {key: 2})
             self.assertEqual(session.post.call_count, 3)
 
@@ -464,12 +464,12 @@ class ScenarioTests(unittest.TestCase):
                 session.post.return_value = response(503)
             with self.assertRaisesRegex(m.ProviderTransient, "http-503"):
                 provider.call(key, "public")
-            attempts = 1 if limited == "deadline" else 3
+            attempts = 1
             self.assertEqual(session.post.call_count, attempts)
-            self.assertEqual(publish.call_count, attempts * 2)
+            self.assertEqual(publish.call_count, attempts)
             self.assertEqual(provider.used, {key: attempts})
             self.assertEqual(provider.retries.get(key, 0), attempts - 1)
-            self.assertEqual(provider.state["providers"][key], 0)
+            self.assertEqual(provider.state["providers"][key], attempts)
             self.assertNotIn(key, provider.disabled)
 
     def test_timeout_config_and_reasoning_output(self):
