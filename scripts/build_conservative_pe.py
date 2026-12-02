@@ -337,6 +337,25 @@ SEGMENT_REASONS = frozenset({
     "single-segment", "unit-or-period-mismatch", "all-segments-non-positive",
     "conflicting-segment-facts",
 })
+# These exact labels describe a roll-up, not a named reportable business. Do not
+# infer roll-ups from a capped share, arithmetic alone, or words like “Total”.
+REPORTABLE_SEGMENT_ROLLUPS = frozenset({
+    "reportable segments", "reportable segments total",
+    "reportable segment aggregation before other operating segment",
+})
+# Verified issuer-specific composite members. Keep these scoped by SEC CIK so
+# a similarly worded reportable business at another issuer remains eligible.
+ISSUER_SEGMENT_ROLLUPS = {
+    57515: frozenset({"retail and foodservice combined"}),  # Lancaster Colony
+    920760: frozenset({"lennar homebuilding east central west houstonand other"}),
+}
+
+
+def segment_rollup(label, cik):
+    key = " ".join(label.casefold().split())
+    return key in REPORTABLE_SEGMENT_ROLLUPS or key in ISSUER_SEGMENT_ROLLUPS.get(cik, ())
+
+
 SEGMENT_CONCEPTS = {
     "us-gaap:OperatingIncomeLoss": ("operating-income", "operating income"),
     "ifrs-full:ProfitLossFromOperatingActivities": ("operating-income", "operating income"),
@@ -470,7 +489,7 @@ def segment_count(fact, measure):
     return int(raw) if re.fullmatch(r"[1-9][0-9]?", raw) else None
 
 
-def operating_segments(body, period_end, currency):
+def operating_segments(body, period_end, currency, *, cik=None):
     """Parse comparable annual profits and identify why a filing has no usable evidence."""
     if not date(period_end):
         return SegmentParse({}, "unit-or-period-mismatch")
@@ -542,12 +561,14 @@ def operating_segments(body, period_end, currency):
             continue
         result = {}
         for member, observations in same_period:
+            local = member.split(":", 1)[1].removesuffix("Member")
+            segment = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", local)[:120]
+            if segment_rollup(segment, cik):
+                continue
             value = resolve_amount(observations)
             if value is None:
                 failures.add("conflicting-segment-facts")
             elif value > 0:
-                local = member.split(":", 1)[1].removesuffix("Member")
-                segment = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", local)[:120]
                 excerpt = f"{segment}: {value:,.0f} {currency} {label}; consolidated {label} {total:,.0f} {currency}"
                 result[excerpt] = float(min(1, value / total))
             else:
@@ -570,6 +591,12 @@ def operating_segments(body, period_end, currency):
 
 def segment_row_facts(row):
     return row.get("alternativeFacts", row["facts"])
+
+
+def usable_segment_facts(row):
+    """Filter already-published cache rows without altering the audited source evidence."""
+    return {text: ratio for text, ratio in segment_row_facts(row).items()
+            if not segment_rollup(text.partition(":")[0], row["cik"])}
 
 
 def valid_segment_facts(facts):
@@ -641,7 +668,7 @@ class SecSegments:
 
     def segments(self, public, today):
         row = self.row(public)
-        if not row or not (facts := segment_row_facts(row)):
+        if not row or not (facts := usable_segment_facts(row)):
             return None
         annual = dt.date.fromisoformat(public["baseline"]["annualEnd"])
         end = dt.date.fromisoformat(row["periodEnd"])
