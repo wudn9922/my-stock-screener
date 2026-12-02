@@ -747,7 +747,7 @@ def minimum_mops_companies(store, typek):
     return MOPS_MIN_COMPANIES[typek]
 
 
-def fetch_mops(http, key, typek, store=None, *, parse=parse_mops, today=None, deadline=None, clock=time.monotonic):
+def fetch_mops(http, key, typek, store=None, *, parse=parse_mops, today=None, deadline=None, clock=time.monotonic, on_post=None):
     """One season / market from MOPS → parsed page; MopsTransportError or MopsFormatError."""
     year, quarter = parse_season(key)
     today = today or datetime.now(timezone.utc).date()
@@ -760,6 +760,8 @@ def fetch_mops(http, key, typek, store=None, *, parse=parse_mops, today=None, de
                 raise MopsBudgetExceeded("time budget")
             break
         try:
+            if on_post is not None:
+                on_post()
             status, body, content_type = http.post(url, mops_form(year, quarter, typek), {
                 "Referer": MOPS_REFERER, "Origin": "https://mopsov.twse.com.tw",
                 "Content-Type": "application/x-www-form-urlencoded",
@@ -794,6 +796,12 @@ def run_mops(store, http, today, budget, force, sleep, clock, log):
     plan = mops_plan(store, today, force)
     deadline = clock() + budget
     done, errors, blocked, stopped = [], 0, 0, None
+    requests_sent = 0
+
+    def record_post():
+        nonlocal requests_sent
+        requests_sent += 1
+
     for index, (key, typek) in enumerate(plan):
         delay = MOPS_DELAY + random.random() * MOPS_JITTER if index else 0
         if clock() + delay >= deadline:
@@ -802,7 +810,8 @@ def run_mops(store, http, today, budget, force, sleep, clock, log):
         if delay:
             sleep(delay)
         try:
-            page = fetch_mops(http, key, typek, store, today=today, deadline=deadline, clock=clock)
+            page = fetch_mops(http, key, typek, store, today=today, deadline=deadline, clock=clock,
+                              on_post=record_post)
         except MopsBudgetExceeded:
             stopped = f"time budget ({len(plan) - index} left for the next run)"
             break
@@ -817,7 +826,8 @@ def run_mops(store, http, today, budget, force, sleep, clock, log):
             log(f"MOPS {key} {typek}: {error}; waiting {BLOCK_WAIT:.0f}s")
             sleep(BLOCK_WAIT)
             try:
-                page = fetch_mops(http, key, typek, store, today=today, deadline=deadline, clock=clock)
+                page = fetch_mops(http, key, typek, store, today=today, deadline=deadline, clock=clock,
+                              on_post=record_post)
             except (MopsTransportError, MopsFormatError) as again:
                 stopped = f"{key} {typek}: retry failed: {again}"
                 break
@@ -834,7 +844,8 @@ def run_mops(store, http, today, budget, force, sleep, clock, log):
             f"({dict(page['kinds'])}), {page['tables']} tables")
     if stopped:
         log(f"::warning::MOPS part stopped: {stopped}")
-    return {"planned": len(plan), "done": done, "errors": errors, "blocked": blocked, "stopped": stopped}
+    return {"planned": len(plan), "done": done, "errors": errors, "blocked": blocked, "stopped": stopped,
+            "requests": requests_sent}
 
 
 def run_openapi(store, http, today, log):
@@ -886,6 +897,7 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         if getattr(args, "actions_output", False):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(f"mops_transport_ok={'false' if summary['mops']['blocked'] else 'true'}\n")
+                output.write(f"mops_requests={summary['mops']['requests']}\n")
     if not args.no_openapi:
         summary["openapi"] = run_openapi(store, http, today, log)
     # Every code is kept (興櫃 history included: it is the year-ago data of companies listed since)
@@ -916,7 +928,7 @@ def parse_args(argv=None):
                         default=float(os.environ.get("TW_FUNDAMENTALS_BUDGET_SECONDS") or DEFAULT_BUDGET_SECONDS))
     parser.add_argument("--no-mops", action="store_true")
     parser.add_argument("--no-openapi", action="store_true")
-    parser.add_argument("--actions-output", action="store_true", help="write MOPS transport status to GITHUB_OUTPUT")
+    parser.add_argument("--actions-output", action="store_true", help="write MOPS transport status and actual POST count to GITHUB_OUTPUT")
     parser.add_argument("--seasons", type=lambda text: [part for part in text.split(",") if parse_season(part)],
                         default=None, help="re-fetch these seasons from MOPS even when final (e.g. 2025Q4,2026Q1)")
     return parser.parse_args(argv)

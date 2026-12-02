@@ -16,6 +16,8 @@ import backfill_financials_tw_mops as backfill
 import build_financials as fin
 import build_financials_tw_finmind as fm
 
+RUN_NOW = datetime(2026, 11, 30, 19, tzinfo=timezone.utc)
+
 
 def report():
     return {
@@ -110,7 +112,7 @@ class BatchTest(unittest.TestCase):
     def run_page(self, root, page, key, market, logs):
         http = FakeHttp({"*": (200, page, "text/html")})
         with patch.object(backfill, "requests_due", return_value=[(key, market)]):
-            result = backfill.run(root, 20, date(2026, 11, 30), http, lambda _: None, logs.append)
+            result = backfill.run(root, 20, date(2026, 11, 30), http, lambda _: None, logs.append, now=RUN_NOW)
         return result, len(http.calls)
 
     def test_each_validation_failure_blocks_the_entire_table(self):
@@ -218,33 +220,130 @@ class BatchTest(unittest.TestCase):
             with patch.object(backfill, "requests_due", return_value=[("2018Q4", "sii")]), \
                  patch.object(tw, "DEFAULT_BUDGET_SECONDS", 200):
                 logs = []
-                backfill.run(root, 20, date(2026, 11, 30), Http(), sleep, logs.append, clock=lambda: elapsed)
-            self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 12))))
+                backfill.run(root, 20, date(2026, 11, 30), Http(), sleep, logs.append, clock=lambda: elapsed, now=RUN_NOW)
+            self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 5))))
             self.assertIn("13 companies, expected at least 20", logs[0])
             self.assertFalse((root / backfill.STATE_FILE).exists())
 
-    def test_first_refusal_stops_and_the_next_run_resumes_within_request_limit(self):
+    def test_refusal_retries_once_and_second_refusal_resumes_next_run(self):
         requests = [("2018Q1", "rotc"), ("2018Q2", "rotc"), ("2018Q3", "rotc")]
         page = (200, fixture("mops_t163sb04_small.html"), "text/html")
         blocked = (200, fixture("mops_blocked.html"), "text/html")
-        answers = iter([page, blocked, page, page])
-        client, logs = FakeHttp({"*": lambda: next(answers)}), []
+        answers = iter([page, blocked, blocked, page, page])
+        client, logs, sleeps = FakeHttp({"*": lambda: next(answers)}), [], []
         with tempfile.TemporaryDirectory() as directory, patch.object(backfill, "requests_due", return_value=requests):
             root = Path(directory)
             self.prepare(root)
 
             def run(limit):
-                return backfill.run(root, limit, date(2026, 11, 30), client, lambda _: None, logs.append)
+                return backfill.run(root, limit, date(2026, 11, 30), client, sleeps.append, logs.append,
+                                    now=RUN_NOW, clock=lambda: sum(sleeps))
 
             self.assertEqual(run(20), 0)
-            self.assertEqual(len(client.calls), 2)
-            self.assertTrue(any("2018Q2 rotc" in line for line in logs))
-            self.assertEqual(run(1), 0)
             self.assertEqual(len(client.calls), 3)
-            self.assertEqual(run(20), 0)
+            self.assertEqual(sleeps.count(tw.BLOCK_WAIT), 1)
+            self.assertTrue(any("2018Q2 rotc" in line for line in logs))
+            state = json.loads((root / backfill.STATE_FILE).read_text())
+            self.assertEqual(set(state["pages"]), {"2018Q1:rotc"})
+            self.assertEqual(state["rejections"], {})
+            self.assertEqual(run(1), 0)
             self.assertEqual(len(client.calls), 4)
             self.assertEqual(run(20), 0)
-            self.assertEqual(len(client.calls), 4)
+            self.assertEqual(len(client.calls), 5)
+            self.assertEqual(run(20), 0)
+            self.assertEqual(len(client.calls), 5)
+
+    def test_retry_success_continues_and_cooldown_counts_toward_budget(self):
+        due = [("2018Q1", "rotc"), ("2018Q2", "rotc")]
+        page = (200, fixture("mops_t163sb04_small.html"), "text/html")
+        blocked = (429, b"Too many requests", "text/html")
+        for official, expected in ((0, [90, 17.5]), (2, [150, 90, 17.5])):
+            with self.subTest(official=official), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(backfill, "requests_due", return_value=due), \
+                 patch.object(backfill.random, "random", return_value=0.5):
+                root = Path(directory)
+                self.prepare(root)
+                answers = iter([blocked, page, page])
+                client, sleeps, logs = FakeHttp({"*": lambda: next(answers)}), [], []
+                self.assertEqual(backfill.run(root, 20, date(2026, 11, 30), client, sleeps.append, logs.append,
+                                              now=RUN_NOW, official_mops_requests=official,
+                                              clock=lambda: sum(sleeps)), 0)
+                self.assertEqual(sleeps, expected)
+                self.assertEqual(len(client.calls), 3)
+                self.assertEqual(client.calls[0], client.calls[1])
+                state = json.loads((root / backfill.STATE_FILE).read_text())
+                self.assertEqual(set(state["pages"]), {"2018Q1:rotc", "2018Q2:rotc"})
+                self.assertEqual(state["rejections"], {})
+
+    def test_window_boundaries_use_utc_and_skip_without_touching_files(self):
+        cases = (
+            ("2026-11-30T15:59:59+00:00", 0),
+            ("2026-11-30T16:00:00+00:00", 28800),
+            ("2026-11-30T23:59:59+00:00", 1),
+            ("2026-12-01T00:00:00+00:00", 0),
+            ("2026-12-01T00:00:00+08:00", 28800),
+            ("2026-12-01T08:00:00+08:00", 0),
+        )
+        for stamp, seconds in cases:
+            now = datetime.fromisoformat(stamp)
+            self.assertEqual(backfill.window_remaining_seconds(now), seconds)
+            if not seconds:
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    client, logs = FakeHttp(), []
+                    self.assertEqual(backfill.run(root, 20, http=client, sleep=self.fail, log=logs.append, now=now), 0)
+                    self.assertEqual(client.calls, [])
+                    self.assertEqual(list(root.iterdir()), [])
+                    self.assertIn("outside Taiwan 00:00", logs[0])
+
+    def test_cooldown_cannot_overrun_budget_or_window(self):
+        for now, budget in ((RUN_NOW, 120), (RUN_NOW.replace(hour=23, minute=58), 600)):
+            with self.subTest(now=now, budget=budget), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(backfill, "requests_due", return_value=[("2018Q1", "rotc")]), \
+                 patch.object(tw, "DEFAULT_BUDGET_SECONDS", budget), \
+                 patch.object(backfill.random, "random", return_value=0):
+                root = Path(directory)
+                self.prepare(root)
+                client, logs = FakeHttp(), []
+                self.assertEqual(backfill.run(root, 20, http=client, sleep=self.fail, log=logs.append, now=now,
+                                              official_mops_requests=2, clock=lambda: 0), 0)
+                self.assertEqual(client.calls, [])
+                self.assertFalse((root / backfill.STATE_FILE).exists())
+                self.assertIn("insufficient budget for cooldown", logs[-1])
+
+    def test_retry_cannot_exceed_request_limit_or_cutoff(self):
+        blocked = (403, b"Access denied", "text/html")
+        for limit, now in ((1, RUN_NOW), (20, RUN_NOW.replace(hour=23, minute=59))):
+            with self.subTest(limit=limit, now=now), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(backfill, "requests_due", return_value=[("2018Q1", "rotc")]):
+                root = Path(directory)
+                self.prepare(root)
+                client, logs = FakeHttp({"*": blocked}), []
+                self.assertEqual(backfill.run(root, limit, http=client, sleep=self.fail, log=logs.append,
+                                              now=now, clock=lambda: 0), 0)
+                self.assertEqual(len(client.calls), 1)
+                self.assertFalse((root / backfill.STATE_FILE).exists())
+
+    def test_paced_posts_include_alternate_hosts_and_timeout_is_bounded(self):
+        class Http:
+            def __init__(self):
+                self.timeouts = []
+
+            def post(self, url, data, headers, timeout):
+                self.timeouts.append(timeout)
+                return 200, b"", "text/html"
+
+        for jitter, delay in ((0, 15), (0.999, 19.995)):
+            with self.subTest(jitter=jitter), patch.object(backfill.random, "random", return_value=jitter):
+                http, sleeps = Http(), []
+                paced = backfill.PacedRequests(http, 3, 25, sleeps.append, lambda: sum(sleeps))
+                paced.post("first", {}, {}, 180)
+                paced.post("alternate", {}, {}, 180)
+                self.assertAlmostEqual(sleeps[0], delay)
+                self.assertAlmostEqual(http.timeouts[-1], 25 - delay)
+                with self.assertRaises(tw.MopsBudgetExceeded):
+                    paced.post("third", {}, {}, 180)
+                self.assertEqual(paced.calls, 2)
 
     def test_one_unparsed_row_is_accepted_for_a_small_format(self):
         page = backfill.parse_income_page(fixture("mops_t163sb04_sii.html"), 0)
