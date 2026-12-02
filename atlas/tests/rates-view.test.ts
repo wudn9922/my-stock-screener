@@ -7,7 +7,9 @@ import {
   curveDomain,
   curveFrame,
   inversionRanges,
+  monthBefore,
   rebase,
+  spreadChange1mBp,
   spreadSeries,
   spreadSummary,
   valueOnOrBefore,
@@ -206,5 +208,42 @@ describe('spreadSummary', () => {
       '30Y−10Y 目前沒有資料。',
       '資料期間內沒有倒掛紀錄。',
     ]);
+  });
+});
+
+describe('spreadChange1mBp', () => {
+  // Late-month dates used to disagree: setUTCMonth turned 03-31 into 03-03 while the chip used 02-28.
+  const daily = block(
+    ['2026-02-27', '2026-03-02', '2026-03-03', '2026-09-30', '2026-10-30'],
+    { DGS10: [4.2, 4.0, 3.9, 4.1, 4.3], DFEDTARU: [4.5, 4.5, 4.5, 4.25, 4.0] },
+  );
+
+  it('looks back one calendar month with the day clamped to 28', () => {
+    expect(monthBefore('2026-03-31')).toBe('2026-02-28');
+    expect(monthBefore('2026-10-30')).toBe('2026-09-28');
+    expect(monthBefore('2026-01-15')).toBe('2025-12-15');
+  });
+
+  it('uses the last 10Y session on or before that day', () => {
+    // 2026-03-31 → 2026-02-28 → 02-27: 10Y−Fed was −30 bp; now +5 bp → +35.
+    expect(spreadChange1mBp(daily, '2026-03-31', 'DFEDTARU', 5)).toBeCloseTo(35);
+    // 2026-10-30 → 2026-09-28 → no session after 03-03 on or before it: 03-03 (−60 bp).
+    expect(spreadChange1mBp(daily, '2026-10-30', 'DFEDTARU', 30)).toBeCloseTo(90);
+  });
+
+  it('needs both legs on the same session', () => {
+    const gap = block(['2026-02-26', '2026-02-27'], { DGS10: [4.0, 4.1], DFEDTARU: [4.5, null] });
+    expect(spreadChange1mBp(gap, '2026-03-31', 'DFEDTARU', 0)).toBeNull();
+    expect(spreadChange1mBp(block(['2026-02-27'], { DGS10: [4.1], DFEDTARU: [null] }), '2026-03-31', 'DFEDTARU', 0)).toBeNull();
+  });
+});
+
+describe('policyRange', () => {
+  it('never prints a dash for a missing bound', async () => {
+    const { policyRange } = await import('../src/ui/rates/KeyNumbers');
+    expect(policyRange({ lower: 3.75, upper: 4, date: null })).toBe('3.75–4.00%');
+    expect(policyRange({ lower: null, upper: 4, date: null })).toBe('4.00%');
+    expect(policyRange({ lower: 3.75, upper: null, date: null })).toBe('3.75%');
+    expect(policyRange(null)).toBe('—');
   });
 });
