@@ -46,6 +46,7 @@ import { getMarketProfile, type MarketProfile } from '../market-data/MarketProfi
 import { marketTimeOptions } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice } from './AxisAppearance';
 import { formatMarketVolume } from '../ui/format';
+import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface ChartCallbacks {
   defaults?: (type: ToolKind) => Partial<DrawingStyle>;
   commit: (symbol: string, drawings: Drawing[], label: string, timeframe: Timeframe) => void;
@@ -278,18 +279,7 @@ export class ChartEngine {
       ...result.bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
       ...this.mapper.futureWhitespace().map((b) => ({ time: b.time as UTCTimestamp })),
     ]);
-    const volumeData = coloredVolume(result.bars),
-      volumeAverageData = volumeSma(result.bars);
-    this.volume.setData(
-      volumeData.map((point) => ({ ...point, time: point.time as UTCTimestamp })),
-    );
-    this.volumeAverage.setData(
-      volumeAverageData.map((point) => ({ ...point, time: point.time as UTCTimestamp })),
-    );
-    this.legacyVolumeValues = new Map(volumeData.map((point) => [point.time, point.value]));
-    this.legacyVolumeAverageValues = new Map(
-      volumeAverageData.map((point) => [point.time, point.value]),
-    );
+    this.syncVolumeData(result.bars);
     this.chart.applyOptions({
       ...marketTimeOptions(market, timeframe),
     });
@@ -316,7 +306,7 @@ export class ChartEngine {
       primitive,
       this.callbacks.tool,
     );
-    this.indicators.sync(indicators, result.bars, timeframe, this.revision);
+    this.syncIndicators(indicators, result.bars, timeframe);
     this.maReturnResult = result;
     this.refreshMaReturns();
     this.syncLegacyVolumeVisibility(indicators, legacyVolume);
@@ -350,13 +340,8 @@ export class ChartEngine {
       ...bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
       ...this.mapper.futureWhitespace().map((b) => ({ time: b.time as UTCTimestamp })),
     ]);
-    const volumeData = coloredVolume(bars),
-      volumeAverageData = volumeSma(bars);
-    this.volume.setData(volumeData.map((point) => ({ ...point, time: point.time as UTCTimestamp })));
-    this.volumeAverage.setData(volumeAverageData.map((point) => ({ ...point, time: point.time as UTCTimestamp })));
-    this.legacyVolumeValues = new Map(volumeData.map((point) => [point.time, point.value]));
-    this.legacyVolumeAverageValues = new Map(volumeAverageData.map((point) => [point.time, point.value]));
-    this.indicators.sync(this.indicatorInstances, bars, this.timeframe, this.revision);
+    this.syncVolumeData(bars);
+    this.syncIndicators(this.indicatorInstances, bars, this.timeframe);
     this.maReturnResult = result;
     this.refreshMaReturns();
     if (view) this.chart.timeScale().setVisibleLogicalRange(view);
@@ -423,15 +408,28 @@ export class ChartEngine {
     if (m.selectedId && !m.drawings.some((d) => d.id === m.selectedId)) {
       m.select(null);
     }
-    this.indicators.sync(indicators, this.bars, this.timeframe, this.revision);
+    this.syncIndicators(indicators, this.bars, this.timeframe);
     this.refreshMaReturns();
     this.syncLegacyVolumeVisibility(indicators, legacyVolume);
     this.controller.refresh();
     this.renderHeader();
   }
+  private syncVolumeData(bars: readonly Bar[]) {
+    const unverified = hasUnverifiedChartVolume(this.symbol);
+    const points = unverified ? [] : coloredVolume(bars);
+    const average = unverified ? [] : volumeSma(bars);
+    this.volume.setData(points.map((point) => ({ ...point, time: point.time as UTCTimestamp })));
+    this.volumeAverage.setData(average.map((point) => ({ ...point, time: point.time as UTCTimestamp })));
+    this.legacyVolumeValues = new Map(points.map((point) => [point.time, point.value]));
+    this.legacyVolumeAverageValues = new Map(average.map((point) => [point.time, point.value]));
+  }
+  private syncIndicators(instances: readonly IndicatorInstance[], bars: readonly Bar[], timeframe: Timeframe) {
+    const display = hasUnverifiedChartVolume(this.symbol) ? instances.filter((i) => i.type !== 'Volume') : instances;
+    this.indicators.sync(display, bars, timeframe, this.revision);
+  }
   private syncLegacyVolumeVisibility(instances: readonly IndicatorInstance[], enabled: boolean) {
     const hasExplicitVolume = instances.some((i) => i.type === 'Volume' && i.scope.timeframe === this.timeframe);
-    this.legacyVolumeVisible = enabled && !hasExplicitVolume;
+    this.legacyVolumeVisible = enabled && !hasExplicitVolume && !hasUnverifiedChartVolume(this.symbol);
     this.volume.applyOptions({ visible: this.legacyVolumeVisible });
     this.volumeAverage.applyOptions({ visible: this.legacyVolumeVisible });
   }
