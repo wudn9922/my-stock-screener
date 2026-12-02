@@ -75,6 +75,22 @@ describe('whole-universe P/E data', () => {
     read.mockReset().mockRejectedValue(new Error('unavailable'));
     expect(await getScreenerPeFigures(rows, 'US', collectorValuationProvider('/missing'))).toBeNull();
   });
+  it('allows an explicit screener retry after a failed valuation load without changing the normal cooldown', async () => {
+    let valid = false;
+    const fetcher = vi.fn(async () => valid
+      ? new Response(JSON.stringify({ version: 1, market: 'US', items: { LOW: { epsTtm: 5, source: 'Yahoo Finance' } } }))
+      : new Response('', { status: 404 }));
+    const provider = new ValuationProvider('/valuation/', { fetcher, now: () => 1000 });
+    expect(await getScreenerPeFigures(rows, 'US', provider)).toBeNull();
+    valid = true;
+    expect(await getScreenerPeFigures(rows, 'US', provider)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const restored = await getScreenerPeFigures(rows, 'US', provider, true);
+    expect(screenerPeValue(restored?.LOW)).toBe(20);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await getScreenerPeFigures(rows, 'US', provider, true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
   it('evaluates all 6,000 rows with one market-file fetch, including rows outside the viewport', async () => {
     const items = Array.from({ length: 6000 }, (_, index) => ({ symbol: `X${index}`, close: 100 }));
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ version: 1, market: 'US', items: Object.fromEntries(items.map(item => [item.symbol, { epsTtm: 5, epsAnnual: 10, source: 'Yahoo Finance' }])) })));
