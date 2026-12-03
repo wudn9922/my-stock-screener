@@ -26,7 +26,7 @@ const payload = { version: 1, generatedAt: '2026-11-20T00:00:00Z', params, marke
     closes: days.map((date, i) => ({ date, close: 6000 + 4 * i })) },
 } };
 
-test('[P10-READER] US breakout achievement-rate warning shows both methods, history and fits the phone', async ({ page }, info) => {
+test('[P10-READER] US breakout achievement-rate warning shows both methods, history and fits the phone', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await mockSite(page);
