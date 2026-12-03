@@ -226,8 +226,10 @@ class EndToEndTest(unittest.TestCase):
         days = pd.bdate_range("2021-01-04", periods=420)
         with tempfile.TemporaryDirectory() as tmp:
             write_symbol(tmp, "us", "^GSPC", trend_frame(days, 1), "index")
-            for i in range(6):
-                write_symbol(tmp, "us", f"S{i}", trend_frame(days, 10 + i))
+            # Enough coincident, completed signals for each configured method,
+            # even though neither method needs enough history for a percentile.
+            for i in range(bw.PARAMS["minSignals"]):
+                write_symbol(tmp, "us", f"S{i}", trend_frame(days, 15))
             out = Path(tmp) / "breakout-warning.json"
             old = {"version": 1, "markets": {"tw": {"asOf": "2026-01-02", "methods": {}}}}
             out.write_text(json.dumps(old))
@@ -243,17 +245,40 @@ class EndToEndTest(unittest.TestCase):
             us = data["markets"]["us"]
             self.assertEqual(sorted(us["methods"]), ["ema20", "swing"])
             self.assertEqual(us["asOf"], days[-1].strftime("%Y-%m-%d"))
-            self.assertEqual(us["stocks"], 6)
+            self.assertEqual(us["stocks"], bw.PARAMS["minSignals"])
             self.assertEqual(data["version"], 1)
             self.assertEqual(data["params"]["activeDays"], {"tw": 20, "us": 40})
             self.assertIsNone(us["context"]["margin"])
+            self.assertTrue(us["closes"])
             for key, method in us["methods"].items():
+                self.assertTrue(method["rows"])
+                self.assertEqual(method["latest"]["date"], method["rows"][-1]["date"])
                 self.assertEqual(set(method["stats"]), {"episodes", "hits", "avgDrawdown", "baseHitRate",
                                                         "baseAvgDrawdown", "pending", "list", "byDay", "base"})
                 self.assertEqual([r["day"] for r in method["stats"]["byDay"]], [1, 6, 11, 21, 31, 41])
                 events = method["stats"]["list"]
                 start = us["context"]["byMethod"][key]
                 self.assertEqual(start, {"fromHigh60": events[-1]["fromHigh60"], "margin": None} if events else None)
+
+    def test_one_empty_method_cannot_replace_a_readable_snapshot(self):
+        days = pd.bdate_range("2021-01-04", periods=420)
+        # Seed 15 has completed swing and EMA events; seed 10 has EMA only.
+        # Use the actual stock reader, signal builder, and CLI publication path.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bw, "MIN_STOCKS", 1), patch.dict(bw.PARAMS, minSignals=1):
+            write_symbol(tmp, "us", "^GSPC", trend_frame(days, 1), "index")
+            write_symbol(tmp, "us", "S0", trend_frame(days, 15))
+            out = Path(tmp) / "warning.json"
+            args = ["--archive-dir", tmp, "--markets", "us", "--out", str(out), "--workers", "1"]
+            self.assertEqual(bw.main(args), 0)
+            before = out.read_bytes()
+            write_symbol(tmp, "us", "S0", trend_frame(days, 10))
+            candidate = bw.build_market(tmp, "us", 1)
+            self.assertEqual((candidate["evaluated"], candidate["failedStocks"]), (1, 0))
+            self.assertTrue(candidate["methods"]["ema20"]["rows"])
+            self.assertFalse(candidate["methods"]["swing"]["rows"])
+            self.assertIsNone(candidate["methods"]["swing"]["latest"])
+            self.assertEqual(bw.main(args), 1)
+            self.assertEqual(out.read_bytes(), before)
 
     def test_both_markets_failing_keeps_the_old_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -271,8 +296,11 @@ class CoverageGateTest(unittest.TestCase):
             raw = json.dumps(old, indent=2).encode()
             args = ["--out", str(out), "--workers", "1"]
             def candidate(market, evaluated, failed):
-                return {"asOf": "2026-11-27", "stocks": evaluated + failed, "evaluated": evaluated,
-                        "failedStocks": failed, "methods": {}, "closes": []}
+                row = {"date": "2026-11-27", "rate": .5, "n": 20, "pct": None, "low": False}
+                methods = {key: {"rows": [row], "latest": {**row, "lowDays": 0}}
+                           for key in bw.MARKETS[market]["methods"]}
+                return {"asOf": row["date"], "stocks": evaluated + failed, "evaluated": evaluated,
+                        "failedStocks": failed, "methods": methods, "closes": [{"date": row["date"], "close": 100}]}
             for evaluated, failed in [(0, 200), (169, 0), (180, 21)]:
                 out.write_bytes(raw)
                 with patch.object(bw, "build_market", side_effect=lambda root, market, workers: candidate(market, evaluated, failed) if market == "tw" else candidate(market, 200, 0)):
@@ -294,7 +322,10 @@ class CoverageGateTest(unittest.TestCase):
         self.assertIsNone(market["context"]["byMethod"]["ema20"])
         self.assertEqual(market["evaluated"], 200)
         self.assertEqual(market["failedStocks"], 0)
-        bw.validate_market("tw", market, {})
+        # This is an evaluated cohort, but not a publishable report. Atlas
+        # requires index closes, rows, and latest, including on first publish.
+        with self.assertRaises(bw.OutputRejected):
+            bw.validate_market("tw", market, {})
 
 
 if __name__ == "__main__":
