@@ -12,7 +12,8 @@ import * as alertSettings from '../../supabase/functions/user-settings/alertSett
 
 type Row = Record<string, unknown>;
 /** Exercise the deployed handler's validation and ownership predicates with an offline database. */
-function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, tableName = 'stocks', email = false) {
+function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, tableName = 'stocks', email = false,
+  options: { missingTimeframeColumn?: boolean } = {}) {
   const rows = structuredClone(seed);
   let handler!: (request: Request) => Promise<Response>;
   const from = (table: string) => {
@@ -20,9 +21,11 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     let mode = 'read',
       value: Row = {},
       head = false,
-      single = false;
+      single = false,
+      columns = '';
     const query = {
-      select: (_columns: string, options?: { head?: boolean }) => {
+      select: (selected: string, options?: { head?: boolean }) => {
+        columns = selected;
         head = options?.head ?? false;
         return query;
       },
@@ -53,7 +56,10 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
         mode = 'delete';
         return query;
       },
-      then: (resolve: (result: { data: Row[] | Row | null; error: null; count?: number }) => unknown) => {
+      then: (resolve: (result: { data: Row[] | Row | null; error: { code: string; message: string } | null; count?: number }) => unknown) => {
+        // A database before supabase/manual/stocks_timeframe_mas.sql has no timeframe_mas column.
+        if (options.missingTimeframeColumn && table === 'stocks' && (mode === 'read' ? columns.includes('timeframe_mas') : 'timeframe_mas' in value))
+          return Promise.resolve(resolve({ data: null, error: { code: '42703', message: 'column stocks.timeframe_mas does not exist' } }));
         if (table === 'atlas_account_links' && email) return Promise.resolve(resolve({ data: null, error: null }));
         if (table === 'atlas_storage_access') return Promise.resolve(resolve({ data: null, error: null }));
         if (table !== tableName) throw new Error(`Unexpected table ${table}`);
@@ -290,5 +296,45 @@ describe('user-settings stock parameters', () => {
     expect((await fixture.request({ action: 'stocks.delete', id: 2 })).status).toBe(200);
     expect(fixture.rows).toHaveLength(1);
     expect(fixture.rows[0].group_id).toBe('ungrouped');
+  });
+  it('stores weekly/monthly MAs and explicit empties in timeframe_mas, keeps them when omitted and rejects invalid shapes', async () => {
+    const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
+    const fixture = handlerFixture();
+    const save = (body: Row) => fixture.request({ action: 'stocks.save', ticker: 'NVDA', groupId: 'ungrouped', ...body });
+    expect((await save({ mas: [20, 60], timeframeMas: { '1W': [10, 30], '1M': [12] } })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ line_user_id: owner, ma1: 20, ma2: 60, timeframe_mas: { '1W': [10, 30], '1M': [12] } });
+    // Older clients omit the field: the weekly/monthly sets stay.
+    expect((await save({ id: 1, mas: [13] })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 13, ma2: 0, timeframe_mas: { '1W': [10, 30], '1M': [12] } });
+    // An explicit empty daily choice may store no daily MA; null clears the column.
+    expect((await save({ id: 1, mas: [], timeframeMas: { empty: ['1D'], '1W': [10] } })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 0, ma2: 0, ma3: 0, ma4: 0, timeframe_mas: { empty: ['1D'], '1W': [10] } });
+    expect((await save({ id: 1, mas: [20], timeframeMas: null })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 20, timeframe_mas: null });
+    const listed = await fixture.request({ action: 'stocks.list' });
+    expect(listed.body.data[0]).toMatchObject({ ticker: 'NVDA', timeframe_mas: null });
+    for (const timeframeMas of [
+      { '1W': [10, 10] }, { '1W': [1, 2, 3, 4, 5] }, { '1M': [0] }, { '1M': [1001] }, { '2W': [10] },
+      { empty: ['5m'] }, { empty: ['1D', '1D'] }, { empty: '1D' }, [10], 'weekly',
+    ]) expect((await save({ id: 1, mas: [20], timeframeMas })).status, JSON.stringify(timeframeMas)).toBe(400);
+    // No daily MA is accepted only together with weekly/monthly data or an explicit empty choice.
+    for (const body of [{ mas: [] }, { mas: [], timeframeMas: null }, { mas: [], timeframeMas: { empty: [] } }])
+      expect((await save({ id: 1, ...body })).status).toBe(400);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 20, timeframe_mas: null });
+  });
+  it('keeps serving and saving daily MAs before the timeframe_mas column exists, without dropping weekly data silently', async () => {
+    const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
+    const fixture = handlerFixture([{ id: 1, line_user_id: owner, ticker: 'NVDA', group_id: 'ungrouped', ma1: 20, ma2: 0, ma3: 0, ma4: 0 }],
+      1, true, 'stocks', false, { missingTimeframeColumn: true });
+    expect(await fixture.request({ action: 'stocks.list' })).toMatchObject({ status: 200, body: { data: [{ id: 1, ma1: 20 }] } });
+    const save = (body: Row) => fixture.request({ action: 'stocks.save', id: 1, ticker: 'NVDA', groupId: 'ungrouped', ...body });
+    expect((await save({ mas: [13, 34] })).status).toBe(200);
+    expect((await save({ mas: [21], timeframeMas: null })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 21, ma2: 0 });
+    expect(fixture.rows[0]).not.toHaveProperty('timeframe_mas');
+    const weekly = await save({ mas: [21], timeframeMas: { '1W': [10] } });
+    expect(weekly.status).toBe(503);
+    expect(weekly.body.error).toContain('週／月均線欄位尚未建立');
+    expect(fixture.rows[0]).not.toHaveProperty('timeframe_mas');
   });
 });

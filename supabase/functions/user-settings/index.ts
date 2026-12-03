@@ -27,7 +27,9 @@ import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.
  *   groups.rename { id, name }
  *   groups.delete { id }
  *   stocks.list
- *   stocks.save   { id?, ticker, groupId, mas: number[] }  有 id 為修改，否則新增（同代號同分組則覆蓋均線）
+ *   stocks.save   { id?, ticker, groupId, mas: number[], timeframeMas? }  有 id 為修改，否則新增（同代號同分組則覆蓋均線）
+ *                 timeframeMas：{ "1W"?: number[], "1M"?: number[], empty?: ("1D"|"1W"|"1M")[] } 或 null，存入 stocks.timeframe_mas；
+ *                 省略則保留原值（舊版前端）。日線仍只存 ma1～ma4；empty 含 "1D" 或另有週／月均線時 mas 可為 []。
  *                 groupId：tw_g1…us_g4 或 custom_<groups.id>
  *   stocks.delete { id }
  *   alerts.settings.get / alerts.settings.save { settings }  每份清單的均線／畫線通知（atlas_alert_settings）
@@ -146,9 +148,52 @@ function parseTicker(value: unknown) {
   return ticker;
 }
 
-/** 與設定頁 parseMovingAverages 相同：1～4 個、不重複、1～1000 的整數。 */
-function parseMovingAverages(value: unknown) {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 4) {
+const PARAMETER_TIMEFRAMES = ["1D", "1W", "1M"];
+type TimeframeMas = { "1W"?: number[]; "1M"?: number[]; empty?: string[] };
+
+/**
+ * stocks.timeframe_mas：週／月均線與「刻意清空」的週期（不再顯示預設 MA20）。
+ * undefined＝未傳（保留原值），null＝清除。與 Atlas stockTimeframeParameters.parseTimeframeMas 相同規則。
+ */
+function parseTimeframeMas(value: unknown): TimeframeMas | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "週／月均線格式不正確");
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).some((key) => key !== "1W" && key !== "1M" && key !== "empty")) {
+    throw new HttpError(400, "週／月均線格式不正確");
+  }
+  const result: TimeframeMas = {};
+  for (const timeframe of ["1W", "1M"] as const) {
+    const periods = record[timeframe];
+    if (periods === undefined) continue;
+    if (!Array.isArray(periods) || periods.length > 4) throw new HttpError(400, "週／月均線需為 0～4 組");
+    const numbers = periods.map(Number);
+    if (numbers.some((number) => !Number.isInteger(number) || number <= 0 || number > 1000) || new Set(numbers).size !== numbers.length) {
+      throw new HttpError(400, "週／月均線必須是不重複的 1～1000 正整數");
+    }
+    if (numbers.length) result[timeframe] = numbers;
+  }
+  if (record.empty !== undefined) {
+    const empty = record.empty;
+    if (!Array.isArray(empty) || new Set(empty).size !== empty.length || empty.some((entry) => typeof entry !== "string" || !PARAMETER_TIMEFRAMES.includes(entry))) {
+      throw new HttpError(400, "週／月均線格式不正確");
+    }
+    if (empty.length) result.empty = empty as string[];
+  }
+  return Object.keys(result).length ? result : null;
+}
+
+/** The column is added by supabase/manual/stocks_timeframe_mas.sql; older databases do not have it yet. */
+function missingTimeframeColumn(error: unknown) {
+  const { code, message } = (error ?? {}) as { code?: string; message?: string };
+  return code === "42703" || code === "PGRST204"
+    || /timeframe_mas.*(does not exist|schema cache)/i.test(String(message ?? ""));
+}
+
+/** 與設定頁 parseMovingAverages 相同：1～4 個、不重複、1～1000 的整數（allowEmpty：只有週／月或清空選擇時可為 0 個）。 */
+function parseMovingAverages(value: unknown, allowEmpty = false) {
+  if (!Array.isArray(value) || value.length < (allowEmpty ? 0 : 1) || value.length > 4) {
     throw new HttpError(400, "均線參數需為 1～4 組");
   }
 
@@ -573,12 +618,15 @@ Deno.serve(async (request: Request) => {
     }
 
     if (action === "stocks.list") {
-      const { data, error } = await supabase
+      const list = (columns: string) => supabase
         .from("stocks")
-        .select("id, ticker, group_id, ma1, ma2, ma3, ma4")
+        .select(columns)
         .eq("line_user_id", accountKey)
         .neq("group_id", ADMIN_GROUP_ID)
         .order("ticker", { ascending: true });
+      let { data, error } = await list("id, ticker, group_id, ma1, ma2, ma3, ma4, timeframe_mas");
+      // Until the timeframe_mas column exists, keep serving the daily parameters.
+      if (error && missingTimeframeColumn(error)) ({ data, error } = await list("id, ticker, group_id, ma1, ma2, ma3, ma4"));
 
       if (error) {
         throw error;
@@ -590,7 +638,8 @@ Deno.serve(async (request: Request) => {
     if (action === "stocks.save") {
       const ticker = parseTicker(body.ticker);
       const groupId = String(body.groupId ?? "").trim();
-      const mas = parseMovingAverages(body.mas);
+      const timeframeMas = parseTimeframeMas(body.timeframeMas);
+      const mas = parseMovingAverages(body.mas, !!timeframeMas);
       // Older monitor builds treat unknown groups as active. Enable only after both
       // consumers have been deployed with explicit dormant-row exclusion.
       if (groupId === FIXED_STOCK_GROUP_ID && Deno.env.get("ATLAS_FIXED_PARAMETERS_ENABLED") !== "1") {
@@ -601,23 +650,34 @@ Deno.serve(async (request: Request) => {
         throw new HttpError(400, "分組不存在或沒有權限");
       }
 
-      const saveData = {
+      const baseData = {
         line_user_id: accountKey,
         ticker,
         group_id: groupId,
         ...mas,
       };
+      // Omitted by older clients: the stored weekly/monthly sets stay as they are.
+      let saveData: Record<string, unknown> = timeframeMas === undefined ? baseData : { ...baseData, timeframe_mas: timeframeMas };
+      // Before the column exists, clearing it (null) is a no-op; real weekly/monthly data must not be dropped silently.
+      const withoutMissingColumn = (error: unknown) => {
+        if (!missingTimeframeColumn(error) || !("timeframe_mas" in saveData)) return false;
+        if (timeframeMas !== null) throw new HttpError(503, "週／月均線欄位尚未建立，需先完成資料庫更新；目前未儲存");
+        saveData = baseData;
+        return true;
+      };
 
       if (body.id !== undefined && body.id !== null && body.id !== "") {
         const id = parseId(body.id);
 
-        const { data, error } = await supabase
+        const update = () => supabase
           .from("stocks")
           .update(saveData)
           .eq("id", id)
           .eq("line_user_id", accountKey)
           .neq("group_id", ADMIN_GROUP_ID)
           .select("id");
+        let { data, error } = await update();
+        if (error && withoutMissingColumn(error)) ({ data, error } = await update());
 
         if (error) {
           throw error;
@@ -643,12 +703,14 @@ Deno.serve(async (request: Request) => {
         throw new HttpError(400, "自選股數量已達上限");
       }
 
-      const { data, error } = await supabase
+      const upsert = () => supabase
         .from("stocks")
         .upsert(saveData, {
           onConflict: "line_user_id,ticker,group_id",
         })
         .select("id");
+      let { data, error } = await upsert();
+      if (error && withoutMissingColumn(error)) ({ data, error } = await upsert());
 
       if (error) {
         throw error;
