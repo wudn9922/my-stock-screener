@@ -4,9 +4,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from build_market_extras import collect, extended_quote, ipo_companies
+from build_market_extras import CORE_QUOTES, collect, extended_quote, ipo_companies
 
 NOW = datetime(2026, 11, 4, 2, tzinfo=timezone.utc)
 def payload(mode='post'):
@@ -15,6 +16,56 @@ def calendar(**sections):
     return {'data': {'filed': {'rows': []}, 'upcoming': {'upcomingTable': {'rows': []}}, 'priced': {'rows': []}, **sections}}
 
 class MarketExtrasTests(unittest.TestCase):
+    def test_core_first_then_least_recently_attempted_even_beyond_original_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); dest = root / 'docs/report'
+            dest.mkdir(parents=True)
+            (dest / 'trending-stocks.json').write_text(json.dumps({'symbols': ['AAA', 'BBB', 'CCC', 'TSLA', 'AAPL']}))
+            queried = []
+            def get(url):
+                if '/ipo/' in url:
+                    return calendar()
+                queried.append(url.split('/quote/')[1].split('/')[0])
+                # No trade / source problem still counts as an attempt for fairness.
+                if '/BBB/' in url:
+                    raise requests.ConnectionError()
+                return {'data': None}
+            for i, expected in enumerate(['AAA', 'BBB', 'CCC', 'AAA']):
+                queried.clear()
+                collect(root, get, NOW.replace(hour=2+i), limit=len(CORE_QUOTES) + 1)
+                self.assertCountEqual(queried, list(CORE_QUOTES)*2 + [expected]*2)
+            self.assertIsNone(json.loads((dest / 'extended-quotes/AAA.json').read_text())['pre']['price'])
+
+    def test_cutoff_preserves_checked_and_trade_times_and_requeues_unattempted_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); dest = root / 'docs/report'
+            calls = []
+            def get(url):
+                if '/ipo/' in url:
+                    return calendar()
+                mode = url.split('=')[-1]
+                calls.append(mode)
+                return payload(mode)
+            collect(root, get, NOW, limit=1)
+            path = dest / 'extended-quotes/AAPL.json'; before = path.read_bytes()
+            calls.clear()
+            collect(root, get, NOW.replace(hour=3), limit=2, budget=0)
+            self.assertEqual(calls, [])
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse((dest / 'extended-quotes/NVDA.json').exists())
+            def partial(hour):
+                # First slot starts before the deadline; the other slot does not.
+                calls.clear()
+                with patch('build_market_extras.time.monotonic', side_effect=[0, 0, 0, 10, 11]):
+                    collect(root, get, NOW.replace(hour=hour), limit=1, budget=5)
+                return calls.copy(), json.loads(path.read_text())
+            modes, after = partial(4)
+            self.assertEqual(modes, ['pre'])
+            self.assertEqual(after['post']['asOf'], json.loads(before)['post']['asOf'])
+            self.assertEqual(after['post']['attemptedAt'], NOW.isoformat())
+            self.assertEqual(after['pre']['attemptedAt'], NOW.replace(hour=4).isoformat())
+            self.assertEqual(partial(5)[0], ['post'])
+
     def test_actual_calendar_shape_includes_new_priced_issuers(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/market-extras/nasdaq-calendar-shape.json').read_text())
         companies = ipo_companies(fixture, NOW.isoformat())

@@ -103,6 +103,23 @@ def extended_quote(payload, symbol, mode, now):
         return base
     return {**base, 'status': 'ok', 'price': price, 'asOf': stamp.astimezone(timezone.utc).isoformat(), 'reason': None}
 
+CORE_QUOTES = ('AAPL', 'NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA')
+MODES = ('pre', 'post')
+
+def last_attempt(snapshot, mode):
+    # Neither a quote's trading time nor a legacy batch timestamp proves a request
+    # was made for this slot. Missing metadata (including pre-upgrade) is due first.
+    return (snapshot.get(mode) or {}).get('attemptedAt') or ''
+
+def quote_queue(dest, candidates, limit):
+    symbols = dict.fromkeys(s for s in [*CORE_QUOTES, *candidates] if isinstance(s, str) and SYMBOL.fullmatch(s))
+    previous = {s: read(dest / 'extended-quotes' / f'{s}.json', {}) for s in symbols}
+    core = [s for s in CORE_QUOTES if s in symbols]
+    # Stable oldest-first scheduling *before* the cap so the long tail rotates.
+    rest = sorted((s for s in symbols if s not in CORE_QUOTES),
+                  key=lambda s: min(last_attempt(previous[s], mode) for mode in MODES))
+    return [(s, previous[s]) for s in (core + rest)[:limit]]
+
 def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     now = now or datetime.now(timezone.utc)
     checked = now.replace(microsecond=0).isoformat()
@@ -149,16 +166,17 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     report = read(dest / 'latest.json', {})
     symbols = trending + [s for g in report.get('groups', []) for s in [i.get('symbol', '') for i in g.get('items', [])]]
     # No personal watchlists/account data is read. Public report symbols only, with a transparent cap.
-    symbols = list(dict.fromkeys(s for s in symbols + ['AAPL', 'NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA'] if SYMBOL.fullmatch(s)))[:limit]
+    queue = quote_queue(dest, symbols, limit)
     deadline = time.monotonic() + budget
-    def one(symbol):
+    def one(symbol, old):
         path = dest / 'extended-quotes' / f'{symbol}.json'
-        old = read(path, {})
         output = {'version': 1, 'symbol': symbol, 'checkedAt': checked, 'source': 'Nasdaq 公開延長時段成交快照（非即時）'}
-        for mode in ('pre', 'post'):
+        attempted = 0
+        for mode in sorted(MODES, key=lambda m: last_attempt(old, m)):
             if time.monotonic() >= deadline:
                 output[mode] = {**old.get(mode, {}), 'status': 'stale', 'reason': '本次收集已達時間上限，保留上次報價時間'}
                 continue
+            attempted += 1
             try:
                 incoming = extended_quote(getter(f'https://api.nasdaq.com/api/quote/{symbol}/extended-trading?assetclass=stocks&markettype={mode}'), symbol, mode, now)
                 prior = old.get(mode) or {}
@@ -168,14 +186,20 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
                     output[mode] = incoming
             except (requests.RequestException, ValueError, TypeError):
                 output[mode] = {**old.get(mode, {}), 'status': 'stale', 'reason': '公開來源連線失敗，保留上次報價時間'}
-        write(path, output)
+            output[mode]['attemptedAt'] = checked
+        # A skipped symbol wasn't checked. Preserve the old snapshot, including
+        # checkedAt, byte-for-byte; do not create empty 'fresh' snapshots either.
+        if attempted:
+            write(path, output)
+        return attempted
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = [pool.submit(one, symbol) for symbol in symbols]
-        for i, future in enumerate(as_completed(futures), 1):
-            future.result()
-            if i % 40 == 0 or i == len(symbols):
-                print(f'Market extras: {i}/{len(symbols)} symbols, {time.monotonic()-started:.1f}s', flush=True)
+        futures = [pool.submit(one, symbol, old) for symbol, old in queue]
+        counts = [0, 0, 0]
+        for future in as_completed(futures):
+            counts[future.result()] += 1
+        print(f'Market extras: {counts[2]} both sessions attempted, {counts[1]} partial, '
+              f'{counts[0]} skipped by deadline; {len(queue)} symbols, {time.monotonic()-started:.1f}s', flush=True)
 
     return 1 if ipo_failed else 0
 
