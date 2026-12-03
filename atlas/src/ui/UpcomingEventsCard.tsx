@@ -3,7 +3,7 @@ import { accessState } from '../auth/access';
 import { usePageActive } from '../app/pageActivity';
 import { holdingsStore } from '../holdings/store';
 import type { SavedWatchlist } from '../watchlists/model';
-import { EVENTS_UNAVAILABLE, fetchUpcomingEvents, groupUpcomingEvents, type UpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
+import { EVENTS_UNAVAILABLE, fetchUpcomingEvents, generatedDateTaipei, groupUpcomingEvents, type UpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
 import './upcoming-events.css';
 
 const labels: Record<UpcomingEvent['kind'], string> = {
@@ -46,7 +46,7 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
       <p className="muted">自選清單及可用持股 · 市場事件另列 · 日期及倒數依交易所當地時間。</p>
       {snapshot.error && <p className="muted">持股資料暫時無法取得；仍顯示可用清單。</p>}
       {error ? <p role="status">{EVENTS_UNAVAILABLE}</p> : !data ? <p role="status">載入中…</p> : <>
-        <p className="muted">更新 {data.generatedAt.slice(0, 10)} · 台股財報／法說會尚無預告來源；現金股利依既有約 30 天逐檔更新，可能尚未涵蓋新公告。</p>
+        <p className="muted">更新 {generatedDateTaipei(data.generatedAt)} · 台股財報／法說會尚無預告來源；現金股利依既有約 30 天逐檔更新，可能尚未涵蓋新公告。</p>
         <p className="muted">財報日期涵蓋 {data.coverage.earnings.toLocaleString()} 檔 · 現金股利已讀取 {data.coverage.cashDividends.toLocaleString()} 檔。</p>
         {!groups.length && <p role="status">已收錄的事件中，未來 14 天沒有符合的項目。</p>}
         {groups.map(group => <section key={group.date} className="upcoming-event-day" aria-label={group.date}>
