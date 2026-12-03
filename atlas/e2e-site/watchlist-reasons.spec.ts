@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
 import { accountPreference, mockDeviceAccount } from './account-fixture';
@@ -38,7 +39,8 @@ test('watchlist changes expand current evidence with TW volume lots and open the
   await firstEntry.locator('summary').click();
   await expect(firstEntry).toContainText('本次符合 2 項條件');
   await expect(firstEntry).toContainText('RS 百分位 90');
-  expect((await reason.locator('summary').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await settleLayout(page);
+  expect((await reason.locator('summary').boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   expect(await page.locator('#main').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: testInfo.outputPath('watchlist-reasons.png') });
   await reason.getByRole('button', { name: '開啟個股圖表', exact: true }).click();

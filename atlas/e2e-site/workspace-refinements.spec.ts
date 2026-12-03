@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test } from '@playwright/test';
 import { mockDeviceAccount } from './account-fixture';
 import { mockSite, yahooChart } from './mocks';
@@ -24,6 +25,7 @@ test('stock controls share one compact row and the normal chart fills the space 
     // Late valuation numbers can also change the header's height. Measure the
     // popover against the settled header, using the exact same plot-height check.
     await expect(page.getByTestId('valuation').locator('dd')).toHaveText(['6.1', '22.6']);
+    await settleLayout(page);
     await expect.poll(() => page.locator('.chart-host').evaluate(host =>
       Math.abs(host.getBoundingClientRect().bottom - host.querySelector('.tv-lightweight-charts')!.getBoundingClientRect().bottom),
     )).toBeLessThanOrEqual(1);
@@ -35,6 +37,7 @@ test('stock controls share one compact row and the normal chart fills the space 
     // The optional MA display starts off and must not add even an empty row to the plot.
     const maReadout = page.getByTestId('ma-return-readout');
     await expect(maReadout).toBeHidden();
+    await settleLayout(page);
     expect(await maReadout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
     const bounds = await page.evaluate(() => {
       const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
@@ -75,6 +78,7 @@ test('stock controls share one compact row and the normal chart fills the space 
     const plotHeight = bounds.plot.height;
     await page.getByTestId('valuation-help-toggle').click();
     await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
+    await settleLayout(page);
     await expect.poll(async () => (await page.locator('.chart-host').boundingBox())!.height).toBe(plotHeight);
     await page.keyboard.press('Escape');
     await openStockMenu(page);
@@ -101,6 +105,7 @@ test('iPad landscape: the desktop stock header keeps the symbol, price and contr
     await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
     await expect(page.getByTestId('header-quote').locator('b')).not.toHaveText('—');
     await expect(page.getByTestId('valuation')).toBeVisible();
+    await settleLayout(page);
     const layout = await page.evaluate(() => {
       const box = (element: Element) => {
         const { left, right, top, bottom } = element.getBoundingClientRect();
@@ -209,6 +214,7 @@ test('the bottom of the more-panels sheet stays reachable above the site navigat
   await openPanel(page, 'settings');
   const debug = page.getByLabel('啟用除錯模式', { exact: true });
   await debug.scrollIntoViewIfNeeded();
+  await settleLayout(page);
   await expect.poll(() => page.evaluate(() => document.querySelector('.bottom-sheet')!.getBoundingClientRect().bottom - document.querySelector('.site-tabbar')!.getBoundingClientRect().top)).toBeLessThanOrEqual(1);
   const bounds = await page.evaluate(() => ({
     sheet: document.querySelector('.bottom-sheet')!.getBoundingClientRect().bottom,

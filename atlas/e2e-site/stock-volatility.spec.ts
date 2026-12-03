@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart, NO_LIVE_QUOTES } from './mocks';
@@ -52,6 +53,7 @@ test('daily volatility and independent volume analysis stay beside recommendatio
   await expect(stats).toContainText('2026-10-08');
   expect(intervals).toContain('1d');
   expect(intervals).toContain('1wk');
+  await settleLayout(page);
   const geometry = await page.evaluate(() => {
     const tools = document.querySelector('[data-testid="volatility-toggle"]')!.getBoundingClientRect();
     const tabs = document.querySelector('[data-testid="ma-recommendation-toggle"]')!.getBoundingClientRect();

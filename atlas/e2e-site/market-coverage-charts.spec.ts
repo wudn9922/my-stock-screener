@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { buildReport, dailyBars, mockSite } from './mocks';
@@ -60,6 +61,7 @@ test('published whole-market RS leads comparison and stays independent of compar
   await expect(rs.locator('b')).toHaveText('87');
   await expect(rs).toContainText('台股全市場');
   await expect(rs).toContainText('2026-10-29');
+  await settleLayout(page);
   const rsBox = (await rs.boundingBox())!;
   expect(rsBox.y + rsBox.height).toBeLessThanOrEqual((await panel.locator('.analysis-controls').boundingBox())!.y);
   await panel.getByLabel('比較基準', { exact: true }).selectOption('^TWOII');

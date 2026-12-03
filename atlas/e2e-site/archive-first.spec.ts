@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { mockMarketLogin } from './account-fixture';
 import { expect, test, type Page } from '@playwright/test';
@@ -57,6 +58,7 @@ for (const failure of ['502','timeout','invalid'] as const) test(`C1/C2 archive 
     await expect(source).toContainText('GitHub 永久封存');
     await expect(source).toContainText('即時報價暫時無法取得，顯示至 2026-10-08 收盤');
     await expect(page.getByTestId('archive-availability')).toBeVisible();
+    await settleLayout(page);
     const notice=(await page.getByTestId('archive-availability').boundingBox())!, chart=(await page.getByTestId('chart').boundingBox())!;
     expect(notice.width).toBeGreaterThanOrEqual(chart.width*0.9);
     expect(notice.y+notice.height).toBeLessThanOrEqual(chart.y+1);

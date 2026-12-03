@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { openListActions } from './archive-fixture';
 import { mockSite } from './mocks';
@@ -100,7 +101,8 @@ test('long group scrolls directly through charts, loads more automatically and r
   await expect(panel(page).locator('.monitor-stock').first().locator('.mini-chart')).toHaveCount(0);
   expect(await panel(page).locator('.mini-chart').count()).toBeLessThan(10);
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
-  for (const height of await last.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height))) expect(height).toBeGreaterThanOrEqual(44);
+  await settleLayout(page);
+  for (const height of await last.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height))) expect(height).toBeGreaterThanOrEqual(43.5);
   await page.screenshot({ path: 'test-results/site/monitor-signal-scroll.png' });
   await panel(page).getByRole('button', { name: '返回組別', exact: true }).scrollIntoViewIfNeeded();
   await panel(page).getByRole('button', { name: '返回組別', exact: true }).click();

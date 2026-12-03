@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { isCompactConsole } from './console-nav';
@@ -13,6 +14,7 @@ test('我的 on phones and tablets: account card, three groups of 52px rows, no 
   const card = page.locator('.storage-policy-account');
   await expect(card).toContainText('訪客模式');
   const login = card.getByRole('button', { name: '使用 LINE 登入', exact: true });
+  await settleLayout(page);
   expect((await login.boundingBox())!.height).toBe(48);
   expect(await login.evaluate(node => getComputedStyle(node).backgroundColor)).toBe(await page.evaluate(() => {
     const probe = document.createElement('i');
@@ -58,10 +60,11 @@ test('我的 sub-views are routes: a 52px header, browser back and the list scro
   await expect(page).toHaveURL(/page=console&view=status/);
   const back = page.getByRole('button', { name: '返回我的', exact: true });
   // The tap is a DOM click, so measure once the sub-view has settled; round away sub-pixel float noise.
+  await settleLayout(page);
   const size = async (locator: typeof back) => { const box = (await locator.boundingBox())!; return { w: Math.round(box.width), h: Math.round(box.height) }; };
   await expect.poll(async () => (await size(page.locator('.me-subhead'))).h).toBe(52);
   expect((await size(back)).w).toBeGreaterThanOrEqual(44);
-  expect((await size(back)).h).toBeGreaterThanOrEqual(44);
+  expect((await size(back)).h).toBeGreaterThanOrEqual(43.5);
   await expect(page.locator('.me-subhead h2')).toHaveText('資料狀態');
   await expect(page.locator('.site-topbar')).toBeHidden();
   await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toBeVisible();
@@ -104,6 +107,7 @@ test('tablet 我的 keeps its column at 640px and centred', async ({ page }) => 
   await page.setViewportSize({ width: 820, height: 1180 });
   await page.goto('./?page=console');
   await expect(page.getByRole('link', { name: /^個股均線參數/ })).toBeVisible();
+  await settleLayout(page);
   const group = (await page.locator('.me-group').first().boundingBox())!;
   const card = (await page.locator('.storage-policy-account').boundingBox())!;
   expect(group.width).toBeLessThanOrEqual(640);

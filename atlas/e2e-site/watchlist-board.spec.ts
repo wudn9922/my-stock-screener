@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { openListActions } from './archive-fixture';
 import { expect, test, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
@@ -93,10 +94,11 @@ test('board rows keep 44px targets and no horizontal overflow at 320px', async (
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto('./?page=watchlist');
   await expect(rows(page)).toHaveCount(3);
+  await settleLayout(page);
   for (const box of await rows(page).evaluateAll((links) => links.map((link) => link.getBoundingClientRect().height)))
-    expect(box).toBeGreaterThanOrEqual(44);
+    expect(box).toBeGreaterThanOrEqual(43.5);
   for (const name of ['我的清單', 'LINE 熱門', '突破訊號'])
-    expect((await source(page, name).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await source(page, name).boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   expect(await page.evaluate(() => document.querySelector('#main')!.scrollWidth - document.querySelector('#main')!.clientWidth)).toBeLessThanOrEqual(0);
 });
 

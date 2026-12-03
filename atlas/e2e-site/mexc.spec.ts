@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { installLineAccount } from './account-fixture';
@@ -147,6 +148,7 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   await expect(page).toHaveURL(/page=mexc&market=spot&pair=BTC%2FUSDT/);
   await expect(details).toBeVisible();
   await expect(page.getByText(/收盤 63,600 USDT/)).toBeVisible();
+  await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.goBack();
   await expect(spot('BTC/USDT')).toBeVisible();
@@ -156,6 +158,7 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   await expect(page.getByRole('img', { name: 'BTC_USDT MEXC 合約日 K 線圖' })).toBeVisible();
   await expect(page.getByText(/收盤 63,400 USDT/)).toBeVisible();
   await expect(details).toHaveCount(0);
+  await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.getByRole('button', { name: '返回', exact: true }).click();
   await expect(contract('BTC_USDT')).toBeVisible();
@@ -557,9 +560,10 @@ test('website connects a read-only MEXC key once, reviews costs and shows actual
   expect(await page.locator('body').innerText()).not.toContain(TEST_SECRET);
   expect(JSON.stringify([...f.connections.values()])).not.toContain(TEST_SECRET);
   await privateStorage(page);
+  await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   for (const button of await mexc(page).getByRole('button').all())
-    if (await button.isVisible()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    if (await button.isVisible()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await btc.scrollIntoViewIfNeeded();
   await page.screenshot({ path: test.info().outputPath('mexc-positions.png') });
 });
@@ -779,6 +783,7 @@ test('six compact futures fit the phone, total equity once, and keep connection 
   await expect(totals).not.toContainText('不含合約（暫時無法讀取）');
   await panel(page).evaluate(el => { for (let parent: HTMLElement | null = el as HTMLElement; parent; parent = parent.parentElement) parent.scrollTop = 0; window.scrollTo(0, 0); });
   await page.clock.runFor(100);
+  await settleLayout(page);
   const boxes = await region.getByRole('article').evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();

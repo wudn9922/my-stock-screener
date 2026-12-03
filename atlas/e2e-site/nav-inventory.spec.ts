@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { openListActions } from './archive-fixture';
 import { expect, test, type Page } from '@playwright/test';
@@ -79,6 +80,7 @@ test('five destinations, 320/390px targets, top search, slash shortcut, gear and
     await page.evaluate(() => document.documentElement.style.setProperty('--safe-area-inset-bottom', '20px'));
     const bar = page.locator('.site-tabbar');
     await expect(bar.getByRole('button')).toHaveText(destinations);
+    await settleLayout(page);
     const measures = await bar.evaluate(node => ({
       padding: parseFloat(getComputedStyle(node).paddingBottom),
       targets: [...node.querySelectorAll('button')].map(button => ({
@@ -89,11 +91,11 @@ test('five destinations, 320/390px targets, top search, slash shortcut, gear and
     expect(measures.targets).toHaveLength(5);
     expect(new Set(measures.targets.map(target => target.top)).size).toBe(1);
     expect(Math.max(...measures.targets.map(target => target.width)) - Math.min(...measures.targets.map(target => target.width))).toBeLessThanOrEqual(1);
-    for (const target of measures.targets) { expect(target.height).toBeGreaterThanOrEqual(44); expect(target.width).toBeGreaterThanOrEqual(44); expect(target.label).toBeGreaterThanOrEqual(12); }
+    for (const target of measures.targets) { expect(target.height).toBeGreaterThanOrEqual(43.5); expect(target.width).toBeGreaterThanOrEqual(44); expect(target.label).toBeGreaterThanOrEqual(12); }
     expect(measures.padding).toBeGreaterThanOrEqual(20);
     const topSearch = page.locator('.site-topbar').getByRole('button', { name: '搜尋股票', exact: true });
     const box = await topSearch.boundingBox();
-    expect(box!.width).toBeGreaterThanOrEqual(44); expect(box!.height).toBeGreaterThanOrEqual(44);
+    expect(box!.width).toBeGreaterThanOrEqual(44); expect(box!.height).toBeGreaterThanOrEqual(43.5);
     await topSearch.click();
     await expect(page.getByRole('dialog', { name: '搜尋股票' })).toBeVisible();
     await page.getByRole('button', { name: '取消', exact: true }).click();

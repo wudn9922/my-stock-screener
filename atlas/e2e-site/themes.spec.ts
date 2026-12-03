@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
 import { resolve } from 'node:path';
@@ -86,6 +87,7 @@ test('phone tab bar keeps five primary destinations on one row', async ({ page }
   await page.goto('./?page=themes');
   const bar = page.locator('.site-tabbar');
   if (!(await bar.isVisible())) test.skip(true, 'desktop layout has the side rail instead');
+  await settleLayout(page);
   const boxes = await bar.locator('button').evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().toJSON()));
   expect(boxes).toHaveLength(5);
   expect(new Set(boxes.map((b) => Math.round(b.top))).size).toBe(1);

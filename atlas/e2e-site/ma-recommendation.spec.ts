@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { accessEnvelope } from './account-fixture';
@@ -76,6 +77,7 @@ test('chart shows the recommendation, applies it on the daily chart and saves it
   await expect(page.getByTestId('valuation')).toBeVisible();
   await expect(card).toBeHidden();
   await expect(toggle).toBeVisible();
+  await settleLayout(page);
   const row = await page.evaluate(() => {
     const tools = document.querySelector('[data-testid="ma-recommendation-toggle"]')!.getBoundingClientRect();
     const tabs = document.querySelector('[data-testid="stock-tab-research"]')!.getBoundingClientRect();

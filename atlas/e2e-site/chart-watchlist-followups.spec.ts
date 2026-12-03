@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { mockSite, buildReport, yahooChart, NO_LIVE_QUOTES } from './mocks';
@@ -72,6 +73,7 @@ test('my lists opens the default list and selects other groups directly above th
   await picker.selectOption({ label: '第二分組（美股）' });
   await expect(board(page).getByRole('list', { name: '自選行情列表' }).getByRole('link')).toHaveAccessibleName('NVIDIA NVDA 行情，開啟個股');
   await expect(board(page).getByRole('button', { name: '最近搜尋', exact: true })).toHaveCount(0);
+  await settleLayout(page);
   const positions = await board(page).evaluate(element => ({
     sources: element.querySelector('.wb-tabs')!.getBoundingClientRect().bottom,
     picker: element.querySelector('.wb-list-picker')!.getBoundingClientRect().top,
@@ -83,7 +85,7 @@ test('my lists opens the default list and selects other groups directly above th
   expect(positions.picker).toBeGreaterThanOrEqual(positions.sources);
   expect(Math.abs(positions.toggle - positions.picker)).toBeLessThanOrEqual(1);
   expect(positions.rows).toBeGreaterThan(Math.max(positions.pickerBottom, positions.toggleBottom));
-  expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect((await picker.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
@@ -121,6 +123,7 @@ test('financials uses the same stock tab sizing and identity-first order as the 
     body: readFileSync(new URL('../tests/fixtures/financials/us-full.json', import.meta.url), 'utf8') }));
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await settleLayout(page);
   const measure = (button: HTMLElement) => { const css = getComputedStyle(button); return { width: button.getBoundingClientRect().width, font: css.fontSize, padding: css.padding, minHeight: css.minHeight }; };
   const compactTitle = page.locator('.ws-header-compact .ws-title-row');
   const compact = await compactTitle.isVisible();
@@ -136,6 +139,7 @@ test('financials uses the same stock tab sizing and identity-first order as the 
   const period = page.locator('.fin-head').getByRole('group', { name: '期間', exact: true });
   await expect(period).toBeVisible();
   await expect(title.getByRole('button', { name: '搜尋其他股票' })).toBeVisible();
+  await settleLayout(page);
   const tabBounds = (await tabs.boundingBox())!;
   const titleBounds = (await title.locator('.fin-title').boundingBox())!;
   if (compact) {

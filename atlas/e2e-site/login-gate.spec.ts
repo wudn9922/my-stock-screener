@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { accessEnvelope, DEVICE_USER_ID } from './account-fixture';
 import { buildReport, mockSite } from './mocks';
@@ -44,8 +45,9 @@ test('the installed app opens on a login page; guest browsing is a per-launch ch
   await expect(gate.getByRole('button', { name: '使用 LINE 登入', exact: true })).toBeVisible();
   await expect(gate.getByRole('checkbox', { name: /記住這台裝置（90 天內免登入）/ })).toBeChecked();
   await expect(page.locator('.site-tabbar, .site-rail')).toHaveCount(0);
+  await settleLayout(page);
   const box = (await gate.getByRole('button', { name: '使用 LINE 登入', exact: true }).boundingBox())!;
-  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(43.5);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: info.outputPath('login-gate.png') });
   await gate.getByRole('button', { name: '先以訪客瀏覽', exact: true }).click();

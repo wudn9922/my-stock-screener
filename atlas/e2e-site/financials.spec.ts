@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { accountPreference, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -93,6 +94,7 @@ test('financial controls stay compact and the header scrolls away from the figur
   const head = page.locator('.fin-head');
   await expect(head.locator('.fin-head-main .fin-quality')).toBeVisible();
   await expect(head.locator('.fin-head-main').getByRole('button', { name: '搜尋其他股票' })).toBeVisible();
+  await settleLayout(page);
   const bounds = await head.boundingBox();
   // On phones the title, stock tabs and period controls occupy three rows, raising the measured maximum to 149 px.
   expect(bounds!.height).toBeLessThanOrEqual(149);
@@ -103,6 +105,7 @@ test('financial controls stay compact and the header scrolls away from the figur
   await explanation.locator(':scope > summary').click();
   await expect(explanation.locator('.fin-formula')).toBeVisible();
   await explanation.locator(':scope > summary').click();
+  await settleLayout(page);
   const mainTop = await page.locator('#main').evaluate((element) => element.getBoundingClientRect().top);
   await page.locator('#main').evaluate((element) => { element.scrollTop = 600; });
   await expect.poll(async () => (await head.boundingBox())!.y + (await head.boundingBox())!.height).toBeLessThan(mainTop);
@@ -129,6 +132,7 @@ test('annual cards: ten labelled bars, tap shows formula inputs, notes are hones
   await expect(page.locator('.fin-notes')).toContainText('資料更新日');
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   // Labels must not overlap at phone width.
+  await settleLayout(page);
   const boxes = await growth.locator('.fin-value').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
   for (let i = 1; i < boxes.length; i++) expect(boxes[i].left).toBeGreaterThanOrEqual(boxes[i - 1].right - 0.5);
 
@@ -249,8 +253,10 @@ test('table mode: frozen metric column, latest period first, horizontal scroll i
   const scroller = page.locator('.fin-table-scroll');
   const width = await scroller.evaluate((node) => ({ scroll: node.scrollWidth, client: node.clientWidth }));
   if (width.scroll > width.client) {
+    await settleLayout(page);
     const before = await table.locator('tbody th').first().boundingBox();
     await scroller.evaluate((node) => node.scrollBy(200, 0));
+    await settleLayout(page);
     const after = await table.locator('tbody th').first().boundingBox();
     expect(after!.x).toBeCloseTo(before!.x, 0);
   }
@@ -303,6 +309,7 @@ test('Taiwan synthetic file exposes the oldest of 60 quarters inside the scrolla
   expect(await quarterlyHeaders.count()).toBeGreaterThanOrEqual(61);
   await quarterlyHeaders.nth(60).scrollIntoViewIfNeeded();
   await expect(quarterlyHeaders.nth(60)).toContainText(/Q[1-4]/);
+  await settleLayout(page);
   const reachable = await quarterlyHeaders.nth(60).evaluate((node) => {
     const cell = node.getBoundingClientRect();
     const viewport = node.closest('.fin-table-scroll')!.getBoundingClientRect();
@@ -563,6 +570,7 @@ test('K線｜財務 keeps the symbol, timeframe and quarterly selection', async 
   await expect(financialsTab).not.toHaveAttribute('aria-current', 'page');
   // Touch screens: a 36px-plus target; desktop pointers get the compact one. Both stay on screen.
   const phone = (page.viewportSize()?.width ?? 1440) < 1100;
+  await settleLayout(page);
   for (const tab of [chartTab, financialsTab]) {
     const box = await tab.boundingBox();
     if (phone) expect(box!.height).toBeGreaterThanOrEqual(36);
@@ -788,6 +796,7 @@ test('layout: annual growth (EPS first) and profitability (ratios first), then f
   await expect(page.locator('.fin-quarter')).toHaveCount(1);
 
   // Sample one layout frame so entrance animations cannot move between reads.
+  await settleLayout(page);
   const order = await page.evaluate(() => {
     const top = (query: string) => document.querySelector(query)!.getBoundingClientRect().top;
     return {
@@ -865,6 +874,7 @@ test('Taiwan QuarterStrip on a 390px phone has one compact row without overflow'
   await page.goto('./?page=financials&symbol=2330.TW');
   const strip = page.locator('.fin-quarter');
   await expect(strip.locator('.fin-quarter-cell')).toHaveCount(4);
+  await settleLayout(page);
   const box = (await strip.boundingBox())!;
   expect(box.height).toBeLessThan(230);
   const cells = await strip.locator('.fin-quarter-cell').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
