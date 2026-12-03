@@ -1,12 +1,14 @@
 import { getStorageContextKey } from '../auth/storage';
 import { settingsApi, type ParameterStock } from './settingsApi';
+import type { TimeframeMas } from './stockTimeframeParameters';
 import { FIXED_STOCK_GROUP, parameterMAs, stockParameterRows } from './stockParameters';
 import { stockParametersChanged } from './useStockParameters';
 
 const STALE = '原有參數已變更，請重新載入後再編輯。';
 const fields = ['ticker', 'group_id', 'ma1', 'ma2', 'ma3', 'ma4'] as const;
 const sameRow = (a: ParameterStock, b: ParameterStock) =>
-  a.id === b.id && fields.every(key => a[key] === b[key]);
+  a.id === b.id && fields.every(key => a[key] === b[key])
+  && JSON.stringify(a.timeframe_mas ?? null) === JSON.stringify(b.timeframe_mas ?? null);
 const sameMas = (a: number[], b: number[]) =>
   a.length === b.length && a.every((value, index) => value === b[index]);
 
@@ -59,10 +61,11 @@ export async function retryStockParameterCleanup(failure: StockParameterCleanupE
  * Reuse the grouped row's id if present, otherwise the ungrouped row's id,
  * and create one ungrouped row only for a new ticker. No shadow copy is written.
  * A full caller snapshot also protects legacy two-row edits against concurrent changes.
+ * `timeframeMas` (weekly/monthly sets, explicit empties) is sent only when given; omitted keeps the stored value.
  */
 export async function saveStockParameters(
   ticker: string, mas: number[], current?: ParameterStock, groupId?: string,
-  expectedRows?: readonly ParameterStock[],
+  expectedRows?: readonly ParameterStock[], timeframeMas?: TimeframeMas | null,
 ) {
   const context = getStorageContextKey();
   const ensureContext = () => {
@@ -91,6 +94,7 @@ export async function saveStockParameters(
   const saved = await settingsApi<{ id: number }[]>('stocks.save', {
     ...(target ? { id: target.id } : {}), ticker: target?.ticker ?? ticker,
     groupId: destination, mas,
+    ...(timeframeMas !== undefined ? { timeframeMas } : {}),
   });
   stockParametersChanged();
   const duplicates = rows.filter(row => row.id !== target?.id && row.group_id === FIXED_STOCK_GROUP);

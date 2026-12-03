@@ -16,6 +16,8 @@ export interface IndicatorInstance {
 }
 export type IndicatorType = IndicatorInstance['type'];
 export const indicatorColors = ['#f0b35b', '#8e99f3', '#49cbbb', '#e479a0', '#97b85a'];
+/** The display-only default SMA 20 drawn on charts without any MA (never stored; see app/defaultMovingAverage). */
+export const DEFAULT_MA_INDICATOR_ID = 'atlas-default-ma20';
 export interface IndicatorDefinition {
   type: IndicatorType;
   series: 'Line' | 'Histogram';

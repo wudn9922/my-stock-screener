@@ -2402,7 +2402,7 @@
     font: 400 11px/24px var(--font-num);
   }
   .chart-overlay .indicator-chips { flex: 0 1 auto; max-width: 55%; height: 24px; gap: 8px; }
-  .chart-overlay :is(.indicator-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
+  .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
   .chart-overlay .manage-indicators { display: none; }
 
   /* Keep day/week/month outside the intraday scroller; tablets also expose full screen directly. */
@@ -2523,3 +2523,41 @@
   padding: 0 8px 4px;
 }
 .ma-return-readout[hidden] { display: none; }
+
+/* ---- Stock MA parameter sync: alignment choice, save failure and the 4-line limit above the chart. */
+.ma-sync-notice {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--text-2);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.ma-sync-notice p { margin: 0; flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.ma-sync-notice.ma-sync-error p { color: #ed7b85; }
+.ma-sync-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ma-sync-actions button { min-height: 32px; }
+.default-ma-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.default-ma-chip small { color: var(--text-3); font-size: 10px; }
+.ma-foreign-note {
+  flex: 0 1 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}

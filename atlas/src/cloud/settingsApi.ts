@@ -2,6 +2,7 @@ import { accessState, initializeAccess, requireCloudAccess, currentIdentity } fr
 import { getStorageContextKey, userStorage } from '../auth/storage';
 import { accountPost, SETTINGS_URL } from '../auth/accountCredential';
 import { LocalParameters } from './localParameters';
+import type { TimeframeMas } from './stockTimeframeParameters';
 
 export const SETTINGS_API_URL = SETTINGS_URL;
 export interface ParameterGroup {
@@ -20,6 +21,8 @@ export interface ParameterStock {
   ma2: number;
   ma3: number;
   ma4: number;
+  /** Weekly/monthly MA sets and explicit-empty timeframes; absent or null on rows written before the column existed. */
+  timeframe_mas?: TimeframeMas | null;
 }
 export interface IndexParameter {
   ticker: string;
