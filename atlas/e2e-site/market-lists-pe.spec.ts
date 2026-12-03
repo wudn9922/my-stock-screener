@@ -140,6 +140,65 @@ test('world lists recheck the published snapshot and retain only a dated verifie
   await expect(missing.locator('span b').last()).toHaveText('—');
 });
 
+test('a missing asset uses the displayed manifest rather than silently fetching another edition', async ({ page }) => {
+  await setup(page);
+  const index = JSON.parse(researchFixtureBody('world-assets.json').toString());
+  const candles = JSON.parse(researchFixtureBody('candles/wti.json').toString());
+  const newer = { ...index.series.wti, asOf: '2026-10-23', latest: 101.25 };
+  let manifestReads = 0;
+  await page.route('**/report/research/world-assets.json', route => {
+    const manifest = structuredClone(index);
+    manifestReads++;
+    if (manifestReads === 2) delete manifest.series.wti;
+    else if (manifestReads > 2) manifest.series.wti = newer;
+    return route.fulfill({ json: manifest });
+  });
+  await page.route('**/report/research/candles/wti.json', route => route.fulfill({ json: manifestReads > 2
+    ? { ...candles, bars: [...candles.bars, ['2026-10-23', 100, 102, 99, 101.25, null]] } : candles }));
+  await page.goto('./?page=world&view=commodities');
+  const wti = page.locator('.asset-list-row').first();
+  await expect(wti).toContainText('99.47');
+  const refresh = page.getByRole('button', { name: '重新讀取快照' });
+  await refresh.click();
+  await expect(wti).toContainText('沿用上次報價');
+  await expect(wti).toContainText('資料日 2026-10-22');
+  await expect(wti).not.toContainText('101.25');
+  expect(manifestReads).toBe(2);
+  await refresh.click();
+  await expect(wti).toContainText('101.25');
+  await expect(wti).not.toContainText('沿用上次報價');
+});
+
+test('visibility refresh rechecks candles even with identical metadata; superseded data cannot roll the chart back', async ({ page }) => {
+  await setup(page);
+  await page.goto('./?page=world&view=commodities');
+  await page.getByRole('button', { name: /連續看全部圖表/ }).click();
+  const header = page.locator('.world-candle-card').first().locator('.candle-ohlc');
+  await expect(header).toContainText('99.47');
+  const candles = JSON.parse(researchFixtureBody('candles/wti.json').toString());
+  let markBlocked!: () => void, release!: () => void, markSettled!: () => void;
+  const blocked = new Promise<void>(resolve => { markBlocked = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  const settled = new Promise<void>(resolve => { markSettled = resolve; });
+  let candleReads = 0;
+  await page.route('**/report/research/candles/wti.json', async route => {
+    const first = ++candleReads === 1;
+    if (first) { markBlocked(); await released; }
+    const updated = structuredClone(candles);
+    updated.bars.at(-1)[2] = first ? 117.25 : 127.75;
+    try { await route.fulfill({ json: updated }); } finally { if (first) markSettled(); }
+  });
+  await page.getByRole('button', { name: '重新讀取快照' }).click();
+  await blocked;
+  try {
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(header).toContainText('127.75');
+  } finally { release(); }
+  await settled;
+  await expect(header).toContainText('127.75');
+  await expect(header).not.toContainText('117.25');
+});
+
 test('permission display is immediately before data health at the foot of every page, and stock list uses most of the viewport', async ({ page }) => {
   await setup(page);
   for (const route of ['markets', 'world&view=fx', 'themes', 'screener', 'watchlist', 'console', 'chart&symbol=AAPL']) {

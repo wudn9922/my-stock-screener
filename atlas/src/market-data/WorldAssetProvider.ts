@@ -31,13 +31,15 @@ export class WorldAssetProvider implements MarketDataProvider {
   readonly capabilities = { corporateEvents: 'unavailable' } as const;
   constructor(private readonly base = new URL('.', reportUrl()).href, private readonly fetcher: typeof fetch = (input, init) => fetch(input, init)) {}
 
-  async load(symbol: string, signal?: AbortSignal, snapshot?: WorldAsset): Promise<{ asset: WorldAsset; bars: Bar[] }> {
+  async load(symbol: string, signal?: AbortSignal, snapshot?: WorldAsset | null): Promise<{ asset: WorldAsset; bars: Bar[] }> {
     signal?.throwIfAborted();
     const definition = worldAssetFor(symbol);
     if (!definition) throw new Error('不支援的商品。');
     const root = this.base.endsWith('/') ? this.base : `${this.base}/`;
     let asset = snapshot;
-    if (!asset) {
+    // undefined: standalone chart must fetch the manifest. null: the caller already
+    // checked its displayed manifest and this symbol is absent from that edition.
+    if (asset === undefined) {
       const response = await this.fetcher(`${root}research/world-assets.json`, { signal, cache: 'no-cache' });
       if (!response.ok) throw new Error('商品清單暫時無法取得。');
       asset = worldAssetsSchema.parse(await response.json()).series[definition.id];
@@ -54,7 +56,9 @@ export class WorldAssetProvider implements MarketDataProvider {
     if (!candles.ok) throw new Error(`K線資料暫時無法取得（HTTP ${candles.status}）。`);
     const payload = await candles.json();
     const bars = researchBars(payload, definition.sourceSymbol);
-    if (!bars.length || payload.bars.at(-1)?.[0] !== asset.asOf || bars.at(-1)?.close !== asset.latest)
+    const last = bars.at(-1);
+    if (!last || payload.bars.at(-1)?.[0] !== asset.asOf ||
+        new Date(last.time * 1000).toISOString().slice(0, 10) !== asset.asOf || last.close !== asset.latest)
       throw new Error('K線與報價快照正在更新，請重新載入。');
     return { asset, bars };
   }

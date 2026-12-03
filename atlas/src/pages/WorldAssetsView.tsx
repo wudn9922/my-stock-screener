@@ -26,7 +26,7 @@ function useWorldCandles(symbol: string, snapshot: WorldAsset | undefined, enabl
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    void assetProvider.load(symbol, controller.signal, snapshot).then(result => {
+    void assetProvider.load(symbol, controller.signal, snapshot ?? null).then(result => {
       if (!controller.signal.aborted) {
         setLoaded(result);
         setError(undefined);
