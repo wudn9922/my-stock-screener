@@ -28,7 +28,7 @@ vi.mock('../src/auth/storage', () => ({ getStorageContextKey: () => 'account-a' 
 
 import { AppStore } from '../src/app/AppStore';
 import { applyParameterPeriods, canAddParameterSma, decideSync, isForeignLockedSma, parameterChartPeriods } from '../src/app/stockMaSync';
-import { stockMaSync, PARAMETER_SAVE_DELAY_MS } from '../src/app/useStockMaSync';
+import { stockMaSource, stockMaSync, PARAMETER_SAVE_DELAY_MS } from '../src/app/useStockMaSync';
 import { chartEngineIndicators, DEFAULT_MA_ID, previewMovingAverages, showsDefaultMovingAverage } from '../src/app/defaultMovingAverage';
 import {
   parseTimeframeMas, readTimeframeMas, stockMaParameters, timeframeMasPayload, withTimeframePeriods, PARAMETER_LIMIT_MESSAGE,
@@ -156,7 +156,7 @@ describe('default MA20 is display-only', () => {
 
 describe('stock MA parameter sync controller', () => {
   let store: AppStore;
-  const sync = (symbol: string) => { for (const timeframe of ['1D', '1W', '1M'] as const) stockMaSync.reconcile({ store, symbol, timeframe, stocks: structuredClone(backend.stocks) }); };
+  const sync = (symbol: string) => { for (const timeframe of ['1D', '1W', '1M'] as const) stockMaSync.reconcile({ store, symbol, timeframe, source: stockMaSource(symbol, structuredClone(backend.stocks)) }); };
   const settle = async (symbol: string) => {
     await vi.advanceTimersByTimeAsync(PARAMETER_SAVE_DELAY_MS + 10);
     sync(symbol);

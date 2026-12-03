@@ -14,11 +14,12 @@ import {
 } from '../indicators/IndicatorRegistry';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 import { useStockMaSyncState } from '../app/useStockMaSync';
-import { canAddParameterSma, isForeignLockedSma } from '../app/stockMaSync';
-import { MAX_PARAMETER_PERIOD, PARAMETER_LIMIT_MESSAGE } from '../cloud/stockTimeframeParameters';
+import { canAddParameterSma, isForeignLockedSma, parameterChartPeriods } from '../app/stockMaSync';
+import {
+  INDEX_DAILY_REQUIRED_MESSAGE, INDEX_READ_ONLY_MESSAGE, MA_PARAMETER_LABEL, MAX_PARAMETER_PERIOD, parameterLimitMessage, parameterRangeMessage,
+} from '../cloud/stockTimeframeParameters';
 import { DEFAULT_MA_PERIOD, showsDefaultMovingAverage } from '../app/defaultMovingAverage';
-
-const PARAMETER_RANGE_MESSAGE = `個股均線週期需為 1～${MAX_PARAMETER_PERIOD}`;
+import { useIndexMaReadOnly } from '../app/useIndexMaSync';
 
 export function IndicatorPanel({
   store,
@@ -43,18 +44,33 @@ export function IndicatorPanel({
   const symbolState = store.symbol(symbol);
   const indicatorHome = symbolState.preferences.ownershipMigration?.indicatorHome;
   const isVolume = indicatorType === 'Volume';
-  // 1D/1W/1M stock charts: the SMA list is the stock's shared parameter set (null when not synced).
-  const parameters = useStockMaSyncState(symbol, timeframe).parameters;
+  // 1D/1W/1M stock and index charts: the SMA list is the shared MA set (null when not synced).
+  const { parameters, info } = useStockMaSyncState(symbol, timeframe);
+  const kind = info?.kind ?? 'stock';
+  // Index MAs are set by the administrator: everyone else cannot add, remove or re-period an SMA here.
+  const indexReadOnly = useIndexMaReadOnly(symbol, timeframe) && store.getSnapshot().app.provider !== 'demo';
   const showsDefault = showsDefaultMovingAverage(symbolState, timeframe);
+  const removeSma = (indicator: IndicatorInstance) => {
+    setError('');
+    if (indicator.type === 'SMA' && indexReadOnly) { setError(INDEX_READ_ONLY_MESSAGE); return; }
+    // The administrator's index daily set keeps at least one MA (index_configs.ma1–ma4 feed the report and alerts).
+    if (indicator.type === 'SMA' && parameters && info?.minimum && !info.readOnly
+      && parameterChartPeriods(indicators.filter(other => other.id !== indicator.id), timeframe, parameters).length < info.minimum) {
+      setError(INDEX_DAILY_REQUIRED_MESSAGE);
+      return;
+    }
+    store.removeIndicator(symbol, indicator.id);
+  };
 
   const add = () => {
     setError('');
     try {
       const p = isVolume ? 1 : Number(period);
       if (!isVolume && (!Number.isInteger(p) || p < 1 || p > 5000)) return;
+      if (indexReadOnly && indicatorType === 'SMA') { setError(INDEX_READ_ONLY_MESSAGE); return; }
       if (parameters && indicatorType === 'SMA') {
-        if (p > MAX_PARAMETER_PERIOD) { setError(PARAMETER_RANGE_MESSAGE); return; }
-        if (!canAddParameterSma(indicators, timeframe, parameters, p)) { setError(PARAMETER_LIMIT_MESSAGE); return; }
+        if (p > MAX_PARAMETER_PERIOD) { setError(parameterRangeMessage(kind)); return; }
+        if (!canAddParameterSma(indicators, timeframe, parameters, p)) { setError(parameterLimitMessage(kind)); return; }
       }
       store.addIndicator({
         id: crypto.randomUUID(),
@@ -87,7 +103,8 @@ export function IndicatorPanel({
       }
 
       const nextPeriod = Number(data.get('period'));
-      if (parameters && indicator.type === 'SMA' && nextPeriod > MAX_PARAMETER_PERIOD) { setError(PARAMETER_RANGE_MESSAGE); return; }
+      if (indexReadOnly && indicator.type === 'SMA' && nextPeriod !== indicator.period) { setError(INDEX_READ_ONLY_MESSAGE); return; }
+      if (parameters && indicator.type === 'SMA' && nextPeriod > MAX_PARAMETER_PERIOD) { setError(parameterRangeMessage(kind)); return; }
       if (Number.isInteger(nextPeriod) && nextPeriod >= 1 && nextPeriod <= 5000) {
         const selectedWidth = String(data.get('width'));
         const widthMode = selectedWidth === 'atr' ? 'atr' : 'pixels';
@@ -116,9 +133,21 @@ export function IndicatorPanel({
       <p className="muted small" data-testid="indicator-scope">
         {worldAssetFor(symbol)?.ticker ?? symbol} · {timeframe} 股票＋週期專屬
       </p>
-      {parameters && (
+      {parameters && kind === 'stock' && (
         <p className="muted small" data-testid="parameter-sync-note">
           {timeframe} 的 SMA 即個股均線（所有清單共用），變更後自動同步，最多 4 條。
+        </p>
+      )}
+      {parameters && kind === 'index' && (
+        <p className="muted small" data-testid="parameter-sync-note">
+          {indexReadOnly || info?.readOnly
+            ? `${timeframe} 的 SMA 為指數均線（所有人共用），${INDEX_READ_ONLY_MESSAGE}。`
+            : `${timeframe} 的 SMA 即指數均線（所有人共用），變更後自動同步，最多 4 條${info?.minimum ? '，日線至少 1 條' : ''}。`}
+        </p>
+      )}
+      {!parameters && indexReadOnly && (
+        <p className="muted small" data-testid="parameter-sync-note">
+          {timeframe} 的 SMA 為指數均線（所有人共用），{INDEX_READ_ONLY_MESSAGE}。
         </p>
       )}
       <TimeframeStudyLock store={store} symbol={symbol} timeframe={timeframe} />
@@ -200,7 +229,12 @@ export function IndicatorPanel({
           </div>
           <div className="ma-actions">
             <IconButton label={`移除預設 SMA ${DEFAULT_MA_PERIOD}`}
-              onClick={() => store.setMovingAveragePreference(symbol, 'empty', timeframe, true)}>
+              onClick={() => {
+                setError('');
+                if (indexReadOnly) { setError(INDEX_READ_ONLY_MESSAGE); return; }
+                if (info?.minimum && !info.readOnly) { setError(INDEX_DAILY_REQUIRED_MESSAGE); return; }
+                store.setMovingAveragePreference(symbol, 'empty', timeframe, true);
+              }}>
               <Trash2 size={16} />
             </IconButton>
           </div>
@@ -230,7 +264,7 @@ export function IndicatorPanel({
               <b>{title}</b>
               <span className="muted small">{displaySource}</span>
               {parameters && isForeignLockedSma(indicator, parameters) && (
-                <span className="ma-foreign-note" data-testid="ma-foreign-locked">已鎖定、不屬於個股參數</span>
+                <span className="ma-foreign-note" data-testid="ma-foreign-locked">已鎖定、不屬於{kind === 'stock' ? '個股參數' : MA_PARAMETER_LABEL[kind]}</span>
               )}
             </div>
             <div className="ma-actions">
@@ -262,7 +296,7 @@ export function IndicatorPanel({
               <IconButton
                 label={`移除 ${title}`}
                 disabled={indicator.locked}
-                onClick={() => store.removeIndicator(symbol, indicator.id)}
+                onClick={() => removeSma(indicator)}
               >
                 <Trash2 size={16} />
               </IconButton>

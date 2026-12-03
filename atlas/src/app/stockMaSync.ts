@@ -19,7 +19,7 @@ export function parameterChartPeriods(indicators: readonly IndicatorInstance[], 
     && (!indicator.locked || parameterPeriods.includes(indicator.period))).map(indicator => indicator.period));
 }
 
-/** Locked SMAs that are not part of the stock's parameter set (shown as 「已鎖定、不屬於個股參數」). */
+/** Locked SMAs that are not part of the shared set (shown as 「已鎖定、不屬於個股參數／指數均線」). */
 export function isForeignLockedSma(indicator: IndicatorInstance, parameterPeriods: readonly number[]) {
   return indicator.type === 'SMA' && indicator.locked && !parameterPeriods.includes(indicator.period);
 }
@@ -30,9 +30,10 @@ export function canAddParameterSma(indicators: readonly IndicatorInstance[], tim
   return current.includes(period) || current.length < MAX_PARAMETER_MAS;
 }
 
-/** A set the parameter store accepts, or the reason it cannot be saved. */
-export function parameterSetProblem(periods: readonly number[]): 'limit' | 'range' | null {
+/** A set the parameter store accepts, or the reason it cannot be saved (`minimum`: an index's daily set keeps 1). */
+export function parameterSetProblem(periods: readonly number[], minimum = 0): 'limit' | 'range' | 'required' | null {
   if (periods.length > MAX_PARAMETER_MAS) return 'limit';
+  if (periods.length < minimum) return 'required';
   return periods.some(period => period > MAX_PARAMETER_PERIOD) ? 'range' : null;
 }
 
@@ -75,7 +76,9 @@ export type SyncDecision =
   /** The parameters changed elsewhere: rewrite the chart. */
   | 'apply-parameters'
   /** First open with two different lists: the user chooses. */
-  | 'ask';
+  | 'ask'
+  /** Read-only viewer (index MAs for everyone but the administrator) changed the chart: put the shared set back and say why. */
+  | 'revert-edit';
 
 export interface SyncInput {
   /** The user already aligned this symbol/timeframe once (persisted per symbol; two empty lists need no record). */
@@ -89,11 +92,15 @@ export interface SyncInput {
   /** The chart's set with locked SMAs counted by `base` (a locked line leaving the set elsewhere is no chart edit). */
   chartAtBase?: readonly number[];
   parameters: readonly number[];
+  /** The viewer may not write this set (index MAs are set by the administrator): the chart always follows it, no banner. */
+  readOnly?: boolean;
 }
 
 /** Which side changed since the last agreement decides the direction; nothing is chosen for the user. */
-export function decideSync({ aligned, pending, base, chart, chartAtBase = chart, parameters }: SyncInput): SyncDecision {
+export function decideSync({ aligned, pending, base, chart, chartAtBase = chart, parameters, readOnly = false }: SyncInput): SyncDecision {
   if (samePeriods(chart, parameters)) return 'in-sync';
+  // Earlier local lines are replaced silently; a later edit in this session is reverted with a notice.
+  if (readOnly) return base && !samePeriods(chartAtBase, base) ? 'revert-edit' : 'apply-parameters';
   // Agreement reached earlier in this session (base) counts as aligned: later differences are edits.
   if (!aligned && !base) return chart.length ? 'ask' : 'adopt-parameters';
   if (pending) return 'save-chart';

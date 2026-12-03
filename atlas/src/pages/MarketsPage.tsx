@@ -20,6 +20,7 @@ import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneCl
 import { serializeRoute } from '../app/routes';
 import { useLiveQuote } from '../ui/useLiveQuote';
 import { formatLiveTime } from '../market-data/LiveQuotes';
+import { marketIndexPeriods, useIndexMaParameters } from '../cloud/indexMaParameters';
 
 export const MARKET_META: Record<MarketKey, { name: string; flag: string }> = {
   tw: { name: '台灣', flag: '🇹🇼' },
@@ -32,7 +33,10 @@ export const MARKET_META: Record<MarketKey, { name: string; flag: string }> = {
 function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: () => void }) {
   // The report gives the last close; during the session the card follows the live refresh.
   const live = useLiveQuote(reported.symbol);
-  const index = live?.quote ? { ...reported, close: live.quote.price, changePct: live.quote.changePercent } : reported;
+  // The same index_configs MAs as the full index chart (report maList while loading or when the read fails).
+  const maList = marketIndexPeriods(useIndexMaParameters(), reported.symbol, reported.maList);
+  const quoted = live?.quote ? { ...reported, close: live.quote.price, changePct: live.quote.changePercent } : reported;
+  const index = { ...quoted, maList };
   const tone = toneClass(index.changePct);
   // Phone and tablet draw ▲/▼ plus the unsigned value; the signed text stays for the desktop card.
   const change = formatPercent(index.changePct);

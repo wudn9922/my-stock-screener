@@ -60,7 +60,8 @@ test('market chart paints configured long MAs and volume, zooms independently an
   await card.getByRole('link', { name: '台灣加權指數，開啟完整圖表', exact: true }).click();
   await expect(page).toHaveURL(/page=chart&symbol=\^TWII&tf=1D/);
   await expect(page.getByTestId('active-symbol')).toHaveText('^TWII');
-  await expect(page.locator('.indicator-chip .indicator-name')).toHaveCount(0);
+  // The full chart shows the same daily index MAs as the mini chart (index.list is unavailable here: the report's set).
+  await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 200', 'SMA 250']);
   expect(errors).toEqual([]);
 });
 
