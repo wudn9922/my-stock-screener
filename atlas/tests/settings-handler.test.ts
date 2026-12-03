@@ -13,8 +13,9 @@ import * as alertSettings from '../../supabase/functions/user-settings/alertSett
 type Row = Record<string, unknown>;
 /** Exercise the deployed handler's validation and ownership predicates with an offline database. */
 function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, tableName = 'stocks', email = false,
-  options: { missingTimeframeColumn?: boolean } = {}) {
+  options: { missingTimeframeColumn?: boolean; lineSub?: string } = {}) {
   const rows = structuredClone(seed);
+  const fetches: string[] = [];
   let handler!: (request: Request) => Promise<Response>;
   const from = (table: string) => {
     const filters: ((row: Row) => boolean)[] = [];
@@ -57,9 +58,9 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
         return query;
       },
       then: (resolve: (result: { data: Row[] | Row | null; error: { code: string; message: string } | null; count?: number }) => unknown) => {
-        // A database before supabase/manual/stocks_timeframe_mas.sql has no timeframe_mas column.
-        if (options.missingTimeframeColumn && table === 'stocks' && (mode === 'read' ? columns.includes('timeframe_mas') : 'timeframe_mas' in value))
-          return Promise.resolve(resolve({ data: null, error: { code: '42703', message: 'column stocks.timeframe_mas does not exist' } }));
+        // A database before supabase/manual/{stocks,index_configs}_timeframe_mas.sql has no timeframe_mas column.
+        if (options.missingTimeframeColumn && table === tableName && (mode === 'read' ? columns.includes('timeframe_mas') : 'timeframe_mas' in value))
+          return Promise.resolve(resolve({ data: null, error: { code: '42703', message: `column ${table}.timeframe_mas does not exist` } }));
         if (table === 'atlas_account_links' && email) return Promise.resolve(resolve({ data: null, error: null }));
         if (table === 'atlas_storage_access') return Promise.resolve(resolve({ data: null, error: null }));
         if (table !== tableName) throw new Error(`Unexpected table ${table}`);
@@ -121,7 +122,10 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     Response,
     URLSearchParams,
     console,
-    fetch: async () => new Response(JSON.stringify({ sub: storageAccess.DEFAULT_ADMIN_LINE_ID }), { status: 200 }),
+    fetch: async (url: string) => {
+      fetches.push(String(url));
+      return new Response(JSON.stringify({ sub: options.lineSub ?? storageAccess.DEFAULT_ADMIN_LINE_ID }), { status: 200 });
+    },
   });
   const request = async (body: Row) => {
     const response = await handler(
@@ -133,7 +137,12 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     );
     return { status: response.status, body: await response.json() };
   };
-  return { rows, request };
+  /** A signed-out visitor: no idToken, no Authorization header. */
+  const publicRequest = async (body: Row) => {
+    const response = await handler(new Request('https://test.invalid', { method: 'POST', body: JSON.stringify(body) }));
+    return { status: response.status, headers: response.headers, body: await response.json() };
+  };
+  return { rows, request, publicRequest, fetches };
 }
 
 it('returns needsLink for verified email and forbids personal reads before onboarding', async () => {
@@ -333,6 +342,71 @@ describe('user-settings stock parameters', () => {
     expect(fixture.rows[0]).toMatchObject({ ma1: 21, ma2: 0 });
     expect(fixture.rows[0]).not.toHaveProperty('timeframe_mas');
     const weekly = await save({ mas: [21], timeframeMas: { '1W': [10] } });
+    expect(weekly.status).toBe(503);
+    expect(weekly.body.error).toContain('週／月均線欄位尚未建立');
+    expect(fixture.rows[0]).not.toHaveProperty('timeframe_mas');
+  });
+});
+
+describe('user-settings index MA parameters', () => {
+  const twii = { ticker: '^TWII', name: '台灣加權指數', ma1: 20, ma2: 60, ma3: 0, ma4: 0, timeframe_mas: { '1W': [10] }, sort_order: 1, internal_note: 'not public' };
+  it('index.list is public: no credential, no LINE verification, only ticker/ma1–ma4/timeframe_mas, cacheable', async () => {
+    const fixture = handlerFixture([twii], 1, true, 'index_configs');
+    const listed = await fixture.publicRequest({ action: 'index.list' });
+    expect(listed.status).toBe(200);
+    expect(listed.body).toEqual({ ok: true, data: [{ ticker: '^TWII', ma1: 20, ma2: 60, ma3: 0, ma4: 0, timeframe_mas: { '1W': [10] } }] });
+    expect(listed.headers.get('Cache-Control')).toBe('public, max-age=60');
+    expect(listed.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(fixture.fetches).toEqual([]);
+    // Other actions still require a credential.
+    expect((await fixture.publicRequest({ action: 'admin.index.list' })).status).toBe(401);
+  });
+  it('index.list and admin.index.list keep working before the timeframe_mas column exists', async () => {
+    const legacy: Row = { ...twii };
+    delete legacy.timeframe_mas;
+    const fixture = handlerFixture([legacy], 1, true, 'index_configs', false, { missingTimeframeColumn: true });
+    expect((await fixture.publicRequest({ action: 'index.list' })).body.data).toEqual([{ ticker: '^TWII', ma1: 20, ma2: 60, ma3: 0, ma4: 0, timeframe_mas: null }]);
+    expect((await fixture.request({ action: 'admin.index.list' })).body.data).toEqual([
+      { ticker: '^TWII', name: '台灣加權指數', ma1: 20, ma2: 60, ma3: 0, ma4: 0, timeframe_mas: null }]);
+  });
+  it('admin.index.save stores timeframeMas, keeps it when omitted, and keeps the daily validation', async () => {
+    const fixture = handlerFixture([twii], 1, true, 'index_configs');
+    const save = (body: Row) => fixture.request({ action: 'admin.index.save', ticker: '^TWII', name: '台灣加權指數', ...body });
+    expect((await save({ mas: [13, 34], timeframeMas: { '1W': [10, 30], '1M': [12] } })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 13, ma2: 34, ma3: 0, timeframe_mas: { '1W': [10, 30], '1M': [12] } });
+    // ParameterConsole omits it: the weekly/monthly sets stay.
+    expect((await save({ mas: [21] })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 21, ma2: 0, timeframe_mas: { '1W': [10, 30], '1M': [12] } });
+    expect((await save({ mas: [21], timeframeMas: { empty: ['1W'] } })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 21, timeframe_mas: { empty: ['1W'] } });
+    expect((await save({ mas: [21], timeframeMas: null })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ timeframe_mas: null });
+    for (const body of [{ mas: [] }, { mas: [], timeframeMas: { '1W': [10] } }, { mas: [20], timeframeMas: { empty: ['1D'] } },
+      { mas: [20], timeframeMas: { '1W': [1, 2, 3, 4, 5] } }, { mas: [20], timeframeMas: { '2W': [5] } }, { mas: [1001] }, { mas: [20, 20] }])
+      expect((await save(body)).status, JSON.stringify(body)).toBe(400);
+    expect((await fixture.request({ action: 'admin.index.save', ticker: '^VIX', name: 'VIX', mas: [20] })).status).toBe(400);
+    expect((await fixture.request({ action: 'admin.index.save', ticker: '^TWII', name: '', mas: [20] })).status).toBe(400);
+    expect(fixture.rows).toHaveLength(1);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 21, timeframe_mas: null });
+  });
+  it('rejects index writes and the admin list from anyone but the administrator', async () => {
+    const fixture = handlerFixture([twii], 1, true, 'index_configs', false, { lineSub: 'U11111111111111111111111111111111' });
+    expect((await fixture.request({ action: 'admin.index.save', ticker: '^TWII', name: '台灣加權指數', mas: [5], timeframeMas: { '1W': [5] } })).status).toBe(403);
+    expect((await fixture.request({ action: 'admin.index.list' })).status).toBe(403);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 20, timeframe_mas: { '1W': [10] } });
+    // …while the public read still answers them.
+    expect((await fixture.publicRequest({ action: 'index.list' })).status).toBe(200);
+  });
+  it('saves daily MAs before the column exists and answers 503 instead of dropping weekly/monthly data', async () => {
+    const legacy: Row = { ...twii };
+    delete legacy.timeframe_mas;
+    const fixture = handlerFixture([legacy], 1, true, 'index_configs', false, { missingTimeframeColumn: true });
+    const save = (body: Row) => fixture.request({ action: 'admin.index.save', ticker: '^TWII', name: '台灣加權指數', ...body });
+    expect((await save({ mas: [13] })).status).toBe(200);
+    expect((await save({ mas: [14], timeframeMas: null })).status).toBe(200);
+    expect(fixture.rows[0]).toMatchObject({ ma1: 14 });
+    expect(fixture.rows[0]).not.toHaveProperty('timeframe_mas');
+    const weekly = await save({ mas: [14], timeframeMas: { '1W': [10] } });
     expect(weekly.status).toBe(503);
     expect(weekly.body.error).toContain('週／月均線欄位尚未建立');
     expect(fixture.rows[0]).not.toHaveProperty('timeframe_mas');

@@ -51,7 +51,7 @@ test('lands on 大盤 / 台灣 with report cards, LINE summary and mini charts',
   expect(errors).toEqual([]);
 });
 
-test('index card opens the chart workspace without preset MAs', async ({ page }) => {
+test('index card opens the chart workspace with the same daily MAs as the card', async ({ page }) => {
   await mockMarketLogin(page); // mini charts / quotes come from market-chart, which needs a LINE login
   await mockSite(page);
   await page.goto('./?page=markets&market=tw');
@@ -59,7 +59,8 @@ test('index card opens the chart workspace without preset MAs', async ({ page })
   await expect(page).toHaveURL(/page=chart&symbol=\^TWII&tf=1D/);
   await chartReady(page);
   await expect(page.getByTestId('active-symbol')).toHaveText('^TWII');
-  await expect(page.locator('.indicator-chip .indicator-name')).toHaveCount(0);
+  // One shared index MA set: index.list is unavailable in this fixture, so the report's maList is shown read-only.
+  await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 23', 'SMA 29', 'SMA 61']);
   await page.goBack();
   await expect(page.locator('.index-card')).toHaveCount(2);
 });

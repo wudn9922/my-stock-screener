@@ -60,6 +60,7 @@ import { MaRecommendation } from '../ui/MaRecommendation';
 import { useStockParameters } from '../cloud/useStockParameters';
 import { stockParameterRows } from '../cloud/stockParameters';
 import { useStockMaSync } from './useStockMaSync';
+import { useIndexMaSync } from './useIndexMaSync';
 import { chartEngineIndicators, defaultMovingAverage, showsDefaultMovingAverage } from './defaultMovingAverage';
 import { StockMaSyncNotice } from '../ui/StockMaSyncNotice';
 import { StockStatsMenu } from '../ui/StockStatsMenu';
@@ -242,6 +243,8 @@ export function App({
   const parameter = stockParameterRows(parameters.stocks, symbol)[0];
   // 1D/1W/1M chart SMAs and the stock's shared MA parameters stay equal (two-way, auto-saved).
   useStockMaSync(store, symbol, s, parameters.stocks, state.ready && providerId !== 'demo' && parameters.ready);
+  // Index charts follow index_configs (one shared set; only the administrator edits it).
+  useIndexMaSync(store, symbol, s, state.ready && providerId !== 'demo');
   const activeIndicators = useMemo(
     () => s.indicators.filter((indicator) => indicator.scope.timeframe === tf),
     [s.indicators, tf],
