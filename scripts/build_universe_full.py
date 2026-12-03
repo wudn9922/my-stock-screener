@@ -503,6 +503,11 @@ class Run:
             if not info["TWSE"]["count"]:
                 self.problems.append("台股上市名單完全不可用（公司基本資料、近期名單與當日行情都沒有）：本次不更新台股")
                 listing = {}
+            elif not info["TPEx"]["count"]:
+                # Like the US Nasdaq-only guard: a TWSE-only listing would pass the 90% check against itself
+                # and publish a Taiwan market without any OTC stock.
+                self.problems.append("台股上櫃名單完全不可用（公司基本資料、近期名單與當日行情都沒有）：本次不更新台股")
+                listing = {}
 
             self.listing["TW"] = listing
             self.list_info["TW"] = info

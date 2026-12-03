@@ -311,18 +311,23 @@ def build(args):
     start = time.monotonic()
     mapping = read(args.cache / "sec-tickers.json", {})
     error = None
-    indexed = set(state.get("indexedDates", []))
+    # A date counts as indexed only once the published radar carries it too: the cache state is saved even
+    # when publication is rejected, and trusting it alone would skip those dates' index rows forever.
+    indexed = set(state.get("indexedDates", [])) & set(previous.get("indexedDates", []))
     checked = dict(previous.get("checkedSymbols", {}))
     event_times = {e["id"]: e.get("fetchedAt") for e in previous.get("events", [])}
     allsymbols = universe()["US"]
     rows = {}
 
-    def add(row):
+    def add(row, keep_existing=False):
         symbol = row["symbol"]
         if symbol not in rows:
             stored = store.get(symbol, {})
             rows[symbol] = {e["id"]: e for e in stored.get("events", [])}
         old = rows[symbol].get(row["id"])
+        if keep_existing and old:
+            # A bare daily-index row never replaces a richer submissions/stored row (items, acceptedAt, document URL).
+            return
         if old and old.get("summaryStatus") == "parsed":
             row.update(
                 summary=old["summary"],
@@ -435,7 +440,7 @@ def build(args):
             ):
                 raise SourceError("SEC daily index header changed")
             for row in parse_index(body, reverse):
-                add(row)
+                add(row, keep_existing=True)
             indexed.add(day.isoformat())
         for group in rows.values():
             for row in sorted(group.values(), key=lambda r: r["date"], reverse=True):

@@ -567,8 +567,9 @@ class FixtureTest(unittest.TestCase):
 
 
 class RunTest(unittest.TestCase):
-    def fred_http(self, broken=(), seen=None):
+    def fred_http(self, broken=(), seen=None, truncated=None):
         series = market()
+        truncated = truncated or {}
 
         def http_get(url, params, timeout):
             if seen is not None:
@@ -578,7 +579,8 @@ class RunTest(unittest.TestCase):
             key = params["id"]
             if key in broken or key not in series:
                 return 404, ""
-            rows = ["observation_date," + key] + [f"{d},{v}" for d, v in series[key]]
+            points = series[key][-truncated[key]:] if key in truncated else series[key]
+            rows = ["observation_date," + key] + [f"{d},{v}" for d, v in points]
             return 200, "\n".join(rows) + "\n"
 
         return http_get
@@ -608,6 +610,29 @@ class RunTest(unittest.TestCase):
             with open(os.path.join(tmp, "rates.json"), encoding="utf-8") as file:
                 self.assertEqual(file.read(), first)
             self.assertEqual(sorted(os.listdir(tmp)), names)  # no stray .tmp files
+
+    def test_truncated_fresh_history_keeps_old_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.run_build(tmp, self.fred_http())[0], 0)
+            before = {}
+            for name in ("rates.json", "rates-history.json"):
+                with open(os.path.join(tmp, name), encoding="utf-8") as file:
+                    before[name] = file.read()
+            # HTTP 200 with only the latest ~1.5 years: still fresh, but most of the weekly history is gone
+            for key in ("DGS10", "DGS3MO"):
+                code, output = self.run_build(tmp, self.fred_http(truncated={key: 400}))
+                self.assertEqual(code, 1, output)
+                self.assertIn("retention", output)
+                for name, text in before.items():
+                    with open(os.path.join(tmp, name), encoding="utf-8") as file:
+                        self.assertEqual(file.read(), text, name)
+            # A complete fetch still updates normally afterwards
+            self.assertEqual(self.run_build(tmp, self.fred_http())[0], 0)
+
+    def test_history_retention_ignores_missing_or_malformed_previous(self):
+        _, history = build()
+        for previous in (None, {}, {"weekly": []}, {"weekly": {"series": {"DGS10": "bad"}}}):
+            build_rates.check_history_retention(history, previous)
 
     def test_requests_only_the_needed_fred_series(self):
         seen = []

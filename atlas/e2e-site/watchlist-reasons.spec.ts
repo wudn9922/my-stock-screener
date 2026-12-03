@@ -9,6 +9,7 @@ async function setup(page: Page) {
   report.reportDate = '2026-10-08'; report.generatedAt = '2026-10-08T18:00:00Z';
   const items = report.groups.find(group => group.key === 'tw_all')!.items;
   items.forEach((item, index) => { item.metrics.rsRank = index === 0 ? 70 : 90; });
+  items[0]!.metrics.volumeAvg20 = 100_501;
   const list = visitWatchlist(createWatchlist({ name: '進出榜實證', market: 'TW', group: 'tw_all', filters: 'rs:80;vol:10000' }), [items[0]!], '2026-10-07', 1).list;
   const key = accountPreference('atlas-saved-watchlists-v1');
   await page.addInitScript(({ key, list }) => {
@@ -30,7 +31,7 @@ test('watchlist changes expand current evidence with TW volume lots and open the
   await expect(reason.locator('ul')).toBeHidden();
   await reason.locator('summary').click();
   await expect(reason).toContainText('RS 百分位 70');
-  await expect(reason).toContainText('20 日平均成交量 100 張');
+  await expect(reason).toContainText('20 日平均成交量 101 張');
   await expect(reason).toContainText('不推測先前未保存的指標變化');
   await expect(reason).toContainText('2026-10-07 與本次 2026-10-08');
   const firstEntry = entered.locator('details').first();

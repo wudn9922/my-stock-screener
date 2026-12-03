@@ -93,7 +93,7 @@ export function DataHealthPanel({ report }: { report: ReportState }) {
                 status: 'ok',
                 date: result.data.generatedAt ?? result.data.asOf,
                 source: result.data.sources.rates,
-                detail: result.data.missing.length ? `沿用舊值：${result.data.missing.join('、')}` : `資料日 ${result.data.asOf}`,
+                detail: result.data.missing.length ? `沿用舊值：${result.data.missing.join('、')}` : `資料日 ${result.data.asOf ?? '未知'}`,
               }
             : { id: 'rates', label: '美債與利率', status: result.status, detail: result.message };
         },

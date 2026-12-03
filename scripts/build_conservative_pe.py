@@ -79,6 +79,15 @@ class Exhausted(Transient):
     """No configured provider can take another request this run."""
 
 
+class UpstreamFailure(Transient):
+    """Only upstream capacity/transport errors prevented this stock from completing."""
+
+    def __init__(self, exhausted=False):
+        self.exhausted = exhausted
+        super().__init__("All providers unavailable" if exhausted else
+                         "No provider completed this stock; remaining providers may recover")
+
+
 class Skipped(Exception):
     """No usable recent public evidence, not a provider failure."""
 
@@ -744,21 +753,66 @@ def validate_answer(raw, news, segments):
                 confidence=confidence, news=list(selected.values()), segment=segment, riskEvidence=risk)
 
 
-def retry_seconds(value, current=None):
-    if value is None:
-        return 10
+def retry_seconds(value, current):
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    if re.fullmatch(r"[0-9]{1,8}", value):
+        return int(value)
+    if not re.fullmatch(r"[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9:]{8} (?:GMT|[+]0000)", value):
+        return None
     try:
-        return max(0, int(value))
-    except ValueError:
-        try:
-            return max(0, (email.utils.parsedate_to_datetime(value) - (current or now())).total_seconds())
-        except (ValueError, TypeError, AttributeError):
-            return 10
+        return max(0, (email.utils.parsedate_to_datetime(value) - current).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+GROQ_RESET = re.compile(r"(?:(?P<h>[0-9]{1,3})h)?(?:(?P<m>[0-9]{1,4})m)?"
+                        r"(?:(?P<s>[0-9]{1,6}(?:\.[0-9]{1,9})?)s)?"
+                        r"(?:(?P<ms>[0-9]{1,8}(?:\.[0-9]{1,9})?)ms)?")
+
+
+def rate_reset_seconds(value):
+    if not isinstance(value, str) or not value or len(value) > 40:
+        return None
+    match = GROQ_RESET.fullmatch(value)
+    if match is None:
+        return None
+    return sum(float(match[key] or 0) * factor
+               for key, factor in (("h", 3600), ("m", 60), ("s", 1), ("ms", .001)))
+
+
+def groq_rate_headers(headers, current, secret):
+    # Fixed rate-limit fields only. Do not reflect arbitrary headers, malformed
+    # header text, or anything that echoes the credential.
+    public = {}
+    safe_names = (
+        "retry-after", "x-ratelimit-limit-requests", "x-ratelimit-remaining-requests",
+        "x-ratelimit-reset-requests", "x-ratelimit-limit-tokens",
+        "x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens",
+    )
+    headers = requests.structures.CaseInsensitiveDict(headers)
+    for name in safe_names:
+        value = headers.get(name)
+        if not isinstance(value, str) or (secret and secret in value):
+            continue
+        if name == "retry-after":
+            valid = retry_seconds(value, current) is not None
+        elif "-reset-" in name:
+            valid = rate_reset_seconds(value) is not None
+        else:
+            valid = re.fullmatch(r"[0-9]{1,12}", value) is not None
+        if valid:
+            public[name] = value
+    return public
+
+
+def upstream_request_error(error):
+    return bool(re.fullmatch(r"http-(?:5[0-9]{2}|429|408)|timeout|connection", str(error)))
 
 
 def load_providers(path=CONFIG):
     rows = json.loads(path.read_text(encoding="utf-8"))
-    required = {"id", "type", "base_url", "model", "secret", "daily_limit", "min_interval_seconds"}
+    required = {"id", "type", "base_url", "model", "secret", "daily_limit", "min_interval_seconds", "counts_failed_requests"}
     optional = {"max_output_tokens", "thinking_level", "reasoning_effort", "timeout_seconds"}
     if not isinstance(rows, list) or not rows:
         raise Invalid("Invalid provider configuration")
@@ -772,6 +826,7 @@ def load_providers(path=CONFIG):
                 or ".." in model or "//" in model or (url, model) in models
                 or ENDPOINTS.get(url) != (row["type"], row["secret"])
                 or row["type"] == "gemini" and "/" in model
+                or type(row["counts_failed_requests"]) is not bool
                 or type(row["daily_limit"]) is not int or not 1 <= row["daily_limit"] <= 1000
                 or type(row["min_interval_seconds"]) is not int or not 1 <= row["min_interval_seconds"] <= 120
                 or type(row.get("max_output_tokens", 1400)) is not int or not 1 <= row.get("max_output_tokens", 1400) <= 16384
@@ -818,9 +873,9 @@ def provider_available(state, row, current, prompt=None):
     usage = provider_usage(state, row, current)
     if state["providers"].get(row["id"], 0) >= row["daily_limit"] or usage["used"] >= row["daily_limit"]:
         return False
-    # Refunded HTTP attempts might still consume upstream compute. Preserve the
-    # reviewed Cloudflare physical-attempt cap independently of our daily_limit.
-    if row["secret"] == "CLOUDFLARE_API_TOKEN" and usage.get("attempts", usage["used"]) >= row["daily_limit"]:
+    # Gross attempts never refund: an HTTP error does not prove upstream usage
+    # was zero. Read pre-attempts ledgers conservatively using their known usage.
+    if usage.get("attempts", usage["used"]) >= row["daily_limit"]:
         return False
     if row["secret"] == "GROQ_API_KEY":
         needed = request_tokens(row, prompt) if prompt is not None else CHAT_OVERHEAD_TOKENS + row.get("max_output_tokens", 1400)
@@ -844,6 +899,8 @@ def reserve_provider(state, row, current, prompt, publish):
 
 
 def refund_provider(state, row, reserved_at, publish):
+    if row["counts_failed_requests"]:
+        return
     # Keep gross attempts and estimated upstream tokens for free-tier safeguards:
     # a timeout/5xx does not prove the remote service did no work.
     usage = provider_usage(state, row, reserved_at)
@@ -870,10 +927,11 @@ def build_prompt(public, news, segments, row=None):
               "Do not calculate EPS or PE. Return JSON only with exactly concern (Traditional Chinese), "
               "evidence (Traditional Chinese, explicit assumptions), affectedEarningsRatio (0..1 or null), confidence (low/medium/high), "
               "news (array of 0 to 20 {url,date} objects), segmentEvidence (exact facts key or null), "
-              "riskEvidence (exact complete riskFactors entry or null). Copy url and date verbatim from the SAME input news item; "
-              "omit title, never rewrite citations, and do not cite unrelated headlines. Use news: [] only when BOTH exact filing "
-              "quotes are supplied (also when the input news array is empty); otherwise cite supplied relevant news, not an empty "
-              "array. Each segment fact value is a ceiling, not a net-earnings share. "
+              "riskEvidence (exact complete riskFactors entry or null). Copy url and date verbatim from the SAME input news item. "
+              "Omit title and never rewrite citations. Use news: [] ONLY with BOTH exact, non-null filing quotes. "
+              "Otherwise news MUST cite at least one supplied item. If none supports a downside, cite the closest supplied "
+              "headline as context only, say it does not support a downside, and set affectedEarningsRatio to null. "
+              "Each segment fact is a ceiling, not a net-earnings share. "
               "Without a segment fact use null for affectedEarningsRatio and segmentEvidence. Keep URLs only in structured citations. Input:\n")
     included = None
     if segments:
@@ -1017,7 +1075,9 @@ class Providers:
         self.latency[provider] = 0.
         delay = 0
         last_error = None
-        for attempt in range(3):
+        transient_failures = 0
+        retried_rate_limit = False
+        for attempt in range(4):  # up to two transient retries and one rate-limit retry
             # A Retry-After/backoff never overrides the provider's rate-limit pacing.
             remaining = max(0, delay, self.next.get(provider, 0) - self.clock())
             if remaining > 120 or self.deadline - self.clock() < remaining + required:
@@ -1078,26 +1138,35 @@ class Providers:
                 print(f"provider_request provider={provider} symbol={normalize(symbol) or '-'} "
                       f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt)).lower()}", flush=True)
             last_error = self.failure(provider, reason, ProviderTransient)
+            if reason == "http-429" and row["secret"] == "GROQ_API_KEY":
+                rate_headers = groq_rate_headers(response.headers, self.current(), self.env[row["secret"]])
+                print(f"provider_rate_limit provider={provider} symbol={normalize(symbol) or '-'} "
+                      f"headers={json.dumps(rate_headers, sort_keys=True)}", flush=True)
+                wait = retry_seconds(rate_headers.get("retry-after"), self.current())
+                token_left = rate_headers.get("x-ratelimit-remaining-tokens")
+                token_reset = rate_reset_seconds(rate_headers.get("x-ratelimit-reset-tokens"))
+                # Let the reported minute bucket refill before sending the same
+                # estimated request; never lower the existing local token guard.
+                token_wait = token_reset if token_left is not None and token_reset is not None and (
+                    int(token_left) < request_tokens(row, prompt)) else 0
+                if wait is not None and max(wait, token_wait) <= 60 and not retried_rate_limit:
+                    delay = max(wait, token_wait)
+                    retried_rate_limit = True
+                    continue
+                self.cooling[provider] = self.clock() + max(row["min_interval_seconds"], wait or 0, token_wait)
+                raise last_error
             if not retryable:
                 self.disabled.add(provider)
                 raise last_error
+            transient_failures += 1
             refund_provider(self.state, row, reserved_at, self.publish)
             # Cloudflare has already spent its upstream timeout on this stock.
             # Refund our reservation but keep the gross physical-attempt cap.
-            if attempt == 2 or reason == "http-408":
+            if transient_failures == 3 or reason == "http-408":
                 self.cool_down(provider, symbol)
                 raise last_error
-            delay = 20 * (attempt + 1)
-            if retry_after is not None:
-                try:
-                    wait = int(retry_after)
-                except (ValueError, TypeError):
-                    try:
-                        wait = (email.utils.parsedate_to_datetime(retry_after) - self.current()).total_seconds()
-                    except (ValueError, TypeError, AttributeError, OverflowError):
-                        wait = -1
-                if 0 <= wait <= 60:
-                    delay = wait
+            wait = retry_seconds(retry_after, self.current())
+            delay = wait if wait is not None and wait <= 60 else 20 * transient_failures
         try:
             payload = response.json()
             if row["type"] == "gemini":
@@ -1124,15 +1193,22 @@ class Providers:
     def analyze(self, public, news, segments):
         # Preserve the no-evidence skip before checking provider availability.
         build_prompt(public, news, segments)
+        errors = []
         for provider in self.available(wait=True):
             try:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
                 raw, model = self.call(provider, prompt, public["symbol"])
+            except ProviderTransient as error:
+                errors.append(error)
+                continue
             except (Transient, Skipped):
                 continue
             # Invalid answer is not an outage. Never ask another model.
             return dict(self.validate(provider, raw, sources, included, public["symbol"]), provider=provider, model=model)
-        if self.candidates():
+        candidates = self.candidates()
+        if errors and all(upstream_request_error(error) for error in errors):
+            raise UpstreamFailure(exhausted=not candidates)
+        if candidates:
             raise Transient("No provider completed this stock; remaining providers may recover")
         raise Exhausted("All providers unavailable")
 
@@ -1274,7 +1350,7 @@ def followup_has_budget(path, current, env):
             and any(provider_available(state, row, current) for row in load_providers()))
 
 
-def plan_reports(selected, state, limit, output, current):
+def plan_reports(selected, state, limit, output, current, *, sec=None):
     remaining = max(0, min(limit, DAILY_LIMIT) - state["used"])
     candidates = []
     for symbol, company in selected.items():
@@ -1302,11 +1378,12 @@ def plan_reports(selected, state, limit, output, current):
             age = stamp.timestamp()
         except (OSError, ValueError, KeyError, TypeError):
             priority, age = 0, 0
-        # Rotate unreported stocks with no news rather than permanently starving later symbols.
-        # US filings can supply verified segment ceilings (a numeric scenario); TW records
-        # currently cannot, so analyze US first within the same priority and attempt date.
-        market = 0 if company["market"] == "US" else 1
-        candidates.append((priority, last_attempt, market, age, symbol, company))
+        # A usable filing can support a numeric scenario. Rotate by attempt date
+        # within the same evidence tier; TW has no filing segment data.
+        tier = 2
+        if company["market"] == "US":
+            tier = 0 if sec is not None and sec.segments(company, current.date()) else 1
+        candidates.append((priority, tier, last_attempt, age, symbol, company))
     candidates.sort(key=lambda row: row[:5])
     return [row[5] for row in candidates[:remaining]]
 
@@ -1356,6 +1433,8 @@ def stock_failure_reason(error):
         return str(error)
     if isinstance(error, StopRun):
         return "Run time or UTC day limit"
+    if isinstance(error, UpstreamFailure):
+        return str(error)
     if isinstance(error, Exhausted):
         return "All providers unavailable"
     if isinstance(error, (Skipped, Invalid, Transient)) and str(error) in {
@@ -1368,7 +1447,7 @@ def stock_failure_reason(error):
 
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now):
-    counts = dict(attempted=0, written=0, skipped=0, failed=0)
+    counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0)
     for company in chosen:
         try:
             if not providers.available(wait=True):
@@ -1394,7 +1473,11 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             stop = isinstance(error, StopRun)
         except (Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
             status, reason = "failed", stock_failure_reason(error)
-            stop = isinstance(error, Exhausted)
+            if isinstance(error, UpstreamFailure):
+                counts["upstream_failed"] += 1
+                stop = error.exhausted
+            else:
+                stop = isinstance(error, Exhausted)
         counts[status] += 1
         print(f"stock_result symbol={normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
         if stop:
@@ -1403,7 +1486,12 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
 
 
 def exceeds_failure_threshold(counts):
-    return counts["attempted"] >= 5 and counts["failed"] > FAILURE_THRESHOLD * counts["attempted"]
+    # Ignore provider outages for the failure rate; they remain in the summary.
+    # The existing minimum sample and 30% threshold still apply to actionable failures.
+    upstream = counts.get("upstream_failed", 0)
+    actionable = counts["failed"] - upstream
+    return (counts["attempted"] >= 5 and actionable > upstream
+            and actionable > FAILURE_THRESHOLD * counts["attempted"])
 
 
 def probe_symbols(selected):
@@ -1452,7 +1540,12 @@ def probe(selected, session, sec, providers, current=now):
             except (ProviderInvalid, ProviderTransient) as error:
                 values.append(str(error))
             except Exhausted:
-                values.append("disabled" if key in providers.disabled else "quota-exhausted")
+                if key in providers.disabled:
+                    values.append("disabled")
+                elif providers.cooling.get(key, 0) > providers.clock():
+                    values.append("cooling-down")
+                else:
+                    values.append("quota-exhausted")
             except StopRun:
                 values.append("run-stopped")
             except (Invalid, Transient):
@@ -1534,12 +1627,14 @@ def main():
         with open(output, "a", encoding="utf-8") as stream:
             stream.write("publish_reports=true\n")
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    chosen = plan_reports(selected, state, cap, OUTPUT, current)
+    chosen = plan_reports(selected, state, cap, OUTPUT, current, sec=sec)
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget)
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '
                f'skipped: {counts["skipped"]} | failed: {counts["failed"]} | missing reports: {missing}\n\n'
+               f'Failure breakdown: provider capacity/transport {counts["upstream_failed"]}; '
+               f'other {counts["failed"] - counts["upstream_failed"]}\n\n'
                f'UTC slots reserved: {state["used"]}/{cap}\n\n'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:

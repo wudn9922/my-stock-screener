@@ -346,6 +346,9 @@ export function App({
   // Views mount on first visit and then stay mounted (hidden), so their data loads once per symbol.
   const [visitedViews, setVisitedViews] = useState<ReadonlySet<StockView>>(() => new Set(['chart']));
   if (!visitedViews.has(stockView)) setVisitedViews(new Set([...visitedViews, stockView]));
+  // A Taiwan bar and its average can use different units, which are shown on each value.
+  const chartVolumeUnit = marketVolumeUnit(symbol);
+  const chartVolumeLabel = chartVolumeUnit === '張' ? '成交量' : `成交量（${chartVolumeUnit}）`;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -1721,7 +1724,7 @@ export function App({
                       >
                         <span className="indicator-name" style={{ color: i.color }}>
                           {i.type === 'Volume'
-                            ? `成交量（${marketVolumeUnit(symbol)}）`
+                            ? chartVolumeLabel
                             : `${i.type} ${i.period}${repeatedPeriod ? ` ${i.source.toUpperCase()}` : ''}`}
                         </span>
                         <span className="indicator-value" data-indicator-value />
@@ -1736,7 +1739,7 @@ export function App({
                   })}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name">成交量（{marketVolumeUnit(symbol)}）</span>
+                      <span className="indicator-name">{chartVolumeLabel}</span>
                       <span className="indicator-value" data-volume-value />
                       <span className="indicator-average">
                         <span>MA20</span>

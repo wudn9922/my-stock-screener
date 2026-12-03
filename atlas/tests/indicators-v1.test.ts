@@ -221,7 +221,9 @@ it('formats explicit Taiwan volumes in lots while keeping series and calculation
   engine.sync([taiwan, us], bars, '1D', 1);
   const twFormat = created[0].applyOptions.mock.calls.at(-1)![0].priceFormat.formatter;
   const usFormat = created[2].applyOptions.mock.calls.at(-1)![0].priceFormat.formatter;
-  expect(twFormat(12345)).toBe('12.345 張');
+  expect(twFormat(12_345)).toBe('12 張');
+  expect(twFormat(999)).toBe('999 股');
+  expect(twFormat(1_000)).toBe('1 張');
   expect(usFormat(12345)).toBe('12,345 股');
   expect(engine.valueAt(taiwan.id, 20)).toBe(200);
   expect(created[0].setData).toHaveBeenCalledWith(coloredVolume(bars));
