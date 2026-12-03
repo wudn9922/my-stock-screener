@@ -129,7 +129,112 @@ class StatementSyncSqlTests(_PostgresFixture):
         self.assertEqual(self.current()[0]["revision"], 1)
         self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "1")
 
-    def test_snapshot_sets_quantities_and_supersedes_older_items(self):
+    def test_late_opposing_trade_does_not_change_existing_cost_or_mark_pending_applied(self):
+        manual = {"id": str(uuid.UUID(int=9, version=4)), "accountId": ACCOUNT, "symbol": "UHS", "market": "US",
+                  "quantity": "100", "averageCost": "100", "costCurrency": "USD", "source": "manual"}
+        self.account(holdings=[manual])
+        self.link()
+        self.trade("2026-11-19:00000002", "buy", 40, 200, 8000)
+        self.assertEqual(self.apply()["status"], "ok")
+        before = self.current()
+        self.trade("2026-11-18:00000001", "sell", 40, 150, 6000, day="2026-11-18")
+        self.trade("2026-11-17:00000003", "buy", 1, 150, 150, day="2026-11-17", symbol="OTHER")
+        self.assertEqual(self.apply(), {"status": "out-of-order", "symbol": "UHS", "tradeDate": "2026-11-18"})
+        self.assertEqual(self.current(), before)
+        self.assertEqual(self.apply()["status"], "out-of-order")  # a retry is safe, not an acknowledgement
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "2")
+
+    def test_chronological_rebuild_has_the_expected_weighted_basis(self):
+        manual = {"id": str(uuid.UUID(int=9, version=4)), "accountId": ACCOUNT, "symbol": "UHS", "market": "US",
+                  "quantity": "100", "averageCost": "100", "costCurrency": "USD", "source": "manual"}
+        self.account(holdings=[manual])
+        self.link()
+        # Same inputs as the reversed-delivery test, but both are staged before applying.
+        self.trade("2026-11-19:00000002", "buy", 40, 200, 8000)
+        self.trade("2026-11-18:00000001", "sell", 40, 150, 6000, day="2026-11-18")
+        self.assertEqual(self.apply()["applied"], 2)
+        row = self.current()[1]["UHS"]
+        self.assertEqual((float(row["quantity"]), float(row["averageCost"])), (100, 140))
+
+    def test_same_day_late_trade_uses_the_existing_trade_key_order(self):
+        self.account()
+        self.link()
+        self.trade("02", "buy", 8, 100, 800)
+        self.assertEqual(self.apply()["applied"], 1)
+        self.trade("03", "sell", 2, 100, 200)  # follows the buy in canonical order
+        self.assertEqual(self.apply()["applied"], 1)
+        before = self.current()
+        self.trade("01", "sell", 1, 100, 100)  # precedes the applied buy on the same day
+        self.assertEqual(self.apply()["status"], "out-of-order")
+        self.assertEqual(self.current(), before)
+
+    def test_quantity_snapshot_cannot_erase_later_trades(self):
+        self.account(kind="tw-broker")
+        tw = {"broker": "sinopac", "market": "TW"}
+        self.link(**tw)
+        self.trade("02", "buy", 5, 100, 500, symbol="1234.TW", **tw)
+        self.assertEqual(self.apply(**tw)["applied"], 1)
+        before = self.current()
+        self.snapshot("2026-11-18", {"1234.TW": "2"})
+        self.assertEqual(self.apply(**tw), {"status": "out-of-order", "tradeDate": "2026-11-18"})
+        self.assertEqual(self.current(), before)
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_snapshots where applied_at is null;"), "1")
+
+    def test_snapshot_and_trade_in_separate_attachments_on_same_day(self):
+        self.account(kind="tw-broker")
+        tw = {"broker": "sinopac", "market": "TW"}
+        self.link(**tw)
+        self.snapshot("2026-11-19", {"1234.TW": "10"})
+        self.assertEqual(self.apply(**tw)["missingCost"], 1)
+        before = self.current()
+        # End-of-day inventory is ordered after the day's trades, not proof of their cost.
+        self.trade("01", "buy", 10, 30, 300, symbol="1234.TW", **tw)
+        self.assertEqual(self.apply(**tw)["status"], "out-of-order")
+        self.assertEqual(self.current(), before)
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "1")
+
+    def test_empty_or_previous_account_snapshots_do_not_swallow_trades(self):
+        self.account(kind="tw-broker")
+        tw = {"broker": "sinopac", "market": "TW"}
+        self.link(**tw)
+        self.snapshot("2026-11-19", {})
+        self.assertEqual(self.apply(**tw)["snapshots"], 1)
+        self.snapshot("2026-11-20", {"1234.TW": "40"})
+        old = str(uuid.UUID(int=23, version=4))
+        self.call(f"update public.atlas_statement_snapshots set account_id = '{old}', applied_at = now() "
+                  "where report_date = '2026-11-20';")
+        self.trade("01", "buy", 2, 10, 20, day="2026-11-18", symbol="1234.TW", **tw)
+        self.assertEqual(self.apply(**tw)["applied"], 1)
+        self.assertEqual(float(self.current()[1]["1234.TW"]["averageCost"]), 10)
+        self.snapshot("2026-11-25", {})
+        self.trade("02", "sell", 10, 10, 100, day="2026-11-22", symbol="1234.TW", **tw)
+        self.assertEqual(self.apply(**tw)["status"], "oversell")  # an empty snapshot cannot cover it
+
+    def test_newer_trade_and_late_noninterfering_trades_remain_supported(self):
+        manual = {"id": str(uuid.UUID(int=9, version=4)), "accountId": ACCOUNT, "symbol": "OTHER", "market": "US",
+                  "quantity": "2", "averageCost": "100", "costCurrency": "USD", "source": "manual"}
+        self.account(holdings=[manual])
+        self.link()
+        self.trade("2026-11-19:00000002", "buy", 2, 100, 200)
+        self.assertEqual(self.apply()["status"], "ok")
+        # Older purchase on the same symbol commutes with the applied buy. The older sale
+        # belongs to another symbol; a later row for that symbol applied to a former account
+        # must not block it either.
+        old_account = str(uuid.UUID(int=23, version=4))
+        self.trade("2026-11-20:00000004", "buy", 1, 110, 110, day="2026-11-20", symbol="OTHER")
+        self.call(f"update public.atlas_statement_trades set account_id = '{old_account}', applied_at = now() "
+                  "where trade_key = '2026-11-20:00000004';")
+        self.trade("2026-11-18:00000001", "buy", 1, 70, 70, day="2026-11-18")
+        self.trade("2026-11-18:00000003", "sell", 1, 150, 150, day="2026-11-18", symbol="OTHER")
+        self.trade("2026-11-21:00000005", "sell", 1, 150, 150, day="2026-11-21")
+        self.assertEqual(self.apply()["applied"], 3)
+        _, rows = self.current()
+        self.assertEqual(float(rows["UHS"]["quantity"]), 2)
+        self.assertEqual(float(rows["UHS"]["averageCost"]), 90)
+        self.assertEqual(float(rows["OTHER"]["quantity"]), 1)
+        self.assertEqual(float(rows["OTHER"]["averageCost"]), 100)
+
+    def test_snapshot_sets_quantities_and_guards_late_unseen_trades(self):
         manual = {"id": str(uuid.UUID(int=9, version=4)), "accountId": ACCOUNT, "symbol": "2330.TW", "market": "TW",
                   "quantity": "100", "averageCost": "500", "costCurrency": "TWD", "source": "manual"}
         sold = dict(manual, id=str(uuid.UUID(int=8, version=4)), symbol="2603.TW")
@@ -151,12 +256,22 @@ class StatementSyncSqlTests(_PostgresFixture):
         self.snapshot("2026-11-24", {})
         self.assertEqual(self.apply(**tw)["status"], "ok")
         self.assertEqual(len(self.current()[1]), 3)
-        # A late, re-sent older report is already reflected in the newer snapshot.
+        # An exact duplicate of an applied trade is still harmless; a new older trade isn't:
+        # a quantity-only snapshot cannot prove whether its cost has already been reconciled.
+        self.trade("2026-11-23:X-21JF:1", "buy", 14000, 0.11, 1542, day="2026-11-23", symbol="031863.TW", **tw)
+        self.assertEqual(self.apply(**tw), {"status": "ok", "applied": 0})
+        before = self.current()
+        # The omitted stock could have lost its entire basis and been reacquired: a later
+        # quantity-only snapshot cannot establish that this unseen old one was immaterial.
+        self.snapshot("2026-11-21", {"2884.TW": "1000"})
+        self.assertEqual(self.apply(**tw), {"status": "out-of-order", "tradeDate": "2026-11-21"})
+        self.assertEqual(self.current(), before)
         self.trade("2026-11-20:Y-1:1", "buy", 1000, 10, 10020, day="2026-11-20", symbol="2884.TW", **tw)
         self.snapshot("2026-11-20", {"2884.TW": "1000"})
-        self.assertEqual(self.apply(**tw)["status"], "ok")
-        self.assertEqual(set(self.current()[1]), {"031863.TW", "2308.TW", "2330.TW"})
-        self.assertEqual(self.call("select count(*) from public.atlas_statement_snapshots where applied_at is null;"), "0")
+        self.assertEqual(self.apply(**tw), {"status": "out-of-order", "symbol": "2884.TW", "tradeDate": "2026-11-20"})
+        self.assertEqual(self.current(), before)
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "1")
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_snapshots where applied_at is null;"), "2")
 
     def test_market_mismatch_and_revoked_cloud_grant_are_refused(self):
         self.account(kind="tw-broker")

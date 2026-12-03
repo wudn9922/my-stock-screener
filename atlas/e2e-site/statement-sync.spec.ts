@@ -33,7 +33,7 @@ async function ownerSite(page: Page, applyResult: Record<string, unknown>, optio
     }
     if (body.action === 'holdings.statement.status')
       return route.fulfill({ json: { ok: true, data: { links, unlinkedPending: 0, messages: [
-        { broker: 'cathay', receivedAt: '2026-11-19T12:00:00Z', reportDate: '2026-11-19', status: 'ok', trades: 2, processedAt: '2026-11-19T12:01:00Z' },
+        { broker: 'cathay', receivedAt: '2026-11-19T12:00:00Z', reportDate: '2026-11-19', status: String(applyResult.status), trades: 2, processedAt: '2026-11-19T12:01:00Z' },
         { broker: null, receivedAt: '2026-11-20T12:00:00Z', reportDate: null, status: 'password', trades: 0, processedAt: '2026-11-20T12:01:00Z' },
       ] } } });
     return route.fulfill({ json: { ok: true, data: String(body.action).startsWith('holdings.') ? doc : [] } });
@@ -84,6 +84,15 @@ test('owner links a SinoPac Taiwan account that stays editable', async ({ page }
   expect(calls.find((c) => c.action === 'holdings.statement.link')).toMatchObject({ broker: 'sinopac', market: 'TW' });
   // Not the read-only SinoPac API account: costs can be filled in by hand.
   await expect(page.getByRole('button', { name: '修正持股', exact: true })).toBeEnabled();
+});
+
+test('a late statement is reported as pending reconciliation, not a successful import or service outage', async ({ page }) => {
+  const { form, panel } = await ownerSite(page, { status: 'out-of-order', applied: 0 });
+  await form.getByRole('textbox', { name: '帳戶名稱' }).fill('國泰美股');
+  await form.getByRole('button', { name: '建立並連結' }).click();
+  await expect(page.getByText(/已建立並連結 Email 對帳單。對帳單順序衝突/)).toBeVisible();
+  await expect(panel.getByRole('list')).toContainText('此帳戶的待處理資料未套用');
+  await expect(panel).not.toContainText('服務暫時無法使用');
 });
 
 test('a failed link leaves no account behind, a linked broker cannot be added twice, and a linked account can be deleted', async ({ page }) => {
