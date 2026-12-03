@@ -58,8 +58,10 @@ import { StockTabs, type StockView } from '../ui/StockTabs';
 import { StockVolatility } from '../ui/StockVolatility';
 import { MaRecommendation } from '../ui/MaRecommendation';
 import { useStockParameters } from '../cloud/useStockParameters';
-import { parameterMAs, stockParameterRows } from '../cloud/stockParameters';
-import { reconcileParameterIndicators } from './stockParameterIndicators';
+import { stockParameterRows } from '../cloud/stockParameters';
+import { useStockMaSync } from './useStockMaSync';
+import { chartEngineIndicators, defaultMovingAverage, showsDefaultMovingAverage } from './defaultMovingAverage';
+import { StockMaSyncNotice } from '../ui/StockMaSyncNotice';
 import { StockStatsMenu } from '../ui/StockStatsMenu';
 import { DrawingToolGlyph, DrawingToolPicker } from '../ui/DrawingToolPicker';
 import { Watchlist, companies } from '../ui/Watchlist';
@@ -238,15 +240,8 @@ export function App({
   const [listPickerOpen, setListPickerOpen] = useState(false);
   const closeListPicker = useCallback(() => setListPickerOpen(false), []);
   const parameter = stockParameterRows(parameters.stocks, symbol)[0];
-  const parameterKey = parameter ? `${parameter.id}:${parameterMAs(parameter).join(',')}` : '';
-  useEffect(() => {
-    if (!state.ready || providerId === 'demo' || !parameters.ready) return;
-    const current = store.symbol(symbol);
-    const periods = parameterKey ? parameterKey.split(':')[1]!.split(',').filter(Boolean).map(Number) : [];
-    const next = reconcileParameterIndicators(symbol, current.indicators, periods);
-    if (JSON.stringify(next) !== JSON.stringify(current.indicators)) store.updateSymbol(symbol, value => ({ ...value, indicators: next }));
-    // Run on a new symbol/source revision, not every indicator edit: toggling a line off remains possible.
-  }, [state.ready, providerId, symbol, parameterKey, parameters.ready, store]);
+  // 1D/1W/1M chart SMAs and the stock's shared MA parameters stay equal (two-way, auto-saved).
+  useStockMaSync(store, symbol, s, parameters.stocks, state.ready && providerId !== 'demo' && parameters.ready);
   const activeIndicators = useMemo(
     () => s.indicators.filter((indicator) => indicator.scope.timeframe === tf),
     [s.indicators, tf],
@@ -306,10 +301,10 @@ export function App({
       const refreshed = await provider.refreshBars(symbol, tf, abort.signal);
       if (abort.signal.aborted || !engine.current) return;
       const settings = store.symbol(symbol);
-      engine.current.load(symbol, tf, refreshed, settings.drawings, settings.indicators,
+      engine.current.load(symbol, tf, refreshed, settings.drawings, chartEngineIndicators(settings, tf),
         settings.preferences.views[tf], legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
       engine.current.setPricePrecision(worldAssetFor(symbol)?.precision ?? 2);
-      engine.current.sync(settings.drawings, settings.indicators, settings.preferences.magnet, 'select',
+      engine.current.sync(settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.magnet, 'select',
         legacyVolumeFor(symbol, settings.preferences, tf));
       setTool('select');
       setSelected(null);
@@ -513,7 +508,7 @@ export function App({
           tf,
           result,
           settings.drawings,
-          settings.indicators,
+          chartEngineIndicators(settings, tf),
           settings.preferences.views[tf],
           legacyVolumeFor(symbol, settings.preferences, tf),
           worldAssetFor(symbol)?.calendar,
@@ -521,7 +516,7 @@ export function App({
         chart.setPricePrecision(worldAssetFor(symbol)?.precision ?? 2);
         chart.sync(
           settings.drawings,
-          settings.indicators,
+          chartEngineIndicators(settings, tf),
           settings.preferences.magnet,
           'select',
           legacyVolumeFor(symbol, settings.preferences, tf),
@@ -539,7 +534,7 @@ export function App({
             const bars = [...extended.bars.filter(bar => bar.time < active.bars[0]!.time), ...active.bars];
             const next = extended.archive?.status === 'split' ? extended : { ...active, bars, source: active.source + extended.source.slice(result.source.length) };
             const settings = store.symbol(symbol);
-            chart.reloadLive(next, settings.drawings, settings.indicators, settings.preferences.views[tf],
+            chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
               legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
             liveState.current.result = next;
             setResult(next); setLoadedResult(next);
@@ -644,9 +639,9 @@ export function App({
         if (chart.interacting || liveState.current.tool !== 'select' || liveState.current.selected) return;
         chart.flushView();
         const settings = store.symbol(symbol);
-        chart.reloadLive(next, settings.drawings, settings.indicators, settings.preferences.views[tf],
+        chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
           legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
-        chart.sync(settings.drawings, settings.indicators, settings.preferences.magnet, 'select',
+        chart.sync(settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.magnet, 'select',
           legacyVolumeFor(symbol, settings.preferences, tf));
       }
       liveState.current.result = next; setResult(next);
@@ -754,12 +749,12 @@ export function App({
   useEffect(() => {
     engine.current?.sync(
       s.drawings,
-      s.indicators,
+      chartEngineIndicators(s, tf),
       s.preferences.magnet,
       tool,
       legacyVolumeFor(symbol, s.preferences, tf),
     );
-  }, [s.drawings, s.indicators, s.preferences.magnet, s.preferences.legacyVolume, s.preferences.volumeOverrides, tf, tool]);
+  }, [s.drawings, s.indicators, s.preferences.maEmpty, s.preferences.magnet, s.preferences.legacyVolume, s.preferences.volumeOverrides, tf, tool]);
   useEffect(() => {
     const chart = engine.current;
     if (!chart) return;
@@ -1683,6 +1678,7 @@ export function App({
       </div>
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
         <main className="main-workspace">
+          {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
           {result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
           </p>}
@@ -1737,6 +1733,14 @@ export function App({
                       </div>
                     );
                   })}
+                  {showsDefaultMovingAverage(s, tf) && (
+                    <div className="default-ma-chip" data-default-indicator-id={defaultMovingAverage(symbol, tf).id} data-testid="default-ma-chip"
+                      title="尚未設定均線時預設顯示，不會儲存為個股均線">
+                      <span className="indicator-name" style={{ color: defaultMovingAverage(symbol, tf).color }}>SMA {defaultMovingAverage(symbol, tf).period}</span>
+                      <small>預設</small>
+                      <span className="indicator-value" data-indicator-value />
+                    </div>
+                  )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
                       <span className="indicator-name">{chartVolumeLabel}</span>

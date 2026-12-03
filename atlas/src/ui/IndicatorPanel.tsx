@@ -13,6 +13,12 @@ import {
   type PriceSource,
 } from '../indicators/IndicatorRegistry';
 import type { Timeframe } from '../market-data/MarketDataProvider';
+import { useStockMaSyncState } from '../app/useStockMaSync';
+import { canAddParameterSma, isForeignLockedSma } from '../app/stockMaSync';
+import { MAX_PARAMETER_PERIOD, PARAMETER_LIMIT_MESSAGE } from '../cloud/stockTimeframeParameters';
+import { DEFAULT_MA_PERIOD, showsDefaultMovingAverage } from '../app/defaultMovingAverage';
+
+const PARAMETER_RANGE_MESSAGE = `個股均線週期需為 1～${MAX_PARAMETER_PERIOD}`;
 
 export function IndicatorPanel({
   store,
@@ -34,14 +40,22 @@ export function IndicatorPanel({
   const [indicatorType, setIndicatorType] = useState<IndicatorType>('SMA');
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const indicatorHome = store.symbol(symbol).preferences.ownershipMigration?.indicatorHome;
+  const symbolState = store.symbol(symbol);
+  const indicatorHome = symbolState.preferences.ownershipMigration?.indicatorHome;
   const isVolume = indicatorType === 'Volume';
+  // 1D/1W/1M stock charts: the SMA list is the stock's shared parameter set (null when not synced).
+  const parameters = useStockMaSyncState(symbol, timeframe).parameters;
+  const showsDefault = showsDefaultMovingAverage(symbolState, timeframe);
 
   const add = () => {
     setError('');
     try {
       const p = isVolume ? 1 : Number(period);
       if (!isVolume && (!Number.isInteger(p) || p < 1 || p > 5000)) return;
+      if (parameters && indicatorType === 'SMA') {
+        if (p > MAX_PARAMETER_PERIOD) { setError(PARAMETER_RANGE_MESSAGE); return; }
+        if (!canAddParameterSma(indicators, timeframe, parameters, p)) { setError(PARAMETER_LIMIT_MESSAGE); return; }
+      }
       store.addIndicator({
         id: crypto.randomUUID(),
         symbol,
@@ -73,6 +87,7 @@ export function IndicatorPanel({
       }
 
       const nextPeriod = Number(data.get('period'));
+      if (parameters && indicator.type === 'SMA' && nextPeriod > MAX_PARAMETER_PERIOD) { setError(PARAMETER_RANGE_MESSAGE); return; }
       if (Number.isInteger(nextPeriod) && nextPeriod >= 1 && nextPeriod <= 5000) {
         const selectedWidth = String(data.get('width'));
         const widthMode = selectedWidth === 'atr' ? 'atr' : 'pixels';
@@ -101,6 +116,11 @@ export function IndicatorPanel({
       <p className="muted small" data-testid="indicator-scope">
         {worldAssetFor(symbol)?.ticker ?? symbol} · {timeframe} 股票＋週期專屬
       </p>
+      {parameters && (
+        <p className="muted small" data-testid="parameter-sync-note">
+          {timeframe} 的 SMA 即個股均線（所有清單共用），變更後自動同步，最多 4 條。
+        </p>
+      )}
       <TimeframeStudyLock store={store} symbol={symbol} timeframe={timeframe} />
       <HelpDisclosure label="指標儲存說明">
         指標按目前個股與 K 線週期分開保留；啟用儲存時，新增與修改會自動儲存，不需要另存組合。儲存狀態顯示於圖表下方。
@@ -171,7 +191,22 @@ export function IndicatorPanel({
           </p>
         </div>
       )}
-      {indicators.length === 0 && (
+      {showsDefault && (
+        <div className="ma-card default-ma-card" data-testid="default-ma">
+          <div className="ma-card-title">
+            <span className="color-dot" style={{ background: indicatorColors[0] }} />
+            <b>SMA {DEFAULT_MA_PERIOD}</b>
+            <span className="muted small">預設顯示，未儲存</span>
+          </div>
+          <div className="ma-actions">
+            <IconButton label={`移除預設 SMA ${DEFAULT_MA_PERIOD}`}
+              onClick={() => store.setMovingAveragePreference(symbol, 'empty', timeframe, true)}>
+              <Trash2 size={16} />
+            </IconButton>
+          </div>
+        </div>
+      )}
+      {indicators.length === 0 && !showsDefault && (
         <div className="empty-state">
           加入第一條 SMA
           <br />
@@ -194,6 +229,9 @@ export function IndicatorPanel({
               <span className="color-dot" style={{ background: indicator.color }} />
               <b>{title}</b>
               <span className="muted small">{displaySource}</span>
+              {parameters && isForeignLockedSma(indicator, parameters) && (
+                <span className="ma-foreign-note" data-testid="ma-foreign-locked">已鎖定、不屬於個股參數</span>
+              )}
             </div>
             <div className="ma-actions">
               <IconButton

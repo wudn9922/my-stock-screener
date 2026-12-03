@@ -112,6 +112,10 @@ export const preferencesSchema = z.object({
   legacyVolume: z.boolean().optional(),
   volumeOverrides: z.partialRecord(tf, z.boolean()).optional(),
   ownershipMigration: ownershipMigrationSchema.optional(),
+  /** Timeframes where the user deliberately removed every SMA/EMA: the display-only default MA20 stays off. */
+  maEmpty: z.array(tf).max(20).optional(),
+  /** Stock MA parameter sync (1D/1W/1M): aligned once by the user, or holding an unsaved chart edit. */
+  maSync: z.object({ aligned: z.array(tf).max(20).optional(), pending: z.array(tf).max(20).optional() }).optional(),
 });
 export function legacyVolumeEnabled(
   preferences: Pick<z.infer<typeof preferencesSchema>, 'legacyVolume' | 'volumeOverrides'>,

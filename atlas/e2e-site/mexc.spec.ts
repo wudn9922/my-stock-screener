@@ -840,3 +840,55 @@ test('display rounds money and low prices while More and hover preserve raw futu
   await expect(row.locator('.mexc-position-more')).toContainText('0.0432123456 USDT');
   expect(JSON.stringify(f.documents.get(MEXC_USER))).not.toContain('0.0432123456');
 });
+
+test('[mexc-chart] opens PayPal and the Russell 2000 from MEXC holdings without requesting token candles', async ({ page }) => {
+  const f = await setup(page);
+  f.setBalances([
+    { asset: 'BTC', free: '0.1', locked: '0' },
+    { asset: 'ETH', free: '2', locked: '0' },
+    { asset: 'USDT', free: '100', locked: '0' },
+    { asset: 'IWMON', free: '1', locked: '0' },
+  ]);
+  f.setTickers([
+    { symbol: 'BTCUSDT', price: '65000' },
+    { symbol: 'ETHUSDT', price: '3500' },
+    { symbol: 'IWMONUSDT', price: '280' },
+  ]);
+  const futures = futuresResponses();
+  const position = (futures[positionsPath] as Record<string, unknown>[])[0]!;
+  const contracts = [
+    { symbol: 'PYPLSTOCK_USDT', fairPrice: '60' },
+    { symbol: 'IWM_USDT', fairPrice: '280' },
+    { symbol: 'SPY_USDT', fairPrice: '700' },
+  ];
+  f.setFutures({
+    ...futures,
+    [positionsPath]: contracts.map(({ symbol }) => ({ ...position, symbol })),
+    [detailPath]: contracts.map(({ symbol }) => ({ symbol, contractSize: '1' })),
+    [tickerPath]: contracts,
+  });
+  await enterKeys(page);
+  await confirmCosts(page, { IWMON: '260' });
+  for (const [holding, symbol, label] of [
+    ['PYPLSTOCK_USDT', 'PYPL', '個股'],
+    ['IWM_USDT', '^RUT', '指數'],
+    ['IWMON/USDT', '^RUT', '指數'],
+    ['SPY_USDT', '^GSPC', '指數'],
+  ]) {
+    const entry = panel(page).getByRole('button', { name: holding, exact: true });
+    await expect(entry).toHaveAttribute('title', `開啟 ${symbol} ${label}圖表`);
+    await entry.click();
+    await expect.poll(() => {
+      const params = new URL(page.url()).searchParams;
+      return [params.get('page'), params.get('symbol')];
+    }).toEqual(['chart', symbol]);
+    await expect(page.getByTestId('active-symbol')).toHaveText(symbol);
+    await expect(page.getByTestId('ohlc-header')).toHaveText(/O \d.*C \d/);
+    if (symbol === '^RUT') await expect(page.getByTestId('rut-volume-unverified')).toBeVisible();
+    await page.goBack();
+  }
+  expect(f.urls.some(url => new URL(url).searchParams.has('mexcMarket'))).toBe(false);
+});
+
+// Run the MEXC drawing cases on the same official browser targets as holdings.
+import './mexc-drawing-cases';

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ALL_ACCOUNTS, resolveView, validateViewPreference, defaultViewPreference } from '../src/holdings/viewPreference';
-import { holdingChartTarget, mexcChartTarget } from '../src/holdings/chartTarget';
+import { holdingChartTarget, mexcChartTarget, targetLabel } from '../src/holdings/chartTarget';
 import { portfolioTotals } from '../src/holdings/portfolioTotals';
 import { valueHolding, type Holding, type FxRate } from '../src/holdings/model';
 import type { MexcFutures } from '../../supabase/functions/user-settings/mexcFuturesContract';
@@ -45,9 +45,35 @@ describe('holding symbol to chart', () => {
     expect(spot('ETH_USDT')).toBeNull();
     expect(mexcChartTarget('futures', 'ETH/USDT')).toBeNull();
   });
+  it.each([
+    ['futures', 'PYPLSTOCK_USDT', 'PYPL', '個股'],
+    ['futures', 'IWM_USDT', '^RUT', '指數'],
+    ['spot', 'IWMON/USDT', '^RUT', '指數'],
+    ['futures', 'SPY_USDT', '^GSPC', '指數'],
+    ['spot', 'SPYX/USDT', '^GSPC', '指數'],
+    ['spot', 'SPYON/USDT', '^GSPC', '指數'],
+    ['spot', 'TQQQON/USDT', 'TQQQ', '個股'],
+    ['futures', 'QQQSTOCK_USDT', 'QQQ', '個股'],
+  ] as const)('maps MEXC %s %s to the verified chart %s', (market, pair, symbol, label) => {
+    const target = mexcChartTarget(market, pair);
+    expect(target).toEqual({ kind: 'chart', symbol });
+    expect(targetLabel(target)).toBe(`開啟 ${symbol} ${label}圖表`);
+  });
+  it.each([
+    ['spot', 'IWM/USDT'],
+    ['spot', 'IWMX/USDT'],
+    ['spot', 'PYPLSTOCK/USDT'],
+    ['futures', 'IWMON_USDT'],
+    ['futures', 'IWMSTOCK_USDT'],
+    ['futures', 'IWM2_USDT'],
+    ['futures', 'PYPL_USDT'],
+  ] as const)('does not infer a security for MEXC %s %s', (market, pair) => {
+    expect(mexcChartTarget(market, pair)).toEqual({ kind: 'mexc', market, pair });
+  });
   it('maps TW and US symbols as Atlas expects and leaves unchartable crypto non-clickable', () => {
     expect(holdingChartTarget({ market: 'TW', symbol: '2330.TW' })).toEqual({ kind: 'chart', symbol: '2330.TW' });
     expect(holdingChartTarget({ market: 'TW', symbol: '6488.TWO' })).toEqual({ kind: 'chart', symbol: '6488.TWO' });
+    expect(holdingChartTarget({ market: 'US', symbol: 'IWM' })).toEqual({ kind: 'chart', symbol: 'IWM' });
     expect(holdingChartTarget({ market: 'US', symbol: 'AAPL' })).toEqual({ kind: 'chart', symbol: 'AAPL' });
     expect(holdingChartTarget({ market: 'US', symbol: 'BRK-B' })).toEqual({ kind: 'chart', symbol: 'BRK-B' });
     expect(holdingChartTarget({ market: 'CRYPTO', symbol: 'BTC/USDT' })).toEqual({ kind: 'world' });

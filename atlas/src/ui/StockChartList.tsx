@@ -5,6 +5,7 @@ import { displayTicker, formatDateTime, formatPercent, formatPrice, toneClass } 
 import './stockChartList.css';
 import type { ParameterStock } from '../cloud/settingsApi';
 import { parameterTickerKey, stockParameterMap } from '../cloud/stockParameters';
+import { DEFAULT_MA_PERIOD } from '../app/defaultMovingAverage';
 
 export interface StockChartRow { symbol: string; name: string; maList?: readonly number[] }
 
@@ -35,7 +36,7 @@ function StockChartCard({ row, periods, openChart }: { row: StockChartRow; perio
       }} /> : <span className="mini-chart-empty">捲動至此處時載入圖表</span>}
     </div>
     <small className="stock-chart-date">近 6 個月 · {quote ? `日 K 至 ${formatDateTime(quote.date, false)} · 延遲行情` : '日 K · 成交量'}
-      {periods.length > 0 ? ` · SMA ${periods.join(' / ')}` : ''}</small>
+      {periods.length > 0 ? ` · SMA ${periods.join(' / ')}` : ` · SMA ${DEFAULT_MA_PERIOD}（預設）`}</small>
   </article>;
 }
 

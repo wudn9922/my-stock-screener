@@ -37,7 +37,7 @@ async function mockLine(page: Page) {
     };
   });
   const saves: Record<string, unknown>[] = [];
-  const stocks: { id: number; ticker: string; group_id: string; ma1: number; ma2: number; ma3: number; ma4: number }[] = [];
+  const stocks: { id: number; ticker: string; group_id: string; ma1: number; ma2: number; ma3: number; ma4: number; timeframe_mas?: unknown }[] = [];
   await page.route('**/functions/v1/user-settings', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     expect(body.idToken).toBe('test-token');
@@ -45,7 +45,8 @@ async function mockLine(page: Page) {
     if (body.action === 'stocks.save') {
       saves.push(body);
       const mas = body.mas as number[];
-      const stock = { id: 7, ticker: String(body.ticker), group_id: String(body.groupId), ma1: mas[0] ?? 0, ma2: mas[1] ?? 0, ma3: mas[2] ?? 0, ma4: mas[3] ?? 0 };
+      const stock = { id: 7, ticker: String(body.ticker), group_id: String(body.groupId), ma1: mas[0] ?? 0, ma2: mas[1] ?? 0, ma3: mas[2] ?? 0, ma4: mas[3] ?? 0,
+        timeframe_mas: body.timeframeMas === undefined ? stocks[0]?.timeframe_mas ?? null : body.timeframeMas };
       stocks.splice(0, stocks.length, stock);
     }
     const data =
@@ -59,7 +60,7 @@ async function mockLine(page: Page) {
   return { saves, stocks };
 }
 
-test('chart shows the recommendation, applies it on the daily chart and saves it as a fixed parameter', async ({ page }) => {
+test('chart shows the recommendation, applies it on the daily chart and the daily SMAs auto-save as the stock parameters', async ({ page }) => {
   await mockSite(page);
   const { saves, stocks } = await mockLine(page);
   await page.route('**/my-stock-screener/report/ma-selector/2330.TW.json', (route) =>
@@ -113,21 +114,23 @@ test('chart shows the recommendation, applies it on the daily chart and saves it
   await expect(card.locator('table')).toContainText('+15.3%');
   await expect(card.getByRole('link', { name: /在 ma-selector 查看/ })).toHaveAttribute('href', /streamlit\.app\/\?ticker=2330\.TW$/);
 
-  await expect(card.getByRole('button', { name: '固定為個股參數' })).toBeDisabled();
-  // A non-star candidate can be applied alone; fixing starts from applied MAs, not the three recommendations.
+  // The chart's daily SMAs are the stock parameters: there is no separate 「固定為個股參數」 step any more.
+  await expect(card.getByRole('button', { name: '固定為個股參數' })).toHaveCount(0);
+  await expect(card.getByTestId('stock-ma-parameters')).toHaveCount(0);
+  // A non-star candidate can be applied alone and is saved as the only daily parameter.
   await card.getByRole('button', { name: '套用 SMA 20', exact: true }).click();
   await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 20']);
   const applied20 = card.getByRole('button', { name: '取消套用 SMA 20', exact: true });
   await expect(applied20).toBeEnabled();
   await expect(applied20).toHaveAttribute('aria-pressed', 'true');
-  await card.getByRole('button', { name: '固定為個股參數' }).click();
-  const onlyApplied = page.getByRole('dialog', { name: '2330.TW 個股均線（所有清單共用）' });
-  await expect(onlyApplied.getByRole('textbox', { name: '個股均線（所有清單共用）' })).toHaveValue('20');
-  await onlyApplied.getByRole('button', { name: '取消編輯' }).click();
+  await expect.poll(() => saves.at(-1)).toMatchObject({ action: 'stocks.save', ticker: '2330.TW', groupId: 'ungrouped', mas: [20] });
+  await expect(card.getByTestId('stock-ma-parameters')).toHaveText('個股均線（所有清單共用）：20（已同步）');
   await applied20.click();
   await expect(page.locator('.indicator-chip .indicator-name')).toHaveCount(0);
   await expect(card.getByRole('button', { name: '套用 SMA 20', exact: true })).toHaveAttribute('aria-pressed', 'false');
-  await expect(card.getByRole('button', { name: '固定為個股參數' })).toBeDisabled();
+  // Removing every daily SMA is an explicit empty choice, stored beside the parameters (no default MA20 returns).
+  await expect.poll(() => saves.at(-1)).toMatchObject({ mas: [], timeframeMas: { empty: ['1D'] } });
+  await expect(page.getByTestId('default-ma-chip')).toHaveCount(0);
   await card.getByRole('button', { name: '套用 SMA 20', exact: true }).click();
   await card.getByRole('button', { name: '套用全部建議' }).click();
   await expect(page.getByRole('status').filter({ hasText: '已在日線圖加入 SMA 24 / 38 / 89' })).toBeVisible();
@@ -140,18 +143,10 @@ test('chart shows the recommendation, applies it on the daily chart and saves it
   await expect(card.getByRole('button', { name: '取消套用 SMA 20', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await card.getByRole('button', { name: '套用 SMA 24', exact: true }).click();
 
-  stocks.push({ id: 7, ticker: '2330.TW', group_id: 'ungrouped', ma1: 20, ma2: 60, ma3: 0, ma4: 0 });
-  await card.getByRole('button', { name: '固定為個股參數' }).click();
-  const dialog = page.getByRole('dialog', { name: '2330.TW 個股均線（所有清單共用）' });
-  await expect(dialog.getByRole('status')).toContainText('個股均線（所有清單共用）：20 / 60；確認後直接覆蓋');
-  await expect(dialog.getByRole('textbox', { name: '個股均線（所有清單共用）' })).toHaveValue('20, 60');
-  await dialog.getByRole('button', { name: /改用目前圖表的均線/ }).click();
-  await expect(dialog.getByRole('textbox', { name: '個股均線（所有清單共用）' })).toHaveValue('20, 24, 38, 89');
-  await dialog.getByRole('button', { name: '確認並儲存到雲端' }).click();
-  await expect(dialog).toBeHidden();
-  expect(saves).toEqual([expect.objectContaining({ action: 'stocks.save', ticker: '2330.TW', groupId: 'ungrouped', mas: [20, 24, 38, 89] })]);
-  await expect(page.getByText('2330.TW 個股均線 20 / 24 / 38 / 89已儲存到你的 Supabase 帳號。')).toBeVisible();
-  // The recommendation menu stays open across the dialog; a sibling control dismisses it (on phones the 更多 menu
+  await expect.poll(() => saves.at(-1)).toMatchObject({ action: 'stocks.save', id: 7, ticker: '2330.TW', groupId: 'ungrouped', mas: [20, 24, 38, 89], timeframeMas: null });
+  await expect(card.getByTestId('stock-ma-parameters')).toHaveText('個股均線（所有清單共用）：20 / 24 / 38 / 89（已同步）');
+  expect(stocks).toEqual([expect.objectContaining({ ma1: 20, ma2: 24, ma3: 38, ma4: 89, timeframe_mas: null })]);
+  // The recommendation menu stays open while applying; a sibling control dismisses it (on phones the 更多 menu
   // that holds it covers the tabs, so it is closed first).
   await expect(card).toBeVisible();
   await closeStockMenu(page);
@@ -173,7 +168,7 @@ test('a symbol without a recommendation links to the live ma-selector instead', 
   await page.getByTestId('ma-recommendation-toggle').click();
   await expect(card.locator('dd')).toHaveText('—');
   await expect(card.locator('.ws-ma-reco-status')).toContainText('還沒有建議均線');
-  await expect(card.getByRole('button', { name: '固定為個股參數' })).toBeDisabled();
+  await expect(card.getByRole('button', { name: '固定為個股參數' })).toHaveCount(0);
   await expect(card.getByRole('link', { name: /即時計算這檔股票/ })).toHaveAttribute('href', /\?ticker=NVDA$/);
 });
 
