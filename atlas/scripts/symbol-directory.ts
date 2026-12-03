@@ -278,6 +278,17 @@ export function directoryItemsFromDocument(document: unknown): DirectoryItem[] {
   );
 }
 
+/** Share of the previous deployment's rows a fresh source must keep for its market. */
+export const DIRECTORY_RETAIN_SHARE = 0.9;
+
+/**
+ * Rows a fresh source needs: the absolute floor, raised to 90% of what the previous directory had for
+ * that market, so a partial download that still clears the absolute floor falls through to the next source.
+ */
+export function sourceMinimum(absolute: number, previousCount: number, share = DIRECTORY_RETAIN_SHARE): number {
+  return Math.max(absolute, Math.ceil(previousCount * share));
+}
+
 export function buildDirectoryDocument(
   parts: Record<'TWSE' | 'TPEx' | 'US', { items: DirectoryItem[]; source: string }>,
   generatedAt: string,

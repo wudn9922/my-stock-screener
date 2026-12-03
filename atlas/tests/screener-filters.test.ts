@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   AMBUSH_MIN_VOLUME_TW,
+  AMBUSH_MIN_TURNOVER_US,
   EMPTY_FILTERS,
   FILTER_PARAM_MAX,
   TREND_FLAGS,
@@ -627,13 +628,17 @@ describe('「潛伏」 preset', () => {
     expect(filterAndSortItems(shown, '', preset.sort).map((row) => row.symbol)).toEqual(['R90', 'R70', 'R50']);
   });
 
-  it('US: the volume condition is left unset', () => {
+  it('US v2 uses full 20-day USD turnover, includes the exact floor and rejects unknowns', () => {
     const preset = ambushPreset('US');
     expect(preset.sort).toBe('rs');
+    expect(AMBUSH_MIN_TURNOVER_US).toBe(1_000_000);
     expect(preset.filters.vol).toBeNull();
-    expect(serializeFilters(preset.filters)).toBe('tr:slope,near20');
-    const shown = applyFilters(rows, preset.filters, { market: 'US' });
-    expect(filterAndSortItems(shown, '', preset.sort).map((row) => row.symbol)).toEqual(['THIN', 'R90', 'R70', 'R50']);
+    expect(serializeFilters(preset.filters)).toBe('tr:slope,near20;amt:1000000');
+    const candidates = [999999, 1000000, 1000001, null].map((turnover20, i) =>
+      item('ROW' + i, { ma: { 20: 0 }, ma20Slope5: 1, volumeAvg20: 9_000_000, turnover20 }));
+    expect(applyFilters(candidates, preset.filters, { market: 'US' }).map(s => s.symbol)).toEqual(['ROW1', 'ROW2']);
+    expect(applyFilters([candidates[3]!], parseFilters(serializeFilters(preset.filters)), { market: 'US' })).toEqual([]);
+    expect(activeChips(preset.filters, undefined, 'US').map(chip => chip.label)).toContain('20 日均額 ≥1 百萬美元');
   });
 
   it('is ordinary filter state: shares through the link and each condition removes individually', () => {

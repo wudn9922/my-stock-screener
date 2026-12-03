@@ -6,6 +6,7 @@ import {
   normalizeUsSymbol,
   parseIsinHtml,
   parsePipeTable,
+  sourceMinimum,
   taiwanItemsFromCatalog,
   taiwanItemsFromIsin,
   taiwanItemsFromIssuerList,
@@ -170,6 +171,16 @@ const entries: SymbolDirectoryEntry[] = parseSymbolDirectoryDocument({
     ['AAPL', 'duplicate', 'NYSE'],
     ['X', '', 'NYSE'],
   ],
+});
+
+describe('directory source floor', () => {
+  it('raises the absolute floor to 90% of the previous market count', () => {
+    expect(sourceMinimum(700, 0)).toBe(700);
+    expect(sourceMinimum(700, 500)).toBe(700);
+    expect(sourceMinimum(700, 1000)).toBe(900);
+    expect(sourceMinimum(1500, 2501)).toBe(2251);
+    expect(sourceMinimum(1, 3, 0.9)).toBe(3);
+  });
 });
 
 describe('directory search (client)', () => {

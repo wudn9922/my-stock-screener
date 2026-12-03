@@ -142,6 +142,25 @@ export function valueOnOrBefore(block: HistoryBlock, id: string, date: string): 
   return null;
 }
 
+/** One month back from YYYY-MM-DD (day clamped to 28 so it always exists). */
+export function monthBefore(date: string): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  const month = m === 1 ? 12 : m - 1;
+  const year = m === 1 ? y - 1 : y;
+  return `${year}-${String(month).padStart(2, '0')}-${String(Math.min(d, 28)).padStart(2, '0')}`;
+}
+
+/**
+ * Change in bp of 10Y minus `shortId` versus one month before `asOf`. Both legs must come from the same
+ * session. The headline chip and the spread card both use this, so they always show the same number.
+ */
+export function spreadChange1mBp(daily: HistoryBlock, asOf: string, shortId: string, nowBp: number): number | null {
+  const past = monthBefore(asOf);
+  const ten = valueOnOrBefore(daily, 'DGS10', past);
+  const short = ten ? valueOnOrBefore(daily, shortId, ten.date) : null;
+  return ten && short && short.date === ten.date ? nowBp - (ten.value - short.value) * 100 : null;
+}
+
 export interface CurveFrame {
   date: string;
   nominal: (number | null)[];

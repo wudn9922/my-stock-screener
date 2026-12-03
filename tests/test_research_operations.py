@@ -2,6 +2,7 @@
 
 import io
 import os
+import shutil
 from contextlib import redirect_stdout
 from datetime import date
 from pathlib import Path
@@ -239,6 +240,10 @@ class StablePublication(unittest.TestCase):
             state = read(root / "cache/sec-radar-state.json")
             state["indexedDates"] = ["2026-10-21"]
             write(root / "cache/sec-radar-state.json", state)
+            # The date is complete only when the published radar records it as well.
+            published = read(root / "sec-radar.json")
+            published["indexedDates"] = ["2026-10-21"]
+            write(root / "sec-radar.json", published)
             filing = {
                 "cik": 320193,
                 "name": "Apple",
@@ -269,6 +274,55 @@ class StablePublication(unittest.TestCase):
                 read(root / "sec-radar.json")["events"][0]["summary"],
                 original["summary"],
             )
+
+    def test_sec_index_dates_and_rows_survive_rejected_publication(self):
+        import time
+        import build_sec_radar
+
+        index = (
+            b"Description: x\nCIK|Company Name|Form Type|Date Filed|File Name\n----\n"
+            b"320193|Apple|8-K|20261021|edgar/data/320193/0000320193-26-000009.txt\n"
+            b"789019|Microsoft|8-K|20261021|edgar/data/789019/0000789019-26-000005.txt\n"
+        )
+        filing = {"cik": 320193, "name": "Apple", "entityType": "operating", "filings": {"recent": {
+            "form": ["8-K"], "accessionNumber": ["0000320193-26-000009"], "filingDate": ["2026-10-21"],
+            "items": ["2.02,9.01"], "primaryDocument": ["a8k.htm"],
+            "acceptanceDateTime": ["2026-10-21T16:30:00.000Z"]}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            (root / "data" / "AAPL.csv").write_text("x")
+            write(root / "cache/sec-tickers.json", {"AAPL": "0000320193", "MSFT": "0000789019"})
+            write(root / "cache/sec-radar-state.json", {"tickerMapAt": time.time()})
+            gets = []
+
+            def get(self, url):
+                gets.append(url)
+                return index if "daily-index" in url else b"<html>short</html>"
+
+            def run():
+                args = SimpleNamespace(out=root / "out", cache=root / "cache", days=1, limit=5,
+                                       budget=1000, symbols="", as_of=date(2026, 10, 22))
+                with patch.dict(os.environ, {"SEC_USER_AGENT": "Research test@example.com"}), patch(
+                    "build_sec_radar.universe", return_value={"US": {"AAPL", "MSFT"}}
+                ), patch.object(SecHttp, "get", get), patch.object(
+                    SecHttp, "json", lambda self, url: filing
+                ), patch.object(build_sec_radar, "ROOT", root):
+                    sec_build(args)
+                return {e["id"]: e for e in read(root / "out/sec-radar.json")["events"]}
+
+            events = run()
+            apple = events["320193:0000320193-26-000009"]
+            # The same filing from the daily index must not replace the richer submissions row.
+            self.assertEqual(apple["items"], ["2.02", "9.01"])
+            self.assertEqual(apple["acceptedAt"], "2026-10-21T16:30:00.000Z")
+            self.assertTrue(apple["sourceUrl"].endswith("/a8k.htm"))
+            # Publication rejected: the cache keeps its cursor, the published radar is the old (absent) one.
+            shutil.rmtree(root / "out")
+            gets.clear()
+            events = run()
+            self.assertTrue(any("daily-index" in url for url in gets))
+            self.assertIn("789019:0000789019-26-000005", events)
 
     def test_artifact_overlay_unchanged_and_checksum_failure_is_atomic(self):
         with tempfile.TemporaryDirectory() as tmp:

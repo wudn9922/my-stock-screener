@@ -4,6 +4,7 @@ name: Taiwan Chips
 # → docs/report/tw-chips.json，格式與假設見 scripts/build_tw_chips.py 頂部說明。
 # 外資持股的當日資料較晚出表，所以排在台灣時間約 19:40（UTC 11:40）、週一至週五各跑一次。
 # 單一來源失敗只會留下 ::warning:: 與 step summary，保留舊檔該來源的欄位，不讓 workflow 變紅。
+# 只有整份輸出驗證未通過（腳本 exit 2，網站會停在舊檔）時讓 job 失敗並通知。
 # 首次建檔想補約 120 個交易日的外資歷史：手動執行並把 lookback_days 設為 200。
 on:
   schedule:
@@ -55,8 +56,17 @@ jobs:
           # 選填：repo variable，額外的 TPEx 外資持股網址範本（可用 {roc} {ymd} {slash} {iso}），見腳本說明
           TPEX_QFII_URL: ${{ vars.TPEX_QFII_URL }}
         run: |
-          # 腳本把各來源的成敗寫進 step summary；來源失敗不應讓 workflow 變紅，連腳本本身的意外也只警告
-          python -u scripts/build_tw_chips.py --lookback-days "$LOOKBACK_DAYS" || echo "::warning::build_tw_chips.py 異常結束（exit $?），保留舊檔"
+          # 腳本把各來源的成敗寫進 step summary；來源失敗不應讓 workflow 變紅，腳本本身的意外也只警告。
+          # 例外：exit 2 代表整份輸出驗證未通過、網站會停在舊檔，這時讓 job 失敗以觸發通知（後續發布步驟仍會執行）。
+          status=0
+          python -u scripts/build_tw_chips.py --lookback-days "$LOOKBACK_DAYS" || status=$?
+          if [ "$status" -eq 2 ]; then
+            echo "::error::tw-chips 輸出驗證未通過，保留舊檔；詳見 step summary"
+            exit 1
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::build_tw_chips.py 異常結束（exit $status），保留舊檔"
+          fi
 
       - name: Publish owned outputs to generated and durable records to main
         if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'

@@ -84,7 +84,7 @@ class RiskTests(unittest.TestCase):
     def test_prompt_clarifies_filing_cap_and_exact_news_copying(self):
         prompt, _, _ = m.build_prompt(PUBLIC, NEWS, SOURCES)
         for rule in ("cannot exceed 50%", "assumed segment profit decline", "SAME input news item",
-                     "Use news: [] only when BOTH", "omit title"):
+                     "Use news: [] ONLY with BOTH", "Omit title"):
             self.assertIn(rule, prompt)
 
     def test_trims_news_before_risks_and_preserves_evidence_order(self):
@@ -200,7 +200,7 @@ class RiskTests(unittest.TestCase):
             with self.assertRaisesRegex(m.ProviderTransient, "timeout"):
                 provider.call(row["id"], "supplied evidence", symbol)
             self.assertEqual(provider.transient_streak[row["id"]], n)
-            self.assertEqual(provider.state["providers"][row["id"]], 0)
+            self.assertEqual(provider.state["providers"][row["id"]], n * 3)
             self.assertEqual(row["id"] in provider.disabled, n == 3)
             self.assertNotIn(row["id"], provider.available())
             stamp[0] += m.PROVIDER_COOLDOWN

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent } from '../src/events/UpcomingEvents';
+import { generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent } from '../src/events/UpcomingEvents';
 
 const row = (symbol: string | null, date: string, kind: UpcomingEvent['kind'] = 'earnings'): UpcomingEvent =>
   ({ symbol, market: 'US', date, kind, detail: 'test', source: 'fixture' });
@@ -24,5 +24,13 @@ describe('upcoming events', () => {
     expect(upcomingEventsSchema.safeParse({ ...doc, events: [], moves: {
       AAPL: { samples: 1, gapPct: null, dayPct: 4, first: '2026-10-01', last: '2026-10-01' },
     } }).success).toBe(false);
+  });
+});
+
+describe('generatedDateTaipei', () => {
+  it('shows the build date in Taiwan time, not UTC', () => {
+    expect(generatedDateTaipei('2026-12-02T17:27:59+00:00')).toBe('2026-12-03');
+    expect(generatedDateTaipei('2026-12-02T09:00:00+00:00')).toBe('2026-12-02');
+    expect(generatedDateTaipei('2026-12-02')).toBe('2026-12-02');
   });
 });

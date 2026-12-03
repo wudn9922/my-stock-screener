@@ -284,17 +284,22 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await page.route("**/report/signal-outcomes.json", route => route.fulfill({ json: {
     version: 1, generatedAt: "2026-11-27T12:00:00Z", minSample: 20,
     markets: { TW: { observedThrough: "2026-11-27", asOf: "2026-11-27", benchmark: "^TWII",
-      signals: { "ambush-v1": { startDate: "2026-11-16", lastSignalDate: "2026-11-27", capturedSessions: 10,
+      signals: { "ambush-v2": { startDate: "2026-11-27", lastSignalDate: "2026-11-27", capturedSessions: 1,
+        windows: { '1': window, '3': window, '6': window } },
+        "ambush-v1": { startDate: "2026-11-16", lastSignalDate: "2026-11-26", capturedSessions: 9,
         windows: { '1': window, '3': window, '6': window } } } } }
   } }));
   await page.goto("./?page=screener&group=tw_all");
   await page.getByText("訊號事後表現", { exact: true }).click();
   const card = page.locator(".signal-outcomes");
-  await expect(card).toContainText("自 2026-11-16 開始累積");
-  await expect(card.getByLabel("T+1", { exact: true })).toContainText("60.00%");
-  await expect(card.getByLabel("T+5", { exact: true })).toContainText("樣本不足");
+  const legacy = card.getByRole('region', { name: '全市場潛伏 v1（歷史條件）' });
+  const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
+  await expect(legacy).toContainText("自 2026-11-16 開始累積");
+  await expect(active).toContainText("自 2026-11-27 開始累積");
+  await expect(active.getByLabel("T+1", { exact: true })).toContainText("60.00%");
+  await expect(active.getByLabel("T+5", { exact: true })).toContainText("樣本不足");
   await expect(card).not.toContainText("99.00%");
-  await expect(card.getByLabel("T+20", { exact: true })).toContainText("尚未成熟 30");
+  await expect(active.getByLabel("T+20", { exact: true })).toContainText("尚未成熟 30");
   await card.getByRole("button", { name: "近 3 月" }).click();
   await expect(card.getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
@@ -303,4 +308,33 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
     await card.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath("signal-outcomes-390.png") });
   }
+});
+
+test("US ambush v2 preset filters by dollar turnover and shares the same result on reload", async ({ page }) => {
+  const report = buildReport(20);
+  const group = (report.groups as { key: string; market: string; items: unknown[] }[]).find(g => g.market === 'US')!;
+  group.items = [999999, 1000000, null].map((turnover20, i) => ({
+    symbol: ['THIN', 'EXACT', 'UNKNOWN'][i], name: '測試', status: 'matched', close: 100, changePct: 1,
+    maList: [20], maValues: { 20: 100 }, asOf: report.reportDate,
+    metrics: { ma: { 20: 0 }, ma20Slope5: 1, turnover20, volumeAvg20: 9_000_000 },
+  }));
+  await mockSite(page, { report });
+  await page.goto(`./?page=screener&group=${group.key}`);
+  await page.getByRole('button', { name: '篩選條件', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: '篩選條件' });
+  const quick = sheet.getByRole('region', { name: '快速組合' });
+  await expect(quick).toContainText('20 日均額 ≥1 百萬美元');
+  await quick.getByRole('button', { name: '潛伏', exact: true }).click();
+  expect(new URL(page.url()).searchParams.get('f')).toBe('tr:slope,near20;amt:1000000');
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.screener-row')).toContainText('EXACT');
+  await page.reload();
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.screener-row')).toContainText('EXACT');
+  // Same shared filter on an older source with no turnover column is unverified, not a genuine zero.
+  for (const row of group.items as { metrics: { turnover20: number | null } }[]) row.metrics.turnover20 = null;
+  await page.reload();
+  await expect(page.locator('.result-count')).toContainText('沒有完整 20 日平均成交金額資料');
+  await expect(page.getByRole('button', { name: '存成自選清單', exact: true })).toBeDisabled();
+  await expect(page.locator('.screener-row')).toHaveCount(0);
 });
