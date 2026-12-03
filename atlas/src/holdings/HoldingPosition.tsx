@@ -6,7 +6,7 @@ import {
   type HoldingQuote,
   type HoldingValue,
 } from './model';
-import { holdingChartTarget } from './chartTarget';
+import { targetLabel, type HoldingChartTarget } from './chartTarget';
 import { formatHoldingPrice } from './displayFormat';
 import { formatDateTime, toneClass } from '../ui/format';
 function Signed({ value, percent = false }: { value: string | null; percent?: boolean }) {
@@ -26,6 +26,7 @@ export function HoldingPosition({
   pending,
   retained,
   net,
+  target,
   onOpen,
   onHide,
 }: {
@@ -36,10 +37,10 @@ export function HoldingPosition({
   pending: boolean;
   retained: boolean;
   net: boolean;
+  target: HoldingChartTarget | null;
   onOpen: () => void;
   onHide: () => void;
 }) {
-  const chartable = holdingChartTarget(holding) !== null;
   const quantity =
     holding.market === 'TW'
       ? decimalText(new Money(holding.quantity).div(1000)) + ' 張'
@@ -54,8 +55,8 @@ export function HoldingPosition({
             <button
               type="button"
               className="text-button holdings-symbol"
-              disabled={!chartable}
-              title={chartable ? '開啟圖表' : 'Atlas 暫無此標的圖表'}
+              disabled={!target}
+              title={targetLabel(target)}
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();

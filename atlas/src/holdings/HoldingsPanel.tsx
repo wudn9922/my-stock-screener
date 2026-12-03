@@ -27,7 +27,7 @@ import './holdings.css';
 import { MexcPanel } from './MexcPanel';
 import { MexcFuturesPanel } from './MexcFuturesPanel';
 import { HoldingPosition } from './HoldingPosition';
-import { holdingChartTarget } from './chartTarget';
+import { holdingChartTarget, mexcChartTarget, type HoldingChartTarget } from './chartTarget';
 import { ALL_ACCOUNTS, holdingsViewPreference, resolveView } from './viewPreference';
 import { DividendCashflowCard } from './DividendCashflowCard';
 import { HoldingsTotals } from './HoldingsTotals';
@@ -211,7 +211,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   const closingRows = document.accounts.flatMap(entry => entry.holdings.map(holding => {
     const quote = closeQuote(holding);
     const result = valueHolding(holding, quote, costs);
-    return { holding, quote, result, hidden: hiddenReason(holding, entry.account, result.value, visibilityPreferences) };
+    return { holding, quote, result, target: holdingChartTarget(holding, entry.account.broker), hidden: hiddenReason(holding, entry.account, result.value, visibilityPreferences) };
   }));
   // Determine subscriptions from the existing close-based visibility rules. Keeping this membership
   // stable during a live tick prevents a dust holding from oscillating between subscribe/unsubscribe.
@@ -245,8 +245,25 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
     .filter((row) => row.holding.accountId === selected?.account.id)
     .sort((a, b) => a.holding.symbol.localeCompare(b.holding.symbol));
   // Chart prev/next follows what is on screen: the viewed account, or every account in 全部帳號.
-  const chartRows = shownAccounts.flatMap((entry) => rowsOf(entry.account.id));
   const chartListName = selected ? `${selected.account.name} 持股` : '全部帳號持股';
+  const openTarget = (target: HoldingChartTarget | null) => {
+    if (!target) return;
+    if (target.kind === 'world') navigate({ page: 'world', view: 'commodities' });
+    else if (target.kind === 'mexc') navigate({ page: 'mexc', market: target.market, pair: target.pair });
+    else {
+      // Use the resolved stock tickers, not token/contract IDs; never include a crypto pair in the stock navigator.
+      const stocks = shownAccounts.flatMap(({ account }) => {
+        const futures = account.broker === 'mexc' &&
+          mexcSnapshot.state.connections.some(c => c.accountId === account.id) && mexcSnapshot.accountFutures[account.id];
+        const targets = [
+          ...(futures && futures.status === 'ok' ? futures.positions.map(p => mexcChartTarget('futures', p.symbol)) : []),
+          ...rowsOf(account.id).map(row => row.target),
+        ];
+        return targets.flatMap(item => item?.kind === 'chart' ? [{ symbol: item.symbol }] : []);
+      });
+      openChart({ symbol: target.symbol, list: chartList(chartListName, stocks) });
+    }
+  };
   const blocked = snapshot.loading || !!snapshot.error || busy || mexcSnapshot.busy;
   const importAccount = draft ?? selected?.account;
   const [sinopacManaged, setSinopacManaged] = useState<{
@@ -367,6 +384,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel
+                  onOpen={(symbol) => openTarget(mexcChartTarget('futures', symbol))}
                   futures={mexcSnapshot.accountFutures[entry.account.id]}
                   loading={mexcSnapshot.futuresLoading[entry.account.id]}
                   failed={mexcSnapshot.futuresErrors[entry.account.id]}
@@ -374,7 +392,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                 />
               )}
             <div className="holdings-cards">
-              {accountRows.map(({ holding, result, quote }) => (
+              {accountRows.map(({ holding, result, quote, target }) => (
                 <HoldingPosition
                   key={holding.id}
                   holding={holding}
@@ -386,20 +404,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                   retained={!quote?.liveState && quote !== confirmedCloses[holding.symbol] && (mexcSnapshot.accountRetainedQuotes[holding.accountId] ?? retainedQuotes).includes(
                     holding.symbol,
                   )}
-                  onOpen={() => {
-                    const target = holdingChartTarget(holding);
-                    if (target?.kind === 'world') navigate({ page: 'world', view: 'commodities' });
-                    else if (target)
-                      openChart({
-                        symbol: target.symbol,
-                        list: chartList(
-                          chartListName,
-                          chartRows
-                            .filter((row) => holdingChartTarget(row.holding)?.kind === 'chart')
-                            .map((row) => ({ symbol: row.holding.symbol })),
-                        ),
-                      });
-                  }}
+                  target={target}
+                  onOpen={() => openTarget(target)}
                   onHide={() =>
                     visibility.update((current) => hide(current, holdingKey(holding.accountId, holding.symbol)))
                   }
