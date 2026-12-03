@@ -165,3 +165,130 @@ test('fast Enter on ANT opens filing details while the public IPO update is stil
     await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
   } finally { release(); }
 });
+
+const newsFixture = (text: string) => ({
+  version: 1,
+  latest: { generatedAt: '2026-12-03T00:00:00Z', text, screenshots: [] },
+  history: [{ generatedAt: '2026-12-02T00:00:00Z', text: '前日新聞', screenshots: [] }],
+});
+
+// Keep these regressions in a spec explicitly included by atlas-review.yml.
+test('news digest retries 503 in place and shows the next 200 only after loading completes', async ({ page }) => {
+  await mockSite(page);
+  let requests = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/report/news-digest.json', async route => {
+    requests += 1;
+    if (requests === 1) return route.fulfill({ status: 503, body: 'temporary unavailable' });
+    await pending;
+    return route.fulfill({ json: newsFixture('重試成功的新聞') }).catch(() => undefined);
+  });
+  const card = page.getByRole('region', { name: '華爾街新聞' });
+  const retry = card.getByRole('button', { name: '重新載入新聞', exact: true });
+  try {
+    await page.goto('./?page=markets&market=us');
+    await expect(card.getByRole('alert')).toHaveText('新聞載入失敗，請稍後重試。');
+    await expect(retry).toBeVisible();
+    await expect(card.getByText('目前沒有新聞報告。', { exact: true })).toHaveCount(0);
+    expect(requests).toBe(1);
+    await page.locator('html').evaluate(el => el.setAttribute('data-news-retry-document', 'original'));
+    await retry.click();
+    await expect(card.getByRole('status')).toHaveText('正在載入新聞…');
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    await expect.poll(() => requests).toBe(2);
+  } finally {
+    release();
+  }
+  await expect(card.getByText('重試成功的新聞', { exact: true })).toBeVisible();
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(card.getByRole('status')).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-news-retry-document', 'original');
+  await card.getByLabel('歷史新聞').selectOption('2026-12-02T00:00:00Z');
+  await expect(card.getByText('前日新聞', { exact: true })).toBeVisible();
+  expect(requests).toBe(2);
+});
+
+test('news digest keeps repeated failures retryable and distinguishes a valid empty 200', async ({ page }) => {
+  await mockSite(page);
+  let requests = 0;
+  await page.route('**/report/news-digest.json', route => {
+    requests += 1;
+    return requests <= 2
+      ? route.fulfill({ status: 503, body: 'temporary unavailable' })
+      : route.fulfill({ json: { version: 1, latest: null, history: [] } });
+  });
+  await page.goto('./?page=markets&market=us');
+  const card = page.getByRole('region', { name: '華爾街新聞' });
+  const retry = card.getByRole('button', { name: '重新載入新聞', exact: true });
+  await expect(card.getByRole('alert')).toHaveText('新聞載入失敗，請稍後重試。');
+  expect(requests).toBe(1);
+  await retry.click();
+  await expect.poll(() => requests).toBe(2);
+  await expect(card.getByRole('alert')).toHaveText('新聞載入失敗，請稍後重試。');
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(card.getByRole('status')).toHaveText('目前沒有新聞報告。');
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  await expect(card.getByLabel('歷史新聞')).toHaveCount(0);
+  expect(requests).toBe(3);
+});
+
+test('news digest aborts on leaving the market and ignores a late response after returning', async ({ page }) => {
+  await mockSite(page);
+  // Simulate a transport that still completes its first fetch after abort.
+  // The original signal is observed; only the test transport ignores it.
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    let first = true;
+    window.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!first || !url.endsWith('/report/news-digest.json')) return nativeFetch(input, init);
+      first = false;
+      init?.signal?.addEventListener('abort', () => {
+        document.documentElement.setAttribute('data-old-news-aborted', 'yes');
+      }, { once: true });
+      const response = await nativeFetch(input, { ...init, signal: null });
+      const json = response.json.bind(response);
+      response.json = async () => {
+        const body: unknown = await json();
+        document.documentElement.setAttribute('data-old-news-read', 'yes');
+        return body;
+      };
+      return response;
+    };
+  });
+  let requests = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/report/news-digest.json', async route => {
+    requests += 1;
+    if (requests === 1) {
+      await pending;
+      return route.fulfill({ json: newsFixture('過期請求的新聞') }).catch(() => undefined);
+    }
+    return route.fulfill({ json: newsFixture('新請求的新聞') });
+  });
+  const card = page.getByRole('region', { name: '華爾街新聞' });
+  try {
+    await page.goto('./?page=markets&market=us');
+    await expect(card.getByRole('status')).toHaveText('正在載入新聞…');
+    await expect.poll(() => requests).toBe(1);
+    await page.getByRole('tab', { name: '台灣', exact: true }).click();
+    await expect(card).toHaveCount(0);
+    await expect(page.locator('html')).toHaveAttribute('data-old-news-aborted', 'yes');
+    await page.getByRole('tab', { name: '美國', exact: true }).click();
+    await expect(card.getByText('新請求的新聞', { exact: true })).toBeVisible();
+    expect(requests).toBe(2);
+  } finally {
+    release();
+  }
+  await expect(page.locator('html')).toHaveAttribute('data-old-news-read', 'yes');
+  await expect(card.getByText('新請求的新聞', { exact: true })).toBeVisible();
+  await expect(card.getByText('過期請求的新聞', { exact: true })).toHaveCount(0);
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  expect(requests).toBe(2);
+});
