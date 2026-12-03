@@ -20,6 +20,7 @@ import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { sma } from '../indicators/MovingAverage';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
+import { previewMovingAverages } from '../app/defaultMovingAverage';
 import './mini-chart-controls.css';
 import { miniChartStart } from './miniChartRange';
 import { useChartHistoryLoad } from '../market-data/useChartHistoryLoad';
@@ -64,8 +65,8 @@ export function useNearViewport<T extends Element>(margin = '200px') {
 export type MiniChartStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 /**
- * Stock previews have no preset indicators. Market previews opt into their
- * explicit configured MAs, volume and public time-scale controls.
+ * Previews draw their configured MAs, or the display-only default SMA 20 when none are configured.
+ * Market previews also opt into volume and public time-scale controls.
  */
 export function MiniChart({
   symbol,
@@ -118,7 +119,7 @@ export function MiniChart({
   const colors = useSyncExternalStore(sitePreferences.subscribe, () => sitePreferences.get().colors);
   const statusRef = useRef(onStatus);
   statusRef.current = onStatus;
-  const maKey = [...new Set(maPeriods.filter(period => Number.isInteger(period) && period > 0))].join(',');
+  const maKey = [...new Set(previewMovingAverages(maPeriods.filter(period => Number.isInteger(period) && period > 0)))].join(',');
   context.current = `${symbol}:${maKey}:${interactive}:${initialMonths}`;
   const replaceSplitHistory = () => {
     archivedThrough.current = undefined;

@@ -36,7 +36,7 @@ import {
   type Drawing,
   type Point,
 } from '../drawing/DrawingModel';
-import type { IndicatorInstance } from '../indicators/IndicatorRegistry';
+import { DEFAULT_MA_INDICATOR_ID, type IndicatorInstance } from '../indicators/IndicatorRegistry';
 import type { Bar, BarResult, Timeframe } from '../market-data/MarketDataProvider';
 import type { StrategyResult } from '../strategy';
 import type { FilingEvent } from '../events/FilingEvents';
@@ -553,7 +553,8 @@ export class ChartEngine {
   private refreshMaReturns() {
     const result = this.maReturnResult;
     if (!this.maReturnReadout || !result) return;
-    const instances = this.indicatorInstances.filter(i => i.symbol === this.symbol && i.visible &&
+    // The display-only default MA20 is not analysed: the overlay covers the lines the user configured.
+    const instances = this.indicatorInstances.filter(i => i.symbol === this.symbol && i.visible && i.id !== DEFAULT_MA_INDICATOR_ID &&
       (i.type === 'SMA' || i.type === 'EMA') && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
     const asOf = result.asOf ?? Math.floor(Date.now() / 1000);
     const signature = JSON.stringify([this.revision, asOf, result.closedSessions, result.sessionCloseObservations,
@@ -740,9 +741,10 @@ export class ChartEngine {
         target.removeAttribute('title');
       }
     };
-    const rows = this.legend.querySelectorAll<HTMLElement>('[data-indicator-id]');
+    // The display-only default MA20 chip is not a configured indicator, but its readout works the same way.
+    const rows = this.legend.querySelectorAll<HTMLElement>('[data-indicator-id], [data-default-indicator-id]');
     for (const row of rows) {
-      const id = row.dataset.indicatorId,
+      const id = row.dataset.indicatorId ?? row.dataset.defaultIndicatorId,
         instance = this.indicatorInstances.find((item) => item.id === id),
         inScope =
           !!instance && (!instance.scope.timeframe || instance.scope.timeframe === this.timeframe),

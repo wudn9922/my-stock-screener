@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ParameterGroup, ParameterStock } from './settingsApi';
+import { parseTimeframeMas, readTimeframeMas, type TimeframeMas } from './stockTimeframeParameters';
 
 type ParameterStorage = Pick<Storage, 'getItem' | 'setItem'>;
 export const PARAMETER_STORAGE_KEY = 'atlas-parameter-workspace-v1';
@@ -20,6 +21,10 @@ const stock = z.object({
   ma2: ma,
   ma3: ma,
   ma4: ma,
+  // Same shape as stocks.timeframe_mas; documents written by older builds have no field.
+  timeframe_mas: z.unknown().transform((value): TimeframeMas | null => {
+    try { return parseTimeframeMas(value); } catch { return null; }
+  }).optional(),
 });
 export const parameterDocumentSchema = z.object({
   version: z.literal(1),
@@ -32,7 +37,9 @@ export const parameterDocumentSchema = z.object({
     context.addIssue({ code: 'custom', message: '參數 ID 重複或序號不正確。' });
   for (const item of items) {
     const values = [item.ma1, item.ma2, item.ma3, item.ma4].filter(value => value > 0);
-    if (!values.length || new Set(values).size !== values.length)
+    // A stock row may keep only weekly/monthly MAs or an explicit empty choice.
+    const extra = 'timeframe_mas' in item ? readTimeframeMas(item.timeframe_mas) : {};
+    if ((!values.length && !Object.keys(extra).length) || new Set(values).size !== values.length)
       context.addIssue({ code: 'custom', message: '均線參數需為不重複的正整數。' });
   }
   for (const stock of data.stocks) {
@@ -52,8 +59,8 @@ function name(value: unknown) {
   if (!parsed || parsed.length > 30) throw new Error('分組名稱需為 1～30 個字。');
   return parsed;
 }
-function averages(value: unknown) {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 4) throw new Error('均線參數需為 1～4 組。');
+function averages(value: unknown, allowEmpty = false) {
+  if (!Array.isArray(value) || value.length < (allowEmpty ? 0 : 1) || value.length > 4) throw new Error('均線參數需為 1～4 組。');
   const numbers = value.map(Number);
   if (numbers.some((n) => !Number.isInteger(n) || n < 1 || n > 1000) || new Set(numbers).size !== numbers.length)
     throw new Error('均線請填 1～4 個不重複的整數（1～1000）。');
@@ -128,7 +135,9 @@ export class LocalParameters {
       const groupId = String(payload.groupId ?? '').trim();
       if (!FIXED_GROUPS.has(groupId) && !data.groups.some((entry) => groupId === `custom_${entry.id}`))
         throw new Error('分組不存在或沒有權限。');
-      const values = averages(payload.mas);
+      // Omitted by older callers: keep the stored weekly/monthly sets. null clears them.
+      const timeframeMas = payload.timeframeMas === undefined ? undefined : parseTimeframeMas(payload.timeframeMas);
+      const values = averages(payload.mas, !!timeframeMas);
       const hasId = payload.id !== undefined && payload.id !== null && payload.id !== '';
       const current = hasId
         ? data.stocks.find((entry) => entry.id === id(payload.id))
@@ -144,12 +153,15 @@ export class LocalParameters {
         )
       )
         throw new Error('此股票已有分組參數，請編輯原有參數；固定均線可另外保留。');
+      const kept = timeframeMas === undefined ? current?.timeframe_mas : timeframeMas;
       const next: ParameterStock = {
         id: current?.id ?? data.nextId++,
         ticker,
         group_id: groupId,
         ...values,
+        ...(kept ? { timeframe_mas: kept } : {}),
       };
+      if (!Object.values(values).some(value => value > 0) && !kept) throw new Error('均線參數需為 1～4 組。');
       data.stocks = current ? data.stocks.map((entry) => (entry.id === current.id ? next : entry)) : [...data.stocks, next];
       this.save(data);
       return [{ id: next.id }];

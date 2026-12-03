@@ -38,6 +38,18 @@ function replaceTimeframeDrawings(current: Drawing[], timeframe: Timeframe, repl
   if (!inserted) merged.push(...replacement);
   return merged;
 }
+const isLine = (indicator: IndicatorInstance) => indicator.type === 'SMA' || indicator.type === 'EMA';
+export type MovingAveragePreference = 'empty' | 'aligned' | 'pending';
+function withTimeframe(list: readonly Timeframe[] | undefined, timeframe: Timeframe, on: boolean) {
+  const next = (list ?? []).filter(entry => entry !== timeframe);
+  if (on) next.push(timeframe);
+  return next.length ? next : undefined;
+}
+function withMovingAveragePreference(preferences: SymbolState['preferences'], kind: MovingAveragePreference, timeframe: Timeframe, on: boolean) {
+  if (kind === 'empty') return { ...preferences, maEmpty: withTimeframe(preferences.maEmpty, timeframe, on) };
+  const maSync = { ...preferences.maSync, [kind]: withTimeframe(preferences.maSync?.[kind], timeframe, on) };
+  return { ...preferences, maSync: maSync.aligned || maSync.pending ? maSync : undefined };
+}
 export interface AppSnapshot {
   ready: boolean;
   app: AppSettings;
@@ -260,17 +272,26 @@ export class AppStore {
     for (const symbol of new Set(alerts.filter(a=>a.kind==='drawing').map(a=>a.symbol))) safe = reconcileDrawingAlerts(safe, symbol, this.symbol(symbol).drawings);
     this.updateApp({ alerts: safe });
   }
+  movingAveragePreference(symbol: string, kind: MovingAveragePreference, timeframe: Timeframe) {
+    const preferences = this.symbol(symbol).preferences;
+    return !!(kind === 'empty' ? preferences.maEmpty : preferences.maSync?.[kind])?.includes(timeframe);
+  }
+  setMovingAveragePreference(symbol: string, kind: MovingAveragePreference, timeframe: Timeframe, on: boolean) {
+    if (this.movingAveragePreference(symbol, kind, timeframe) === on) return;
+    this.updateSymbol(symbol, s => ({ ...s, preferences: withMovingAveragePreference(s.preferences, kind, timeframe, on) }));
+  }
   addIndicator(instance: IndicatorInstance) {
     this.updateSymbol(instance.symbol, (s) => {
       const timeframe = instance.scope.timeframe ?? s.preferences.timeframe;
       const scoped = { ...instance, scope: { ...instance.scope, timeframe } };
+      const preferences = isLine(instance) ? withMovingAveragePreference(s.preferences, 'empty', timeframe, false) : s.preferences;
       return {
         ...s,
         indicators: [...s.indicators, scoped],
         preferences: instance.type === 'Volume' ? {
-          ...s.preferences,
-          volumeOverrides: { ...s.preferences.volumeOverrides, [timeframe]: false },
-        } : s.preferences,
+          ...preferences,
+          volumeOverrides: { ...preferences.volumeOverrides, [timeframe]: false },
+        } : preferences,
       };
     });
   }
@@ -292,14 +313,20 @@ export class AppStore {
     const removed = state.indicators.find(i => i.id === id && !i.locked && (i.scope.timeframe ?? timeframe) === timeframe);
     if (!removed) return;
     const removedVolume = removed.type === 'Volume';
-    this.updateSymbol(symbol, (s) => ({
-      ...s,
-      indicators: s.indicators.filter((i) => i.id !== id || i.locked),
-      preferences: removedVolume ? {
-        ...s.preferences,
-        volumeOverrides: { ...s.preferences.volumeOverrides, [timeframe]: false },
-      } : s.preferences,
-    }));
+    this.updateSymbol(symbol, (s) => {
+      const indicators = s.indicators.filter((i) => i.id !== id || i.locked);
+      // Deleting the last SMA/EMA is an explicit empty choice: the default MA20 must not come back.
+      const emptied = isLine(removed) && !indicators.some(i => isLine(i) && (i.scope.timeframe ?? timeframe) === timeframe);
+      const preferences = emptied ? withMovingAveragePreference(s.preferences, 'empty', timeframe, true) : s.preferences;
+      return {
+        ...s,
+        indicators,
+        preferences: removedVolume ? {
+          ...preferences,
+          volumeOverrides: { ...preferences.volumeOverrides, [timeframe]: false },
+        } : preferences,
+      };
+    });
   }
   async flush() {
     await this.queue;

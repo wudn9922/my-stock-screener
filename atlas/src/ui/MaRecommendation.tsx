@@ -18,8 +18,10 @@ import {
   type MaRecommendationRange,
   type MaRecommendationV2,
 } from '../report/maRecommendation';
-import { FixedStockParameters } from './FixedStockParameters';
-import { parameterMAs, parameterStorageMessage, type ParameterStock } from '../cloud/settingsApi';
+import { parameterMAs, type ParameterStock } from '../cloud/settingsApi';
+import { useStockMaSyncState } from '../app/useStockMaSync';
+import { parameterChartPeriods } from '../app/stockMaSync';
+import { MAX_PARAMETER_MAS, PARAMETER_LIMIT_MESSAGE } from '../cloud/stockTimeframeParameters';
 import './research.css';
 import './maRecommendation.css';
 import { IndicatorPanel } from './IndicatorPanel';
@@ -30,7 +32,7 @@ export function missingRecommended(indicators: readonly IndicatorInstance[], per
   return periods.filter((period) => !present.has(period));
 }
 
-/** Fixed parameters represent daily SMAs; include only periods the user has already applied. */
+/** The daily SMA periods currently applied on the chart (the daily stock MA parameters when synced). */
 export function appliedDailySmaPeriods(indicators: readonly IndicatorInstance[]): number[] {
   return [...new Set(indicators.filter((indicator) => indicator.type === 'SMA' && indicator.scope.timeframe === '1D')
     .map((indicator) => indicator.period))].sort((a, b) => a - b);
@@ -254,10 +256,12 @@ function DailyMaRecommendation({
   onNotice,
 }: RecommendationProps) {
   const [loaded, setLoaded] = useState<{ symbol: string; result: MaRecommendationLoadResult }>();
-  const [fixing, setFixing] = useState(false);
+  // Daily SMAs are the stock's shared MA parameters when synced: keep the 4-line limit here too.
+  const { parameters: synced, view: syncIssue } = useStockMaSyncState(symbol, '1D');
+  const overLimit = (adding: readonly number[]) => !!synced
+    && new Set([...parameterChartPeriods(indicators, '1D', synced), ...adding]).size > MAX_PARAMETER_MAS;
   useEffect(() => {
     const abort = new AbortController();
-    setFixing(false);
     void fetchMaRecommendation(symbol, undefined, fetch, abort.signal).then((result) => {
       if (!abort.signal.aborted) setLoaded({ symbol, result });
     });
@@ -269,12 +273,14 @@ function DailyMaRecommendation({
   const missing = missingRecommended(indicators, periods);
   const applied = appliedDailySmaPeriods(indicators);
   const apply = (selected: readonly number[]) => {
+    if (overLimit(missingRecommended(indicators, selected))) { onNotice(PARAMETER_LIMIT_MESSAGE); return; }
     const added = applyRecommended(store, symbol, selected);
     onNotice(added.length
       ? `已在日線圖加入 SMA ${added.join(' / ')}。`
       : `日線圖已有 SMA ${selected.join(' / ')}，已切換到日線。`);
   };
   const toggle = (period: number) => {
+    if (!applied.includes(period) && overLimit([period])) { onNotice(PARAMETER_LIMIT_MESSAGE); return; }
     const changed = toggleRecommended(store, symbol, period);
     onNotice(changed.added ? `已在日線圖加入 SMA ${period}。`
       : changed.removed ? `已從日線圖移除 SMA ${period}${changed.locked ? ' 的未鎖定均線；同參數鎖定均線仍保留。' : '。'}`
@@ -304,10 +310,10 @@ function DailyMaRecommendation({
       </p>
       {data && <MaMetaLine data={data} />}
       {data && <MaPriceBasisNote adjusted={data.adjusted} />}
-      {savedStock && <p className="ws-ma-reco-status">個股均線（所有清單共用）：{parameterMAs(savedStock).join(' / ')}</p>}
+      {savedStock && parameterMAs(savedStock).length > 0 && <p className="ws-ma-reco-status" data-testid="stock-ma-parameters">
+        個股均線（所有清單共用）：{parameterMAs(savedStock).join(' / ')}{synced ? (syncIssue ? '（尚未同步）' : '（已同步）') : ''}
+      </p>}
       {parameterError && <p role="status">{parameterError}</p>}
-      <button type="button" className="ghost-button" disabled={!applied.length && !savedStock}
-        title="先查看已保存的參數，再決定是否使用目前圖表的均線" onClick={() => setFixing(true)}>固定為個股參數</button>
       {data && (
         <>
           <div className="ws-ma-reco-actions">
@@ -372,18 +378,6 @@ function DailyMaRecommendation({
       <a href={link} target="_blank" rel="noopener noreferrer">
         {data ? '在 ma-selector 查看完整候選、判定圖與回測 ↗' : '在 ma-selector 即時計算這檔股票 ↗'}
       </a>
-      {fixing && (
-        <FixedStockParameters
-          ticker={symbol}
-          defaults={applied}
-          prefill
-          onClose={() => setFixing(false)}
-          onSaved={(values) => {
-            setFixing(false);
-            onNotice(parameterStorageMessage(`${symbol} 個股均線 ${values.join(' / ')}`));
-          }}
-        />
-      )}
     </div>
   );
 }

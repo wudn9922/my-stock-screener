@@ -5,7 +5,7 @@ import { mockSite } from './mocks';
 import { accessEnvelope, installLineAccount } from './account-fixture';
 import type { ParameterStock } from '../src/cloud/settingsApi';
 import type { SavedWatchlist } from '../src/watchlists/model';
-import { openStockMenu } from '../e2e/site-helpers';
+import { closePanel, openPanel } from '../e2e/site-helpers';
 
 const stock = (ticker: string, group_id: string, id: number, periods: number[]): ParameterStock => ({ id, ticker, group_id,
   ma1: periods[0] ?? 0, ma2: periods[1] ?? 0, ma3: periods[2] ?? 0, ma4: periods[3] ?? 0 });
@@ -26,6 +26,7 @@ async function cloudParameters(page: Page, initial: ParameterStock[]) {
     if (body.action === 'stocks.save') {
       writes.push(body); if (state.failSave) return fail();
       const row = stock(String(body.ticker), String(body.groupId), Number(body.id ?? 100), body.mas as number[]);
+      if (body.timeframeMas) row.timeframe_mas = body.timeframeMas as ParameterStock['timeframe_mas'];
       const index = stocks.findIndex(entry => entry.id === row.id);
       if (index < 0) stocks.push(row); else stocks[index] = row;
       data = [{ id: row.id }];
@@ -55,37 +56,35 @@ async function movingAveragePixels(host: ReturnType<Page['locator']>) {
   }, 0));
 }
 
-async function openFixed(page: Page, symbol = '2330.TW') {
-  await openStockMenu(page);
-  await page.getByTestId('ma-recommendation-toggle').click();
-  await page.getByTestId('ma-recommendation').getByRole('button', { name: '固定為個股參數' }).click();
-  return page.getByRole('dialog', { name: `${symbol} 個股均線（所有清單共用）` });
+/** Changes one SMA period in the chart's indicator panel (a chart edit that auto-saves the stock parameters). */
+async function changeSma(page: Page, from: number, to: number) {
+  await openPanel(page, 'indicators');
+  const panel = page.locator('.indicator-panel').first();
+  await panel.getByRole('button', { name: `設定 SMA ${from}`, exact: true }).click();
+  await panel.locator('.ma-settings input[name="period"]').fill(String(to));
+  await panel.locator('.ma-settings').getByRole('button', { name: '儲存', exact: true }).click();
+  await closePanel(page);
 }
 
-test('cloud grouped MAs render on a fresh chart; confirm updates the original row and consolidates the dormant duplicate', async ({ page }, testInfo) => {
+test('cloud grouped MAs render on a fresh chart; a chart edit updates the original row and consolidates the dormant duplicate', async ({ page }, testInfo) => {
   const cloud = await cloudParameters(page, [stock('2330.TW', 'ungrouped', 9, [20, 50]), stock('2330', 'tw_g1', 4, [29, 34, 73])]);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   await expect(chipNames(page)).toHaveText(['SMA 20', 'SMA 50']);
   await expect.poll(() => movingAveragePixels(page.getByTestId('chart'))).toBeGreaterThan(20);
-  let dialog = await openFixed(page);
-  await expect(dialog.getByRole('textbox', { name: '個股均線（所有清單共用）' })).toHaveValue('20, 50');
-  await expect(dialog).toContainText('個股均線（所有清單共用）：20 / 50');
   await page.screenshot({ path: testInfo.outputPath('effective-legacy-fixed-parameters.png') });
-  await dialog.getByRole('button', { name: '取消編輯' }).click();
+  // Opening the chart adopts the saved parameters without writing anything.
+  await page.waitForTimeout(1500);
   expect(cloud.writes).toHaveLength(0); expect(cloud.stocks).toHaveLength(2);
-  await page.getByTestId('ma-recommendation').getByRole('button', { name: '固定為個股參數' }).click();
-  dialog = page.getByRole('dialog', { name: '2330.TW 個股均線（所有清單共用）' });
-  await dialog.getByRole('textbox', { name: '個股均線（所有清單共用）' }).fill('13, 34');
-  await dialog.getByRole('button', { name: '確認並儲存到雲端' }).click();
-  await expect(dialog).toBeHidden();
+  await changeSma(page, 20, 13);
+  await expect(chipNames(page)).toHaveText(['SMA 13', 'SMA 50']);
+  await expect.poll(() => cloud.stocks).toEqual([stock('2330', 'tw_g1', 4, [13, 50])]);
   expect(cloud.writes).toEqual([
-    expect.objectContaining({ action: 'stocks.save', id: 4, ticker: '2330', groupId: 'tw_g1', mas: [13, 34] }),
+    expect.objectContaining({ action: 'stocks.save', id: 4, ticker: '2330', groupId: 'tw_g1', mas: [13, 50], timeframeMas: null }),
     expect.objectContaining({ action: 'stocks.delete', id: 9 }),
   ]);
-  expect(cloud.stocks).toEqual([stock('2330', 'tw_g1', 4, [13, 34])]);
-  await expect(chipNames(page)).toHaveText(['SMA 13', 'SMA 34']);
   await page.reload(); await page.getByTestId('stock-tab-chart').click();
-  await expect(chipNames(page)).toHaveText(['SMA 13', 'SMA 34']);
+  await expect(chipNames(page)).toHaveText(['SMA 13', 'SMA 50']);
+  expect(cloud.writes).toHaveLength(2);
 });
 
 test('editing an original grouped stock remains effective even when legacy dormant duplicates exist', async ({ page }) => {
@@ -135,37 +134,47 @@ test('moving out of a group and then joining another group reuses the same id an
 test('duplicate cleanup failure reports partial success and supports a safe explicit retry', async ({ page }) => {
   const cloud = await cloudParameters(page, [stock('NVDA', 'us_g1', 4, [29, 73]), stock('NVDA', 'ungrouped', 9, [20, 50])]);
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
-  const editor = await openFixed(page, 'NVDA');
+  await expect(chipNames(page)).toHaveText(['SMA 20', 'SMA 50']);
   cloud.state.failDelete = true;
-  await editor.getByRole('textbox', { name: '個股均線（所有清單共用）' }).fill('13, 34');
-  await editor.getByRole('button', { name: '確認並儲存到雲端' }).click();
-  await expect(editor.getByRole('alert')).toContainText('均線已覆蓋，重複資料尚未清除');
+  await changeSma(page, 20, 13);
+  const notice = page.getByTestId('ma-sync-cleanup');
+  await expect(notice).toContainText('均線已覆蓋，重複資料尚未清除');
   expect(cloud.stocks).toHaveLength(2);
-  expect(cloud.stocks.find(row => row.id === 4)).toMatchObject({ ma1: 13, ma2: 34 });
+  expect(cloud.stocks.find(row => row.id === 4)).toMatchObject({ ma1: 13, ma2: 50 });
+  // The chart keeps the user's edit while the legacy duplicate is still there.
+  await expect(chipNames(page)).toHaveText(['SMA 13', 'SMA 50']);
   cloud.state.failDelete = false;
-  await editor.getByRole('button', { name: '重試清除重複資料' }).click();
-  await expect(editor).toBeHidden();
-  expect(cloud.stocks).toEqual([stock('NVDA', 'us_g1', 4, [13, 34])]);
+  await notice.getByRole('button', { name: '重試清除重複資料' }).click();
+  await expect(notice).toBeHidden();
+  expect(cloud.stocks).toEqual([stock('NVDA', 'us_g1', 4, [13, 50])]);
+  await expect(chipNames(page)).toHaveText(['SMA 13', 'SMA 50']);
 });
 
-test('a failed save leaves both rows intact and a load error prevents saving guessed defaults', async ({ page }) => {
+test('a failed save leaves both rows intact and keeps the chart edit; a load error never saves guessed values', async ({ page }) => {
   const original = [stock('2330.TW', 'tw_g1', 4, [29, 34]), stock('2330.TW', 'ungrouped', 9, [20, 50])];
   const cloud = await cloudParameters(page, original);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   await expect(chipNames(page)).toHaveText(['SMA 20', 'SMA 50']);
-  let dialog = await openFixed(page);
   cloud.state.failSave = true;
-  await dialog.getByRole('textbox', { name: '個股均線（所有清單共用）' }).fill('13');
-  await dialog.getByRole('button', { name: '確認並儲存到雲端' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('測試連線失敗');
+  await changeSma(page, 50, 13);
+  const notice = page.getByTestId('ma-sync-error');
+  await expect(notice).toContainText('測試連線失敗');
+  await expect(notice).toContainText('圖表保留你的變更');
   expect(cloud.stocks).toEqual(original);
   expect(cloud.writes.filter(write => write.action === 'stocks.delete')).toHaveLength(0);
-  await dialog.getByRole('button', { name: '取消編輯' }).click();
-  cloud.state.failRead = true;
-  await page.getByTestId('ma-recommendation').getByRole('button', { name: '固定為個股參數' }).click();
-  dialog = page.getByRole('dialog', { name: '2330.TW 個股均線（所有清單共用）' });
-  await expect(dialog.getByRole('alert')).toContainText('測試連線失敗');
-  await expect(dialog.getByRole('button', { name: '確認並儲存到雲端' })).toBeDisabled();
+  await expect(chipNames(page)).toHaveText(['SMA 20', 'SMA 13']);
+  // Retrying while the parameters cannot be read writes nothing.
+  cloud.state.failSave = false; cloud.state.failRead = true;
+  const attempts = cloud.writes.length;
+  await notice.getByRole('button', { name: '重試同步' }).click();
+  await expect(page.getByTestId('ma-sync-error')).toContainText('測試連線失敗');
+  expect(cloud.writes).toHaveLength(attempts);
+  expect(cloud.stocks).toEqual(original);
+  cloud.state.failRead = false;
+  await page.getByTestId('ma-sync-error').getByRole('button', { name: '重試同步' }).click();
+  await expect(page.getByTestId('ma-sync-error')).toBeHidden();
+  await expect.poll(() => cloud.stocks).toEqual([stock('2330.TW', 'tw_g1', 4, [13, 20])]);
+  await expect(chipNames(page)).toHaveText(['SMA 20', 'SMA 13']);
 });
 
 test('continuous charts use saved stock MAs before group MAs and reset to six months; index strip is removed', async ({ page }, testInfo) => {
