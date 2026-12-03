@@ -50,3 +50,83 @@ test('Taiwan margin temperature displays exact latest values, history and phone-
   }
   expect(errors).toEqual([]);
 });
+
+
+// Sparse synthetic history with distinct dates/values on both sides of the range
+// cutoffs, so retaining an index instead of a date cannot accidentally pass.
+const selectionRows = [
+  '2012-01-06', '2016-11-11', '2018-01-05', '2023-11-10',
+  '2024-11-08', '2025-11-07', '2026-11-12',
+].map((date, i) => ({
+  date, close: 10_000 + i * 1_000, pct: 20 + i * 10, mdd: -5 * (i + 1),
+  hot: false, cold: i >= 5,
+}));
+
+test('margin temperature retains a selected date across ranges and resets excluded dates to latest', async ({ page }) => {
+  await mockSite(page);
+  const latest = selectionRows.at(-1)!;
+  await page.route('**/my-stock-screener/report/margin-temperature.json', route => route.fulfill({
+    json: { version: 1, asOf: latest.date, provisional: false, scope: 'TWSE listed', latest, rows: selectionRows },
+  }));
+  await page.goto('./?page=markets&market=tw');
+
+  const card = page.getByTestId('margin-temperature-card');
+  const range = card.getByRole('combobox', { name: '融資溫度歷史區間' });
+  const slider = card.getByRole('slider', { name: '查閱歷史週', exact: true });
+  const marker = card.getByTestId('margin-temperature-history-marker');
+  const latestDot = card.locator('.mt-price-chart circle');
+  const detail = card.locator('.mt-inspector-detail');
+
+  async function expectSelection(index: number, max: number, originalIndex: number, x: number, explicit = true) {
+    const reading = selectionRows[originalIndex]!;
+    await expect(slider).toHaveAttribute('max', String(max));
+    await expect(slider).toHaveValue(String(index));
+    await expect(slider).toHaveAttribute('aria-valuetext', reading.date);
+    await expect(detail).toHaveText(`${reading.date} · 加權指數 ${reading.close.toLocaleString('zh-TW')} · 熱度 ${reading.pct.toFixed(1)}% · 冷度 ${reading.mdd.toFixed(1)}% · ${reading.cold ? '過冷提醒' : '中性'}`);
+    if (explicit) {
+      await expect(marker).toHaveAttribute('x1', String(x));
+      await expect(marker).toHaveAttribute('x2', String(x));
+    } else {
+      await expect(marker).toHaveCount(0);
+      await expect(latestDot).toHaveAttribute('cx', String(x));
+    }
+  }
+
+  await expectSelection(6, 6, 6, 888, false);
+  await slider.press('ArrowLeft');
+  await expectSelection(5, 6, 5, 748);
+  // Same week, different positions in the visible rows.
+  await range.selectOption('10y');
+  await expectSelection(3, 4, 5, 678);
+  await range.selectOption('3y');
+  await expectSelection(1, 2, 5, 468);
+
+  // Native keyboard operations still change the selected week in the new range.
+  await slider.press('ArrowLeft');
+  await expectSelection(0, 2, 4, 48);
+  await slider.press('ArrowRight');
+  await expectSelection(1, 2, 5, 468);
+  await slider.press('End');
+  await expectSelection(2, 2, 6, 888);
+  await slider.press('Home');
+  await expectSelection(0, 2, 4, 48);
+  await range.selectOption('all');
+  await expectSelection(4, 6, 4, 608);
+
+  // The first week is outside 10y. Expanding again must not revive that selection.
+  await slider.press('Home');
+  await expectSelection(0, 6, 0, 48);
+  await range.selectOption('10y');
+  await expectSelection(4, 4, 6, 888, false);
+  await range.selectOption('all');
+  await expectSelection(6, 6, 6, 888, false);
+
+  // A date within 10y but outside 3y must also fall back to the latest week.
+  await range.selectOption('10y');
+  await slider.press('Home');
+  await expectSelection(0, 4, 2, 48);
+  await range.selectOption('3y');
+  await expectSelection(2, 2, 6, 888, false);
+  await range.selectOption('10y');
+  await expectSelection(4, 4, 6, 888, false);
+});
