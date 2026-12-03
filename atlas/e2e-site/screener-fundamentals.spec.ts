@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { buildReport, mockSite, screenerFixtures } from './mocks';
 
@@ -220,6 +221,7 @@ test('the filter sheet fits the screen: no sideways overflow in the fundamentals
   const fundamentals = sheet.getByRole('region', { name: '基本面（EPS／營收成長）' });
   await fundamentals.scrollIntoViewIfNeeded();
   await expect(fundamentals.getByRole('group', { name: '季度 EPS 成長', exact: true })).toContainText('此條件僅涵蓋');
+  await settleLayout(page);
   const overflow = await sheet.evaluate((element) => {
     const body = element.querySelector('.fs-body') as HTMLElement;
     const right = element.getBoundingClientRect().right + 0.5;

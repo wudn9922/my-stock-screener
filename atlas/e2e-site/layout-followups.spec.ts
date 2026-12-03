@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { mockSite } from './mocks';
@@ -18,6 +19,7 @@ test('世界 views stay on one row on narrow phones in every view', async ({ pag
       await page.goto(`./?page=world${view}`);
       const tabs = page.getByRole('group', { name: '世界頁面' }).getByRole('button');
       await expect(tabs).toHaveText(['美債', '指數', '日債', '原物料', '匯率']);
+      await settleLayout(page);
       const boxes = await tabs.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect()));
       expect(new Set(boxes.map((box) => Math.round(box.top))).size, `${width}px ${view || 'rates'}`).toBe(1);
       for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(43.5);

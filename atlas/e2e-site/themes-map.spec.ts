@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { mockDeviceAccount, accountPreference } from './account-fixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -187,6 +188,7 @@ test('big synthetic markets: every cell is tappable-sized, nothing scrolls sidew
   ] as const) {
     await page.goto(url);
     await expect(cells(page)).toHaveCount(expected);
+    await settleLayout(page);
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
     const sides = await cells(page).evaluateAll((nodes) =>
       nodes.map((node) => {

@@ -1,3 +1,4 @@
+import { settleLayout } from "./layout";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -211,6 +212,7 @@ test("chart research panel leaves candles mounted and settings intact", async ({
   await expect(volume.locator(":scope summary").filter({ hasText: "價量分析" })).toHaveCount(0);
   await expect(volume.getByText("上漲縮量比例", { exact: true })).toBeVisible();
   await expect(volume.locator(".stock-official-notices")).toHaveCount(0);
+  await settleLayout(page);
   const volumeBounds = await volume.evaluate((element) => ({
     bottom: element.getBoundingClientRect().bottom,
     navigation: document.querySelector(".site-tabbar")?.getBoundingClientRect(),
@@ -225,6 +227,7 @@ test("chart research panel leaves candles mounted and settings intact", async ({
   await official.scrollIntoViewIfNeeded();
   await expect(official).toBeVisible();
   await expect(official).toContainText("SEC 8-K");
+  await settleLayout(page);
   const bounds = await menu.evaluate((element) => ({
     bottom: element.getBoundingClientRect().bottom,
     navigation: document.querySelector(".site-tabbar")?.getBoundingClientRect(),

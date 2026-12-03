@@ -1,4 +1,5 @@
 import type { MexcFutures } from '../../../supabase/functions/user-settings/mexcFuturesContract';
+import { mexcChartTarget, targetLabel } from './chartTarget';
 import { Money, formatAmount } from './model';
 import { formatHoldingPrice, formatHoldingPnl } from './displayFormat';
 import { formatDateTime, toneClass } from '../ui/format';
@@ -23,11 +24,13 @@ export function MexcFuturesPanel({
   loading,
   failed,
   updatedAt,
+  onOpen,
 }: {
   futures?: MexcFutures;
   loading?: boolean;
   failed?: boolean;
   updatedAt?: string;
+  onOpen?: (symbol: string) => void;
 }) {
   return (
     <section className="mexc-futures" aria-label="合約部位">
@@ -73,7 +76,9 @@ export function MexcFuturesPanel({
                 >
                   <div className="mexc-position-head">
                     <h5>
-                      {p.symbol}{' '}
+                      {onOpen ? <button type="button" className="text-button holdings-symbol"
+                        title={targetLabel(mexcChartTarget('futures', p.symbol))}
+                        disabled={!mexcChartTarget('futures', p.symbol)} onClick={() => onOpen(p.symbol)}>{p.symbol}</button> : p.symbol}{' '}
                       <span className={`mexc-futures-${p.side}`}>{p.side === 'long' ? '多' : '空'}</span>
                       <small>
                         {text(p.leverage)}× · {p.marginMode === 'isolated' ? '逐倉' : '全倉'}

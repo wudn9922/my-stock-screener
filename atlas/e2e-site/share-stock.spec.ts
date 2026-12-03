@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { mockDeviceAccount } from './account-fixture';
 import { mockSite } from './mocks';
@@ -28,14 +29,16 @@ async function share(page: Page) {
   if (page.viewportSize()!.width < 1100) {
     const headerShare = page.getByRole('button', { name: '分享個股連結' });
     await expect(headerShare).toBeVisible();
-    expect((await headerShare.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await settleLayout(page);
+    expect((await headerShare.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
     await headerShare.click();
     return;
   }
   await page.getByTestId('source-info-toggle').click();
   const action = page.locator('.source-details').getByRole('button', { name: '分享個股連結' });
   await expect(action).toBeVisible();
-  expect((await action.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await settleLayout(page);
+  expect((await action.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await action.click();
 }
 

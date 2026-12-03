@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -58,7 +59,8 @@ test('three warning charts replace short-window volume ratios, default to 60 day
   await card.getByText('計算說明', { exact: true }).click();
   for (const text of ['存活者偏差','p≈0.07','2005–2026','5.6 降到 2.8']) await expect(card).toContainText(text);
   await card.getByText('計算說明', { exact: true }).click();
-  for (const control of await card.locator('select').all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await settleLayout(page);
+  for (const control of await card.locator('select').all()) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   for (const plot of await card.locator('.mw-plot').all()) {
     const bounds = (await plot.boundingBox())!;

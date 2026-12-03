@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test } from '@playwright/test';
 import { isCompactConsole } from './console-nav';
 import { mockSite } from './mocks';
@@ -19,6 +20,7 @@ for (const short of [false, true]) test(`screener data health follows the virtua
   }
   const health = page.locator('.data-health'); const summary = health.locator(':scope > summary');
   await summary.scrollIntoViewIfNeeded(); await expect(summary).toBeVisible();
+  await settleLayout(page);
   const separation = await page.evaluate(() => ({
     health: document.querySelector('.data-health')!.getBoundingClientRect().top,
     list: document.querySelector('.screener-list')!.getBoundingClientRect().bottom,
@@ -28,6 +30,7 @@ for (const short of [false, true]) test(`screener data health follows the virtua
   const retry = health.getByRole('button', { name: /重新檢查|檢查中/ }); await retry.scrollIntoViewIfNeeded();
   await expect(retry).toBeVisible();
   const last = health.locator('.health-entries > li').last(); await last.scrollIntoViewIfNeeded(); await expect(last).toBeVisible();
+  await settleLayout(page);
   const main = await page.locator('#main').boundingBox(); const lastBox = await last.boundingBox();
   expect(lastBox!.y + lastBox!.height).toBeLessThanOrEqual(main!.y + main!.height + 1);
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);

@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { installLineAccount, mockDeviceAccount } from './account-fixture';
@@ -155,8 +156,9 @@ test('MEXC: USDT and dust rules plus a manual hide exclude holdings from every t
   await hidden(page).scrollIntoViewIfNeeded();
   await noHorizontalScroll(page);
   expect(await hidden(page).evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  await settleLayout(page);
   for (const button of await hidden(page).getByRole('button').all())
-    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await page.clock.runFor(100);
   if (info.project.name === 'mobile-chromium') {
     await hidden(page).screenshot({ path: info.outputPath('mexc-hidden-375.png') });

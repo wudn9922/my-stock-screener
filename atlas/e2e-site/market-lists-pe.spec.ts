@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
@@ -165,6 +166,7 @@ test('permission display is immediately before data health at the foot of every 
   await page.goto('./?page=screener&group=tw_all');
   const list = page.locator('.screener-list');
   await expect(list).toBeVisible();
+  await settleLayout(page);
   const box = (await list.boundingBox())!;
   if (page.viewportSize()!.width < 1100) {
     // Phone and tablet: the list fills the screen from the column header down to the actions docked above the tab bar.
@@ -190,6 +192,7 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   await setup(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await settleLayout(page);
   const shell = (await page.locator('.app-shell').boundingBox())!;
   const main = (await page.locator('#main').boundingBox())!;
   expect(shell.height).toBeGreaterThanOrEqual(main.height - 2);

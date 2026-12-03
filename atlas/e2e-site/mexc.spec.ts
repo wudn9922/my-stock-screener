@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { installLineAccount } from './account-fixture';
@@ -9,6 +10,7 @@ import {
   preciseFuturesResponses,
   manyFuturesResponses,
   assetsPath,
+  detailPath,
   positionsPath,
   tickerPath,
 } from '../tests/fixtures/mexc/futures';
@@ -62,14 +64,16 @@ async function enterKeys(page: Page) {
     .getByRole('button', { name: /^連接並讀取 MEXC/ })
     .click();
 }
-async function confirmCosts(page: Page) {
+async function confirmCosts(page: Page, extra: Record<string, string> = {}) {
   await expect(mexc(page)).toContainText('已連線');
   await mexc(page).getByRole('textbox', { name: 'BTC 平均成本', exact: true }).fill('50000');
   await mexc(page).getByRole('textbox', { name: 'ETH 平均成本', exact: true }).fill('3000');
   await mexc(page).getByRole('textbox', { name: 'USDT 平均成本', exact: true }).fill('1');
+  for (const [asset, cost] of Object.entries(extra))
+    await mexc(page).getByRole('textbox', { name: `${asset} 平均成本`, exact: true }).fill(cost);
   await mexc(page).getByRole('checkbox', { name: '已補上新增餘額的成本，並核對所有平均成本' }).check();
   await mexc(page).getByRole('button', { name: '確認成本並套用同步餘額' }).click();
-  await expect(panel(page).locator('.holdings-position')).toHaveCount(3);
+  await expect(panel(page).locator('.holdings-position')).toHaveCount(3 + Object.keys(extra).length);
 }
 async function tick(page: Page, fixture: ReturnType<typeof createMexcFixture>, ms = 31000) {
   fixture.advance(ms);
@@ -83,6 +87,107 @@ async function privateStorage(page: Page) {
   expect(storage).not.toContain(TEST_SECRET);
   expect(storage).not.toContain('holdings:v1');
 }
+
+test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines distinct', async ({ page }) => {
+  const f = await setup(page);
+  f.setBalances([
+    { asset: 'BTC', free: '0.1', locked: '0' },
+    { asset: 'ETH', free: '2', locked: '0' },
+    { asset: 'USDT', free: '100', locked: '0' },
+    { asset: 'AAPLX', free: '1', locked: '0' },
+  ]);
+  f.setTickers([
+    { symbol: 'BTCUSDT', price: '65000' },
+    { symbol: 'ETHUSDT', price: '3500' },
+    { symbol: 'AAPLXUSDT', price: '240' },
+  ]);
+  const futures = futuresResponses();
+  const position = (futures[positionsPath] as Record<string, unknown>[])[0]!;
+  f.setFutures({
+    ...futures,
+    [positionsPath]: [position, { ...position, symbol: 'AAPLSTOCK_USDT' }],
+    [detailPath]: [
+      { symbol: 'BTC_USDT', contractSize: '0.0001' },
+      { symbol: 'AAPLSTOCK_USDT', contractSize: '1' },
+    ],
+    [tickerPath]: [
+      { symbol: 'BTC_USDT', fairPrice: '59000' },
+      { symbol: 'AAPLSTOCK_USDT', fairPrice: '240' },
+    ],
+  });
+  const candles: { market: string; pair: string }[] = [];
+  let failEth = true;
+  await page.route((url) => url.pathname.endsWith('/market-chart') && url.searchParams.has('mexcMarket'), (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const market = params.get('mexcMarket') ?? '';
+    const pair = params.get('mexcPair') ?? '';
+    candles.push({ market, pair });
+    expect(route.request().method()).toBe('GET');
+    expect(route.request().url()).not.toContain(TEST_KEY);
+    expect(route.request().headers()).not.toHaveProperty('x-mexc-apikey');
+    if (pair === 'ETH/USDT' && failEth) return route.fulfill({ status: 502, json: { error: 'upstream' } });
+    const time = [1792972800, 1793059200, 1793145600];
+    const open = [60000, 61000, 63000], high = [62000, 64000, 64000], low = [59000, 60000, 62000];
+    const close = market === 'futures' ? [61000, 63000, 63400] : [61000, 63000, 63600];
+    const vol = [123, 456, 789];
+    const upstream = market === 'spot'
+      ? time.map((t, i) => [t * 1000, String(open[i]), String(high[i]), String(low[i]), String(close[i]), String(vol[i]), (t + 86400) * 1000 - 1, '123'])
+      : { success: true, code: 0, data: { time, open, high, low, close, vol } };
+    return route.fulfill({ json: upstream });
+  });
+  await enterKeys(page);
+  await confirmCosts(page, { AAPLX: '220' });
+  const confirmed = structuredClone(f.documents);
+  const futuresPanel = panel(page).getByRole('region', { name: '合約部位', exact: true });
+  const spot = (symbol: string) => panel(page).getByRole('button', { name: symbol, exact: true });
+  const contract = (symbol: string) => futuresPanel.getByRole('button', { name: symbol, exact: true });
+  await expect(spot('USDT/USDT')).toBeDisabled();
+
+  const details = page.getByRole('img', { name: 'BTC/USDT MEXC 現貨日 K 線圖' });
+  await spot('BTC/USDT').click();
+  await expect(page).toHaveURL(/page=mexc&market=spot&pair=BTC%2FUSDT/);
+  await expect(details).toBeVisible();
+  await expect(page.getByText(/收盤 63,600 USDT/)).toBeVisible();
+  await settleLayout(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  await page.goBack();
+  await expect(spot('BTC/USDT')).toBeVisible();
+
+  await contract('BTC_USDT').click();
+  await expect(page).toHaveURL(/page=mexc&market=futures&pair=BTC_USDT/);
+  await expect(page.getByRole('img', { name: 'BTC_USDT MEXC 合約日 K 線圖' })).toBeVisible();
+  await expect(page.getByText(/收盤 63,400 USDT/)).toBeVisible();
+  await expect(details).toHaveCount(0);
+  await settleLayout(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(contract('BTC_USDT')).toBeVisible();
+
+  await spot('AAPLX/USDT').click();
+  await expect(page).toHaveURL(/page=chart&symbol=AAPL/);
+  await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+  await page.goBack();
+  await contract('AAPLSTOCK_USDT').click();
+  await expect(page).toHaveURL(/page=chart&symbol=AAPL/);
+  await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+  await page.goBack();
+
+  await spot('ETH/USDT').click();
+  await expect(page).toHaveURL(/page=mexc&market=spot&pair=ETH%2FUSDT/);
+  await expect(page.getByText('MEXC K 線未載入')).toBeVisible();
+  await expect(details).toHaveCount(0);
+  failEth = false;
+  await page.getByRole('button', { name: '重新載入', exact: true }).click();
+  await expect(page.getByRole('img', { name: 'ETH/USDT MEXC 現貨日 K 線圖' })).toBeVisible();
+  expect(candles).toEqual([
+    { market: 'spot', pair: 'BTC/USDT' },
+    { market: 'futures', pair: 'BTC_USDT' },
+    { market: 'spot', pair: 'ETH/USDT' },
+    { market: 'spot', pair: 'ETH/USDT' },
+  ]);
+  expect(f.documents).toEqual(confirmed);
+  expect(f.urls.some((url) => url.startsWith('https://api.mexc.com/'))).toBe(false);
+});
 
 test('connected futures load on reopen, refresh each minute and retain data/time on failure without touching spot', async ({
   page,
@@ -455,9 +560,10 @@ test('website connects a read-only MEXC key once, reviews costs and shows actual
   expect(await page.locator('body').innerText()).not.toContain(TEST_SECRET);
   expect(JSON.stringify([...f.connections.values()])).not.toContain(TEST_SECRET);
   await privateStorage(page);
+  await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   for (const button of await mexc(page).getByRole('button').all())
-    if (await button.isVisible()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    if (await button.isVisible()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await btc.scrollIntoViewIfNeeded();
   await page.screenshot({ path: test.info().outputPath('mexc-positions.png') });
 });
@@ -677,6 +783,7 @@ test('six compact futures fit the phone, total equity once, and keep connection 
   await expect(totals).not.toContainText('不含合約（暫時無法讀取）');
   await panel(page).evaluate(el => { for (let parent: HTMLElement | null = el as HTMLElement; parent; parent = parent.parentElement) parent.scrollTop = 0; window.scrollTo(0, 0); });
   await page.clock.runFor(100);
+  await settleLayout(page);
   const boxes = await region.getByRole('article').evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();

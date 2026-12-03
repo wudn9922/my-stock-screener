@@ -7,7 +7,7 @@ import { useDialogFocus } from '../ui/useDialogFocus';
 import { displayTicker, formatPercent, toneClass } from '../ui/format';
 import { PERIOD_LABELS } from '../report/themes';
 import type { OpenChartOptions } from '../app/Site';
-import { INDUSTRY_PERIODS, summarize, type IndustryCell, type IndustryModel, type IndustryPeriod } from './industryModel';
+import { INDUSTRY_PERIODS, compareByCap, summarize, type IndustryCell, type IndustryModel, type IndustryPeriod } from './industryModel';
 import { formatMoney } from './themesMapModel';
 import { industryName } from './industryNames';
 
@@ -53,8 +53,7 @@ export function IndustryPanel({
   const summary = useMemo(() => summarize(cell.stocks, period, model.basis), [cell, period, model.basis]);
   const hasCap = cell.stocks.some((stock) => stock.marketCap !== null);
   const rows = useMemo(() => {
-    const byCap = (a: (typeof cell.stocks)[number], b: (typeof cell.stocks)[number]) =>
-      (b.marketCap ?? b.turnover ?? -1) - (a.marketCap ?? a.turnover ?? -1) || a.symbol.localeCompare(b.symbol);
+    const byCap = compareByCap;
     return [...cell.stocks].sort((a, b) => {
       if (sort === 'cap') return byCap(a, b);
       const av = a.returns[period];

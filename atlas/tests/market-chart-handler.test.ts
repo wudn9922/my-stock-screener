@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import * as validation from '../../supabase/functions/market-chart/validate';
+import * as mexc from '../../supabase/functions/market-chart/mexc';
 import * as mis from '../../supabase/functions/market-chart/twse-mis';
 import * as access from '../../supabase/functions/market-chart/access';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
@@ -52,18 +53,24 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { now?: number; fail?: string; fill?: boolean; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[] } = {}) {
+function harness(options: { now?: number; fail?: string; fill?: boolean; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
   const calls: URL[] = [];
   const lineCalls: string[] = [];
+  const mexcCalls: { url: URL; init?: RequestInit }[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input)); calls.push(url);
     if (url.href === lineIdToken.LINE_VERIFY_URL) {
       const token = new URLSearchParams(String(init?.body)).get('id_token')!;
       lineCalls.push(token);
       return LINE_TOKENS[token] ? Response.json({ sub: LINE_TOKENS[token] }) : Response.json({ error: 'invalid_request' }, { status: 400 });
+    }
+    if (url.hostname === 'api.mexc.com') {
+      mexcCalls.push({ url, init });
+      if (!options.mexcResponse) throw new Error('Unexpected MEXC call');
+      return options.mexcResponse();
     }
     if (url.hostname === 'mis.twse.com.tw') {
       if (fail === 'network' || fail === 'timeout') throw new DOMException('fixture failure', 'AbortError');
@@ -97,7 +104,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; limits?
   const source = readFileSync(new URL('../../supabase/functions/market-chart/index.ts', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...mis, TwseMisClient: BoundMis,
+    ...validation, ...mexc, ...mis, TwseMisClient: BoundMis,
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
@@ -107,7 +114,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; limits?
     fetch: fetcher, Date: Clock, Request, Response, URL, URLSearchParams, AbortSignal, structuredClone,
     console: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
   });
-  return { calls, lineCalls, quota, advance: (ms: number) => { now += ms; }, fail: (value: string) => { fail = value; },
+  return { calls, lineCalls, mexcCalls, quota, advance: (ms: number) => { now += ms; }, fail: (value: string) => { fail = value; },
     request: (query: string, token: string | null = 'line-token-user-0001', init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       if (token !== null) headers.set('X-Atlas-Token', token);
@@ -378,5 +385,125 @@ describe('market-chart sign-in and usage quota (LINE, device sessions and the qu
     const foreign = await h.request(QUERY, 'line-token-user-0001', { headers: { Origin: 'https://example.com' } });
     expect(foreign.status).toBe(403);
     expect(h.lineCalls).toHaveLength(0);
+  });
+});
+
+describe('market-chart MEXC public candles endpoint (offline)', () => {
+  const spot = 'mexcMarket=spot&mexcPair=BTC%2FUSDT';
+  const futures = 'mexcMarket=futures&mexcPair=BTC_USDT';
+  const origin = 'https://wudn9922.github.io';
+  const spotPayload = [[1795651200000, '220', '241', '217', '225', '10', 1795737599999, '2300']];
+  const futuresPayload = {
+    success: true, code: 0, data: { time: [1795651200], open: [219], high: [241], low: [217], close: [227], vol: [10] },
+  };
+
+  it('sends one unsigned request to the fixed spot endpoint and returns only MEXC data', async () => {
+    const h = harness({ mexcResponse: () => Response.json(spotPayload.map(row => [...row, { credential: 'ignored' }])) });
+    const response = await h.request(spot, 'line-token-user-0001', { headers: {
+      Origin: origin, Cookie: 'fixture-session=ignored', 'X-MEXC-APIKEY': 'ignored', 'X-Other-Token': 'ignored',
+    } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+    expect(response.headers.get('Cache-Control')).toBe('private, max-age=60');
+    expect(await response.json()).toEqual(spotPayload.map(row => row.slice(0, 6)));
+    expect(h.mexcCalls).toHaveLength(1);
+    expect(h.mexcCalls[0]!.url.href).toBe('https://api.mexc.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=180');
+    expect(h.mexcCalls[0]!.init).toMatchObject({
+      method: 'GET', credentials: 'omit', redirect: 'error', headers: { Accept: 'application/json' },
+    });
+    expect(Object.keys(h.mexcCalls[0]!.init!.headers!)).toEqual(['Accept']);
+    expect(h.calls.every(c => c.hostname === 'api.mexc.com' || c.href === lineIdToken.LINE_VERIFY_URL)).toBe(true);
+    expect(h.quota.rpcCalls).toHaveLength(1);
+  });
+
+  it('uses the distinct contract and a bounded Unix-seconds Day1 request for futures', async () => {
+    const now = Date.parse('2026-12-02T10:12:23Z');
+    const h = harness({ now, mexcResponse: () => Response.json({
+      ...futuresPayload, upstreamToken: 'ignored',
+      data: { ...futuresPayload.data, realOpen: [123], extra: { key: 'ignored' } },
+    }) });
+    const response = await h.request(futures);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(futuresPayload);
+    expect(h.mexcCalls).toHaveLength(1);
+    const url = h.mexcCalls[0]!.url;
+    expect(url.origin + url.pathname).toBe('https://api.mexc.com/api/v1/contract/kline/BTC_USDT');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      interval: 'Day1',
+      start: String(Date.parse('2026-12-02T00:00:00Z') / 1000 - 179 * 86400),
+      end: String(now / 1000),
+    });
+    expect(h.quota.rpcCalls).toHaveLength(1);
+  });
+
+  it.each([
+    'mexcPair=BTC%2FUSDT', 'mexcMarket=spot', 'mexcMarket=quote&mexcPair=BTC%2FUSDT',
+    'mexcMarket=spot&mexcPair=BTC_USDT', 'mexcMarket=futures&mexcPair=BTC%2FUSDT',
+    'mexcMarket=spot&mexcPair=btc%2FUSDT', 'mexcMarket=spot&mexcPair=BTC%2FEUR',
+    'mexcMarket=spot&mexcPair=USDT%2FUSDT', 'mexcMarket=futures&mexcPair=USDT_USDT',
+    'mexcMarket=spot&mexcPair=BTC%2FUSDT%0A', 'mexcMarket=spot&mexcPair=BTC%2FUSDT%26limit%3D999',
+    'mexcMarket=futures&mexcPair=..%2FBTC_USDT',
+    'mexcMarket=spot&mexcPair=A12345678901234567890%2FUSDT',
+    spot + '&mexcPair=ETH%2FUSDT', spot + '&mexcMarket=futures', spot + '&quotes=AAPL',
+  ])('rejects invalid, ambiguous and override-bearing requests without upstream work: %s', async query => {
+    const h = harness();
+    const response = await h.request(query);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'mexc_invalid_request' } });
+    expect(h.mexcCalls).toHaveLength(0);
+  });
+
+  it('keeps CORS, allowed methods, authorization and quota before all MEXC upstream work', async () => {
+    const small = { user: { window: 1, daily: 5 }, cloud: { window: 1, daily: 5 }, siteDaily: 5 };
+    const h = harness({ limits: small, mexcResponse: () => Response.json(spotPayload) });
+    expect((await h.request(spot, null, { headers: { Origin: 'https://elsewhere.test' } })).status).toBe(403);
+    expect((await h.request(spot, null, { headers: { Origin: origin }, method: 'OPTIONS' })).status).toBe(204);
+    expect((await h.request(spot, null, { method: 'POST' })).status).toBe(405);
+    expect((await h.request(spot, null)).status).toBe(401);
+    expect(h.mexcCalls).toHaveLength(0);
+    expect((await h.request(spot)).status).toBe(200);
+    const refused = await h.request(futures);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ ok: false, code: 'USER_WINDOW' });
+    expect(h.mexcCalls).toHaveLength(1);
+  });
+
+  it.each([
+    [spot, () => Response.json({ code: 10007, msg: 'ignored' }, { status: 400 })],
+    [futures, () => Response.json({ success: false, code: 1001, message: 'ignored' })],
+    [spot, () => Response.json([])],
+    [futures, () => Response.json({ success: true, code: 0, data: { time: [], open: [], high: [], low: [], close: [], vol: [] } })],
+  ])('reports a recognized unknown pair or empty candle set as an honest no-data state', async (query, mexcResponse) => {
+    const h = harness({ mexcResponse });
+    const response = await h.request(query);
+    expect(response.status).toBe(404);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await response.json()).toMatchObject({ error: { code: 'mexc_pair_unavailable' } });
+    expect(h.mexcCalls).toHaveLength(1);
+  });
+
+  it.each([
+    [spot, () => new Response('provider-secret', { status: 429 })],
+    [spot, () => new Response('provider-secret', { status: 503 })],
+    [spot, () => new Response(null, { status: 302, headers: { Location: 'https://elsewhere.test' } })],
+    [spot, () => new Response('{"secret":"provider-secret"}')],
+    [spot, () => new Response('[' + ' '.repeat(131072) + ']')],
+    [spot, () => Response.json(Array.from({ length: 181 }, () => spotPayload[0]))],
+    [spot, () => { throw new DOMException('provider-secret', 'TimeoutError'); }],
+    [futures, () => Response.json({ success: true, code: 0, data: { ...futuresPayload.data, low: [] } })],
+    [spot, () => Response.json([[1795651200000, { credential: 'provider-secret' }, '241', '217', '225', '10']])],
+    [spot, () => Response.json([[1795651200000, '220', '241', '217', 'provider-secret', '10']])],
+    [spot, () => Response.json([[1795651200000, '220', '241', '217', '225', '1e500']])],
+    [futures, () => Response.json({ ...futuresPayload, data: { ...futuresPayload.data, vol: [['provider-secret']] } })],
+  ])('sanitizes upstream failures without tripping the shared quota or trying another provider', async (query, mexcResponse) => {
+    const h = harness({ mexcResponse });
+    const response = await h.request(query);
+    expect(response.status).toBe(502);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    const body = await response.text();
+    expect(JSON.parse(body)).toMatchObject({ error: { code: 'mexc_unavailable' } });
+    expect(body).not.toContain('provider-secret');
+    expect(h.mexcCalls).toHaveLength(1);
+    expect(h.calls.every(c => c.hostname === 'api.mexc.com' || c.href === lineIdToken.LINE_VERIFY_URL)).toBe(true);
   });
 });

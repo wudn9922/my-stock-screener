@@ -12,9 +12,10 @@ import copy
 import math
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from breakout_alert.atlas_links import atlas_alert_links
+from breakout_alert.trend_levels import project_trend
 
 
 # 總開關：改成 False 即停用畫線警示（均線提醒不受影響）
@@ -87,6 +88,7 @@ class AlertLine:
     description: str
     drawing_type: str
     timeframe: str
+    geometry: tuple | None = None
 
 
 @dataclass
@@ -284,7 +286,7 @@ def extract_alert_lines(
     從一筆畫線取出可提醒的價位。
 
     納入：可見的水平線、向右延伸的水平射線、
-    近 60 天內的矩形上緣／下緣、（開啟時）費波那契價位。
+    近 60 天內的矩形上緣／下緣、趨勢線、（開啟時）費波那契價位。
     隱藏的畫線＝使用者關閉該提醒。
     """
     if fib_alerts is None:
@@ -421,6 +423,22 @@ def extract_alert_lines(
 
         return lines
 
+    if drawing_type == "trend":
+        if len(points) != 2 or any(point.get("timeframe") != timeframe for point in points):
+            return []
+
+        anchors = [
+            (point_time(point), finite_positive(point.get("price")), finite_number(point.get("logical")))
+            for point in points
+        ]
+        if any(value is None for anchor in anchors for value in anchor):
+            return []
+        (t0, p0, x0), (t1, p1, x1) = sorted(anchors)
+        if t0 == t1 or x0 >= x1:
+            return []
+        return [replace(make_line("trend", p1, "趨勢線", "趨勢線（依 K 棒向右延伸）"),
+                        geometry=(t0, p0, t1, p1, x1 - x0))]
+
     if drawing_type == "fibonacci" and fib_alerts:
         if len(points) < 2:
             return []
@@ -479,7 +497,7 @@ def extract_alert_lines(
 
         return lines
 
-    # 趨勢線、通道、各種區間、垂直線不提醒
+    # 通道、各種區間、垂直線不提醒
     return []
 
 
@@ -679,6 +697,9 @@ def advance_line(
         "alertSessions": alert_sessions
     }
 
+    if line.geometry is not None:
+        state["geometry"] = list(line.geometry)
+
     previous_side = (
         previous.get("side")
         if previous else None
@@ -693,7 +714,8 @@ def advance_line(
         previous is None
         or previous_side not in {"above", "below"}
         or previous_level is None
-        or abs(previous_level - line.level) > LEVEL_EPSILON
+        or (previous.get("geometry") != state["geometry"] or previous.get("tf") != line.timeframe
+            if line.geometry is not None else abs(previous_level - line.level) > LEVEL_EPSILON)
     ):
         if zone == "middle":
             side = (
@@ -709,7 +731,8 @@ def advance_line(
         return state, "baseline"
 
     # 價位沒有實質變動時保留原值，避免無意義的寫入
-    state["level"] = previous_level
+    if line.geometry is None:
+        state["level"] = previous_level
 
     if zone == "middle" or zone == previous_side:
         state.update(side=previous_side, pending=None)
@@ -1204,7 +1227,23 @@ class DrawingAlertEngine:
             changed=False
         )
 
+        evaluated = []
         for line in entry.lines:
+            if line.geometry is not None:
+                level = safe_price(project_trend(line.geometry, entry.market, line.timeframe,
+                                                 getattr(quote, "quoted_at", None)))
+                if level is None:
+                    previous = copy.deepcopy(previous_lines.get(line.key))
+                    if isinstance(previous, dict):
+                        previous["pending"] = None
+                        lines[line.key] = previous
+                    summary["skipped"] = summary.get("skipped", 0) + 1
+                    continue
+                line = replace(line, level=level)
+            evaluated.append(line)
+
+        evaluated_entry = replace(entry, lines=evaluated)
+        for line in evaluated:
             previous = previous_lines.get(line.key)
 
             state, event = advance_line(
@@ -1230,7 +1269,7 @@ class DrawingAlertEngine:
                     alert_budget -= 1
 
                     nearest_above, nearest_below = (
-                        nearest_levels(entry, line, price)
+                        nearest_levels(evaluated_entry, line, price)
                     )
 
                     plan.alerts.append(

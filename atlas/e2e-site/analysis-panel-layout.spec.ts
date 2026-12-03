@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite } from './mocks';
@@ -30,6 +31,7 @@ test('volume ratios lead the centered anomaly controls and volatility values rem
   await expect(ratios.getByRole('heading')).toBeVisible();
   await expect(ratios.locator('details[open]')).toHaveCount(0);
   await expect(anomaly.locator('dd')).toContainText('1.2');
+  await settleLayout(page);
   const layout = await panel.evaluate(node => {
     const ratios = node.querySelector('.volume-analysis-ratios')!.getBoundingClientRect();
     const anomaly = node.querySelector('.volume-analysis-anomaly')!.getBoundingClientRect();
@@ -51,6 +53,7 @@ test('volume ratios lead the centered anomaly controls and volatility values rem
   await page.getByTestId('volatility-toggle').click();
   const volatility = page.getByRole('region', { name: '波動率', exact: true });
   await expect(volatility.locator('[data-volatility-value]')).toHaveText([/\d+\.\d{2}%/, /\d+\.\d{2}%/]);
+  await settleLayout(page);
   const cards = await volatility.locator('.ws-volatility-values > div').evaluateAll(nodes => nodes.map(node => {
     const value = node.querySelector('dd')!;
     const rect = node.getBoundingClientRect();

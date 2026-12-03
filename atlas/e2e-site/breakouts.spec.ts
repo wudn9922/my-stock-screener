@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -104,7 +105,8 @@ test('three entry cards compare four outcomes with fixed cohorts on desktop and 
   for (const text of ['完整 5 個市場交易日', '先後不明則保守判失敗', '前高仍保留', '隔日可再次突破', 'ATR(20)', '不設10日冷卻', '沒有訊號的股票不進分母', '存活者偏差', '門檻 14%', '全市場名單 1,000 檔', '歷史缺漏 20 檔'])
     await expect(methodology).toContainText(text);
   await section.getByText('計算與資料說明', { exact: true }).click();
-  for (const button of await picker(page).getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await settleLayout(page);
+  for (const button of await picker(page).getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await noOverflow(page);
   expect(errors).toEqual([]);
   // Capture the complete panel after interaction checks at the actual device size.

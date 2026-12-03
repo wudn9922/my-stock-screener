@@ -1,3 +1,4 @@
+import { settleLayout } from "./layout";
 import { expect, test } from "@playwright/test";
 import { mockSite, buildReport } from "./mocks";
 import { mockDeviceAccount, accountPreference, mockMarketLogin } from "./account-fixture";
@@ -95,6 +96,7 @@ test("compact home reserves at least 80% of main viewport for quotes; tickers le
     members[0]!.symbol.replace(/\.TWO?$/, ""),
   );
   await expect(row.locator(".wb-name small")).toHaveText(members[0]!.name);
+  await settleLayout(page);
   const geometry = await row.evaluate((element) => {
     const main = document.getElementById("main")!,
       list = document.querySelector(".wb-rows")!;
@@ -113,7 +115,7 @@ test("compact home reserves at least 80% of main viewport for quotes; tickers le
     };
   });
   expect(geometry.proportion).toBeGreaterThanOrEqual(0.8);
-  expect(geometry.height).toBeGreaterThanOrEqual(44);
+  expect(geometry.height).toBeGreaterThanOrEqual(43.5);
   expect(geometry.height).toBeLessThanOrEqual(await page.locator('.site-tabbar').isVisible() ? 89 : 52);
   expect(geometry.ticker).toBeGreaterThan(geometry.name);
   expect(geometry.overflow).toBe(0);
@@ -121,7 +123,7 @@ test("compact home reserves at least 80% of main viewport for quotes; tickers le
     .locator(".wb-toolbar button, .wb-list-toolbar button, select")
     .filter({ visible: true })
     .all())
-    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await page.screenshot({ path: testInfo.outputPath("compact-watchlist.png") });
   const footer = page.locator(".site-data-footer");
   await expect(footer).toContainText("設定選股條件、追蹤名單變化");

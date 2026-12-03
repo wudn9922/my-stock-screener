@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test } from '@playwright/test';
 import { mockSite, buildReport, yahooChart } from './mocks';
 import { mockDeviceAccount, accountPreference } from './account-fixture';
@@ -33,6 +34,7 @@ test('A1 receive time stays above the list without adding toolbar height and adv
   const firstTime = await time.textContent();
   expect(await toolbar.evaluate(element => element.clientHeight)).toBe(before);
   expect(await page.locator('.site-data-footer').getByTestId('board-live-time').count()).toBe(0);
+  await settleLayout(page);
   const layout = await page.locator('#main').evaluate(main => ({
     proportion: (main.getBoundingClientRect().bottom - document.querySelector('.wb-rows')!.getBoundingClientRect().top) / main.getBoundingClientRect().height,
     overflow: main.scrollWidth - main.clientWidth,

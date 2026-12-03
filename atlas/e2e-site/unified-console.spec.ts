@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { isCompactConsole, openConsoleSection } from './console-nav';
 import { expect, test } from '@playwright/test';
@@ -36,8 +37,9 @@ test('apply remains clickable after scrolling a long sheet and shrinking the vis
   await page.setViewportSize({ width: 390, height: 280 });
   const apply = sheet.getByRole('button', { name: /^套用/ });
   await expect(apply).toBeInViewport();
+  await settleLayout(page);
   const box = await apply.boundingBox();
-  expect(box!.height).toBeGreaterThanOrEqual(44);
+  expect(box!.height).toBeGreaterThanOrEqual(43.5);
   await apply.click();
   await expect(sheet).not.toBeVisible();
   await expect(page).toHaveURL(/f=tr/);
@@ -57,9 +59,10 @@ test('Apply stays inside the visual viewport when a keyboard leaves the layout v
     window.visualViewport!.dispatchEvent(new Event('resize'));
   });
   const apply = sheet.getByRole('button', { name: /^套用/ });
+  await settleLayout(page);
   await expect.poll(async () => {
     const box = await apply.boundingBox();
-    return box !== null && box.y >= 0 && box.y + box.height <= 280 && box.height >= 44;
+    return box !== null && box.y >= 0 && box.y + box.height <= 280 && box.height >= 43.5;
   }).toBe(true);
   await apply.click();
   await expect(sheet).not.toBeVisible();

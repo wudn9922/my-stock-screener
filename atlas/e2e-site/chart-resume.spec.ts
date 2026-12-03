@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
@@ -157,6 +158,7 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   const toggle = page.getByTestId('ma-return-toggle');
   const readout = page.getByTestId('ma-return-readout');
   await expect(readout).toBeHidden();
+  await settleLayout(page);
   await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
   await openPanel(page, 'indicators');
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
@@ -218,5 +220,6 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await closePanel(page);
   await expect(readout).toBeHidden();
+  await settleLayout(page);
   await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
 });
