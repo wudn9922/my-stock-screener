@@ -401,7 +401,7 @@ export function App({
   const errors = useSyncExternalStore(errorLog.subscribe, errorLog.getSnapshot);
   const alertSession = useRef('');
   useDialogFocus(modal, drawingPickerOpen ? 'drawing-tool-picker' : undefined);
-  const chartFocus = useChartFocus<HTMLDivElement>();
+  const chartFocus = useChartFocus<HTMLDivElement>(active);
   const hostRef = useRef<HTMLDivElement>(null),
     headerRef = useRef<HTMLDivElement>(null),
     legendRef = useRef<HTMLDivElement>(null),
