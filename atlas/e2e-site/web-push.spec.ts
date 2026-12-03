@@ -9,14 +9,14 @@ const TOKEN = `atlasdev.${'p'.repeat(43)}`;
 const ENDPOINT = 'https://web.push.apple.com/QAtlasTestDevice';
 const SCREENSHOT_DIR = process.env.ATLAS_PUSH_SCREENSHOT_DIR;
 
-interface Browser { ua: string; standalone?: boolean; push?: boolean; permission?: NotificationPermission; subscribed?: boolean; remembered?: boolean }
+interface Browser { ua: string; standalone?: boolean; standaloneDisplay?: boolean; push?: boolean; permission?: NotificationPermission; subscribed?: boolean; remembered?: boolean }
 
 /** Simulated browser capabilities: Web Push, the permission state and the push-only worker are stubs. */
 async function browser(page: Page, options: Browser) {
-  await page.addInitScript(({ ua, standalone, push, permission, subscribed, remembered, endpoint, token, user }) => {
+  await page.addInitScript(({ ua, standalone, standaloneDisplay, push, permission, subscribed, remembered, endpoint, token, user }) => {
     Object.defineProperty(navigator, 'userAgent', { configurable: true, get: () => ua });
     Object.defineProperty(navigator, 'standalone', { configurable: true, get: () => standalone });
-    if (standalone) {
+    if (standalone || standaloneDisplay) {
       const match = window.matchMedia.bind(window);
       window.matchMedia = query => {
         const result = match(query);
@@ -40,6 +40,7 @@ async function browser(page: Page, options: Browser) {
     };
     if (subscribed) current = subscription;
     const registration = { scope, active: {}, pushManager: { getSubscription: async () => current, subscribe: async () => (current = subscription) },
+      getNotifications: async () => [],
       unregister: async () => { state.pushLog.push('unregister'); return true; } };
     Object.defineProperty(window, 'PushManager', { configurable: true, value: function PushManager() {} });
     Object.defineProperty(window, 'Notification', { configurable: true, value: Object.assign(function Notification() {}, {
@@ -51,7 +52,7 @@ async function browser(page: Page, options: Browser) {
       register: async () => { state.pushLog.push('register'); return registration; },
       startMessages: () => {},
     }) });
-  }, { ua: options.ua, standalone: options.standalone ?? false, push: options.push ?? true, permission: options.permission ?? 'default',
+  }, { ua: options.ua, standalone: options.standalone ?? false, standaloneDisplay: options.standaloneDisplay ?? false, push: options.push ?? true, permission: options.permission ?? 'default',
     subscribed: options.subscribed ?? false, remembered: options.remembered ?? false, endpoint: ENDPOINT, token: TOKEN, user: DEVICE_USER_ID });
 }
 
@@ -152,6 +153,33 @@ test('tapping a notification moves the signed-in Home Screen app to the requeste
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
   await expect(page.locator('html')).toHaveAttribute('data-original-page', 'yes');
   expect(actions.find(action => action.action === 'access.get')?.idToken).toBe(TOKEN);
+});
+
+test('iPhone standalone display mode opens a chart when a notification disappears without a click message', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standaloneDisplay: true, subscribed: true, remembered: true });
+  await mockSite(page, { report: buildReport(20) });
+  cloudAccount(page, true);
+  await page.goto('./?page=watchlist');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const req = indexedDB.open('atlas-push-tap', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('tap');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('tap', 'readwrite');
+      tx.objectStore('tap').put({
+        id: 'already-tapped-notification',
+        url: new URL('?page=chart&symbol=2330.TW&tf=1D', location.href).href,
+        at: Date.now(),
+        listed: true,
+      }, 'push');
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  }));
+  await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
+  await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D/);
 });
 
 async function tapNotification(page: Page, symbol: string) {
