@@ -58,7 +58,7 @@ SENDER_DOMAINS = {"cathaysec.com.tw": "cathay", "sinopac.com": "sinopac", "sinot
                   "kgi.com": "kgi", "kgi.com.tw": "kgi"}
 NUMBER = re.compile(r"^-?[\d,]+\.\d+$")  # 國泰 prints what the client pays as negative
 TICKER = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,9}$")
-SIDES = {"買進": "buy", "買入": "buy", "賣出": "sell"}
+CATHAY_OPERATIONS = {"買進": "buy", "買入": "buy", "賣出": "sell", "除息": "dividend"}
 MARKETS = {"美國": "US"}
 OTHER_MARKETS = ("香港", "日本", "新加坡", "英國", "德國", "中國", "澳洲", "加拿大")
 CURRENCIES = {"USD", "TWD", "HKD", "JPY", "CNY", "SGD", "GBP", "EUR", "AUD", "CAD"}
@@ -115,7 +115,7 @@ def _close(a, b, tolerance):
 def _cathay_row(words, report_date):
     texts = [w["text"] for w in words]
     symbol = next((t.split("/", 1)[0] for t in texts if "/" in t and TICKER.match(t.split("/", 1)[0])), None)
-    side = next((SIDES[t] for t in texts if t in SIDES), None)
+    operations = [CATHAY_OPERATIONS[t] for t in texts if t in CATHAY_OPERATIONS]
     if any(t in OTHER_MARKETS for t in texts):
         raise StatementError("unsupported", "market")
     market = next((MARKETS[t] for t in texts if t in MARKETS), None)
@@ -123,14 +123,15 @@ def _cathay_row(words, report_date):
     numbers = [((w["x0"] + w["x1"]) / 2, w["top"], _number(w["text"])) for w in words if NUMBER.match(w["text"])]
     columns = _columns(numbers)
     # Traded in USD; settled either in USD (rate 1) or in TWD (rate = TWD per USD).
-    if not (symbol and side and market and currencies in ({"USD"}, {"USD", "TWD"})) or [len(c) for c in columns] != [1, 2, 1, 1, 1, 2]:
+    if not (symbol and len(operations) == 1 and market and currencies in ({"USD"}, {"USD", "TWD"})) or [len(c) for c in columns] != [1, 2, 1, 1, 1, 2]:
         raise StatementError("unrecognized", "row")
     (quantity,), (price, rate), (amount,), (fee,), (tax,), (net, settled) = columns
-    # 應收/付(-): a buy is money paid and printed negative; a sell is money received.
-    if (net < 0) != (side == "buy") or (settled < 0) != (side == "buy"):
+    operation, = operations
+    # 應收/付(-): a buy is money paid and printed negative; a sale or dividend is money received.
+    if (net < 0) != (operation == "buy") or (settled < 0) != (operation == "buy"):
         raise StatementError("unrecognized", "arithmetic")
     net, settled = abs(net), abs(settled)
-    expected = amount - fee - tax if side == "sell" else amount + fee + tax
+    expected = amount + fee + tax if operation == "buy" else amount - fee - tax
     if (
         quantity <= 0
         or not _close(quantity * price, amount, max(Decimal("0.01"), amount * Decimal("0.0005")))
@@ -140,9 +141,11 @@ def _cathay_row(words, report_date):
     ):
         raise StatementError("unrecognized", "arithmetic")
     reference = words[0]["text"]
-    return Trade(
+    if operation == "dividend":  # cash only: never pass it to the position ledger
+        return reference, net, None
+    return reference, -net if operation == "buy" else net, Trade(
         key=f"{report_date}:{reference}", trade_date=report_date, market=market,
-        symbol=re.sub(r"^([A-Z]{1,6})\.([A-Z]{1,2})$", r"\1-\2", symbol), side=side,
+        symbol=re.sub(r"^([A-Z]{1,6})\.([A-Z]{1,2})$", r"\1-\2", symbol), side=operation,
         quantity=quantity, price=price, amount=net, currency="USD",
     )
 
@@ -160,7 +163,9 @@ def parse_cathay(pages):
     sections = re.findall(r"([一-鿿]{2,8})交易明細", compact)
     if any(not section.endswith("海外股票") for section in sections):
         raise StatementError("unsupported", "section")
-    trades = []
+    trades, references = [], set()
+    signed = Decimal(0)
+    has_dividend = False
     for _, words, width in pages:
         stop = min((w["top"] for w in words if w["text"].startswith(("小計", "Subtotal"))), default=float("inf"))
         anchors = sorted((w for w in words if re.fullmatch(r"\d{8}", w["text"]) and w["x0"] < width * 0.2 and w["top"] < stop),
@@ -171,21 +176,29 @@ def parse_cathay(pages):
             low = anchor["top"] - 2
             high = min(anchors[index + 1]["top"] - 2 if index + 1 < len(anchors) else stop, stop)
             row = [anchor] + sorted((w for w in words if w is not anchor and low <= w["top"] < high), key=lambda w: w["x0"])
-            trades.append(_cathay_row(row, report_date))
-    if sections and not trades:
+            reference, cash, trade = _cathay_row(row, report_date)
+            if reference in references:
+                raise StatementError("unrecognized", "duplicate")
+            references.add(reference)
+            signed += cash
+            if trade is None:
+                has_dividend = True
+            else:
+                trades.append(trade)
+    if sections and not references:
         raise StatementError("unrecognized", "rows")
-    keys = [t.key for t in trades]
-    if len(set(keys)) != len(keys):
-        raise StatementError("unrecognized", "duplicate")
-    # The subtotal is signed like the rows: money received minus money paid.
-    subtotal = re.search(r"Subtotal[:：]?USD(-?[\d,]+\.\d+)", compact)
-    signed = sum(t.amount if t.side == "sell" else -t.amount for t in trades)
-    if subtotal and trades and not _close(signed, _number(subtotal[1]), Decimal("0.011")):
+    # The subtotal is signed like the rows: money received minus money paid. For the new
+    # cash-only row, require a single USD subtotal that reconciles before accepting the PDF.
+    subtotals = re.findall(r"Subtotal[:：]?USD(-?[\d,]+\.\d+)", compact)
+    if (has_dividend and len(subtotals) != 1) or (
+        subtotals and references and not _close(signed, _number(subtotals[0]), Decimal("0.011"))
+    ):
         raise StatementError("unrecognized", "subtotal")
     return Statement("cathay", report_date, hint[1] if hint else "", tuple(trades))
 
 
 INTEGER = re.compile(r"^[\d,]+(\.\d+)?$")
+SIGNED_TW_NUMBER = re.compile(r"^-?[\d,]+(\.\d+)?$")
 TW_SIDES = {"現買": "buy", "現賣": "sell"}
 TW_UNSUPPORTED = ("資買", "資賣", "券買", "券賣", "資券")
 _CATALOG = None
@@ -230,13 +243,21 @@ def _sinopac_trade(anchor, row, report_date):
     seq = next((w["text"] for w in reversed(row) if w["x1"] < anchor["x0"] and re.fullmatch(r"\d{1,4}", w["text"])), "")
     if not (side_word and code and order):
         raise StatementError("unrecognized", "row")
-    numbers = [_number(w["text"]) for w in row if w["x0"] > side_word["x1"] and INTEGER.match(w["text"])]
-    if len(numbers) != 8:
-        raise StatementError("unrecognized", "row")
-    quantity, price, loan, net, fee, tax, interest, lending = numbers
+    number_texts = [w["text"] for w in row if w["x0"] > side_word["x1"] and SIGNED_TW_NUMBER.match(w["text"])]
     side = TW_SIDES[side_word["text"]]
+    if len(number_texts) != 8 or any(
+        t.startswith("-") and (side != "sell" or index != 3) for index, t in enumerate(number_texts)
+    ):
+        raise StatementError("unrecognized", "row")
+    quantity, price, loan, net, fee, tax, interest, lending = map(_number, number_texts)
     gross = (quantity * price).quantize(Decimal("1"))
     expected = gross + fee + tax if side == "buy" else gross - fee - tax
+    if number_texts[3].startswith("-"):
+        # Some 現賣 rows carry a minus sign in 預估收付. Interpret it as the report's
+        # presentation sign only if the gross less fees and tax proves positive proceeds.
+        if expected <= 0 or net >= 0:
+            raise StatementError("unrecognized", "arithmetic")
+        net = -net
     if quantity <= 0 or quantity != quantity.to_integral_value() or loan or interest or lending or not _close(expected, net, Decimal("1")):
         raise StatementError("unrecognized", "arithmetic")
     return Trade(key=f"{report_date}:{order}:{seq}", trade_date=report_date, market="TW", symbol=tw_symbol(code),
