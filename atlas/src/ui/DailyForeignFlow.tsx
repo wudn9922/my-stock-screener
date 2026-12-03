@@ -25,6 +25,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const label = useRef<HTMLSpanElement>(null);
+  const selectedTime = useRef<number | undefined>(undefined);
   const histogram = useRef<ISeriesApi<'Histogram'> | null>(null);
   useEffect(() => {
     const abort = new AbortController();
@@ -64,15 +65,16 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   }, [chart, hasValues]);
   useLayoutEffect(() => {
     const series = histogram.current, node = label.current;
-    if (!series || !node) return;
     const { up, down } = upDownColors(colors);
-    series.setData(available.map(({ time, value }) => ({
+    series?.setData(available.map(({ time, value }) => ({
       time, value, color: value === 0 ? '#8491a3' : value > 0 ? up : down,
     })));
     const byTime = new Map(points.map(p => [Number(p.time), p]));
-    const latest = points.at(-1)!;
+    const latest = points.at(-1);
     const read = (event?: MouseEventParams) => {
-      const point = event?.time === undefined ? latest : byTime.get(Number(event.time));
+      if (event) selectedTime.current = event.time === undefined ? undefined : Number(event.time);
+      if (!node) return;
+      const point = selectedTime.current === undefined ? latest : byTime.get(selectedTime.current);
       node.textContent = point ? `${point.date} · ${point.value === undefined ? '無資料' : signed.format(point.value) + ' 股'}` : '無對應交易日';
     };
     read();
