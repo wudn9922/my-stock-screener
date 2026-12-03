@@ -58,6 +58,8 @@ const SPOT_UNDERLYINGS = new Map<string, string>([
   ['DRAMON', 'DRAM'], ['FCELON', 'FCEL'], ['INODON', 'INOD'], ['KEYSON', 'KEYS'],
   // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-2026-04-02-17827791534593
   ['EWJON', 'EWJ'], ['EWYON', 'EWY'], ['PLUGON', 'PLUG'],
+  // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-2026-03-20-2026-03-23-17827791534339
+  ['IWMON', 'IWM'],
   // Explicit USDT trading links in the official MEXC tokenized ETF directory:
   // https://www.mexc.com/price/category/tokenized-exchange-traded-funds-etfs
   ['BILON', 'BIL'], ['COPXON', 'COPX'], ['GLDON', 'GLD'], ['IAUON', 'IAU'], ['IEFAON', 'IEFA'],
@@ -87,6 +89,11 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   // https://www.mexc.com/announcements/new-listings?page=258
   ['AMDLSTOCK', 'AMDL'], ['CISTOCK', 'CI'], ['MAGSSTOCK', 'MAGS'], ['MDLNSTOCK', 'MDLN'],
   ['NIOSTOCK', 'NIO'], ['SSPCSTOCK', 'SSPC'],
+  // Exact contracts from the MEXC futures listings:
+  // https://www.mexc.com/futures/PYPLSTOCK_USDT
+  // https://www.mexc.com/futures/IWM_USDT
+  // https://www.mexc.com/futures/SPY_USDT
+  ['PYPLSTOCK', 'PYPL'], ['IWM', 'IWM'], ['SPY', 'SPY'],
 ]);
 
 export function mexcUnderlying(market: 'spot' | 'futures', pair: string): string | null {

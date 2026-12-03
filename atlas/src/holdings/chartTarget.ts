@@ -1,3 +1,4 @@
+import { isIndexSymbol } from '../market-data/MarketProfile';
 import type { Holding, HoldingAccount } from './model';
 import { mexcUnderlying } from './mexcEquities';
 import { validMexcPair, type MexcMarket } from './mexcPair';
@@ -7,11 +8,17 @@ export type HoldingChartTarget =
   | { kind: 'world' }
   | { kind: 'mexc'; market: MexcMarket; pair: string };
 
+// Only direct benchmark matches to cash indices already available as Atlas charts.
+// iShares IWM tracks the Russell 2000; State Street SPY tracks the S&P 500.
+const INDEX_BY_BENCHMARK_ETF = new Map([['IWM', '^RUT'], ['SPY', '^GSPC']]);
+
 /** Compare complete exchange identifiers, never infer an equity from a coin's name or suffix. */
 export function mexcChartTarget(market: MexcMarket, pair: string): HoldingChartTarget | null {
   if (!validMexcPair(market, pair)) return null;
-  const stock = mexcUnderlying(market, pair);
-  return stock ? { kind: 'chart', symbol: stock } : { kind: 'mexc', market, pair };
+  const underlying = mexcUnderlying(market, pair);
+  return underlying
+    ? { kind: 'chart', symbol: INDEX_BY_BENCHMARK_ETF.get(underlying) ?? underlying }
+    : { kind: 'mexc', market, pair };
 }
 
 export function holdingChartTarget(
@@ -26,7 +33,7 @@ export function holdingChartTarget(
 
 export function targetLabel(target: HoldingChartTarget | null) {
   if (!target) return '暫無對應交易對圖表';
-  if (target.kind === 'chart') return `開啟 ${target.symbol} 個股圖表`;
+  if (target.kind === 'chart') return `開啟 ${target.symbol} ${isIndexSymbol(target.symbol) ? '指數' : '個股'}圖表`;
   if (target.kind === 'mexc') return `開啟 MEXC ${target.pair} ${target.market === 'spot' ? '現貨' : '永續合約'}圖表`;
   return '開啟圖表';
 }
