@@ -1,4 +1,6 @@
 /** Build-time Web Push configuration and notification-tap routing (kept tiny: loaded at startup). */
+import { installPlatform } from '../pwa/install';
+
 const PUBLIC_KEY_PATTERN = /^B[A-Za-z0-9_-]{86}$/;
 
 export function configuredPublicKey(value: unknown = import.meta.env?.VITE_WEB_PUSH_PUBLIC_KEY): string {
@@ -152,7 +154,12 @@ export function startPushNavigation() {
   // Take a tap the push worker recorded (iOS delivers no worker message to a resumed Home Screen app), and on
   // iOS a notification that disappeared. Only a device with a push registration reads the store, so guests never
   // create it (ADR-016). Both paths can report the same tap: route the same chart once.
-  const iosHomeScreen = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  const browser = navigator as Navigator & { standalone?: boolean };
+  // Some installed WebKit apps report their display mode without the legacy navigator flag.
+  // Restrict that fallback to iOS/iPadOS: a desktop/Android PWA must not infer taps from dismissals.
+  const iosHomeScreen = browser.standalone === true
+    || (typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches
+      && installPlatform(browser) === 'ios');
   let taken: { key: string; at: number } | null = null;
   const take = (value: string | null) => {
     if (!value) return;
@@ -189,7 +196,7 @@ export function startPushNavigation() {
   refreshWorker();
   let refreshedAt = Date.now();
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
+    const foreground = () => {
       watch();
       if (document.visibilityState !== 'visible') return;
       // The tap handler may still be running (or run late) when the app comes forward: ask again for a while.
@@ -197,7 +204,13 @@ export function startPushNavigation() {
       if (Date.now() - refreshedAt < WORKER_REFRESH_MS) return;
       refreshedAt = Date.now();
       refreshWorker();
-    });
+    };
+    document.addEventListener('visibilitychange', foreground);
+    // A Home Screen app may be focused/restored without changing its reported visibility.
+    if (iosHomeScreen && typeof addEventListener === 'function') {
+      addEventListener('focus', foreground);
+      addEventListener('pageshow', foreground);
+    }
   }
   return () => {
     ready = true;

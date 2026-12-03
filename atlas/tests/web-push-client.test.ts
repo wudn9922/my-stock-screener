@@ -247,7 +247,9 @@ it('takes a listed notification that disappeared within two minutes as a tap, on
   expect(await readPush(factory)).toMatchObject({ id: 'd' });
 });
 
-it('an open iOS Home Screen app routes a notification tapped while it is visible, and stops checking when hidden', async () => {
+it.each([{ mode: 'legacy standalone flag', standalone: true, displayMode: false },
+         { mode: 'standalone display mode only', standalone: undefined, displayMode: true }] as const)(
+  'routes a tap without notificationclick in an open iOS Home Screen app ($mode)', async ({ standalone, displayMode }) => {
   vi.stubEnv('VITE_WEB_PUSH_PUBLIC_KEY', KEY);
   vi.resetModules();
   const factory = new IDBFactory();
@@ -264,7 +266,9 @@ it('an open iOS Home Screen app routes a notification tapped while it is visible
   sw.shown.length = 0;
   const getNotifications = vi.fn(async () => sw.shown.map(({ options }) => ({ data: options.data })));
   const registration = { update: async () => {}, getNotifications };
-  vi.stubGlobal('navigator', { standalone: true, serviceWorker: Object.assign(new EventTarget(), { getRegistration: async () => registration }) });
+  vi.stubGlobal('navigator', { userAgent: IPHONE, platform: '', maxTouchPoints: 5, standalone,
+    serviceWorker: Object.assign(new EventTarget(), { getRegistration: async () => registration }) });
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(display-mode: standalone)' && displayMode }));
   const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   vi.stubGlobal('document', doc);
   const setInterval = vi.spyOn(globalThis, 'setInterval');
@@ -296,6 +300,38 @@ it('an open iOS Home Screen app routes a notification tapped while it is visible
   clearInterval.mockRestore();
 });
 
+it('takes a recorded iPhone click on pageshow without needing a visibility change', async () => {
+  vi.stubEnv('VITE_WEB_PUSH_PUBLIC_KEY', KEY);
+  vi.resetModules();
+  const { startPushNavigation } = await import('../src/push/pushConfig');
+  const factory = new IDBFactory();
+  vi.stubGlobal('indexedDB', factory);
+  vi.stubGlobal('location', new URL('https://atlas.example/?page=markets'));
+  const history = { pushState: vi.fn() };
+  vi.stubGlobal('history', history);
+  vi.stubGlobal('PopStateEvent', Event);
+  vi.stubGlobal('dispatchEvent', vi.fn());
+  const pageEvents = new EventTarget();
+  vi.stubGlobal('addEventListener', pageEvents.addEventListener.bind(pageEvents));
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  vi.stubGlobal('document', doc);
+  const registration = { update: vi.fn(async () => undefined), getNotifications: vi.fn(async () => []) };
+  vi.stubGlobal('navigator', { standalone: true, serviceWorker: Object.assign(new EventTarget(), {
+    getRegistration: async () => registration,
+  }) });
+  // Keep the periodic check inert: this proves the pageshow path picks up the tap.
+  const interval = vi.spyOn(globalThis, 'setInterval').mockReturnValue(1 as unknown as ReturnType<typeof setInterval>);
+  try {
+    startPushNavigation()();
+    const url = 'https://atlas.example/?page=chart&symbol=2330.TW';
+    await recordTap(factory, { url, at: Date.now() });
+    pageEvents.dispatchEvent(new Event('pageshow'));
+    await vi.waitFor(() => expect(history.pushState).toHaveBeenCalledWith(null, '', url), { timeout: 1000 });
+  } finally {
+    interval.mockRestore();
+  }
+});
+
 it('only the iOS Home Screen app guesses taps from disappeared notifications', async () => {
   vi.stubEnv('VITE_WEB_PUSH_PUBLIC_KEY', KEY);
   vi.resetModules();
@@ -308,7 +344,9 @@ it('only the iOS Home Screen app guesses taps from disappeared notifications', a
   const sw = worker([], factory);
   await sw.dispatch('push', { data: { json: () => ({ title: '2330', url: 'https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&symbol=2330.TW' }) } });
   const getNotifications = vi.fn(async () => []);
-  vi.stubGlobal('navigator', { serviceWorker: Object.assign(new EventTarget(), { getRegistration: async () => ({ update: async () => {}, getNotifications }) }) });
+  vi.stubGlobal('navigator', { userAgent: ANDROID, platform: '', maxTouchPoints: 5,
+    serviceWorker: Object.assign(new EventTarget(), { getRegistration: async () => ({ update: async () => {}, getNotifications }) }) });
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
   vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
   const setInterval = vi.spyOn(globalThis, 'setInterval');
   startPushNavigation()();
