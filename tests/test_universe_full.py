@@ -860,6 +860,20 @@ class EndToEndTest(unittest.TestCase):
         lists = uc.read_json(os.path.join(self.cache, "lists.json"))
         self.assertIn("NYSE", {item["exchange"] for item in lists["US"]["items"].values()})
 
+    def test_tpex_outage_never_publishes_a_twse_only_market(self):
+        data = world()
+        self.complete_cache(data)
+        before = self.universe()["markets"]["TW"]
+        self.assertTrue(any(row[0].endswith(".TWO") for row in before["rows"]))
+        lists = uc.read_json(os.path.join(self.cache, "lists.json"))
+        lists["TPEx"]["fetchedAt"] = "2026-01-01"  # cached OTC list expired
+        uc.write_json(os.path.join(self.cache, "lists.json"), lists)
+        net = FakeNet(data, fail={"t187ap03_O", "tpex"})
+        code, job, logs = self.run_job(net, markets="TW")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("上櫃名單完全不可用" in problem for problem in job.problems))
+        self.assertEqual(self.universe()["markets"]["TW"], before)
+
     def test_incomplete_cached_us_list_is_not_reused(self):
         items = {"AAPL": {"name": "Apple", "exchange": "NASDAQ"}}
         problems = []

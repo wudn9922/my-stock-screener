@@ -1,3 +1,4 @@
+import ambushV2 from '../../../config/ambush-v2.json' with { type: 'json' };
 import { monthlyYoYs, type MonthlyRevenueFile } from '../report/monthlyRevenue';
 import { userStorage } from '../auth/storage';
 import type { GroupItem, MetricMa } from '../report/schema';
@@ -210,17 +211,23 @@ export const isCustomVolume = (value: number | null): value is number => value !
 
 /**
  * One-tap preset 「潛伏」: the conditions of the daily LINE 「台股-全市場潛伏」 list — close within −2%…+1% of the
- * MA20 (`near20`), MA20 rising (`slope`), minimum daily volume 1,000,000 shares (Taiwan only; the US list has no
- * volume floor) — sorted by RS 百分位 from strong to weak. Only ordinary filter / sort state: each condition can be
+ * MA20 (`near20`), MA20 rising (`slope`), a 20-session average liquidity floor (shares in Taiwan, USD turnover in the US) — sorted by RS 百分位 from strong to weak. Only ordinary filter / sort state: each condition can be
  * removed on its own afterwards, and the result is shared through the usual `f` link.
  */
 export const AMBUSH_PRESET_LABEL = '潛伏';
-export const AMBUSH_MIN_VOLUME_TW = 1_000_000;
+export const AMBUSH_MIN_VOLUME_TW = ambushV2.twMinAverageShares;
+export const AMBUSH_MIN_TURNOVER_US = ambushV2.usMinAverageTurnoverUsd;
 export function ambushPreset(market: 'TW' | 'US'): { filters: FilterState; sort: 'rs' } {
   return {
-    filters: { ...EMPTY_FILTERS, tr: TREND_FLAGS.filter((flag) => flag === 'near20' || flag === 'slope'), vol: market === 'TW' ? AMBUSH_MIN_VOLUME_TW : null },
+    filters: { ...EMPTY_FILTERS, tr: TREND_FLAGS.filter((flag) => flag === 'near20' || flag === 'slope'), ...(market === 'TW' ? { vol: AMBUSH_MIN_VOLUME_TW } : { amt: AMBUSH_MIN_TURNOVER_US }) },
     sort: 'rs',
   };
+}
+
+/** A shared v2 preset must not silently become unfiltered if an old universe lacks turnover. */
+export function ambushLiquidityUnavailable(state: FilterState, market: 'TW' | 'US', availability: FilterAvailability): string | null {
+  return market === 'US' && state.tr.includes('near20') && state.tr.includes('slope')
+    && state.amt === AMBUSH_MIN_TURNOVER_US ? availability.amt : null;
 }
 
 export const FILTER_PARAM_MAX = 2000;
@@ -759,6 +766,9 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
     || state.rs !== null || state.rs1 !== null || state.rs3 !== null;
   if (context.asOf && dateSensitive) items = items.filter(item => item.asOf === context.asOf);
   const available = filterAvailability(items, context);
+  // Old standalone turnover filters deliberately leave an entirely unavailable field unapplied.
+  // The reconstructed v2 preset (including a shared URL) may never admit a stock on that basis.
+  if (ambushLiquidityUnavailable(state, context.market, available)) return [];
   // Source absence, a wrong-market file, or an absent metric *field* cannot be
   // reinterpreted as per-stock missing data (not even with nd:keep). The caller
   // must surface an unverified-source status instead of exporting these rows.

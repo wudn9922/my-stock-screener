@@ -979,6 +979,10 @@ class Reporter:
             print(f"無法寫入 step summary：{exc}")
 
 
+# 輸出驗證未通過且保留舊檔；workflow 以此區分「該變紅」與「單一來源意外只警告」。
+REJECTED_EXIT = 2
+
+
 def run(args, fetch=None, now=None, env=None) -> int:
     reporter = Reporter(env)
     now = now or datetime.now(timezone.utc)
@@ -1071,9 +1075,13 @@ def run(args, fetch=None, now=None, env=None) -> int:
         'thresholds': '12–15: >400,000 shares; 15: >1,000,000 shares; denominator: level 17 inventory; exclude level 16',
         'history': 'Latest public download only; prior observations retained, never synthesized.'}
     problems = validate_payload(payload, len(universe))
+    rejected = False
     if problems:
         reporter.warn("輸出驗證未通過，不覆蓋舊檔：" + "；".join(problems))
         reporter.row("輸出", "skipped", None, "驗證未通過，保留舊檔")
+        # 已有可用舊檔時，被拒絕的輸出會讓網站停在舊資料，必須讓 workflow 變紅並通知。
+        # 從未成功建檔（沒有舊檔）時維持 0：冷啟動本來就沒有東西可發布。
+        rejected = previous is not None
     else:
         comparable = lambda p: {k: v for k, v in p.items() if k != "generatedAt"}  # noqa: E731
         if previous is not None and comparable(previous) == comparable(json.loads(serialize_payload(payload))):
@@ -1088,6 +1096,8 @@ def run(args, fetch=None, now=None, env=None) -> int:
             print(f"✅ 輸出 {args.out}：{len(payload['stocks'])} 檔有資料，{len(text) / 1024:.0f} KiB")
             reporter.row("輸出", "written", None, f"{len(payload['stocks'])} 檔有資料，{len(text) / 1024:.0f} KiB")
     reporter.write_summary()
+    if rejected:
+        return REJECTED_EXIT
     return 1 if unexpected_errors else 0
 
 

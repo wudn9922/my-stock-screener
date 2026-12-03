@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import rates_analytics as ra  # noqa: E402
 from rates_config import ETFS  # noqa: E402
+from output_guard import OutputRejected, retain_count  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUT_DIR = os.path.join(ROOT, "docs", "report")
@@ -51,6 +52,8 @@ FRESH = ("csv", "api")
 MAX_STALE_DAYS = 10
 HISTORY_START = "2003-01-01"
 DAILY_POINTS = 260
+# A fetch can answer HTTP 200 with a truncated body; it must not shrink the published history.
+HISTORY_MIN_SHARE = 0.9
 # (key, long, short): internally in bp. 10Y-Fed is derived by the page from the 10Y yield and the policy range.
 SPREADS = [
     ("10y3m", "DGS10", "DGS3MO"),
@@ -404,6 +407,28 @@ def build_payloads(series, origin, etfs, today, now):
     return rates, history
 
 
+def _usable_count(values):
+    if not isinstance(values, list):
+        return 0
+    return sum(1 for value in values if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value))
+
+
+def check_history_retention(history, previous):
+    """Raises OutputRejected when a charted series lost more than 10% of its weekly points versus the previous file."""
+    if not isinstance(previous, dict):
+        return
+    weekly = previous.get("weekly")
+    old = weekly.get("series") if isinstance(weekly, dict) else None
+    if not isinstance(old, dict):
+        return
+    new = history["weekly"]["series"]
+    for series_id in HISTORY_IDS:
+        before = _usable_count(old.get(series_id))
+        if before:
+            retain_count(_usable_count(new.get(series_id)), before, f"rates-history weekly {series_id}",
+                         min_share=HISTORY_MIN_SHARE)
+
+
 # --------------------------------------------------------------------------- files and main
 
 
@@ -445,7 +470,8 @@ def run(out_dir, http_get=None, api_key=None, today=None, now=None, sleep=time.s
     series, origin = load_series(FRED_IDS, fetchers, series_from_history(previous_history))
     try:
         rates, history = build_payloads(series, origin, etfs, today, now)
-    except InsufficientData as exc:
+        check_history_retention(history, previous_history)
+    except (InsufficientData, OutputRejected) as exc:
         print(f"rates.json not updated: {exc}")
         return 1
     # history first: the page loads rates.json first and must never point at an older history file

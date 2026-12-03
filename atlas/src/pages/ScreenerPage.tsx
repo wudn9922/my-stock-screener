@@ -42,6 +42,7 @@ import {
 import {
   accelCoverage,
   activeChips,
+  ambushLiquidityUnavailable,
   applyFilters,
   filterAvailability,
   growthQualityAvailability,
@@ -607,7 +608,8 @@ function ScreenerView({
     return null;
   }, [peFigures, peRiver, availability.per]);
   const valuationStatus = valuationStatusFor(filters);
-  const resultsBlocked = monthlyRevenueBlocked || growthBlocked || valuationStatus !== null;
+  const ambushUnavailable = ambushLiquidityUnavailable(filters, market, availability);
+  const resultsBlocked = monthlyRevenueBlocked || growthBlocked || valuationStatus !== null || ambushUnavailable !== null;
   useEffect(() => {
     if (resultsBlocked) setCharts(false);
   }, [resultsBlocked]);
@@ -621,10 +623,10 @@ function ScreenerView({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      growthUnavailableFor(draft) || valuationStatusFor(draft) !== null
+      growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [market, monthlyRevenue, growthUnavailableFor, valuationStatusFor, viewItems, context, query],
+    [market, monthlyRevenue, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({
@@ -829,7 +831,7 @@ function ScreenerView({
             ))}
           </select>
         </label>
-        <span className="result-count">{monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? resultCountText(items, viewItems.length, activeView, hasUnmatched)}</span>
+        <span className="result-count">{monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? ambushUnavailable ?? resultCountText(items, viewItems.length, activeView, hasUnmatched)}</span>
       </div>
       {!compact && <div className="save-watchlist">
         <button type="button" className="ghost-button" disabled={actionsBlocked} onClick={toggleSaving}>存成自選清單</button>
@@ -865,7 +867,7 @@ function ScreenerView({
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
           <span className="active-filters-count" aria-live="polite">
-            {resultsBlocked ? (monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
+            {resultsBlocked ? (monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : ambushUnavailable ? '潛伏流動性條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
               ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非營收達標）</>
               : growthKeepMissing
                 ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非全數有數值達標）</>
@@ -992,6 +994,8 @@ function ScreenerView({
         <PageState kind="loading" title="載入本益比河流資料…" />
       ) : filters.per && peRiver === null ? (
         <PageState kind="error" title="本益比河流資料尚未產生或暫時無法取得" message="請重新載入，或移除河流分位條件；不會顯示未經篩選的結果。" onRetry={retryPeRiver} />
+      ) : ambushUnavailable ? (
+        <PageState kind="error" title={ambushUnavailable} message="潛伏流動性條件尚未驗證；請移除條件或等資料更新。" />
       ) : valuationStatus ? (
         <PageState kind="error" title="這個群組的股票沒有可用的本益比河流" message="河流分位條件尚未驗證；請移除該條件。" />
       ) : charts && items.length > 0 ? (
