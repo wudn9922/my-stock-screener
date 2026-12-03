@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent } from '../src/events/UpcomingEvents';
+import { describe, expect, it, vi } from 'vitest';
+import { fetchUpcomingEvents, generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent, type UpcomingEvents } from '../src/events/UpcomingEvents';
+import { initialUpcomingEventsRefresh, refreshUpcomingEvents, type UpcomingEventsRefreshState } from '../src/events/UpcomingEventsRefresh';
 
 const row = (symbol: string | null, date: string, kind: UpcomingEvent['kind'] = 'earnings'): UpcomingEvent =>
   ({ symbol, market: 'US', date, kind, detail: 'test', source: 'fixture' });
@@ -32,5 +33,85 @@ describe('generatedDateTaipei', () => {
     expect(generatedDateTaipei('2026-12-02T17:27:59+00:00')).toBe('2026-12-03');
     expect(generatedDateTaipei('2026-12-02T09:00:00+00:00')).toBe('2026-12-02');
     expect(generatedDateTaipei('2026-12-02')).toBe('2026-12-02');
+  });
+});
+
+function refreshHarness() {
+  let state = initialUpcomingEventsRefresh;
+  return {
+    get state() { return state; },
+    update(change: (current: UpcomingEventsRefreshState) => UpcomingEventsRefreshState) { state = change(state); },
+  };
+}
+
+const report = (events: UpcomingEvent[], age = 0): UpcomingEvents => ({
+  version: 1, generatedAt: new Date(Date.now() - age).toISOString(),
+  coverage: { earnings: 1, alerts: 0, dividends: 0, cashDividends: 0 }, events, moves: {},
+});
+
+describe('upcoming events refresh', () => {
+  it('distinguishes first 503, stale nonempty, stale empty, valid empty and recovery using the real report loader', async () => {
+    const old = report([row('NVDA', '2026-12-04')], 3600000);
+    const empty = report([]);
+    const recovered = report([row('AAPL', '2026-12-05')]);
+    const http = vi.fn();
+    vi.stubGlobal('fetch', http);
+    try {
+      const h = refreshHarness(), signal = new AbortController().signal;
+      const refresh = () => refreshUpcomingEvents(fetchUpcomingEvents, signal, h.update);
+      const unavailable = () => new Response('unavailable', { status: 503 });
+      http.mockResolvedValueOnce(unavailable());
+      await refresh();
+      expect(h.state).toEqual({ data: null, status: 'failed' });
+      http.mockResolvedValueOnce(Response.json(old));
+      await refresh();
+      expect(h.state).toEqual({ data: old, status: 'ready' });
+      http.mockResolvedValueOnce(unavailable());
+      const pending = refresh();
+      expect(h.state).toEqual({ data: old, status: 'loading' });
+      await pending;
+      expect(h.state).toEqual({ data: old, status: 'failed' });
+      http.mockResolvedValueOnce(Response.json(empty));
+      await refresh();
+      expect(h.state).toEqual({ data: empty, status: 'ready' });
+      http.mockResolvedValueOnce(unavailable());
+      await refresh();
+      expect(h.state).toEqual({ data: empty, status: 'failed' });
+      // An HTTP 200 with an invalid document or an expired report is not a successful refresh.
+      http.mockResolvedValueOnce(Response.json({ ...recovered, version: 2 }));
+      await refresh();
+      expect(h.state).toEqual({ data: empty, status: 'failed' });
+      http.mockResolvedValueOnce(Response.json(report([], 5 * 86400000)));
+      await refresh();
+      expect(h.state).toEqual({ data: empty, status: 'failed' });
+      http.mockResolvedValueOnce(Response.json(recovered));
+      await refresh();
+      expect(h.state).toEqual({ data: recovered, status: 'ready' });
+      expect(http).toHaveBeenCalledTimes(8);
+      for (const [url, options] of http.mock.calls) {
+        expect(new URL(url).search).toBe('');
+        expect(String(url)).not.toContain('NVDA');
+        expect(options).toMatchObject({ cache: 'no-cache', signal });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('ignores late successful or failed responses from a closed or inactive card', async () => {
+    const old = report([row('NVDA', '2026-12-04')], 3600000);
+    const fresh = report([]);
+    for (const fails of [false, true]) {
+      const h = refreshHarness(), controller = new AbortController();
+      let settle!: () => void;
+      const pending = refreshUpcomingEvents(() => new Promise((resolve, reject) => {
+        settle = () => fails ? reject(new Error('503')) : resolve(old);
+      }), controller.signal, h.update);
+      controller.abort();
+      await refreshUpcomingEvents(async () => fresh, new AbortController().signal, h.update);
+      settle();
+      await pending;
+      expect(h.state).toEqual({ data: fresh, status: 'ready' });
+    }
   });
 });
