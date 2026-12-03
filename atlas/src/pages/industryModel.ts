@@ -70,6 +70,21 @@ export interface IndustryModel {
 
 const posOrNull = (value: number | null | undefined) => (value !== null && value !== undefined && Number.isFinite(value) && value > 0 ? value : null);
 
+/**
+ * 「依市值排序」: stocks with a market cap first by cap; only stocks without one fall back to 20-day turnover,
+ * a different quantity that must not interleave with caps.
+ */
+export function compareByCap(a: IndustryStock, b: IndustryStock): number {
+  if (a.marketCap !== null || b.marketCap !== null) {
+    if (a.marketCap === null) return 1;
+    if (b.marketCap === null) return -1;
+    if (b.marketCap !== a.marketCap) return b.marketCap - a.marketCap;
+  } else if ((b.turnover ?? -1) !== (a.turnover ?? -1)) {
+    return (b.turnover ?? -1) - (a.turnover ?? -1);
+  }
+  return a.symbol.localeCompare(b.symbol);
+}
+
 export function stockOf(item: GroupItem): IndustryStock {
   return {
     symbol: item.symbol,

@@ -38,6 +38,7 @@ const ThemesPage = lazy(() => import('../pages/ThemesPage'));
 const WarrantsPage = lazy(() => import('../pages/WarrantsPage'));
 const ScreenerPage = lazy(() => import('../pages/ScreenerPage'));
 // Not in the bottom bar; opened from the chart header (financials of the chart's symbol).
+const MexcMarketChart = lazy(() => import('../holdings/MexcMarketChart').then(({ MexcMarketChart: component }) => ({ default: component })));
 const FinancialsPage = lazy(() => import('../pages/FinancialsPage'));
 // The workspace (engine, drawings, panels) loads only when the chart opens.
 const ChartPage = lazy(() => import('./ChartPage'));
@@ -64,6 +65,7 @@ const PAGE_TITLES: Record<Page, string> = {
   screener: '選股',
   chart: '圖表',
   financials: '財報分析',
+  mexc: 'MEXC 圖表',
   watchlist: '自選',
   console: '我的',
 };
@@ -421,6 +423,14 @@ export function Site() {
             </KeptPage>
           );
         })}
+        {route.page === 'mexc' && (
+          <RouteBoundary key={`mexc:${route.market}:${route.pair}`}>
+            <button type="button" className="ghost-button" onClick={chartBack}>返回</button>
+            {route.market && route.pair
+              ? <Suspense fallback={pageFallback}><MexcMarketChart market={route.market} pair={route.pair} /></Suspense>
+              : <p role="status">這個連結沒有有效的 MEXC 交易對，請返回持股重新選擇。</p>}
+          </RouteBoundary>
+        )}
         {route.page === 'financials' && (
           <RouteBoundary key={route.page}>
             {listNav}

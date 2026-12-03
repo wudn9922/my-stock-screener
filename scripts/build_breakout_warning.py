@@ -16,7 +16,9 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+import csv
+from datetime import date, datetime, timezone
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -32,6 +34,8 @@ from breakout_outcomes import GATE_ATR_PERIOD, OBSERVATION_DAYS, evaluate_attemp
 from swing_breakouts import wilder_atr
 from swing_cohort import included, swing_attempts
 from build_breadth import write_json_atomic
+from dow_states import DOW_SWING_PIVOT_BARS, DOW_TREND_PIVOT_BARS, DOW_TREND_NEW_HIGH_BARS, compute_dow_states
+import margin_temperature
 from output_guard import OutputRejected, require, retain_count, unique_keys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +43,7 @@ VERSION = 1
 PARAMS = {
     "windowDays": 21, "observationDays": OBSERVATION_DAYS, "minSignals": 15, "rule": "hold5",
     "percentileWindow": 504, "percentileMinValid": 252, "lowPercentile": 10,
+    "activeDays": {"tw": 20, "us": 40},
     "horizonDays": 40, "drawdown": 0.07, "episodeGapDays": 20, "jumpLimit": bo.JUMP_LIMIT,
 }
 METHODS = {"swing": "突破波段前高", "ema20": "突破20EMA"}
@@ -49,6 +54,9 @@ MARKETS = {
 }
 EMA_SPEC = [s for s in bo.STRATEGIES if s["key"] == "ema20"]
 MIN_STOCKS = 200
+OUTCOMES = ("hit7", "retest", "bearSwingAny", "bearSwingDay40", "bearTrend")
+GROUP_OUTCOMES = ("hit7", "retest", "bearSwingDay40")
+BY_DAY = {"tw": (1, 6, 11, 21, 31), "us": (1, 6, 11, 21, 31, 41)}
 
 
 def archive_symbols(root, market, kind):
@@ -158,16 +166,132 @@ def episode_starts(flags):
     return starts
 
 
-def method_payload(rate, n, pct, dd, label):
+def forward_outcomes(index):
+    """All outcomes use the same fully observed forward window and reference close."""
+    h = PARAMS["horizonDays"]
+    high, low, close = (index[key].tolist() for key in ("High", "Low", "Close"))
+    swing = pd.Series(compute_dow_states(high, low, close, DOW_SWING_PIVOT_BARS), index=index.index)
+    trend = pd.Series(compute_dow_states(high, low, close, DOW_TREND_PIVOT_BARS, DOW_TREND_NEW_HIGH_BARS),
+                      index=index.index)
+    dd = forward_drawdown(index.Close, index.Low)
+    future_low = index.Low.rolling(h).min().shift(-h)
+    prior_low = index.Low.rolling(20).min()
+    # Subtract in decimal so the multiplier is exactly the float 0.93.
+    hit_factor = float(1 - Decimal(str(PARAMS["drawdown"])))
+    flags = pd.DataFrame({
+        "hit7": future_low <= index.Close * hit_factor,
+        "retest": future_low < prior_low,
+        "bearSwingAny": swing.rolling(h).min().shift(-h) == -1,
+        "bearSwingDay40": swing.shift(-h) == -1,
+        "bearTrend": (trend == 1) & (trend.rolling(h).min().shift(-h) == -1),
+    })
+    flags = flags.astype("boolean")
+    flags.loc[dd.isna() | prior_low.isna()] = pd.NA
+    return flags.assign(drawdown=dd)
+
+
+def weekly_margins(index_rows, margin_rows):
+    # build_rows interpolates entirely missing weeks using a later balance. Exclude
+    # those weeks before computing ranks, then carry observed weekly rows as-of.
+    observed = {row["date"] for row in margin_rows if row.get("mrg_amt")}
+
+    def week(row):
+        return date.fromisoformat(row["date"]).isocalendar()[:2]
+
+    weeks = {week(row) for row in index_rows if row["date"] in observed}
+    rows = margin_temperature.build_rows([row for row in index_rows if week(row) in weeks], margin_rows)
+    values = []
+    for row in rows:
+        heat, mdd = row["pct"], row["mdd"]
+        values.append(None if heat is None and mdd is None else {
+            "heatPct": heat, "coldMdd": None if mdd is None else mdd / 100,
+            "state": "hot" if row["hot"] else "cold" if row["cold"] else "neutral",
+        })
+    return pd.Series(values, index=pd.to_datetime([row["date"] for row in rows]), dtype=object)
+
+
+def market_context(close, weekly):
+    peak = close.rolling(60).max()
+    from_high = (close - peak) / peak
+    margins = weekly.reindex(close.index, method="ffill") if weekly is not None else [None] * len(close)
+    return [{"fromHigh60": None if pd.isna(v) else float(v), "margin": m if isinstance(m, dict) else None}
+            for v, m in zip(from_high, margins)]
+
+
+def counts(frame, keys=OUTCOMES):
+    valid = frame.loc[:, list(keys)].dropna()
+    return {"n": len(valid), **{key: int(valid[key].sum()) for key in keys}}
+
+
+def long_history(index_rows, weekly, as_of):
+    if weekly.empty:
+        return None
+    frame = pd.DataFrame(index_rows).set_index("date").sort_index().loc["2007-01-01":as_of]
+    if frame.empty:
+        return None
+    frame.index = pd.to_datetime(frame.index)
+    frame = frame[["high", "low", "close"]].astype(float).rename(columns=str.title)
+    outcomes = forward_outcomes(frame)
+    context = market_context(frame.Close, weekly)
+    depth = pd.Series([c["fromHigh60"] for c in context], dtype=float)
+    mdd = pd.Series([c["margin"]["coldMdd"] if c["margin"] else None for c in context], dtype="Float64")
+    cold = mdd <= -.30
+    groups = []
+    for label, band in (("between-15-and-10", (depth > -.15) & (depth <= -.10)),
+                        ("at-or-below-15", depth <= -.15)):
+        for margin_cold in (True, False):
+            starts = episode_starts((band & (cold == margin_cold)).fillna(False))
+            groups.append({"fromHigh": label, "marginCold": margin_cold,
+                           **counts(outcomes.iloc[starts], GROUP_OUTCOMES)})
+    return groups
+
+
+def load_tw_history(as_of):
+    try:
+        index_rows = margin_temperature.csv_rows(margin_temperature.DATA / "taiex.csv")
+        margins = margin_temperature.csv_rows(margin_temperature.DATA / "margin_daily.csv")
+        weekly = weekly_margins(index_rows, margins)
+    except (OSError, csv.Error, KeyError, ValueError, TypeError, ArithmeticError) as exc:
+        print(f"⚠️ 融資資料無法讀取：{exc}")
+        return None, None
+    try:
+        return weekly, long_history(index_rows, weekly, as_of)
+    except (KeyError, ValueError, TypeError) as exc:
+        print(f"⚠️ 台股長期指數資料無法讀取：{exc}")
+        return weekly, None
+
+
+def by_start(outcomes, starts, context):
+    groups = {name: [] for name in ("hot", "neutral", "cold", "above-10", "at-or-below-10")}
+    for i in starts:
+        high, margin = context[i]["fromHigh60"], context[i]["margin"]
+        if margin is not None:
+            groups[margin["state"]].append(i)
+        if high is not None:
+            groups["above-10" if high > -.10 else "at-or-below-10"].append(i)
+    return [{"group": name, **counts(outcomes.iloc[idx], GROUP_OUTCOMES)} for name, idx in groups.items()]
+
+
+def method_payload(rate, n, pct, outcomes, label, market, context):
     low = pct <= PARAMS["lowPercentile"]
-    hit = dd <= -PARAMS["drawdown"]
     starts = episode_starts(low.fillna(False))
-    episodes = [{"date": rate.index[i].strftime("%Y-%m-%d"), "rate": round(float(rate.iloc[i]), 4),
-                 "pct": round(float(pct.iloc[i]), 1),
-                 "drawdown": None if np.isnan(dd.iloc[i]) else round(float(dd.iloc[i]), 4),
-                 "hit": None if np.isnan(dd.iloc[i]) else bool(hit.iloc[i])} for i in starts]
+    episodes = []
+    for i in starts:
+        outcome = outcomes.iloc[i]
+        flags = {key: None if pd.isna(outcome[key]) else bool(outcome[key]) for key in OUTCOMES}
+        episodes.append({"date": rate.index[i].strftime("%Y-%m-%d"), "rate": round(float(rate.iloc[i]), 4),
+                         "pct": round(float(pct.iloc[i]), 1),
+                         "drawdown": None if pd.isna(outcome.drawdown) else round(float(outcome.drawdown), 4),
+                         "hit": flags.pop("hit7"), **flags, **context[i]})
     done = [e for e in episodes if e["hit"] is not None]
-    base = dd[pct.notna() & dd.notna()]
+    baseline = outcomes.loc[pct.notna() & outcomes.hit7.notna()]
+    base_counts = counts(baseline)
+    base_n = base_counts["n"]
+    base = {"n": base_n, **{k + "Rate": round(base_counts[k] / base_n, 4) if base_n else None for k in OUTCOMES}}
+    by_day = []
+    for day in BY_DAY[market]:
+        refs = [i + day - 1 for i in starts if i + day <= len(outcomes)]
+        by_day.append({"day": day, **counts(outcomes.iloc[refs])})
     first = rate.first_valid_index()
     rows = []
     for day in rate.index[rate.index >= first] if first is not None else []:
@@ -180,13 +304,19 @@ def method_payload(rate, n, pct, dd, label):
         if not row["low"]:
             break
         streak += 1
-    latest = rows[-1] if rows else None
-    return {"label": label, "rows": rows, "latest": dict(latest, lowDays=streak) if latest else None,
-            "stats": {"episodes": len(done), "hits": sum(e["hit"] for e in done),
-                      "avgDrawdown": round(float(np.mean([e["drawdown"] for e in done])), 4) if done else None,
-                      "baseHitRate": round(float((base <= -PARAMS["drawdown"]).mean()), 4) if len(base) else None,
-                      "baseAvgDrawdown": round(float(base.mean()), 4) if len(base) else None,
-                      "pending": len(episodes) - len(done), "list": episodes}}
+    latest = None
+    if rows:
+        age = len(rate) - starts[-1] if starts else None
+        latest = dict(rows[-1], lowDays=streak, episodeStart=episodes[-1]["date"] if starts else None,
+                      episodeDay=age, active=age is not None and age <= PARAMS["activeDays"][market])
+    stats = {"episodes": len(done), "hits": sum(e["hit"] for e in done),
+             "avgDrawdown": round(float(np.mean([e["drawdown"] for e in done])), 4) if done else None,
+             "baseHitRate": base["hit7Rate"],
+             "baseAvgDrawdown": round(float(baseline.drawdown.mean()), 4) if base_n else None,
+             "pending": len(episodes) - len(done), "list": episodes, "base": base, "byDay": by_day}
+    if market == "tw":
+        stats["byStart"] = by_start(outcomes, starts, context)
+    return {"label": label, "rows": rows, "latest": latest, "stats": stats}
 
 
 def _work(args):
@@ -220,16 +350,27 @@ def build_market(root, market, workers=None):
             results = pool.map(_work, jobs, chunksize=8)
     failed = sum(r is None for r in results)
     events = [e for r in results if r for e in r]
-    dd = forward_drawdown(index.Close, index.Low)
+    as_of = calendar[-1].strftime("%Y-%m-%d")
+    weekly, history = load_tw_history(as_of) if market == "tw" else (None, None)
+    context = market_context(index.Close, weekly)
+    outcomes = forward_outcomes(index)
+    by_method = {}
     methods = {}
     for method in cfg["methods"]:
         rate, n = rate_series(events, calendar, method)
-        methods[method] = method_payload(rate, n, trailing_percentile(rate), dd, METHODS[method])
+        methods[method] = method_payload(rate, n, trailing_percentile(rate), outcomes, METHODS[method], market, context)
+        episodes = methods[method]["stats"]["list"]
+        by_method[method] = {k: episodes[-1][k] for k in ("fromHigh60", "margin")} if episodes else None
     first = min((m["rows"][0]["date"] for m in methods.values() if m["rows"]), default=None)
     closes = [{"date": d.strftime("%Y-%m-%d"), "close": round(float(c), 2)}
               for d, c in index.Close.items() if first and d.strftime("%Y-%m-%d") >= first]
-    return {"asOf": calendar[-1].strftime("%Y-%m-%d"), "index": {"symbol": cfg["index"], "name": cfg["indexName"]},
-            "stocks": len(symbols), "evaluated": len(symbols) - failed, "failedStocks": failed, "note": cfg["note"], "methods": methods, "closes": closes}
+    result = {"asOf": as_of, "index": {"symbol": cfg["index"], "name": cfg["indexName"]},
+              "context": {**context[-1], "byMethod": by_method}, "stocks": len(symbols),
+              "evaluated": len(symbols) - failed, "failedStocks": failed, "note": cfg["note"],
+              "methods": methods, "closes": closes}
+    if market == "tw":
+        result["longHistory"] = history
+    return result
 
 
 def validate_market(market, current, previous):

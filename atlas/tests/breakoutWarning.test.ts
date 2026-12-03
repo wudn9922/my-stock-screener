@@ -71,3 +71,128 @@ describe('突破達成率警示卡片', () => {
     expect(html).toContain('觀察中');
   });
 });
+
+const v2Stats = {
+  ...stats,
+  byDay: [
+    { day: 1, n: 12, hit7: 5, retest: 4, bearSwingAny: 7, bearSwingDay40: 3, bearTrend: 2 },
+    { day: 11, n: 8, hit7: 4, retest: 3, bearSwingAny: 5, bearSwingDay40: 2, bearTrend: 1 },
+    { day: 21, n: 0, hit7: 0, retest: 0, bearSwingAny: 0, bearSwingDay40: 0, bearTrend: 0 },
+  ],
+  base: { n: 500, hit7Rate: 0.25, retestRate: 0.125, bearSwingAnyRate: 0.4, bearSwingDay40Rate: 0.2, bearTrendRate: 0.05 },
+  byStart: [
+    { group: 'hot', n: 3, hit7: 2, retest: 1, bearSwingDay40: 1 },
+    { group: 'neutral', n: 0, hit7: 0, retest: 0, bearSwingDay40: 0 },
+    { group: 'cold', n: 5, hit7: 2, retest: 1, bearSwingDay40: 1 },
+    { group: 'above-10', n: 5, hit7: 2, retest: 1, bearSwingDay40: 1 },
+    { group: 'at-or-below-10', n: 3, hit7: 2, retest: 1, bearSwingDay40: 1 },
+  ],
+  list: [
+    { ...stats.list[0]!, retest: true, bearSwingAny: true, bearSwingDay40: false, bearTrend: false, fromHigh60: -0.138,
+      margin: { heatPct: 96.77, coldMdd: -0.01, state: 'hot' } },
+    { ...stats.list[1]!, retest: null, bearSwingAny: false, bearSwingDay40: null, bearTrend: null, fromHigh60: null, margin: null },
+  ],
+};
+const v2Method = { ...tw.methods.ema20, latest: { ...tw.methods.ema20.latest, episodeStart: '2026-10-23', episodeDay: 20, active: true }, stats: v2Stats };
+const v2Market = { ...tw, methods: { ema20: v2Method }, context: {
+  fromHigh60: -0.138, margin: { heatPct: 80, coldMdd: -0.01, state: 'neutral' },
+  byMethod: { ema20: { fromHigh60: -0.15, margin: { heatPct: 10, coldMdd: -0.33, state: 'cold' } } },
+}, longHistory: [
+  { fromHigh: 'between-15-and-10', marginCold: true, n: 6, hit7: 2, retest: 1, bearSwingDay40: 1 },
+  { fromHigh: 'at-or-below-15', marginCold: false, n: 0, hit7: 0, retest: 0, bearSwingDay40: 0 },
+] };
+const v2 = { ...payload, params: { ...params, activeDays: { tw: 20, us: 40 } }, markets: { tw: v2Market } };
+function renderWarning(raw: unknown, marketKey: 'tw' | 'us' = 'tw') {
+  const parsed = parseBreakoutWarning(raw);
+  expect(parsed.error).toBeUndefined();
+  const data = parsed.data!;
+  return renderToStaticMarkup(createElement(WarningBody, { data, market: data.markets[marketKey]!, marketKey }));
+}
+
+describe('突破達成率警示 v2（相容 version 1）', () => {
+  it('preserves optional fields and rejects invalid v2 values', () => {
+    const parsed = parseBreakoutWarning(v2);
+    expect(parsed.data?.markets.tw?.methods.ema20?.stats.byDay).toEqual(v2Stats.byDay);
+    expect(parsed.data?.markets.tw?.context?.byMethod?.ema20?.margin?.coldMdd).toBe(-0.33);
+    expect(parsed.data?.markets.tw?.longHistory).toEqual(v2Market.longHistory);
+    expect(parseBreakoutWarning({ ...v2, markets: { tw: { ...v2Market, context: { fromHigh60: 0.1 } } } }).error).toBeTruthy();
+    expect(parseBreakoutWarning({ ...v2, markets: { tw: { ...v2Market, methods: { ema20: {
+      ...v2Method, latest: { ...v2Method.latest, episodeDay: 0 },
+    } } } } }).error).toBeTruthy();
+  });
+
+  it('uses the 20-day active window, context, current d11, base and group rows', () => {
+    const html = renderWarning(v2);
+    expect(html).toContain('▼ 提醒中 · 第 20／20 天（2026-10-23 起）');
+    expect(html).toContain('今天分位 P0.6（仍偏低）');
+    expect(html).toContain('1／1 項提醒中');
+    expect(html).toContain('風險升高');
+    expect(html).toContain('之後大約 20 個交易日內');
+    expect(html).toContain('過冷 −33%');
+    expect(html).toContain('不熱不冷 P80');
+    expect(html).toContain('過熱 P97');
+    expect(html).toContain('−13.8%');
+    expect(html).toContain('提醒第 N 天時，之後 40 個交易日');
+    expect(html).toMatch(/<tr[^>]*data-current="true"[^>]*><th scope="row">第 11 天<\/th>/);
+    expect(html.match(/data-current="true"/g)).toHaveLength(1);
+    expect(html).toContain('4/8');
+    expect(html).toContain('無樣本');
+    expect(html).toContain('任一天');
+    expect(html).toContain('12.5%');
+    expect(html).toContain('依提醒開始時的狀態分組');
+    expect(html).toContain('2007 年起：大盤已跌深時，融資冷不冷的差別');
+    expect(html).toContain('曾轉：未知');
+    expect(html).toContain('第 40 天：未知');
+    expect(html).toContain('第 40 天：否');
+  });
+
+  it('explicit false overrides low=true, while missing active retains the legacy snapshot', () => {
+    const make = (latest: object) => ({ ...v2, markets: { tw: { ...v2Market, methods: { ema20: { ...v2Method, latest } } } } });
+    const expired = renderWarning(make({ ...v2Method.latest, active: false, episodeDay: 21 }));
+    expect(expired).toContain('提醒期已過 · 上次 2026-10-23 起，今天第 21 天');
+    expect(expired).toContain('未在提醒期');
+    expect(expired).toContain('0／1 項提醒中');
+    expect(expired).not.toContain('風險升高');
+    const legacy = renderWarning(payload);
+    expect(legacy).toContain('1／1 項偏低');
+    expect(legacy).toContain('▼ 偏低提醒 · 已連續 2 個交易日');
+    expect(legacy).not.toContain('提醒第 N 天時');
+    expect(legacy).not.toContain('融資（開始時）');
+    const partial = renderWarning(make(tw.methods.ema20.latest));
+    expect(partial).toContain('▼ 偏低提醒 · 已連續 2 個交易日');
+    expect(partial).toContain('風險升高');
+  });
+
+  it('keeps the US active after recovery without rendering any financing fields or groups', () => {
+    const recovered = { ...rows[2]!, pct: 25, low: false };
+    const usMethod = { ...v2Method, rows: [...rows.slice(0, -1), recovered],
+      latest: { ...recovered, lowDays: 0, active: true, episodeStart: '2026-10-23', episodeDay: 20 } };
+    const us = { ...v2Market, methods: { ema20: usMethod }, context: {
+      fromHigh60: -0.138, margin: null, byMethod: { ema20: { fromHigh60: null, margin: null } },
+    }, longHistory: null };
+    const html = renderWarning({ ...v2, markets: { us } }, 'us');
+    expect(html).toContain('第 20／40 天');
+    expect(html).toContain('今天分位 P25（已回升）');
+    expect(html).toContain('風險升高');
+    expect(html).toContain('−13.8%');
+    expect(html).toContain('大盤離 60 日高點：資料不足');
+    expect(html).not.toContain('融資：');
+    expect(html).not.toContain('融資（開始時）');
+    expect(html).not.toContain('依提醒開始時的狀態分組');
+    expect(html).not.toContain('2007 年起：');
+  });
+
+  it('never warned and no-sample base do not fabricate percentages or a current row', () => {
+    const recovered = { ...rows[2]!, pct: 25, low: false };
+    const method = { ...v2Method, rows: [...rows.slice(0, -1), recovered],
+      latest: { ...recovered, lowDays: 0, active: false, episodeStart: null, episodeDay: null },
+      stats: { ...v2Stats, base: { n: 0, hit7Rate: null, retestRate: null, bearSwingAnyRate: null,
+        bearSwingDay40Rate: null, bearTrendRate: null } } };
+    const html = renderWarning({ ...v2, markets: { tw: { ...v2Market, methods: { ema20: method }, context: null, longHistory: null } } });
+    expect(html).toContain('● 未偏低');
+    expect(html).toContain('未在提醒期');
+    expect(html).not.toContain('data-current=');
+    expect(html).toContain('<th scope="row">任一天</th><td>無樣本</td>');
+    expect(html).toContain('融資：資料不足');
+  });
+});

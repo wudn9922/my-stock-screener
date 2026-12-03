@@ -3,6 +3,7 @@
 // GET ?quotes=AAPL,2330.TW → { results: { SYMBOL: slim chart JSON }, errors: { SYMBOL: code } }
 // with the last month of daily rows per symbol (the site's once-a-minute live refresh).
 // GET ?warrantQuotes=066186.TW,714060.TWO → Taiwan MIS best bids and asks.
+// GET ?mexcMarket=spot&mexcPair=BTC%2FUSDT → public MEXC daily candles (also supports futures).
 // Every request needs a signed-in Atlas user (X-Atlas-Token: LINE ID token or atlasdev. device token)
 // and passes the per-user / site-wide usage quota in access.ts. Atlas normalizes and validates the
 // payload client-side.
@@ -43,6 +44,7 @@ import {
   overlayMis,
   TwseMisClient,
 } from "./twse-mis.ts";
+import { fetchMexcCandles, validateMexcCandleRequest } from "./mexc.ts";
 
 const allowedOrigins = parseAllowedOrigins(Deno.env.get("ALLOWED_ORIGINS"));
 const UPSTREAM_TIMEOUT_MS = 8000;
@@ -312,6 +314,25 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (!access.ok) return gateResponse(origin, access);
 
   const params = new URL(req.url).searchParams;
+  if (params.has("mexcMarket") || params.has("mexcPair")) {
+    const request = validateMexcCandleRequest(params);
+    if (!request) {
+      return errorResponse(origin, 400, "mexc_invalid_request", "MEXC 交易對格式不正確。");
+    }
+    const outcome = await fetchMexcCandles(request, fetch, Date.now());
+    if (!outcome.ok) {
+      return outcome.status === 404
+        ? errorResponse(origin, 404, "mexc_pair_unavailable", "MEXC 暫無此交易對的日 K 線。")
+        : errorResponse(origin, 502, "mexc_unavailable", "MEXC 行情暫時無法取得。");
+    }
+    return new Response(outcome.text, {
+      headers: {
+        ...corsHeaders(origin, allowedOrigins),
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "private, max-age=60",
+      },
+    });
+  }
   if (params.has("warrantQuotes")) {
     const validation = validateWarrantQuotesRequest(params);
     if (!validation.ok) {
