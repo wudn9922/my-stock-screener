@@ -57,6 +57,8 @@ jobs:
           REPAIR_MODE: ${{ inputs.mode }}
           REPAIR_APPLY: ${{ inputs.apply }}
         run: |
+          # Without pipefail the `| tee` below reports tee's exit code, so a failed repair looked green.
+          set -o pipefail
           mkdir -p .cache/repair-output
           if [ "$REPAIR_MODE" = twii-volume ]; then
             # Logs only; no docs/research-verification JSON for this data fix.
