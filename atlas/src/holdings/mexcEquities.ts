@@ -65,6 +65,31 @@ const SPOT_UNDERLYINGS = new Map<string, string>([
   ['BILON', 'BIL'], ['COPXON', 'COPX'], ['GLDON', 'GLD'], ['IAUON', 'IAU'], ['IEFAON', 'IEFA'],
   ['QQQON', 'QQQ'], ['SLVON', 'SLV'], ['SOXLON', 'SOXL'], ['SOXSON', 'SOXS'], ['SOXXON', 'SOXX'],
   ['SPYON', 'SPY'], ['URAON', 'URA'],
+  // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-2026-04-15-17827791534837
+  ['ITAON', 'ITA'], ['IWFON', 'IWF'], ['IWNON', 'IWN'], ['WFCON', 'WFC'],
+  // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-jun-25-2026-17827791536451
+  ['CCJON', 'CCJ'], ['KEELON', 'KEEL'], ['RMBSON', 'RMBS'], ['SYMON', 'SYM'],
+  ['TTMION', 'TTMI'],
+  // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-2026-04-08-17827791534700
+  ['EEMON', 'EEM'], ['EFAON', 'EFA'], ['ETNON', 'ETN'], ['INDAON', 'INDA'],
+  // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-2026-03-04-17827791534012
+  ['ACHRON', 'ACHR'], ['BBAION', 'BBAI'], ['COPON', 'COP'], ['LMTON', 'LMT'],
+  ['ONDSON', 'ONDS'], ['OXYON', 'OXY'], ['RTXON', 'RTX'],
+  // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-2026-04-24-17827791535058
+  ['QBTSON', 'QBTS'], ['UNGON', 'UNG'],
+  // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-2026-03-20-2026-03-23-17827791534339
+  ['COHRON', 'COHR'], ['CPNGON', 'CPNG'], ['CRWVON', 'CRWV'], ['DISON', 'DIS'],
+  ['ENPHON', 'ENPH'], ['EQIXON', 'EQIX'], ['GEVON', 'GEV'], ['ITOTON', 'ITOT'],
+  ['IVVON', 'IVV'], ['NBISON', 'NBIS'], ['PFEON', 'PFE'], ['PGON', 'PG'],
+  ['SPGION', 'SPGI'], ['TMOON', 'TMO'], ['TMUSON', 'TMUS'], ['WDCON', 'WDC'],
+  // https://www.mexc.com/announcements/article/mexc-to-launch-ondo-tokenized-stock-trading-pairs-on-spot-markets-2026-03-27-2026-03-30-17827791534481
+  ['ADION', 'ADI'], ['ALBON', 'ALB'], ['AMGNON', 'AMGN'], ['ASTSON', 'ASTS'],
+  ['AXPON', 'AXP'], ['COFON', 'COF'], ['FCXON', 'FCX'], ['LUNRON', 'LUNR'],
+  ['NEMON', 'NEM'], ['NOCON', 'NOC'], ['RDWON', 'RDW'], ['REGNON', 'REGN'],
+  ['SBUXON', 'SBUX'], ['SCCOON', 'SCCO'], ['STXON', 'STX'], ['TXNON', 'TXN'],
+  ['UNPON', 'UNP'], ['VRTXON', 'VRTX'], ['VSTON', 'VST'], ['WMON', 'WM'],
+  // https://www.mexc.com/exchange/SPCXX_USDT and https://www.mexc.com/exchange/SPCXON_USDT
+  ['SPCXON', 'SPCX'], ['SPCXX', 'SPCX'],
 ]);
 
 const FUTURES_UNDERLYINGS = new Map<string, string>([
@@ -94,6 +119,42 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   // https://www.mexc.com/futures/IWM_USDT
   // https://www.mexc.com/futures/SPY_USDT
   ['PYPLSTOCK', 'PYPL'], ['IWM', 'IWM'], ['SPY', 'SPY'],
+  // Trading Pair hyperlinks in the official Stocks listings (not ticker guesses).
+  // https://www.mexc.com/announcements/new-listings/stocks-52 and
+  // https://www.mexc.com/announcements/article/first-in-market-17827791539220
+  ['AASTOCK', 'AA'], ['AJGSTOCK', 'AJG'], ['ALLSTOCK', 'ALL'], ['ALNYSTOCK', 'ALNY'],
+  ['AMGNSTOCK', 'AMGN'], ['AON', 'AON'], ['APOSTOCK', 'APO'], ['ARTYSTOCK', 'ARTY'],
+  ['AUSTOCK', 'AU'], ['BMYSTOCK', 'BMY'], ['CAVASTOCK', 'CAVA'], ['CCJSTOCK', 'CCJ'],
+  ['CDESTOCK', 'CDE'], ['CHTRSTOCK', 'CHTR'], ['CHYMSTOCK', 'CHYM'], ['CLSTOCK', 'CL'],
+  ['CLXSTOCK', 'CLX'], ['CMISTOCK', 'CMI'], ['CRWDSTOCK', 'CRWD'], ['CTSHSTOCK', 'CTSH'],
+  ['CVNASTOCK', 'CVNA'], ['CVSSTOCK', 'CVS'], ['CVXSTOCK', 'CVX'], ['DASHSTOCK', 'DASH'],
+  ['DHISTOCK', 'DHI'], ['DIASTOCK', 'DIA'], ['DLRSTOCK', 'DLR'], ['DOCUSTOCK', 'DOCU'],
+  ['ENTGSTOCK', 'ENTG'], ['EOGSTOCK', 'EOG'], ['EQIXSTOCK', 'EQIX'], ['EWZS', 'EWZS'],
+  ['EXPESTOCK', 'EXPE'], ['FANGSTOCK', 'FANG'], ['FISVSTOCK', 'FISV'], ['FLNCSTOCK', 'FLNC'],
+  ['FNSTOCK', 'FN'], ['FRHCSTOCK', 'FRHC'], ['FSLRSTOCK', 'FSLR'], ['GDX', 'GDX'],
+  ['GFSSTOCK', 'GFS'], ['GLD', 'GLD'], ['GPNSTOCK', 'GPN'], ['HCASTOCK', 'HCA'],
+  ['HIMSSTOCK', 'HIMS'], ['HLTSTOCK', 'HLT'], ['HPESTOCK', 'HPE'], ['HTZSTOCK', 'HTZ'],
+  ['HUMSTOCK', 'HUM'], ['IBIT', 'IBIT'], ['ILMNSTOCK', 'ILMN'], ['INTUSTOCK', 'INTU'],
+  ['JBLSTOCK', 'JBL'], ['JMKESTOCK', 'JMKE'], ['JNJSTOCK', 'JNJ'], ['KKRSTOCK', 'KKR'],
+  ['KODSTOCK', 'KOD'], ['KORUSTOCK', 'KORU'], ['LHXSTOCK', 'LHX'], ['LSCCSTOCK', 'LSCC'],
+  ['MCHPSTOCK', 'MCHP'], ['MELISTOCK', 'MELI'], ['MTSISTOCK', 'MTSI'], ['NEESTOCK', 'NEE'],
+  ['NETSTOCK', 'NET'], ['NTRASTOCK', 'NTRA'], ['NVOSTOCK', 'NVO'], ['NXPISTOCK', 'NXPI'],
+  ['PANWSTOCK', 'PANW'], ['PAYCSTOCK', 'PAYC'], ['PCVXSTOCK', 'PCVX'], ['PFESTOCK', 'PFE'],
+  ['PGRSTOCK', 'PGR'], ['PSTOCK', 'P'], ['RBLXSTOCK', 'RBLX'], ['REGNSTOCK', 'REGN'],
+  ['RKTSTOCK', 'RKT'], ['ROSTSTOCK', 'ROST'], ['SCHWSTOCK', 'SCHW'], ['SLSSTOCK', 'SLS'],
+  ['SNOWSTOCK', 'SNOW'], ['SPCXSTOCK', 'SPCX'], ['SPGISTOCK', 'SPGI'], ['TJXSTOCK', 'TJX'],
+  ['TLNSTOCK', 'TLN'], ['TLT', 'TLT'], ['TMOSTOCK', 'TMO'], ['UALSTOCK', 'UAL'],
+  ['USDESTOCK', 'USDE'], ['VICRSTOCK', 'VICR'], ['VIKSTOCK', 'VIK'], ['VKTXSTOCK', 'VKTX'],
+  ['VRSKSTOCK', 'VRSK'], ['VRTSTOCK', 'VRT'], ['WATSTOCK', 'WAT'], ['WENSTOCK', 'WEN'],
+  ['WPMSTOCK', 'WPM'], ['XLF', 'XLF'], ['XPSTOCK', 'XP'], ['XYZSTOCK', 'XYZ'],
+  // TWSE/TPEx primary shares named in the MEXC listings (not US ADR substitutes).
+  // https://www.mexc.com/announcements/article/first-in-market-17827791538885
+  // https://www.mexc.com/announcements/article/first-in-market-17827791538949
+  // TWSE company profiles https://www.twse.com.tw/pdf/en/{code}_en.pdf;
+  // Taiwan Union Technology (6274) is a TPEx listing, not TWSE.
+  ['KINSUSSTOCK', '3189.TW'], ['YAGEOSTOCK', '2327.TW'], ['NANYAPLSTSTOCK', '1303.TW'],
+  ['NANYAPCBSTOCK', '8046.TW'], ['ZHENDINGSTOCK', '4958.TW'], ['AVCSTOCK', '3017.TW'],
+  ['INNOLUXSTOCK', '3481.TW'], ['GOLDCIRSTOCK', '2368.TW'], ['TUCSTOCK', '6274.TWO'],
 ]);
 
 export function mexcUnderlying(market: 'spot' | 'futures', pair: string): string | null {
