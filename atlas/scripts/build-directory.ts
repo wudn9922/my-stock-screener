@@ -20,6 +20,7 @@ import {
   buildDirectoryDocument,
   directoryItemsFromDocument,
   parseIsinHtml,
+  sourceMinimum,
   taiwanItemsFromCatalog,
   taiwanItemsFromIsin,
   taiwanItemsFromIssuerList,
@@ -44,14 +45,17 @@ type Market = 'TWSE' | 'TPEx' | 'US' | 'US Nasdaq' | 'US NYSE/other';
 interface Attempt {
   source: string;
   load: () => Promise<DirectoryItem[]>;
+  /** The previous directory itself: only the absolute floor applies. */
+  previous?: true;
 }
 
-async function firstGood(market: Market, attempts: Attempt[], minimum: number, warnings: string[]) {
+async function firstGood(market: Market, attempts: Attempt[], minimum: number, warnings: string[], previousCount = 0) {
   for (const attempt of attempts) {
+    const required = attempt.previous ? minimum : sourceMinimum(minimum, previousCount);
     try {
       const items = await attempt.load();
-      if (items.length >= minimum) return { items, source: attempt.source };
-      warnings.push(`${market}: ${attempt.source} returned only ${items.length} rows`);
+      if (items.length >= required) return { items, source: attempt.source };
+      warnings.push(`${market}: ${attempt.source} returned only ${items.length} rows (needs ${required})`);
     } catch (error) {
       warnings.push(`${market}: ${attempt.source} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -64,6 +68,7 @@ async function buildDirectory(fetcher: SourceFetcher, previous: unknown, catalog
   const warnings: string[] = [];
   const previousItems = directoryItemsFromDocument(previous);
   const fromPrevious = (filter: (item: DirectoryItem) => boolean) => async () => previousItems.filter(filter);
+  const previousCount = (filter: (item: DirectoryItem) => boolean) => previousItems.filter(filter).length;
   const isin = (mode: 2 | 4, exchange: 'TWSE' | 'TPEx'): Attempt => ({
     source: `https://isin.twse.com.tw/isin/C_public.jsp?strMode=${mode}`,
     load: async () => {
@@ -85,15 +90,15 @@ async function buildDirectory(fetcher: SourceFetcher, previous: unknown, catalog
   const twse = await firstGood('TWSE', [
     isin(2, 'TWSE'),
     issuers('https://openapi.twse.com.tw/v1/opendata/t187ap03_L', 't187ap03_L.json', 'TWSE'),
-    { source: 'previous directory', load: fromPrevious((item) => item[2] === 'TWSE') },
+    { source: 'previous directory', load: fromPrevious((item) => item[2] === 'TWSE'), previous: true },
     { source: 'public/symbols/taiwan.json', load: async () => taiwanItemsFromCatalog(catalog, 'TWSE') },
-  ], minimum.TWSE, warnings);
+  ], minimum.TWSE, warnings, previousCount((item) => item[2] === 'TWSE'));
   const tpex = await firstGood('TPEx', [
     isin(4, 'TPEx'),
     issuers('https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O', 'mopsfin_t187ap03_O.json', 'TPEx'),
-    { source: 'previous directory', load: fromPrevious((item) => item[2] === 'TPEx') },
+    { source: 'previous directory', load: fromPrevious((item) => item[2] === 'TPEx'), previous: true },
     { source: 'public/symbols/taiwan.json', load: async () => taiwanItemsFromCatalog(catalog, 'TPEx') },
-  ], minimum.TPEx, warnings);
+  ], minimum.TPEx, warnings, previousCount((item) => item[2] === 'TPEx'));
   // Each NasdaqTrader file is checked on its own: Nasdaq alone exceeds the US total, so a missing
   // otherlisted.txt once published a directory without any NYSE / NYSE American / Arca listing.
   const usFile = (name: 'nasdaqlisted' | 'otherlisted', parse: (text: string) => DirectoryItem[]): Attempt => ({
@@ -103,12 +108,12 @@ async function buildDirectory(fetcher: SourceFetcher, previous: unknown, catalog
   const isUs = (item: DirectoryItem) => item[2] !== 'TWSE' && item[2] !== 'TPEx';
   const nasdaq = await firstGood('US Nasdaq', [
     usFile('nasdaqlisted', usItemsFromNasdaqListed),
-    { source: 'previous directory', load: fromPrevious((item) => item[2] === 'NASDAQ') },
-  ], minimum.NASDAQ, warnings);
+    { source: 'previous directory', load: fromPrevious((item) => item[2] === 'NASDAQ'), previous: true },
+  ], minimum.NASDAQ, warnings, previousCount((item) => item[2] === 'NASDAQ'));
   const other = await firstGood('US NYSE/other', [
     usFile('otherlisted', usItemsFromOtherListed),
-    { source: 'previous directory', load: fromPrevious((item) => isUs(item) && item[2] !== 'NASDAQ') },
-  ], minimum.OTHER, warnings);
+    { source: 'previous directory', load: fromPrevious((item) => isUs(item) && item[2] !== 'NASDAQ'), previous: true },
+  ], minimum.OTHER, warnings, previousCount((item) => isUs(item) && item[2] !== 'NASDAQ'));
   const usItems = [...nasdaq.items, ...other.items];
   // Never publish half of the US market: the step fails and the deployed directory stays.
   if (!nasdaq.items.length || !other.items.length || usItems.length < minimum.US)
