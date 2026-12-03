@@ -1,0 +1,110 @@
+"""Exercise Atlas drawing extraction, persisted confirmation, and both delivery paths."""
+import unittest
+from datetime import datetime
+from unittest.mock import patch
+
+from breakout_alert import drawing_alerts as da
+from breakout_alert.trend_levels import project_trend
+from test_drawing_alerts import FakeNotifier, FakeStore, decision, horizontal, quote
+
+
+def dt(value):
+    return datetime.fromisoformat(value)
+
+
+def stamp(value):
+    return dt(value).timestamp()
+
+
+def drawing(kind, t0, p0, t1, p1, tf="1D", span=1):
+    return {
+        **horizontal(kind, p0, timeframe=tf),
+        "type": kind,
+        "points": [
+            {"price": p0, "time": stamp(t0), "logical": 24, "timeframe": tf},
+            {"price": p1, "time": stamp(t1), "logical": 24 + span, "timeframe": tf},
+        ],
+    }
+
+
+class RecordingNotifier(FakeNotifier):
+    def __init__(self):
+        super().__init__()
+        self.pushes = []
+
+    def push_drawing_alert(self, **payload):
+        self.pushes.append(payload)
+
+
+class DrawingProjectionTest(unittest.TestCase):
+    fri = "2026-11-27T01:00:00+00:00"
+    mon = "2026-11-30T01:00:00+00:00"
+    tue = "2026-12-01T01:00:00+00:00"
+    wed = "2026-12-02T01:00:00+00:00"
+    thu = "2026-12-03T01:00:00+00:00"
+
+    def setUp(self):
+        self.notifier = RecordingNotifier()
+        self.store = FakeStore()
+
+    def step(self, d, price, when, valid_stamp=True):
+        now = dt(when)
+        q = quote(price)
+        q.quoted_at = when if valid_stamp else None
+        wl = da.build_watchlist([{"ticker": "2330.TW", "drawings": [d]}], now.timestamp())
+        return da.DrawingAlertEngine(self.store, self.notifier).process(
+            watchlist=wl, quotes={"2330.TW": q},
+            due_decisions={"TW": decision(now.date().isoformat())}, now=now,
+        )
+
+    def test_box_top_and_bottom_deliver_correct_levels_and_chart(self):
+        d = drawing("rectangle", self.fri, 100, self.mon, 110)
+        for price, when in [(105, self.mon), (112, "2026-11-30T01:05:00+00:00"),
+                            (113, "2026-11-30T01:10:00+00:00"),
+                            (105, self.tue), (105, "2026-12-01T01:02:00+00:00"),
+                            (99, "2026-12-01T01:05:00+00:00"),
+                            (98, "2026-12-01T01:10:00+00:00")]:
+            self.step(d, price, when)
+        alerts = [(p["label"], p["level"], p["direction"]) for p in self.notifier.pushes]
+        self.assertIn(("箱頂", 110, da.DIRECTION_UP), alerts)
+        self.assertIn(("箱底", 100, da.DIRECTION_DOWN), alerts)
+        self.assertTrue(any("向上突破 箱頂" in m and "2330.TW" in m for m in self.notifier.messages))
+
+    def test_dynamic_levels_confirm_across_a_friday_monday_bar_gap(self):
+        bars = tuple(stamp(t) for t in (self.fri, self.mon, self.tue, self.wed, self.thu))
+        d = drawing("trend", self.fri, 100, self.mon, 110)
+        with patch("breakout_alert.trend_levels.market_bars", return_value=(bars, {})):
+            self.assertEqual(self.step(d, 108, self.mon)["baseline"], 1)
+            self.assertEqual(self.step(d, 122, self.tue)["pending"], 1)
+            self.assertEqual(self.step(d, 122, "2026-12-01T01:02:00+00:00", False)["skipped"], 1)
+            self.assertEqual(self.step(d, 122, "2026-12-01T01:05:00+00:00")["pending"], 1)
+            self.assertEqual(self.step(d, 123, "2026-12-01T01:10:00+00:00")["alert_sent"], 1)
+            d["points"][0]["price"] = 102
+            self.assertEqual(self.step(d, 142, self.thu)["baseline"], 1)
+        self.assertEqual(len(self.notifier.pushes), 1)
+        self.assertEqual(self.notifier.pushes[0]["level"], 120)
+        self.assertEqual(self.notifier.pushes[0]["direction"], da.DIRECTION_UP)
+
+    def test_intra_session_bucket_movement_is_not_an_edit(self):
+        opens = [stamp(f"2026-11-30T01:{m:02}:00+00:00") for m in (0, 5, 10, 15, 20, 25)]
+        d = drawing("trend", self.mon, 110, "2026-11-30T01:05:00+00:00", 105, "5m")
+        closes = {dt(self.mon).date(): stamp("2026-11-30T01:27:00+00:00")}
+        with patch("breakout_alert.trend_levels.market_bars", return_value=(opens, closes)):
+            self.assertEqual(self.step(d, 106, "2026-11-30T01:05:00+00:00")["baseline"], 1)
+            self.assertEqual(self.step(d, 96, "2026-11-30T01:10:00+00:00")["pending"], 1)
+            self.assertEqual(self.step(d, 91, "2026-11-30T01:15:00+00:00")["alert_sent"], 1)
+            self.assertEqual(self.step(d, 88, "2026-11-30T01:28:00+00:00")["skipped"], 1)
+        self.assertEqual(self.notifier.pushes[0]["level"], 95)
+        self.assertEqual(self.notifier.pushes[0]["direction"], da.DIRECTION_DOWN)
+
+    def test_week_month_and_unknown_chart_grid(self):
+        for tf, start, end, current in [
+            ("1W", "2026-11-16", "2026-11-23", "2026-11-30"),
+            ("1M", "2026-10-01", "2026-11-01", "2026-12-01"),
+        ]:
+            geometry = (stamp(start + "T00:00:00+00:00"), 100,
+                        stamp(end + "T00:00:00+00:00"), 110, 1)
+            at = current + "T17:23:00+00:00"
+            self.assertEqual(project_trend(geometry, "US", tf, at), 120)
+            self.assertIsNone(project_trend((*geometry[:-1], 2), "US", tf, at))
+        self.assertIsNone(project_trend(geometry, "US", tf, "not-a-quote"))
