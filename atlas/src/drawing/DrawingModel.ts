@@ -40,6 +40,8 @@ export interface DrawingProjection {
   width(): number;
   height(): number;
   logicalAt?(anchor: Anchor): number;
+  /** Explicit quote/unit for non-equity charts. Not part of the saved drawing. */
+  formatPrice?: (price: number) => string;
   strokeWidth?(style: DrawingStyle, referencePrice: number): number;
 }
 export function drawingVisible(d: Drawing, symbol: string, timeframe: Timeframe): boolean {

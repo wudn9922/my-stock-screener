@@ -8,6 +8,7 @@ export class ChartTransform implements DrawingProjection {
     readonly series: ISeriesApi<'Candlestick'>,
     public mapper: TimeMapper,
     private atr: number | null = null,
+    readonly formatPrice?: (price: number) => string,
   ) {}
   strokeWidth(style: DrawingStyle, referencePrice: number): number {
     return resolveStrokeWidth(
