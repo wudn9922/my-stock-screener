@@ -42,6 +42,7 @@ import {
 import {
   accelCoverage,
   activeChips,
+  ambushLiquidityUnavailable,
   applyFilters,
   filterAvailability,
   growthQualityAvailability,
@@ -443,29 +444,39 @@ function useGrowth(wanted: boolean, market: 'TW' | 'US', attempt = 0) {
 }
 
 /** Load the entire source group, never just the virtualized rows or another market's figures. */
-function useScreenerPe(wanted: boolean, market: 'TW' | 'US', items: readonly GroupItem[]) {
-  const [loaded, setLoaded] = useState<{ market: 'TW' | 'US'; items: readonly GroupItem[]; data: ScreenerPeFigures | null }>();
+function useScreenerPe(wanted: boolean, market: 'TW' | 'US', items: readonly GroupItem[], attempt: number) {
+  const [loaded, setLoaded] = useState<{ market: 'TW' | 'US'; items: readonly GroupItem[]; attempt: number; data: ScreenerPeFigures | null }>();
   useEffect(() => {
-    if (!wanted) return;
+    if (!wanted) {
+      // Keep usable figures for row display; a failed request must not masquerade as a fresh load.
+      setLoaded(previous => previous?.data === null ? undefined : previous);
+      return;
+    }
     let live = true;
-    void getScreenerPeFigures(items, market).then(data => {
-      if (live) setLoaded({ market, items, data });
-    }).catch(() => { if (live) setLoaded({ market, items, data: null }); });
+    void getScreenerPeFigures(items, market, undefined, attempt > 0).then(data => {
+      if (live) setLoaded({ market, items, attempt, data });
+    }).catch(() => { if (live) setLoaded({ market, items, attempt, data: null }); });
     return () => { live = false; };
-  }, [wanted, market, items]);
-  return loaded?.market === market && loaded.items === items ? loaded.data : undefined;
+  }, [wanted, market, items, attempt]);
+  return loaded?.market === market && loaded.items === items && loaded.attempt === attempt ? loaded.data : undefined;
 }
 
 /** The market's P/E river percentiles (one small file); undefined while loading, null when unavailable. */
-function useScreenerPeRiver(wanted: boolean, market: 'TW' | 'US') {
-  const [loaded, setLoaded] = useState<{ market: 'TW' | 'US'; data: PeRiverFile | null }>();
+function useScreenerPeRiver(wanted: boolean, market: 'TW' | 'US', attempt: number) {
+  const [loaded, setLoaded] = useState<{ market: 'TW' | 'US'; attempt: number; data: PeRiverFile | null }>();
   useEffect(() => {
-    if (!wanted) return;
+    if (!wanted) {
+      // Keep usable figures for row display; a failed request must not masquerade as a fresh load.
+      setLoaded(previous => previous?.data === null ? undefined : previous);
+      return;
+    }
     let live = true;
-    void loadPeRiverFile(market).then(data => { if (live) setLoaded({ market, data }); });
+    void loadPeRiverFile(market).then(data => {
+      if (live) setLoaded({ market, attempt, data });
+    }).catch(() => { if (live) setLoaded({ market, attempt, data: null }); });
     return () => { live = false; };
-  }, [wanted, market]);
-  return loaded?.market === market ? loaded.data : undefined;
+  }, [wanted, market, attempt]);
+  return loaded?.market === market && loaded.attempt === attempt ? loaded.data : undefined;
 }
 
 function ScreenerView({
@@ -544,9 +555,13 @@ function ScreenerView({
   const wantGrowth = needsGrowth(filters) || activeSort === 'eps' || (sheetOpen && draftNeedsGrowth);
   const [growthAttempt, setGrowthAttempt] = useState(0);
   const { growth, loading: growthLoading } = useGrowth(wantGrowth, market, growthAttempt);
-  const peFigures = useScreenerPe(!!filters.pe || sheetOpen, market, groupItems);
+  const [peAttempt, setPeAttempt] = useState(0);
+  const [peRiverAttempt, setPeRiverAttempt] = useState(0);
+  const peFigures = useScreenerPe(!!filters.pe || sheetOpen, market, groupItems, peAttempt);
   const observationDate = sourceMarketData?.asOf;
-  const peRiver = useScreenerPeRiver(!!filters.per || sheetOpen, market);
+  const peRiver = useScreenerPeRiver(!!filters.per || sheetOpen, market, peRiverAttempt);
+  const retryPe = () => setPeAttempt(attempt => attempt + 1);
+  const retryPeRiver = () => setPeRiverAttempt(attempt => attempt + 1);
   const [monthlyRevenueAttempt, setMonthlyRevenueAttempt] = useState(0);
   const monthlyRevenue = useMonthlyRevenue(market === 'TW' && (sheetOpen || needsMonthlyRevenue(filters)), monthlyRevenueAttempt);
   // Source-wide loading/failure is not a per-stock missing value: no result can be verified yet.
@@ -581,7 +596,20 @@ function ScreenerView({
       chip.id !== 'turn' && GROWTH_SOURCE_KEYS.some(key => key === chip.key) && !!chip.unavailable)),
   [growth, availability, market, hasFixedMAs]);
   const growthBlocked = growthUnavailableFor(filters);
-  const resultsBlocked = monthlyRevenueBlocked || growthBlocked;
+  // A source-wide failure is not a verified empty list. Use the same gate for the
+  // applied conditions and the filter editor's draft, without changing individual P/E rules.
+  const valuationStatusFor = useCallback((state: FilterState): string | null => {
+    if (state.pe && peFigures === undefined) return '本益比載入中…';
+    if (state.pe && peFigures === null) return '本益比資料無法取得';
+    if (state.per && peRiver === undefined) return '河流分位載入中…';
+    if (state.per && peRiver === null) return '河流分位資料無法取得';
+    // Preserve the existing group-wide river availability/baseline restriction.
+    if (state.per && availability.per) return '河流分位缺少比較資料';
+    return null;
+  }, [peFigures, peRiver, availability.per]);
+  const valuationStatus = valuationStatusFor(filters);
+  const ambushUnavailable = ambushLiquidityUnavailable(filters, market, availability);
+  const resultsBlocked = monthlyRevenueBlocked || growthBlocked || valuationStatus !== null || ambushUnavailable !== null;
   useEffect(() => {
     if (resultsBlocked) setCharts(false);
   }, [resultsBlocked]);
@@ -595,10 +623,10 @@ function ScreenerView({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      growthUnavailableFor(draft)
+      growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [market, monthlyRevenue, growthUnavailableFor, viewItems, context, query],
+    [market, monthlyRevenue, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({
@@ -686,6 +714,9 @@ function ScreenerView({
   for (const key of MARKETS) if (universeData?.markets[key]) universeCounts[key] = universeData.markets[key]!.items.length;
   const universePending = !!sourceMarket && !sourceMarketData;
   const groupPending = universePending || (isTrending && !trendingData);
+  // A modal draft is not the applied list. Do not allow actions (including an
+  // already-open save form) behind the editor, even before its source has resolved.
+  const actionsBlocked = groupPending || resultsBlocked || sheetOpen;
   const appliedCount = chips.filter((chip) => !chip.unavailable).length;
   const monthlyRevenueStatus = monthlyRevenueBlocked
     ? (monthlyRevenue === undefined ? '月營收資料載入中…' : '月營收資料無法取得')
@@ -706,13 +737,13 @@ function ScreenerView({
   };
   // The list actions (存成自選清單, 匯出 CSV, 連續看圖) sit in a toolbar row on wide screens and in the dock on phones and tablets.
   const toggleSaving = () => {
-    if (resultsBlocked) return;
+    if (actionsBlocked) return;
     setSavingList((previous) => !previous);
     setListName(group.name);
   };
   // Public market rows exactly as listed (filters, search and sort applied); nothing personal.
   const exportCsv = () => {
-    if (resultsBlocked) return;
+    if (actionsBlocked) return;
     const url = URL.createObjectURL(new Blob([screenerCsv(items)], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -721,10 +752,10 @@ function ScreenerView({
     URL.revokeObjectURL(url);
   };
   const csvTitle = '下載目前列表（已套用篩選與排序）';
-  const showChartToggle = !groupPending && !resultsBlocked && (items.length > 0 || charts);
-  const saveForm = savingList && !resultsBlocked && <form className="save-watchlist" onSubmit={(event) => {
+  const showChartToggle = !actionsBlocked && (items.length > 0 || charts);
+  const saveForm = savingList && !actionsBlocked && <form className="save-watchlist" onSubmit={(event) => {
     event.preventDefault();
-    if (resultsBlocked) return;
+    if (actionsBlocked) return;
     try {
       const list = createWatchlist({ name: listName, market, group: group.key, filters: serializeFilters(filters), maList: group.maList.length ? group.maList.slice(0, 4) : [20, 50, 200],
         ...(isTrending ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
@@ -800,12 +831,12 @@ function ScreenerView({
             ))}
           </select>
         </label>
-        <span className="result-count">{monthlyRevenueStatus ?? growthStatus ?? (filters.pe && peFigures === undefined ? '本益比載入中…' : filters.pe && peFigures === null ? '本益比資料無法取得' : filters.per && peRiver === undefined ? '河流分位載入中…' : filters.per && peRiver === null ? '河流分位資料無法取得' : resultCountText(items, viewItems.length, activeView, hasUnmatched))}</span>
+        <span className="result-count">{monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? ambushUnavailable ?? resultCountText(items, viewItems.length, activeView, hasUnmatched)}</span>
       </div>
       {!compact && <div className="save-watchlist">
-        <button type="button" className="ghost-button" disabled={groupPending || resultsBlocked} onClick={toggleSaving}>存成自選清單</button>
+        <button type="button" className="ghost-button" disabled={actionsBlocked} onClick={toggleSaving}>存成自選清單</button>
         <button type="button" className="text-button" onClick={() => navigate({ page: 'watchlist' })}>開啟自選清單</button>
-        <button type="button" className="text-button" disabled={groupPending || resultsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>匯出 CSV</button>
+        <button type="button" className="text-button" disabled={actionsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>匯出 CSV</button>
         {saveForm}
         {saveError && <span role="alert">{saveError}</span>}
       </div>}
@@ -836,7 +867,7 @@ function ScreenerView({
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
           <span className="active-filters-count" aria-live="polite">
-            {resultsBlocked ? (monthlyRevenueBlocked ? '月營收條件尚未驗證' : '財報成長條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
+            {resultsBlocked ? (monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : ambushUnavailable ? '潛伏流動性條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
               ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非營收達標）</>
               : growthKeepMissing
                 ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非全數有數值達標）</>
@@ -847,7 +878,8 @@ function ScreenerView({
               key={chip.id}
               type="button"
               className={`filter-chip ${chip.unavailable ? 'unavailable' : ''}`}
-              title={chip.unavailable ?? '移除這個條件'}
+              title={chip.unavailable ?? chip.detail ?? '移除這個條件'}
+              aria-description={chip.unavailable ? undefined : chip.detail}
               aria-label={`移除條件：${chip.label}${chip.unavailable ? `（未套用：${chip.unavailable}）` : ''}`}
               onClick={() => setFilters(removeFilter(filters, chip.id as ChipId))}
             >
@@ -909,7 +941,7 @@ function ScreenerView({
         </button>
       )}
       {!compact && showChartToggle && <button type="button" className="ghost-button screener-chart-toggle"
-        aria-pressed={charts} onClick={() => setCharts(value => !value)}>
+        aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
         {charts ? '返回股票清單' : `連續看全部股票圖表（${items.length} 檔）`}
       </button>}
       {!charts && growth && pills.some(isGrowthPill) && (
@@ -957,11 +989,15 @@ function ScreenerView({
       ) : filters.pe && peFigures === undefined ? (
         <PageState kind="loading" title="載入本益比資料…" />
       ) : filters.pe && peFigures === null ? (
-        <PageState kind="error" title="本益比資料尚未產生或暫時無法取得" message="請稍後重試，或移除本益比條件；不會顯示未經篩選的結果。" />
+        <PageState kind="error" title="本益比資料尚未產生或暫時無法取得" message="請重新載入，或移除本益比條件；不會顯示未經篩選的結果。" onRetry={retryPe} />
       ) : filters.per && peRiver === undefined ? (
         <PageState kind="loading" title="載入本益比河流資料…" />
       ) : filters.per && peRiver === null ? (
-        <PageState kind="error" title="本益比河流資料尚未產生或暫時無法取得" message="請稍後重試，或移除河流分位條件；不會顯示未經篩選的結果。" />
+        <PageState kind="error" title="本益比河流資料尚未產生或暫時無法取得" message="請重新載入，或移除河流分位條件；不會顯示未經篩選的結果。" onRetry={retryPeRiver} />
+      ) : ambushUnavailable ? (
+        <PageState kind="error" title={ambushUnavailable} message="潛伏流動性條件尚未驗證；請移除條件或等資料更新。" />
+      ) : valuationStatus ? (
+        <PageState kind="error" title="這個群組的股票沒有可用的本益比河流" message="河流分位條件尚未驗證；請移除該條件。" />
       ) : charts && items.length > 0 ? (
         <div className="screener-charts">
           {chartParameters.error && <p role="status">{chartParameters.error}</p>}
@@ -1020,15 +1056,15 @@ function ScreenerView({
           {saveError && <span role="alert">{saveError}</span>}
           <div className="screener-dock-actions">
             {showChartToggle && (
-              <button type="button" className="screener-chart-toggle screener-dock-charts" aria-pressed={charts} onClick={() => setCharts(value => !value)}>
+              <button type="button" className="screener-chart-toggle screener-dock-charts" aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
                 {charts ? '返回股票清單' : `連續看圖 · ${items.length} 檔`}
               </button>
             )}
             {/* Reads 存成清單 like the reference; the accessible name stays 存成自選清單 as on wide screens. */}
-            <button type="button" className="screener-dock-save" aria-label="存成自選清單" disabled={groupPending || resultsBlocked} onClick={toggleSaving}>
+            <button type="button" className="screener-dock-save" aria-label="存成自選清單" disabled={actionsBlocked} onClick={toggleSaving}>
               存成清單
             </button>
-            <button type="button" className="screener-dock-csv" aria-label="匯出 CSV" disabled={groupPending || resultsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>
+            <button type="button" className="screener-dock-csv" aria-label="匯出 CSV" disabled={actionsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>
               CSV
             </button>
           </div>
@@ -1042,6 +1078,9 @@ function ScreenerView({
         value={filters}
         availability={availability}
         countFor={countFor}
+        valuationStatusFor={valuationStatusFor}
+        retryPe={peFigures === null ? retryPe : undefined}
+        retryPeRiver={peRiver === null ? retryPeRiver : undefined}
         growth={growth}
         growthLoading={growthLoading}
         monthlyRevenueNotice={monthlyRevenueCoverageNotice(monthlyRevenue)}

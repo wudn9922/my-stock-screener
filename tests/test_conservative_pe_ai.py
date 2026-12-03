@@ -23,7 +23,7 @@ NEWS = [{"url": "https://news.google.com/rss/articles/a", "date": "2026-11-25", 
 SEGMENTS = dict(url="https://www.sec.gov/Archives/edgar/test.htm", date="2026-02-05",
                 periodEnd="2025-12-31", facts={"Segment operating income": 0.4})
 ANSWER = dict(concern="風險", evidence="假設", affectedEarningsRatio=0.3, confidence="high",
-              news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence="Segment operating income")
+              news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence="Segment operating income", riskEvidence=None)
 PUBLIC = dict(symbol="TEST", market="US", companyName="Test Inc.", baseline=BASELINE)
 
 
@@ -142,12 +142,12 @@ class ScenarioTests(unittest.TestCase):
             session = Mock()
             session.post.return_value = model_answer("gemini", raw)
             with self.assertRaises(m.Invalid):
-                self.provider(session).analyze(PUBLIC, NEWS, SEGMENTS)
+                self.provider(session, {"GEMINI_API_KEY": "fake"}).analyze(PUBLIC, NEWS, SEGMENTS)
             session.post.assert_called_once()
         session = Mock()
         session.post.return_value = response(payload={"candidates": [{"finishReason": "STOP",
             "content": {"parts": [{"text": "private reasoning", "thought": True}, {"text": json.dumps(ANSWER)}]}}]})
-        result = self.provider(session).analyze(PUBLIC, NEWS, SEGMENTS)
+        result = self.provider(session, {"GEMINI_API_KEY": "fake"}).analyze(PUBLIC, NEWS, SEGMENTS)
         self.assertEqual(result["affectedEarningsRatio"], 0.3)
         self.assertNotIn("private reasoning", json.dumps(result))
         self.assertEqual(session.post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"]["includeThoughts"], False)
@@ -187,7 +187,7 @@ class ScenarioTests(unittest.TestCase):
             next_day = NOW + dt.timedelta(days=1)
             self.assertEqual(m.budget_state(path, next_day)["used"], 0)
             state = m.empty_budget(NOW + dt.timedelta(hours=23))
-            row = m.load_providers()[0]
+            row = configured("gemini-hydrogen")[0]  # Pacific quota window
             m.reserve_provider(state, row, NOW + dt.timedelta(hours=23), "public", Mock())
             m.write_json(path, state)
             next_state = m.budget_state(path, next_day)
@@ -215,7 +215,7 @@ class ScenarioTests(unittest.TestCase):
             state["attempted"]["NEW"] = state["day"]
             state["used"] = 29
             self.assertEqual([p["symbol"] for p in m.plan_reports(selected, state, 30, output, NOW)], ["CHANGE"])
-            state["used"] = 30
+            state["used"] = m.DAILY_LIMIT
             self.assertEqual(m.plan_reports(selected, state, 100, output, NOW), [])
 
     def test_us_first_within_same_priority(self):
@@ -237,20 +237,18 @@ class ScenarioTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(m, "news_items", side_effect=[[], NEWS, NEWS, NEWS, NEWS]):
             output = Path(directory)
             counts = m.refresh_reports(chosen, output, state, Mock(), sec, providers, publish, current=lambda: NOW)
-            self.assertEqual(counts, dict(attempted=4, written=1, skipped=1, failed=2))
+            self.assertEqual(counts, dict(attempted=4, written=1, skipped=1, failed=2, upstream_failed=0))
             self.assertEqual([p.name for p in output.iterdir()], ["THIRD.json"])
             self.assertEqual(publish.call_count, 4)
             self.assertEqual(state["used"], 4)
-        self.assertTrue(m.exceeds_failure_threshold(counts))
+        self.assertFalse(m.exceeds_failure_threshold(counts))
+        self.assertTrue(m.exceeds_failure_threshold({"attempted": 5, "failed": 2}))
         self.assertFalse(m.exceeds_failure_threshold({"attempted": 10, "failed": 3}))
         self.assertTrue(m.exceeds_failure_threshold({"attempted": 10, "failed": 4}))
 
     def test_probe_uses_identical_prompt_and_no_publisher(self):
         session = Mock()
-        session.post.side_effect = [model_answer("gemini", json.dumps(ANSWER)),
-                                    model_answer("gemini", json.dumps(ANSWER)),
-                                    model_answer("groq", json.dumps(ANSWER)),
-                                    model_answer("groq", json.dumps(ANSWER))]
+        session.post.side_effect = [model_answer(row["type"], json.dumps(ANSWER)) for row in m.load_providers()]
         provider = self.provider(session)
         sec = Mock()
         sec.company_name.return_value = PUBLIC["companyName"]
@@ -339,7 +337,11 @@ class ScenarioTests(unittest.TestCase):
                     self.assertEqual(provider.failures, {key: {reason: attempts}})
                     self.assertEqual(session.post.call_count, attempts)
                     self.assertEqual(provider.retries.get(key, 0), attempts - 1)
-                    self.assertEqual(bool(provider.disabled), reason.startswith("http-") or reason in ("timeout", "connection"))
+                    self.assertEqual(bool(provider.disabled), reason == "http-429")
+                    if attempts == 3:
+                        self.assertEqual(provider.transient_streak[key], 1)
+                        self.assertEqual(provider.state["providers"][key], attempts)
+                        self.assertEqual(provider.cooling[key], provider.clock() + m.PROVIDER_COOLDOWN)
                     with TemporaryDirectory() as directory:
                         path = Path(directory) / "summary"
                         m.summary({"GITHUB_STEP_SUMMARY": str(path)}, content)
@@ -347,7 +349,7 @@ class ScenarioTests(unittest.TestCase):
                     for forbidden in (secret, private, prompt_marker, header_marker, "Authorization", "x-goog-api-key"):
                         self.assertNotIn(forbidden, saved)
 
-    def test_probe_disabled_cells_do_not_count_additional_requests(self):
+    def test_probe_cooling_cells_do_not_count_additional_requests(self):
         session = Mock()
         session.post.return_value = response(429)
         provider = self.provider(session, {"GROQ_API_KEY": "fake"})
@@ -355,7 +357,7 @@ class ScenarioTests(unittest.TestCase):
             content = m.probe({s: dict(PUBLIC, symbol=s) for s in ("AAA", "BBB")}, Mock(), Mock(), provider,
                               current=lambda: NOW)
         self.assertIn("| AAA | http-429 |", content)
-        self.assertIn("| BBB | disabled |", content)
+        self.assertIn("| BBB | cooling-down |", content)
         self.assertEqual(provider.failures, {"groq-qwen": {"http-429": 1}})
         session.post.assert_called_once()
 
@@ -382,6 +384,7 @@ class ScenarioTests(unittest.TestCase):
                   patch.object(m.requests, "Session", return_value=session),
                   patch.object(m, "Providers", return_value=provider),
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
+                  patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
                   patch.object(m, "evidence_for", return_value=(PUBLIC, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
@@ -403,7 +406,7 @@ class ScenarioTests(unittest.TestCase):
         def post(*args, **kwargs):
             self.assertEqual(publish.call_count, session.post.call_count)
             self.assertEqual(provider.state["providers"][key], session.post.call_count)
-            self.assertEqual(kwargs["timeout"], 90)
+            self.assertEqual(kwargs["timeout"], 60)
             return next(outcomes)
 
         session.post.side_effect = post
@@ -429,7 +432,9 @@ class ScenarioTests(unittest.TestCase):
                 content = m.probe({"TEST": PUBLIC}, Mock(), Mock(), provider, current=lambda: NOW)
             self.assertIn("| TEST | http-503 |", content)
             self.assertEqual([c.args[0] for c in provider.sleep.call_args_list], [0, 20, 40])
-            self.assertEqual(provider.disabled, {key})
+            self.assertNotIn(key, provider.disabled)
+            self.assertEqual(provider.transient_streak[key], 1)
+            self.assertEqual(provider.state["providers"][key], 3)
             self.assertEqual(provider.retries, {key: 2})
             self.assertEqual(session.post.call_count, 3)
 
@@ -454,18 +459,22 @@ class ScenarioTests(unittest.TestCase):
                 provider.deadline = m.MIN_REMAINING + 10
             else:
                 provider.rows[key] = dict(provider.rows[key], daily_limit=1)
-            session.post.return_value = response(503)
+                session.post.side_effect = [response(503), response(503), response(503)]
+            if limited == "deadline":
+                session.post.return_value = response(503)
             with self.assertRaisesRegex(m.ProviderTransient, "http-503"):
                 provider.call(key, "public")
-            session.post.assert_called_once()
-            publish.assert_called_once()
-            self.assertEqual(provider.used, {key: 1})
-            self.assertEqual(provider.retries, {})
+            attempts = 1
+            self.assertEqual(session.post.call_count, attempts)
+            self.assertEqual(publish.call_count, attempts)
+            self.assertEqual(provider.used, {key: attempts})
+            self.assertEqual(provider.retries.get(key, 0), attempts - 1)
+            self.assertEqual(provider.state["providers"][key], attempts)
             self.assertNotIn(key, provider.disabled)
 
     def test_timeout_config_and_reasoning_output(self):
         config = m.load_providers()
-        for row, timeout in zip(config, (90, 180, 180, 180)):
+        for row, timeout in zip(config, (180, 60, 180, 180)):
             session = Mock()
             raw = json.dumps(ANSWER)
             if row["type"] == "gemini":
@@ -508,9 +517,9 @@ class ScenarioTests(unittest.TestCase):
         # Force the TPM constraint to bind before the shared byte limit.
         tight = dict(row, max_output_tokens=6500)
         news = NEWS + [dict(NEWS[0], title="中" * 1000, url="https://example.com/extra")]
-        shared, _ = m.build_prompt(PUBLIC, news, SEGMENTS)
+        shared, _, _ = m.build_prompt(PUBLIC, news, SEGMENTS)
         self.assertGreater(m.request_tokens(tight, shared), m.GROQ_MINUTE_TOKENS)
-        prompt, sources = m.build_prompt(PUBLIC, news, SEGMENTS, tight)
+        prompt, sources, _ = m.build_prompt(PUBLIC, news, SEGMENTS, tight)
         self.assertEqual(sources, NEWS)
         self.assertLessEqual(m.request_tokens(tight, prompt), m.GROQ_MINUTE_TOKENS)
         session = Mock()
@@ -528,7 +537,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_config_validation_and_news_pacing(self):
         config = m.load_providers()
-        self.assertEqual([r["id"] for r in config], ["gemini-hydrogen", "groq-qwen", "cloudflare-qwen", "gemini-flash"])
+        self.assertEqual([r["id"] for r in config], ["groq-qwen", "gemini-hydrogen", "cloudflare-qwen", "gemini-flash"])
         with TemporaryDirectory() as directory:
             path = Path(directory) / "providers.json"
             m.write_json(path, [dict(config[0], base_url="https://unreviewed.example")])
@@ -612,7 +621,7 @@ class InputTests(unittest.TestCase):
             result = sec.segments(company, NOW.date())
             self.assertEqual(result["periodEnd"], "2025-09-27")
             self.assertEqual(result["facts"], SEGMENTS["facts"])
-            prompt, _ = m.build_prompt(company, NEWS, result)
+            prompt, _, _ = m.build_prompt(company, NEWS, result)
             self.assertIn("Segment operating income", prompt)
             self.assertIn(row["url"], prompt)
             self.assertEqual(sec.company_name(dict(company, companyName=None)), "Apple Inc.")
@@ -673,6 +682,32 @@ class InputTests(unittest.TestCase):
             self.assertEqual(m.segment_coverage(companies, m.SecSegments(path), NOW.date()),
                              "US stocks attempted with usable segment data: 1/2")
 
+    def test_cached_rollup_cannot_be_cited_or_selected_for_stress(self):
+        generic_rollup = "Reportable Segments Total: 120 USD operating income; consolidated operating income 100 USD"
+        child = "Service Center: 80 USD operating income; consolidated operating income 100 USD"
+        named_parent = "Total Optum: 50 USD operating income; consolidated operating income 100 USD"
+        composite = "Retail And Foodservice Combined: 110 USD pre-tax income; consolidated pre-tax income 100 USD"
+        other_child = "Retail Segment: 78 USD pre-tax income; consolidated pre-tax income 100 USD"
+        base = cached_row(facts={generic_rollup: 1, child: .8, named_parent: .5})
+        alt = cached_row(cik=57515, parser=2, metric="pre-tax-income", facts={},
+                         alternativeFacts={composite: 1, other_child: .78},
+                         accession="0000057515-25-000026",
+                         url="https://www.sec.gov/Archives/edgar/data/57515/000005751525000026/test.htm")
+        with TemporaryDirectory() as directory, patch.object(requests.Session, "get", side_effect=AssertionError("network")):
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"TEST": base, "ALT": alt, "ONLY": cached_row(facts={generic_rollup: 1})})
+            sec = m.SecSegments(path)
+            evidence = sec.segments(PUBLIC, NOW.date())
+            self.assertEqual(evidence["facts"], {child: .8, named_parent: .5})
+            self.assertEqual(sec.row(PUBLIC)["facts"], base["facts"])
+            self.assertEqual(sec.segments(dict(PUBLIC, symbol="ALT"), NOW.date())["facts"], {other_child: .78})
+            self.assertIsNone(sec.segments(dict(PUBLIC, symbol="ONLY"), NOW.date()))
+            with self.assertRaisesRegex(m.ProviderInvalid, "segment"):
+                m.validate_answer(json.dumps(dict(ANSWER, segmentEvidence=generic_rollup)), NEWS, evidence)
+            stress = m.stress_report({"TEST": PUBLIC}, sec, NOW)["rows"]["TEST"]
+            self.assertEqual(stress["segment"]["excerpt"], child)
+            self.assertAlmostEqual(stress["stressRatio"], .24)
+
 
 def cached_row(**changes):
     row = dict(cik=320193, name="Apple Inc.", accession="0000320193-25-000026",
@@ -711,12 +746,24 @@ class SegmentParserTests(unittest.TestCase):
                 f'{value}</ix:nonFraction>')
 
     @staticmethod
-    def parse(*parts):
+    def parse(*parts, cik=None):
         document = ('<html xmlns:test="https://example.com/xbrl">'
                     '<xbrli:unit id="u"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>'
                     '<xbrli:unit id="c"><xbrli:measure>test:segment</xbrli:measure></xbrli:unit>'
                     + "".join(parts) + "</html>")
-        return m.operating_segments(document.encode(), "2025-12-31", "USD")
+        return m.operating_segments(document.encode(), "2025-12-31", "USD", cik=cik)
+
+    def test_excludes_explicit_rollups_without_using_a_generic_total_or_ratio_heuristic(self):
+        c, f = self.context, self.fact
+        parts = [c("t"), c("a", "ReportableSegmentsTotal"), c("b", "TotalOptum"),
+                 c("c", "RetailAndFoodserviceCombined"), c("d", "RealDivision"),
+                 f("t", "100"), f("a", "170"), f("b", "50"), f("c", "75"), f("d", "120")]
+        def names(result):
+            return {text.split(":")[0]: ratio for text, ratio in result.facts.items()}
+        self.assertEqual(names(self.parse(*parts, cik=57515)), {"Total Optum": .5, "Real Division": 1.0})
+        self.assertEqual(names(self.parse(*parts, cik=123)),
+                         {"Total Optum": .5, "Retail And Foodservice Combined": .75, "Real Division": 1.0})
+        self.assertFalse(self.parse(c("t"), c("a", "ReportableSegments"), f("t", "100"), f("a", "100")).facts)
 
     def test_reason_codes(self):
         c, f = self.context, self.fact
@@ -831,7 +878,7 @@ class SegmentBuilderTests(unittest.TestCase):
             self.assertEqual(builder.refresh({"AAPL": dict(PUBLIC, symbol="AAPL")}, {"AAPL": 320193}, path, client, NOW), 0)
             self.assertEqual(client.get.call_count, 2)
             row = json.loads(path.read_text())["rows"]["AAPL"]
-            self.assertEqual((row["parser"], row["reason"]), (2, "no-segment-facts"))
+            self.assertEqual((row["parser"], row["reason"]), (m.SEGMENT_PARSER_VERSION, "no-segment-facts"))
 
     def test_new_accession_refreshes_and_block_keeps_old_and_completed_rows(self):
         builder = self.builder()

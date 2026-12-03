@@ -38,6 +38,7 @@ import { getChartStore, initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import { cloudSyncState, type CloudSyncState } from '../cloud/startDrawingSync';
 import { ChartEngine } from '../chart/ChartEngine';
+import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import { DemoProvider } from '../market-data/DemoProvider';
 import { YahooProvider } from '../market-data/YahooProvider';
 import { SnapshotProvider } from '../market-data/SnapshotProvider';
@@ -109,6 +110,7 @@ import { worldAssetFor } from '../market-data/worldAssets';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
+import '../ui/foreignFlow.css';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
 import { ListPicker } from '../ui/ListPicker';
@@ -116,6 +118,7 @@ import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
+const DailyForeignFlow = lazy(() => import('../ui/DailyForeignFlow'));
 const StockResearch = lazy(() => import('../ui/research/StockResearch'));
 const RelativeStrengthPanel = lazy(() => import('../ui/RelativeStrengthPanel').then(module => ({ default: module.RelativeStrengthPanel })));
 type DockTab = 'watchlist' | Panel;
@@ -343,6 +346,9 @@ export function App({
   // Views mount on first visit and then stay mounted (hidden), so their data loads once per symbol.
   const [visitedViews, setVisitedViews] = useState<ReadonlySet<StockView>>(() => new Set(['chart']));
   if (!visitedViews.has(stockView)) setVisitedViews(new Set([...visitedViews, stockView]));
+  // A Taiwan bar and its average can use different units, which are shown on each value.
+  const chartVolumeUnit = marketVolumeUnit(symbol);
+  const chartVolumeLabel = chartVolumeUnit === '張' ? '成交量' : `成交量（${chartVolumeUnit}）`;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -603,12 +609,13 @@ export function App({
   const liveKey = `${symbol}:${tf}:${providerId}`;
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
+  const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
   // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
-    state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol));
+    state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
   const sameTime = useMemo(() => volumeBars ? sameTimeVolume(volumeBars, symbol) : null, [volumeBars, symbol]);
-  const indexVolume = useMemo(() => tf === '1D' && result && isIndexSymbol(symbol)
-    ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol]);
+  const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
+    ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
   indexVolumeRef.current = indexVolume;
   const liveChart = state.ready && providerId === 'market' && !!result
@@ -1241,11 +1248,11 @@ export function App({
       onChange={(watchlist) => store.updateApp({ watchlist })}
     />
   );
-  const chartIndicators = [...activeIndicators].sort(
+  const chartIndicators = activeIndicators.filter((i) => !unverifiedChartVolume || i.type !== 'Volume').sort(
     (a, b) => Number(a.type === 'Volume') - Number(b.type === 'Volume'),
   );
   const showLegacyVolume =
-    legacyVolumeFor(symbol, s.preferences, tf) && !activeIndicators.some((i) => i.type === 'Volume');
+    !unverifiedChartVolume && legacyVolumeFor(symbol, s.preferences, tf) && !activeIndicators.some((i) => i.type === 'Volume');
   const changeTone = toneClass(headerQuote?.change);
   // The star opens 加入清單 and is filled when this symbol is in any list (favourites, watchlists or a group).
   const inAnyList = symbolInAnyList(symbol, { favorites: state.app.watchlist, watchlists: savedLists.lists, stocks: parameters.stocks });
@@ -1692,7 +1699,13 @@ export function App({
                 <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" />
                 <div className="indicator-chips" ref={legendRef}>
                   {/* First, so the narrow mobile legend row shows it without scrolling. */}
-                  {(showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
+                  {unverifiedChartVolume && (
+                    <div className="volume-readout-chip muted" data-testid="rut-volume-unverified"
+                      title="目前來源未能確認這是羅素 2000 專屬成交量；價格仍正常顯示，未用 ETF 或其他指數的量替代。">
+                      <span className="indicator-name">量能無法驗證</span>
+                    </div>
+                  )}
+                  {!unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
                     <SameTimeVolumeChip symbol={symbol} ratio={sameTime} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
@@ -1711,7 +1724,7 @@ export function App({
                       >
                         <span className="indicator-name" style={{ color: i.color }}>
                           {i.type === 'Volume'
-                            ? `成交量（${marketVolumeUnit(symbol)}）`
+                            ? chartVolumeLabel
                             : `${i.type} ${i.period}${repeatedPeriod ? ` ${i.source.toUpperCase()}` : ''}`}
                         </span>
                         <span className="indicator-value" data-indicator-value />
@@ -1726,7 +1739,7 @@ export function App({
                   })}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name">成交量（{marketVolumeUnit(symbol)}）</span>
+                      <span className="indicator-name">{chartVolumeLabel}</span>
                       <span className="indicator-value" data-volume-value />
                       <span className="indicator-average">
                         <span>MA20</span>
@@ -1743,6 +1756,20 @@ export function App({
                 <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"
                   data-testid="ma-return-readout" role="region" aria-label="均線穿越後收回距離明細"
                   tabIndex={0} aria-live="off" />
+              )}
+              {active && providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol) && (
+                <section aria-label="外資買賣超" className="foreign-flow">
+                  {symbol.endsWith('.TW') ? <>
+                    <span>上市外資買賣超 · 公開顯示授權待確認</span>
+                    <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
+                  </> : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
+                    : loadedContext.current === `${symbol}:${tf}:${providerId}` && result && engine.current
+                      ? <Suspense fallback={<span>載入外資買賣超…</span>}>
+                          <DailyForeignFlow key={symbol} symbol={symbol} bars={result.bars}
+                            chart={engine.current.chart} colors={colorConvention} />
+                        </Suspense>
+                      : <span>外資買賣超 · 等待日 K 線</span>}
+                </section>
               )}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
               {(loading || !state.ready) && (

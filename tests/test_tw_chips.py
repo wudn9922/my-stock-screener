@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import date, datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -577,6 +578,20 @@ class RunTests(unittest.TestCase):
             self.assertEqual(payload["sources"]["tdcc"]["status"], "stale")
             self.assertEqual(payload["stocks"]["2330.TW"]["holders"]["count"], 270100 * 20)
             self.assertEqual(payload["stocks"], json.loads(before)["stocks"])  # 失敗的來源保留舊欄位，狀態改標 stale
+
+    def test_rejected_output_with_old_file_keeps_it_and_exits_two(self):
+        with tempfile.TemporaryDirectory() as root:
+            make_site(root)
+            self.run_main(root, fixture_fetch())
+            path = os.path.join(root, "out", "tw-chips.json")
+            before = read_raw(path)
+            later = datetime(2025, 10, 20, 2, 0, tzinfo=timezone.utc)
+            with mock.patch.object(chips, "validate_payload", return_value=["只有 1 檔有資料"]):
+                code, out, summary = self.run_main(root, fixture_fetch(), now=later)
+            self.assertEqual(code, chips.REJECTED_EXIT)
+            self.assertEqual(read_raw(path), before)
+            self.assertIn("輸出驗證未通過", out)
+            self.assertIn("skipped", summary)
 
     def test_everything_failing_without_old_file_writes_nothing_and_exits_zero(self):
         with tempfile.TemporaryDirectory() as root:

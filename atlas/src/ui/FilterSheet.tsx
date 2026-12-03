@@ -6,6 +6,7 @@ import { formatDateTime, formatMarketVolume, marketVolumeUnit, marketVolumeValue
 import type { GrowthFile } from '../fundamentals/GrowthProvider';
 import {
   AMBUSH_MIN_VOLUME_TW,
+  AMBUSH_MIN_TURNOVER_US,
   AMBUSH_PRESET_LABEL,
   EMPTY_FILTERS,
   GROWTH_PRESETS,
@@ -62,6 +63,10 @@ export interface FilterSheetProps {
   availability: FilterAvailability;
   /** Rows the draft would show (group rows, text search included). */
   countFor: (state: FilterState) => number | null;
+  /** Unverified valuation draft: loading, source failure, or unavailable comparison data. */
+  valuationStatusFor: (state: FilterState) => string | null;
+  retryPe?: () => void;
+  retryPeRiver?: () => void;
   growth: GrowthFile | null | undefined;
   growthLoading: boolean;
   monthlyRevenueNotice?: string | null;
@@ -524,6 +529,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const count = useMemo(() => (open ? props.countFor(draft) : null), [open, draft, props.countFor]);
   if (!open) return null;
 
+  const valuationDraftStatus = props.valuationStatusFor(draft);
   const update = (patch: Partial<FilterState>) => setDraft((previous) => ({ ...previous, ...patch }));
   const volumeUnit = marketVolumeUnit(market);
   const volumeInvalid = volumeThresholdOf(volumeText, market) === undefined;
@@ -698,7 +704,8 @@ export function FilterSheet(props: FilterSheetProps) {
     );
   };
   // The preset needs the MA20 distance and slope; a group without them cannot show its result.
-  const presetBlocked = trendFlagUnavailable('near20', availability) ?? trendFlagUnavailable('slope', availability);
+  const presetBlocked = trendFlagUnavailable('near20', availability) ?? trendFlagUnavailable('slope', availability)
+    ?? (market === 'US' ? availability.amt : null);
   const draftChips = activeChips(draft, availability, market, props.hasFixedMAs);
   const revenueChips = draftChips.filter((chip) => chip.key === 'rev' || chip.key === 'revY');
   const revenueCount = revenueChips.length;
@@ -747,7 +754,7 @@ export function FilterSheet(props: FilterSheetProps) {
         </nav>
         {draftChips.length > 0 && <div className="fs-selection" aria-label="草稿條件">
           <span>已選 {draftChips.length} 項<span className="fs-and">全部滿足</span></span>
-          <div>{draftChips.map((chip) => <button key={chip.id} type="button" title={chip.unavailable ?? undefined} aria-label={`移除${chip.label}`} onClick={() => {
+          <div>{draftChips.map((chip) => <button key={chip.id} type="button" title={chip.unavailable ?? chip.detail} aria-description={chip.unavailable ? undefined : chip.detail} aria-label={`移除${chip.label}`} onClick={() => {
             const next = removeFilter(draft, chip.id);
             setDraft(next);
             if (chip.id === 'vol') setVolumeText('');
@@ -766,10 +773,10 @@ export function FilterSheet(props: FilterSheetProps) {
               </button>
             </div>
             <p className="fs-hint">
-              貼近MA20＋MA20上彎{market === 'TW' ? `＋20 日均量 ≥${formatMarketVolume(AMBUSH_MIN_VOLUME_TW, market)}` : ''}，依 RS 百分位由強到弱；會取代目前條件，各項之後可個別移除。
+              貼近MA20＋MA20上彎{market === 'TW' ? `＋20 日均量 ≥${formatMarketVolume(AMBUSH_MIN_VOLUME_TW, market)}` : `＋20 日均額 ≥${formatAmount(AMBUSH_MIN_TURNOVER_US, market)}`}，依 RS 百分位由強到弱；會取代目前條件，各項之後可個別移除。
             </p>
           </Section>
-          <Section title={`20 日平均成交量（${volumeUnit}）`} unavailable={availability.vol} hint="以含資料日在內、最近完整 20 個交易日的平均成交量篩選。台股以張顯示（1 張＝1,000 股），美股以股顯示；未滿 20 日不提供均量。留白或輸入 0 可取消門檻。">
+          <Section title={`20 日平均成交量（${volumeUnit}）`} unavailable={availability.vol} hint="以含資料日在內、最近完整 20 個交易日的平均成交量篩選。台股顯示整張（1 張＝1,000 股），不足一張顯示股數；自訂仍可輸入小數張數。美股以股顯示；未滿 20 日不提供均量。留白或輸入 0 可取消門檻。">
             <Choice
               label="平均成交量門檻"
               value={draft.vol}
@@ -957,7 +964,8 @@ export function FilterSheet(props: FilterSheetProps) {
 
           </div>
           <div hidden={category === 'technical'}>
-          <Section title="本益比" unavailable={availability.pe} hint="與清單本益比欄位相同，優先採用近四季 TTM；TTM 缺值且非虧損時，使用最近完整年度。虧損與缺少本益比的股票固定排除，不受成長條件的「資料不足時排除」開關影響。">
+          <Section title="本益比" notice={availability.pe} hint="與清單本益比欄位相同，優先採用近四季 TTM；TTM 缺值且非虧損時，使用最近完整年度。虧損與缺少本益比的股票固定排除，不受成長條件的「資料不足時排除」開關影響。">
+            {props.retryPe && <button type="button" className="text-button" onClick={props.retryPe}>重新載入</button>}
             <div className="fs-chips" role="group" aria-label="本益比上限">
               {[null, 10, 15, 20, 30].map(max => {
                 const active = max === null ? !draft.pe : draft.pe?.min === null && draft.pe.max === max;
@@ -976,7 +984,8 @@ export function FilterSheet(props: FilterSheetProps) {
             {peInvalid && <p id="fs-pe-error" className="fs-unavailable" role="alert">請輸入非負數（最多兩位小數），下限不可大於上限。</p>}
             <p className="fs-hint">上下限皆包含；留白表示不限。虧損或缺少本益比資料的股票不會入選。</p>
           </Section>
-          <Section title="本益比河流分位" unavailable={availability.per} hint="目前本益比在這檔股票自己歷史本益比中的百分位（0＝歷史最便宜，100＝最貴），與個股頁「本益比河流圖」的 P10／P30／P50／P70／P90 同一套算法。篩選資料以永久封存週線（2021 年起）每日計算；個股頁另併入較早的週線，分位可能略有差異。">
+          <Section title="本益比河流分位" notice={availability.per} hint="目前本益比在這檔股票自己歷史本益比中的百分位（0＝歷史最便宜，100＝最貴），與個股頁「本益比河流圖」的 P10／P30／P50／P70／P90 同一套算法。篩選資料以永久封存週線（2021 年起）每日計算；個股頁另併入較早的週線，分位可能略有差異。">
+            {props.retryPeRiver && <button type="button" className="text-button" onClick={props.retryPeRiver}>重新載入</button>}
             <div className="fs-chips" role="group" aria-label="本益比河流分位">
               {[null, ...PE_RIVER_PRESETS].map(preset => {
                 const range = preset?.range ?? null;
@@ -1157,11 +1166,13 @@ export function FilterSheet(props: FilterSheetProps) {
         </div>
         </div>
         <footer className="fs-foot">
-          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); }}>
+          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); setPerLower(''); setPerUpper(''); }}>
             重設
           </button>
-          <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || amountInvalid || peInvalid || perInvalid || (!!draft.pe && !!availability.pe) || (!!draft.per && !!availability.per)} onClick={() => props.onApply(draft)}>
-            {(wantsGrowth && (growth === undefined || growthLoading)) || (draft.pe && availability.pe) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
+          <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || amountInvalid || peInvalid || perInvalid || valuationDraftStatus !== null} onClick={() => {
+            if (!valuationDraftStatus) props.onApply(draft);
+          }}>
+            {valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
           </button>
         </footer>
       </div>

@@ -4,8 +4,8 @@ import type { UniverseMarketKey } from '../report/universe';
 import './breakouts.css';
 import './signal-outcomes.css';
 
-const TYPES = ['ambush-v1', 'daily-scan-v1'] as const;
-const NAMES = { 'ambush-v1': '全市場潛伏（Atlas 條件）', 'daily-scan-v1': '每日公開掃描清單' };
+const TYPES = ['ambush-v2', 'ambush-v1', 'daily-scan-v1'] as const;
+const NAMES = { 'ambush-v2': '全市場潛伏 v2（流動性門檻）', 'ambush-v1': '全市場潛伏 v1（歷史條件）', 'daily-scan-v1': '每日公開掃描清單' };
 const HORIZONS = ['1', '5', '20'] as const;
 const MONTHS = ['1', '3', '6'] as const;
 const pct = (value: number | null) => value === null ? '—' : `${value.toFixed(2)}%`;

@@ -43,6 +43,28 @@ class MaRecommendationsWorkflowTests(unittest.TestCase):
         self.assertEqual(STEPS["Commit and Push changes"]["if"],
                          "env.MA_TRIAL != 'true' && vars.GENERATED_BRANCH_MODE != '1'")
 
+    def test_backup_schedule_skips_when_the_month_already_succeeded(self):
+        self.assertEqual([c["cron"] for c in DOC["on"]["schedule"]], ["17 7 2 * *", "17 7 3 * *"])
+        self.assertIn("試跑", DOC["run-name"])
+        self.assertEqual(DOC["jobs"]["build"]["needs"], ["due"])
+        self.assertEqual(DOC["jobs"]["build"]["if"], "needs.due.outputs.run == 'true'")
+        self.assertEqual(DOC["jobs"]["due"]["permissions"], {"actions": "read"})
+        self.assertIn("due", DOC["jobs"]["notify-system-failure"]["needs"])
+        script = DOC["jobs"]["due"]["steps"][0]["run"]
+        for event, runs, expected in (("workflow_dispatch", "0", "true"), ("schedule", "1", "false"), ("schedule", "0", "true")):
+            with self.subTest(event=event, runs=runs), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "gh").write_text(f"#!/bin/sh\necho {runs}\n")
+                (root / "gh").chmod(0o755)
+                body = (script.replace("${{ github.event_name }}", event).replace("${{ github.repository }}", "o/r")
+                        .replace("${{ github.run_id }}", "1"))
+                output, summary = root / "out", root / "summary"
+                result = subprocess.run(["bash", "-e", "-c", body], capture_output=True, text=True,
+                                        env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}",
+                                             "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text().strip(), f"run={expected}")
+
     def test_trial_and_formal_commands_with_current_and_legacy_checkout(self):
         for modern, limit, prune in ((True, "2", "1"), (True, "2", "0"), (True, "", "1"),
                                      (True, "", "0"), (False, "2", "1"), (False, "", "0")):

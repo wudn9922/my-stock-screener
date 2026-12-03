@@ -164,9 +164,10 @@ export class ValuationProvider {
   }
 
   /** The raw market file (for diagnostics such as its `generatedAt`). */
-  loadFile(market: 'US' | 'TW'): Promise<ValuationFile | null> {
+  loadFile(market: 'US' | 'TW', retryFailed = false): Promise<ValuationFile | null> {
     const cached = this.files.get(market);
-    if (cached && this.now() - cached.at < (cached.failed ? RETRY_AFTER_FAILURE_MS : RELOAD_AFTER_MS)) return cached.promise;
+    // An explicit screener retry bypasses only a failed entry's cooldown, not an in-flight or valid file.
+    if (cached && !(retryFailed && cached.failed) && this.now() - cached.at < (cached.failed ? RETRY_AFTER_FAILURE_MS : RELOAD_AFTER_MS)) return cached.promise;
     const entry: FileEntry = { at: this.now(), failed: false, promise: Promise.resolve(null) };
     entry.promise = (async (): Promise<ValuationFile | null> => {
       try {

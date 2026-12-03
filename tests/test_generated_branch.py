@@ -219,6 +219,27 @@ class GeneratedStorageTests(unittest.TestCase):
         self.store.publish("status")
         self.assertNotIn(history, self.store.entries(self.remote("generated")))
 
+    def test_status_rollout_marker_and_v2_shard_are_restored_and_append_only(self):
+        marker = "docs/report/signal-ledger-meta/ambush-v2.json"
+        shard = "docs/report/signal-ledger/US-2026-12-01-ambush-v2.json"
+        records = {marker: b'{"US":"2026-12-01","TW":"2026-12-02"}', shard: b'{"rows":[]}'}
+        for path, payload in records.items():
+            self.write(path, payload)
+        self.store.publish("status")
+        stored = self.remote("generated")
+        self.assertEqual(self.remote("main"), self.base)
+        for path, payload in records.items():
+            self.assertEqual(self.git("show", stored + ":" + path).encode(), payload)
+            Path(path).unlink()
+        self.store.restore()
+        for path, payload in records.items():
+            self.assertEqual(Path(path).read_bytes(), payload)
+            Path(path).write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, "append-only"):
+                self.store.publish("status")
+            Path(path).write_bytes(payload)
+        self.assertEqual(self.remote("generated"), stored)
+
     def test_pr2_removes_only_outputs_and_new_csv_stays_on_main(self):
         # Simulate PR2: remove only moved paths from main, keep all old history.
         for path in self.store.entries(self.base):

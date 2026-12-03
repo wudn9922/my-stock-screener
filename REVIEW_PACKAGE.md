@@ -1,3 +1,7 @@
+Atlas K 線下方顯示上櫃外陸資（不含外資自營商）現股買賣超日柱，沿用既有單股研究資料。
+驗收重點為缺日與零、跨市場切換、同軸平移縮放、觸控及休眠恢復。上市 T86 公開重用授權待確認。
+獨立審查尚未記錄。
+
 PR3 adds admin-only lookup by email or account key and documents the deployment order.
 Review Edge and SQL authorization, search results and grant selection.
 Independent review has not been recorded.

@@ -1,5 +1,6 @@
 """Offline fixtures; no price download or production writes."""
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
@@ -42,18 +43,127 @@ class SignalOutcomesTests(unittest.TestCase):
             stamp = "2026-07-02"
             dump(history / "index.json", {"version": 1, "markets": {"TW": [], "US": [stamp]}})
             dump(history / f"US-{stamp}.json", snapshot(stamp))
-            self.assertEqual(so.capture(root), 2)
+            self.assertEqual(so.capture(root, now=datetime(2026, 7, 8, tzinfo=timezone.utc)), 2)
             before = {p.name: p.read_bytes() for p in ledger.iterdir()}
             self.assertEqual(so.load(ledger / f"US-{stamp}-ambush-v1.json")["rows"], [["AAPL", 100]])
             self.assertEqual(so.load(ledger / f"US-{stamp}-daily-scan-v1.json")["rows"], [["MSFT", 50]])
             dump(history / f"US-{stamp}.json", snapshot(stamp, 200))
-            self.assertEqual(so.capture(root), 0)
+            self.assertEqual(so.capture(root, now=datetime(2026, 7, 8, tzinfo=timezone.utc)), 0)
             self.assertEqual(before, {p.name: p.read_bytes() for p in ledger.iterdir()})
             later = "2026-07-06"
             dump(history / "index.json", {"version": 1, "markets": {"TW": [], "US": [stamp, later]}})
             dump(history / f"US-{later}.json", snapshot(later))
-            self.assertEqual(so.capture(root), 2)
+            self.assertEqual(so.capture(root, now=datetime(2026, 7, 8, tzinfo=timezone.utc)), 2)
             self.assertEqual(len(list(ledger.iterdir())), 4)
+
+    def test_us_ambush_v2_inclusive_dollar_turnover_v1_unchanged(self):
+        stamp = "2026-12-01"
+        doc = snapshot(stamp)
+        source = doc["universe"]
+        source["fields"] += ["turnover20", "volumeAvg20"]
+        source["markets"]["US"]["rows"] = [
+            ["EXACT", 100, stamp, -2, .01, 1_000_000, 100],
+            ["ABOVE", 100, stamp, 1, 1, 1_000_001, 100],
+            ["BELOW", 100, stamp, 0, 1, 999_999, 99_000_000],
+            ["UNKNOWN", 100, stamp, 0, 1, None, 99_000_000],
+            ["FLAT", 100, stamp, 0, 0, 9_000_000, 100],
+        ]
+        v1 = so.snapshot_cohorts(doc, "US", stamp)
+        v2 = so.snapshot_cohorts(doc, "US", stamp, ambush_type="ambush-v2")
+        self.assertEqual([s for s, _ in v1["ambush-v1"]], ["ABOVE", "BELOW", "EXACT", "UNKNOWN"])
+        self.assertEqual([s for s, _ in v2["ambush-v2"]], ["ABOVE", "EXACT"])
+        self.assertEqual(v1["daily-scan-v1"], v2["daily-scan-v1"])
+        with self.assertRaisesRegex(OutputRejected, "missing preset columns"):
+            so.snapshot_cohorts(snapshot(stamp), "US", stamp, ambush_type="ambush-v2")
+
+    def test_rollout_survives_lag_and_elapsed_days_and_keeps_v1_immutable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            report = root / "docs/report"
+            history, ledger = report / "screener-history", report / "signal-ledger"
+            def us(d):
+                value = snapshot(d)
+                value["universe"]["fields"].append("turnover20")
+                for row in value["universe"]["markets"]["US"]["rows"]:
+                    row.append(1_000_000)
+                dump(history / f"US-{d}.json", value)
+            def run(dates, now):
+                dump(history / "index.json", {"version": 1, "markets": {"TW": [], "US": dates}})
+                return so.capture(root, now=datetime.fromisoformat(now))
+            first = "2026-12-02T01:00:00+00:00"  # Still Dec 1 in New York.
+            old, launch, later = "2026-11-30", "2026-12-01", "2026-12-02"
+            us(old)
+            self.assertEqual(run([old], first), 2)
+            marker = report / "signal-ledger-meta/ambush-v2.json"
+            self.assertEqual(so.load(marker), {"TW": later, "US": launch})
+            before = {p.name: p.read_bytes() for p in ledger.iterdir()}
+            self.assertIn(f"US-{old}-ambush-v1.json", before)
+            us(launch); us(later)
+            # Late input received after both dates; use persisted launch, not today's date.
+            now = "2026-12-05T00:00:00+00:00"
+            self.assertEqual(run([old, launch, later], now), 4)
+            for d in [launch, later]:
+                self.assertEqual(so.load(ledger / f"US-{d}-ambush-v2.json")["rows"], [["AAPL", 100]])
+                self.assertFalse((ledger / f"US-{d}-ambush-v1.json").exists())
+            self.assertFalse((ledger / f"US-{old}-ambush-v2.json").exists())
+            self.assertEqual(before, {name: (ledger / name).read_bytes() for name in before})
+            self.assertEqual(run([old, launch, later], now), 0)
+            cohorts, files = so.read_ledger(ledger, {})
+            self.assertEqual(len(cohorts["US", "ambush-v1"]), 1)
+            self.assertEqual(len(cohorts["US", "ambush-v2"]), 2)
+            self.assertEqual(len(files), 6)
+            dump(marker, {"US": later, "TW": later})
+            with self.assertRaisesRegex(OutputRejected, "outside its rollout boundary"):
+                so.read_ledger(ledger, {})
+            dump(marker, {"US": launch})  # Never guess a missing market's cutover date.
+            with self.assertRaisesRegex(OutputRejected, "invalid v2 rollout marker"):
+                run([old, launch, later], now)
+            marker.unlink()
+            with self.assertRaisesRegex(OutputRejected, "outside its rollout boundary"):
+                so.read_ledger(ledger, {})
+            with self.assertRaisesRegex(OutputRejected, "missing rollout marker"):
+                run([old, launch, later], now)
+
+    def test_first_rollout_does_not_duplicate_already_captured_exchange_day(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            report = root / "docs/report"
+            history, ledger = report / "screener-history", report / "signal-ledger"
+            marker = report / "signal-ledger-meta/ambush-v2.json"
+            previous, release = "2026-12-01", "2026-12-02"
+            legacy = ledger / f"US-{previous}-ambush-v1.json"
+            dump(legacy, {"version": 1, "market": "US", "signalType": "ambush-v1",
+                          "triggerDate": previous, "rows": [["AAPL", 84]]})
+            before = legacy.read_bytes()
+
+            def write_index(*dates):
+                dump(history / "index.json", {"version": 1, "markets": {"TW": [], "US": list(dates)}})
+                for d in dates:
+                    value = snapshot(d)
+                    value["universe"]["fields"].append("turnover20")
+                    for row in value["universe"]["markets"]["US"]["rows"]:
+                        row.append(1_000_000)
+                    dump(history / f"US-{d}.json", value)
+
+            write_index(previous)
+            first = datetime.fromisoformat("2026-12-02T00:35:00+00:00")  # Dec 1 New York, Dec 2 Taipei.
+            self.assertEqual(so.capture(root, now=first), 1)  # Only the not-yet-captured daily scan.
+            self.assertEqual(so.load(marker), {"TW": release, "US": release})
+            self.assertFalse((ledger / f"US-{previous}-ambush-v2.json").exists())
+
+            write_index(previous, release)
+            self.assertEqual(so.capture(root, now=datetime(2026, 12, 3, tzinfo=timezone.utc)), 2)
+            self.assertEqual(legacy.read_bytes(), before)
+            self.assertFalse((ledger / f"US-{release}-ambush-v1.json").exists())
+            self.assertTrue((ledger / f"US-{release}-ambush-v2.json").exists())
+            self.assertEqual(len(so.read_ledger(ledger, {})[1]), 4)
+            dump(marker, {"US": previous, "TW": release})
+            # A corrupt rollout must never append a parallel record of an immutable v1 date.
+            with self.assertRaisesRegex(OutputRejected, "v1 shard overlaps the v2 rollout boundary"):
+                so.capture(root, now=first)
+            with self.assertRaisesRegex(OutputRejected, "v1 shard overlaps the v2 rollout boundary"):
+                so.read_ledger(ledger, {})
+            self.assertFalse((ledger / f"US-{previous}-ambush-v2.json").exists())
 
     def test_exact_exchange_sessions_split_adjustment_and_maturity(self):
         dates = sorted(so.exchange_sessions("us", "2026-07-02", "2026-09-01"))
@@ -150,12 +260,23 @@ class SignalOutcomesTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "archive gaps over 5%"):
                 so.build(root, archive)
             self.assertEqual(old, output.read_bytes())
-            # A systemic zero-volume anomaly also keeps the previous report.
+            # The steady level of thinly traded listings (here 3/22, between 5% and 15%)
+            # is reported with a warning and left out of outcomes; the report updates.
             dump(archive / so.LOG, {"version": 1, "quarantined": [], "events": []})
             msft.write_text(complete_msft)
             path = archive / "us/AAPL/2026.csv"
             path.write_text(zero.read_text())
-            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "zero-volume-only signals over 5%"):
+            with redirect_stdout(io.StringIO()) as stdout:
+                result = so.build(root, archive)
+            self.assertIn("3/22 signals unavailable: 0 missing or quarantined, 3 zero-volume only", stdout.getvalue())
+            self.assertIn("::warning::signal outcomes", stdout.getvalue())
+            window = result["markets"]["US"]["signals"]["ambush-v1"]["windows"]["3"]
+            self.assertEqual((window["samples"], window["unavailable"]), (19, 2))
+            old = output.read_bytes()
+            # A systemic zero-volume anomaly (over 15%) still keeps the previous report.
+            for symbol in ("S01", "S02", "S03"):
+                (archive / "us" / symbol / "2026.csv").write_text(zero.read_text())
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "zero-volume-only signals over 15%"):
                 so.build(root, archive)
             self.assertEqual(old, output.read_bytes())
             (ledger / name).unlink()
@@ -173,3 +294,5 @@ class SignalOutcomesTests(unittest.TestCase):
                               ["2317.TW", 100, stamp, 1, 1, 999_999]
                           ]}}}
         self.assertEqual(so.snapshot_cohorts(doc, "TW", stamp), {"ambush-v1": [("2330.TW", 100)]})
+        v2 = so.snapshot_cohorts(doc, "TW", stamp, ambush_type="ambush-v2")
+        self.assertEqual(v2["ambush-v2"], [("2330.TW", 100)])

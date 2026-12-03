@@ -130,16 +130,23 @@ def refresh(selected, ciks, path, client, current):
                     print(f"{symbol}: unchanged {row['accession']}", flush=True)
                     continue
                 body = client.get(row["url"])
-                result = pe.operating_segments(body, row["periodEnd"], company["baseline"]["currency"])
+                result = pe.operating_segments(body, row["periodEnd"], company["baseline"]["currency"], cik=cik)
                 row["parser"] = pe.SEGMENT_PARSER_VERSION
                 if result.facts:
                     row["metric"] = result.metric
                     # Deployed v1 readers interpret facts as operating income. Keep rival
                     # measures hidden from that reader until the new code is deployed.
                     field = "facts" if result.metric == "operating-income" else "alternativeFacts"
-                    row[field] = dict(list(result.facts.items())[:10])
+                    row[field] = dict(sorted(result.facts.items(), key=lambda item: (-item[1], item[0]))[:10])
                 if result.reason is not None:
                     row["reason"] = result.reason
+                try:
+                    risks, risk_reason = pe.risk_factors(body)
+                except (ValueError, TypeError, etree.LxmlError, AttributeError, IndexError):
+                    risks, risk_reason = [], "risk-parse-error"
+                row["riskFactors"] = risks
+                if risk_reason:
+                    row["riskReason"] = risk_reason
                 if not pe.valid_segment_row(row):
                     raise pe.Invalid("invalid parsed filing")
                 rows[symbol] = row
@@ -156,11 +163,17 @@ def refresh(selected, ciks, path, client, current):
             path.parent.mkdir(parents=True, exist_ok=True)
             pe.write_json(path, dict(version=1, generatedAt=current.isoformat(), source=SOURCE, rows=rows))
     valid = [rows[symbol] for symbol in us if pe.valid_segment_row(rows.get(symbol))]
-    present = sum(bool(pe.segment_row_facts(row)) for row in valid)
+    present = sum(bool(pe.usable_segment_facts(row)) for row in valid)
     empty = len(valid) - present
     print(f"US eligible: {len(us)}; with facts: {present}; confirmed empty: {empty}; uncached: {len(us)-present-empty}", flush=True)
     reasons = Counter(row["reason"] for row in valid if row.get("parser") == pe.SEGMENT_PARSER_VERSION and "reason" in row)
     print("Parser reasons:", json.dumps(dict(sorted(reasons.items()))), flush=True)
+    risk_rows = [row for row in valid if row.get("parser") == pe.SEGMENT_PARSER_VERSION]
+    print(f"Risk factors: {sum(bool(row.get('riskFactors')) for row in risk_rows)}/{len(us)} US eligible; "
+          f"parser v3: {len(risk_rows)}", flush=True)
+    for symbol in ("CACI", "BCPC", "BAC"):
+        if row := rows.get(symbol):
+            print(f"{symbol} riskFactors: {json.dumps(row.get('riskFactors', []), ensure_ascii=False)}", flush=True)
     return 2 if stopped else 0
 
 

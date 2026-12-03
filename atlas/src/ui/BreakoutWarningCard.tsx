@@ -18,7 +18,8 @@ const hasV2Method = ({ latest, stats }: BreakoutWarningMethod) =>
   stats.list.some(e => e.retest !== undefined || e.bearSwingAny !== undefined ||
     e.bearSwingDay40 !== undefined || e.bearTrend !== undefined || e.fromHigh60 !== undefined || e.margin !== undefined);
 const pct = (value: number | null, digits = 1) => value === null ? '資料不足' : `${(value * 100).toFixed(digits)}%`;
-const rank = (value: number | null) => value === null ? '資料不足' : `P${value < 1 ? value.toFixed(1) : Math.floor(value)}`;
+const rank = (value: number | null) => value === null ? '資料不足' : `P${Number(value.toFixed(1))}`;
+const signedMove = (value: number | null, digits: number) => `${value !== null && value > 0 ? '+' : ''}${pct(value, digits)}`;
 const indexFormat = (value: number) => value.toLocaleString('zh-TW', { maximumFractionDigits: 0 });
 const rankFormat = (value: number) => 'P' + value.toFixed(0);
 const indexScale: ChartScale = { format: indexFormat, logarithmic: true };
@@ -161,12 +162,12 @@ function EpisodeHistory({ method, data, marketKey, v2 }: {
   return <details className="bw-episodes"><summary>歷次提醒</summary>
     <div className="bw-table-scroll" role="region" aria-label="歷次提醒統計" tabIndex={0}>
       <table className="bw-table"><thead><tr><th scope="col">開始日</th><th scope="col">達成率</th><th scope="col">分位</th>
-        <th scope="col">{p.horizonDays} 日最大跌幅</th>
+        <th scope="col">{p.horizonDays} 日最低價相對起點</th>
         {v2 && <>{marketKey === 'tw' && <th scope="col">融資（開始時）</th>}
           <th scope="col">離 60 日高點</th><th scope="col">二次探底</th><th scope="col">空頭走勢</th></>}
       </tr></thead><tbody>
         {[...stats.list].reverse().map(e => <tr key={e.date} data-hit={e.hit === null ? 'pending' : String(e.hit)}>
-          <td>{e.date}</td><td>{pct(e.rate)}</td><td>{rank(e.pct)}</td><td>{e.drawdown === null ? '觀察中' : pct(e.drawdown)}</td>
+          <td>{e.date}</td><td>{pct(e.rate)}</td><td>{rank(e.pct)}</td><td>{e.drawdown === null ? '觀察中' : signedMove(e.drawdown, 2)}</td>
           {v2 && <>{marketKey === 'tw' && <td>{marginText(e.margin)}</td>}
             <td>{percentText(e.fromHigh60)}</td><td>{eventText(e.retest, e.hit === null)}</td>
             <td className="bw-event-outcomes">
@@ -202,7 +203,7 @@ function MethodBlock({ methodKey, method, data, market, marketKey, v2, activeDay
     <CombinedChart market={market} method={method} limit={p.lowPercentile} />
     <p className="bw-history">
       {done ? <>過去 {done} 次提醒，{p.horizonDays} 個交易日內大盤跌 {Math.round(p.drawdown * 100)}% 以上 <b>{stats.hits} 次</b>
-        （任一天約 {pct(stats.baseHitRate, 0)}）；平均最大跌幅 {pct(stats.avgDrawdown)}（任一天 {pct(stats.baseAvgDrawdown)}）。</>
+        （任一天約 {pct(stats.baseHitRate, 0)}）；期間最低價相對起點的平均變動 {signedMove(stats.avgDrawdown, 1)}（任一天 {signedMove(stats.baseAvgDrawdown, 1)}）。</>
         : '尚無已完成的歷史提醒。'}
       {stats.pending ? ` 另有 ${stats.pending} 次尚在觀察中。` : ''}
     </p>
@@ -241,7 +242,7 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
       <div className="bw-notes">
         {market.note && <p>{market.note}</p>}
         <p>達成率：訊號日落在參考日前 {p.windowDays - 1}～{p.observationDays} 個交易日、已滿 {p.observationDays} 日的突破，{p.observationDays} 日內最低價都守住才算成功（與突破卡片「固定五日守住」相同）；少於 {p.minSignals} 筆留空。分位：與自己過去 {p.percentileWindow} 個交易日相比（至少 {p.percentileMinValid} 個有效值），只用當日以前資料。</p>
-        <p>提醒間隔不到 {p.episodeGapDays} 個交易日的算同一次；跌幅以提醒當天收盤為基準，看之後 {p.horizonDays} 個交易日的最低價。</p>
+        <p>提醒以未四捨五入的分位判定，顯示 P{p.lowPercentile} 時仍以提醒狀態為準。提醒間隔不到 {p.episodeGapDays} 個交易日的算同一次；最低價以提醒當天收盤為基準，看之後 {p.horizonDays} 個交易日。正值表示期間最低價仍高於起點。</p>
         <p>樣本少（2021 年起），提醒多集中在 2022 年空頭；個股名單為目前仍在封存中的股票，有存活者偏差。資料來自 GitHub 永久 K 線封存，通常比當日行情晚一個交易日。有效 {market.stocks.toLocaleString('zh-TW')} 檔{market.failedStocks ? `，${market.failedStocks} 檔讀取失敗` : ''}。</p>
       </div>
     </div>}

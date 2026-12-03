@@ -44,8 +44,14 @@ export function conservativePeScenarioBaseline(history: FinancialHistory): Scena
   return baseline.success ? baseline.data : null;
 }
 
+const segmentMetric = z.enum(['operating-income', 'pre-tax-income', 'net-income', 'issuer-reported-profit']);
+// Keep in sync with the report writer. Apply to legacy scenarios too.
+const FILING_ONLY_MAX_SHARE = 0.5;
+
 export const scenarioSchema = z.object({
   version: z.literal(1),
+  promptVersion: z.number().int().positive().optional(),
+  riskEvidence: z.string().min(1).refine(value => Array.from(value).length <= 250).nullable().optional(),
   symbol: z.string(),
   generatedAt: z.iso.datetime({ offset: true }),
   baseline: baselineSchema,
@@ -57,9 +63,9 @@ export const scenarioSchema = z.object({
   // Legacy provider ids remain readable; new ids are reviewed in the backend config.
   provider: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
   model: z.string().min(1),
-  news: z.array(z.object({ url: https, date, title: z.string().min(1).max(300) })).min(1).max(20),
+  news: z.array(z.object({ url: https, date, title: z.string().min(1).max(300) })).max(20),
   segment: z.object({ url: https, date, periodEnd: date,
-    metric: z.enum(['operating-income', 'pre-tax-income', 'net-income', 'issuer-reported-profit']),
+    metric: segmentMetric,
     excerpt: z.string().min(1).max(2000), maxRatio: z.number().positive().max(1) }).nullable(),
 }).strict().refine(value => {
   const generatedDay = new Date(value.generatedAt).toISOString().slice(0, 10);
@@ -68,9 +74,11 @@ export const scenarioSchema = z.object({
   if (value.segment && (value.segment.date > generatedDay || value.segment.date < value.segment.periodEnd
       || Math.abs(daysBetween(value.baseline.annualEnd, value.segment.periodEnd)) > 7
       || daysBetween(generatedDay, value.segment.periodEnd) > 540)) return false;
+  if (!value.news.length && (!value.riskEvidence || !value.segment || value.confidence !== 'low')) return false;
   if (value.scenarioEps === null || value.affectedEarningsRatio === null)
     return value.scenarioEps === null && value.affectedEarningsRatio === null && value.confidence === 'low';
-  return value.segment !== null && value.confidence !== 'high' && value.affectedEarningsRatio <= value.segment.maxRatio
+  return value.segment !== null && value.confidence !== 'high'
+    && value.affectedEarningsRatio <= value.segment.maxRatio * (value.news.length ? 1 : FILING_ONLY_MAX_SHARE)
     && Math.abs(value.scenarioEps - value.baseline.eps * (1 - value.affectedEarningsRatio)) <= 1e-8;
 });
 
@@ -101,4 +109,45 @@ export async function fetchScenario(symbol: string, signal: AbortSignal): Promis
   const value = scenarioSchema.parse(await response.json());
   if (value.symbol !== key) throw new Error('Symbol mismatch');
   return value;
+}
+
+const stressSegment = z.object({
+  name: z.string().min(1).max(2000), excerpt: z.string().min(1).max(2000), metric: segmentMetric,
+  ratio: z.number().positive().max(1), url: https, date, periodEnd: date,
+}).strict();
+export const stressRowSchema = z.object({
+  baseline: baselineSchema, stressRatio: z.number().positive().max(0.30),
+  stressEps: z.number().positive(), segment: stressSegment,
+}).strict().refine(row => row.baseline.currency === 'USD'
+  && Math.abs(row.stressRatio - 0.30 * row.segment.ratio) <= 1e-8
+  && Math.abs(row.stressEps - row.baseline.eps * (1 - row.stressRatio)) <= 1e-8);
+const stressEnvelopeSchema = z.object({
+  version: z.literal(1), generatedAt: z.iso.datetime({ offset: true }),
+  haircut: z.literal(0.30), rows: z.record(z.string(), z.unknown()),
+}).strict();
+export type StressRow = z.infer<typeof stressRowSchema>;
+
+export async function fetchStress(symbol: string, signal: AbortSignal): Promise<StressRow | null> {
+  const key = financialsKey(symbol);
+  if (!key || /\.TWO?$/.test(key)) return null;
+  const response = await fetch(new URL('conservative-pe-stress.json', reportUrl()).href, { signal, cache: 'no-cache' });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error('Stress report unavailable');
+  const report = stressEnvelopeSchema.parse(await response.json());
+  const row = stressRowSchema.safeParse(report.rows[key]);
+  if (!row.success) return null;
+  const generated = new Date(report.generatedAt).toISOString().slice(0, 10);
+  const { baseline, segment } = row.data;
+  return segment.date >= segment.periodEnd && segment.date <= generated && baseline.end <= generated
+    && Math.abs(daysBetween(baseline.annualEnd, segment.periodEnd)) <= 7
+    && daysBetween(generated, segment.periodEnd) <= 540
+    && daysBetween(new Date().toISOString().slice(0, 10), segment.periodEnd) <= 540 ? row.data : null;
+}
+
+export function mechanicalStressPe(price: { value: number; currency: string } | null,
+  row: StressRow, baseline: ScenarioBaseline): number | null {
+  if (!price || !sameScenarioBaseline(row.baseline, baseline) || price.currency !== baseline.currency
+      || !Number.isFinite(price.value) || price.value <= 0) return null;
+  const value = price.value / row.stressEps;
+  return Number.isFinite(value) ? value : null;
 }

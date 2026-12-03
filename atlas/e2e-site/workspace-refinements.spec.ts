@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { mockDeviceAccount } from './account-fixture';
-import { mockSite } from './mocks';
+import { mockSite, yahooChart } from './mocks';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 
 test('stock controls share one compact row and the normal chart fills the space above navigation', async ({ page }, testInfo) => {
@@ -133,8 +133,8 @@ test('report navigation starts without MAs and preserves manually selected per-s
   await page.locator('.screener-row').click();
   await expect(page.locator('.chart-loading')).toHaveCount(0);
   await expect(page.locator('.indicator-chip')).toHaveCount(0);
-  await expect(page.locator('[data-legacy-volume]')).toContainText('成交量（張）');
-  await expect(page.locator('[data-volume-value]')).toContainText('張');
+  await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('成交量');
+  await expect(page.locator('[data-volume-value]')).toHaveText(/^[\d,]+ 張$/);
   await openPanel(page, 'indicators');
   await page.getByLabel('SMA 週期', { exact: true }).fill('13');
   await page.getByRole('button', { name: '新增 SMA', exact: true }).click();
@@ -151,6 +151,53 @@ test('report navigation starts without MAs and preserves manually selected per-s
   await page.reload();
   await expect(page.locator('.chart-loading')).toHaveCount(0);
   await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 13']);
+});
+
+test('stock volume reads as whole Taiwan lots or shares, with exact data in the tooltip', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const samples = [
+    ['2330.TW', 29_738_013, '29,738 張', '成交量'],
+    ['1101.TW', 1_000, '1 張', '成交量'],
+    ['6488.TWO', 999, '999 股', '成交量'],
+    ['NVDA', 29_738_013, '29,738,013 股', '成交量（股）'],
+  ] as const;
+  await page.route('https://edge.test/functions/v1/market-chart**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    const symbol = query.get('symbol') ?? '';
+    const sample = samples.find(row => row[0] === symbol);
+    if (!sample || query.get('interval') !== '1d') return route.fallback();
+    const response = yahooChart(symbol, '1d');
+    const volumes = response.chart.result[0]!.indicators.quote[0]!.volume;
+    volumes.fill(2_000, -20);
+    volumes[volumes.length - 1] = sample[1];
+    await route.fulfill({ json: response });
+  });
+
+  for (const [symbol, shares, display, label] of samples) {
+    await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    const legend = page.locator('[data-legacy-volume]');
+    await expect(legend.locator('.indicator-name')).toHaveText(label);
+    const volume = legend.locator('[data-volume-value]');
+    await expect(volume).toHaveText(display);
+    if (symbol.endsWith('.TW')) {
+      await expect(volume).toHaveAttribute('title', `${shares.toLocaleString('zh-TW')} 股`);
+    } else {
+      await expect(volume).not.toHaveAttribute('title', /./);
+    }
+    if (symbol === '6488.TWO') {
+      await expect(legend.locator('[data-volume-average]')).toHaveText('2 張');
+      await openPanel(page, 'indicators');
+      await page.getByLabel('指標類型', { exact: true }).selectOption('Volume');
+      await page.getByRole('button', { name: '新增 Volume', exact: true }).click();
+      await closePanel(page);
+      const explicit = page.locator('[data-indicator-id]');
+      await expect(explicit.locator('.indicator-name')).toHaveText('成交量');
+      await expect(explicit.locator('[data-indicator-value]')).toHaveText('999 股');
+      await expect(explicit.locator('[data-volume-average]')).toHaveText('2 張');
+    }
+  }
 });
 
 test('the bottom of the more-panels sheet stays reachable above the site navigation', async ({ page }, testInfo) => {

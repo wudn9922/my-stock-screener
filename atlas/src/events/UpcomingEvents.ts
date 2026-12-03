@@ -39,6 +39,12 @@ const zones = { TW: 'Asia/Taipei', US: 'America/New_York' } as const;
 function localDate(now: number, market: 'TW' | 'US') {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: zones[market], year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
+/** The build time as a Taiwan calendar date: "2026-12-02T17:27:59+00:00" → "2026-12-03". */
+export function generatedDateTaipei(generatedAt: string): string {
+  const time = Date.parse(generatedAt);
+  return Number.isFinite(time) ? localDate(time, 'TW') : generatedAt.slice(0, 10);
+}
+
 export function groupUpcomingEvents(events: readonly UpcomingEvent[], symbols: readonly string[], now: number) {
   const keys = new Set(symbols.map(s => s.trim().toUpperCase()));
   const groups = new Map<string, (UpcomingEvent & { days: number })[]>();
