@@ -167,10 +167,12 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   await expect(page).toHaveURL(/page=chart&symbol=AAPL/);
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
   await page.goBack();
+  await expect(page).toHaveURL(/page=watchlist/);
   await contract('AAPLSTOCK_USDT').click();
   await expect(page).toHaveURL(/page=chart&symbol=AAPL/);
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
   await page.goBack();
+  await expect(page).toHaveURL(/page=watchlist/);
 
   await spot('ETH/USDT').click();
   await expect(page).toHaveURL(/page=mexc&market=spot&pair=ETH%2FUSDT/);
@@ -889,3 +891,6 @@ test('[mexc-chart] opens PayPal and the Russell 2000 from MEXC holdings without 
   }
   expect(f.urls.some(url => new URL(url).searchParams.has('mexcMarket'))).toBe(false);
 });
+
+// Run the MEXC drawing cases on the same official browser targets as holdings.
+import './mexc-drawing-cases';

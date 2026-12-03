@@ -74,6 +74,7 @@ export class ChartEngine {
   mapper: TimeMapper | null = null;
   private symbol = '';
   private pricePrecision = 2;
+  private priceFormatter?: (price: number) => string;
   private timeframe: Timeframe = '1D';
   private bars: Bar[] = [];
   private atr: number | null = null;
@@ -193,10 +194,14 @@ export class ChartEngine {
     });
     this.renderHeader();
   }
-  setPricePrecision(digits: number) {
-    this.pricePrecision = Math.max(0, Math.min(8, Math.trunc(digits)));
-    this.candles.applyOptions({ priceFormat: { type: 'price', precision: this.pricePrecision, minMove: 10 ** -this.pricePrecision } });
-    this.chart.applyOptions({ localization: { priceFormatter: (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: this.pricePrecision, maximumFractionDigits: this.pricePrecision }) } });
+  setPricePrecision(digits: number, formatter?: (price: number) => string) {
+    this.priceFormatter = formatter;
+    this.pricePrecision = Math.max(0, Math.min(formatter ? 18 : 8, Math.trunc(digits)));
+    // A custom integer base preserves precision below 1e-8 without an imprecise reciprocal tick.
+    this.candles.applyOptions({ priceFormat: formatter
+      ? { type: 'custom', base: 10 ** this.pricePrecision, formatter }
+      : { type: 'price', precision: this.pricePrecision, minMove: 10 ** -this.pricePrecision } });
+    this.chart.applyOptions({ localization: { priceFormatter: formatter ?? ((v: number) => v.toLocaleString('en-US', { minimumFractionDigits: this.pricePrecision, maximumFractionDigits: this.pricePrecision })) } });
     this.renderHeader();
   }
   clear() {
@@ -239,6 +244,7 @@ export class ChartEngine {
     range?: ViewRange,
     legacyVolume = true,
     calendar: SessionCalendar = 'regular',
+    drawingPriceFormatter?: (price: number) => string,
   ) {
     const contextChanged = this.symbol !== symbol || this.timeframe !== timeframe;
     this.cancelOhlcFrame();
@@ -274,7 +280,7 @@ export class ChartEngine {
     this.revision++;
     const market = result.market ?? getMarketProfile(symbol);
     this.mapper = new TimeMapper(result.bars, timeframe, 500, market, calendar);
-    const transform = new ChartTransform(this.chart, this.candles, this.mapper, this.atr);
+    const transform = new ChartTransform(this.chart, this.candles, this.mapper, this.atr, drawingPriceFormatter);
     this.candles.setData([
       ...result.bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
       ...this.mapper.futureWhitespace().map((b) => ({ time: b.time as UTCTimestamp })),
@@ -713,7 +719,8 @@ export class ChartEngine {
     const index = this.barIndices.get(b.time) ?? -1,
       previous = index > 0 ? this.bars[index - 1].close : b.open,
       change = b.close - previous;
-    this.header.textContent = `O ${b.open.toFixed(this.pricePrecision)}   H ${b.high.toFixed(this.pricePrecision)}   L ${b.low.toFixed(this.pricePrecision)}   C ${b.close.toFixed(this.pricePrecision)}   ${change >= 0 ? '+' : ''}${change.toFixed(this.pricePrecision)} (${((change / previous) * 100).toFixed(2)}%)`;
+    const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
+    this.header.textContent = `O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
   }

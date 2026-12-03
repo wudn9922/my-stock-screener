@@ -1,5 +1,5 @@
-import { CandlestickSeries, ColorType, createChart, type UTCTimestamp } from 'lightweight-charts';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { DrawableCandleChart } from '../ui/DrawableCandleChart';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { loadMexcCandles } from '../market-data/MexcCandleProvider';
 import { mexcPairParts, type MexcMarket } from './mexcPair';
@@ -14,44 +14,17 @@ type Result = { status: 'loading' } | { status: 'ready'; bars: Bar[] } | { statu
 
 const numberFormat = new Intl.NumberFormat('zh-TW', { maximumSignificantDigits: 10 });
 
-function displayPriceBase(bars: Bar[]) {
+function displayPricePrecision(bars: Bar[]) {
   const decimals = (price: number) => {
     const [coefficient, exponent = '0'] = String(price).split('e');
     return (coefficient?.split('.')[1]?.length ?? 0) - Number(exponent);
   };
   // Axis precision from observed prices only; this is not an exchange tick-size claim.
   const precision = Math.max(2, ...bars.flatMap(({ open, high, low, close }) => [open, high, low, close].map(decimals)));
-  return 10 ** Math.min(precision, 18);
+  return Math.min(precision, 18);
 }
 
-function Candles({ bars, label, quote }: { bars: Bar[]; label: string; quote: string }) {
-  const hostRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!hostRef.current) return;
-    const chart = createChart(hostRef.current, {
-      autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: '#a0aaba', attributionLogo: true },
-      grid: { vertLines: { color: '#242b38' }, horzLines: { color: '#242b38' } },
-      handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: false },
-    });
-    const series = chart.addSeries(CandlestickSeries, {
-      priceFormat: { type: 'custom', base: displayPriceBase(bars), formatter: (value: number) => numberFormat.format(value) },
-    });
-    series.setData(bars.map(({ time, open, high, low, close }) => ({ time: time as UTCTimestamp, open, high, low, close })));
-    chart.timeScale().fitContent();
-    return () => chart.remove();
-  }, [bars]);
-
-  const latest = bars.at(-1)!;
-  return <>
-    <p className="mexc-market-last">最新 K 線：{new Date(latest.time * 1000).toISOString().slice(0, 10)}（UTC 開盤日） ·
-      收盤 {numberFormat.format(latest.close)} {quote}</p>
-    <div ref={hostRef} className="mexc-market-plot" role="img" aria-label={label} />
-  </>;
-}
-
-function MarketCandles({ market, pair, quote, label }: { market: MexcMarket; pair: string; quote: string; label: string }) {
+function MarketCandles({ market, pair, quote, marketLabel }: { market: MexcMarket; pair: string; quote: string; marketLabel: string }) {
   const [result, setResult] = useState<Result>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -86,7 +59,14 @@ function MarketCandles({ market, pair, quote, label }: { market: MexcMarket; pai
     {result.needsLogin && <StorageNotice variant="prompt" />}
   </PageState>;
   if (!result.bars.length) return <PageState kind="empty" title="MEXC 沒有提供這個交易對的 K 線" onRetry={retry} />;
-  return <Candles bars={result.bars} quote={quote} label={label} />;
+  const bars = result.bars, latest = bars.at(-1)!;
+  return <>
+    <p className="mexc-market-last">最新 K 線：{new Date(latest.time * 1000).toISOString().slice(0, 10)}（UTC 開盤日） ·
+      收盤 {numberFormat.format(latest.close)} {quote}</p>
+    <DrawableCandleChart identity={`mexc:${market}:${pair}`} bars={bars}
+      source={`${pair} MEXC ${marketLabel}`} unit={quote} calendar="continuous-utc" dailyOnly
+      plotLabel={`${pair} MEXC ${marketLabel}日 K 線圖`} precision={displayPricePrecision(bars)} priceFormatter={numberFormat.format} />
+  </>;
 }
 
 /** Uses Atlas' signed-in proxy for public, read-only market data; no MEXC credentials or stock state. */
@@ -101,6 +81,6 @@ export function MexcMarketChart({ market, pair }: { market: MexcMarket; pair: st
     {!parts ? <PageState kind="empty" title="無法辨識 MEXC 交易對" />
       : access.status === 'pending' ? <PageState kind="loading" title="載入 MEXC K 線" />
       : access.status === 'signed-out' ? <PageState kind="empty" title={MARKET_LOGIN_MESSAGE}><StorageNotice variant="prompt" /></PageState>
-      : <MarketCandles key={`${epoch}:${market}:${pair}`} market={market} pair={pair} quote={parts.quote} label={`${pair} MEXC ${marketLabel}日 K 線圖`} />}
+      : <MarketCandles key={`${epoch}:${market}:${pair}`} market={market} pair={pair} quote={parts.quote} marketLabel={marketLabel} />}
   </section>;
 }
