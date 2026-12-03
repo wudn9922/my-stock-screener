@@ -92,8 +92,12 @@ def ingest():
             statement = parse_pages(pages, str(body.get("from") or ""))
         except StatementError as error:
             code, detail = ("ignored" if error.code == "not-statement" else error.code), error.detail
-            broker = detect_broker("\n".join(page[0] for page in pages), str(body.get("from") or "")) if pages else None
-            if code == "ignored" and broker:
+            broker = detect_broker("\n".join(page[0] for page in (pages or [])), str(body.get("from") or ""))
+            if code == "ignored" and pages is None and broker and data.startswith(b"%PDF"):
+                # A recognized sender and PDF signature are diagnostic context, not evidence of a
+                # trade. Keep an unreadable attachment pending; never acknowledge it as processed.
+                code, detail = "unrecognized", "pdf"
+            if code == "ignored" and broker and pages is not None:
                 # A broker's PDF we do not know yet (another report type or market): keep it pending
                 # with a masked layout, so a parser can be added and it is picked up on a later run.
                 code, detail = "unsupported", "report"

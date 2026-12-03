@@ -45,10 +45,10 @@ class IngestTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def post(self, pdf, fake, secret=SECRET, message="msg-1"):
+    def post(self, pdf, fake, secret=SECRET, message="msg-1", sender="report@cathaysec.com.tw"):
         with patch.object(service, "repository", return_value=fake):
             return self.client.post("/ingest", headers={"X-Statement-Secret": secret}, json={
-                "messageId": message, "from": "report@cathaysec.com.tw", "receivedAt": "2026-11-19T12:00:00Z",
+                "messageId": message, "from": sender, "receivedAt": "2026-11-19T12:00:00Z",
                 "pdf": base64.b64encode(pdf).decode()})
 
     def test_stores_and_applies_trades_then_marks_done(self):
@@ -137,9 +137,18 @@ class IngestTests(unittest.TestCase):
         with patch.dict(os.environ, {"STATEMENT_PDF_PASSWORDS": "nope"}):
             locked = self.post(report(), fake).get_json()
         self.assertEqual((locked["code"], locked["done"]), ("password", False))
-        ignored = self.post(b"%PDF-1.4 not really", fake, message="msg-2").get_json()
+        ignored = self.post(b"%PDF-1.4 not really", fake, message="msg-2", sender="unrelated@example.invalid").get_json()
         self.assertEqual((ignored["code"], ignored["done"]), ("ignored", True))
         self.assertEqual(fake.trades, [])
+
+    def test_known_broker_pdf_that_cannot_be_opened_is_not_marked_done(self):
+        for domain, broker in (("cathaysec.com.tw", "cathay"), ("sinotrade.com.tw", "sinopac")):
+            with self.subTest(broker=broker):
+                fake = FakeRepository()
+                result = self.post(b"%PDF-1.7 truncated", fake, sender=f"e-statement@{domain}").get_json()
+                self.assertEqual((result["code"], result["done"]), ("unrecognized", False))
+                self.assertEqual(fake.messages[-1]["broker"], broker)
+                self.assertEqual((fake.trades, fake.snapshots, fake.applied), ([], [], []))
 
     def test_sender_list_needs_the_secret(self):
         self.assertEqual(self.client.get("/senders", headers={"X-Statement-Secret": "x" * 40}).status_code, 403)
