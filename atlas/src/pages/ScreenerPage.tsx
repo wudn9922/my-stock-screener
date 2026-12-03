@@ -2,7 +2,7 @@ import { useMonthlyRevenue } from '../ui/useMonthlyRevenue';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { screenerCsv, screenerCsvName } from './screenerCsv';
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type UIEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type UIEvent } from 'react';
 import { ArrowDownUp, ChevronRight, Globe2, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { ReportGate } from './ReportGate';
@@ -94,6 +94,9 @@ import '../ui/screener-status.css';
 import { EarningsBadge } from '../ui/EarningsBadge';
 import { createWatchlist } from '../watchlists/model';
 import { watchlistStore } from '../watchlists/store';
+import { isScreenerWatchlistKey, screenerWatchlist, screenerWatchlistKey, watchlistScreenerGroup } from '../watchlists/screenerSource';
+import { accessState } from '../auth/access';
+import { getStorageContextKey } from '../auth/storage';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import '../ui/research.css';
 import { StockChartList } from '../ui/StockChartList';
@@ -487,9 +490,15 @@ function ScreenerView({
   openChart,
 }: { report: Report; group?: string; f?: string } & Pick<PageProps, 'navigate' | 'openChart'>) {
   const groups = report.groups;
+  const store = watchlistStore();
+  const { document: watchlists, error: watchlistError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const manualLists = watchlists.lists.filter(list => list.kind === 'manual');
+  const ruleLists = watchlists.lists.filter(list => list.kind === 'rules');
+  const manualList = screenerWatchlist(manualLists, requested, !!appliedFilter);
+  const unavailableWatchlist = isScreenerWatchlistKey(requested) && !manualList;
   const isTrending = requested === LINE_TRENDING_GROUP_KEY;
   const universeMarket = universeMarketOf(requested);
-  const sourceMarket = isTrending ? 'US' : universeMarket;
+  const sourceMarket = manualList ? (manualList.symbols.length ? manualList.market : null) : isTrending ? 'US' : universeMarket;
   const { state: universe, retry: retryUniverse } = useUniverse(sourceMarket);
   const universeData = universe.status === 'ok' ? universe.universe : null;
   const sourceMarketData = sourceMarket ? universeData?.markets[sourceMarket] : undefined;
@@ -497,11 +506,13 @@ function ScreenerView({
   const { state: trending, retry: retryTrending } = useTrendingStocks(isTrending);
   const trendingData = trending?.status === 'ok' ? trending.data : undefined;
   const trendingGroup = useMemo(() => trendingStocksGroup(trendingData, universeData?.markets.US), [trendingData, universeData]);
-  const group: ReportGroup | undefined = isTrending ? trendingGroup : universeMarket
+  const manualSource = useMemo(() => manualList ? watchlistScreenerGroup(manualList, sourceMarketData?.items ?? EMPTY_GROUP_ITEMS) : null,
+    [manualList, sourceMarketData]);
+  const group: ReportGroup | undefined = manualSource?.group ?? (isTrending ? trendingGroup : universeMarket
     ? universeMarketData
       ? universeGroup(universeMarketData)
       : { key: UNIVERSE_GROUP_KEYS[universeMarket], name: UNIVERSE_LABELS[universeMarket], market: universeMarket, kind: 'scan', maList: [20, 50, 200], items: EMPTY_GROUP_ITEMS }
-    : (groups.find((g) => g.key === requested) ?? groups[0]);
+    : (groups.find((g) => g.key === requested) ?? groups[0]));
   const market = group?.market ?? 'TW';
 
   // Temporary conditions belong to this URL. A fresh visit never restores old market preferences.
@@ -542,7 +553,7 @@ function ScreenerView({
   ))].sort(), [groupItems]);
   // Fixed and custom groups also list their unmatched / failed stocks; full-market lists never do.
   const counts = useMemo(() => statusCounts(groupItems), [groupItems]);
-  const hasUnmatched = !universeMarket && counts.unmatched > 0;
+  const hasUnmatched = !manualList && !universeMarket && counts.unmatched > 0;
   const activeView: StatusView = hasUnmatched ? view : 'all';
   const viewItems = useMemo(() => itemsForView(groupItems, activeView), [groupItems, activeView]);
   const hasMetrics = useMemo(() => groupItems.some((item) => item.metrics), [groupItems]);
@@ -694,6 +705,11 @@ function ScreenerView({
   useEffect(() => {
     if (shownKey && shownMarket) lastGroupOf.current[shownMarket] = shownKey;
   }, [shownKey, shownMarket]);
+  if (unavailableWatchlist)
+    return <PageState kind="empty" title="這份自選清單無法開啟" message={watchlistError ?? '它不在目前帳號的自選清單中，沒有改用其他股票。'}>
+      <button type="button" className="ghost-button" onClick={() => navigate({ page: 'screener', group: UNIVERSE_GROUP_KEYS.TW })}>改用台股全市場</button>
+      <button type="button" className="text-button" onClick={() => navigate({ page: 'watchlist' })}>回自選</button>
+    </PageState>;
   if (!group)
     return (
       <div className="page-state empty" role="status">
@@ -714,6 +730,9 @@ function ScreenerView({
   for (const key of MARKETS) if (universeData?.markets[key]) universeCounts[key] = universeData.markets[key]!.items.length;
   const universePending = !!sourceMarket && !sourceMarketData;
   const groupPending = universePending || (isTrending && !trendingData);
+  const manualDataStatus = manualList && universePending
+    ? (universe.status === 'idle' || universe.status === 'loading' ? '自選篩選資料載入中…' : '自選篩選資料無法取得')
+    : null;
   // A modal draft is not the applied list. Do not allow actions (including an
   // already-open save form) behind the editor, even before its source has resolved.
   const actionsBlocked = groupPending || resultsBlocked || sheetOpen;
@@ -726,22 +745,26 @@ function ScreenerView({
       growth === null ? '財報成長資料無法取得' : '所選財報成長條件缺少比較資料')
     : null;
   const latestReportDay = [report.reportDate, universeData?.reportDate, sourceMarketData?.asOf].filter((date): date is string => !!date).sort().at(-1);
-  // The stock list's data day(s): the same text as the date line under the toolbar.
+  // Result rows' data day(s): the same text as the date line under the toolbar.
   const groupDateText = groupDates.length
     ? `${formatDateTime(groupDates[0]!, false)}${groupDates.length > 1 ? ` ～ ${formatDateTime(groupDates.at(-1)!, false)}` : ''}`
     : null;
   const headDate = universeMarketData?.asOf ? formatDateTime(universeMarketData.asOf, false) : (groupDateText ?? formatDateTime(report.reportDate, false));
   const switchMarket = (next: UniverseMarketKey) => {
     if (next === market) return;
-    changeGroup(lastGroupOf.current[next] ?? groups.find((g) => g.market === next)?.key ?? UNIVERSE_GROUP_KEYS[next]);
+    const nextList = manualList && manualLists.find(list => list.market === next && list.symbols.length > 0);
+    const last = lastGroupOf.current[next];
+    const usableLast = !isScreenerWatchlistKey(last) || screenerWatchlist(manualLists, last, false) ? last : undefined;
+    changeGroup(usableLast ?? (nextList ? screenerWatchlistKey(nextList.id)
+      : groups.find((g) => g.market === next)?.key ?? UNIVERSE_GROUP_KEYS[next]));
   };
   // The list actions (存成自選清單, 匯出 CSV, 連續看圖) sit in a toolbar row on wide screens and in the dock on phones and tablets.
   const toggleSaving = () => {
-    if (actionsBlocked) return;
+    if (actionsBlocked || (manualList && !items.length)) return;
     setSavingList((previous) => !previous);
     setListName(group.name);
   };
-  // Public market rows exactly as listed (filters, search and sort applied); nothing personal.
+  // Download only the currently displayed, filtered and sorted result rows.
   const exportCsv = () => {
     if (actionsBlocked) return;
     const url = URL.createObjectURL(new Blob([screenerCsv(items)], { type: 'text/csv;charset=utf-8' }));
@@ -755,14 +778,16 @@ function ScreenerView({
   const showChartToggle = !actionsBlocked && (items.length > 0 || charts);
   const saveForm = savingList && !actionsBlocked && <form className="save-watchlist" onSubmit={(event) => {
     event.preventDefault();
-    if (actionsBlocked) return;
+    if (actionsBlocked || (manualList && !items.length)) return;
     try {
-      const list = createWatchlist({ name: listName, market, group: group.key, filters: serializeFilters(filters), maList: group.maList.length ? group.maList.slice(0, 4) : [20, 50, 200],
-        ...(isTrending ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
-      watchlistStore().save(list); navigate({ page: 'watchlist', list: list.id });
+      const list = createWatchlist({ name: listName, market, group: manualList ? UNIVERSE_GROUP_KEYS[market] : group.key,
+        filters: manualList ? '' : serializeFilters(filters), maList: group.maList.length ? group.maList.slice(0, 4) : [20, 50, 200],
+        ...(manualList ? { kind: 'manual', symbols: items.map(item => item.symbol) }
+          : isTrending ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
+      store.save(list); navigate({ page: 'watchlist', list: list.id });
     } catch (error) { setSaveError(error instanceof Error ? error.message : '清單儲存失敗'); }
   }}><input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required /><button type="submit" className="primary-button">儲存並追蹤清單</button></form>;
-  const changes = !isTrending && !resultsBlocked && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
+  const changes = !isTrending && !manualList && !resultsBlocked && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
   const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
@@ -784,8 +809,34 @@ function ScreenerView({
           </div>
         </div>
       )}
-      <GroupChips groups={groups} active={group.key} universeCounts={universeCounts} trendingGroup={trendingGroup} onChange={changeGroup}
-        compactMarket={compact ? market : undefined} />
+      <div className="screener-watchlist-source">
+        <label>
+          <span>篩選來源</span>
+          <select aria-label="自選清單篩選來源" value={manualList ? group.key : ''} onChange={event => {
+            const key = event.target.value;
+            const rule = ruleLists.find(list => screenerWatchlistKey(list.id) === key);
+            // A tracked list needs its canonical fresh-data evaluation, not a snapshot of its last visit.
+            if (rule) navigate({ page: 'watchlist', list: rule.id });
+            else if (key) changeGroup(key);
+            else changeGroup(UNIVERSE_GROUP_KEYS[market]);
+          }}>
+            <option value="">市場／策略群組</option>
+            {manualLists.length > 0 && <optgroup label="手動自選清單">
+              {manualLists.map(list => <option key={list.id} value={screenerWatchlistKey(list.id)}>
+                {list.market === 'TW' ? '台股' : '美股'} · {list.name}（{new Set(list.symbols).size} 檔）
+              </option>)}
+            </optgroup>}
+            {ruleLists.length > 0 && <optgroup label="條件自選（前往追蹤）">
+              {ruleLists.map(list => <option key={list.id} value={screenerWatchlistKey(list.id)}>
+                {list.market === 'TW' ? '台股' : '美股'} · {list.name} · 查看追蹤
+              </option>)}
+            </optgroup>}
+          </select>
+        </label>
+        <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>管理自選清單</button>
+      </div>
+      {!manualList && <GroupChips groups={groups} active={group.key} universeCounts={universeCounts} trendingGroup={trendingGroup} onChange={changeGroup}
+        compactMarket={compact ? market : undefined} />}
       {!compact && changes}
       {!compact && !isTrending && <SignalOutcomesCard market={market} />}
       <div className="screener-tools">
@@ -793,7 +844,7 @@ function ScreenerView({
           <Search size={compact ? 18 : 15} aria-hidden="true" />
           <input
             type="search"
-            aria-label="在群組內篩選"
+            aria-label={manualList ? '在自選清單內篩選' : '在群組內篩選'}
             // The phone toolbar leaves this field about six characters wide; the long form was cut mid-word.
             placeholder={window.matchMedia('(max-width: 767px)').matches ? '代號／名稱' : `在「${group.name}」中篩選`}
             value={query}
@@ -826,16 +877,17 @@ function ScreenerView({
           <select aria-label="排序" value={activeSort} onChange={(event) => setSort(event.target.value as SortMode)}>
             {sortModes.map((mode) => (
               <option key={mode} value={mode}>
-                {SORT_LABELS[mode]}
+                {manualList && mode === 'default' ? '自選清單順序' : SORT_LABELS[mode]}
               </option>
             ))}
           </select>
         </label>
-        <span className="result-count">{monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? ambushUnavailable ?? resultCountText(items, viewItems.length, activeView, hasUnmatched)}</span>
+        <span className="result-count">{manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? ambushUnavailable ?? resultCountText(items, viewItems.length, activeView, hasUnmatched)}</span>
       </div>
       {!compact && <div className="save-watchlist">
-        <button type="button" className="ghost-button" disabled={actionsBlocked} onClick={toggleSaving}>存成自選清單</button>
-        <button type="button" className="text-button" onClick={() => navigate({ page: 'watchlist' })}>開啟自選清單</button>
+        <button type="button" className="ghost-button" disabled={actionsBlocked || (!!manualList && !items.length)} onClick={toggleSaving}>
+          {manualList ? '另存為手動自選' : '存成自選清單'}
+        </button>
         <button type="button" className="text-button" disabled={actionsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>匯出 CSV</button>
         {saveForm}
         {saveError && <span role="alert">{saveError}</span>}
@@ -846,6 +898,13 @@ function ScreenerView({
           LINE 熱門清單早於最新報告日 {latestReportDay}，目前顯示上次成功推播的名單。
         </p>}
       </div>}
+      {manualList && !universePending && !!manualSource?.missing.length && (
+        <details className="screener-watchlist-missing">
+          <summary>{manualSource.missing.length} 檔自選股缺少篩選資料，未納入結果</summary>
+          <ul>{manualSource.missing.map(symbol => <li key={symbol}><button type="button" className="text-button"
+            onClick={() => openChart({ symbol, tf: '1D', maList: manualList.maList })}>{symbol} · 看圖</button></li>)}</ul>
+        </details>
+      )}
       {hasUnmatched && (
         <div className="segmented compact status-seg" role="group" aria-label="成功與未成功股票">
           {STATUS_VIEWS.map((mode) => (
@@ -942,7 +1001,7 @@ function ScreenerView({
       )}
       {!compact && showChartToggle && <button type="button" className="ghost-button screener-chart-toggle"
         aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
-        {charts ? '返回股票清單' : `連續看全部股票圖表（${items.length} 檔）`}
+        {charts ? '返回篩選結果' : `連續看全部股票圖表（${items.length} 檔）`}
       </button>}
       {!charts && growth && pills.some(isGrowthPill) && (
         <p className="screener-growth-legend">推＝含推算第 4 季，低＝低信心 EPS 排除，{LEVEL_TEXT.partial}／{LEVEL_TEXT.limited}＝財報品質。點成長率查看來源。</p>
@@ -1006,7 +1065,7 @@ function ScreenerView({
         </div>
       ) : (
         <>
-        <div className="screener-list card" ref={listRef} onScroll={onScroll} role="list" aria-label={`${group.name}股票清單`}>
+        <div className="screener-list card" ref={listRef} onScroll={onScroll} role="list" aria-label={`${group.name}篩選結果`}>
           {items.length ? (
             <div className="screener-rows" style={{ height: items.length * ROW_HEIGHT }}>
               {slice.map((item, offset) => (
@@ -1029,7 +1088,10 @@ function ScreenerView({
             </div>
           ) : (
             <div className="list-empty">
-              {query ? (
+              {manualList?.symbols.length === 0 ? (
+                <>這份手動自選清單還沒有股票。<br />
+                  <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>加入或移除股票</button></>
+              ) : query ? (
                 `沒有符合「${query}」的股票`
               ) : appliedCount ? (
                 <>
@@ -1057,12 +1119,13 @@ function ScreenerView({
           <div className="screener-dock-actions">
             {showChartToggle && (
               <button type="button" className="screener-chart-toggle screener-dock-charts" aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
-                {charts ? '返回股票清單' : `連續看圖 · ${items.length} 檔`}
+                {charts ? '返回篩選結果' : `連續看圖 · ${items.length} 檔`}
               </button>
             )}
             {/* Reads 存成清單 like the reference; the accessible name stays 存成自選清單 as on wide screens. */}
-            <button type="button" className="screener-dock-save" aria-label="存成自選清單" disabled={actionsBlocked} onClick={toggleSaving}>
-              存成清單
+            <button type="button" className="screener-dock-save" aria-label={manualList ? '另存為手動自選' : '存成自選清單'}
+              disabled={actionsBlocked || (!!manualList && !items.length)} onClick={toggleSaving}>
+              {manualList ? '另存自選' : '存成清單'}
             </button>
             <button type="button" className="screener-dock-csv" aria-label="匯出 CSV" disabled={actionsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>
               CSV
@@ -1107,19 +1170,22 @@ function ScreenerView({
 }
 
 export default function ScreenerPage({ report, reload, navigate, openChart, group, f }: PageProps & { group?: string; f?: string }) {
+  // Never retain the previous account's private selection, drafts or groups as preferences of a new account.
+  useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  const context = getStorageContextKey();
   return (
     <div className="page screener-page">
       <div className="page-head">
         <div>
           <h2 className="page-title">選股</h2>
           {report.status === 'ok' && (
-            <PageFooterNote><HelpDisclosure label="選股說明">每日報告的群組與全市場條件篩選；點選股票可開啟圖表。</HelpDisclosure></PageFooterNote>
+            <PageFooterNote><HelpDisclosure label="選股說明">可用手動自選清單、每日策略群組或全市場作為篩選來源。這裡只顯示篩選結果；條件自選會開啟追蹤頁，以目前的資料重新計算。新增或移除手動自選股請到清單管理。點選股票可開啟圖表。</HelpDisclosure></PageFooterNote>
           )}
         </div>
       </div>
       <CloudRestoreNotice />
       <ReportGate report={report} reload={reload}>
-        {(data) => <ScreenerView report={data} group={group} f={f} navigate={navigate} openChart={openChart} />}
+        {(data) => <ScreenerView key={context} report={data} group={group} f={f} navigate={navigate} openChart={openChart} />}
       </ReportGate>
     </div>
   );

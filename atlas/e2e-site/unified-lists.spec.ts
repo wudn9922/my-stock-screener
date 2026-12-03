@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
-import { accessEnvelope, installLineAccount } from './account-fixture';
+import { accessEnvelope, accountPreference, DEVICE_USER_ID, installLineAccount, mockDeviceAccount, SECOND_USER_ID } from './account-fixture';
 import { isCompactConsole } from './console-nav';
 import type { ParameterGroup, ParameterStock } from '../src/cloud/settingsApi';
 
@@ -182,4 +182,139 @@ test('清單 notifications: 所有清單都通知 by default, then MA / drawing 
   await expect(notify.getByRole('alert')).toContainText('通知設定未儲存');
   await expect(flags.getByRole('checkbox', { name: '畫線突破／跌破' })).toBeChecked();
   await expect(flags.getByRole('checkbox', { name: '均線突破／跌破' })).not.toBeChecked();
+});
+
+test('篩選 uses the same manually editable 自選清單, without overwriting market links', async ({ page }, info) => {
+  await mockDeviceAccount(page);
+  await mockSite(page, { fundamentals: true });
+  await page.goto('./?page=screener&group=tw_g1');
+  const source = page.getByRole('combobox', { name: '自選清單篩選來源' });
+  await expect(source).toHaveValue('');
+  await expect(page.locator('.screener-row').first()).toBeVisible();
+  await page.getByRole('button', { name: '管理自選清單' }).click();
+  const manager = page.getByRole('region', { name: '清單管理' });
+  const create = manager.getByRole('form', { name: '新增清單' });
+  const listName = '我的看圖名單';
+  await create.getByRole('textbox', { name: '清單名稱' }).fill(listName);
+  await create.getByRole('button', { name: '建立清單' }).click();
+  const list = manager.locator('.list-card').filter({ hasText: listName });
+  await list.locator('summary').click();
+  const ticker = list.getByRole('textbox', { name: `加入股票到 ${listName}` });
+  const add = list.getByRole('button', { name: '加入', exact: true });
+  for (const id of ['2330.TW', '2317.TW', '9999.TW']) {
+    await ticker.fill(id);
+    await add.click();
+  }
+  await expect(list.getByRole('list')).toContainText('9999');
+
+  await page.goto('./?page=screener');
+  await expect(source).toHaveValue(/^watchlist:/);
+  const rows = page.getByRole('list', { name: `${listName}篩選結果` }).locator('.screener-row');
+  await expect(rows.locator('.row-id b')).toHaveText(['2330', '2317']);
+  await expect(page.getByRole('group', { name: '選股群組' })).toHaveCount(0);
+  const search = page.getByRole('searchbox', { name: '在自選清單內篩選' });
+  await search.fill('2303'); // A valid market stock, but not in this manual list.
+  await expect(rows).toHaveCount(0);
+  await search.fill('');
+  await expect(page.getByText('1 檔自選股缺少篩選資料，未納入結果')).toBeVisible();
+  await page.getByRole('combobox', { name: '排序' }).selectOption('symbol');
+  await expect(rows.locator('.row-id b')).toHaveText(['2317', '2330']);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '匯出 CSV', exact: true }).click();
+  const csv = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
+  expect(csv.trim().split(/\r?\n/).slice(1).map(row => row.split(',')[0])).toEqual(['2317', '2330']);
+  expect(await page.locator('#main').evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+  if (page.viewportSize()!.width < 1100) {
+    const list = page.getByRole('list', { name: `${listName}篩選結果` });
+    await expect.poll(() => list.evaluate(element =>
+      element.getBoundingClientRect().bottom - document.querySelector('.screener-dock')!.getBoundingClientRect().top,
+    )).toBeLessThanOrEqual(1);
+  }
+  if (SHOTS && info.project.name === 'mobile-chromium') {
+    await page.screenshot({ path: `${SHOTS}/screener-manual-watchlist-390.png`, scale: 'css' });
+  }
+
+  await rows.first().click();
+  await expect(page.getByTestId('active-symbol')).toHaveText('2317.TW');
+  await page.getByRole('navigation', { name: '清單切換' }).getByRole('button', { name: '下一檔', exact: true }).click();
+  await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
+
+  await page.goto('./?page=screener&group=tw_g1');
+  await expect(source).toHaveValue('');
+  const selected = await source.locator('option').filter({ hasText: listName }).getAttribute('value');
+  await source.selectOption(selected!);
+  const watchlistUrl = page.url();
+  await page.getByRole('button', { name: '管理自選清單' }).click();
+  await list.locator('summary').click();
+  await list.getByRole('button', { name: `從 ${listName} 移除 2317.TW` }).click();
+  await page.goto(watchlistUrl);
+  await expect(rows.locator('.row-id b')).toHaveText(['2330']);
+  await expect(source).toHaveValue(selected!);
+});
+
+test('unavailable or deleted self-selected source never displays unrelated market stocks', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page, { fundamentals: true });
+  await page.goto('./?page=screener&group=watchlist%3A3687b809-41a0-4e1b-b611-f4289ed4f9f3');
+  await expect(page.getByText('這份自選清單無法開啟')).toBeVisible();
+  await expect(page.locator('.screener-row')).toHaveCount(0);
+  await page.getByRole('button', { name: '改用台股全市場' }).click();
+  await expect(page.locator('.screener-row').first()).toBeVisible();
+});
+
+test('saved rules open canonical tracking; private manual IDs survive refresh only in their account', async ({ page }) => {
+  const a = '3687b809-41a0-4e1b-b611-f4289ed4f9f3';
+  const b = '3687b809-41a0-4e1b-b611-f4289ed4f9f4';
+  const rule = '3687b809-41a0-4e1b-b611-f4289ed4f9f5';
+  let account = DEVICE_USER_ID;
+  await mockSite(page, { fundamentals: true });
+  await page.route('**/functions/v1/user-settings', route => route.request().postDataJSON()?.action === 'access.get'
+    ? route.fulfill({ json: accessEnvelope(account) })
+    : route.fulfill({ status: 403, json: { ok: false, error: 'Device account' } }));
+  await page.addInitScript(({ initialId, firstKey, secondKey, firstList, secondList, trackedRule }) => {
+    const id = sessionStorage.getItem('atlas-fixture-active-account') ?? initialId;
+    const state = globalThis as unknown as { liff: unknown };
+    Object.defineProperty(navigator, 'userAgent', { get: () => 'Mozilla/5.0 Line/14.0.0' });
+    state.liff = {
+      init: async () => {},
+      isLoggedIn: () => true,
+      getIDToken: () => `test-token-${id}`,
+      getDecodedIDToken: () => ({ sub: id, exp: Date.now() / 1000 + 3600 }),
+    };
+    const defaults = { market: 'TW', group: 'universe-tw', filters: '', kind: 'manual', updatedAt: 10000 };
+    localStorage.setItem(firstKey, JSON.stringify({ version: 1, lists: [
+      { ...defaults, id: firstList, name: '裝置一清單', symbols: ['2330.TW'] },
+      { ...defaults, id: trackedRule, name: '條件追蹤', kind: 'rules', group: 'tw_g1', filters: 'vol:1' },
+    ] }));
+    localStorage.setItem(secondKey, JSON.stringify({ version: 1, lists: [
+      { ...defaults, id: secondList, name: '裝置二清單', symbols: ['2317.TW'] },
+    ] }));
+  }, {
+    initialId: DEVICE_USER_ID, firstKey: accountPreference('atlas-saved-watchlists-v1'),
+    secondKey: accountPreference('atlas-saved-watchlists-v1', SECOND_USER_ID),
+    firstList: a, secondList: b, trackedRule: rule,
+  });
+  const source = page.getByRole('combobox', { name: '自選清單篩選來源' });
+  await page.goto(`./?page=screener&group=watchlist%3A${a}`);
+  await expect(source).toHaveValue(`watchlist:${a}`);
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
+  await page.reload();
+  await expect(source).toHaveValue(`watchlist:${a}`);
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
+
+  await source.selectOption(`watchlist:${rule}`);
+  await expect(page).toHaveURL(new RegExp(`page=watchlist&list=${rule}`));
+  await page.goto(`./?page=screener&group=watchlist%3A${a}`);
+
+  // The previous account's records are still stored in this very browser.
+  // A new verified identity must not use them, even for the old explicit URL.
+  account = SECOND_USER_ID;
+  await page.evaluate(id => sessionStorage.setItem('atlas-fixture-active-account', id), account);
+  await page.reload();
+  await expect(page.getByText('這份自選清單無法開啟')).toBeVisible();
+  await expect(page.getByText('裝置一清單')).toHaveCount(0);
+  await expect(page.locator('.screener-row')).toHaveCount(0);
+  await page.goto('./?page=screener');
+  await expect(source).toHaveValue(`watchlist:${b}`);
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2317']);
 });
