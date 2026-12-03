@@ -926,8 +926,11 @@ export function App({
   // Keep the page URL in step with the workspace (no new history entry).
   useEffect(() => {
     if (!state.ready || !active || pendingRequest.current) return;
+    // Applying a chart request in the preceding effect can change the store
+    // before this render's symbol/timeframe have caught up.
+    if (store.getSnapshot().app.activeSymbol !== symbol || store.symbol(symbol).preferences.timeframe !== tf) return;
     onStateChange?.(symbol, tf);
-  }, [state.ready, active, symbol, tf, onStateChange]);
+  }, [state.ready, active, symbol, tf, onStateChange, store]);
   const chooseTool = (next: ActiveTool) => {
     engine.current?.controller?.setTool(next);
     setTool(next);

@@ -251,9 +251,9 @@ export function Site() {
   }, [route]);
   const onChartState = useCallback(
     (symbol: string, tf: Timeframe) => {
-      syncRoute({ page: 'chart', symbol, tf });
+      syncRoute({ page: 'chart', symbol, tf }, navId);
     },
-    [syncRoute],
+    [navId, syncRoute],
   );
   const openFinancials = useCallback(
     (symbol: string, tf?: Timeframe) =>
