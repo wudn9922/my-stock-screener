@@ -33,8 +33,10 @@ import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.
  *                 groupId：tw_g1…us_g4 或 custom_<groups.id>
  *   stocks.delete { id }
  *   alerts.settings.get / alerts.settings.save { settings }  每份清單的均線／畫線通知（atlas_alert_settings）
- *   admin.index.list                                      僅管理員（回傳目前已設定的大盤均線）
- *   admin.index.save { ticker, name, mas: number[] }      僅管理員
+ *   index.list                                            公開、免登入：所有人讀取大盤均線（ticker、ma1～ma4、timeframe_mas）
+ *   admin.index.list                                      僅管理員（回傳目前已設定的大盤均線，含名稱）
+ *   admin.index.save { ticker, name, mas: number[], timeframeMas? }  僅管理員；timeframeMas 同 stocks.save，存入
+ *                 index_configs.timeframe_mas，省略則保留原值。日線仍為 1～4 條（Python 圖表／提醒讀 ma1～ma4）。
  *   device.session.create                                 以 LINE ID Token 記住這台裝置（回傳 deviceToken）
  *   device.session.revoke                                 以 deviceToken 登出這台裝置
  *   push.subscribe / push.unsubscribe / push.status / push.test   手機通知（見 webPush.ts）
@@ -191,6 +193,24 @@ function missingTimeframeColumn(error: unknown) {
     || /timeframe_mas.*(does not exist|schema cache)/i.test(String(message ?? ""));
 }
 
+/**
+ * index_configs rows, with the weekly/monthly column when it exists (supabase/manual/index_configs_timeframe_mas.sql).
+ * Only the listed columns are returned, so the public read never carries other index_configs fields.
+ */
+async function listIndexConfigs(database: ReturnType<typeof createClient>, withName: boolean) {
+  const base = withName ? "ticker, name, ma1, ma2, ma3, ma4" : "ticker, ma1, ma2, ma3, ma4";
+  const list = (columns: string) => database.from("index_configs").select(columns).order("ticker", { ascending: true });
+  let { data, error } = await list(`${base}, timeframe_mas`);
+  if (error && missingTimeframeColumn(error)) ({ data, error } = await list(base));
+  if (error) throw error;
+  return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
+    ticker: row.ticker,
+    ...(withName ? { name: row.name } : {}),
+    ma1: row.ma1, ma2: row.ma2, ma3: row.ma3, ma4: row.ma4,
+    timeframe_mas: row.timeframe_mas ?? null,
+  }));
+}
+
 /** 與設定頁 parseMovingAverages 相同：1～4 個、不重複、1～1000 的整數（allowEmpty：只有週／月或清空選擇時可為 0 個）。 */
 function parseMovingAverages(value: unknown, allowEmpty = false) {
   if (!Array.isArray(value) || value.length < (allowEmpty ? 0 : 1) || value.length > 4) {
@@ -289,6 +309,18 @@ Deno.serve(async (request: Request) => {
         return handlePushNotify(request, body, dependencies,
           (accountKey) => requireCloudStorage(database, accountKey, adminId),
           lineToken ? (accountKey, message) => sendLinePush(database, accountKey, message, lineToken, fetch) : undefined);
+      });
+    }
+
+    // Index MA settings are shared market configuration, not personal data: everyone (also signed-out
+    // visitors) reads them without a credential, so no LINE verification or account lookup runs here.
+    if (action === "index.list") {
+      const url = Deno.env.get("SUPABASE_URL"), secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+      if (!url || !secret) throw new HttpError(503, "大盤均線設定暫時無法讀取");
+      const database = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
+      const data = await listIndexConfigs(database, false);
+      return new Response(JSON.stringify({ ok: true, data }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=60" },
       });
     }
 
@@ -742,15 +774,7 @@ Deno.serve(async (request: Request) => {
         throw new HttpError(403, "僅管理員可查看大盤參數");
       }
 
-      const { data, error } = await supabase
-        .from("index_configs")
-        .select("ticker,name,ma1,ma2,ma3,ma4");
-
-      if (error) {
-        throw error;
-      }
-
-      return jsonResponse({ ok: true, data: data ?? [] });
+      return jsonResponse({ ok: true, data: await listIndexConfigs(supabase, true) });
     }
 
     if (action === "admin.index.save") {
@@ -770,14 +794,22 @@ Deno.serve(async (request: Request) => {
         throw new HttpError(400, "大盤名稱格式不正確");
       }
 
+      // Daily stays 1–4 MAs: Python index charts, the report and breakout alerts read ma1–ma4.
       const mas = parseMovingAverages(body.mas);
+      const timeframeMas = parseTimeframeMas(body.timeframeMas);
+      if (timeframeMas?.empty?.includes("1D")) throw new HttpError(400, "指數日線至少需保留 1 條均線");
 
-      const { error } = await supabase
-        .from("index_configs")
-        .upsert(
-          { ticker, name, ...mas },
-          { onConflict: "ticker" },
-        );
+      const baseData = { ticker, name, ...mas };
+      // Omitted (ParameterConsole, older clients): the stored weekly/monthly sets stay as they are.
+      let saveData: Record<string, unknown> = timeframeMas === undefined ? baseData : { ...baseData, timeframe_mas: timeframeMas };
+      const upsert = () => supabase.from("index_configs").upsert(saveData, { onConflict: "ticker" });
+      let { error } = await upsert();
+      // Before supabase/manual/index_configs_timeframe_mas.sql: daily saves still work, weekly/monthly data is not dropped silently.
+      if (error && missingTimeframeColumn(error) && "timeframe_mas" in saveData) {
+        if (timeframeMas !== null) throw new HttpError(503, "週／月均線欄位尚未建立，需先完成資料庫更新；目前未儲存");
+        saveData = baseData;
+        ({ error } = await upsert());
+      }
 
       if (error) {
         throw error;

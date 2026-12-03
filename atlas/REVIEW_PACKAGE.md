@@ -1,3 +1,6 @@
+## 指數圖表均線與 index_configs 共用（大盤）
+自我審查：指數 1D/1W/1M 的 SMA 即 index_configs（僅管理員自動儲存，其他人唯讀並擋編輯）；公開 index.list 免登入讀取，失敗沿用報告 maList；週／月存 index_configs.timeframe_mas，需先套用 SQL；無獨立審查。
+
 ## 圖表均線與個股均線參數雙向同步（股票）
 自我審查：1D/1W/1M 的 SMA 即個股參數（自動儲存、上限 4、鎖定線保留、首次不同時詢問）；週／月存 stocks.timeframe_mas，需先套用 SQL；無獨立審查。
 

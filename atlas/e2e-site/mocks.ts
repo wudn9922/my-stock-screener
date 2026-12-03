@@ -162,6 +162,8 @@ export interface MockOptions {
   fundamentals?: boolean | { growth?: 'missing' };
   /** Serve this body as report/universe.json (overrides the screener fixture). */
   universe?: Json;
+  /** Rows for the public user-settings `index.list` read (index_configs MAs); unset answers 503. */
+  indexMas?: Json[];
 }
 
 /** Screener fixtures (synthetic): full-market universe, report/growth.json and valuation/us-growth.json. */
@@ -184,6 +186,13 @@ export async function mockSite(page: Page, options: MockOptions = {}) {
   const requested: string[] = [];
   const json = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  // The public index MA read never reaches the real project: unless a spec answers index.list itself (or
+  // passes `indexMas`), it is unavailable and pages fall back to the report's index maList.
+  await page.route('**/functions/v1/user-settings', (route) => {
+    const body = route.request().postDataJSON() as { action?: string } | null;
+    if (body?.action !== 'index.list') return route.fallback();
+    return options.indexMas ? json(route, { ok: true, data: options.indexMas }) : json(route, { ok: false, error: '測試環境未提供大盤均線' }, 503);
+  });
   await page.route('**/my-stock-screener/report/latest.json', (route) =>
     options.report === 'missing'
       ? route.fulfill({ status: 404, body: 'not found' })

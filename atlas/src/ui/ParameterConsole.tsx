@@ -18,6 +18,7 @@ import { parameterTickerKey, stockParameterRows } from '../cloud/stockParameters
 import { saveStockParameters, retryStockParameterCleanup, StockParameterCleanupError } from '../cloud/saveStockParameters';
 import { stockParametersChanged } from '../cloud/useStockParameters';
 import { getStorageContextKey } from '../auth/storage';
+import { indexMaParameters, indexMaRow } from '../cloud/indexMaParameters';
 
 /** The original control panel's authenticated API, rendered inside the Atlas shell. */
 export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) {
@@ -377,11 +378,19 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
                 busy={busy}
                 onSave={(values) =>
                   void run(async () => {
+                    const mas = parseMovingAverages(values);
+                    // Daily only: timeframeMas is omitted, so the weekly/monthly sets stored from the chart stay.
                     await settingsApi('admin.index.save', {
                       ticker: index.ticker,
                       name: index.name,
-                      mas: parseMovingAverages(values),
+                      mas,
                     });
+                    // Index charts and the Markets page follow the same index_configs set at once.
+                    const shared = indexMaRow(indexMaParameters.getSnapshot().rows, index.ticker);
+                    const [ma1 = 0, ma2 = 0, ma3 = 0, ma4 = 0] = mas;
+                    indexMaParameters.replace({ ticker: index.ticker, name: index.name, ma1, ma2, ma3, ma4,
+                      timeframe_mas: shared?.timeframe_mas ?? index.timeframe_mas ?? null });
+                    void indexMaParameters.refresh();
                     setMessage(`${index.ticker} 大盤參數已儲存`);
                   })
                 }

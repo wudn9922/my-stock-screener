@@ -7,6 +7,18 @@ export const MAX_PARAMETER_MAS = 4;
 export const MAX_PARAMETER_PERIOD = 1000;
 export const PARAMETER_LIMIT_MESSAGE = '個股均線最多 4 條，請先刪除一條';
 
+/** Which shared MA set a chart follows: a stock's parameters (stocks) or an index's (index_configs). */
+export type MaParameterKind = 'stock' | 'index';
+export const MA_PARAMETER_LABEL: Record<MaParameterKind, string> = { stock: '個股均線', index: '指數均線' };
+export const parameterLimitMessage = (kind: MaParameterKind) => kind === 'stock' ? PARAMETER_LIMIT_MESSAGE : `${MA_PARAMETER_LABEL[kind]}最多 4 條，請先刪除一條`;
+export const parameterRangeMessage = (kind: MaParameterKind) => `${MA_PARAMETER_LABEL[kind]}週期需為 1～${MAX_PARAMETER_PERIOD}`;
+/** Shown to everyone but the administrator when an index chart's 1D/1W/1M SMA edit is refused. */
+export const INDEX_READ_ONLY_MESSAGE = '指數均線由管理員設定';
+/** index_configs.ma1–ma4 feed Python index charts, the report and alerts: the daily set keeps at least one MA. */
+export const INDEX_DAILY_REQUIRED_MESSAGE = '指數日線至少需保留 1 條均線';
+/** Smallest set a timeframe may store: an index's daily MAs cannot be emptied; everything else may be. */
+export const minimumParameterMas = (kind: MaParameterKind, timeframe: ParameterTimeframe) => kind === 'index' && timeframe === '1D' ? 1 : 0;
+
 /**
  * Stored beside ma1–ma4 (stocks.timeframe_mas, nullable jsonb). Weekly and monthly periods,
  * plus the timeframes the user deliberately emptied (so the display-only default MA20 stays off).
@@ -75,7 +87,11 @@ export function parseTimeframeMas(value: unknown): TimeframeMas | null {
 
 const sorted = (periods: readonly number[]) => [...new Set(periods)].sort((a, b) => a - b);
 
-export function stockMaParameters(row?: { ma1: number; ma2: number; ma3: number; ma4: number; timeframe_mas?: unknown } | null): StockMaParameters {
+/** A stored row with daily ma1–ma4 and the weekly/monthly column: a stocks row or an index_configs row. */
+export interface MaParameterRow { ma1: number; ma2: number; ma3: number; ma4: number; timeframe_mas?: unknown }
+
+/** The 1D/1W/1M sets of a stocks or index_configs row (same columns and meaning in both tables). */
+export function stockMaParameters(row?: MaParameterRow | null): StockMaParameters {
   if (!row) return { '1D': [], '1W': [], '1M': [], empty: [] };
   const extra = readTimeframeMas(row.timeframe_mas);
   const daily = [row.ma1, row.ma2, row.ma3, row.ma4].filter(period => period > 0);

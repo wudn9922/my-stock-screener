@@ -31,6 +31,8 @@ export interface IndexParameter {
   ma2: number;
   ma3: number;
   ma4: number;
+  /** index_configs.timeframe_mas: weekly/monthly index MAs (null before the column exists or when unset). */
+  timeframe_mas?: TimeframeMas | null;
 }
 export { FIXED_STOCK_GROUP, parameterMAs } from './stockParameters';
 export const FIXED_PARAMETER_GROUPS = {
