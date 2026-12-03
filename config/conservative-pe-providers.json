@@ -9,7 +9,8 @@
     "min_interval_seconds": 60,
     "max_output_tokens": 4500,
     "reasoning_effort": "low",
-    "timeout_seconds": 180
+    "timeout_seconds": 180,
+    "counts_failed_requests": false
   },
   {
     "id": "gemini-hydrogen",
@@ -21,7 +22,8 @@
     "min_interval_seconds": 15,
     "max_output_tokens": 8192,
     "thinking_level": "MEDIUM",
-    "timeout_seconds": 60
+    "timeout_seconds": 60,
+    "counts_failed_requests": true
   },
   {
     "id": "cloudflare-qwen",
@@ -33,7 +35,8 @@
     "min_interval_seconds": 15,
     "max_output_tokens": 4000,
     "reasoning_effort": "medium",
-    "timeout_seconds": 180
+    "timeout_seconds": 180,
+    "counts_failed_requests": false
   },
   {
     "id": "gemini-flash",
@@ -45,6 +48,7 @@
     "min_interval_seconds": 15,
     "max_output_tokens": 4096,
     "thinking_level": "LOW",
-    "timeout_seconds": 180
+    "timeout_seconds": 180,
+    "counts_failed_requests": true
   }
 ]
