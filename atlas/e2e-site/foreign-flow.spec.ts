@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
 import { mockMarketLogin } from './account-fixture';
-import { dailyBars, mockSite } from './mocks';
+import { dailyBars, mockSite, yahooChart } from './mocks';
 
 test.use({ screenshot: 'off' });
 
@@ -102,4 +102,64 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await expect(flow).toHaveCount(0);
   await expect(header).toContainText('O ');
   expect(requests).toBe(2);
+});
+
+test('[foreign-flow] a delayed OTC range respects the active stock and selected candle', async ({ page, isMobile }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = researchFixtureBody('institutions/TWO.json');
+  const ranges = index.storage.markets.TWO.records;
+  const first = '1240.TWO';
+  const second = '1259.TWO';
+  // Put the synthetic candles on the dates in the frozen public records.
+  const shift = 14 * 86400;
+  await page.route('**/market-chart?**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('symbol') !== second) return route.fallback();
+    const chart = yahooChart(second, params.get('interval') ?? '1d');
+    const data = chart.chart.result[0]!;
+    data.timestamp = data.timestamp.map(time => time + shift);
+    data.meta.regularMarketTime += shift;
+    return route.fulfill({ json: chart });
+  });
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  const pending = new Map<string, () => Promise<void>>();
+  await page.route('**/research/institutions/TWO.json', route => {
+    const symbol = [first, second].find(symbol => {
+      const [offset, length] = ranges[symbol];
+      return route.request().headers().range === `bytes=${offset}-${offset + length - 1}`;
+    })!;
+    const [offset, length] = ranges[symbol];
+    pending.set(symbol, () => route.fulfill({ status: 206, contentType: 'application/json', body: shard.subarray(offset, offset + length) }));
+  });
+
+  await page.goto(`./?page=chart&symbol=${first}&tf=1D`);
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect.poll(() => pending.has(first)).toBe(true);
+  await switchStock(page, second);
+  await expect.poll(() => pending.has(second)).toBe(true);
+  await pending.get(first)!();
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect(flow).toContainText('載入中');
+  const plot = page.getByTestId('chart');
+  await plot.scrollIntoViewIfNeeded();
+  const box = (await plot.boundingBox())!;
+  const x = box.x + box.width * 0.46, y = box.y + box.height * 0.40;
+  const header = page.getByTestId('ohlc-header');
+  const latest = (await header.innerText()).trim();
+  if (isMobile) await page.touchscreen.tap(x, y);
+  else {
+    await page.mouse.move(x, y);
+    await expect(header).not.toHaveText(latest);
+  }
+  await pending.get(second)!();
+  const readout = flow.locator('.foreign-flow-value');
+  await expect(flow).toContainText('2026-10-20 至 2026-10-22 · 2 日');
+  await expect(readout).toContainText('無資料');
+  if (!isMobile) {
+    const date = (await readout.innerText()).split(' · ')[0];
+    const bar = dailyBars(second).find(bar => new Date((bar.time + shift) * 1000).toISOString().slice(0, 10) === date)!;
+    await expect(header).toContainText(`O ${bar.open.toFixed(2)}`);
+  }
 });

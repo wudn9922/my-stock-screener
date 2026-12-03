@@ -144,6 +144,14 @@ describe('folded section summaries', () => {
     expect(summaryChipsLine(buildView(data, 'annual'))).toMatch(/^營收 CAGR \+\d+\.\d%/);
   });
 
+  it('uses only values from the newest period in a folded card, including a reported zero', () => {
+    const view = buildView(history([], [
+      { end: '2025-03-31', operatingCashFlow: 100_000_000, capex: 700_000_000 },
+      { end: '2025-06-30', operatingCashFlow: null, capex: 0 },
+    ]), 'quarterly');
+    expect(cardSummaryLine(view, ['operatingCashFlow', 'capex'], 'TWD')).toBe('資本支出 0.00億元（CY2025 Q2）');
+  });
+
   it('a card line names the first two metrics that have a value, or says there is none', () => {
     const view = buildView(data, 'annual');
     expect(cardSummaryLine(view, ['eps', 'revenue', 'netIncome'], 'USD')).toMatch(/^EPS 1\.50美元、營收 .+（FY2022）$/);
