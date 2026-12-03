@@ -17,7 +17,7 @@ test('LINE stocks open a chart and repeated updates request only that stock; fai
   // Phone and tablet show one market's chips at a time; the 台股｜美股 switch brings up the US row.
   if (page.viewportSize()!.width < 1100) await page.getByRole('group', { name: '市場', exact: true }).getByRole('button', { name: '美股', exact: true }).click();
   await page.getByRole('button', { name: /^LINE 熱門/ }).click();
-  const list = page.getByRole('list', { name: 'LINE 熱門股票清單', exact: true });
+  const list = page.getByRole('list', { name: 'LINE 熱門篩選結果', exact: true });
   await expect(list.locator('.row-id b')).toHaveText(trending.symbols);
   await list.getByRole('link').filter({ hasText: 'NVDA' }).click();
   const update = page.getByRole('button', { name: '更新 NVDA K 線', exact: true });
@@ -76,7 +76,7 @@ test('LINE group is US-only, next to full market, and retains LINE order, univer
   await expect(rows.nth(1).getByRole('button').nth(1)).toHaveText('LINE 熱門');
   await rows.nth(1).getByRole('button', { name: /LINE 熱門/ }).click();
   await expect(page).toHaveURL(/group=line-trending-us/);
-  const list = page.getByRole('list', { name: 'LINE 熱門股票清單', exact: true });
+  const list = page.getByRole('list', { name: 'LINE 熱門篩選結果', exact: true });
   await expect(list.locator('.row-id b')).toHaveText(data.symbols);
   const missing = list.getByRole('link').filter({ hasText: 'NOTFOUND' });
   await expect(missing).toHaveClass(/is-unmatched/);
@@ -125,7 +125,7 @@ test('LINE tab remains visible for missing or invalid files and retry recovers i
   }
   response = 'ok';
   await page.locator('.screener-body .page-state').getByRole('button', { name: '重新載入', exact: true }).click();
-  await expect(page.getByRole('list', { name: 'LINE 熱門股票清單' }).locator('.row-id b')).toHaveText(trending.symbols);
+  await expect(page.getByRole('list', { name: 'LINE 熱門篩選結果' }).locator('.row-id b')).toHaveText(trending.symbols);
 });
 
 test('LINE group shares filters and saves only its symbols as a manual watchlist', async ({ page }) => {
@@ -133,7 +133,7 @@ test('LINE group shares filters and saves only its symbols as a manual watchlist
   await mockSite(page, { fundamentals: true });
   await page.route('**/report/trending-stocks.json', route => route.fulfill({ json: trending }));
   await page.goto('./?page=screener&group=line-trending-us&f=vol:100000');
-  const list = page.getByRole('list', { name: 'LINE 熱門股票清單' });
+  const list = page.getByRole('list', { name: 'LINE 熱門篩選結果' });
   await expect(list.locator('.row-id b')).toHaveText(trending.symbols);
   await expect(page.getByRole('group', { name: '已套用的篩選條件' })).toContainText('20 日均量');
   await page.getByRole('button', { name: /篩選條件/ }).click();

@@ -46,7 +46,7 @@ test('a filtered screener result steps through its stocks in order on the chart,
   await expect(rows).toHaveCount(11);
   const symbols = await rowSymbols(rows);
   expect(new Set(symbols).size).toBe(11);
-  const listName = (await page.locator('.screener-list').getAttribute('aria-label'))!.replace(/股票清單$/, '');
+  const listName = (await page.locator('.screener-list').getAttribute('aria-label'))!.replace(/篩選結果$/, '');
 
   await rows.first().click();
   await expectChart(page, symbols[0]!);

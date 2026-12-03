@@ -264,7 +264,7 @@ for (const source of valuationCases) {
       await expect(page.locator('.result-count')).toHaveText('3 / 6 檔');
       await expect(page.locator('.active-filters-count')).toHaveText('符合 3 / 6');
       await expectValuationActionsReady(page);
-      await expect(chartToggle(page)).not.toContainText('返回股票清單');
+      await expect(chartToggle(page)).not.toContainText('返回篩選結果');
       await expect(saveSubmit(page)).toBeVisible();
 
       // Genuine zero uses a valid file and a bound below every known value.
