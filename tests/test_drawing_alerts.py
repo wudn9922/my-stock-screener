@@ -135,9 +135,9 @@ class ExtractionTest(unittest.TestCase):
     def test_fixture_lines(self):
         wl = watchlist_for(load_rows())
         by_ticker = {entry.ticker: entry for entry in wl.entries}
-        self.assertEqual(set(by_ticker), {"2330.TW", "BRK-B", "6488.TWO"})
+        self.assertEqual(set(by_ticker), {"2330.TW", "BRK-B", "6488.TWO", "NVDA"})
         self.assertEqual(wl.row_count, 9)
-        self.assertEqual(wl.valid_tickers, {"2330.TW", "BRK-B", "6488.TWO"})
+        self.assertEqual(wl.valid_tickers, {"2330.TW", "BRK-B", "6488.TWO", "NVDA"})
 
         tsmc = by_ticker["2330.TW"]
         self.assertEqual(tsmc.market, "TW")
@@ -145,7 +145,7 @@ class ExtractionTest(unittest.TestCase):
         lines = {line.key: line for line in tsmc.lines}
         self.assertEqual(
             set(lines),
-            {"h1#h", "ray-right#h", "box-new#top", "box-new#bottom"},
+            {"h1#h", "ray-right#h", "box-new#top", "box-new#bottom", "trend1#trend"},
         )
         self.assertEqual(lines["h1#h"].level, 1085.0)
         self.assertEqual(lines["h1#h"].label, "水平線")
