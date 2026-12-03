@@ -48,17 +48,28 @@ function ImageViewer({ image, onClose }: { image: NewsImage; onClose: () => void
   </dialog>;
 }
 
+type NewsDigestState = { status: 'loading' } | { status: 'ready'; entries: NewsEntry[] } | { status: 'error' };
+
 export function NewsDigestCard() {
-  const [entries, setEntries] = useState<NewsEntry[] | null>(null);
-  const [error, setError] = useState(false);
+  const [load, setLoad] = useState<NewsDigestState>({ status: 'loading' });
+  const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState('');
   const [image, setImage] = useState<NewsImage | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    void fetchNewsDigest(controller.signal).then(data => { if (!controller.signal.aborted) setEntries(data); })
-      .catch(() => { if (!controller.signal.aborted) setError(true); });
+    void fetchNewsDigest(controller.signal).then(data => {
+      if (!controller.signal.aborted) setLoad({ status: 'ready', entries: data });
+    }).catch(() => {
+      if (!controller.signal.aborted) setLoad({ status: 'error' });
+    });
+    // Even if an aborted fetch resolves later, only the current attempt may update the card.
     return () => controller.abort();
-  }, []);
+  }, [attempt]);
+  const retry = () => {
+    setLoad({ status: 'loading' });
+    setAttempt(value => value + 1);
+  };
+  const entries = load.status === 'ready' ? load.entries : null;
   const entry = entries?.find(row => row.generatedAt === selected) ?? entries?.[0];
   return <section className="card news-digest-card" aria-label="華爾街新聞">
     <h2>華爾街新聞</h2>
@@ -71,7 +82,10 @@ export function NewsDigestCard() {
         <button aria-label={item.source + ' 放大截圖'} onClick={() => setImage(item)}><img loading="lazy" src={newsImageUrl(item.file)} alt={item.source} /></button>
         <figcaption>{item.source} · {item.snapshot ? new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : 'snapshot 時間未提供'} {staleSnapshot(item) ? '（舊）' : ''}</figcaption>
       </figure>)}</div>
-    </> : <p role="status">{error ? '新聞載入失敗，請稍後重試。' : entries ? '目前沒有新聞報告。' : '正在載入新聞…'}</p>}
+    </> : load.status === 'error' ? <>
+      <p role="alert">新聞載入失敗，請稍後重試。</p>
+      <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
+    </> : <p role="status">{load.status === 'ready' ? '目前沒有新聞報告。' : '正在載入新聞…'}</p>}
     {image && <ImageViewer image={image} onClose={() => setImage(null)} />}
   </section>;
 }
