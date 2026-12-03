@@ -483,6 +483,7 @@ def put_symbol(root, symbol, incoming, mode="daily", correction=None, fetched_at
     current = symbol_rows(root, symbol, None if correction else years)
     by_date = {row[0]: row for row in current}
     last = current[-1][0] if current else None
+    counts = {"added": 0, "corrected": 0, "conflicts": 0, "blocked": False}
     if correction:
         witness = adjustment_comparison(correction.get("comparison", {}))
         new_close = witness["newClose"]
@@ -493,10 +494,17 @@ def put_symbol(root, symbol, incoming, mode="daily", correction=None, fetched_at
             raise ValueError("Adjustment lacks a cache comparison witness")
         # A fresh max download must cover every archived earlier session. A short or
         # truncated provider response never mixes old/new split bases in one symbol.
-        if current and any(row[0] not in source for row in current if row[0] <= incoming[-1][0]):
+        missing = by_date.keys() - source.keys()
+        if missing:
+            # A previously applied receipt can arrive again after later daily
+            # appends. Allow that replay only if it would change nothing.
+            if min(missing) > incoming[-1][0] and all(
+                by_date.get(day) == bar for day, bar in source.items()
+                if mode == "backfill" or day in by_date
+            ):
+                return counts
             _conflicts.add(symbol, incoming[0], None, "adjustment-source-does-not-cover-retained-history")
             return {"added": 0, "corrected": 0, "conflicts": 1, "blocked": True}
-    counts = {"added": 0, "corrected": 0, "conflicts": 0, "blocked": False}
     changes = set()
     corrected_dates = {}
     past_insertions = {}

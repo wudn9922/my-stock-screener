@@ -318,6 +318,42 @@ class ArchiveTests(_ArchiveCase):
         self.assertTrue(result["blocked"])
         self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), before)
 
+    def test_stale_adjustment_cannot_rewrite_history_after_year_boundary_append(self):
+        december = row("2025-12-31", volume=None)
+        january = row("2026-01-02", volume=1234567)
+        self.seed(rows=[december])
+        corrected = row(december[0], close=50, volume=None)
+        witness = {"date": december[0], "oldClose": 100, "newClose": 50}
+        ka.stage_adjustment(self.cache, "AAPL", frame([corrected]), witness, NOW)
+        self.cache_rows("AAPL", [corrected])
+        ka.stage_cache(self.cache, self.archive, self.payload, NOW)
+
+        # A daily append lands after staging, before the correction is applied.
+        ka.put_symbol(self.archive, "AAPL", [january])
+        ka.update_manifest(self.archive)
+        base = self.checkpoint()
+        for _ in range(2):
+            result = ka.apply_operations(self.archive, self.payload, now=NOW)
+            self.assertEqual((result["blocked"], result["corrected"]), (1, 0))
+            self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), [december, january])
+        self.assertEqual(ki.read_log(self.archive / ka.LOG)["events"], [])
+        conflicts = ka.json_read(self.archive / ka.CONFLICTS, {})["conflicts"]
+        self.assertEqual([entry["count"] for entry in conflicts.values()], [1])
+        ka.verify(self.archive, base)
+
+        # Once a complete replacement corrects both years, the older receipt
+        # matches its archived prefix and can be replayed harmlessly.
+        complete = [corrected, row(january[0], close=51, volume=2469134)]
+        ka.stage_adjustment(self.cache, "AAPL", frame(complete), witness, NOW)
+        self.cache_rows("AAPL", complete)
+        full_payload = self.root / "complete"
+        ka.stage_cache(self.cache, self.archive, full_payload, NOW)
+        self.assertEqual(ka.apply_operations(self.archive, full_payload, now=NOW)["corrected"], 2)
+        duplicate = ka.apply_operations(self.archive, self.payload, now=NOW)
+        self.assertEqual(duplicate, dict(added=0, corrected=0, conflicts=0, blocked=0))
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), complete)
+        ka.verify(self.archive, base)
+
     def test_unproven_adjustment_is_rejected(self):
         self.seed()
         with self.assertRaisesRegex(ValueError, "witness"):
