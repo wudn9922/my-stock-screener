@@ -1,6 +1,6 @@
 import { AlertTriangle } from 'lucide-react';
 import type { Rates } from '../../report/rates';
-import { valueOnOrBefore } from '../../rates/ratesView';
+import { monthBefore, spreadChange1mBp, valueOnOrBefore } from '../../rates/ratesView';
 import { ChangeBp, fmtBp, fmtYield, type HistoryState } from './shared';
 
 const finite = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -13,12 +13,16 @@ function curveValue(rates: Rates, kind: 'nominal' | 'real', key: string, tenor: 
 }
 const changeBp = (now: number | null, then: number | null) => (finite(now) && finite(then) ? (now - then) * 100 : null);
 
-/** One month back from YYYY-MM-DD (day clamped to 28 so it always exists). */
-export function monthBefore(date: string): string {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
-  const month = m === 1 ? 12 : m - 1;
-  const year = m === 1 ? y - 1 : y;
-  return `${year}-${String(month).padStart(2, '0')}-${String(Math.min(d, 28)).padStart(2, '0')}`;
+export { monthBefore };
+
+/** "3.75–4.00%"; a single finite bound alone; never "—–4.00%". */
+export function policyRange(policy: Rates['policy']): string {
+  const lower = finite(policy?.lower) ? policy.lower : null;
+  const upper = finite(policy?.upper) ? policy.upper : null;
+  if (lower !== null && upper !== null) return `${fmtYield(lower).replace('%', '')}–${fmtYield(upper)}`;
+  if (upper !== null) return fmtYield(upper);
+  if (lower !== null) return fmtYield(lower);
+  return '—';
 }
 
 export interface RateKeyNumber {
@@ -55,13 +59,8 @@ export function KeyNumbers({ rates, history, fedBound }: { rates: Rates; history
   // Calculate from live chart yield and selected policy bound; never reuse an older midpoint summary.
   const spreadBp = finite(ten) && finite(fedRate) ? (ten - fedRate) * 100 : null;
   let spreadChange: number | null = null;
-  if (history.status === 'ok' && rates.asOf && finite(spreadBp)) {
-    const past = monthBefore(rates.asOf);
-    const tenThen = valueOnOrBefore(history.data.daily, 'DGS10', past);
-    const fedThen = valueOnOrBefore(history.data.daily, fedBound === 'upper' ? 'DFEDTARU' : 'DFEDTARL', past);
-    if (tenThen && fedThen && tenThen.date === fedThen.date)
-      spreadChange = spreadBp - (tenThen.value - fedThen.value) * 100;
-  }
+  if (history.status === 'ok' && rates.asOf && finite(spreadBp))
+    spreadChange = spreadChange1mBp(history.data.daily, rates.asOf, fedBound === 'upper' ? 'DFEDTARU' : 'DFEDTARL', spreadBp);
   const policy = rates.policy;
   let policyChange: number | null = null;
   if (policy && finite(policy.upper) && history.status === 'ok' && rates.asOf) {
@@ -86,7 +85,7 @@ export function KeyNumbers({ rates, history, fedBound }: { rates: Rates; history
       key: 'fed',
       label: '聯準會目標區間',
       // "3.75–4.00%": one % sign keeps the chip inside a third of a phone screen
-      value: policy ? `${fmtYield(policy.lower).replace('%', '')}–${fmtYield(policy.upper)}` : '—',
+      value: policyRange(policy),
       change: policyChange,
     },
   ];

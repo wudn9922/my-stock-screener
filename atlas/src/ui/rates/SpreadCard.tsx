@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Rates, RatesSpread } from '../../report/rates';
-import { SPREAD_DEFS, inversionRanges, spreadSeries, spreadSummary, windowStartIndex, valueOnOrBefore } from '../../rates/ratesView';
+import { SPREAD_DEFS, inversionRanges, spreadChange1mBp, spreadSeries, spreadSummary, windowStartIndex } from '../../rates/ratesView';
 import { TimeChart, type ChartLine } from './TimeChart';
 import { ChangeBp, SectionState, Segmented, fmtBp, slashDate, slashMonth, type HistoryState } from './shared';
 
@@ -67,12 +67,9 @@ export function SpreadCard({
     if (!isFed) return null;
     let chg1mBp: number | null = null;
     if (series && finite(nowBp) && rates.asOf && history.status === 'ok') {
-      const date = new Date(`${rates.asOf}T00:00:00Z`);
-      date.setUTCMonth(date.getUTCMonth() - 1);
-      const previous = valueOnOrBefore(history.data.daily, 'DGS10', date.toISOString().slice(0, 10));
-      const previousFed = previous ? valueOnOrBefore(history.data.daily, short, previous.date) : null;
-      if (previous && previousFed && previousFed.date === previous.date)
-        chg1mBp = Math.round((nowBp - (previous.value - previousFed.value) * 100) * 10) / 10;
+      // Same rule as the headline chip: setUTCMonth overflowed (Mar 31 → Mar 3) and disagreed with it.
+      const change = spreadChange1mBp(history.data.daily, rates.asOf, short, nowBp);
+      chg1mBp = change === null ? null : Math.round(change * 10) / 10;
     }
     const history5y = series ? series.weekly.values.slice(windowStartIndex(series.weekly.dates, 5)).filter(finite) : [];
     const pct5y = finite(nowBp) && history5y.length
