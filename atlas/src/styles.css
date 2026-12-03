@@ -2426,7 +2426,9 @@ h3 {
   .screener-page .screener-list {
     flex: 1 1 0;
     height: auto;
-    min-height: 240px;
+    /* Let source controls and status rows use their space before sizing the
+       scroller. Keep two usable result rows on unusually short screens. */
+    min-height: 128px;
     border: 0;
     border-radius: 0;
     background: none;

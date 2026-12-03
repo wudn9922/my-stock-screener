@@ -224,6 +224,12 @@ test('篩選 uses the same manually editable 自選清單, without overwriting m
   const csv = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
   expect(csv.trim().split(/\r?\n/).slice(1).map(row => row.split(',')[0])).toEqual(['2317', '2330']);
   expect(await page.locator('#main').evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+  if (page.viewportSize()!.width < 1100) {
+    const list = page.getByRole('list', { name: `${listName}篩選結果` });
+    await expect.poll(() => list.evaluate(element =>
+      element.getBoundingClientRect().bottom - document.querySelector('.screener-dock')!.getBoundingClientRect().top,
+    )).toBeLessThanOrEqual(1);
+  }
   if (SHOTS && info.project.name === 'mobile-chromium') {
     await page.screenshot({ path: `${SHOTS}/screener-manual-watchlist-390.png`, scale: 'css' });
   }

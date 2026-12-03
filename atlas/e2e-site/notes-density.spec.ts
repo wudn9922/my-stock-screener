@@ -62,6 +62,7 @@ test('the screener introduction stays at the page bottom without taking a header
   await expect(footer.getByText('選股說明', { exact: true })).toBeVisible();
   expect((await footer.boundingBox())!.y).toBeGreaterThan((await row.boundingBox())!.y);
   await footer.getByText('選股說明', { exact: true }).click();
-  await expect(footer).toContainText('每日報告的群組與全市場條件篩選');
+  await expect(footer).toContainText('手動自選清單、每日策略群組或全市場作為篩選來源');
+  await expect(footer).toContainText('條件自選會開啟追蹤頁');
   expect(await page.locator('#main').evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
 });
