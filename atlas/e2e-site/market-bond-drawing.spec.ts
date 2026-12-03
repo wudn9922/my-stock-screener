@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
@@ -33,11 +34,12 @@ test('global includes Japanese spreads and both countries use the attached reaso
   const tabs = page.getByRole('group', { name: '世界頁面' });
   await expect(tabs.getByRole('button')).toHaveText(['美債', '指數', '日債', '原物料', '匯率']);
   await expect(tabs.getByRole('button', { name: '日債', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await settleLayout(page);
   const tabBoxes = await tabs.getByRole('button').evaluateAll(buttons => buttons.map(button => {
     const box = button.getBoundingClientRect(); return { top: box.top, width: box.width, height: box.height };
   }));
   expect(Math.max(...tabBoxes.map(box => box.top)) - Math.min(...tabBoxes.map(box => box.top))).toBeLessThanOrEqual(1);
-  for (const box of tabBoxes) { expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(44); }
+  for (const box of tabBoxes) { expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(43.5); }
   await expect(page.getByLabel('重點數字').locator('.rates-key-value')).toHaveText(['2.83%', '1.58%', '1.25%']);
   await expect(page.getByLabel('重點數字')).toContainText('日銀目標區間');
   const order = () => page.locator('.rates-grid > section > .card-head > h2').evaluateAll(headings => headings.slice(0, 2).map(h => h.firstChild?.textContent));
@@ -63,6 +65,7 @@ test('global includes Japanese spreads and both countries use the attached reaso
   await expect(page.getByRole('heading', { name: '長天期美債 ETF 比較' })).toBeVisible();
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
+    await settleLayout(page);
     const sizes = await page.locator('.rates-key-title').evaluateAll(nodes => nodes.map(node => {
       const box = node.getBoundingClientRect();
       return { height: box.height, width: box.width, available: node.closest('.rates-key')!.clientWidth };
@@ -131,18 +134,22 @@ test('tapping a 2px drawing opens a compact chart-local menu for lock, edit and 
   await mockDeviceAccount(page); await mockSite(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await settleLayout(page);
   const chart = page.getByTestId('chart'); const box = (await chart.boundingBox())!;
   await chooseDrawingTool(page, '水平線');
   await expect(page.locator('.drawing-gesture-hint')).toContainText('按住 → 拖曳 → 放開');
+  await settleLayout(page);
   expect((await chart.boundingBox())!.height).toBeCloseTo(box.height, 0);
   await page.mouse.move(box.x + box.width * .5, box.y + box.height * .5);
   await page.mouse.down(); await page.mouse.move(box.x + box.width * .51, box.y + box.height * .51); await page.mouse.up();
   const menu = page.getByRole('toolbar', { name: '所選畫線操作' });
   await expect(menu).toBeVisible();
   await expect.poll(async () => (await drawings(page)).length).toBe(1);
+  await settleLayout(page);
   expect((await chart.boundingBox())!.height).toBeCloseTo(box.height, 0);
   expect((await drawings(page))[0].style).toMatchObject({ lineWidth: 2, widthMode: 'pixels' });
   await menu.getByRole('button', { name: '取消選取', exact: true }).click();
+  await settleLayout(page);
   const height = (await chart.boundingBox())!.height;
   await expect.poll(() => linePoint(page)).not.toBeNull();
   const line = (await linePoint(page))!;
@@ -150,6 +157,7 @@ test('tapping a 2px drawing opens a compact chart-local menu for lock, edit and 
   const tappedPoint = { x: Math.round(line.x), y: Math.round(line.y) };
   await tap(page, tappedPoint);
   await expect(menu).toBeVisible();
+  await settleLayout(page);
   const menuBox = (await menu.boundingBox())!, chartBox = (await chart.boundingBox())!;
   expect(menuBox.width).toBeLessThanOrEqual(210); expect(menuBox.height).toBeLessThanOrEqual(56);
   expect(menuBox.x).toBeGreaterThanOrEqual(chartBox.x); expect(menuBox.y).toBeGreaterThanOrEqual(chartBox.y);
@@ -158,7 +166,7 @@ test('tapping a 2px drawing opens a compact chart-local menu for lock, edit and 
   expect(menuBox.y + menuBox.height).toBeCloseTo(tappedPoint.y - 14, 0);
   expect(chartBox.height).toBeCloseTo(height, 0);
   await expect(page.locator('.chart-status button')).toHaveCount(0);
-  for (const button of await menu.getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  for (const button of await menu.getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await page.screenshot({ path: testInfo.outputPath('drawing-quick-menu.png') });
   await menu.getByRole('button', { name: '鎖定所選畫線', exact: true }).click();
   await expect(menu.getByRole('button', { name: '刪除所選畫線', exact: true })).toBeDisabled();

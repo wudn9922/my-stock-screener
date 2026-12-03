@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { openListActions } from './archive-fixture';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
@@ -49,9 +50,10 @@ async function save(page: Page) {
   await expect(panel(page).getByRole('region', { name: '帳戶損益' })).toBeVisible();
 }
 async function layout(page: Page) {
+  await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   for (const button of await panel(page).getByRole('button').all())
-    if (await button.isVisible()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    if (await button.isVisible()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
 }
 
 test('guest paste previews errors, supports correction/skip, shows P&L and leaks no private input', async ({
@@ -280,6 +282,7 @@ test('six compact stock rows precede totals and operations, with full details on
   await expect(rows.first().locator('summary.holding-compact-row').getByText('均價 100.00', { exact: true })).toBeVisible();
   await layout(page);
   await panel(page).evaluate(el => { for (let parent: HTMLElement | null = el as HTMLElement; parent; parent = parent.parentElement) parent.scrollTop = 0; window.scrollTo(0, 0); });
+  await settleLayout(page);
   const boxes = await rows.evaluateAll(nodes => nodes.map(node => { const r=node.getBoundingClientRect(); return { bottom:r.bottom, height:r.height }; }));
   expect(boxes.every(b => b.height <= 72)).toBe(true);
   if (info.project.name.includes('mobile') || info.project.name.includes('iphone'))

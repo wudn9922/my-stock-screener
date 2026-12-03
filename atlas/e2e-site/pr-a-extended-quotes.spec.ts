@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page, type Locator } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from './mocks';
@@ -43,6 +44,7 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   // Phone/tablet: 資料說明 is a row of the header's 更多 (⋯) menu, so its toggle takes that place in the header.
   const compact = await page.getByTestId('stock-more-toggle').isVisible();
   const headerParts = [page.getByTestId('valuation').locator('div').nth(0), page.getByTestId('valuation').locator('div').nth(1), page.getByTestId('valuation-help-toggle'), ...await page.locator('.ws-header-actions > button').all(), page.getByTestId(compact ? 'stock-more-toggle' : 'source-info-toggle'), line];
+  await settleLayout(page);
   await separate(headerParts);
   for (const element of headerParts) {
     const b = (await element.boundingBox())!;
@@ -62,6 +64,7 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   const row = page.locator('.wb-row');
   await expect(row.getByTestId('board-extended-quote')).toContainText(inline ? '盤後 105.00 +5.00%' : '盤後 102.00 +2.00%');
   await expect(row.locator('.wb-quote b')).toHaveText('100.00');
+  await settleLayout(page);
   const rowHeight = (await row.boundingBox())!.height;
   if (await page.locator('.site-tabbar').isVisible()) {
     expect(rowHeight).toBeGreaterThanOrEqual(87);

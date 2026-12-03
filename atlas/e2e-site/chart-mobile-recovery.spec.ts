@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { searchSymbol } from '../e2e/site-helpers';
@@ -87,6 +88,7 @@ for (const height of [740, 400, 234]) test(`signed-out 340x${height} intraday ch
   // Short windows may scroll the explanatory panel; its action must remain reachable.
   if (height < 500) await recovery.scrollIntoViewIfNeeded();
   await expect(recovery).toBeInViewport({ ratio: 1 });
+  await settleLayout(page);
   expect(await recovery.evaluate(button => {
     const box = button.getBoundingClientRect();
     const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
@@ -151,6 +153,7 @@ test('tablet widths expose one-click chart fullscreen and a working exit', async
     const enter = toolbar.getByRole('button', { name: '全螢幕圖表', exact: true });
     await expect(enter).toBeInViewport({ ratio: 1 });
     const chart = page.getByTestId('chart');
+    await settleLayout(page);
     const initial = (await chart.boundingBox())!;
     const host = await chart.elementHandle();
     if (isMobile) await enter.tap();
@@ -158,11 +161,13 @@ test('tablet widths expose one-click chart fullscreen and a working exit', async
     await expect(page.locator('.app-shell')).toHaveClass(/chart-focus/);
     const exit = toolbar.getByRole('button', { name: '離開全螢幕', exact: true });
     await expect(exit).toBeInViewport({ ratio: 1 });
+    await settleLayout(page);
     await expect.poll(async () => (await chart.boundingBox())!.height).toBeGreaterThan(initial.height);
     if (isMobile) await exit.tap();
     else await exit.click();
     await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
     await expect(enter).toBeInViewport({ ratio: 1 });
+    await settleLayout(page);
     await expect.poll(async () => Math.abs((await chart.boundingBox())!.height - initial.height)).toBeLessThanOrEqual(2);
     expect(await host!.evaluate(element => element === document.querySelector('[data-testid="chart"]'))).toBe(true);
     await expect(page).toHaveURL(/symbol=2330\.TW&tf=1W$/);
@@ -190,6 +195,7 @@ test('340px quarterly statements and cash flow explain horizontal scrolling and 
     await expect(table.locator('thead th').nth(1)).toContainText('Q');
     if (statement === '現金流') await expect(table.getByRole('rowheader', { name: /營業現金流/ })).toBeVisible();
     const firstLabel = table.locator('tbody th').first();
+    await settleLayout(page);
     const before = (await firstLabel.boundingBox())!;
     const firstQuarter = table.locator('thead th').nth(1);
     const quarterBefore = (await firstQuarter.boundingBox())!.x;
@@ -198,6 +204,7 @@ test('340px quarterly statements and cash flow explain horizontal scrolling and 
     // Tests container scrolling and sticky labels, not physical touch gestures.
     await scroller.evaluate(element => { element.scrollLeft = 240; });
     await expect.poll(() => scroller.evaluate(element => element.scrollLeft)).toBeGreaterThan(100);
+    await settleLayout(page);
     expect((await firstLabel.boundingBox())!.x).toBeCloseTo(before.x, 0);
     expect((await firstQuarter.boundingBox())!.x).toBeLessThan(quarterBefore - 100);
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);

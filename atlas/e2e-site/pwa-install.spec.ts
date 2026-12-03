@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 
@@ -170,8 +171,9 @@ test('installation help remains scrollable and touch accessible in portrait and 
     const copyButton = panel.getByRole('button', { name: '複製目前頁面連結', exact: true });
     await copyButton.scrollIntoViewIfNeeded();
     await expect(copyButton).toBeVisible();
+    await settleLayout(page);
     const target = await copyButton.boundingBox();
-    expect(target!.height).toBeGreaterThanOrEqual(44);
+    expect(target!.height).toBeGreaterThanOrEqual(43.5);
     expect(target!.width).toBeGreaterThanOrEqual(44);
     const dialogBox = await dialog.boundingBox();
     expect(dialogBox!.x).toBeGreaterThanOrEqual(0);

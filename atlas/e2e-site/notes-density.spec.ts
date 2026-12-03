@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test } from '@playwright/test';
 import { mockSite } from './mocks';
 import { researchFixtureBody } from './research-fixtures';
@@ -28,6 +29,7 @@ test('metric explanations occupy no extra row until opened and remain keyboard a
   await expect(note).not.toHaveAttribute('open');
   await expect(note.locator('.research-note-body')).not.toBeVisible();
   await metric.scrollIntoViewIfNeeded();
+  await settleLayout(page);
   const closed = (await metric.boundingBox())!;
   const triggerBox = (await trigger.boundingBox())!;
   expect(triggerBox.x).toBeGreaterThanOrEqual(closed.x);
@@ -37,9 +39,11 @@ test('metric explanations occupy no extra row until opened and remain keyboard a
   await page.keyboard.press('Enter');
   await expect(note.locator('.research-note-body')).toBeVisible();
   await expect(note).toContainText('/5 筆');
+  await settleLayout(page);
   expect((await metric.boundingBox())!.height).toBeGreaterThan(closed.height + 10);
   await page.keyboard.press('Enter');
   await expect(note).not.toHaveAttribute('open');
+  await settleLayout(page);
   expect(Math.abs((await metric.boundingBox())!.height - closed.height)).toBeLessThanOrEqual(1);
 
   const provenance = institutional.locator('.research-provenance').first();
@@ -60,6 +64,7 @@ test('the screener introduction stays at the page bottom without taking a header
   await expect(page.locator('.screener-page .page-head').getByText('選股說明', { exact: true })).toHaveCount(0);
   const footer = page.locator('.site-data-footer');
   await expect(footer.getByText('選股說明', { exact: true })).toBeVisible();
+  await settleLayout(page);
   expect((await footer.boundingBox())!.y).toBeGreaterThan((await row.boundingBox())!.y);
   await footer.getByText('選股說明', { exact: true }).click();
   await expect(footer).toContainText('每日報告的群組與全市場條件篩選');

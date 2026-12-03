@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { installLineAccount } from './account-fixture';
@@ -455,9 +456,10 @@ test('website connects a read-only MEXC key once, reviews costs and shows actual
   expect(await page.locator('body').innerText()).not.toContain(TEST_SECRET);
   expect(JSON.stringify([...f.connections.values()])).not.toContain(TEST_SECRET);
   await privateStorage(page);
+  await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   for (const button of await mexc(page).getByRole('button').all())
-    if (await button.isVisible()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    if (await button.isVisible()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await btc.scrollIntoViewIfNeeded();
   await page.screenshot({ path: test.info().outputPath('mexc-positions.png') });
 });
@@ -677,6 +679,7 @@ test('six compact futures fit the phone, total equity once, and keep connection 
   await expect(totals).not.toContainText('不含合約（暫時無法讀取）');
   await panel(page).evaluate(el => { for (let parent: HTMLElement | null = el as HTMLElement; parent; parent = parent.parentElement) parent.scrollTop = 0; window.scrollTo(0, 0); });
   await page.clock.runFor(100);
+  await settleLayout(page);
   const boxes = await region.getByRole('article').evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();

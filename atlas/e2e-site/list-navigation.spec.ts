@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -122,6 +123,7 @@ test('a filtered screener result steps through its stocks in order on the chart,
     await expect(listBar(page)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     expect(await page.locator('#main').evaluate((main) => main.scrollWidth - main.clientWidth)).toBeLessThanOrEqual(0);
+    await settleLayout(page);
     const barBox = (await listBar(page).boundingBox())!;
     expect(barBox.x).toBeGreaterThanOrEqual(0);
     expect(barBox.x + barBox.width).toBeLessThanOrEqual(375);
@@ -175,6 +177,8 @@ test('a filtered, scrolled screener survives the chart and Back, then a repeated
   await list.evaluate((element) => { element.scrollTop = 4000; });
   await page.locator('#main').evaluate((main) => { main.scrollTop = main.scrollHeight; });
   await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(4000);
+  // Let the programmatic scroll reach the browser's scroll event before recording and leaving.
+  await settleLayout(page);
   const pageScroll = await mainScroll(page);
   const visibleRow = page.locator('.screener-row').filter({ visible: true }).nth(3);
   const symbol = new URL((await visibleRow.getAttribute('href'))!, page.url()).searchParams.get('symbol')!;

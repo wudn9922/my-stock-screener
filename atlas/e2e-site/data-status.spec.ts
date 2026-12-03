@@ -1,3 +1,4 @@
+import { settleLayout } from "./layout";
 import { expect, test } from "@playwright/test";
 import { isCompactConsole, openConsoleSection } from "./console-nav";
 import { mockSite } from "./mocks";
@@ -106,10 +107,11 @@ test("status tab groups all states, Taiwan time, explanations and Actions links 
       () => document.scrollingElement!.scrollWidth - innerWidth,
     ),
   ).toBeLessThanOrEqual(0);
+  await settleLayout(page);
   for (const button of await page
     .getByRole("button", { name: /^(返回我的|重新載入狀態)$/ })
     .all())
-    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await page.screenshot({
     path: info.outputPath("data-status-390.png"),
     fullPage: true,

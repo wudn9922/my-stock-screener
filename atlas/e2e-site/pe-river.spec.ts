@@ -1,3 +1,4 @@
+import { settleLayout } from './layout';
 import { existsSync, readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
 import { resolve } from 'node:path';
@@ -77,6 +78,7 @@ test('US stock: annual-only river with five labelled multiples, percentile, basi
   await expect(page.locator('.fin-card[data-group="growth"]')).toBeVisible();
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   // The chart (and its right-hand axis) stays inside the card / viewport.
+  await settleLayout(page);
   const box = (await card(page).locator('.pe-river-chart').boundingBox())!;
   const viewport = page.viewportSize()!;
   expect(box.x).toBeGreaterThanOrEqual(0);
