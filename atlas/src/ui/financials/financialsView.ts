@@ -300,24 +300,22 @@ export function summaryChipsLine(annual: FinancialsView): string {
 }
 
 /**
- * Folded-card line for a metric card: the first two metrics that have a value, at the period of the first
- * of them. 「營業現金流 1,020億美元、自由現金流 830億美元（FY2025）」; 「沒有可用的數字」 when none does.
+ * Summarize up to two metrics from the newest period with data in this card.
+ * Every amount shares the period label at the end of the line.
  */
 export function cardSummaryLine(view: FinancialsView, ids: readonly MetricId[], currency: string): string {
+  const index = Math.max(-1, ...ids.map((id) => view.metrics[id].latestIndex ?? -1));
+  if (index < 0) return '沒有可用的數字';
   const parts: string[] = [];
-  let period: string | null = null;
   for (const id of ids) {
     const data = view.metrics[id];
-    if (data.latestIndex === null) continue;
-    const value = data.values[data.latestIndex];
+    const value = data.values[index];
     if (value === null || value === undefined) continue;
     const scale = moneyScale([value]);
     parts.push(`${data.label} ${formatValue(value, data.unit, scale)}${unitText(data.unit, currency, scale)}`);
-    period ??= view.labels[data.latestIndex]?.long ?? null;
     if (parts.length === 2) break;
   }
-  if (!parts.length) return '沒有可用的數字';
-  return `${parts.join('、')}${period ? `（${period}）` : ''}`;
+  return `${parts.join('、')}（${view.labels[index]!.long}）`;
 }
 
 // ------------------------------------------------------------------ numbers
