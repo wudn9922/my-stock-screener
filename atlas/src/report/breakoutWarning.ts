@@ -9,6 +9,37 @@ const rowSchema = z.object({
   pct: z.number().min(0).max(100).nullable(),
   low: z.boolean(),
 });
+const count = z.number().int().nonnegative();
+const day = z.number().int().positive();
+const probability = z.number().min(0).max(1).nullable();
+const fromHigh = z.number().max(0).nullable();
+const marginSchema = z.object({
+  heatPct: z.number().min(0).max(100).nullable(),
+  coldMdd: fromHigh,
+  state: z.enum(['hot', 'neutral', 'cold']),
+});
+const contextPointSchema = z.object({
+  fromHigh60: fromHigh.optional(),
+  margin: marginSchema.nullable().optional(),
+});
+const contextSchema = contextPointSchema.extend({
+  byMethod: z.partialRecord(z.enum(['swing', 'ema20']), contextPointSchema.nullable()).optional(),
+});
+const byDaySchema = z.object({
+  day, n: count, hit7: count, retest: count, bearSwingAny: count, bearSwingDay40: count, bearTrend: count,
+});
+const baseSchema = z.object({
+  n: count, hit7Rate: probability, retestRate: probability, bearSwingAnyRate: probability,
+  bearSwingDay40Rate: probability, bearTrendRate: probability,
+});
+const byStartSchema = z.object({
+  group: z.enum(['hot', 'neutral', 'cold', 'above-10', 'at-or-below-10']),
+  n: count, hit7: count, retest: count, bearSwingDay40: count,
+});
+const longHistorySchema = z.object({
+  fromHigh: z.enum(['between-15-and-10', 'at-or-below-15']),
+  marginCold: z.boolean(), n: count, hit7: count, retest: count, bearSwingDay40: count,
+});
 const episodeSchema = z.object({
   date,
   rate: z.number().min(0).max(1),
@@ -16,11 +47,22 @@ const episodeSchema = z.object({
   // Lowest forward low relative to entry close can be positive after a gap up.
   drawdown: z.number().nullable(),
   hit: z.boolean().nullable(),
+  retest: z.boolean().nullable().optional(),
+  bearSwingAny: z.boolean().nullable().optional(),
+  bearSwingDay40: z.boolean().nullable().optional(),
+  bearTrend: z.boolean().nullable().optional(),
+  fromHigh60: fromHigh.optional(),
+  margin: marginSchema.nullable().optional(),
 });
 const methodSchema = z.object({
   label: z.string().min(1),
   rows: z.array(rowSchema).min(1),
-  latest: rowSchema.extend({ lowDays: z.number().int().nonnegative() }),
+  latest: rowSchema.extend({
+    lowDays: count,
+    episodeStart: date.nullable().optional(),
+    episodeDay: day.nullable().optional(),
+    active: z.boolean().optional(),
+  }),
   stats: z.object({
     episodes: z.number().int().nonnegative(),
     hits: z.number().int().nonnegative(),
@@ -29,6 +71,9 @@ const methodSchema = z.object({
     baseAvgDrawdown: z.number().nullable(),
     pending: z.number().int().nonnegative(),
     list: z.array(episodeSchema),
+    byDay: z.array(byDaySchema).optional(),
+    base: baseSchema.optional(),
+    byStart: z.array(byStartSchema).optional(),
   }),
 });
 const marketSchema = z.object({
@@ -39,6 +84,8 @@ const marketSchema = z.object({
   note: z.string().nullable(),
   methods: z.partialRecord(z.enum(['swing', 'ema20']), methodSchema),
   closes: z.array(z.object({ date, close: z.number().positive().finite() })).min(1),
+  context: contextSchema.nullable().optional(),
+  longHistory: z.array(longHistorySchema).nullable().optional(),
 });
 const warningSchema = z.object({
   version: z.literal(1),
@@ -53,6 +100,7 @@ const warningSchema = z.object({
     horizonDays: z.number().int().positive(),
     drawdown: z.number().positive(),
     episodeGapDays: z.number().int().positive(),
+    activeDays: z.object({ tw: day, us: day }).optional(),
   }).loose(),
   markets: z.object({ tw: marketSchema.optional(), us: marketSchema.optional() }),
 });
@@ -60,6 +108,8 @@ export type BreakoutWarning = z.infer<typeof warningSchema>;
 export type BreakoutWarningMarket = z.infer<typeof marketSchema>;
 export type BreakoutWarningMethod = z.infer<typeof methodSchema>;
 export type BreakoutWarningRow = z.infer<typeof rowSchema>;
+export type BreakoutWarningMargin = z.infer<typeof marginSchema>;
+export type BreakoutWarningContextPoint = z.infer<typeof contextPointSchema>;
 export type BreakoutWarningResult = { data: BreakoutWarning; error?: never } | { data?: never; error: string };
 
 const ascending = (rows: readonly { date: string }[]) => rows.every((row, i) => i === 0 || row.date > rows[i - 1]!.date);

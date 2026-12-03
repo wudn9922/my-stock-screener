@@ -1,4 +1,5 @@
 import json
+import random
 import sys
 import tempfile
 import unittest
@@ -101,13 +102,123 @@ class PercentileAndEpisodesTest(unittest.TestCase):
         pct = pd.Series([50, 50, 50, 50, 5, 5, 50, 0.0], index=days)
         dd = pd.Series([-.02, -.02, -.02, -.02, -.10, -.03, np.nan, np.nan], index=days)
         bw.PARAMS["episodeGapDays"] = 2                  # days 4 and 7 are separate episodes
-        out = bw.method_payload(rate, n, pct, dd, "x")
+        outcomes = pd.DataFrame({k: (dd <= -.07).where(dd.notna()) for k in bw.OUTCOMES}).assign(drawdown=dd)
+        context = [{"fromHigh60": None, "margin": None}] * len(days)
+        out = bw.method_payload(rate, n, pct, outcomes, "x", "tw", context)
         self.assertEqual(out["latest"]["lowDays"], 1)
         self.assertTrue(out["latest"]["low"])
         self.assertEqual(out["stats"]["episodes"], 1)    # the 7th-day start lacks an outcome → pending
         self.assertEqual(out["stats"]["pending"], 1)
         self.assertEqual(out["stats"]["hits"], 1)
         self.assertAlmostEqual(out["stats"]["baseHitRate"], 1 / 6, places=4)
+
+
+class WarningOutcomesTest(unittest.TestCase):
+    def test_price_and_dow_boundaries(self):
+        t = 20
+        days = pd.bdate_range("2024-01-02", periods=t + 42)
+        frame = pd.DataFrame({"High": 1.1, "Low": 1., "Close": 1.}, index=days)
+        frame.loc[days[t - 20], "Low"] = .5  # outside the 20-day lookback
+        frame.loc[days[t - 19], "Low"] = .93
+        frame.loc[days[t + 40], "Low"] = .93
+        swing, trend = [1] * len(days), [1] * len(days)
+        swing[t] = swing[t + 1] = trend[t + 40] = -1
+        def flags():
+            with patch.object(bw, "compute_dow_states", side_effect=[swing, trend]) as dow:
+                result = bw.forward_outcomes(frame)
+            self.assertEqual([call.args[3:] for call in dow.call_args_list], [(5,), (30, 756)])
+            return result
+        out = flags()
+        self.assertEqual(out.iloc[t][list(bw.OUTCOMES)].tolist(), [True, False, True, False, True])
+        self.assertAlmostEqual(out.iloc[t].drawdown, -.07)
+        frame.loc[days[t + 40], "Low"] = .92
+        swing[t + 40] = -1
+        trend[t] = -1
+        self.assertEqual(flags().iloc[t][list(bw.OUTCOMES)].tolist(), [True, True, True, True, False])
+        frame.loc[days[t + 40], "Low"] = np.nextafter(.93, 1.)
+        frame.loc[days[t + 41], "Low"] = .1  # excluded
+        swing[t + 1] = swing[t + 40] = trend[t] = trend[t + 40] = 1
+        swing[t + 41] = trend[t + 41] = -1
+        out = flags()
+        self.assertEqual(out.iloc[t][list(bw.OUTCOMES)].tolist(), [False] * 5)
+        self.assertTrue(out.iloc[t + 2:].isna().all().all())
+
+    def test_episode_clock_and_censored_denominators(self):
+        days = pd.bdate_range("2024-01-02", periods=120).delete(27)
+        frame = trend_frame(days, 7)
+        pct = pd.Series(50., index=days)
+        first = 60
+        pct.iloc[[first, first + 12]] = 5.
+        context = bw.market_context(frame.Close, None)
+        for market, age, active in [("tw", 1, True), ("tw", 20, True), ("tw", 21, False),
+                                    ("us", 40, True), ("us", 41, False)]:
+            with self.subTest(market=market, age=age):
+                end = first + age
+                ref = pct.iloc[:end]
+                outcomes = bw.forward_outcomes(frame.iloc[:end])
+                result = bw.method_payload(ref / 100, ref, ref, outcomes, "x", market, context[:end])
+                latest, stats = result["latest"], result["stats"]
+                self.assertEqual(latest["episodeStart"], days[first].strftime("%Y-%m-%d"))
+                self.assertEqual((latest["episodeDay"], latest["active"]), (age, active))
+                self.assertEqual((latest["low"], latest["lowDays"]), (age == 1, int(age == 1)))
+                self.assertEqual(len(stats["list"]), 1)
+                self.assertEqual(stats["byDay"][0]["n"], int(age >= 41))
+                self.assertTrue(all(r["n"] == 0 for r in stats["byDay"][1:]))
+                self.assertEqual(stats["base"]["n"], end - 19 - 40)
+                if age < 41:
+                    for key in ("hit", *bw.OUTCOMES[1:], "drawdown"):
+                        self.assertIsNone(stats["list"][0][key])
+        ref = pct.iloc[:first]
+        result = bw.method_payload(ref, ref, ref, bw.forward_outcomes(frame.iloc[:first]), "x", "tw", context[:first])
+        self.assertIsNone(result["latest"]["episodeStart"])
+        self.assertIsNone(result["latest"]["episodeDay"])
+        self.assertFalse(result["latest"]["active"])
+
+    def test_start_context_partitions_use_unrounded_high_and_same_day_margin(self):
+        days = pd.bdate_range("2024-01-02", periods=110)
+        close = pd.Series(100., index=days)
+        close.iloc[59:62] = [90., 90.01, 89.99]
+        cold = {"state": "cold", "coldMdd": -.3, "heatPct": 20.}
+        context = bw.market_context(close, pd.Series([cold], index=[days[60]]))
+        self.assertIsNone(context[58]["fromHigh60"])
+        self.assertIsNone(context[59]["margin"])
+        self.assertEqual(context[59]["fromHigh60"], -.1)
+        self.assertEqual(context[60]["margin"], cold)
+        frame = pd.DataFrame({"High": 100., "Low": close, "Close": close})
+        rows = bw.by_start(bw.forward_outcomes(frame), [59, 60, 61, 90], context)
+        self.assertEqual({r["group"]: r["n"] for r in rows},
+                         {"hot": 0, "neutral": 0, "cold": 2, "above-10": 1, "at-or-below-10": 2})
+
+    def test_future_balance_cannot_change_missing_week(self):
+        dates = pd.date_range("2018-01-05", periods=107, freq="W-FRI")
+        index = [{"date": d.date().isoformat(), "close": "100"} for d in dates]
+        past = [{"date": r["date"], "mrg_amt": str(100 + i)} for i, r in enumerate(index[:-2])]
+        close = pd.Series(100., index=[dates[-2], dates[-1] - pd.Timedelta(days=1), dates[-1]])
+        for future in (20, 400):
+            weekly = bw.weekly_margins(index, past + [{"date": index[-1]["date"], "mrg_amt": str(future)}])
+            context = bw.market_context(close, weekly)
+            self.assertEqual(context[0]["margin"], {"heatPct": 100., "coldMdd": 0., "state": "hot"})
+            self.assertEqual(context[0]["margin"], context[1]["margin"])
+            final = context[2]["margin"]
+            self.assertEqual(final["state"], "cold" if future == 20 else "hot")
+            self.assertAlmostEqual(final["coldMdd"], min(0., future / 204 - 1))
+
+    def test_dow_states_matches_pre_extraction_results(self):
+        # Transition positions recorded from index_trend.py at 543e0f0 on these bars.
+        rng = random.Random(121)
+        close = [100.]
+        for _ in range(850):
+            close.append(close[-1] + rng.uniform(-2, 2))
+        close = close[1:]
+        high, low = [], []
+        for price in close:
+            high.append(price + rng.random())
+            low.append(price - rng.random())
+        for params, transitions in [((5, 0), [30, 185, 229, 259, 285, 323, 481, 531, 555, 625, 643, 754, 779]),
+                                    ((30, 756), [131, 376, 566])]:
+            states = bw.compute_dow_states(high, low, close, *params)
+            expected = [(-1) ** sum(i >= pos for pos in transitions) for i in range(len(close))]
+            self.assertEqual(states, expected)
 
 
 class EndToEndTest(unittest.TestCase):
@@ -133,8 +244,16 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(sorted(us["methods"]), ["ema20", "swing"])
             self.assertEqual(us["asOf"], days[-1].strftime("%Y-%m-%d"))
             self.assertEqual(us["stocks"], 6)
-            for method in us["methods"].values():
-                self.assertEqual(set(method["stats"]), {"episodes", "hits", "avgDrawdown", "baseHitRate", "baseAvgDrawdown", "pending", "list"})
+            self.assertEqual(data["version"], 1)
+            self.assertEqual(data["params"]["activeDays"], {"tw": 20, "us": 40})
+            self.assertIsNone(us["context"]["margin"])
+            for key, method in us["methods"].items():
+                self.assertEqual(set(method["stats"]), {"episodes", "hits", "avgDrawdown", "baseHitRate",
+                                                        "baseAvgDrawdown", "pending", "list", "byDay", "base"})
+                self.assertEqual([r["day"] for r in method["stats"]["byDay"]], [1, 6, 11, 21, 31, 41])
+                events = method["stats"]["list"]
+                start = us["context"]["byMethod"][key]
+                self.assertEqual(start, {"fromHigh60": events[-1]["fromHigh60"], "margin": None} if events else None)
 
     def test_both_markets_failing_keeps_the_old_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -168,7 +287,11 @@ class CoverageGateTest(unittest.TestCase):
     def test_no_signals_are_evaluated_not_failed(self):
         days = pd.bdate_range("2026-01-01", periods=5)
         with patch.object(bw, "load_bars", return_value=trend_frame(days, 1)), patch.object(bw, "archive_symbols", return_value=[f"S{i}" for i in range(200)]), patch.object(bw, "_work", return_value=[]):
-            market = bw.build_market(".", "tw", 1)
+            with tempfile.TemporaryDirectory() as tmp, patch.object(bw.margin_temperature, "DATA", Path(tmp)):
+                market = bw.build_market(".", "tw", 1)
+        self.assertIsNone(market["longHistory"])
+        self.assertIsNone(market["context"]["margin"])
+        self.assertIsNone(market["context"]["byMethod"]["ema20"])
         self.assertEqual(market["evaluated"], 200)
         self.assertEqual(market["failedStocks"], 0)
         bw.validate_market("tw", market, {})

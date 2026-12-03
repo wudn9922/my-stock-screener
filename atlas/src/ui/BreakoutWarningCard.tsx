@@ -1,13 +1,22 @@
 import { useEffect, useId, useState } from 'react';
 import {
   loadBreakoutWarning, type BreakoutWarning, type BreakoutWarningMarket, type BreakoutWarningMethod,
-  type BreakoutWarningResult,
+  type BreakoutWarningResult, type BreakoutWarningMargin, type BreakoutWarningContextPoint,
 } from '../report/breakoutWarning';
 import { useCompactLayout } from './useCompactLayout';
 import { TimeChart, type ChartLine, type ChartScale } from './rates/TimeChart';
 import './breakoutWarning.css';
 
 const ORDER = ['swing', 'ema20'] as const;
+type MethodKey = typeof ORDER[number];
+type MarketKey = 'tw' | 'us';
+const ACTIVE_DAYS: Record<MarketKey, number> = { tw: 20, us: 40 };
+const isActive = (method: BreakoutWarningMethod) => method.latest.active ?? method.latest.low;
+const hasV2Method = ({ latest, stats }: BreakoutWarningMethod) =>
+  latest.active !== undefined || latest.episodeStart !== undefined || latest.episodeDay !== undefined ||
+  stats.byDay !== undefined || stats.base !== undefined || stats.byStart !== undefined ||
+  stats.list.some(e => e.retest !== undefined || e.bearSwingAny !== undefined ||
+    e.bearSwingDay40 !== undefined || e.bearTrend !== undefined || e.fromHigh60 !== undefined || e.margin !== undefined);
 const pct = (value: number | null, digits = 1) => value === null ? '資料不足' : `${(value * 100).toFixed(digits)}%`;
 const rank = (value: number | null) => value === null ? '資料不足' : `P${Number(value.toFixed(1))}`;
 const signedMove = (value: number | null, digits: number) => `${value !== null && value > 0 ? '+' : ''}${pct(value, digits)}`;
@@ -30,14 +39,163 @@ function CombinedChart({ market, method, limit }: { market: BreakoutWarningMarke
   </>;
 }
 
-function MethodBlock({ method, data, market }: { method: BreakoutWarningMethod; data: BreakoutWarning; market: BreakoutWarningMarket }) {
+const countText = (count: number, n: number) => n === 0 ? '無樣本' : `${count}/${n}`;
+const percentText = (value: number | null | undefined, digits = 1) =>
+  value == null ? '資料不足' : `${value < 0 ? '−' : ''}${(Math.abs(value) * 100).toFixed(digits)}%`;
+function marginText(margin: BreakoutWarningMargin | null | undefined) {
+  if (!margin) return '資料不足';
+  if (margin.state === 'cold') return `過冷 ${percentText(margin.coldMdd, 0)}`;
+  const heat = margin.heatPct === null ? '資料不足' : rankFormat(margin.heatPct);
+  return `${margin.state === 'hot' ? '過熱' : '不熱不冷'} ${heat}`;
+}
+
+function ContextLine({ label, point, marketKey }: {
+  label: string; point?: BreakoutWarningContextPoint | null; marketKey: MarketKey;
+}) {
+  return <div><dt>{label}</dt><dd>
+    {marketKey === 'tw' && <span>融資：{marginText(point?.margin)}</span>}
+    <span>大盤離 60 日高點：{percentText(point?.fromHigh60)}</span>
+  </dd></div>;
+}
+
+function MethodStatus({ method, activeDays }: { method: BreakoutWarningMethod; activeDays: number }) {
+  const { latest } = method;
+  // An explicit false is authoritative, even when today's percentile remains low.
+  if (latest.active === undefined) return <span className="bw-label">{latest.low
+    ? `▼ 偏低提醒 · 已連續 ${latest.lowDays} 個交易日` : '● 未偏低'}</span>;
+  const day = latest.episodeDay ?? '未知';
+  const start = latest.episodeStart ?? '未知';
+  const hasEpisode = latest.episodeStart != null || latest.episodeDay != null;
+  return <div className="bw-status">
+    <span className="bw-label">{latest.active
+      ? `▼ 提醒中 · 第 ${day}／${activeDays} 天（${start} 起）`
+      : hasEpisode ? `● 提醒期已過 · 上次 ${start} 起，今天第 ${day} 天` : '● 未偏低'}</span>
+    {(latest.active || hasEpisode) && <span className="bw-today-rank">今天分位 {rank(latest.pct)}
+      {latest.pct !== null && (latest.low ? '（仍偏低）' : '（已回升）')}</span>}
+  </div>;
+}
+
+const OUTCOME_LABELS = ['跌 ≥7%', '二次探底', '曾轉空頭走勢', '第 40 天仍空頭走勢', '大趨勢轉空'] as const;
+const GROUP_OUTCOMES = [OUTCOME_LABELS[0], OUTCOME_LABELS[1], OUTCOME_LABELS[3]];
+const START_GROUP_LABELS = {
+  hot: '融資過熱', neutral: '融資不熱不冷', cold: '融資過冷',
+  'above-10': '大盤跌幅未達 10%', 'at-or-below-10': '大盤跌幅達 10%',
+} as const;
+const LONG_GROUP_LABELS = {
+  'between-15-and-10': '大盤跌幅 10% 至未滿 15%',
+  'at-or-below-15': '大盤跌幅達 15%',
+} as const;
+
+function DayTable({ method }: { method: BreakoutWarningMethod }) {
+  const { stats, latest } = method;
+  const days = [...(stats.byDay ?? [])].sort((a, b) => a.day - b.day);
+  const current = latest.episodeDay == null ? undefined
+    : days.filter(row => row.day <= latest.episodeDay!).at(-1)?.day;
+  const base = stats.base;
+  return <section className="bw-stat-section">
+    <h4>提醒第 N 天時，之後 40 個交易日</h4>
+    {!days.length && !base ? <p className="bw-table-note">資料不足</p> :
+      <div className="bw-table-scroll" role="region" aria-label="提醒天數統計" tabIndex={0}>
+        <table className="bw-table bw-day-table"><thead><tr><th scope="col">提醒日</th>
+          {OUTCOME_LABELS.map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <tbody>{days.map(row => <tr key={row.day} data-current={row.day === current ? 'true' : undefined}>
+            <th scope="row">第 {row.day} 天</th>
+            {[row.hit7, row.retest, row.bearSwingAny, row.bearSwingDay40, row.bearTrend].map((value, i) =>
+              <td key={OUTCOME_LABELS[i]}>{countText(value, row.n)}</td>)}
+          </tr>)}</tbody>
+          <tfoot><tr><th scope="row">任一天</th>
+            {[base?.hit7Rate, base?.retestRate, base?.bearSwingAnyRate, base?.bearSwingDay40Rate, base?.bearTrendRate]
+              .map((value, i) => <td key={OUTCOME_LABELS[i]}>{base?.n === 0 ? '無樣本' : pct(value ?? null)}</td>)}
+          </tr></tfoot>
+        </table>
+      </div>}
+  </section>;
+}
+
+function StartGroups({ method }: { method: BreakoutWarningMethod }) {
+  const rows = method.stats.byStart;
+  return <details className="bw-groups">
+    <summary>依提醒開始時的狀態分組</summary>
+    <p className="bw-table-note">樣本少，僅供參考</p>
+    {!rows?.length ? <p className="bw-table-note">資料不足</p> :
+      <div className="bw-table-scroll" role="region" aria-label="提醒開始狀態分組統計" tabIndex={0}>
+        <table className="bw-table"><thead><tr><th scope="col">開始狀態</th>
+          {GROUP_OUTCOMES.map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <tbody>{rows.map(row => <tr key={row.group}>
+            <th scope="row">{START_GROUP_LABELS[row.group]}</th>
+            {[row.hit7, row.retest, row.bearSwingDay40].map((value, i) =>
+              <td key={GROUP_OUTCOMES[i]}>{countText(value, row.n)}</td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>}
+  </details>;
+}
+
+function LongHistory({ market }: { market: BreakoutWarningMarket }) {
+  const rows = market.longHistory;
+  return <details className="bw-groups">
+    <summary>2007 年起：大盤已跌深時，融資冷不冷的差別</summary>
+    <p className="bw-table-note">樣本少，僅供參考</p>
+    {!rows?.length ? <p className="bw-table-note">資料不足</p> :
+      <div className="bw-table-scroll" role="region" aria-label="大盤跌深與融資長期統計" tabIndex={0}>
+        <table className="bw-table"><thead><tr><th scope="col">大盤跌幅</th><th scope="col">融資</th>
+          {GROUP_OUTCOMES.map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <tbody>{rows.map(row => <tr key={row.fromHigh + ':' + row.marginCold}>
+            <th scope="row">{LONG_GROUP_LABELS[row.fromHigh]}</th><td>{row.marginCold ? '過冷' : '未過冷'}</td>
+            {[row.hit7, row.retest, row.bearSwingDay40].map((value, i) =>
+              <td key={GROUP_OUTCOMES[i]}>{countText(value, row.n)}</td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>}
+  </details>;
+}
+
+// A true event can already be observed in an unfinished window; false cannot yet be concluded.
+const eventText = (value: boolean | null | undefined, pending: boolean) =>
+  value === true ? '是' : value === false && !pending ? '否' : '未知';
+
+function EpisodeHistory({ method, data, marketKey, v2 }: {
+  method: BreakoutWarningMethod; data: BreakoutWarning; marketKey: MarketKey; v2: boolean;
+}) {
+  const { stats } = method, p = data.params;
+  if (!stats.list.length) return null;
+  return <details className="bw-episodes"><summary>歷次提醒</summary>
+    <div className="bw-table-scroll" role="region" aria-label="歷次提醒統計" tabIndex={0}>
+      <table className="bw-table"><thead><tr><th scope="col">開始日</th><th scope="col">達成率</th><th scope="col">分位</th>
+        <th scope="col">{p.horizonDays} 日最低價相對起點</th>
+        {v2 && <>{marketKey === 'tw' && <th scope="col">融資（開始時）</th>}
+          <th scope="col">離 60 日高點</th><th scope="col">二次探底</th><th scope="col">空頭走勢</th></>}
+      </tr></thead><tbody>
+        {[...stats.list].reverse().map(e => <tr key={e.date} data-hit={e.hit === null ? 'pending' : String(e.hit)}>
+          <td>{e.date}</td><td>{pct(e.rate)}</td><td>{rank(e.pct)}</td><td>{e.drawdown === null ? '觀察中' : signedMove(e.drawdown, 2)}</td>
+          {v2 && <>{marketKey === 'tw' && <td>{marginText(e.margin)}</td>}
+            <td>{percentText(e.fromHigh60)}</td><td>{eventText(e.retest, e.hit === null)}</td>
+            <td className="bw-event-outcomes">
+              <span>曾轉：{eventText(e.bearSwingAny, e.hit === null)}</span>
+              <span>第 40 天：{eventText(e.bearSwingDay40, e.hit === null)}</span>
+              <span>大趨勢：{eventText(e.bearTrend, e.hit === null)}</span>
+            </td></>}
+        </tr>)}
+      </tbody></table>
+    </div>
+  </details>;
+}
+
+function MethodBlock({ methodKey, method, data, market, marketKey, v2, activeDays }: {
+  methodKey: MethodKey; method: BreakoutWarningMethod; data: BreakoutWarning; market: BreakoutWarningMarket;
+  marketKey: MarketKey; v2: boolean; activeDays: number;
+}) {
   const { latest, stats } = method, p = data.params;
   const done = stats.episodes;
-  return <div className="bw-method" data-state={latest.low ? 'low' : 'normal'}>
+  return <div className="bw-method" data-method={methodKey} data-state={isActive(method) ? 'low' : 'normal'}>
     <div className="bw-method-head">
       <h3>{method.label}</h3>
-      <span className="bw-label">{latest.low ? `▼ 偏低提醒 · 已連續 ${latest.lowDays} 個交易日` : '● 未偏低'}</span>
+      <MethodStatus method={method} activeDays={activeDays} />
     </div>
+    {v2 && <dl className="bw-context">
+      <ContextLine label="提醒開始" point={market.context?.byMethod?.[methodKey]} marketKey={marketKey} />
+      <ContextLine label="今天" point={market.context} marketKey={marketKey} />
+    </dl>}
     <dl className="bw-values">
       <div><dt>近期達成率</dt><dd>{pct(latest.rate)}<small>（{latest.n.toLocaleString('zh-TW')} 筆）</small></dd></div>
       <div><dt>近兩年分位</dt><dd>{rank(latest.pct)}<small>（≤ P{p.lowPercentile} 提醒）</small></dd></div>
@@ -49,18 +207,21 @@ function MethodBlock({ method, data, market }: { method: BreakoutWarningMethod; 
         : '尚無已完成的歷史提醒。'}
       {stats.pending ? ` 另有 ${stats.pending} 次尚在觀察中。` : ''}
     </p>
-    {stats.list.length > 0 && <details className="bw-episodes"><summary>歷次提醒</summary>
-      <table><thead><tr><th>開始日</th><th>達成率</th><th>分位</th><th>{p.horizonDays} 日最低價相對起點</th></tr></thead><tbody>
-        {[...stats.list].reverse().map(e => <tr key={e.date} data-hit={e.hit === null ? 'pending' : String(e.hit)}>
-          <td>{e.date}</td><td>{pct(e.rate)}</td><td>{rank(e.pct)}</td><td>{e.drawdown === null ? '觀察中' : signedMove(e.drawdown, 2)}</td>
-        </tr>)}
-      </tbody></table></details>}
+    {v2 && <DayTable method={method} />}
+    {v2 && marketKey === 'tw' && <StartGroups method={method} />}
+    <EpisodeHistory method={method} data={data} marketKey={marketKey} v2={v2} />
   </div>;
 }
 
-export function WarningBody({ data, market }: { data: BreakoutWarning; market: BreakoutWarningMarket }) {
-  const methods = ORDER.flatMap(key => market.methods[key] ? [[key, market.methods[key]] as [string, BreakoutWarningMethod]] : []);
-  const lowCount = methods.filter(([, m]) => m.latest.low).length;
+export function WarningBody({ data, market, marketKey = market === data.markets.tw ? 'tw' : 'us' }: {
+  data: BreakoutWarning; market: BreakoutWarningMarket; marketKey?: MarketKey;
+}) {
+  const methods = ORDER.flatMap(key => market.methods[key] ? [[key, market.methods[key]] as [MethodKey, BreakoutWarningMethod]] : []);
+  const activeCount = methods.filter(([, m]) => isActive(m)).length;
+  const v2 = data.params.activeDays !== undefined || market.context !== undefined || market.longHistory !== undefined ||
+    methods.some(([, method]) => hasV2Method(method));
+  const countLabel = v2 ? '項提醒中' : '項偏低';
+  const activeDays = data.params.activeDays?.[marketKey] ?? ACTIVE_DAYS[marketKey];
   const compact = useCompactLayout();
   const [open, setOpen] = useState(false);
   const detailId = useId();
@@ -68,12 +229,16 @@ export function WarningBody({ data, market }: { data: BreakoutWarning; market: B
   return <>
     <button type="button" className="bw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(v => !v)}>
       <span className="bw-summary-text"><b>突破達成率警示</b><small>{methods.map(([, m]) => m.label).join('、')}</small></span>
-      <span className="bw-summary-count"><b>{lowCount}</b><small>／{methods.length} 項偏低</small></span>
+      <span className="bw-summary-count"><b>{activeCount}</b><small>／{methods.length} {countLabel}</small></span>
     </button>
     {(!compact || open) && <div className="bw-detail" id={detailId}>
-      <div className="bw-score"><b>{lowCount ? '風險升高' : '未偏低'}</b><span>{lowCount}／{methods.length} 項偏低</span><time dateTime={market.asOf}>{market.asOf}</time></div>
-      <p className="bw-purpose"><b>不是賣出訊號。</b>全市場突破的成功率跌到自己近兩年最低一成時，之後一段時間大盤出現較深回檔的比例較高；但回測中提醒之後的報酬並沒有比較差。</p>
-      {methods.map(([key, m]) => <MethodBlock key={key} method={m} data={data} market={market} />)}
+      <div className="bw-score"><b>{activeCount ? '風險升高' : v2 ? '未在提醒期' : '未偏低'}</b><span>{activeCount}／{methods.length} {countLabel}</span><time dateTime={market.asOf}>{market.asOf}</time></div>
+      <p className="bw-purpose"><b>不是賣出訊號。</b>{v2
+        ? `全市場突破的成功率跌到自己近兩年最低一成時，之後大約 ${activeDays} 個交易日內，大盤較深回檔和轉成空頭走勢的比例較高；過了這段時間，就大致回到一般水準。融資與大盤跌幅只是背景資訊，不改變提醒等級。`
+        : '全市場突破的成功率跌到自己近兩年最低一成時，之後一段時間大盤出現較深回檔的比例較高；但回測中提醒之後的報酬並沒有比較差。'}</p>
+      {methods.map(([key, m]) => <MethodBlock key={key} methodKey={key} method={m} data={data} market={market}
+        marketKey={marketKey} v2={v2} activeDays={activeDays} />)}
+      {v2 && marketKey === 'tw' && <LongHistory market={market} />}
       <div className="bw-notes">
         {market.note && <p>{market.note}</p>}
         <p>達成率：訊號日落在參考日前 {p.windowDays - 1}～{p.observationDays} 個交易日、已滿 {p.observationDays} 日的突破，{p.observationDays} 日內最低價都守住才算成功（與突破卡片「固定五日守住」相同）；少於 {p.minSignals} 筆留空。分位：與自己過去 {p.percentileWindow} 個交易日相比（至少 {p.percentileMinValid} 個有效值），只用當日以前資料。</p>
@@ -95,7 +260,7 @@ export function BreakoutWarningCard({ market }: { market: 'tw' | 'us' }) {
   const ready = !!result?.data && !!report && Object.keys(report.methods).length > 0;
   return <section className="card breakout-warning-card" aria-label="突破達成率警示" data-testid="breakout-warning-card" data-ready={ready ? '' : undefined}>
     <h2>突破達成率警示 <small>{market === 'tw' ? '台股' : '美股'}</small></h2>
-    {ready ? <WarningBody key={market} data={result.data!} market={report} />
+    {ready ? <WarningBody key={market} data={result.data!} market={report} marketKey={market} />
       : <p className="muted-text" role="status">{result?.error ?? (result ? '此市場的突破達成率警示尚未產生。' : '正在載入突破達成率警示…')}</p>}
   </section>;
 }
