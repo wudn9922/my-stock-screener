@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { reportUrl } from "./loadReport";
+import { archiveHealthSchema } from "./archiveHealth";
 
 export const DATA_STATUS_LABELS = {
   ok: "正常",
@@ -72,6 +73,7 @@ const optionalHeldInput = heldInput.nullable().optional().catch(null);
 const schema = z.object({
   version: z.literal(1),
   generatedAt: timestamp,
+  archiveHealth: archiveHealthSchema.optional().catch(undefined),
   sources: z
     .array(
       z.object({
