@@ -62,6 +62,27 @@ describe('universe.json', () => {
     expect(result.universe.markets.TW).toBeUndefined();
   });
 
+  it('does not expose quarantined US rows to screener sorting, filters or rule lists', () => {
+    const fields = ['symbol', 'close', 'changePct', 'rsRank', 'hi52', 'dataAnomaly'];
+    const result = parseUniverse({
+      fields,
+      markets: {
+        US: {
+          counts: { anomalies: 2 },
+          rows: [
+            ['FCHL', 1.48, null, null, null, 'changePct,range20'],
+            ['NIVF', 1.25, 200, 99, 29790720000, 'atrPct'],
+            ['AAPL', 200, 1.2, 40, 207, null],
+          ],
+        },
+        TW: { rows: [['2330.TW', 900, null, null, 920, null]] },
+      },
+    });
+    if (result.status !== 'ok') throw new Error('healthy rows must still parse');
+    expect(universeGroup(result.universe.markets.US!).items.map(row => row.symbol)).toEqual(['AAPL']);
+    expect(result.universe.markets.TW!.items.map(row => row.symbol)).toEqual(['2330.TW']);
+  });
+
   it('reads average volume in shares and keeps old files missing it as null', () => {
     const result = parseUniverse({
       fields: ['symbol', 'volume', 'volumeAvg20'],
