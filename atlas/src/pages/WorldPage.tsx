@@ -17,7 +17,7 @@ import {
 import type { PageProps } from './pageProps';
 import { ChartAttribution, ReportGate, TrendBadge } from './ReportGate';
 import type { IndexStatus, Report } from '../report/schema';
-import { getDailyBars } from '../app/dataSources';
+import { getWorldIndexHistory } from '../app/dataSources';
 import {
   WINDOWS,
   mapWithConcurrency,
@@ -45,7 +45,7 @@ const DEFAULT_VISIBLE = 6;
 const LEGEND_COLLAPSED = 8;
 const CONCURRENCY = 4;
 
-type Load = { status: 'loading' } | { status: 'ready'; bars: Bar[] } | { status: 'error' };
+type Load = { status: 'loading' } | { status: 'ready'; bars: Bar[]; archiveDate?: string } | { status: 'error' };
 
 function seriesStyle(index: number) {
   return {
@@ -185,8 +185,8 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
     setLoads(Object.fromEntries(indices.map((index) => [index.symbol, { status: 'loading' } as Load])));
     void mapWithConcurrency(indices, CONCURRENCY, async (index) => {
       try {
-        const bars = await getDailyBars(index.symbol);
-        if (live) setLoads((previous) => ({ ...previous, [index.symbol]: bars.length ? { status: 'ready', bars } : { status: 'error' } }));
+        const history = await getWorldIndexHistory(index.symbol);
+        if (live) setLoads((previous) => ({ ...previous, [index.symbol]: history.bars.length ? { status: 'ready', ...history } : { status: 'error' } }));
       } catch {
         if (live) setLoads((previous) => ({ ...previous, [index.symbol]: { status: 'error' } }));
       }
@@ -199,13 +199,17 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
     const base = indices.map((index, position) => {
       const load = loads[index.symbol];
       const perf: PerformanceRow | null = load?.status === 'ready' ? performanceRow(load.bars) : null;
+      const archiveDate = load?.status === 'ready' ? load.archiveDate : undefined;
       return {
         index,
         position,
+        archiveDate,
         name: index.name,
         status: load?.status ?? 'loading',
-        last: perf?.last ?? index.close,
-        r1d: perf?.r1d ?? index.changePct,
+        // The archive can close a session behind the daily report. Do not
+        // silently replace the report quote with that older close/one-day change.
+        last: archiveDate ? index.close : perf?.last ?? index.close,
+        r1d: archiveDate ? index.changePct : perf?.r1d ?? index.changePct,
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
         ytd: perf?.ytd ?? null,
@@ -356,7 +360,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                       <i style={{ background: seriesStyle(row.position).color }} aria-hidden="true" />
                       <span>
                         <b>{row.name}</b>
-                        <small>{row.index.symbol}</small>
+                        <small>{row.index.symbol}{row.archiveDate ? ' · 封存至 ' + row.archiveDate : ''}</small>
                       </span>
                     </span>
                   </th>
@@ -384,7 +388,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           </table>
         </div>
         <HelpDisclosure label="報酬計算說明">
-          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。趨勢標籤來自每日報告。
+          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。標有「封存至」的列，其 1週／1月／今年報酬取自該日的歷史封存，最新價和 1日漲跌仍來自每日報告。趨勢標籤來自每日報告。
         </HelpDisclosure>
       </section>
     </>

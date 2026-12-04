@@ -1,4 +1,5 @@
 /** Public, read-only archive. CSVs use the existing disposable market IndexedDB cache. */
+import archiveInstruments from '../../../config/kline-archive-instruments.json';
 import { CachedMarketDataProvider, type CachedMarketDataOptions } from './CachedMarketDataProvider';
 import { usableBarResult } from './KlineIntegrity';
 import { calendarDate, getMarketProfile, marketDateTime } from './MarketProfile';
@@ -13,8 +14,17 @@ const DAY = 86400;
 class ArchiveYearHashError extends Error {}
 
 export const archiveSource = (incomplete?: boolean) => ARCHIVE_SOURCE + (incomplete ? PARTIAL_ARCHIVE : '');
+// The publisher assigns the international index instruments to a distinct bucket.
+const globalIndices = new Set(archiveInstruments.indices.filter(index => index.bucket === 'global').map(index => index.symbol));
+export const isGlobalArchivedIndex = (symbol: string) => globalIndices.has(normalizeSymbol(symbol));
+
+type ArchiveBucket = 'tw' | 'us' | 'global';
+function archiveBucket(symbol: string): ArchiveBucket {
+  return globalIndices.has(symbol) ? 'global' : getMarketProfile(symbol).market === 'TW' ? 'tw' : 'us';
+}
+
 export interface ArchiveEntry {
-  version: 1; symbol: string; market: 'tw' | 'us'; path: string; firstDate: string; lastDate: string;
+  version: 1; symbol: string; market: ArchiveBucket; path: string; firstDate: string; lastDate: string;
   years: Record<string, { sha256: string; firstDate: string; lastDate: string; rows: number; csvBytes: number }>;
 }
 export interface ArchiveOptions {
@@ -40,9 +50,10 @@ export function parseArchiveCsv(text: string, symbol: string, year: number): Bar
       throw new Error('封存 CSV 日期或排序不符');
     previous = date;
     // Preserve the existing stock/Yahoo daily anchor convention; TPEx's official
-    // ^TWOII series is the one existing UTC-date series in the deployed index.
+    // ^TWOII series uses a UTC date key. The global comparison also consumes
+    // venue trading dates as date keys, never New York session-open timestamps.
     const profile = getMarketProfile(symbol);
-    const time = symbol === '^TWOII' ? bucket : marketDateTime(date, profile.sessionOpenMinutes, profile);
+    const time = symbol === '^TWOII' || globalIndices.has(symbol) ? bucket : marketDateTime(date, profile.sessionOpenMinutes, profile);
     const [open, high, low, close] = values.slice(1, 5).map(value => value.trim() ? Number(value) : NaN);
     const volume = values[5]!.trim() ? Number(values[5]) : 0;
     if (!values[5]!.trim()) missingVolumeAt.push(time);
@@ -59,7 +70,7 @@ function validDate(value: unknown): value is string {
 export function parseArchiveIndex(raw: unknown, symbol: string): ArchiveEntry | null {
   if (raw === null) return null;
   const item = raw as Partial<ArchiveEntry> | null;
-  const market = getMarketProfile(symbol).market === 'TW' ? 'tw' : 'us';
+  const market = archiveBucket(symbol);
   if (!item || item.version !== 1 || item.symbol !== symbol || item.market !== market
     || item.path !== `${market}/${encodeURIComponent(symbol)}` || !validDate(item.firstDate)
     || !validDate(item.lastDate) || item.firstDate > item.lastDate || !item.years
@@ -125,7 +136,7 @@ export class KlineArchive {
     let pending = this.indexes.get(key);
     const reload = rejectedIndex !== undefined && (pending === rejectedIndex || !pending);
     if (!pending || reload) {
-      const market = getMarketProfile(symbol).market === 'TW' ? 'tw' : 'us';
+      const market = archiveBucket(symbol);
       const load = async () => {
         // Index filenames are encoded on disk; encode '%' again for HTTP.
         const path = `index/${market}/${encodeURIComponent(encodeURIComponent(symbol))}.json`;
@@ -137,7 +148,7 @@ export class KlineArchive {
       };
       if (this.options.cache === false) pending = load();
       else {
-        const provider = { id: 'kline-archive-index', cacheVersion: `${this.base}:v1:${day}`, supportedTimeframes: ['1D'] as const,
+        const provider = { id: 'kline-archive-index', cacheVersion: `${this.base}:${market === 'global' ? 'global-v1' : 'v1'}:${day}`, supportedTimeframes: ['1D'] as const,
           getBars: async (): Promise<BarResult> => { throw new Error('Index has no bars'); },
           getQuote: async (): Promise<Quote> => { throw new Error('Index has no quote'); } };
         const cached = new CachedMarketDataProvider(provider, { ...this.options.cache, now: this.now,
@@ -158,11 +169,25 @@ export class KlineArchive {
   async getDaily(symbolInput: string, range?: MarketRange, signal?: AbortSignal): Promise<BarResult | null> {
     const symbol = normalizeSymbol(symbolInput);
     signal?.throwIfAborted();
+    // Existing workspace charts still own their provider and drawing anchors.
+    return globalIndices.has(symbol) ? null : this.readDaily(symbol, range, signal);
+  }
+
+  /** World comparison only: the caller supplies a bounded local trading-date window. */
+  async getGlobalIndexDaily(symbolInput: string, range: { from: number; to?: number }, signal?: AbortSignal): Promise<BarResult | null> {
+    const symbol = normalizeSymbol(symbolInput);
+    signal?.throwIfAborted();
+    return globalIndices.has(symbol) ? this.readDaily(symbol, range, signal) : null;
+  }
+
+  private async readDaily(symbol: string, range?: MarketRange, signal?: AbortSignal): Promise<BarResult | null> {
+    signal?.throwIfAborted();
     const index = this.loadIndex(symbol);
     const entry = await index;
     signal?.throwIfAborted();
     if (!entry) return null;
-    const policyRequest = loadMarketClosures(this.fetcher,this.now());
+    // The published closure policy only covers US/TW, not overseas venues.
+    const policyRequest = entry.market === 'global' ? null : loadMarketClosures(this.fetcher,this.now());
     const loadYears = async (snapshot: ArchiveEntry, reload = false) => {
       const first = range?.from === undefined ? 0 : new Date(range.from * 1000).getUTCFullYear();
       const last = range?.to === undefined ? 9999 : new Date(range.to * 1000).getUTCFullYear();
@@ -188,7 +213,7 @@ export class KlineArchive {
     if (!valid.length) throw new Error('此代號的封存年度檔暫時無法讀取');
     const policy = await policyRequest;
     signal?.throwIfAborted();
-    const closed = closedMarketDates(symbol, policy);
+    const closed = policy ? closedMarketDates(symbol, policy) : new Set<string>();
     const all = valid.flatMap(result => result.bars);
     const projected = withoutClosedDates(all,symbol,closed);
     const bars = projected.filter(bar => (range?.from === undefined || bar.time >= range.from) && (range?.to === undefined || bar.time <= range.to));
@@ -215,7 +240,7 @@ export class KlineArchive {
         if (hash !== sha) throw new ArchiveYearHashError('封存年度檔 SHA-256 不符');
         return { ...parseArchiveCsv(text, symbol, year), asOf: this.now() / 1000 };
       };
-      const provider = { id: 'kline-archive-year', cacheVersion: `market-closure-source-v2:${year}:${version}`, supportedTimeframes: ['1D'] as const,
+      const provider = { id: 'kline-archive-year', cacheVersion: `${entry.market === 'global' ? 'world-index-date-v1' : 'market-closure-source-v2'}:${year}:${version}`, supportedTimeframes: ['1D'] as const,
         getBars: load, getQuote: async (): Promise<Quote> => { throw new Error('Archive year has no quote endpoint'); } };
       if (this.options.cache === false) pending = load();
       else {
