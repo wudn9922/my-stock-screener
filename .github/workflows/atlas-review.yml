@@ -153,10 +153,8 @@ jobs:
           fi
           python -m unittest discover -s tests -p 'test*sec_restatements.py' -v
           python atlas/scripts/apply_sec_restatements.py --verify-against "$PR_BASE_SHA"
-  verify:
+  verify-core:
     runs-on: ubuntu-latest
-    # Keep the complete existing browser sweep plus the new feature regressions.
-    # 2026-12 成功執行已達約 58 分鐘（瀏覽器回歸約 52 分鐘），留餘裕避免新增測試後被逾時取消
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -253,46 +251,9 @@ jobs:
           path: atlas/test-results/research-pages-live
           if-no-files-found: ignore
           retention-days: 7
-      - name: Desktop, phone and WebKit regressions
-        working-directory: atlas
-        run: npm run test:site -- foreign-flow.spec.ts rut-volume.spec.ts chart-resume.spec.ts chart-mobile-recovery.spec.ts market-closures.spec.ts market-calendar.spec.ts archive-intraday-fill.spec.ts archive-first.spec.ts archive-board.spec.ts archive-sidebar.spec.ts archive-mini-charts.spec.ts pr-a-live-clock.spec.ts pr-a-quote-status.spec.ts pr-a-extended-quotes.spec.ts pr-a-legacy-location.spec.ts pr-a-price-alert.spec.ts startup-watchlist.spec.ts market-details.spec.ts live-quotes.spec.ts timeframe-fixed-studies.spec.ts watchlist-reasons.spec.ts screener-pe.spec.ts eps-share-basis.spec.ts breadth-signals.spec.ts market-lists-pe.spec.ts market-coverage-charts.spec.ts market-bond-drawing.spec.ts warrants.spec.ts layout-followups.spec.ts rates.spec.ts stock-parameter-consistency.spec.ts stock-ma-parameter-sync.spec.ts index-ma-parameter-sync.spec.ts chart-watchlist-followups.spec.ts monitor-signals.spec.ts screener-health-layout.spec.ts watchlist-board.spec.ts mexc.spec.ts sinopac.spec.ts holdings.spec.ts holdings-hide.spec.ts data-status.spec.ts analysis-comparisons.spec.ts nav-inventory.spec.ts stock-views.spec.ts account-privacy.spec.ts legacy-import.spec.ts parameter-console.spec.ts unified-console.spec.ts screener-filters.spec.ts screener-monthly-revenue.spec.ts screener-growth-source.spec.ts data-integrity.spec.ts closed-market.spec.ts pwa-install.spec.ts pwa-login.spec.ts pwa-update.spec.ts line-handoff.spec.ts line-sdk-contract.spec.ts navigation-recovery.spec.ts market-chart-controls.spec.ts world-btc.spec.ts analysis-panel-layout.spec.ts notes-density.spec.ts financials.spec.ts pe-river.spec.ts themes.spec.ts themes-map.spec.ts breakouts.spec.ts breakout-warning.spec.ts index-volume.spec.ts stock-volatility.spec.ts research-modules.spec.ts drawable-research.spec.ts ma-recommendation.spec.ts trending-refresh.spec.ts workspace-refinements.spec.ts margin-temperature.spec.ts me-page.spec.ts unified-lists.spec.ts share-stock.spec.ts csp-browser.spec.ts web-push.spec.ts
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: always()
-        with:
-          name: atlas-breakout-previews
-          path: atlas/test-results/site/**/four-outcome-card.png
-          if-no-files-found: ignore
-          retention-days: 7
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: always()
-        with:
-          name: atlas-market-analysis-previews
-          path: |
-            atlas/test-results/site/**/chart-mobile-recovery-390.png
-            atlas/test-results/site/**/market-configured-ma-volume.png
-            atlas/test-results/site/**/stock-digest-390.png
-            atlas/test-results/site/**/volume-ratios-first.png
-            atlas/test-results/site/**/volatility-large-values.png
-            atlas/test-results/site/**/btc-usdt-*.png
-            atlas/test-results/site/**/upcoming-events-390.png
-            atlas/test-results/site/**/signal-outcomes-390.png
-            atlas/test-results/site/**/compact-explanations.png
-            atlas/test-results/site/**/monitor-signal-scroll.png
-            atlas/test-results/site/**/dividend-cashflow-390.png
-            atlas/test-results/site/**/screener-health-*.png
-            atlas/test-results/site/**/pwa-*.png
-          if-no-files-found: ignore
-          retention-days: 7
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: always()
-        with:
-          name: tw-pe-restated-390
-          path: atlas/test-results/site/**/tw-pe-restated-390.png
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Offline PostgreSQL account storage enforcement
         run: |
           set -euo pipefail
@@ -340,12 +301,118 @@ jobs:
           python -m unittest discover -s tests -p 'test_breakout_outcomes.py' -v
           python -m unittest discover -s tests -p 'test_market_warnings.py' -v
           python -m unittest discover -s tests -p 'test_breakout_warning.py' -v
+
+  site-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Restore generated inputs for PR readers after cutover
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        env:
+          GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
+        run: python scripts/generated_branch.py restore
+      - name: Overlay world snapshots changed by this PR
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+          git diff --name-only --diff-filter=AM -z "$PR_BASE_SHA" HEAD -- docs/report/research docs/report/financials docs/report/fundamentals docs/report/universe.json docs/report/growth.json docs/report/kline-corrections.json data |
+            xargs -0 -r git restore --source=HEAD --
+          # The index hashes every member of its candle bundle. Restore that complete
+          # bundle when this PR changes it, including members unchanged since main.
+          # A pre-candle generated snapshot otherwise deletes those dependencies.
+          if ! git diff --quiet "$PR_BASE_SHA" HEAD -- docs/report/research/world-assets.json; then
+            git restore --source=HEAD -- docs/report/research/world-assets.json docs/report/research/candles data/world
+          fi
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - name: Install dependencies
+        working-directory: atlas
+        run: npm ci
+      - name: Install browsers
+        working-directory: atlas
+        timeout-minutes: 20
+        env:
+          # The runner's Azure HTTP mirror stalled here before; start on the official HTTPS archive.
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh chromium webkit
+      - name: Stage read-only warning calculation for the first PR preview
+        run: |
+          # No production publisher has this new report before the first merge.
+          # This is a real 126-session slice from the read-only full-cache trial,
+          # not synthetic data or a runtime fallback. Never replace an existing file.
+          if [ ! -f docs/report/market-warnings.json ]; then
+            cp atlas/tests/fixtures/market-warnings.real.json docs/report/market-warnings.json
+          fi
+      - name: Desktop, phone and WebKit regressions
+        working-directory: atlas
+        # The site config starts serve.mjs, which builds a fresh Vite bundle on each runner.
+        run: npm run test:site -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} foreign-flow.spec.ts rut-volume.spec.ts chart-resume.spec.ts chart-mobile-recovery.spec.ts market-closures.spec.ts market-calendar.spec.ts archive-intraday-fill.spec.ts archive-first.spec.ts archive-board.spec.ts archive-sidebar.spec.ts archive-mini-charts.spec.ts pr-a-live-clock.spec.ts pr-a-quote-status.spec.ts pr-a-extended-quotes.spec.ts pr-a-legacy-location.spec.ts pr-a-price-alert.spec.ts startup-watchlist.spec.ts market-details.spec.ts live-quotes.spec.ts timeframe-fixed-studies.spec.ts watchlist-reasons.spec.ts screener-pe.spec.ts eps-share-basis.spec.ts breadth-signals.spec.ts market-lists-pe.spec.ts market-coverage-charts.spec.ts market-bond-drawing.spec.ts warrants.spec.ts layout-followups.spec.ts rates.spec.ts stock-parameter-consistency.spec.ts stock-ma-parameter-sync.spec.ts index-ma-parameter-sync.spec.ts chart-watchlist-followups.spec.ts monitor-signals.spec.ts screener-health-layout.spec.ts watchlist-board.spec.ts mexc.spec.ts sinopac.spec.ts holdings.spec.ts holdings-hide.spec.ts data-status.spec.ts analysis-comparisons.spec.ts nav-inventory.spec.ts stock-views.spec.ts account-privacy.spec.ts legacy-import.spec.ts parameter-console.spec.ts unified-console.spec.ts screener-filters.spec.ts screener-monthly-revenue.spec.ts screener-growth-source.spec.ts data-integrity.spec.ts closed-market.spec.ts pwa-install.spec.ts pwa-login.spec.ts pwa-update.spec.ts line-handoff.spec.ts line-sdk-contract.spec.ts navigation-recovery.spec.ts market-chart-controls.spec.ts world-btc.spec.ts analysis-panel-layout.spec.ts notes-density.spec.ts financials.spec.ts pe-river.spec.ts themes.spec.ts themes-map.spec.ts breakouts.spec.ts breakout-warning.spec.ts index-volume.spec.ts stock-volatility.spec.ts research-modules.spec.ts drawable-research.spec.ts ma-recommendation.spec.ts trending-refresh.spec.ts workspace-refinements.spec.ts margin-temperature.spec.ts me-page.spec.ts unified-lists.spec.ts share-stock.spec.ts csp-browser.spec.ts web-push.spec.ts
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: atlas-breakout-previews-shard-${{ matrix.shard }}
+          path: atlas/test-results/site/**/four-outcome-card.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: atlas-market-analysis-previews-shard-${{ matrix.shard }}
+          path: |
+            atlas/test-results/site/**/chart-mobile-recovery-390.png
+            atlas/test-results/site/**/market-configured-ma-volume.png
+            atlas/test-results/site/**/stock-digest-390.png
+            atlas/test-results/site/**/volume-ratios-first.png
+            atlas/test-results/site/**/volatility-large-values.png
+            atlas/test-results/site/**/btc-usdt-*.png
+            atlas/test-results/site/**/upcoming-events-390.png
+            atlas/test-results/site/**/signal-outcomes-390.png
+            atlas/test-results/site/**/compact-explanations.png
+            atlas/test-results/site/**/monitor-signal-scroll.png
+            atlas/test-results/site/**/dividend-cashflow-390.png
+            atlas/test-results/site/**/screener-health-*.png
+            atlas/test-results/site/**/pwa-*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: tw-pe-restated-390-shard-${{ matrix.shard }}
+          path: atlas/test-results/site/**/tw-pe-restated-390.png
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: failure()
         with:
-          name: atlas-review-browser-evidence
+          name: atlas-review-browser-evidence-shard-${{ matrix.shard }}
           path: atlas/test-results/site
           retention-days: 7
+
+  # Preserve the original required check. A skipped/failed/cancelled prerequisite is not success.
+  verify:
+    needs: [verify-core, site-regressions]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require core verification and every browser shard
+        env:
+          CORE: ${{ needs.verify-core.result }}
+          SITE: ${{ needs.site-regressions.result }}
+        run: |
+          echo "Core verification: $CORE; browser shards: $SITE"
+          [[ "$CORE" == success && "$SITE" == success ]]
+
   archive-compact-regressions:
     runs-on: ubuntu-latest
     timeout-minutes: 35
