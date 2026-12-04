@@ -28,6 +28,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 import pandas as pd
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -733,6 +734,13 @@ class Run:
                 entry = self.entry(symbol)
                 archive_dir = getattr(self.args, "archive_dir", None)
                 receipt_path = os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")
+                if archive_dir and entry.get("archiveAdjustmentBlocked"):
+                    # A normal snapshot append/verify must not bypass the failing symbol's cooldown.
+                    if uc.can_retry(entry, self.today):
+                        tasks["adjusted"].append(symbol)
+                        if symbol in (snapshot.get("bars") or {}):
+                            self.pending[symbol] = snapshot["bars"][symbol]
+                    continue
                 if archive_dir and os.path.exists(receipt_path):
                     import kline_archive as archive
                     if archive.pending_adjustment(archive_dir, self.cache_dir, symbol):
@@ -784,7 +792,8 @@ class Run:
                         self.log(f"🔁 {symbol}：{detail} → 整檔重抓")
                         self.pending[symbol] = bar
                         uc.mark_suspect(entry, self.today)
-                        tasks["adjusted"].append(symbol)
+                        if uc.can_retry(entry, self.today):
+                            tasks["adjusted"].append(symbol)
                         self.stats[f"{market}.adjusted"] += 1
                         continue
                     elif action == "gap":
@@ -798,6 +807,8 @@ class Run:
                     self.stats[f"{market}.noSnapshot"] += 1
                     continue
 
+                if not uc.can_retry(entry, self.today):
+                    continue
                 if uc.suspect(entry, self.today):
                     tasks["recent"].append(symbol)
                 elif uc.verify_due(entry, self.today):
@@ -820,7 +831,18 @@ class Run:
 
     # ---- 5. 逐檔請求
     def fetch_raw_chart_once(self, symbol, range_):
-        rows, _, meta = src.parse_yahoo_chart(self.net.chart(symbol, range_), symbol)
+        # Explicit session bounds use the same 1d endpoint as the archive backfill.
+        if isinstance(range_, tuple):
+            payload = self.net.chart_period(symbol, *range_)
+        else:
+            payload = self.net.chart(symbol, range_)
+        rows, _, meta = src.parse_yahoo_chart(payload, symbol)
+        if meta.get("dataGranularity") not in (None, "1d") or (
+            isinstance(range_, tuple) and meta.get("dataGranularity") != "1d"
+        ):
+            raise src.SourceFormatError(f"Yahoo chart {symbol}: expected daily bars")
+        if isinstance(range_, tuple) and meta.get("symbol") != symbol:
+            raise src.SourceFormatError(f"Yahoo chart {symbol}: retained history identity mismatch")
         if symbol == instruments.SHANGHAI_INDEX and rows:
             profile = instruments.INDEX_METADATA[symbol]
             if (meta.get('symbol') != symbol or meta.get('instrumentType') != 'INDEX'
@@ -903,6 +925,54 @@ class Run:
 
         return frame
 
+    def adjustment_source(self, symbol, frame):
+        """Return a complete observed daily source and, only if proved, an archive correction."""
+        import kline_archive as archive
+        retained = archive.symbol_rows(self.args.archive_dir, symbol)
+        if not retained:
+            return frame, None  # nothing permanent to rewrite
+        closed = self.closed_dates(market_of(symbol))
+        archived = {row[0]: row for row in retained if row[0] not in closed}
+        if not archived:
+            raise ValueError("No trading sessions in retained archive")
+
+        def observed(source):
+            return {row[0]: row for row in archive.frame_rows(source)}
+
+        fresh = observed(frame)
+        if archived.keys() - fresh.keys():
+            if self.time_left() < 30:
+                raise ValueError("Insufficient budget for retained daily history")
+            # range=max can omit individual sessions. Request the exact retained period once;
+            # pad the leading UTC boundary to include the exchange-local opening session.
+            start = datetime.fromisoformat(min(archived)).replace(tzinfo=timezone.utc) - timedelta(days=1)
+            try:
+                complete = self.fetch_chart(symbol, (start, self.now))
+            except RateLimited:
+                raise
+            except Exception as exc:  # transport exceptions may contain query credentials
+                raise ValueError(f"Retained daily history unavailable ({type(exc).__name__})") from exc
+            self.sleep(REQUEST_DELAY)
+            if complete.empty:
+                raise ValueError("Empty retained daily history")
+            overlap = uc.compare_overlap(frame, complete)
+            if overlap is None or not overlap["ok"] or complete.index[-1] < frame.index[-1]:
+                raise ValueError("Daily history endpoints disagree or are stale")
+            frame, fresh = complete, observed(complete)
+        missing = archived.keys() - fresh.keys()
+        if missing:
+            raise ValueError(f"Daily source missing {len(missing)} retained sessions (first {min(missing)})")
+
+        # Never reuse the old receipt's close or infer a split multiple. Read the original
+        # close from permanent history and the replacement from the actual transport.
+        day = max(archived, key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
+        old, new = float(archived[day][4]), float(fresh[day][4])
+        if abs(new / old - 1) > uc.PRICE_TOLERANCE:
+            return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
+        if any(fresh[d] != row for d, row in archived.items()):
+            raise ValueError("Retained OHLCV differs without a price adjustment witness")
+        return frame, None  # stale receipt or corrupt rolling cache; source already matches archive
+
     def execute(self, queue):
         errors_in_row = 0
         done = 0
@@ -914,6 +984,7 @@ class Run:
 
             path = uc.bars_path(self.cache_dir, symbol)
             old = uc.read_bars(path)
+            requires_proof = reason == "adjusted"
 
             try:
                 frame = self.fetch_chart(symbol, FULL_RANGE if kind == "full" else RECENT_RANGE)
@@ -959,6 +1030,7 @@ class Run:
                     self.log(f"🔁 {symbol}：{check['date']} 收盤差 {check['worst']:.2%} → 整檔重抓")
                     uc.mark_suspect(self.entry(symbol), self.today)
                     self.stats["chart.adjusted"] += 1
+                    requires_proof = True
 
                     try:
                         frame = self.fetch_chart(symbol, FULL_RANGE)
@@ -985,37 +1057,21 @@ class Run:
             archive_dir = getattr(self.args, "archive_dir", None)
             comparison = uc.compare_overlap(old, frame)
             pending_receipt = uc.read_json(os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")) if archive_dir else None
-            needs_archive_adjustment = comparison and not comparison["ok"] or pending_receipt
-            if archive_dir and kind == "full" and needs_archive_adjustment:
+            repairing = archive_dir and kind == "full" and (
+                requires_proof or (comparison and not comparison["ok"])
+                or pending_receipt or self.entry(symbol).get("archiveAdjustmentBlocked")
+            )
+            if repairing:
                 import kline_archive as archive
-                # Resolve old retained years from Yahoo, never extrapolate a split factor.
-                earliest = archive.first_date(archive_dir, symbol)
-                if earliest and earliest < frame.index[0].strftime("%Y-%m-%d"):
-                    try:
-                        if self.time_left() < 30:
-                            raise RuntimeError("Archive adjustment deferred: history request budget exhausted")
-                        frame = self.fetch_chart(symbol, "max")
-                        self.sleep(REQUEST_DELAY)
-                        if frame.empty or frame.index[0].strftime("%Y-%m-%d") > earliest:
-                            raise RuntimeError("Yahoo adjustment does not cover retained archive history")
-                    except Exception as exc:
-                        uc.record_failure(self.state, symbol, self.today, str(exc))
-                        self.warnings.append(f"{symbol} 永久封存調整延後：{exc}")
-                        if isinstance(exc, RateLimited):
-                            self.chart_stopped = "Yahoo 持續限流（永久封存歷史調整），停止逐檔請求"
-                            break
-                        continue
-                proof = comparison if comparison and not comparison["ok"] else pending_receipt["comparison"]
-                witness = proof["date"]
-                if pd.Timestamp(witness) not in frame.index:
-                    self.warnings.append(f"{symbol} 調整來源缺少比對日，保留原快取與封存")
-                    continue
-                archive_adjustment = {"date": witness, "oldClose": float(old.loc[witness, "Close"]) if comparison and not comparison["ok"] else proof["oldClose"],
-                                      "newClose": float(frame.loc[witness, "Close"]),
-                                      "worst": proof["worst"]}
-                if abs(archive_adjustment["newClose"] / archive_adjustment["oldClose"] - 1) <= uc.PRICE_TOLERANCE:
-                    uc.record_failure(self.state, symbol, self.today, "Archive adjustment endpoints disagree; retained previous cache")
-                    self.warnings.append(f"{symbol} Yahoo 歷史端點調整基準不一致，保留原快取與封存")
+                try:
+                    frame, archive_adjustment = self.adjustment_source(symbol, frame)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    uc.record_failure(self.state, symbol, self.today, str(exc))
+                    self.entry(symbol)["archiveAdjustmentBlocked"] = True
+                    self.warnings.append(f"{symbol} 永久封存調整延後：{exc}")
+                    if isinstance(exc, RateLimited):
+                        self.chart_stopped = "Yahoo 持續限流（永久封存歷史調整），停止逐檔請求"
+                        break
                     continue
             merged = uc.merge_full(old, frame) if kind == "full" else uc.merge_incremental(old, frame)
             merged = self.apply_pending(symbol, merged)
@@ -1024,6 +1080,13 @@ class Run:
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
             if archive_adjustment:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
+            if repairing:
+                self.entry(symbol).pop("archiveAdjustmentBlocked", None)
+                self.entry(symbol)["archiveAdjustmentChecked"] = self.today
+                if not archive_adjustment and pending_receipt:
+                    receipt_path = Path(self.cache_dir) / "archive-adjustments" / (symbol + ".json")
+                    receipt_path.unlink(missing_ok=True)
+                    receipt_path.with_suffix(".csv").unlink(missing_ok=True)
             self.stats[f"chart.{reason}"] += 1
             done += 1
 
@@ -1031,6 +1094,10 @@ class Run:
                 self.save()
                 self.log(f"… 已完成 {done}/{len(queue)} 檔（剩 {self.time_left():.0f} 秒）")
 
+        self.stats["chart.adjustmentBlocked"] = sum(
+            bool(entry.get("archiveAdjustmentBlocked")) for entry in self.state["symbols"].values()
+        )
+        self.log(f"永久封存調整待復原：{self.stats['chart.adjustmentBlocked']} 檔（含冷卻中）")
         if self.chart_stopped:
             self.warnings.append(self.chart_stopped)
 
