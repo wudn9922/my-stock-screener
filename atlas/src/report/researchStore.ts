@@ -1,4 +1,4 @@
-/** Static Pages range transport. The 200 fallback also works on ordinary dev servers. */
+/** Static Pages range transport. Individual stock reads never consume a full market. */
 import { z } from "zod";
 
 const marketSchema = z.object({
@@ -63,7 +63,6 @@ export async function fetchMarketRecord(
   symbol: string,
   url: (path: string) => string,
   signal?: AbortSignal,
-  rangeOnly = false,
 ): Promise<unknown> {
   const market =
     module === "volume"
@@ -83,24 +82,24 @@ export async function fetchMarketRecord(
     if (!range) throw new Error("這個資料集尚未收錄，歷史覆蓋累積中。");
     if (spec.path !== `${module}/${market}.json`)
       throw new Error("研究資料格式驗證失敗，請稍後重試。");
-    const [offset, length, ordinal] = range;
+    const [offset, length] = range;
     const data = await fetch(url(spec.path.replace(/\.json$/, "")), {
       signal,
       cache: "no-cache",
       headers: { Range: `bytes=${offset}-${offset + length - 1}` },
     });
-    requireResearchResponse(data);
-    if (rangeOnly && data.status !== 206) {
-      await data.body?.cancel();
+    if (data.status !== 206) {
+      // A host may ignore Range. Stop at the headers, before fetching and
+      // parsing an entire market. Do not wait for the stream to finish closing.
+      void data.body?.cancel().catch(() => undefined);
+      requireResearchResponse(data);
       throw new Error("資料站未提供單檔股票讀取，請稍後重試。");
     }
     try {
       const body = await data.arrayBuffer();
-      const json: unknown = JSON.parse(new TextDecoder().decode(body));
-      if (data.status === 206 && body.byteLength !== length)
+      if (body.byteLength !== length)
         throw new Error("研究資料範圍不符");
-      const encoded =
-        data.status === 206 ? json : Array.isArray(json) ? json[ordinal] : null;
+      const encoded: unknown = JSON.parse(new TextDecoder().decode(body));
       const record = decodeResearchRecord(encoded, spec.shapes) as Record<
         string,
         unknown
