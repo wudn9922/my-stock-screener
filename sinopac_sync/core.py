@@ -18,6 +18,9 @@ MESSAGES = {
     "invalid": "永豐資料無法完整辨識，未更新持股",
     "forbidden": "此帳號無永豐同步權限",
 }
+# These fixed codes may leave the worker; never include provider values or row contents.
+for reason in ("cond", "exchange", "code", "quantity"):
+    MESSAGES[f"invalid:{reason}"] = MESSAGES["invalid"]
 
 
 class SyncError(Exception):
@@ -26,14 +29,14 @@ class SyncError(Exception):
         super().__init__(MESSAGES[code])
 
 
-def decimal(value, zero=False):
+def decimal(value, zero=False, *, error_code="invalid"):
     try:
         n = Decimal(str(value))
         if not n.is_finite() or n < 0 or (not zero and n == 0) or n >= 10**15:
             raise ValueError()
         return n
     except (ValueError, InvalidOperation):
-        raise SyncError("invalid") from None
+        raise SyncError(error_code) from None
 
 
 def text(n):
@@ -50,8 +53,8 @@ def field(row, key, default=None):
     )
 
 
-def enum(value):
-    return str(getattr(value, "value", value)).split(".")[-1]
+def enum(value, label):
+    return str(getattr(value, "value", value)).removeprefix(label + ".")
 
 
 def convert(common, shares, catalog):
@@ -61,27 +64,40 @@ def convert(common, shares, catalog):
         if not isinstance(rows, (list, tuple)):
             raise SyncError("invalid")
         for row in rows:
-            direction = enum(field(row, "direction", ""))
-            condition = enum(field(row, "cond", ""))
+            direction = enum(field(row, "direction", ""), "Action")
+            condition = enum(field(row, "cond", ""), "StockOrderCond")
+            # Retain the existing deliberate exclusion of short/sell rows;
+            # their quote and position fields are irrelevant to this long book.
             if direction == "Sell" or condition in ("ShortSelling", "SBLShortSelling"):
                 skipped += 1
                 continue
             if direction != "Buy" or condition not in ("Cash", "MarginTrading"):
-                raise SyncError("invalid")
+                raise SyncError("invalid:cond")
             code = str(field(row, "code", ""))
-            if not re.fullmatch(r"\d{4,6}[A-Z]?", code):
-                raise SyncError("invalid")
-            exchange = enum(field(row, "exchange", ""))
+            if not re.fullmatch(r"[0-9]{4,6}[A-Z]?", code):
+                raise SyncError("invalid:code")
+            # The stock position SDK shape can omit the market. Fall back to the
+            # catalog only when absent, never when an explicit market is unrecognized.
+            # SDK models may expose an absent optional market as None.
+            raw_exchange = field(row, "exchange", "")
+            exchange = "" if raw_exchange is None else enum(raw_exchange, "Exchange")
+            if exchange not in ("", "TSE", "OTC"):
+                raise SyncError("invalid:exchange")
             symbol = (
                 code + ".TW"
                 if exchange == "TSE"
                 else code + ".TWO" if exchange == "OTC" else catalog.get(code)
             )
-            if not symbol or not re.fullmatch(r"\d{4,6}[A-Z]?\.(TW|TWO)", symbol):
-                raise SyncError("invalid")
-            quantity = decimal(field(row, "quantity"))
+            if not isinstance(symbol, str) or symbol not in (code + ".TW", code + ".TWO"):
+                raise SyncError("invalid:code")
+            quantity = decimal(field(row, "quantity"), zero=True, error_code="invalid:quantity")
             if quantity != quantity.to_integral_value():
-                raise SyncError("invalid")
+                raise SyncError("invalid:quantity")
+            # A known symbol with explicit numeric zero has no cost basis to
+            # import. Missing or malformed quantity never becomes an empty lot.
+            if quantity == 0:
+                skipped += 1
+                continue
             price = decimal(field(row, "price"), zero=True)
             with localcontext() as ctx:
                 ctx.prec = 80
@@ -98,7 +114,7 @@ def convert(common, shares, catalog):
         result.append(
             {
                 "symbol": symbol,
-                "quantity": text(decimal(quantity)),
+                "quantity": text(decimal(quantity, error_code="invalid:quantity")),
                 "averageCost": text(decimal(average, zero=True)),
             }
         )

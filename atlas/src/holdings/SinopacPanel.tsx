@@ -22,6 +22,12 @@ const messages: Record<string, string> = {
   conflict: '持股已更新，請重新同步',
   service: '永豐同步暫時無法使用',
 };
+const invalidReasons: Record<string, string> = {
+  'invalid:cond': '部位類型或買賣方向不支援',
+  'invalid:exchange': '交易市場無法辨識',
+  'invalid:code': '股票代號無法辨識',
+  'invalid:quantity': '股數缺少或格式不正確',
+};
 export function SinopacPanel({
   accountId,
   onCreated,
@@ -56,6 +62,9 @@ export function SinopacPanel({
       active = false;
     };
   }, [context, accountId]);
+  const code = status?.code;
+  const reason = code && Object.hasOwn(invalidReasons, code) ? invalidReasons[code] : null;
+  const statusText = reason ? messages.invalid : code && Object.hasOwn(messages, code) ? messages[code] : messages.service;
   return (
     <section className="console-card" aria-label="永豐台股自動同步">
       <h3>永豐證券台股持股唯讀同步</h3>
@@ -65,14 +74,15 @@ export function SinopacPanel({
       {error && <p role="alert">{error}</p>}
       {status && (
         <>
-          <p role="status">{status.code ? (messages[status.code] ?? messages.service) : '尚未同步'}</p>
+          <p role="status">{code ? statusText : '尚未同步'}</p>
+          {reason && <p>原因：{reason}</p>}
           <p>
             上次同步時間：
             {status.lastSyncAt ? formatDateTime(status.lastSyncAt) : '—'}
             ；上次成功：
             {status.lastSuccessAt ? formatDateTime(status.lastSuccessAt) : '—'}
           </p>
-          {status.skippedShorts > 0 && <p>有 {status.skippedShorts} 筆融券部位未匯入</p>}
+          {status.skippedShorts > 0 && <p>有 {status.skippedShorts} 筆部位未匯入（融券或零股數）</p>}
         </>
       )}
       <button
