@@ -13,7 +13,20 @@ concurrency:
   group: daily-report-watchdog-state
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: daily-watchdog.yml
   check:
+    needs: delivery-slot
+    if: >-
+      ${{ !cancelled() &&
+          (github.event_name == 'workflow_dispatch' ||
+           (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     outputs:
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}
       notify_summary: ${{ steps.collect_notification_outcomes.outputs.summary }}
@@ -103,8 +116,20 @@ jobs:
             echo "::warning::External watchdog heartbeat failed"
             exit 1
           }
+      - name: Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}
+        # A tolerated step failure is not proof of delivery; inspect raw outcomes.
+        if: >-
+          ${{ success() && needs.delivery-slot.outputs.slot != '' &&
+              steps.health.outcome == 'success' &&
+              steps.health_cache_restore.outcome == 'success' &&
+              steps.external_heartbeat.outcome == 'success' &&
+              (steps.health.outputs.has_events == 'false' ||
+               (steps.health_notice.outcome == 'success' && steps.health_notice.outputs.delivered == 'true')) &&
+              (steps.health.outputs.state_changed == 'false' ||
+               (steps.commit_health_state.outcome == 'success' && steps.health_cache_save.outcome == 'success')) }}
+        run: echo "Daily watchdog delivery finished"
   notify-system-failure:
-    needs: ["check"]
+    needs: ["delivery-slot", "check"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs['check'].outputs.notify_partial == 'true') }}
     permissions:
       contents: read
