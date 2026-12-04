@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 import json
 import os
@@ -34,7 +34,7 @@ class Source:
     generated_field: str = "generatedAt"
     counts_field: str = ""
     source_status_field: str = ""
-    weekly_calendar_age: bool = False
+    weekly_observation: bool = False
 
 
 # The daily report and full-market universe publish around 23:20-23:40 Taipei (15:20-15:40Z):
@@ -45,10 +45,14 @@ US_PIPELINE_MINUTES = 22 * 60
 # Chips runs at 19:41 Taipei with a 45-minute job budget. Allow until
 # 21:30 (eight hours after the ordinary close) for the daily sources.
 CHIPS_PIPELINE_MINUTES = 8 * 60
-# TDCC publishes a weekly observation, not a daily trading session.
-# Match the chips view's existing >10-calendar-day stale threshold.
-TDCC_NORMAL_AGE_DAYS = 7
-TDCC_STALE_AGE_DAYS = 11
+# TDCC observes balances after the final business day of each week:
+# https://www.tdcc.com.tw/portal/zh/smWeb/qryStock
+# Atlas runs Taiwan Chips at 19:41 Taipei Mon-Fri with a 45-minute budget.
+# Allow 109 minutes (until 21:30 normally); this is our capture deadline,
+# not a claim about TDCC's official publication time.
+TDCC_FETCH_START = time(19, 41)
+TDCC_FETCH_GRACE_MINUTES = 109
+TDCC_STALE_AFTER_WEEKS = 2
 
 # All cadence, date selectors, publication grace and thresholds live in this table.
 # Quarterly entries monitor refresh coverage, NOT whether a new fiscal quarter is due.
@@ -68,7 +72,7 @@ SOURCES = (
     Source("chips-tpex", "台股籌碼 TPEx（上櫃外資）", "TW", "tw-chips.json", "sources.tpex.asOf",
            publish_minutes=CHIPS_PIPELINE_MINUTES, generated_field="", source_status_field="sources.tpex.status"),
     Source("chips-tdcc", "台股籌碼 TDCC（集保股東）", "TW", "tw-chips.json", "sources.tdcc.asOf",
-           kind="weekly", generated_field="", source_status_field="sources.tdcc.status", weekly_calendar_age=True),
+           kind="weekly", generated_field="", source_status_field="sources.tdcc.status", weekly_observation=True),
     Source("growth", "成長財務彙整", "無", "growth.json", "generatedAt", 1, 3),
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
@@ -110,6 +114,37 @@ def expected_date(source, now):
     raise ValueError("交易日曆找不到已過發布寬限的交易日")
 
 
+def due_weekly_observations(source, now):
+    """Last session of each exchange week whose capture deadline has passed."""
+    cal = calendar_for(source.calendar, now.year)
+    today = now.astimezone(cal.tz).date()
+    # Include the rest of this week: Wednesday must not look like the last
+    # business day merely because Thursday/Friday have not happened yet.
+    week_end = today + timedelta(days=6 - today.weekday())
+    last_sessions = {}
+    for session in cal.sessions_in_range(today - timedelta(days=40), week_end):
+        day = session.date()
+        monday = day - timedelta(days=day.weekday())
+        last_sessions[monday] = session
+    due = []
+    for session in last_sessions.values():
+        close = cal.session_close(session).to_pydatetime()
+        run_day = session.date()
+        # If a special session falls outside the regular workflow schedule,
+        # wait for the first scheduled weekday run after its close.
+        while True:
+            scheduled = datetime.combine(run_day, TDCC_FETCH_START, tzinfo=cal.tz)
+            if run_day.weekday() < 5 and scheduled >= close:
+                break
+            run_day += timedelta(days=1)
+        deadline = scheduled + timedelta(minutes=TDCC_FETCH_GRACE_MINUTES)
+        if deadline <= now:
+            due.append(session.date().isoformat())
+    if not due:
+        raise ValueError("交易日曆找不到已過擷取期限的每週觀測日")
+    return due
+
+
 def lag_days(source, data_date, expected):
     cal = calendar_for(source.calendar, date.fromisoformat(expected).year)
     if data_date >= expected:
@@ -148,14 +183,20 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
               "calendar": source.calendar, "publishGraceMinutes": source.publish_minutes,
               "dataDate": None, "generatedAt": None, "expectedDate": None,
               "lagTradingDays": None, "status": "missing", "reason": ""}
-    if source.weekly_calendar_age:
-        # Never represent a weekly source's age as trading-day lag.
+    if source.weekly_observation:
+        # Calendar age is display-only; missed due observations determine status.
         result.pop("normalDelayTradingDays")
         result.pop("staleAfterTradingDays")
-        result.update(ageCalendarDays=None, normalAgeCalendarDays=TDCC_NORMAL_AGE_DAYS,
-                      staleAfterCalendarDays=TDCC_STALE_AGE_DAYS)
+        result.pop("publishGraceMinutes")
+        result.update(ageCalendarDays=None, lagWeeklyObservationsAtLeast=None,
+                      staleAfterWeeklyObservations=TDCC_STALE_AFTER_WEEKS,
+                      weeklyFetchStartLocal=TDCC_FETCH_START.isoformat(timespec="minutes"),
+                      weeklyFetchGraceMinutes=TDCC_FETCH_GRACE_MINUTES)
     try:
-        if not source.weekly_calendar_age:
+        if source.weekly_observation:
+            due = due_weekly_observations(source, now)
+            result["expectedDate"] = due[-1]
+        else:
             result["expectedDate"] = expected_date(source, now)
         if error:
             raise ValueError(error)
@@ -181,11 +222,16 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
         if generated:
             generated_time = parsed_time(generated)
             result["generatedAt"] = generated if re.fullmatch(r"\d{4}-\d{2}-\d{2}", generated) else generated_time.isoformat()
-        if source.weekly_calendar_age:
-            age = (date.fromisoformat(today) - date.fromisoformat(day)).days
-            result["ageCalendarDays"] = age
-            result["status"] = "ok" if age <= TDCC_NORMAL_AGE_DAYS else "stale" if age >= TDCC_STALE_AGE_DAYS else "late"
-            result["reason"] = f"每週更新；距有效資料日 {age} 個日曆日，正常容許 {TDCC_NORMAL_AGE_DAYS} 天，超過 10 天為過期。"
+        if source.weekly_observation:
+            result["ageCalendarDays"] = (date.fromisoformat(today) - date.fromisoformat(day)).days
+            # Only the latest two due observations are needed to classify freshness.
+            # Do not claim an exact count for arbitrarily old data.
+            missed = sum(observation > day for observation in due[-TDCC_STALE_AFTER_WEEKS:])
+            result["lagWeeklyObservationsAtLeast"] = missed
+            result["status"] = "ok" if missed == 0 else "stale" if missed >= TDCC_STALE_AFTER_WEEKS else "late"
+            lag_text = f"至少 {missed}" if missed >= TDCC_STALE_AFTER_WEEKS else str(missed)
+            result["reason"] = (f"每週最後營業日觀測；已到擷取期限的最近觀測日 {result['expectedDate']}，"
+                                f"落後 {lag_text} 次週觀測。日曆天數僅供參考。")
         else:
             lag = lag_days(source, day, result["expectedDate"])
             result["lagTradingDays"] = lag

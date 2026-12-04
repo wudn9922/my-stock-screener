@@ -77,7 +77,7 @@ describe("data status contract", () => {
     const chips = [
       { ...source("chips-twse", "TW", "ok"), dataDate: "2026-10-28", lagTradingDays: 0 },
       { ...source("chips-tpex", "TW", "stale"), dataDate: "2026-10-27", lagTradingDays: 1 },
-      { ...source("chips-tdcc", "TW", "ok"), dataDate: "2026-10-23", expectedDate: null, ageCalendarDays: 5 },
+      { ...source("chips-tdcc", "TW", "ok"), dataDate: "2026-10-08", expectedDate: "2026-10-08", ageCalendarDays: 8 },
     ];
     const parsed = parseDataStatus({ ...statusFixture, sources: chips });
     expect(parsed.status).toBe("ok");
@@ -85,9 +85,9 @@ describe("data status contract", () => {
     expect(parsed.data.sources.map(row => [row.id, row.dataDate, row.status, row.generatedAt])).toEqual([
       ["chips-twse", "2026-10-28", "ok", null],
       ["chips-tpex", "2026-10-27", "stale", null],
-      ["chips-tdcc", "2026-10-23", "ok", null],
+      ["chips-tdcc", "2026-10-08", "ok", null],
     ]);
-    expect(parsed.data.sources[2]).toMatchObject({ ageCalendarDays: 5, lagTradingDays: null, expectedDate: null });
+    expect(parsed.data.sources[2]).toMatchObject({ ageCalendarDays: 8, lagTradingDays: null, expectedDate: "2026-10-08" });
     expect(statusSummary(parsed.data.sources)).toEqual({ ok: 2, late: 0, stale: 1, missing: 0 });
     const legacy = parseDataStatus({ ...statusFixture, sources: [source("chips", "TW", "ok")] });
     expect(legacy.status).toBe("ok");

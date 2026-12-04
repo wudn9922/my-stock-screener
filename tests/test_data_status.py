@@ -122,7 +122,8 @@ class DataStatusTests(unittest.TestCase):
             self.assertEqual((tpex["status"], tpex["dataDate"], tpex["lagTradingDays"]), ("stale", "2026-10-27", 1))
             self.assertIn("沿用舊資料", tpex["reason"])
             self.assertEqual((tdcc["status"], tdcc["dataDate"], tdcc["ageCalendarDays"]), ("ok", "2026-10-23", 5))
-            self.assertIsNone(tdcc["expectedDate"])
+            self.assertEqual(tdcc["expectedDate"], "2026-10-23")
+            self.assertEqual(tdcc["lagWeeklyObservationsAtLeast"], 0)
             self.assertIsNone(tdcc["lagTradingDays"])
             self.assertTrue(all(row["generatedAt"] is None for row in rows.values()))
             self.assertEqual((path / "tw-chips.json").read_text(), body)
@@ -144,16 +145,58 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T10:35:00Z"))["status"], "ok")
         self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T13:29:00Z"))["status"], "ok")
         self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T13:30:00Z"))["status"], "late")
-        for age, day, status in [(7, "2026-10-21", "ok"), (8, "2026-10-20", "late"),
-                                 (10, "2026-10-18", "late"), (11, "2026-10-17", "stale")]:
-            weekly = row("tdcc", day, "ok")
-            self.assertEqual((weekly["ageCalendarDays"], weekly["status"]), (age, status))
-            self.assertIsNone(weekly["lagTradingDays"])
-            self.assertIsNone(weekly["expectedDate"])
-        self.assertEqual(row("tdcc", "2026-10-23", "stale")["status"], "stale")
-        self.assertEqual(row("tdcc", "2026-10-23", "unavailable")["status"], "missing")
         for day in (None, "2026-02-30", "2026-10-29", "2026-10-28T10:00:00Z"):
             self.assertEqual(row("twse", day, "ok")["status"], "missing")
+
+    def test_tdcc_weekly_deadlines_use_last_exchange_session_including_holidays(self):
+        tdcc = next(s for s in SOURCES if s.id == "chips-tdcc")
+        def row(day, stamp, status="ok"):
+            at = now(stamp)
+            return evaluate(tdcc, {"generatedAt": at.isoformat(), "sources": {
+                "tdcc": {"asOf": day, "status": status}
+            }}, at)
+
+        # A normal week followed by a shortened week (Friday 10/09 is closed).
+        # Never expect a midweek observation or one before the capture deadline.
+        cases = [
+            ("2026-10-02", "2026-10-07T23:35:00+08:00", "2026-10-02", "ok", 0),
+            ("2026-10-02", "2026-10-08T13:29:00+08:00", "2026-10-02", "ok", 0),
+            ("2026-10-02", "2026-10-08T13:30:00+08:00", "2026-10-02", "ok", 0),
+            ("2026-10-02", "2026-10-08T19:40:00+08:00", "2026-10-02", "ok", 0),
+            ("2026-10-02", "2026-10-08T19:41:00+08:00", "2026-10-02", "ok", 0),
+            ("2026-10-02", "2026-10-08T21:29:59+08:00", "2026-10-02", "ok", 0),
+            ("2026-10-02", "2026-10-08T21:30:00+08:00", "2026-10-08", "late", 1),
+            ("2026-10-08", "2026-10-08T21:30:00+08:00", "2026-10-08", "ok", 0),
+            ("2026-10-08", "2026-10-09T23:35:00+08:00", "2026-10-08", "ok", 0),
+            ("2026-10-08", "2026-10-11T23:35:00+08:00", "2026-10-08", "ok", 0),
+            # Shortened week followed by normal week: 8 calendar days is not late.
+            ("2026-10-08", "2026-10-16T08:35:00+08:00", "2026-10-08", "ok", 0),
+            ("2026-10-08", "2026-10-16T13:30:00+08:00", "2026-10-08", "ok", 0),
+            ("2026-10-08", "2026-10-16T19:41:00+08:00", "2026-10-08", "ok", 0),
+            ("2026-10-08", "2026-10-16T21:29:59+08:00", "2026-10-08", "ok", 0),
+            ("2026-10-08", "2026-10-16T21:30:00+08:00", "2026-10-16", "late", 1),
+            ("2026-10-02", "2026-10-16T21:30:00+08:00", "2026-10-16", "stale", 2),
+            ("2026-10-16", "2026-10-16T21:00:00+08:00", "2026-10-08", "ok", 0),
+            ("2026-10-16", "2026-10-16T21:30:00+08:00", "2026-10-16", "ok", 0),
+        ]
+        for day, stamp, expected, status, missed in cases:
+            with self.subTest(day=day, stamp=stamp):
+                weekly = row(day, stamp)
+                self.assertEqual((weekly["expectedDate"], weekly["status"], weekly["lagWeeklyObservationsAtLeast"]),
+                                 (expected, status, missed))
+                self.assertIsNone(weekly["lagTradingDays"])
+        morning = row("2026-10-08", "2026-10-16T08:35:00+08:00")
+        self.assertEqual((morning["ageCalendarDays"], morning["status"]), (8, "ok"))
+        # Producer-declared failures override even a current observation.
+        for stamp in ("2026-10-16T08:35:00+08:00", "2026-10-16T21:30:00+08:00"):
+            with self.subTest(stamp=stamp):
+                stale = row("2026-10-08", stamp, "stale")
+                self.assertEqual(stale["status"], "stale")
+                self.assertIn("沿用舊資料", stale["reason"])
+                self.assertEqual(row("2026-10-08", stamp, "unavailable")["status"], "missing")
+                self.assertEqual(row(None, stamp, "unavailable")["status"], "missing")
+        self.assertEqual(row("2026-10-16", "2026-10-16T21:30:00+08:00", "stale")["status"], "stale")
+        self.assertEqual(row("2026-10-16", "2026-10-16T21:30:00+08:00", "unavailable")["status"], "missing")
 
     def test_chips_legacy_or_partial_metadata_never_fabricates_freshness(self):
         at = now("2026-10-28T14:00:00Z")

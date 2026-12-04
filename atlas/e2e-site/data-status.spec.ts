@@ -185,7 +185,7 @@ test("chip status rows show independent dates, retained data and weekly age; old
     { id: "chips-tpex", name: "台股籌碼 TPEx（上櫃外資）", market: "TW", status: "stale",
       dataDate: "2026-10-27", generatedAt: null, expectedDate: "2026-10-28", lagTradingDays: 1, reason: "來源本次更新失敗，沿用舊資料" },
     { id: "chips-tdcc", name: "台股籌碼 TDCC（集保股東）", market: "TW", status: "ok",
-      dataDate: "2026-10-23", generatedAt: null, expectedDate: null, lagTradingDays: null, ageCalendarDays: 5, reason: "每週更新" },
+      dataDate: "2026-10-23", generatedAt: null, expectedDate: "2026-10-23", lagTradingDays: null, ageCalendarDays: 5, reason: "每週更新" },
   ];
   let legacy = false;
   await page.route("**/report/data-status.json", route => route.fulfill({
@@ -219,7 +219,8 @@ test("chip status rows show independent dates, retained data and weekly age; old
   await expect(tpex).toContainText("沿用舊資料");
   const tdcc = item(chips[2]!.name);
   await tdcc.locator("summary").click();
-  await expect(tdcc.getByText("每週更新 · 距資料日 5 個日曆日", { exact: true })).toBeVisible();
+  await expect(tdcc.getByText("每週更新 · 最近應更新週 2026-10-23", { exact: true })).toBeVisible();
+  await expect(tdcc.getByText("距資料日 5 個日曆日（僅供參考）", { exact: true })).toBeVisible();
   await expect(tdcc.getByText(/落後.*個交易日/)).toHaveCount(0);
 
   legacy = true;
