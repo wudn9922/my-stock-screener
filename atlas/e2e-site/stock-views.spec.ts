@@ -14,7 +14,21 @@ async function fixtures(page: Page) {
   await page.route('**/my-stock-screener/report/research/**', (route) => {
     const path = new URL(route.request().url()).pathname.split('/research/')[1]!;
     try {
-      return route.fulfill({ contentType: 'application/json', body: researchFixtureBody(path).toString() });
+      const body = researchFixtureBody(path);
+      const requested = route.request().headers().range;
+      if (requested === undefined)
+        return route.fulfill({ contentType: 'application/json', body });
+      const match = /^bytes=(\d+)-(\d+)$/.exec(requested);
+      const start = Number(match?.[1]);
+      const end = Number(match?.[2]);
+      if (!match || start > end || end >= body.length)
+        return route.fulfill({ status: 416, headers: { 'content-range': `bytes */${body.length}` } });
+      return route.fulfill({
+        status: 206,
+        contentType: 'application/json',
+        headers: { 'content-range': `bytes ${start}-${end}/${body.length}` },
+        body: body.subarray(start, end + 1),
+      });
     } catch {
       return route.fulfill({ status: 404 });
     }

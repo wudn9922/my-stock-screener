@@ -186,6 +186,26 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await expect(sec).toContainText("CIK 對應");
   await expect(sec).not.toContainText("2330.TW");
 });
+test("stock research refuses a server that ignores the byte range", async ({ page }) => {
+  await setup(page);
+  let marketRequests = 0;
+  await page.route("**/research/volume/US.json", (route) => {
+    marketRequests++;
+    expect(route.request().headers().range).toMatch(/^bytes=\d+-\d+$/);
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: researchFixtureBody("volume/US.json"),
+    });
+  });
+  await page.goto("./?page=chart&symbol=AAPL&tf=1D");
+  await page.getByTestId("stock-tab-volume").click();
+  const volume = page.getByRole("region", { name: "價量", exact: true });
+  await expect(volume).toContainText("資料站未提供單檔股票讀取");
+  await expect(volume.getByText("上漲縮量比例", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("active-symbol")).toHaveText("AAPL");
+  expect(marketRequests).toBe(1);
+});
 test("official alert timeline and stale source cannot become normal status", async ({
   page,
 }) => {
