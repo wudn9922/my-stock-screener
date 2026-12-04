@@ -78,7 +78,9 @@ def convert(common, shares, catalog):
                 raise SyncError("invalid:code")
             # The stock position SDK shape can omit the market. Fall back to the
             # catalog only when absent, never when an explicit market is unrecognized.
-            exchange = enum(field(row, "exchange", ""), "Exchange")
+            # SDK models may expose an absent optional market as None.
+            raw_exchange = field(row, "exchange", "")
+            exchange = "" if raw_exchange is None else enum(raw_exchange, "Exchange")
             if exchange not in ("", "TSE", "OTC"):
                 raise SyncError("invalid:exchange")
             symbol = (

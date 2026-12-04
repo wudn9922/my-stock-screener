@@ -60,6 +60,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(skipped, 2)
         self.assertEqual(result, [{"symbol": "6488.TWO", "quantity": "1250", "averageCost": "122"}])
         self.assertEqual(convert([row(quantity=0, direction="Sell")], [], CAT), ([], 1))
+        # An optional market the SDK leaves unset uses the catalog, like an absent field.
+        self.assertEqual(convert([dict(row(code="6488", quantity=1, price="120"), exchange=None)], [], CAT)[0],
+                         [{"symbol": "6488.TWO", "quantity": "1000", "averageCost": "120"}])
 
     def test_existing_short_and_sell_exclusions_do_not_require_long_book_fields(self):
         short = {"direction": "Buy", "cond": "ShortSelling", "price": "PRIVATE", "quantity": None}
@@ -73,7 +76,6 @@ class Tests(unittest.TestCase):
             (dict(row(quantity=0), direction="Private"), "invalid:cond"),
             (dict(row(quantity=0), exchange="private.TSE"), "invalid:exchange"),
             (dict(row(quantity=0), exchange="EMERGING"), "invalid:exchange"),
-            (dict(row(quantity=0), exchange=None), "invalid:exchange"),
             (row(code="私密資料", quantity=0), "invalid:code"),
             (row(code="9999", quantity=0), "invalid:code"),
             (row(quantity=None), "invalid:quantity"),
