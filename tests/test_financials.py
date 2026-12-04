@@ -787,6 +787,72 @@ class RunTest(unittest.TestCase):
         expected.update(generatedAt="2026-11-30T09:00:00Z", checkedAt="2026-11-30")
         self.assertEqual(rebuilt, expected)
 
+    def test_partial_us_quarter_uses_spare_slots_without_replacing_existing_values(self):
+        period = "2026-09-26"
+        def payload(symbol, money=False):
+            def trim(series):
+                for kind, points in series.items():
+                    # Model a later reply that has new income fields but omits the earlier EPS/share points.
+                    if kind.startswith("quarterly") and (kind[9:] in fin.NON_MONEY_TYPES) == money:
+                        series[kind] = [p for p in points if p["asOfDate"] != period]
+            return synth.build(symbol, synth.US_ANNUAL, synth.US_QUARTERLY + [(period, 110 * BN, 14e9)],
+                               synth.US_RATIOS, "USD", trim)
+
+        symbols = ["FIRST", "SECOND", "THIRD"]
+        self.run_once(symbols, Fetcher({k: payload(k) for k in symbols}))
+        original = self.files()
+        for key in symbols:
+            q = json.loads(original[key + ".json"])["quarterly"]
+            self.assertIsNone(q["values"]["revenue"][-1])
+            self.assertIsNotNone(q["values"]["epsDiluted"][-1])
+        cold = Fetcher({})
+        self.run_once(symbols, cold, now=NOW + timedelta(days=6))
+        self.assertEqual(cold.calls, [])
+        # Normal first; first two only. Empty (FIRST) and error (SECOND) preserve exact bytes.
+        due = NOW + timedelta(days=7)
+        fetch = Fetcher({"SECOND": RuntimeError("synthetic")})
+        stats = self.run_once(symbols + ["NEW"], fetch, now=due)
+        self.assertEqual(fetch.calls, ["NEW", "FIRST", "SECOND"])
+        self.assertEqual(stats["partialQuarterRequested"], 2)
+        self.assertEqual(self.files()["FIRST.json"], original["FIRST.json"])
+        self.assertEqual(self.files()["SECOND.json"], original["SECOND.json"])
+        self.assertEqual(self.index()["items"]["SECOND"]["checkedAt"], NOW.date().isoformat())
+        self.assertEqual(self.index()["failures"]["SECOND"], due.date().isoformat())
+
+        # No same-day repeats for success/empty/failure. The third can finish via ordinary merge.
+        fill = Fetcher({"THIRD": payload("THIRD", money=True)})
+        self.run_once(symbols, fill, now=due)
+        self.assertEqual(fill.calls, ["THIRD"])
+        q = json.loads(self.files()["THIRD.json"])["quarterly"]
+        self.assertEqual(q["end"].count(period), 1)
+        self.assertEqual(q["values"]["revenue"][-1], 110 * BN)
+        self.assertEqual(q["values"]["epsDiluted"][-1],
+                         json.loads(original["THIRD.json"])["quarterly"]["values"]["epsDiluted"][-1])
+        # Still missing: FIRST and SECOND may retry a week later; THIRD is complete and stays out.
+        fill = Fetcher({})
+        self.run_once(symbols, fill, now=due + timedelta(days=7))
+        self.assertEqual(fill.calls, ["FIRST", "SECOND"])
+
+    def test_partial_quarter_is_narrow_and_treats_real_zero_as_present(self):
+        doc = {"market": "US", "quarterly": {"end": ["2026-06-27", "2026-09-26"],
+               "src": ["sec", "yahoo"], "values": {"epsBasic": [1, 0], "revenue": [0, None],
+               "netIncome": [2, None]}}}
+        def eligible(d):
+            return fin.partial_quarter_due(d, TODAY, "2026-10-01")
+        self.assertTrue(eligible(doc))
+        self.assertFalse(eligible(dict(doc, market="TW")))
+        self.assertFalse(eligible(dict(doc, foreignReporter=True)))
+        self.assertFalse(fin.partial_quarter_due(doc, TODAY + timedelta(days=101), "2026-10-01"))
+        for group, key, value in [
+            ("quarterly", "src", ["sec", "sec"]), ("quarterly", "end", ["2026-06-27", "2027-01-12"]),
+            ("values", "revenue", [1, 0]), ("values", "netIncome", [None, None]),
+            ("values", "epsBasic", [1, None]),
+        ]:
+            with self.subTest(field=key, value=value):
+                variant = copy.deepcopy(doc)
+                (variant["quarterly"] if group == "quarterly" else variant["quarterly"]["values"])[key] = value
+                self.assertFalse(eligible(variant))
+
     def test_ordering_and_skipping(self):
         fin.write_atomic(os.path.join(self.out, "index.json"), {
             "version": 1, "items": {
