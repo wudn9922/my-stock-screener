@@ -4,13 +4,19 @@ on:
     inputs:
       mode:
         type: choice
-        options: [backfill, remove-placeholders, restore, twii-volume]
+        options: [backfill, remove-placeholders, restore, twii-volume, transient-segments]
         default: backfill
-        description: 'Missing days, 2026-10-23 removal/restore, or ^TWII zero-volume repair'
+        description: 'Missing days, placeholder removal/restore, ^TWII volume, or transient scale segments'
       apply:
         type: boolean
         default: false
         description: 'Write only after reviewing a dry-run; false produces reports only'
+      segment_start:
+        type: string
+        description: 'For transient-segments: start date (YYYY-MM-DD)'
+      segment_end:
+        type: string
+        description: 'For transient-segments: end date (YYYY-MM-DD; max range 366 days)'
       backup_run_id:
         type: string
         default: ''
@@ -56,6 +62,8 @@ jobs:
         env:
           REPAIR_MODE: ${{ inputs.mode }}
           REPAIR_APPLY: ${{ inputs.apply }}
+          SEGMENT_START: ${{ inputs.segment_start }}
+          SEGMENT_END: ${{ inputs.segment_end }}
         run: |
           # Without pipefail the `| tee` below reports tee's exit code, so a failed repair looked green.
           set -o pipefail
@@ -66,6 +74,11 @@ jobs:
               --backup .cache/repair-output/twii-volume-backup.json)
             if [ "$REPAIR_APPLY" = true ]; then args+=(--apply); fi
             python -u scripts/repair_twii_volume.py "${args[@]}" | tee .cache/repair-output/twii-volume.log
+          elif [ "$REPAIR_MODE" = transient-segments ]; then
+            args=(--archive-dir .cache/kline-archive --source-cache .cache/official-quotes
+              --start "$SEGMENT_START" --end "$SEGMENT_END")
+            if [ "$REPAIR_APPLY" = true ]; then args+=(--apply); fi
+            python -u scripts/repair_tw_archive_segments.py "${args[@]}" | tee .cache/repair-output/transient-segments.log
           else
             report_dir=docs/research-verification
             backup="$report_dir/removed-placeholders-20261023.json"
@@ -147,6 +160,9 @@ jobs:
           git -C "$archive_dir" add -A
           git -C "$archive_dir" commit -m "Official TW archive repair: $REPAIR_MODE"
           git -C "$archive_dir" push origin HEAD:refs/heads/kline-archive
+      - name: Publish proven quarantine or recovery to the shared correction journal
+        if: inputs.mode == 'transient-segments'
+        run: python scripts/kline_archive_git.py journal --archive-dir .cache/kline-archive
   notify-system-failure:
     needs: [prepare, publish]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
