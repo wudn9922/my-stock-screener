@@ -61,7 +61,12 @@ export async function networkBoundary() {
     response.writeHead(403).end();
   };
   const server = createServer(rejectProxyRequest);
+  // Node removes the HTTP server's socket error handler before 'connect' and
+  // 'upgrade'. A browser that resets its speculative connection would otherwise
+  // raise an uncaught ECONNRESET and fail whichever test is running.
+  const ignoreReset = (socket) => socket.on('error', () => {});
   server.on('connect', (request, socket) => {
+    ignoreReset(socket);
     try {
       // CONNECT provides only the authority; never open a tunnel to inspect it.
       const destination = new URL('https://' + request.url);
@@ -70,6 +75,7 @@ export async function networkBoundary() {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
   });
   server.on('upgrade', (request, socket) => {
+    ignoreReset(socket);
     try { record(label(new URL(request.url))); }
     catch { record('<unidentified external host>'); }
     socket.destroy();

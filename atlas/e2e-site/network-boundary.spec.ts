@@ -1,5 +1,6 @@
 import { test, expect } from '../e2e-support/test';
 import { createServer, get, request } from 'node:http';
+import { connect as tcpConnect } from 'node:net';
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 import { mockMissingTaiwanArchiveIndex, optionalTaiwanArchiveIndex } from './financials-fixture';
 
@@ -143,6 +144,28 @@ test('a plain page.route mock that served a request explains one refused TLS spe
     expect(() => boundary.assertClean()).toThrow(`${mockHost} (TLS tunnel blocked before any path was sent) (1)`);
   } finally {
     await context.close();
+    await boundary.close();
+  }
+});
+
+
+test('a browser resetting its refused TLS tunnel neither crashes the run nor goes unreported', async () => {
+  const boundary = await networkBoundary();
+  const port = Number(new URL(boundary.proxy.server).port);
+  try {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await new Promise<void>((resolve) => {
+        const socket = tcpConnect(port, '127.0.0.1', () => {
+          socket.write('CONNECT atlas-reset.invalid:443 HTTP/1.1\r\nHost: atlas-reset.invalid:443\r\n\r\n');
+          socket.resetAndDestroy();
+          setTimeout(resolve, 20);
+        });
+        socket.on('error', () => {});
+      });
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(() => boundary.assertClean()).toThrow(/atlas-reset\.invalid \(TLS tunnel blocked before any path was sent\)/);
+  } finally {
     await boundary.close();
   }
 });
