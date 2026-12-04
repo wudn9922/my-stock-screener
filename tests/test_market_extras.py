@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import requests
@@ -185,7 +186,8 @@ class MarketExtrasTests(unittest.TestCase):
             def partial(hour):
                 # First slot starts before the deadline; the other slot does not.
                 calls.clear()
-                with patch('build_market_extras.time.monotonic', side_effect=[0, 0, 0, 10, 11]):
+                with (patch('build_market_extras.QUOTE_WORKERS', 1),
+                      patch('build_market_extras.time.monotonic', side_effect=[0, 0, 10, 11])):
                     collect(root, get, NOW.replace(hour=hour), limit=1, budget=5)
                 return calls.copy(), json.loads(path.read_text())
             modes, after = partial(4)
@@ -194,6 +196,103 @@ class MarketExtrasTests(unittest.TestCase):
             self.assertEqual(after['post']['attemptedAt'], NOW.isoformat())
             self.assertEqual(after['pre']['attemptedAt'], NOW.replace(hour=4).isoformat())
             self.assertEqual(partial(5)[0], ['post'])
+
+    def test_slots_share_the_worker_pool_and_coverage_uses_attempt_not_trade_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); dest = root / 'docs/report'
+            dest.mkdir(parents=True)
+            (dest / 'latest.json').write_text(json.dumps({'version': 1, 'groups': [], 'generatedAt': NOW.isoformat()}))
+            (dest / 'trending-stocks.json').write_text(json.dumps({
+                'version': 1, 'symbols': ['NEVER'], 'fetchedAt': NOW.isoformat()}))
+            # With serialized pre/post for a symbol these two requests cannot
+            # both reach the barrier. Both share the existing bounded pool.
+            ready = threading.Barrier(2)
+            def get(url):
+                if '/ipo/' in url:
+                    return calendar()
+                ready.wait(timeout=2)
+                return payload(url.split('=')[-1])
+            self.assertEqual(collect(root, get, NOW, limit=1), 0)
+            status = json.loads((dest / 'extended-quotes-status.json').read_text())
+            self.assertEqual(status['counts'], {'stale': 0, 'missing': 7})
+            old_file = dest / 'extended-quotes/AAPL.json'
+            snapshot = json.loads(old_file.read_text())
+            self.assertNotEqual(snapshot['post']['attemptedAt'], snapshot['post']['asOf'])
+            collect(root, lambda url: calendar(), NOW + timedelta(hours=49), limit=1, budget=0)
+            status = json.loads((dest / 'extended-quotes-status.json').read_text())
+            self.assertEqual(status['counts'], {'stale': 1, 'missing': 7})
+            self.assertEqual(json.loads(old_file.read_text()), snapshot)
+
+    def test_cleanup_is_scoped_and_requires_two_recent_complete_rosters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); dest = root / 'docs/report'; folder = dest / 'extended-quotes'
+            folder.mkdir(parents=True)
+            past = (NOW - timedelta(days=31)).isoformat()
+            for symbol in ('EXPIRED', 'LIVE', 'MISMATCH', 'BORDER', 'LEGACY'):
+                row = {'version': 1, 'symbol': symbol, 'checkedAt': past}
+                if symbol != 'LEGACY':
+                    row['lastActiveAttemptAt'] = past
+                if symbol == 'MISMATCH':
+                    row['symbol'] = 'OTHER'
+                if symbol == 'BORDER':
+                    row['lastActiveAttemptAt'] = (NOW - timedelta(days=30)).isoformat()
+                (folder / f'{symbol}.json').write_text(json.dumps(row))
+            outside = dest / 'EXPIRED.json'
+            outside.write_text('outside owner')
+            (folder / 'LINKED.json').symlink_to(outside)
+            valid = {'version': 1, 'groups': [{'items': [{'symbol': 'LIVE'}]}], 'generatedAt': NOW.isoformat()}
+            (dest / 'latest.json').write_text(json.dumps(valid))
+            def run():
+                return collect(root, lambda url: calendar(), NOW, limit=1, budget=0)
+            run()
+            self.assertTrue((folder / 'EXPIRED.json').exists())
+            (dest / 'trending-stocks.json').write_text(json.dumps({
+                'version': 1, 'symbols': [], 'fetchedAt': (NOW - timedelta(days=8)).isoformat()}))
+            run()
+            self.assertTrue((folder / 'EXPIRED.json').exists())
+            (dest / 'trending-stocks.json').write_text(json.dumps({'version': 1, 'symbols': [], 'fetchedAt': NOW.isoformat()}))
+            run()
+            self.assertEqual({p.stem for p in folder.iterdir()}, {'LIVE', 'MISMATCH', 'BORDER', 'LEGACY', 'LINKED'})
+            self.assertEqual(outside.read_text(), 'outside owner')
+            self.assertEqual(json.loads((dest / 'extended-quotes-status.json').read_text())['expiredRemoved'], 1)
+            run()
+            self.assertEqual(json.loads((dest / 'extended-quotes-status.json').read_text())['expiredRemoved'], 0)
+
+    def test_legacy_retirement_clock_starts_when_absence_is_verified_and_resets_on_return(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); dest = root / 'docs/report'; folder = dest / 'extended-quotes'
+            folder.mkdir(parents=True)
+            path = folder / 'EX.json'
+            observed = NOW
+            old = (NOW - timedelta(days=42)).isoformat()
+            base = {'version': 1, 'symbol': 'EX', 'checkedAt': old,
+                    'post': {'price': 12, 'asOf': old, 'attemptedAt': old}}
+            path.write_text(json.dumps(base))
+            absent = folder / 'ABSENT.json'
+            absent.write_text(json.dumps({**base, 'symbol': 'ABSENT'}))
+            def run(when, members=(), *, valid=True):
+                (dest / 'latest.json').write_text(json.dumps({
+                    'version': 1, 'groups': [] if valid else None, 'generatedAt': when.isoformat()}))
+                (dest / 'trending-stocks.json').write_text(json.dumps({
+                    'version': 1, 'fetchedAt': when.isoformat(), 'symbols': list(members)}))
+                collect(root, lambda _: calendar(), when, limit=1, budget=0)
+            run(observed, valid=False)
+            self.assertEqual(json.loads(path.read_text()), base)
+            run(observed)
+            self.assertEqual(json.loads(path.read_text()), {**base, 'absenceObservedAt': observed.isoformat()})
+            run(observed + timedelta(days=30))
+            self.assertTrue(path.exists())
+            self.assertTrue(absent.exists())
+            returned = observed + timedelta(days=31)
+            run(returned, ('EX',))
+            self.assertFalse(absent.exists())
+            self.assertEqual(json.loads(path.read_text()), {**base, 'lastObservedActiveAt': returned.isoformat()})
+            run(returned + timedelta(days=1))
+            self.assertTrue(path.exists())
+            run(returned + timedelta(days=32), valid=False)
+            self.assertTrue(path.exists())
+            run(returned + timedelta(days=32))
+            self.assertFalse(path.exists())
 
     def test_actual_calendar_shape_includes_new_priced_issuers(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/market-extras/nasdaq-calendar-shape.json').read_text())
