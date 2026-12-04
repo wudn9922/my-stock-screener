@@ -3134,6 +3134,22 @@ class AdrBasisSeedTest(unittest.TestCase):
             previous["adrRatio"] = {"epsFactor": factor, "basis": "ADR", "derivedAt": "2026-01-02", "pairs": 4}
         return sec.merge_into_document(previous, result, "TEST", NOW)
 
+    def test_rebuilt_currency_requires_verified_factor_before_domestic_seed(self):
+        result = sec.extract_periods(facts_of(plain_company(years=range(2020, 2025))))
+        previous = yahoo_document({"2024-12-31": 4000 * M})
+        previous.update(foreignReporter=True, currencyHistory=[{"from": "EUR", "to": "USD"}],
+                        adrRatio={"basis": "Yahoo", "epsFactor": 1, "pairs": 0})
+        document, info = sec.merge_into_document(previous, result, "TEST", NOW)
+        self.assertIsNone(document)
+        self.assertEqual(info["status"], "skipped")
+        previous["adrRatio"] = {"basis": "ADR", "epsFactor": 5, "pairs": 3}
+        document, info = sec.merge_into_document(previous, result, "TEST", NOW)
+        self.assertEqual(info["status"], "ok")
+        self.assertTrue(document["foreignReporter"])
+        self.assertEqual(document["currencyHistory"], previous["currencyHistory"])
+        self.assertIn("currency-changed", document["quality"]["issues"])
+        self.assertEqual(section_column(document["annual"], "epsDiluted")["2024-12-31"], 10.0)
+
     def test_sec_values_follow_the_adr_basis(self):
         document, info = self.merged(5)
         self.assertEqual(info["status"], "ok")

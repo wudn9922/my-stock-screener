@@ -1384,6 +1384,119 @@ class ForeignCurrencyTest(unittest.TestCase):
         notices = [call.args[0] for call in printed.call_args_list if call.args and "::notice::" in str(call.args[0])]
         self.assertTrue(any("ASX" in text and "skipped" in text and "TWD" in text for text in notices), notices)
 
+    def test_confirmation_requires_24_hours_and_rebuilds_without_old_units(self):
+        prior = twd_sec_document()
+        old_rev = {"period": "annual", "kind": "restated", "end": "2023-12-31",
+                   "field": "netIncome", "old": 13, "new": 14, "seen": "2025-10-01"}
+        prior["quality"]["revisions"] = [old_rev]
+        prior["adrRatio"] = {"basis": "ADR", "epsFactor": 5, "pairs": 3, "derivedAt": "2025-10-02"}
+        prior["secConcepts"] = {"netIncome": ["OldFiledConcept"]}
+        def unlabelled(series):
+            for p in series["annualCashDividendsPaid"]:
+                p["currencyCode"] = None
+                p["reportedValue"]["raw"] = 98765
+            # EPS is monetary as well.
+            for p in series["annualBasicEPS"]:
+                p["currencyCode"] = "TWD"
+        payload = synth.build("ASX", synth.TW_ANNUAL, synth.TW_QUARTERLY, synth.TW_RATIOS, "USD", unlabelled)
+        with tempfile.TemporaryDirectory() as out, mock.patch("builtins.print"):
+            path = os.path.join(out, "ASX.json")
+            idx = os.path.join(out, "index.json")
+            fin.write_atomic(path, prior)
+            def refresh(now):
+                return fin.run_refresh(["ASX"], out, lambda k: payload, now, 60, delay=0)
+            start = NOW.replace(hour=23)
+            refresh(start)
+            old = fin.read_json(path)
+            self.assertEqual(old["annual"], prior["annual"])
+            self.assertEqual(old["quarterly"], prior["quarterly"])
+            pending = fin.read_json(idx)["currencyObservations"]["ASX"]
+            early, info = fin.update_document(old, payload, "ASX", start + timedelta(hours=23, minutes=59),
+                                              currency_observation=pending)
+            self.assertEqual(early["currency"], "TWD")
+            self.assertEqual(pending["firstSeen"], info["currencyObservation"]["firstSeen"])
+            self.assertEqual(refresh(start + timedelta(hours=1))["requested"], 0)
+            self.assertEqual(refresh(start + timedelta(days=1))["updated"], 1)
+            rebuilt = fin.read_json(path)
+            self.assertEqual(rebuilt["currency"], "USD")
+            self.assertNotIn("currencyObservations", fin.read_json(idx))
+            self.assertEqual(fin.read_json(idx)["items"]["ASX"]["currency"], "USD")
+            self.assertEqual(rebuilt["currencyHistory"][-1]["revisions"], [old_rev])
+            self.assertEqual(rebuilt["currencyHistory"][-1]["from"], "TWD")
+            self.assertNotIn("secConcepts", rebuilt)
+            self.assertNotIn("src", rebuilt["annual"])
+            self.assertNotIn("dividendsPaid", rebuilt["annual"]["values"])
+            self.assertNotIn("epsBasic", rebuilt["annual"]["values"])
+            latest = rebuilt["annual"]["end"][-1]
+            expected = statement(synth.TW_ANNUAL, latest, synth.TW_RATIOS)
+            self.assertEqual(values(rebuilt["annual"], "epsDiluted")[latest], expected["DilutedEPS"])
+            self.assertEqual(rebuilt["adrRatio"], prior["adrRatio"])  # not applied twice to Yahoo EPS
+            self.assertTrue(rebuilt["foreignReporter"])
+            self.assertEqual(rebuilt["source"], fin.SOURCE)
+            later, _ = fin.update_document(rebuilt, payload, "ASX", start + timedelta(days=5))
+            self.assertIn("currency-changed", later["quality"]["issues"])
+            self.assertEqual(later["currencyHistory"], rebuilt["currencyHistory"])
+            self.assertNotIn("dividendsPaid", later["annual"]["values"])
+            self.assertNotIn("epsBasic", later["annual"]["values"])
+
+    def test_too_little_new_history_and_disagreement_reset_confirmation(self):
+        old = twd_sec_document()
+        def payload(ccy, annual=None):
+            return synth.build("ASX", synth.TW_ANNUAL if annual is None else annual, [], synth.TW_RATIOS, ccy)
+        def check(data, day, obs=None):
+            return fin.update_document(old, data, "ASX", NOW + timedelta(days=day), currency_observation=obs)
+        first = check(payload("USD"), 0)[1]["currencyObservation"]
+        short, info = check(payload("USD", synth.TW_ANNUAL[-2:]), 2, first)
+        self.assertEqual(short["annual"], old["annual"])
+        self.assertNotIn("firstSeen", info["currencyObservation"])
+        self.assertIn("three annual", info["currencyObservation"]["reason"])
+        changed, info = check(payload("EUR"), 3, first)
+        self.assertEqual(changed["currency"], "TWD")
+        self.assertEqual(info["currencyObservation"]["to"], "EUR")
+        self.assertNotEqual(first["firstSeen"], info["currencyObservation"]["firstSeen"])
+        rebuilt, _ = check(payload("USD"), 4, first)
+        self.assertEqual(rebuilt["adrRatio"]["basis"], "Yahoo")
+        self.assertEqual(rebuilt["adrRatio"]["pairs"], 0)
+        self.assertIn("eps-yahoo-only", rebuilt["quality"]["issues"])
+
+    def test_matching_old_or_failed_observation_breaks_consecutive_evidence(self):
+        old = twd_sec_document()
+        candidate = synth.build("ASX", synth.TW_ANNUAL, [], synth.TW_RATIOS, "USD")
+        native = synth.build("ASX", synth.TW_ANNUAL, [], synth.TW_RATIOS, "TWD")
+        for interruption in (native, None):
+            with self.subTest(network_error=interruption is None), tempfile.TemporaryDirectory() as out:
+                target = os.path.join(out, "ASX.json")
+                index = os.path.join(out, "index.json")
+                fin.write_atomic(target, old)
+                def run(data, day):
+                    def fetch(_):
+                        if data is None:
+                            raise OSError("synthetic failure")
+                        return data
+                    with mock.patch("builtins.print"):
+                        fin.run_refresh(["ASX"], out, fetch, NOW + timedelta(days=day), 60, delay=0)
+                run(candidate, 0)
+                self.assertIn("ASX", fin.read_json(index)["currencyObservations"])
+                run(interruption, 1)
+                self.assertNotIn("currencyObservations", fin.read_json(index))
+                run(candidate, 50)
+                self.assertEqual(fin.read_json(target)["currency"], "TWD")
+                self.assertIn("firstSeen", fin.read_json(index)["currencyObservations"]["ASX"])
+
+    def test_candidate_cannot_discard_newer_quarter_or_choose_between_active_income_units(self):
+        old = twd_sec_document()
+        old["quarterly"] = {"end": ["2026-06-30"], "values": {"revenue": [100]}}
+        pay = synth.build("ASX", synth.TW_ANNUAL, [], synth.TW_RATIOS, "USD")
+        with mock.patch("builtins.print"):
+            doc, info = fin.update_document(old, pay, "ASX", NOW)
+            self.assertEqual(doc["quarterly"], old["quarterly"])
+            self.assertIn("quarterly backwards", info["currencyObservation"]["reason"])
+            pay["timeseries"]["result"].extend(synth.build(
+                "ASX", [synth.TW_ANNUAL[-1]], [], synth.TW_RATIOS, "TWD")["timeseries"]["result"])
+            doc, info = fin.update_document(old, pay, "ASX", NOW)
+            self.assertEqual(doc["currency"], "TWD")
+            self.assertIn("active currency", info["currencyObservation"]["reason"])
+
     def test_only_the_statement_currency_survives_per_field(self):
         payload = synth.build("ASX", synth.TW_ANNUAL, [], synth.TW_RATIOS, "TWD")
         converted = synth.build("ASX", [], synth.TW_QUARTERLY, synth.TW_RATIOS, "USD")

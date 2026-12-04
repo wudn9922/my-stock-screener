@@ -38,6 +38,9 @@ does not load it). Runs in the daily schedule workflow; the files are committed 
     are never replaced or removed: Yahoo only fills their null fields, a > 2% revenue / net income
     difference is recorded as "yahoo-differs", and Yahoo periods are only added after the newest official
     period;
+  * Exception for changed US reporting currencies: two sufficient explicit-unit samples >=24 hours
+    apart rebuild the full active series, never convert/combine old values. Pending evidence lives
+    in the index; former-unit revisions and provenance live in currencyHistory (old files in git);
   * up to 20 annual and 60 quarterly periods (oldest Yahoo periods dropped first, SEC never).
 - Splits: when adjacent diluted share counts jump (×1.8 / ×0.55), one chart request (events=split)
   fetches the split events; periods whose share count × the split ratio lines up with the next newer
@@ -95,6 +98,11 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 KEEP_REVISIONS = 50
+# Three consecutive comparable annual statements give two year-over-year comparisons. An
+# annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
+CURRENCY_CONFIRM_DELAY = timedelta(days=1)
+CURRENCY_MIN_YEARS = 3
+CURRENCY_MAX_ANNUAL_AGE = 550
 # Latest period older than this → a new report is due, re-check every RECHECK_DAYS
 REPORT_DUE_DAYS = 100
 RECHECK_DAYS = 3
@@ -285,7 +293,7 @@ def other_currency(by_currency, currency):
     return any(code and code != currency for code in by_currency)
 
 
-def parse_timeseries(payload, today, currency=None, market="US"):
+def parse_timeseries(payload, today, currency=None, market="US", *, explicit_units=False):
     """
     timeseries payload → {"currency", "detected", "annual": {end: {field: value}}, "quarterly": …,
     "capexSign"}. currency: the stored statement currency; None detects it from the payload.
@@ -329,7 +337,10 @@ def parse_timeseries(payload, today, currency=None, market="US"):
             row = {}
             for field, sources in FIELDS.items():
                 for kind in sources:
-                    value = pick(kinds.get(kind) or {}, kind, chosen)
+                    by_currency = kinds.get(kind) or {}
+                    # A missing unit is not evidence that a value was re-denominated (EPS included).
+                    value = (by_currency.get(chosen) if explicit_units and kind != "DilutedAverageShares"
+                             else pick(by_currency, kind, chosen))
                     if value is None:
                         continue
                     if field in OUTFLOW_FIELDS:
@@ -1391,7 +1402,67 @@ def preserve_backfill_quality(previous, grade, annual):
         grade["revisions"] = history
 
 
-def update_document(previous, payload, key, now, fetch_splits=None):
+def currency_history_issue(candidate, active, stored, today):
+    """Only replace the active series using a timely, comparable run of explicit-unit statements."""
+    def has_income(row):
+        return "revenue" in row and "netIncome" in row
+
+    recent = sorted(candidate["annual"])[-CURRENCY_MIN_YEARS:]
+    code = candidate["currency"]
+    if not (len(code) == 3 and code.isascii() and code.isalpha() and code.isupper()):
+        return "unrecognized currency code"
+    if len(recent) != CURRENCY_MIN_YEARS or not all(has_income(candidate["annual"][end]) for end in recent):
+        return "need three annual revenue and net-income statements"
+    days = [parse_day(end) for end in recent]
+    if any(not 300 <= (b - a).days <= 430 for a, b in zip(days, days[1:])):
+        return "non-consecutive fiscal years"
+    if (today - days[-1]).days > CURRENCY_MAX_ANNUAL_AGE:
+        return "latest complete annual statement is stale"
+    for freq in PERIOD_TYPES:
+        new = candidate[freq]
+        if stored[freq] and (not new or max(new) < stored[freq][-1]["end"]):
+            return f"would move latest {freq} backwards"
+        if new and not has_income(new[max(new)]):
+            return f"latest {freq} is partial"
+        if new and any(end >= max(new) and has_income(row) for end, row in active[freq].items()):
+            return f"latest {freq} also has complete income in the active currency"
+    if not any(field in candidate["annual"][recent[-1]] for field in ("operatingCashFlow", "totalAssets", "equity")):
+        return "latest year has no cash-flow or balance-sheet anchor"
+    return None
+
+
+def currency_switch(previous, stored, payload, parsed, key, now, observation):
+    """No mutation or extra I/O. A first eligible observation is held separately in the run index."""
+    origin, target = stored["currency"], parsed["detected"]
+    candidate = parse_timeseries(payload, now.date(), currency=target, explicit_units=True)
+    active = parse_timeseries(payload, now.date(), currency=origin, explicit_units=True)
+    issue = currency_history_issue(candidate, active, stored, now.date())
+    moment = now.astimezone(timezone.utc)
+    stamp = moment.isoformat().replace("+00:00", "Z")
+    first = None
+    if isinstance(observation, dict) and (observation.get("from"), observation.get("to")) == (origin, target):
+        try:
+            first = datetime.fromisoformat(observation["firstSeen"].replace("Z", "+00:00"))
+        except (KeyError, ValueError, AttributeError):
+            pass
+        if first is not None and (first.tzinfo is None or first > moment):
+            first = None
+    if not issue and first is not None and moment - first >= CURRENCY_CONFIRM_DELAY:
+        # Revisions in the former unit must not be interpreted as revisions of the rebuilt
+        # numbers. Keep the complete old audit grouped by unit; git retains the former file.
+        audit = {"from": origin, "to": target, "firstSeen": first.isoformat(), "confirmedAt": stamp,
+                 "previousGeneratedAt": previous.get("generatedAt"), "previousSource": previous.get("source"),
+                 "revisions": stored["revisions"], "previousAdrRatio": previous.get("adrRatio")}
+        return candidate, audit, None, None
+    pending = {"from": origin, "to": target, "lastSeen": stamp}
+    if not issue:
+        pending["firstSeen"] = (first or moment).isoformat()
+    reason = issue or "awaiting a second qualifying observation at least 24h apart"
+    pending["reason"] = reason
+    return None, None, pending, reason
+
+
+def update_document(previous, payload, key, now, fetch_splits=None, *, currency_observation=None):
     """
     Merge one Yahoo timeseries payload into the stored document (None for a new stock).
     fetch_splits() → chart payload, called at most once, only when share counts jump.
@@ -1404,15 +1475,34 @@ def update_document(previous, payload, key, now, fetch_splits=None):
             "epsBasis": None}
     stored = read_sections(previous) if previous is not None else None
     currency = stored["currency"] if stored else None
-    parsed = parse_timeseries(payload, today, currency=currency, market=market)
+    history = (previous or {}).get("currencyHistory") or []
+    parsed = parse_timeseries(payload, today, currency=currency, market=market, explicit_units=bool(history))
     currency = parsed["currency"]
     changed = bool(stored and stored["currency"] and parsed["detected"] not in (None, currency))
     info["currencyChanged"] = changed
     info["skipped"] = parsed["skipped"]
     if parsed["skipped"] and currency != HOME_CURRENCY[market]:
-        # Foreign reporter: Yahoo's values in other currencies (often USD conversions) are left out
         print(f"::notice::{key}: {parsed['skipped']} Yahoo values in another currency skipped "
               f"(statement currency {currency})")
+    migration = None
+    if changed and market == "US":
+        candidate, migration, pending, reason = currency_switch(previous, stored, payload, parsed, key, now,
+                                                               currency_observation)
+        if candidate is None:
+            info.update(status="currency-held", currencyObservation=pending)
+            print(f"::warning::{key}: keeping {currency}; {parsed['detected']}: {reason}")
+            # Keep every original value and source. As before, expose a currency warning
+            # to valuation readers, including on files encountering their first mismatch.
+            grade = previous["quality"] if isinstance(previous.get("quality"), dict) else {}
+            issues = list(grade.get("issues") or [])
+            if "currency-changed" not in issues:
+                issues.append("currency-changed")
+            return {**previous, "quality": {**grade, "issues": issues}}, info
+        parsed, currency = candidate, candidate["currency"]
+        history = [*history, migration]
+        # Never use the old SEC/Yahoo amounts, per-share values, revision units, provenance
+        # arrays or adjusted marker to seed the new file. Split event dates/ratios are unitless.
+        stored = read_sections({"version": VERSION, "split": {"events": stored["events"]}})
     new_annual = [period(end, values) for end, values in sorted(parsed["annual"].items())]
     new_quarterly = [period(end, values) for end, values in sorted(parsed["quarterly"].items())]
     if not new_annual and not new_quarterly and not changed:
@@ -1423,7 +1513,16 @@ def update_document(previous, payload, key, now, fetch_splits=None):
     # A foreign reporter stays one: an IFRS 20-F filer may report in USD, which the currency alone does not show
     foreign = currency != HOME_CURRENCY[market] or (isinstance(previous, dict) and previous.get("foreignReporter") is True)
     adr_ratio = None
-    if foreign and adr_eps_factor(previous) is None:
+    if migration:
+        foreign = True
+        # New EPS is Yahoo's quoted-share EPS. A previously proven ADR conversion is
+        # dimensionless; never estimate a fresh ratio by dividing EPS in different units.
+        prior = previous.get("adrRatio")
+        if adr_eps_factor(previous) is not None and prior.get("basis") == "ADR":
+            adr_ratio = dict(prior)
+        else:
+            adr_ratio = {"basis": "Yahoo", "epsFactor": 1, "pairs": 0, "derivedAt": today_iso}
+    elif foreign and adr_eps_factor(previous) is None:
         # Yahoo EPS is per ADR; a stored SEC EPS is per ordinary share. Settled once, before the merge
         state, adr_ratio, reason, merged = resolve_eps_basis(
             {"annual": stored["annual"], "quarterly": stored["quarterly"]},
@@ -1470,7 +1569,7 @@ def update_document(previous, payload, key, now, fetch_splits=None):
     flags = {r["kind"] for r in revisions}
     if parsed["capexSign"]:
         flags.add("capex-sign")
-    if changed:
+    if changed or history:
         flags.add("currency-changed")
     if adjusted:
         flags.add("split-adjusted")
@@ -1483,7 +1582,7 @@ def update_document(previous, payload, key, now, fetch_splits=None):
         flags.add("eps-yahoo-only")
     grade = quality(annual, quarterly, flags, foreign)
     # IFRS / US GAAP codes of the SEC periods (sec_ifrs.py) stay while those periods are in the file
-    if isinstance(previous, dict) and isinstance(previous.get("quality"), dict):
+    if not migration and isinstance(previous, dict) and isinstance(previous.get("quality"), dict):
         carried = previous["quality"].get("issues")
         if isinstance(carried, list):
             codes = SEC_FOREIGN_ISSUES + (FINMIND_ISSUES if any(p["src"] == "finmind" for p in annual + quarterly) else ())
@@ -1510,7 +1609,11 @@ def update_document(previous, payload, key, now, fetch_splits=None):
         document.setdefault(name, value)
     if adr_ratio is not None:
         document["adrRatio"] = adr_ratio
-    if changed:
+    if migration:
+        document["currencyHistory"] = history
+        info["status"] = "currency-rebuilt"
+        print(f"::notice::{key}: confirmed {migration['from']} -> {currency}; rebuilt from explicit-unit Yahoo history")
+    elif changed:
         info["status"] = "currency-changed"
         print(f"::warning::{key}: Yahoo now reports in {parsed['detected']}, file kept in {currency}")
     return document, info
@@ -1780,6 +1883,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
     previous_items = {
         key: item for key, item in (index.get("items") or {}).items() if isinstance(item, dict)
     } if isinstance(index.get("items"), dict) else {}
+    observations = dict(index.get("currencyObservations") or {}) if isinstance(index.get("currencyObservations"), dict) else {}
     previous_misses = index.get("misses") if isinstance(index.get("misses"), dict) else {}
     previous_failures = index.get("failures") if isinstance(index.get("failures"), dict) else {}
 
@@ -1818,9 +1922,21 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         key: day for key, day in previous_failures.items()
         if key in listed_set and key not in corrupt and isinstance(day, str)
     }
+    # A sufficient first sample earns one confirmation on the next eligible day, under
+    # the normal queue budget. Insufficient samples keep the existing request cadence.
+    def confirmation_due(key):
+        observation = observations.get(key)
+        if not isinstance(observation, dict) or not observation.get("firstSeen"):
+            return False
+        try:
+            first = datetime.fromisoformat(observation["firstSeen"].replace("Z", "+00:00"))
+            return first.tzinfo is not None and now - first >= CURRENCY_CONFIRM_DELAY
+        except (AttributeError, TypeError, ValueError):
+            return False
+
     pending = [
-        key for key in listed
-        if key not in corrupt and needs_refresh(items.get(key), today, misses.get(key))
+        key for key in listed if key not in corrupt
+        and (needs_refresh(items.get(key), today, misses.get(key)) or confirmation_due(key))
     ]
     # Never fetched first (priority order), then the oldest check; earlier failures after everything else
     pending.sort(key=lambda key: (
@@ -1866,6 +1982,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
             failures = 0
         except Exception as error:  # noqa: BLE001 - keep the stored file
             failed[key] = today_iso
+            observations.pop(key, None)
             failures += 1
             if key in foreign_set:
                 foreign_stats["errors"] += 1
@@ -1890,16 +2007,22 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
 
         try:
             document, info = update_document(
-                documents.get(key), payload, key, now, fetch_splits if fetch_chart else None
+                documents.get(key), payload, key, now, fetch_splits if fetch_chart else None,
+                currency_observation=observations.get(key),
             )
         except Exception as error:  # noqa: BLE001 - one bad payload must not stop the run
             failed[key] = today_iso
+            observations.pop(key, None)
             stats["errors"].append(key)
             if key in foreign_set:
                 foreign_stats["errors"] += 1
             print(f"::warning::{key}: not updated ({type(error).__name__}: {error})")
             continue
         failed.pop(key, None)
+        if info.get("currencyObservation"):
+            observations[key] = info["currencyObservation"]
+        else:
+            observations.pop(key, None)
         if info["epsBasis"]:
             stats["epsBasis"][info["epsBasis"]] += 1
         if document is None:
@@ -1916,7 +2039,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
             continue
         write_atomic(os.path.join(out_dir, key + ".json"), document)
         documents[key] = document
-        items[key] = index_item(document)
+        items[key] = index_item(document, today_iso)
         stats["updated"] += 1
         stats["restated"] += info["restated"]
         if key in foreign_set:
@@ -1953,6 +2076,8 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         "items": final,
         "misses": dict(sorted(misses.items())),
         "failures": dict(sorted(failed.items())),
+        **({"currencyObservations": {k: v for k, v in sorted(observations.items()) if k in final}}
+           if observations else {}),
     })
     return stats
 

@@ -231,6 +231,19 @@ class UpgradeMergeTests(unittest.TestCase):
         self.assertAlmostEqual(column(document["annual"], "epsBasic")["2025-12-31"], 7.5)
         self.assertEqual(document["quarterly"]["src"], ["sec", "sec", "yahoo", "yahoo"])
 
+    def test_confirmed_yahoo_currency_does_not_flip_back_on_foreign_upgrade(self):
+        history = [{"from": "EUR", "to": "USD", "revisions": []}]
+        migrated = dict(asml_yahoo("USD"), currencyHistory=history)
+        document, info = sec.upgrade_document(migrated, asml_sec(), "ASML", NOW)
+        self.assertIsNone(document)
+        self.assertEqual(info["status"], "no-sec-data")
+        # Same-currency SEC upgrades still use the existing foreign EPS reconciliation.
+        fresh = dict(asml_yahoo(), currencyHistory=[{"from": "USD", "to": "EUR", "revisions": []}])
+        document, info = sec.upgrade_document(fresh, asml_sec(), "ASML", NOW)
+        self.assertEqual(info["epsBasis"], "unity")
+        self.assertEqual(document["currencyHistory"], fresh["currencyHistory"])
+        self.assertIn("currency-changed", document["quality"]["issues"])
+
     def test_currency_change_keeps_only_the_sec_document(self):
         """SEC reports EUR, the Yahoo file USD: no Yahoo amount is merged; quality gets currency-changed."""
         previous = asml_yahoo(currency="USD")
