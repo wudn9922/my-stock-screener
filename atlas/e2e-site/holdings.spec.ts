@@ -467,18 +467,68 @@ test('received MIS prints update holding, account and market totals and preserve
   await mockDeviceAccount(page);
   await seedHoldings(page, [{ name: '測試台股', principal: '3000000', positions: [['2330.TW', '1000', '2000']] }]);
   const accountChoice = panel(page).getByRole('combobox', { name: '持股帳戶' });
-  let phase: 'first' | 'second' | 'close' = 'first';
-  let release!: () => void;
-  const received = new Promise<void>(resolve => { release = resolve; });
-  let requests = 0;
+  type Phase = 'first' | 'second' | 'expired' | 'close';
+  let phase: Phase = 'first';
+  const gate = () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    return { pending, release };
+  };
+  const first = gate(), expired = gate(), closing = gate();
+  const requests: Phase[] = [];
+  type QuoteProgress = { started: number; consumed: number; aborted: number };
+  // A fulfilled route alone does not prove the browser has read the body and the
+  // serial feed has scheduled its next poll. Observe body consumption, then a
+  // browser task (not a fake-clock timer) after the promise continuations drain.
+  await page.addInitScript(() => {
+    const progress: QuoteProgress = { started: 0, consumed: 0, aborted: 0 };
+    (window as unknown as { holdingsMisProgress: QuoteProgress }).holdingsMisProgress = progress;
+    const fetcher = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, location.href);
+      if (url.origin !== 'https://edge.test' || url.pathname !== '/functions/v1/market-chart'
+        || !url.searchParams.get('quotes')?.split(',').includes('2330.TW')) return fetcher(input, init);
+      progress.started++;
+      init?.signal?.addEventListener('abort', () => progress.aborted++, { once: true });
+      const response = await fetcher(input, init);
+      const json = response.json.bind(response);
+      response.json = async () => {
+        const body = await json();
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          progress.consumed++;
+          channel.port1.close();
+          channel.port2.close();
+        };
+        channel.port2.postMessage(null);
+        return body;
+      };
+      return response;
+    };
+  });
+  const progress = () => page.evaluate(() => (window as unknown as { holdingsMisProgress: QuoteProgress }).holdingsMisProgress);
+  const pending = async () => {
+    const state = await progress();
+    return state.started - state.consumed;
+  };
+  const waitForSettled = async (step: string) => {
+    await expect.poll(async () => {
+      const state = await progress();
+      return { pending: state.started - state.consumed, aborted: state.aborted };
+    }, { message: step + ': quote body consumed, without aborting the batch' }).toEqual({ pending: 0, aborted: 0 });
+  };
   await open(page, () => page.route('https://edge.test/functions/v1/market-chart**', async route => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get('symbol') === '2330.TW' && params.get('interval') === '1d')
       return route.fulfill({ json: dailyPayload('2330.TW') });
     if (!params.get('quotes')?.split(',').includes('2330.TW')) return route.fallback();
-    requests++;
-    await received;
-    const result = phase === 'close' ? recordedClosingPrice() : recordedMis('2330.TW', phase);
+    // Capture the phase at request time, not after a slow fixture is released.
+    const requestedPhase = phase;
+    requests.push(requestedPhase);
+    if (requestedPhase === 'first') await first.pending;
+    if (requestedPhase === 'expired') await expired.pending;
+    if (requestedPhase === 'close') await closing.pending;
+    const result = requestedPhase === 'close' ? recordedClosingPrice() : recordedMis('2330.TW', requestedPhase === 'expired' ? 'second' : requestedPhase);
     return route.fulfill({ json: { results: { '2330.TW': result }, errors: {} } });
   }));
   await accountChoice.selectOption({ label: '測試台股 · TWD' });
@@ -488,10 +538,10 @@ test('received MIS prints update holding, account and market totals and preserve
   const market = panel(page).getByTestId('holdings-spot-subtotals');
   const total = panel(page).getByRole('region', { name: '台股總計' });
   try {
-    await expect.poll(() => requests).toBeGreaterThan(0);
+    await expect.poll(() => requests.includes('first')).toBe(true);
     await expect(position.getByText('2,145.00', { exact: true })).toBeVisible();
     await expect(position).toContainText('非即時');
-    release();
+    first.release();
     await expect(position.getByText('2,165.00', { exact: true })).toBeVisible();
     await expect(position).toContainText('證交所即時');
     await expect(position).toContainText('+165,000.00');
@@ -508,6 +558,7 @@ test('received MIS prints update holding, account and market totals and preserve
     await market.locator('summary').click();
     await expect(market).toContainText('未實現損益 +165,000.00');
     await expect(market).toContainText('今日損益 +20,000.00');
+    await waitForSettled('first MIS');
     phase = 'second';
     await page.clock.fastForward(80_000);
     await expect(position.getByText('2,170.00', { exact: true })).toBeVisible();
@@ -529,17 +580,33 @@ test('received MIS prints update holding, account and market totals and preserve
       await position.scrollIntoViewIfNeeded();
       await page.screenshot({ path: process.env.ATLAS_HOLDINGS_LIVE_SCREENSHOT, scale: 'css' });
     }
+    await waitForSettled('second MIS');
+    phase = 'expired';
     await page.clock.fastForward(32 * 60_000);
+    await expect.poll(() => requests.includes('expired'), { message: 'expired MIS request started' }).toBe(true);
+    // Force the slow-CI ordering: the expiry timer clears the live quote even
+    // though the previous poll is still blocked and no close request has started.
     await expect(position).toContainText('非即時');
     await expect(total).toContainText('2,145,000.00 TWD');
+    await expect.poll(pending).toBeGreaterThan(0);
+    expect(requests).not.toContain('close');
+    expired.release();
+    await waitForSettled('expired MIS before advancing to close');
+
     phase = 'close';
-    await page.clock.fastForward(finalClose - (liveStart + 80_000 + 32 * 60_000) + 10 * 60_000);
+    await page.clock.fastForward(finalClose + 10 * 60_000 - await page.evaluate(() => Date.now()));
+    await expect.poll(() => requests.includes('close'), { message: 'closing quote request started within the close grace period' }).toBe(true);
+    // A close request being sent is distinct from a close being applied.
+    await expect.poll(pending).toBeGreaterThan(0);
+    await expect(total).toContainText('2,145,000.00 TWD');
+    closing.release();
+    await waitForSettled('closing Yahoo response');
     await expect(total).toContainText('2,180,000.00 TWD');
     await expect(position).toContainText(/2026-11-27 · Yahoo 延遲行情.*（非即時）/);
     await expect(account).toContainText('今日損益 +35,000.00');
     await page.clock.fastForward(31 * 60_000);
     await expect(total).toContainText('2,180,000.00 TWD');
-  } finally { release(); }
+  } finally { first.release(); expired.release(); closing.release(); }
 });
 
 test('holdings poll only visible positions in the active account and stop when backgrounded, left, or signed out', async ({ page }) => {

@@ -1,6 +1,9 @@
 ## 美股財報幣別變更
 兩次相隔至少一天且新幣別歷史完整才整檔重建；保留舊幣別修訂、ADR 基準及安全拒寫，未呼叫正式來源。
 
+## Atlas PR 瀏覽器回歸分片
+完整站台回歸分六台獨立建置，保留單 worker、截圖與原名 verify 必要檢查；不改測試條件。
+
 ## 權證清單重試即時載入狀態
 自我審查：以標的與 attempt 隔離結果，合併同一失敗畫面的重複重試；新增 503 延遲、有效零、再試及切標的取消測試，保留顛倒日期不查報價，無獨立審查。
 
@@ -1717,3 +1720,6 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - Wall Street news digest: offline fixtures and 390px WebKit screenshot in PR CI artifacts; no independent review.
 
 - Market warning index overlays: close from completed index sessions, optional legacy schema, shared TimeChart log left axis; 390px WebKit evidence via index-volume spec CI, no independent review.
+
+- MIS close regression: controlled expiry/close response gates, browser body-consumption barrier; original assertions retained. No product changes or independent review.
+- Node scheduling model reproduced the race; checkout/Playwright unavailable in this Chat. Target repeat-each=20 and desktop/iPhone CI pending.

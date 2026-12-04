@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
@@ -803,7 +803,8 @@ class CollectorAdjustmentTests(_ArchiveCase):
         complete = frame([row("2020-01-02", close=50), row("2026-10-22", close=50), row("2026-10-23", close=50)])
         with patch.object(job, "fetch_chart", side_effect=[recent, recent, complete]) as fetch:
             job.execute([("AAPL", "recent", "verify")])
-        self.assertEqual([call.args[1] for call in fetch.call_args_list], ["3mo", "2y", "max"])
+        self.assertEqual([call.args[1] for call in fetch.call_args_list],
+                         ["3mo", "2y", (datetime(2020, 1, 1, tzinfo=timezone.utc), NOW)])
         receipt = ka.json_read(self.cache / "archive-adjustments/AAPL.json", {})
         self.assertEqual(receipt["comparison"]["oldClose"], 100)
         self.assertEqual(receipt["comparison"]["newClose"], 50)
@@ -811,6 +812,129 @@ class CollectorAdjustmentTests(_ArchiveCase):
         result = ka.apply_operations(self.archive, self.payload)
         self.assertEqual(result["corrected"], 2)
         self.assertFalse(ka.pending_adjustment(self.archive, self.cache, "AAPL"))
+
+    def adjustment_job(self, now=NOW):
+        args = bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive),
+                              "--markets", "US", "--budget", "120"])
+        job = bu.Run(args, now=now, sleep=lambda _: None, log=lambda _: None)
+        job.listing = {"US": {"AAPL": {}}}
+        return job
+
+    def test_final_source_replaces_missing_rolling_witness_with_observed_archive_values(self):
+        days = ["2020-01-02", "2026-10-22"]
+        self.seed(rows=[row(d, 80) for d in days])
+        base = self.checkpoint()
+        # The worst rolling comparison date (21st) does not exist in the retained
+        # archive or final daily response; it must not authorize a made-up ratio.
+        self.cache_rows("AAPL", [row("2026-10-21", 200), row(days[-1], 80)])
+        initial = frame([row("2026-10-21", 20), row(days[-1], 75), row("2026-10-23", 76)])
+        final = [row(days[0], 68), row(days[-1], 75), row("2026-10-23", 76)]
+        job = self.adjustment_job()
+        with patch.object(job, "fetch_chart", side_effect=[initial, frame(final)]):
+            job.execute([("AAPL", "full", "adjusted")])
+        receipt = ka.json_read(self.cache / "archive-adjustments/AAPL.json", {})
+        self.assertEqual(receipt["comparison"], dict(date=days[0], oldClose=80, newClose=68, worst=0.15))
+        ka.stage_cache(self.cache, self.archive, self.payload, NOW)
+        remote = self.root / "test-remote.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.archive, "remote", "add", "origin", str(remote))
+        self.assertTrue(kg.publish(self.archive, self.payload))
+        self.assertEqual(git(remote, "rev-parse", "refs/heads/kline-archive"), git(self.archive, "rev-parse", "HEAD"))
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), final)
+        ka.verify(self.archive, base)
+
+    def test_already_adjusted_cache_without_receipt_is_not_evidence_against_an_archive_change(self):
+        dates = ["2026-10-21", "2026-10-22"]
+        self.seed(rows=[row(d, 150) for d in dates])
+        revised = [row(d, 120) for d in dates]
+        self.cache_rows("AAPL", revised)
+        source = revised + [row("2026-10-23", 121)]
+        job = self.adjustment_job()
+        with patch.object(job, "fetch_chart", return_value=frame(source)):
+            job.execute([("AAPL", "full", "adjusted")])
+        ka.stage_cache(self.cache, self.archive, self.payload, NOW)
+        self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["corrected"], 2)
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), source)
+
+    def test_adjusted_cache_with_expired_receipt_is_reproved_from_archive_not_adjusted_twice(self):
+        days = ["2026-10-21", "2026-10-22"]
+        self.seed(rows=[row(d, 100) for d in days])
+        base = self.checkpoint()
+        fresh = [row(days[0], 47), row(days[1], 50), row("2026-10-23", 51)]
+        self.cache_rows("AAPL", fresh[:-1])
+        stale = [row("2026-09-01", 10)] + [row(d, 10) for d in days]
+        ka.stage_adjustment(self.cache, "AAPL", frame(stale),
+                            dict(date=stale[0][0], oldClose=999, newClose=10), NOW)
+        baseline = self.root / "baseline"
+        ka.stage_cache(self.cache, self.archive, baseline, NOW)
+        self.assertTrue(ka.json_read(baseline / "operations.json", {})["symbols"][0]["correction"])
+        job = self.adjustment_job()
+        with patch.object(job, "fetch_chart", return_value=frame(fresh)) as fetched:
+            job.execute(job.plan())
+        self.assertEqual(fetched.call_count, 1)
+        witness = ka.json_read(self.cache / "archive-adjustments/AAPL.json", {})["comparison"]
+        self.assertEqual(witness, dict(date=days[0], oldClose=100, newClose=47, worst=0.53))
+        ka.stage_cache(self.cache, self.archive, self.payload, NOW, previous=baseline)
+        self.assertFalse(ka.json_read(self.payload / "baseline/operations.json", {})["symbols"])
+        self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["corrected"], 2)
+        self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["corrected"], 0)
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), fresh)
+        ka.verify(self.archive, base)
+
+    def test_unprovable_source_never_replays_stale_receipt_and_waits_before_another_request(self):
+        days = ["2026-10-20", "2026-10-21", "2026-10-22"]
+        before = [row(d) for d in days]
+        self.seed(rows=before)
+        self.cache_rows("AAPL", before)
+        base = self.checkpoint()
+        ka.stage_adjustment(self.cache, "AAPL", frame([row(d, 20) for d in days]),
+                            dict(date=days[0], oldClose=100, newClose=20), NOW)
+        baseline = self.root / "baseline"
+        ka.stage_cache(self.cache, self.archive, baseline, NOW)
+        source = frame([row(days[0], 50), row(days[-1], 50)])
+        for lag, wait in [(0, 1), (1, 2)]:
+            job = self.adjustment_job(NOW + timedelta(days=lag))
+            with patch.object(job, "fetch_chart", return_value=source) as fetch:
+                job.execute(job.plan())
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(job.entry("AAPL")["retryAfter"], (job.now + timedelta(days=wait)).date().isoformat())
+            self.assertEqual(job.stats["chart.adjustmentBlocked"], 1)
+            self.assertEqual(job.plan(), [])
+        self.assertEqual(ka.read_rows(uc.bars_path(str(self.cache), "AAPL")), before)
+        plan = ka.stage_cache(self.cache, self.archive, self.payload, NOW, previous=baseline)
+        self.assertFalse(plan["symbols"])
+        self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["corrected"], 0)
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), before)
+        ka.verify(self.archive, base)
+        # First eligible attempt with a matching source updates only the new day:
+        # no new price witness -> no correction, no stale multiplier, no more cooldown.
+        good = before + [row("2026-10-23", 101)]
+        job = self.adjustment_job(NOW + timedelta(days=3))
+        with patch.object(job, "fetch_chart", return_value=frame(good)):
+            job.execute(job.plan())
+        self.assertEqual(job.stats["chart.adjustmentBlocked"], 0)
+        self.assertNotIn("retryAfter", job.entry("AAPL"))
+        self.assertFalse((self.cache / "archive-adjustments/AAPL.json").exists())
+        dest = self.root / "resolved"
+        ka.stage_cache(self.cache, self.archive, dest, NOW, previous=baseline)
+        result = ka.apply_operations(self.archive, dest, now=NOW)
+        self.assertEqual((result["added"], result["corrected"]), (1, 0))
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), good)
+        ka.verify(self.archive, base)
+
+    def test_bounded_history_uses_daily_period_not_range_max(self):
+        job = self.adjustment_job()
+        job.net = Mock(spec=bu.Network)
+        bounds = (datetime(2019, 12, 31, tzinfo=timezone.utc), NOW)
+        values = {"chart": {"result": [{"meta": {"dataGranularity": "1mo"}}]}}
+        with patch.object(job.net, "chart_period", return_value=values) as request:
+            with self.assertRaisesRegex(sources.SourceFormatError, "expected daily"):
+                job.fetch_raw_chart_once("AAPL", bounds)
+        request.assert_called_once_with("AAPL", *bounds)
+        values["chart"]["result"][0]["meta"] = {"symbol": "OTHER", "dataGranularity": "1d"}
+        with patch.object(job.net, "chart_period", return_value=values):
+            with self.assertRaisesRegex(sources.SourceFormatError, "identity"):
+                job.fetch_raw_chart_once("AAPL", bounds)
 
     def test_failed_extended_adjustment_keeps_old_cache_and_archive(self):
         self.seed(rows=[row("2020-01-02"), row("2026-10-22")])
