@@ -717,10 +717,10 @@ class RunTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_once(self, symbols, fetch, now=NOW, budget=600, chart=None, clock=None):
+    def run_once(self, symbols, fetch, now=NOW, budget=600, chart=None, clock=None, universe=()):
         return fin.run_refresh(
             symbols, self.out, fetch, now, budget, fetch_chart=chart, delay=0,
-            sleep=lambda seconds: None, clock=clock or (lambda: 0.0),
+            sleep=lambda seconds: None, clock=clock or (lambda: 0.0), universe=universe,
         )
 
     def files(self):
@@ -787,18 +787,20 @@ class RunTest(unittest.TestCase):
         expected.update(generatedAt="2026-11-30T09:00:00Z", checkedAt="2026-11-30")
         self.assertEqual(rebuilt, expected)
 
+    @staticmethod
+    def partial_payload(symbol, money=False, period="2026-09-26"):
+        def trim(series):
+            for kind, points in series.items():
+                # Model a later reply that has new income fields but omits the earlier EPS/share points.
+                if kind.startswith("quarterly") and (kind[9:] in fin.NON_MONEY_TYPES) == money:
+                    series[kind] = [p for p in points if p["asOfDate"] != period]
+        return synth.build(symbol, synth.US_ANNUAL, synth.US_QUARTERLY + [(period, 110 * BN, 14e9)],
+                           synth.US_RATIOS, "USD", trim)
+
     def test_partial_us_quarter_uses_spare_slots_without_replacing_existing_values(self):
         period = "2026-09-26"
-        def payload(symbol, money=False):
-            def trim(series):
-                for kind, points in series.items():
-                    # Model a later reply that has new income fields but omits the earlier EPS/share points.
-                    if kind.startswith("quarterly") and (kind[9:] in fin.NON_MONEY_TYPES) == money:
-                        series[kind] = [p for p in points if p["asOfDate"] != period]
-            return synth.build(symbol, synth.US_ANNUAL, synth.US_QUARTERLY + [(period, 110 * BN, 14e9)],
-                               synth.US_RATIOS, "USD", trim)
-
-        symbols = ["FIRST", "SECOND", "THIRD"]
+        payload = self.partial_payload
+        symbols = ["FIRST", "SECOND"] + [f"PARTIAL{i:02d}" for i in range(28)] + ["THIRD"]
         self.run_once(symbols, Fetcher({k: payload(k) for k in symbols}))
         original = self.files()
         for key in symbols:
@@ -808,18 +810,20 @@ class RunTest(unittest.TestCase):
         cold = Fetcher({})
         self.run_once(symbols, cold, now=NOW + timedelta(days=6))
         self.assertEqual(cold.calls, [])
-        # Normal first; first two only. Empty (FIRST) and error (SECOND) preserve exact bytes.
+        # Normal first; 30 spare slots, not two. Empty and failed replies preserve exact bytes.
         due = NOW + timedelta(days=7)
         fetch = Fetcher({"SECOND": RuntimeError("synthetic")})
         stats = self.run_once(symbols + ["NEW"], fetch, now=due)
-        self.assertEqual(fetch.calls, ["NEW", "FIRST", "SECOND"])
-        self.assertEqual(stats["partialQuarterRequested"], 2)
+        self.assertEqual(fin.MAX_EXTRA_PARTIAL_QUARTERS, 30)
+        self.assertEqual(fetch.calls, ["NEW"] + symbols[:30])
+        self.assertEqual(stats["partialQuarterRequested"], 30)
+        self.assertEqual(stats["requested"], 31)
         self.assertEqual(self.files()["FIRST.json"], original["FIRST.json"])
         self.assertEqual(self.files()["SECOND.json"], original["SECOND.json"])
         self.assertEqual(self.index()["items"]["SECOND"]["checkedAt"], NOW.date().isoformat())
         self.assertEqual(self.index()["failures"]["SECOND"], due.date().isoformat())
 
-        # No same-day repeats for success/empty/failure. The third can finish via ordinary merge.
+        # No same-day repeats for success/empty/failure. The 31st can finish via ordinary merge.
         fill = Fetcher({"THIRD": payload("THIRD", money=True)})
         self.run_once(symbols, fill, now=due)
         self.assertEqual(fill.calls, ["THIRD"])
@@ -828,10 +832,60 @@ class RunTest(unittest.TestCase):
         self.assertEqual(q["values"]["revenue"][-1], 110 * BN)
         self.assertEqual(q["values"]["epsDiluted"][-1],
                          json.loads(original["THIRD.json"])["quarterly"]["values"]["epsDiluted"][-1])
-        # Still missing: FIRST and SECOND may retry a week later; THIRD is complete and stays out.
+        # Still missing: the first 30 may retry a week later; THIRD is complete and stays out.
         fill = Fetcher({})
         self.run_once(symbols, fill, now=due + timedelta(days=7))
-        self.assertEqual(fill.calls, ["FIRST", "SECOND"])
+        self.assertEqual(fill.calls, symbols[:30])
+
+    def test_partial_quarter_time_budget_follows_full_normal_and_foreign_order(self):
+        partial = [f"PARTIAL{i}" for i in range(5)]
+        self.run_once(partial, Fetcher({k: self.partial_payload(k) for k in partial}))
+        due = NOW + timedelta(days=7)
+        normal = [f"NEW{i}" for i in range(5)]
+        foreign = ["TSM", "UMC"]
+        ordinary = normal[:3] + ["TSM"] + normal[3:] + ["UMC"]
+        fetch = Fetcher({})
+        # Seven ordinary requests followed by two extras; the next fake-clock tick exceeds the budget.
+        stats = self.run_once(partial + normal, fetch, now=due, budget=8.5,
+                              clock=lambda: len(fetch.calls), universe=foreign)
+        self.assertEqual(fetch.calls, ordinary + partial[:2])
+        self.assertEqual(stats["foreign"]["due"], 2)
+        self.assertEqual(stats["foreign"]["requested"], 2)
+        self.assertEqual(stats["partialQuarterRequested"], 2)
+        self.assertEqual(stats["stopped"], "time budget")
+        self.assertFalse(stats["failed"])
+        # The unattempted extras remain eligible; the two attempted ones are on cooldown.
+        remaining = Fetcher({})
+        self.run_once(partial, remaining, now=due)
+        self.assertEqual(remaining.calls, partial[2:])
+
+    def test_partial_quarter_failure_budget_is_shared_with_normal_queue(self):
+        partial = [f"PARTIAL{i:02d}" for i in range(12)]
+        self.run_once(partial, Fetcher({k: self.partial_payload(k) for k in partial}))
+        due = NOW + timedelta(days=7)
+        fetch = Fetcher({k: RuntimeError("synthetic") for k in ["NEW"] + partial})
+        stats = self.run_once(partial + ["NEW"], fetch, now=due)
+        extra_attempts = fin.MAX_CONSECUTIVE_FAILURES - 1
+        self.assertEqual(fetch.calls, ["NEW"] + partial[:extra_attempts])
+        self.assertEqual(stats["partialQuarterRequested"], extra_attempts)
+        self.assertEqual(stats["requested"], fin.MAX_CONSECUTIVE_FAILURES)
+        self.assertTrue(stats["failed"])
+        self.assertIn("consecutive failures", stats["stopped"])
+        self.assertEqual(self.index()["failures"],
+                         {k: due.date().isoformat() for k in fetch.calls})
+        remaining = Fetcher({})
+        self.run_once(partial, remaining, now=due)
+        self.assertEqual(remaining.calls, partial[extra_attempts:])
+
+    def test_partial_quarter_newest_period_first(self):
+        symbols = ["OLDER", "NEWER"]
+        self.run_once(symbols, Fetcher({
+            "OLDER": self.partial_payload("OLDER"),
+            "NEWER": self.partial_payload("NEWER", period="2026-09-30"),
+        }))
+        fetch = Fetcher({})
+        self.run_once(symbols, fetch, now=NOW + timedelta(days=7))
+        self.assertEqual(fetch.calls, ["NEWER", "OLDER"])
 
     def test_partial_quarter_is_narrow_and_treats_real_zero_as_present(self):
         doc = {"market": "US", "quarterly": {"end": ["2026-06-27", "2026-09-26"],
