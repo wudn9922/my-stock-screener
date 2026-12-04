@@ -30,7 +30,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   useEffect(() => {
     const abort = new AbortController();
     setError('');
-    void fetchMarketRecord('institutions', symbol, researchUrl, abort.signal, true).then(raw => {
+    void fetchMarketRecord('institutions', symbol, researchUrl, abort.signal).then(raw => {
       const record = institutionsSchema.parse(raw);
       if (record.market !== 'TWO' || record.symbol !== symbol) throw new Error('資料與股票代號不符');
       if (!abort.signal.aborted) setData(record);
