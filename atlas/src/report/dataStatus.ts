@@ -68,6 +68,27 @@ const heldInput = z.object({
     Date.parse(change.previousObservedAt) < Date.parse(observedAt))),
 );
 const optionalHeldInput = heldInput.nullable().optional().catch(null);
+const workflowCadence = z.object({
+  cron: z.array(z.string().regex(/^[0-9*,/ -]+$/).max(60)).min(1).max(12),
+  expectedIntervalMinutes: z.number().int().positive().max(580_000),
+  lastSuccessAt: timestamp.nullable(),
+  status: z.enum(["ok", "late", "missing", "unknown"]),
+}).optional().catch(undefined);
+
+export const WORKFLOW_CADENCE_LABELS = {
+  ok: "排程正常",
+  late: "排程延遲",
+  missing: "缺少成功執行",
+  unknown: "無法確認排程",
+} as const;
+
+export function formatWorkflowInterval(minutes: number) {
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const remainder = minutes % 60;
+  return [days && `${days} 天`, hours && `${hours} 小時`, remainder && `${remainder} 分鐘`]
+    .filter(Boolean).join(" ");
+}
 
 const schema = z.object({
   version: z.literal(1),
@@ -113,6 +134,7 @@ const schema = z.object({
             ),
           ),
         reason: z.string().optional(),
+        cadence: workflowCadence,
       }),
     )
     .max(30),
