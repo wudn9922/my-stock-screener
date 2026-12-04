@@ -8,7 +8,7 @@ from unittest.mock import patch
 import io
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json
+from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json, WORKFLOWS
 from market_holds import archive_blocks
 
 
@@ -343,8 +343,36 @@ class DataStatusTests(unittest.TestCase):
             raise OSError("secret-token")
         rows = workflow_status("a/b", "secret-token", request)
         self.assertEqual(rows[0]["conclusion"], "failure")
-        self.assertEqual(len(rows), 8)
+        self.assertEqual({row["file"] for row in rows}, set(WORKFLOWS))
         self.assertNotIn("secret-token", json.dumps(rows))
+        self.assertTrue(all(row.get("cadence", {}).get("status", "unknown") == "unknown" for row in rows))
+
+    def test_last_success_is_separate_from_latest_run_and_exposes_no_metadata(self):
+        def request(path, repository, token):
+            if "schedule.yml" not in path:
+                return {"workflow_runs": []}
+            if "status=success" not in path:
+                return {"workflow_runs": [{
+                    "status": "in_progress", "id": 40, "updated_at": "2026-12-04T19:00:00Z",
+                    "html_url": "https://other.example/private", "actor": {"login": "not-public"},
+                }]}
+            return {"workflow_runs": [{
+                "status": "completed", "conclusion": "success", "updated_at": "2026-12-02T09:35:00Z",
+                "head_commit": {"message": "private-commit-message"},
+            }]}
+
+        rows = workflow_status("a/b", "private-token", request, now("2026-12-04T20:00:00Z"))
+        self.assertEqual(rows[0]["status"], "in_progress")
+        self.assertEqual(rows[0]["url"], "https://github.com/a/b/actions/runs/40")
+        self.assertEqual(rows[0]["cadence"], {
+            "cron": ["47 8 * * 0-5"], "expectedIntervalMinutes": 1440,
+            "lastSuccessAt": "2026-12-02T09:35:00+00:00", "status": "late",
+        })
+        self.assertEqual(next(row for row in rows if row["file"] == "dependency-audit.yml")["cadence"]["status"], "missing")
+        self.assertNotIn("cadence", next(row for row in rows if row["file"] == "financials.yml"))
+        for secret in ("private-token", "not-public", "private-commit-message", "other.example"):
+            self.assertNotIn(secret, json.dumps(rows))
+
 
 
 if __name__ == "__main__":

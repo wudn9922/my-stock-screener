@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   fetchDataStatus,
+  formatWorkflowInterval,
+  WORKFLOW_CADENCE_LABELS,
   groupDataStatus,
   parseDataStatus,
   statusSummary,
@@ -41,6 +43,26 @@ export const statusFixture = {
   ],
 };
 describe("data status contract", () => {
+  it("distinguishes the last successful schedule from the latest run", () => {
+    const cadence = {
+      cron: ["47 8 * * 0-5"], expectedIntervalMinutes: 2_880,
+      lastSuccessAt: "2026-10-26T17:15:00Z", status: "late",
+    };
+    const run = { ...statusFixture.workflows[0], cadence };
+    const parsed = parseDataStatus({ ...statusFixture, workflows: [run] });
+    expect(parsed.status).toBe("ok");
+    if (parsed.status !== "ok") return;
+    expect(parsed.data.workflows[0].cadence).toEqual(cadence);
+    expect(workflowLabel(parsed.data.workflows[0])).toBe("失敗");
+    expect(WORKFLOW_CADENCE_LABELS[parsed.data.workflows[0].cadence!.status]).toBe("排程延遲");
+    expect(formatWorkflowInterval(2_880)).toBe("2 天");
+    expect(formatWorkflowInterval(110)).toBe("1 小時 50 分鐘");
+    const invalid = parseDataStatus({
+      ...statusFixture, workflows: [{ ...run, cadence: { ...cadence, expectedIntervalMinutes: -1 } }],
+    });
+    expect(invalid.status).toBe("ok");
+    if (invalid.status === "ok") expect(invalid.data.workflows[0].cadence).toBeUndefined();
+  });
   it("preserves date-only refresh precision", () => {
     const parsed = parseDataStatus({
       ...statusFixture,

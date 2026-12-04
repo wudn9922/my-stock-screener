@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import {
   DATA_STATUS_LABELS,
   HOLD_REASON_LABELS,
+  WORKFLOW_CADENCE_LABELS,
+  formatWorkflowInterval,
   fetchDataStatus,
   groupDataStatus,
   statusSummary,
@@ -178,6 +180,15 @@ export function DataStatusPanel() {
                 <small>
                   開始 {taipei(run.startedAt)} · 更新 {taipei(run.updatedAt)}
                 </small>
+                {run.cadence && (
+                  <small title={`UTC cron: ${run.cadence.cron.join("；")}`}>
+                    <span className={`data-status-badge is-${run.cadence.status === "unknown" ? "missing" : run.cadence.status}`}>
+                      {WORKFLOW_CADENCE_LABELS[run.cadence.status]}
+                    </span>{" "}
+                    預期間隔 {formatWorkflowInterval(run.cadence.expectedIntervalMinutes)}
+                    {" · "}最近成功 {taipei(run.cadence.lastSuccessAt)}
+                  </small>
+                )}
                 {run.reason && <p>{run.reason}</p>}
               </li>
             ))}
@@ -185,7 +196,7 @@ export function DataStatusPanel() {
         )}
       </section>
       <HelpDisclosure label="狀態判定說明">
-        日更來源依交易所日曆、收盤後發布寬限及各來源正常延遲判定，週末與休市不計落後。TDCC 以每週最後營業日及已過擷取寬限的週觀測日判定，日曆天數僅供參考；籌碼整包快照時間不代表各來源更新時間。季度財報顯示擷取日期，不代表財報季度。這是檢查時間當下的快照；重新載入不會觸發資料收集。
+        日更來源依交易所日曆、收盤後發布寬限及各來源正常延遲判定，週末與休市不計落後。TDCC 以每週最後營業日及已過擷取寬限的週觀測日判定，日曆天數僅供參考；籌碼整包快照時間不代表各來源更新時間。季度財報顯示擷取日期，不代表財報季度。排程以 GitHub 設定的相鄰執行間隔為準：距上次成功超過 1.5 倍為延遲，超過 3 倍為缺少。這是檢查時間當下的快照；重新載入不會觸發資料收集。
       </HelpDisclosure>
     </section>
   );
