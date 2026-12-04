@@ -5,6 +5,7 @@ import { usableBarResult } from './KlineIntegrity';
 import { calendarDate, getMarketProfile, marketDateTime } from './MarketProfile';
 import { normalizeSymbol, type Bar, type BarResult, type MarketRange, type Quote } from './MarketDataProvider';
 import { closedMarketDates, loadMarketClosures, withoutClosedDates } from './MarketClosures';
+import { adjustTwArchiveBars, loadTwArchiveSplits } from './TwArchiveSplits';
 
 export const ARCHIVE_BASE = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
 export const ARCHIVE_SOURCE = 'GitHub 永久封存';
@@ -188,6 +189,7 @@ export class KlineArchive {
     if (!entry) return null;
     // The published closure policy only covers US/TW, not overseas venues.
     const policyRequest = entry.market === 'global' ? null : loadMarketClosures(this.fetcher,this.now());
+    const splitRequest = entry.market === 'tw' ? loadTwArchiveSplits(this.fetcher, this.now()) : null;
     const loadYears = async (snapshot: ArchiveEntry, reload = false) => {
       const first = range?.from === undefined ? 0 : new Date(range.from * 1000).getUTCFullYear();
       const last = range?.to === undefined ? 9999 : new Date(range.to * 1000).getUTCFullYear();
@@ -211,11 +213,11 @@ export class KlineArchive {
     }
     const valid = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     if (!valid.length) throw new Error('此代號的封存年度檔暫時無法讀取');
-    const policy = await policyRequest;
+    const [policy, splits] = await Promise.all([policyRequest, splitRequest]);
     signal?.throwIfAborted();
     const closed = policy ? closedMarketDates(symbol, policy) : new Set<string>();
     const all = valid.flatMap(result => result.bars);
-    const projected = withoutClosedDates(all,symbol,closed);
+    const projected = adjustTwArchiveBars(withoutClosedDates(all,symbol,closed), symbol, splits?.[symbol]);
     const bars = projected.filter(bar => (range?.from === undefined || bar.time >= range.from) && (range?.to === undefined || bar.time <= range.to));
     if (!bars.length) throw new Error('此區間沒有有效封存資料');
     const missing = valid.flatMap(result => result.missingVolumeAt ?? []).filter(time => bars.some(bar => bar.time === time));

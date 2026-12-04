@@ -135,6 +135,10 @@ jobs:
         if: steps.archive_checkout.outcome == 'success'
         run: python scripts/kline_archive.py stage --archive-dir .cache/kline-archive --cache-dir .cache/universe-full --payload-dir .cache/kline-baseline
 
+      - name: Confirm Taiwan splits against published exchange actions
+        if: steps.archive_checkout.outcome == 'success'
+        run: python -u scripts/scan_tw_archive_splits.py --archive-dir .cache/kline-archive --write
+
       - name: Build full-market universe
         if: steps.archive_checkout.outcome == 'success' && steps.archive_bootstrap.outcome == 'success'
         env:
@@ -261,6 +265,7 @@ jobs:
           if [ -f docs/report/market-warnings.json ]; then git add -f -- docs/report/market-warnings.json; fi
           if [ -f docs/report/breakout-warning.json ]; then git add -f -- docs/report/breakout-warning.json; fi
           if [ -f docs/report/market-closures.json ]; then git add -f -- docs/report/market-closures.json; fi
+          if [ -f docs/report/tw-split-factors.json ]; then git add -f -- docs/report/tw-split-factors.json; fi
           if [ -f docs/report/market-warnings-log.csv ]; then git add -f -- docs/report/market-warnings-log.csv; fi
           if [ -f docs/report/breakouts-history.json ]; then git add -f -- docs/report/breakouts-history.json; fi
           if [ -f docs/report/breadth-signals.json ]; then git add -f -- docs/report/breadth-signals.json; fi
