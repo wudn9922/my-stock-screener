@@ -126,14 +126,30 @@ jobs:
           CONSERVATIVE_PE_AI_ENABLED: ${{ vars.CONSERVATIVE_PE_AI_ENABLED }}
           CONSERVATIVE_PE_AI_FREE_TIER: ${{ vars.CONSERVATIVE_PE_AI_FREE_TIER }}
       - name: Publish completed reports even after a partial failure
+        id: reports
         if: always() && !cancelled() && inputs.mode != 'probe' && steps.analyze.outputs.publish_reports == 'true'
         run: python scripts/generated_branch.py publish conservativePeAi
       - name: Publish mechanical stress separately from AI
+        id: stress
         if: always() && !cancelled() && inputs.mode != 'probe' && steps.analyze.outputs.publish_stress == 'true'
         run: python scripts/generated_branch.py publish conservativePeStress
-      - name: Report partial analysis failure after publishing successful results
-        if: always() && !cancelled() && steps.analyze.outputs.failure_threshold_exceeded == 'true'
-        run: exit 1
+      - name: Finalize the normal analysis after both publishers
+        if: always() && !cancelled() && steps.analyze.outcome == 'success' && inputs.mode != 'probe'
+        env:
+          ANALYSIS_OUTCOME: ${{ steps.analyze.outputs.analysis_outcome }}
+          REPORTS: ${{ steps.reports.outcome }}
+          STRESS: ${{ steps.stress.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$REPORTS" != success || "$STRESS" != success ]]; then
+            echo "::error::Publication incomplete. No quota exception applies."
+            exit 1
+          fi
+          case "$ANALYSIS_OUTCOME" in
+            ok) ;;
+            quota-only) echo "::warning::Completed outputs published. Remaining analysis failures were provider HTTP 429 only; see provider counts in the job summary." ;;
+            *) echo "::error::Non-quota or unclassified analysis failure; see job summary."; exit 1 ;;
+          esac
   notify-system-failure:
     needs: ["verify", "refresh"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}

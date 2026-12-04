@@ -36,6 +36,38 @@ class MarketExtrasTests(unittest.TestCase):
                 self.assertCountEqual(queried, list(CORE_QUOTES)*2 + [expected]*2)
             self.assertIsNone(json.loads((dest / 'extended-quotes/AAA.json').read_text())['pre']['price'])
 
+    def test_previously_published_listed_symbol_stays_in_rotation_after_leaving_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / 'docs/report'
+            quotes = report / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            before = '2026-10-30T22:15:00+00:00'
+            for file, symbol in [('AMD', 'AMD'), ('DELISTED', 'DELISTED'), ('MISBOUND', 'OTHER')]:
+                (quotes / f'{file}.json').write_text(json.dumps({
+                    'version': 1, 'symbol': symbol, 'checkedAt': before,
+                    'pre': {}, 'post': {'status': 'ok', 'price': 123, 'asOf': before},
+                }))
+            (report / 'latest.json').write_text(json.dumps({'groups': [{'items': [{'symbol': 'ACTIVE'}]}]}))
+            (report / 'universe.json').write_text(json.dumps({
+                'version': 1, 'fields': ['name', 'symbol'], 'markets': {
+                    'US': {'rows': [['AMD', 'AMD'], ['Mismatch', 'MISBOUND'], ['New', 'NEW']]},
+                    'TW': {'rows': [['Delisted', 'DELISTED']]},
+                },
+            }))
+            attempted = []
+            def get(url):
+                if '/ipo/' in url:
+                    return calendar()
+                attempted.append(url.split('/quote/')[1].split('/')[0])
+                return payload('pre' if url.endswith('=pre') else 'post')
+            collect(root, get, NOW, limit=len(CORE_QUOTES) + 2)
+            self.assertCountEqual(attempted, list(CORE_QUOTES)*2 + ['ACTIVE', 'AMD']*2)
+            self.assertEqual(json.loads((quotes / 'AMD.json').read_text())['post']['asOf'],
+                             '2026-11-04T00:59:53+00:00')
+            self.assertEqual(json.loads((quotes / 'DELISTED.json').read_text())['checkedAt'], before)
+            self.assertFalse((quotes / 'NEW.json').exists())
+
     def test_cutoff_preserves_checked_and_trade_times_and_requeues_unattempted_slot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); dest = root / 'docs/report'

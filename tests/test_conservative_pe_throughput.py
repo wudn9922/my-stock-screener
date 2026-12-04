@@ -35,10 +35,10 @@ class ThroughputTests(unittest.TestCase):
                                     current=lambda: NOW, sleep=Mock(), clock=lambda: 0)
             with patch.object(m, "evidence_for", side_effect=lambda row, *a: (row, NEWS, SEGMENTS)):
                 counts = m.refresh_reports(chosen, out, state, Mock(), Mock(), providers, publish, current=lambda: NOW)
-            self.assertEqual(counts, dict(attempted=1, written=1, skipped=0, failed=0, upstream_failed=0))
+            self.assertEqual(counts, dict(attempted=1, written=1, skipped=0, failed=0, upstream_failed=0, quota_failed=0))
             self.assertEqual(m.budget_state(path, NOW)["providers"], {"groq-qwen": 1})
             self.assertFalse(m.followup_has_budget(path, NOW, env))
-            self.assertFalse(m.exceeds_failure_threshold(dict(attempted=0, failed=0)))
+            self.assertEqual(m.analysis_outcome(dict(attempted=0, failed=0)), "ok")
             state["used"] = 0
             state["providers"] = {row["id"]: row["daily_limit"] for row in m.load_providers()}
             m.write_json(path, state)
@@ -110,7 +110,7 @@ class ThroughputTests(unittest.TestCase):
         out = StringIO()
         with TemporaryDirectory() as directory, patch.object(m, "evidence_for", side_effect=evidence), redirect_stdout(out):
             counts = m.refresh_reports(selected, Path(directory), m.empty_budget(NOW), Mock(), Mock(), p, Mock(), lambda: NOW)
-        self.assertEqual(counts, dict(attempted=6, written=1, skipped=1, failed=4, upstream_failed=0))
+        self.assertEqual(counts, dict(attempted=6, written=1, skipped=1, failed=4, upstream_failed=0, quota_failed=0))
         self.assertEqual(out.getvalue().splitlines(), [
             "stock_result symbol=GOOD status=written reason=Report written",
             "stock_result symbol=NONE status=skipped reason=No recent public evidence",

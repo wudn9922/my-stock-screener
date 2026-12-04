@@ -185,6 +185,18 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: atlas/package-lock.json
+      - name: Pair restored research candles with the matching retained records
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # Never substitute main for a world bundle or records changed by this PR.
+          if git diff --quiet "$PR_BASE_SHA" HEAD -- data/world docs/report/research/world-assets.json docs/report/research/candles; then
+            records="$(mktemp -d "$RUNNER_TEMP/atlas-world-records.XXXXXX")/records"
+            python atlas/tests/fixtures/world-records/resolve.py "$records"
+            if [[ -d "$records" ]]; then echo "ATLAS_WORLD_RECORDS_DIR=$records" >> "$GITHUB_ENV"; fi
+          fi
       - name: Install dependencies
         working-directory: atlas
         run: npm ci
