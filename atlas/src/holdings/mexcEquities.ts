@@ -147,6 +147,27 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   ['USDESTOCK', 'USDE'], ['VICRSTOCK', 'VICR'], ['VIKSTOCK', 'VIK'], ['VKTXSTOCK', 'VKTX'],
   ['VRSKSTOCK', 'VRSK'], ['VRTSTOCK', 'VRT'], ['WATSTOCK', 'WAT'], ['WENSTOCK', 'WEN'],
   ['WPMSTOCK', 'WPM'], ['XLF', 'XLF'], ['XPSTOCK', 'XP'], ['XYZSTOCK', 'XYZ'],
+  // May 27, 2026: NOK is the US-listed Nokia ADR; INFQ was delisted Nov 13 (do not add).
+  // https://www.mexc.com/announcements/article/new-stock-futures-listings-17827791535710
+  ['NOKSTOCK', 'NOK'], ['AAOISTOCK', 'AAOI'],
+  // https://www.mexc.com/announcements/article/new-stock-futures-listings-17827791535528
+  // https://www.mexc.com/futures/BRKBSTOCK_USDT (NYSE Class B, not Class A)
+  ['GLWSTOCK', 'GLW'], ['BRKBSTOCK', 'BRK-B'],
+  // Nov 24: the later listing supersedes SMTC's Sep 16 delisting. VXX is an ETN, not ^VIX.
+  // https://www.mexc.com/announcements/article/first-in-market-17827791539926
+  ['TTSTOCK', 'TT'], ['VXXSTOCK', 'VXX'], ['SMTCSTOCK', 'SMTC'],
+  // Nov 27: JEPQ is the ETF itself, not a cash index.
+  // https://www.mexc.com/announcements/article/first-in-market-17827791539989
+  ['ORLYSTOCK', 'ORLY'], ['JEPQSTOCK', 'JEPQ'], ['CSXSTOCK', 'CSX'],
+  // Dec 1 stock futures.
+  // https://www.mexc.com/announcements/article/mexc-to-list-smmtusdt-stock-futures-on-dec-1-17827791540042
+  // https://www.mexc.com/announcements/article/mexc-to-list-wulf-and-deck-stock-futures-on-dec-1-17827791540041
+  ['SMMTSTOCK', 'SMMT'], ['WULFSTOCK', 'WULF'], ['DECKSTOCK', 'DECK'],
+  // Dec 3: the later QBTS listing supersedes its Nov 13 delisting.
+  // https://www.mexc.com/announcements/article/first-in-market-17827791540098
+  // https://www.mexc.com/announcements/article/first-in-market-17827791540092
+  ['MSISTOCK', 'MSI'], ['SOSTOCK', 'SO'], ['ARGXSTOCK', 'ARGX'],
+  ['LAESSTOCK', 'LAES'], ['QBTSSTOCK', 'QBTS'],
   // TWSE/TPEx primary shares named in the MEXC listings (not US ADR substitutes).
   // https://www.mexc.com/announcements/article/first-in-market-17827791538885
   // https://www.mexc.com/announcements/article/first-in-market-17827791538949

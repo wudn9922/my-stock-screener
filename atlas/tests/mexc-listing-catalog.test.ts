@@ -1,7 +1,40 @@
 import { describe, expect, it } from 'vitest';
 import { holdingChartTarget, mexcChartTarget } from '../src/holdings/chartTarget';
 
+// Trading Pair href identifiers independently checked in MEXC's May/November/December
+// listing announcements and the BRKB contract page. Keep the underlying explicit.
+const verifiedNewFutures = [
+  ['NOKSTOCK_USDT', 'NOK'],
+  ['AAOISTOCK_USDT', 'AAOI'],
+  ['GLWSTOCK_USDT', 'GLW'],
+  ['BRKBSTOCK_USDT', 'BRK-B'],
+  ['TTSTOCK_USDT', 'TT'],
+  ['VXXSTOCK_USDT', 'VXX'],
+  ['SMTCSTOCK_USDT', 'SMTC'],
+  ['ORLYSTOCK_USDT', 'ORLY'],
+  ['JEPQSTOCK_USDT', 'JEPQ'],
+  ['CSXSTOCK_USDT', 'CSX'],
+  ['SMMTSTOCK_USDT', 'SMMT'],
+  ['WULFSTOCK_USDT', 'WULF'],
+  ['DECKSTOCK_USDT', 'DECK'],
+  ['MSISTOCK_USDT', 'MSI'],
+  ['SOSTOCK_USDT', 'SO'],
+  ['ARGXSTOCK_USDT', 'ARGX'],
+  ['LAESSTOCK_USDT', 'LAES'],
+  ['QBTSSTOCK_USDT', 'QBTS'],
+] as const;
+
 describe('charts opened from the MEXC holdings catalog', () => {
+  it.each(verifiedNewFutures)('opens the exact underlying for newly verified futures %s', (pair, symbol) => {
+    expect(mexcChartTarget('futures', pair)).toEqual({ kind: 'chart', symbol });
+    expect(mexcChartTarget('spot', pair.replace('_USDT', '/USDT'))).toEqual({
+      kind: 'mexc', market: 'spot', pair: pair.replace('_USDT', '/USDT'),
+    });
+  });
+  it('keeps Nokia spot and the pre-existing FLNC mapping independent of futures additions', () => {
+    expect(holdingChartTarget({ market: 'CRYPTO', symbol: 'NOKON/USDT' }, 'mexc')).toEqual({ kind: 'chart', symbol: 'NOK' });
+    expect(mexcChartTarget('futures', 'FLNCSTOCK_USDT')).toEqual({ kind: 'chart', symbol: 'FLNC' });
+  });
   it.each([
     ['TUCSTOCK_USDT', '6274.TWO'], ['KINSUSSTOCK_USDT', '3189.TW'],
     ['INNOLUXSTOCK_USDT', '3481.TW'], ['EOGSTOCK_USDT', 'EOG'], ['DIASTOCK_USDT', '^DJI'],
@@ -25,6 +58,8 @@ describe('charts opened from the MEXC holdings catalog', () => {
     ['futures', 'BABAHKSTOCK_USDT'], ['futures', 'USDE_USDT'], ['spot', 'STX/USDT'],
     ['futures', 'EOG_USDT'], ['futures', 'PAYC_USDT'], ['futures', 'NOTREALSTOCK_USDT'],
     ['spot', 'EOGSTOCK/USDT'], ['spot', 'CVX/USDT'], ['spot', 'SOON/USDT'], ['spot', 'SATS/USDT'],
+    ['futures', 'BTC_USDT'], ['spot', 'BTC/USDT'], ['futures', 'NOK_USDT'], ['spot', 'NOK/USDT'],
+    ['futures', 'NOKON_USDT'], ['futures', 'INFQSTOCK_USDT'], ['futures', 'VXX_USDT'], ['futures', 'JEPQ_USDT'],
   ] as const)('keeps %s %s on its own exchange chart', (market, pair) => {
     expect(mexcChartTarget(market, pair)).toEqual({ kind: 'mexc', market, pair });
   });
@@ -50,6 +85,70 @@ describe('offline catalog reconciliation', () => {
       expect(check.stdout).toContain('UNMAPPED\tfutures\tUNCHECKED_USDT');
       expect(check.stdout).toContain('covered=1 review=1 total=2');
       expect(check.stdout).not.toContain('BTC');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+// The localized NOK URL is from the official zh-TW contract page. Other locale
+// variants exercise the same strict parsing rules without relying on the network.
+describe('localized official MEXC product URLs', () => {
+  it('reconciles all 18 reviewed contracts and deduplicates locale variants', async () => {
+    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { spawnSync } = await import('node:child_process');
+    const directory = await mkdtemp(join(tmpdir(), 'atlas-mexc-locale-'));
+    try {
+      const tsv = join(directory, 'products.tsv');
+      await writeFile(tsv, [
+        ...verifiedNewFutures.map(([pair, symbol], index) =>
+          `https://www.mexc.com/${index === 0 ? 'zh-TW/' : index === 1 ? 'en-PH/' : ''}futures/${pair}\t${symbol}`),
+        'https://www.mexc.com/futures/NOKSTOCK_USDT\tNOK',
+        'https://www.mexc.com/zh-TW/exchange/NOKON_USDT\tNOK',
+        'https://www.mexc.com/futures/IWM_USDT\tIWM',
+      ].join('\n'));
+      const audit = (...args: string[]) =>
+        spawnSync(process.execPath, ['scripts/audit-mexc-listings.mjs', ...args], { encoding: 'utf8' });
+      const check = audit(tsv);
+      expect(check.status).toBe(0);
+      expect(check.stdout).toContain('verified=20 review=0 total=20');
+
+      const html = join(directory, 'products.html');
+      await writeFile(html, [
+        '<h1>Stock Futures</h1><table><tr><th>Trading Pair</th>',
+        '<td><a href="https://www.mexc.com/zh-TW/futures/NOKSTOCK_USDT">NOKUSDT</a></td>',
+        '<td><a href="/en-PH/futures/NOKSTOCK_USDT">duplicate</a></td>',
+        '<td><a href="/en/futures/BRKBSTOCK_USDT">BRKBUSDT</a></td>',
+        '<td><a href="/zh-TW/exchange/NOKON_USDT">spot</a></td>',
+        '<td><a href="https://www.mexc.com.evil.test/zh-TW/futures/FAKE_USDT">wrong host</a></td>',
+        '<td><a href="//www.mexc.com/futures/FAKE_USDT">protocol relative</a></td>',
+        '<td><a href="/arbitrary/futures/FAKE_USDT">wrong path</a></td>',
+        '<td><a data-href="/zh-TW/futures/FAKE_USDT">not an href</a></td>',
+        '</tr></table>',
+      ].join(''));
+      const inventory = audit('--announcements', html);
+      expect(inventory.status).toBe(0);
+      expect(inventory.stdout).toContain('covered=3 review=0 total=3');
+
+      for (const url of [
+        'https://www.mexc.com.evil.test/zh-TW/futures/NOKSTOCK_USDT',
+        'https://www.mexc.com@evil.test/futures/NOKSTOCK_USDT',
+        'http://www.mexc.com/zh-TW/futures/NOKSTOCK_USDT',
+        'https://www.mexc.com:443/futures/NOKSTOCK_USDT',
+        'https://www.mexc.com/arbitrary/futures/NOKSTOCK_USDT',
+        'https://www.mexc.com/zh-TW/extra/futures/NOKSTOCK_USDT',
+        'https://www.mexc.com/zh-TW/futures/NOKSTOCK_USDT?redirect=elsewhere',
+        'https://www.mexc.com/zh-TW/futures/NOKSTOCK_USDT#fragment',
+        'https://www.mexc.com/zh-TW/futures/NOKSTOCK_USDC',
+        '/zh-TW/futures/NOKSTOCK_USDT',
+      ]) {
+        await writeFile(tsv, `${url}\tNOK`);
+        const invalid = audit(tsv);
+        expect(invalid.status, url).not.toBe(0);
+        expect(invalid.stderr).toContain('Bad product URL or underlying');
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
