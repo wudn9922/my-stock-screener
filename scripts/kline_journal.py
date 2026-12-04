@@ -10,6 +10,8 @@ RETENTION_DAYS = 92
 MAX_EVENTS = 120_000
 # Linked to permanent archive audits; replayed from the archive if missing.
 PERMANENT_REASON_PREFIX = 'kline-archive/'
+TRANSIENT_SCALE_HOLD = PERMANENT_REASON_PREFIX + "transient-scale-unrepaired"
+TRANSIENT_SCALE_RELEASE = PERMANENT_REASON_PREFIX + "transient-scale-restored"
 
 
 def merge_logs(current, incoming):
@@ -25,7 +27,8 @@ def merge_logs(current, incoming):
         if event['status'] == 'quarantined':
             blocked[key] = dict(symbol=key[0], date=key[1], reason=event.get('reason'))
         elif event['status'] == 'corrected':
-            blocked.pop(key, None)
+            if event.get('reason') != TRANSIENT_SCALE_RELEASE or blocked.get(key, {}).get('reason') == TRANSIENT_SCALE_HOLD:
+                blocked.pop(key, None)
     return dict(version=1, quarantined=[blocked[k] for k in sorted(blocked)], events=ordered)
 
 
