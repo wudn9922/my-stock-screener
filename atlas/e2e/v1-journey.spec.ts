@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { clickExport, expectProvider, openPanel as openWorkspacePanel, searchSymbol } from './site-helpers';
+import { clickExport, expectProvider, markerPixelCount, openPanel as openWorkspacePanel, searchSymbol } from './site-helpers';
 import { chooseDrawingTool, clickDrawingUtility } from './drawing-picker-helper';
 import type { CDPSession } from 'playwright-core';
 import type { AppSettings, SymbolState } from '../src/storage/schema';
@@ -139,35 +139,6 @@ function createDrag(page: Page, isMobile: boolean, browserName: string) {
       await page.mouse.up();
     },
   };
-}
-
-async function markerPixelCount(page: Page): Promise<number> {
-  return page.getByTestId('chart').evaluate((host) => {
-    // This reads only visible chart pixels; it does not inspect the chart engine or marker state.
-    const markerColors = [
-      [102, 219, 187], // public BUY/COVER marker color
-      [240, 155, 170], // public EXIT/SELL marker color
-    ];
-    let count = 0;
-    for (const canvas of host.querySelectorAll('canvas')) {
-      const context = canvas.getContext('2d');
-      if (!context || canvas.width === 0 || canvas.height === 0) continue;
-      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-      for (let i = 0; i < pixels.length; i += 4) {
-        if (pixels[i + 3] < 150) continue;
-        if (
-          markerColors.some(
-            ([red, green, blue]) =>
-              Math.abs(pixels[i] - red) <= 12 &&
-              Math.abs(pixels[i + 1] - green) <= 12 &&
-              Math.abs(pixels[i + 2] - blue) <= 12,
-          )
-        )
-          count++;
-      }
-    }
-    return count;
-  });
 }
 
 test('V1 research journey keeps per-symbol indicators, drawings, alerts and backups isolated', async ({
