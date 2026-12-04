@@ -35,11 +35,17 @@ export function volumeSma(
   if (!Number.isInteger(period) || period < 1)
     throw new Error('Volume SMA period must be a positive integer');
   let sum = 0;
+  let unknown = 0;
+  const trades = bars.filter(bar => !bar.noTrade);
   const result: { time: number; value: number }[] = [];
-  for (let i = 0; i < bars.length; i++) {
-    sum += bars[i].volume;
-    if (i >= period) sum -= bars[i - period].volume;
-    if (i >= period - 1) result.push({ time: bars[i].time, value: sum / period });
+  for (let i = 0; i < trades.length; i++) {
+    sum += trades[i].volume;
+    unknown += Number(!!trades[i].volumeUnknown);
+    if (i >= period) {
+      sum -= trades[i - period].volume;
+      unknown -= Number(!!trades[i - period].volumeUnknown);
+    }
+    if (i >= period - 1 && !unknown) result.push({ time: trades[i].time, value: sum / period });
   }
   return result;
 }
