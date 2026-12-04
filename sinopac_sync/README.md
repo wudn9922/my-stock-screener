@@ -6,9 +6,9 @@
 
 Shioaji 1.7 官方 agent 的 ACCOUNTING / PREPARE / CONCEPTS 為介面依據。建立只勾「行情/資料、帳務、正式環境」、不勾「交易」的金鑰，限定適用的台股帳戶。程式登入時關閉交易訂閱並強制刷新 session，僅查詢 Common / Share 兩份持倉；finally 登出。不啟用憑證、不讀取商品合約、不提供交易介面。請勿把金鑰交給網頁。
 
-Common 張數 ×1000 與 Share 股數以 Decimal 合併，price 為成本，加權均價四捨五入至 holdings 既有的 18 位小數，保存字串。Sell / ShortSelling / SBLShortSelling 略過並計數；MarginTrading 買進視為多頭。優先 TSE / OTC，無市場欄位則以 repo `data/*.TW.csv` / `*.TWO.csv` 代號清單判斷；無法辨識會整次失敗，保留既有持股，不猜市場。
+Common 張數 ×1000 與 Share 股數以 Decimal 合併，price 為成本，加權均價四捨五入至 holdings 既有的 18 位小數，保存字串。已出清的合法零股數列與 Sell / ShortSelling / SBLShortSelling 略過並計數；MarginTrading 買進視為多頭。優先 TSE / OTC，無市場欄位則以 repo `data/*.TW.csv` / `*.TWO.csv` 代號清單判斷；未知市場或無法辨識的部位會整次失敗，保留既有持股；紀錄固定分類，不存回傳原文。
 
-沿用 `atlas_holdings_action` 的 list / replaceAccount 與 expected_revision；寫入透過薄包裝 `atlas_sinopac_replace`，在同一交易取得既有 storage-policy advisory lock 並重查 cloud 授權後，呼叫原 holdings RPC。claim 也先檢查授權，撤銷後不讀持倉、不登入，進行中的舊 snapshot 也不能於撤銷後寫入；衝突回報後由使用者重試，不覆蓋新 revision。數值與來源未變不寫入 holdings；空清單會清空該帳戶。持倉只存既有 holdings 表，新增表只有時間、結果代碼、融券計數與限流租約。原子 claim 供手動／排程／不同 instance 共用，60 秒內最多開始一次；執行中另有 180 秒租約，Cloud Run / gunicorn 最長 120 秒。崩潰後最長等 180 秒可重試。
+沿用 `atlas_holdings_action` 的 list / replaceAccount 與 expected_revision；寫入透過薄包裝 `atlas_sinopac_replace`，在同一交易取得既有 storage-policy advisory lock 並重查 cloud 授權後，呼叫原 holdings RPC。claim 也先檢查授權，撤銷後不讀持倉、不登入，進行中的舊 snapshot 也不能於撤銷後寫入；衝突回報後由使用者重試，不覆蓋新 revision。數值與來源未變不寫入 holdings；空清單會清空該帳戶。持倉只存既有 holdings 表，新增表只有時間、結果代碼、略過部位計數（沿用 skipped_shorts）與限流租約。原子 claim 供手動／排程／不同 instance 共用，60 秒內最多開始一次；執行中另有 180 秒租約，Cloud Run / gunicorn 最長 120 秒。崩潰後最長等 180 秒可重試。
 
 永豐 API 帳戶不可從持股頁改成本或重新匯入；原 CSV 永豐帳戶仍可編輯。網頁確認管理帳戶前先停用編輯。帳戶 UUID 必須與設定一致；若沿用現有 CSV UUID，第一次同步會取代該帳戶持股，維護者應選擇新的 UUID。帳戶 broker=sinopac、kind=tw-broker、currency=TWD；持股 source=api，沒有新增 account source 欄位。
 

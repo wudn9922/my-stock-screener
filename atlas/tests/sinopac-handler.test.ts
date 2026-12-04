@@ -78,6 +78,18 @@ describe('SinoPac verified-owner bridge', () => {
       skippedShorts: 2,
     });
   });
+  it.each(['invalid:cond', 'invalid:exchange', 'invalid:code', 'invalid:quantity', 'invalid:private-token'])(
+    'exposes only known finish reasons and keeps the legacy aggregate count: %s', async code => {
+      const s = setup();
+      s.maybeSingle.mockResolvedValueOnce({
+        data: { last_sync_at: '2026-11-09T01:00:00Z', last_error_code: code, skipped_shorts: 3 },
+        error: null,
+      });
+      await expect(s.handle(s.db, owner, { action: 'holdings.sinopac.status' })).resolves.toMatchObject({
+        accountId: account, code: code === 'invalid:private-token' ? 'service' : code, skippedShorts: 3,
+      });
+    },
+  );
   it('fails closed without invoking an unconfigured service', async () => {
     const s = setup();
     const fetcher = vi.fn();
@@ -181,6 +193,17 @@ it('returns a fixed quota message and never relays upstream private errors', asy
     message: '永豐流量超限，請稍後再試',
   });
   expect(s.db.from).not.toHaveBeenCalled();
+});
+it('keeps the original Chinese error on a categorized malformed snapshot', async () => {
+  const s = await configured();
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ id_token: 'fake-token' }))
+    .mockResolvedValueOnce(Response.json(
+      { code: 'invalid:quantity', message: 'PRIVATE invalid quantity' }, { status: 503 },
+    ));
+  await expect(s.handle(s.db, owner, { action: 'holdings.sinopac.sync' }, fetcher)).rejects.toMatchObject({
+    status: 503, message: '永豐資料無法完整辨識，未更新持股',
+  });
 });
 it('never calls a redirected or non-Cloud-Run target', async () => {
   const s = await configured();

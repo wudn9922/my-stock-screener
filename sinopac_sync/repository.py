@@ -42,6 +42,7 @@ class Repository:
         return data["status"] == "ok"
 
     def finish(self, owner, account, code, skipped, success):
+        # Legacy RPC name: the successful exclusion count now covers sold-off rows too.
         self.rpc(
             "atlas_sinopac_finish",
             {
