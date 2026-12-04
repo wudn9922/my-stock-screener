@@ -7,7 +7,7 @@
 GitHub Actions 的 `schedule` 不保證準時，實測常延遲 5～8 小時。
 `schedule.yml` 內的 cron 只是備援；要準時，請用外部排程在 **台灣時間 17:00（UTC 09:00），週日～週五** 呼叫 `workflow_dispatch`。
 
-兩種觸發同一天只會有一個真的執行（workflow 開頭有檢查，今天已經跑過或正在跑就略過）。
+GitHub 備援與外部觸發共用 16:47 開始的交付時段，跨午夜也不會另算一次。只有 Actions 確認該時段（或更晚的交付）已成功發布才略過；排隊、失敗或沒發布的執行不算。
 手動在 Actions 頁面重跑時，勾選 `force` 可略過這個檢查。
 
 所有 GitHub Actions workflow 的分類與用途見 [docs/WORKFLOWS.md](docs/WORKFLOWS.md)。
