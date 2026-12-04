@@ -1,0 +1,127 @@
+name: Taiwan archive gap recovery
+on:
+  workflow_dispatch:
+    inputs:
+      gap_start:
+        type: string
+        default: '2025-01-01'
+        description: 'First ISO date to scan'
+      gap_through:
+        type: string
+        default: '2025-12-31'
+        description: 'Last ISO date (366 days max; ≤4 official target dates)'
+      apply:
+        type: boolean
+        default: false
+        description: 'Only publish after reviewing a dry-run'
+permissions:
+  contents: read
+  actions: read
+# The same lock as every existing archive publisher. Never race a prepared backup.
+concurrency:
+  group: kline-archive-publish
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      changed: ${{ steps.prepare.outputs.changed }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: kline-archive
+          path: .cache/kline-archive
+          fetch-depth: 3
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet pandas requests 'exchange-calendars>=4.5,<5.0'
+      - name: Audit TW data and require independent official witnesses
+        id: prepare
+        env:
+          GAP_START: ${{ inputs.gap_start }}
+          GAP_THROUGH: ${{ inputs.gap_through }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/repair-output
+          args=(--archive-dir .cache/kline-archive --report .cache/repair-output/tw-gaps.json
+            --start "$GAP_START" --through "$GAP_THROUGH")
+          if [ "$APPLY" = true ]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            args+=(--apply)
+          fi
+          python -u scripts/tw_archive_gap_recovery.py "${args[@]}" | tee .cache/repair-output/tw-gaps.log
+          if [ "$APPLY" = true ]; then
+            git -C .cache/kline-archive rev-parse HEAD > .cache/repair-output/base-commit
+            git -C .cache/kline-archive diff --binary > .cache/repair-output/repair.patch
+            if [ -s .cache/repair-output/repair.patch ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
+          fi
+      - name: Preserve the dry-run audit and prepared patch
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always() && !cancelled()
+        with:
+          name: archive-gap-repair-${{ github.run_id }}
+          path: .cache/repair-output/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && inputs.apply && needs.prepare.result == 'success' && needs.prepare.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: kline-archive
+          path: .cache/kline-archive
+          fetch-depth: 3
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet pandas
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: archive-gap-repair-${{ github.run_id }}
+          path: .cache/repair-output
+      - name: Require the exact prepared tip and validate the existing archive format
+        run: |
+          archive_dir=.cache/kline-archive
+          base=$(cat .cache/repair-output/base-commit)
+          test "$base" = "$(git -C "$archive_dir" rev-parse HEAD)"
+          patch_path="$GITHUB_WORKSPACE/.cache/repair-output/repair.patch"
+          git -C "$archive_dir" apply --check "$patch_path"
+          git -C "$archive_dir" apply "$patch_path"
+          python scripts/kline_archive.py verify --archive-dir "$archive_dir" --base "$base"
+      - name: Publish once without force, rebase, or retry against a changed tip
+        run: |
+          archive_dir=.cache/kline-archive
+          python - <<'PY'
+          from scripts.kline_archive_git import assert_archive
+          assert_archive('.cache/kline-archive')
+          PY
+          git -C "$archive_dir" config user.name 'github-actions[bot]'
+          git -C "$archive_dir" config user.email 'github-actions[bot]@users.noreply.github.com'
+          git -C "$archive_dir" add -A
+          git -C "$archive_dir" commit -m "Restore source-verified Taiwan archive gaps"
+          git -C "$archive_dir" push origin HEAD:refs/heads/kline-archive
+  notify-system-failure:
+    needs: [prepare, publish]
+    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      title: '${{ github.workflow }} · 執行失敗／取消'
+      needs-json: ${{ toJSON(needs) }}
+    secrets:
+      DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
+      LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+      LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
