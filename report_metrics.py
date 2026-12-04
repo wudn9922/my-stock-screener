@@ -72,6 +72,7 @@ UNIVERSE_LABELS = {
 
 # scripts/build_universe_full.py 在指標欄位之後附加的公司資料欄（選填；main.py 的檔案沒有）
 UNIVERSE_PROFILE_FIELDS = ["sector", "industry", "marketCap"]
+UNIVERSE_QUALITY_FIELD = "dataAnomaly"
 # 既有檔案中 scope=full 的市場，asOf 不早於 main.py 同市場 asOf 這麼多天就保留（不被每日掃描名單覆蓋）
 FULL_FRESH_DAYS = 5
 
@@ -969,7 +970,11 @@ def combine_universe_markets(parts, generated_at=None, report_date=None):
         any(field in UNIVERSE_PROFILE_FIELDS for field in fields)
         for _, fields in parts.values()
     )
-    target = list(UNIVERSE_FIELDS) + (list(UNIVERSE_PROFILE_FIELDS) if has_profile else [])
+    target = list(UNIVERSE_FIELDS)
+    if any(UNIVERSE_QUALITY_FIELD in fields for _, fields in parts.values()):
+        target.append(UNIVERSE_QUALITY_FIELD)
+    if has_profile:
+        target.extend(UNIVERSE_PROFILE_FIELDS)
     markets = {}
 
     for market in MARKET_BENCHMARKS:
