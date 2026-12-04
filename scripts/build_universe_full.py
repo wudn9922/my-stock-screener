@@ -42,6 +42,7 @@ import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
 import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
+import us_universe_quality as us_quality  # noqa: E402
 import twii_volume  # noqa: E402
 import yahoo_splits  # noqa: E402
 import kline_integrity as kline  # noqa: E402
@@ -79,6 +80,7 @@ RATE_LIMIT_WAITS = (30, 60, 120)
 MAX_CONSECUTIVE_ERRORS = 25
 PRUNE_UNLISTED_DAYS = 30
 FULL_FIELDS = list(report_metrics.UNIVERSE_FIELDS) + list(report_metrics.UNIVERSE_PROFILE_FIELDS)
+FULL_QUALITY_FIELDS = list(report_metrics.UNIVERSE_FIELDS) + [us_quality.FLAG] + list(report_metrics.UNIVERSE_PROFILE_FIELDS)
 BROWSER_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "en-US,en;q=0.9",
@@ -724,7 +726,17 @@ class Run:
 
     # ---- 4. 套用當日行情、排出逐檔請求
     def plan(self):
-        tasks = {"adjusted": [], "recent": [], "full": [], "verify": []}
+        tasks = {"adjusted": [], "quality": [], "recent": [], "full": [], "verify": []}
+        suspect_us = set()
+        if "US" in self.markets:
+            previous = report_metrics.read_universe_json(self.args.report_dir)
+            candidates = us_quality.previous_candidates(previous, report_metrics.fields_of(previous))
+            suspect_us = set(sorted(
+                (symbol for symbol in candidates.intersection(self.listing.get("US") or {})
+                 if uc.can_retry(self.entry(symbol), self.today)
+                 and uc.verify_due({"verified": self.entry(symbol).get(us_quality.LAST_REVIEW)}, self.today)),
+                key=lambda symbol: (self.entry(symbol).get("verified") or "", symbol),
+            )[:VERIFY_PER_RUN])
 
         for market in self.markets:
             snapshot = self.snapshots.get(market) or {}
@@ -765,6 +777,15 @@ class Run:
                     # Only disposable cache receipts are retired, never archive records.
                     os.remove(receipt_path)
                     os.remove(receipt_path.removesuffix(".json") + ".csv")
+
+                if market == "US" and symbol in suspect_us:
+                    # Give known outliers the ordinary chart evidence path first;
+                    # its rate, time, archive proof and cooldown limits still apply.
+                    # No ratio is inferred here, even if the split source is absent.
+                    tasks["quality"].append(symbol)
+                    if symbol in (snapshot.get("bars") or {}):
+                        self.pending[symbol] = snapshot["bars"][symbol]
+                    continue
 
                 if uc.is_complete(entry) and not os.path.exists(uc.bars_path(self.cache_dir, symbol)):
                     entry.pop("full", None)  # 快取檔不見了：重建完整歷史
@@ -828,15 +849,17 @@ class Run:
                     tasks["verify"].append(symbol)
 
         tasks["verify"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
-        tasks["verify"] = tasks["verify"][:VERIFY_PER_RUN]
+        tasks["quality"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
+        tasks["verify"] = tasks["verify"][:max(0, VERIFY_PER_RUN - len(tasks["quality"]))]
         queue = (
             [(symbol, "full", "adjusted") for symbol in tasks["adjusted"]]
+            + [(symbol, "full", "quality") for symbol in tasks["quality"]]
             + [(symbol, "recent", "recent") for symbol in tasks["recent"]]
             + [(symbol, "full", "new") for symbol in tasks["full"]]
             + [(symbol, "recent", "verify") for symbol in tasks["verify"]]
         )
         self.log(
-            f"🧮 逐檔請求：調整 {len(tasks['adjusted'])}、補近期 {len(tasks['recent'])}、"
+            f"🧮 逐檔請求：調整 {len(tasks['adjusted'])}、指標異常查證 {len(tasks['quality'])}、補近期 {len(tasks['recent'])}、"
             f"建完整歷史 {len(tasks['full'])}、輪流驗證 {len(tasks['verify'])}"
         )
         self.save()
@@ -1106,6 +1129,8 @@ class Run:
             written = uc.write_bars(path, merged, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                                     exclude_dates=self.closed_dates(market_of(symbol)))
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
+            if reason == "quality":
+                self.entry(symbol)[us_quality.LAST_REVIEW] = self.today
             if archive_adjustment:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
             if repairing:
@@ -1183,12 +1208,16 @@ class Run:
         )
         records = universe["records"]
         reasons["other"] += len(eligible) - len(records)
+        anomalies = us_quality.guard(records, report_metrics.assign_rs_rank, report_metrics.RS_SCORE_FIELD) if market == "US" else {}
         rows = [
-            report_metrics.record_to_row(record) + self.profile(market, record["symbol"], record["close"])
+            report_metrics.record_to_row(record) + ([anomalies.get(record["symbol"])] if anomalies else [])
+            + self.profile(market, record["symbol"], record["close"])
             for record in records
         ]
         info = self.list_info.get(market) or {}
         label, note = describe(market, info, len(listing), len(rows), reasons, self.us_profiles_date)
+        if anomalies:
+            note += f" {len(anomalies):,} 檔指標異常，暫不列入篩選或排名。"
         self.log(f"📊 {market} 全市場：名單 {len(listing):,}、輸出 {len(rows):,}、排除 {dict(reasons)}")
 
         # This is a snapshot of held adjustments for this listed cohort, not a
@@ -1212,6 +1241,7 @@ class Run:
                 "noVolume": reasons["noVolume"],
                 "missing": reasons["missing"],
                 "other": reasons["other"],
+                **({"anomalies": len(anomalies)} if market == "US" else {}),
             },
             "rows": rows,
         }
@@ -1324,7 +1354,9 @@ def write_markets(report_dir, built, today, *, ages=None):
 
     for market in report_metrics.MARKET_BENCHMARKS:
         if market in built:
-            parts[market] = (built[market], FULL_FIELDS)
+            entry = built[market]
+            fields = FULL_QUALITY_FIELDS if (entry.get("counts") or {}).get("anomalies") else FULL_FIELDS
+            parts[market] = (entry, fields)
         elif existing and isinstance((existing.get("markets") or {}).get(market), dict):
             parts[market] = (existing["markets"][market], existing_fields)
 
