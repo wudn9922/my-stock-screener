@@ -368,6 +368,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--output", type=Path, default=ROOT / "docs/report/data-status.json")
+    parser.add_argument("--archive-dir", type=Path, help="Optional local read-only checkout for Taiwan archive quality")
     parser.add_argument("--archive-ref", help="Read local git ref:manifest.json; never checkout or mutate the archive")
     parser.add_argument("--now", help="ISO UTC time for deterministic verification")
     parser.add_argument("--offline", action="store_true", help="No GitHub requests")
@@ -391,6 +392,13 @@ def main():
     result = build(args.root, now, archive, generated, error, () if args.offline else workflow_status(repository, token))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".json.tmp")
+    if args.archive_dir is not None:
+        if __package__:
+            from . import archive_health
+        else:
+            import archive_health
+        result["archiveHealth"] = archive_health.measure(args.archive_dir, now, args.root / "docs/report/market-closures.json")
+        archive_health.warn(result["archiveHealth"])
     temporary.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
     temporary.replace(args.output)
     print(f"Data status: {result['summary']}; {args.output.stat().st_size:,} bytes")
