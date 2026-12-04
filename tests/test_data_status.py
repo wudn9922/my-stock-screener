@@ -9,6 +9,7 @@ import io
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json
+from market_holds import archive_blocks
 
 
 def now(text):
@@ -244,6 +245,86 @@ class DataStatusTests(unittest.TestCase):
             self.assertEqual((path / "latest.json").read_text(), body)
             self.assertTrue(all(r["status"] == "missing" for r in report["sources"] if r["path"] == "@archive"))
             self.assertEqual(sum(report["summary"].values()), len(SOURCES))
+
+    def test_archive_blocks_publish_only_listed_symbols_and_allowlisted_reasons(self):
+        fixture = {
+            "2317.TW": {"archiveAdjustmentBlocked": True, "archiveAdjustmentBlockReason": "incomplete-history",
+                        "failReason": "https://user:password@example.invalid/secret"},
+            "2330.TW": {"archiveAdjustmentBlocked": True, "failReason": "private-detail"},
+            "2454.TW": {"archiveAdjustmentBlocked": False, "archiveAdjustmentBlockReason": "insufficient-budget"},
+            **{f"{symbol}.TW": {"archiveAdjustmentBlocked": True, "archiveAdjustmentBlockReason": "private-url"}
+               for symbol in range(3001, 3007)},
+        }
+        result = archive_blocks(fixture, "2026-10-27T15:01:00+00:00")
+        self.assertEqual(result["count"], 8)
+        self.assertEqual(result["reasonCounts"], {"incomplete-history": 1, "verification-required": 7})
+        self.assertEqual(len(result["samples"]), 5)
+        self.assertEqual(result["samples"][0], {"symbol": "2317.TW", "reason": "incomplete-history"})
+        text = json.dumps(result)
+        for forbidden in ("private", "password", "failReason", "2454.TW"):
+            self.assertNotIn(forbidden, text)
+        self.assertIsNone(archive_blocks({"invalid/secret": {"archiveAdjustmentBlocked": True}},
+                                         "2026-10-27T15:01:00+00:00"))
+
+    def test_holds_keep_comparison_across_missing_rounds_and_do_not_report_legacy_as_zero(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "docs/report"
+            (path / "financials").mkdir(parents=True)
+            status_path, universe_path = path / "data-status.json", path / "universe.json"
+            fin_path = path / "financials/index.json"
+
+            def publish(date, tw=None, fin=None, scope="full"):
+                markets = {"TW": {"scope": scope}}
+                if tw is not None:
+                    markets["TW"]["archiveAdjustmentBlocks"] = tw
+                universe_path.write_text(json.dumps({"markets": markets}))
+                fin_path.write_text(json.dumps(fin))
+                report = build(folder, now(date))
+                status_path.write_text(json.dumps(report))
+                return report
+
+            first = publish("2026-10-27T15:05:00Z",
+                            archive_blocks({}, "2026-10-27T15:01:00Z"),
+                            {"generatedAt": "2026-10-27T15:01:00Z"})
+            before = first["heldInputs"]
+            self.assertEqual(before["archiveTW"]["count"], 0)
+            self.assertIsNone(before["archiveTW"]["change"])
+            self.assertIsNone(before["archiveUS"])
+            self.assertIsNone(before["financialCurrency"])
+            absent = publish("2026-10-28T15:05:00Z",
+                             archive_blocks({}, "2026-10-28T15:01:00Z"),
+                             {"generatedAt": "2026-10-28T15:01:00Z", "currencyObservations": {}},
+                             scope="legacy")
+            self.assertIsNone(absent["heldInputs"]["archiveTW"])
+            self.assertEqual(absent["heldInputLastValid"]["archiveTW"]["count"], 0)
+            self.assertEqual(absent["heldInputs"]["financialCurrency"]["count"], 0)
+            blocked = archive_blocks({"2330.TW": {"archiveAdjustmentBlocked": True}},
+                                     "2026-10-29T15:01:00Z")
+            fin = {"generatedAt": "2026-10-29T15:01:00Z", "currencyObservations": {
+                "ASML": {"reason": "awaiting a second qualifying observation at least 24h apart"},
+                "ARGX": {"reason": "latest quarterly also has complete income in the active currency"},
+                "CINT": {"reason": "private:secret?url"},
+            }}
+            fresh = publish("2026-10-29T15:05:00Z", blocked, fin)
+            self.assertEqual(fresh["heldInputs"]["archiveTW"]["change"], {
+                "previousObservedAt": "2026-10-27T15:01:00+00:00", "previousCount": 0, "delta": 1,
+            })
+            self.assertEqual(fresh["heldInputs"]["financialCurrency"]["count"], 3)
+            self.assertEqual(fresh["heldInputs"]["financialCurrency"]["reasonCounts"], {
+                "awaiting-confirmation": 1, "conflicting-currency": 1, "verification-required": 1,
+            })
+            self.assertEqual(fresh["heldInputs"]["financialCurrency"]["change"]["delta"], 3)
+            self.assertNotIn("private:secret", json.dumps(fresh))
+            # Rebuilding status against an unchanged source cannot reset the comparison.
+            same = publish("2026-10-29T16:00:00Z", blocked, fin)
+            self.assertEqual(same["heldInputs"], fresh["heldInputs"])
+            # Older or invalid source contents are unavailable, not an observed drop.
+            replay = publish("2026-10-29T16:03:00Z",
+                             archive_blocks({}, "2026-10-26T15:01:00Z"),
+                             {"generatedAt": "2026-10-29T15:01:00Z", "currencyObservations": "invalid"})
+            self.assertIsNone(replay["heldInputs"]["archiveTW"])
+            self.assertIsNone(replay["heldInputs"]["financialCurrency"])
+            self.assertEqual(replay["heldInputLastValid"], fresh["heldInputLastValid"])
 
     def test_workflow_errors_do_not_break_inventory_or_expose_secrets(self):
         def request(path, repository, token):

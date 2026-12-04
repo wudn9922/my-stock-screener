@@ -30,6 +30,45 @@ const timestamp = z
     (value) =>
       /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value)),
   );
+export const HOLD_REASON_LABELS = {
+  "verification-required": "需要進一步驗證",
+  "archive-unusable": "封存交易日不可用",
+  "insufficient-budget": "本輪時間不足",
+  "history-unavailable": "無法取得日 K 歷史",
+  "incomplete-history": "日 K 歷史不完整",
+  "inconsistent-history": "來源或封存證據不一致",
+  "awaiting-confirmation": "等待第二次有效觀測",
+  "invalid-currency": "幣別代碼待確認",
+  "insufficient-history": "財報歷史覆蓋不足",
+  "stale-history": "財報期間落後",
+  "conflicting-currency": "同期間仍有原幣別證據",
+} as const;
+const holdReason = z.enum(Object.keys(HOLD_REASON_LABELS) as (keyof typeof HOLD_REASON_LABELS)[]);
+const holdCount = z.number().int().nonnegative().max(1_000_000);
+const heldInput = z.object({
+  observedAt: timestamp,
+  count: holdCount,
+  reasonCounts: z.partialRecord(holdReason, holdCount),
+  samples: z.array(z.object({
+    symbol: z.string().regex(/^(?:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,6})?|[0-9]{4,6}[A-Z]?\.(?:TW|TWO))$/),
+    reason: holdReason,
+  })).max(5),
+  change: z.object({
+    previousObservedAt: timestamp,
+    previousCount: holdCount,
+    delta: z.number().int(),
+  }).nullable(),
+}).refine(({ observedAt, count, reasonCounts, samples, change }) =>
+  Object.values(reasonCounts).every(n => n > 0) &&
+  Object.values(reasonCounts).reduce((total, n) => total + n, 0) === count &&
+  samples.length === Math.min(count, 5) &&
+  new Set(samples.map(sample => sample.symbol)).size === samples.length &&
+  samples.every(sample => (reasonCounts[sample.reason] ?? 0) >= samples.filter(s => s.reason === sample.reason).length) &&
+  (change === null || (change.delta === count - change.previousCount &&
+    Date.parse(change.previousObservedAt) < Date.parse(observedAt))),
+);
+const optionalHeldInput = heldInput.nullable().optional().catch(null);
+
 const schema = z.object({
   version: z.literal(1),
   generatedAt: timestamp,
@@ -77,6 +116,11 @@ const schema = z.object({
       }),
     )
     .max(30),
+  heldInputs: z.object({
+    archiveTW: optionalHeldInput,
+    archiveUS: optionalHeldInput,
+    financialCurrency: optionalHeldInput,
+  }).optional().catch(undefined),
 });
 export type DataStatus = z.infer<typeof schema>;
 export type DataSourceStatus = DataStatus["sources"][number];

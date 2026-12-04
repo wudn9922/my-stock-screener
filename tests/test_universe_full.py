@@ -938,6 +938,33 @@ class EndToEndTest(unittest.TestCase):
                          {"samples": len(TW_SYMBOLS), "closeOff": 0, "volumeRatioMedian": 2.0})
         self.assertTrue(any('"sameDayCheck"' in line for line in logs))
 
+    def test_archive_block_metadata_is_market_scoped_and_preserved_by_daily_writer(self):
+        self.complete_cache(world())
+        archive = os.path.join(self.tmp.name, "archive")
+        manifest = {"version": 3, "markets": {"tw": {}, "us": {}}}
+        uc.write_json(os.path.join(archive, "manifest.json"), manifest)
+        cache_state = uc.load_state(self.cache)
+        cache_state["symbols"]["2330.TW"].update(archiveAdjustmentBlocked=True, failReason="private-original")
+        cache_state["symbols"]["AAPL"].update(archiveAdjustmentBlocked=True,
+                                               archiveAdjustmentBlockReason="incomplete-history")
+        cache_state["symbols"]["DELISTED"] = {"archiveAdjustmentBlocked": True}
+        uc.save_state(self.cache, cache_state)
+        args = bu.parse_args(["--offline", "--archive-dir", archive, "--cache-dir", self.cache,
+                              "--report-dir", self.report])
+        code, _ = bu.run(args, now=NOW, log=lambda *a: None)
+        self.assertEqual(code, 0)
+        document = self.universe()
+        parts = {market: data["archiveAdjustmentBlocks"] for market, data in document["markets"].items()}
+        self.assertEqual(parts["TW"]["samples"], [{"symbol": "2330.TW", "reason": "verification-required"}])
+        self.assertEqual(parts["US"]["samples"], [{"symbol": "AAPL", "reason": "incomplete-history"}])
+        self.assertEqual([parts[market]["count"] for market in ("TW", "US")], [1, 1])
+        self.assertNotIn("private-original", json.dumps(document))
+        self.assertNotIn("DELISTED", json.dumps(document))
+        daily = report_metrics.build_universe_payload({}, report_date="2026-10-13")
+        combined, kept = report_metrics.keep_fresh_full_markets(daily, document, today="2026-10-13")
+        self.assertCountEqual(kept, ["TW", "US"])
+        self.assertEqual(combined["markets"]["US"]["archiveAdjustmentBlocks"], parts["US"])
+
     def test_unchanged_output_is_not_rewritten(self):
         data = world()
         self.complete_cache(data)
