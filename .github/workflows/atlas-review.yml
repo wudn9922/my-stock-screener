@@ -157,16 +157,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:
-      - &checkout-atlas
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - &restore-atlas-inputs
-        name: Restore generated inputs for PR readers after cutover
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Restore generated inputs for PR readers after cutover
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
           GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
         run: python scripts/generated_branch.py restore
-      - &overlay-atlas-inputs
-        name: Overlay world snapshots changed by this PR
+      - name: Overlay world snapshots changed by this PR
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -181,8 +178,7 @@ jobs:
           if ! git diff --quiet "$PR_BASE_SHA" HEAD -- docs/report/research/world-assets.json; then
             git restore --source=HEAD -- docs/report/research/world-assets.json docs/report/research/candles data/world
           fi
-      - &setup-atlas-node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
@@ -199,8 +195,7 @@ jobs:
             python atlas/tests/fixtures/world-records/resolve.py "$records"
             if [[ -d "$records" ]]; then echo "ATLAS_WORLD_RECORDS_DIR=$records" >> "$GITHUB_ENV"; fi
           fi
-      - &install-atlas-deps
-        name: Install dependencies
+      - name: Install dependencies
         working-directory: atlas
         run: npm ci
       - name: Unit tests, lint and build
@@ -220,16 +215,14 @@ jobs:
             atlas/dist-pages
             docs/report/research/
           retention-days: 7
-      - &install-atlas-browsers
-        name: Install browsers
+      - name: Install browsers
         working-directory: atlas
         timeout-minutes: 20
         env:
           # The runner's Azure HTTP mirror stalled here before; start on the official HTTPS archive.
           PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
         run: bash ../.github/scripts/install-playwright.sh chromium webkit
-      - &stage-atlas-warning
-        name: Stage read-only warning calculation for the first PR preview
+      - name: Stage read-only warning calculation for the first PR preview
         run: |
           # No production publisher has this new report before the first merge.
           # This is a real 126-session slice from the read-only full-cache trial,
@@ -317,13 +310,50 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
-      - *checkout-atlas
-      - *restore-atlas-inputs
-      - *overlay-atlas-inputs
-      - *setup-atlas-node
-      - *install-atlas-deps
-      - *install-atlas-browsers
-      - *stage-atlas-warning
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Restore generated inputs for PR readers after cutover
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        env:
+          GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
+        run: python scripts/generated_branch.py restore
+      - name: Overlay world snapshots changed by this PR
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+          git diff --name-only --diff-filter=AM -z "$PR_BASE_SHA" HEAD -- docs/report/research docs/report/financials docs/report/fundamentals docs/report/universe.json docs/report/growth.json docs/report/kline-corrections.json data |
+            xargs -0 -r git restore --source=HEAD --
+          # The index hashes every member of its candle bundle. Restore that complete
+          # bundle when this PR changes it, including members unchanged since main.
+          # A pre-candle generated snapshot otherwise deletes those dependencies.
+          if ! git diff --quiet "$PR_BASE_SHA" HEAD -- docs/report/research/world-assets.json; then
+            git restore --source=HEAD -- docs/report/research/world-assets.json docs/report/research/candles data/world
+          fi
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - name: Install dependencies
+        working-directory: atlas
+        run: npm ci
+      - name: Install browsers
+        working-directory: atlas
+        timeout-minutes: 20
+        env:
+          # The runner's Azure HTTP mirror stalled here before; start on the official HTTPS archive.
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh chromium webkit
+      - name: Stage read-only warning calculation for the first PR preview
+        run: |
+          # No production publisher has this new report before the first merge.
+          # This is a real 126-session slice from the read-only full-cache trial,
+          # not synthetic data or a runtime fallback. Never replace an existing file.
+          if [ ! -f docs/report/market-warnings.json ]; then
+            cp atlas/tests/fixtures/market-warnings.real.json docs/report/market-warnings.json
+          fi
       - name: Desktop, phone and WebKit regressions
         working-directory: atlas
         # The site config starts serve.mjs, which builds a fresh Vite bundle on each runner.
