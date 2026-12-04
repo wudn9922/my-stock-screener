@@ -36,25 +36,38 @@ describe("compact research Pages transport", () => {
     ).toEqual({ symbol: "AAPL", name: "台積電", close: null });
     expect(fetch.mock.calls[1]![1].headers.Range).toBe(`bytes=2-${size + 1}`);
   });
-  it("accepts HTTP 200 from a server without range support", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce(new Response(JSON.stringify(index)))
-        .mockResolvedValueOnce(new Response(JSON.stringify([record]))),
-    );
-    expect((await fetchResearch("volume/AAPL", schema)).symbol).toBe("AAPL");
-  });
-  it("cancels a full-market fallback for an automatic chart read", async () => {
-    const entireMarket = new Response(JSON.stringify([record]));
-    const cancel = vi.spyOn(entireMarket.body!, "cancel");
-    vi.stubGlobal("fetch", vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(index)))
-      .mockResolvedValueOnce(entireMarket));
-    await expect(fetchMarketRecord("volume", "AAPL", path => path, undefined, true))
-      .rejects.toThrow("單檔股票");
+  it.each(["volume", "institutions"] as const)("cancels an ignored Range for %s without reading or retrying", async (module) => {
+    const symbol = module === "volume" ? "AAPL" : "2330.TW";
+    const market = module === "volume" ? "US" : "TW";
+    const testIndex = {
+      ...index, storage: {
+        ...index.storage, markets: {
+          [market]: { ...index.storage.markets.US, path: `${module}/${market}.json`, records: { [symbol]: [2, size, 0] } },
+        },
+      },
+    };
+    const cancel = vi.fn(() => new Promise<void>(() => { /* Server may not finish canceling. */ }));
+    const entireMarket = new Response(new ReadableStream({ cancel }), {
+      headers: { "Content-Length": "45000000" },
+    });
+    const read = vi.spyOn(entireMarket, "arrayBuffer");
+    const consumeJson = vi.spyOn(entireMarket, "json");
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(testIndex))).mockResolvedValueOnce(entireMarket);
+    vi.stubGlobal("fetch", fetch);
+    await expect(fetchResearch(`${module}/${symbol}`, schema, undefined, symbol)).rejects.toThrow("單檔股票");
     expect(cancel).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    expect(consumeJson).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it("preserves missing-data errors and also releases their bodies", async () => {
+    const missing = new Response("not found", { status: 404 });
+    const cancel = vi.spyOn(missing.body!, "cancel");
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(index))).mockResolvedValueOnce(missing);
+    vi.stubGlobal("fetch", fetch);
+    await expect(fetchMarketRecord("volume", "AAPL", path => path)).rejects.toThrow("尚未收錄");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
   it("reloads an index once if a deployment invalidates offsets", async () => {
     const fetch = vi
