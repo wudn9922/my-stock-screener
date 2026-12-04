@@ -63,6 +63,9 @@ class ResearchRecollectionTests(unittest.TestCase):
         self.assertEqual(retry["default"], "none")
         self.assertNotIn("pull_request", wf["on"])
         jobs = wf["jobs"]
+        for job in ("institutional", "refresh"):
+            checkout = next(step for step in jobs[job]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+            self.assertEqual(checkout["with"]["ref"], jobs["publish"]["env"]["SOURCE_SHA"])
         with TemporaryDirectory() as directory:
             output = Path(directory) / "output"
             def plan(schedule, window):
