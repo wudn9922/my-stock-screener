@@ -270,34 +270,6 @@ def evaluate(stamp, symbol, dates, through, bars, benchmark):
     return result
 
 
-def summarize(records):
-    total = len(records)
-    horizons = {}
-    for n in HORIZONS:
-        pairs = [r[n] for r in records if n in r]
-        values = [p[0] for p in pairs]
-        benchmarks = [p[1] for p in pairs]
-        count = len(values)
-        horizons[str(n)] = {"mature": count, "pending": total - count,
-                            "mean": statistics.mean(values) if count else None,
-                            "median": statistics.median(values) if count else None,
-                            "winRate": 100 * sum(v > 0 for v in values) / count if count >= MIN_SAMPLE else None,
-                            "benchmarkMean": statistics.mean(benchmarks) if count else None,
-                            "insufficient": count < MIN_SAMPLE}
-    complete = [r for r in records if 20 in r]
-    return {"samples": total, "horizons": horizons,
-            "mfe": statistics.mean(r["mfe"] for r in complete) if complete else None,
-            "mae": statistics.mean(r["mae"] for r in complete) if complete else None}
-
-
-def months_before(value, months):
-    # Calendar-month rolling cohort, not a fixed number of trading days.
-    from calendar import monthrange
-    number = value.year * 12 + value.month - 1 - months
-    year, month = divmod(number, 12)
-    return date(year, month + 1, min(value.day, monthrange(year, month + 1)[1]))
-
-
 def check_availability(market, kind, results):
     """Keep retired history visible without pooling its defects into an active cohort."""
     evaluated = len(results)
@@ -329,6 +301,34 @@ def check_availability(market, kind, results):
     if zero_warn:
         print(f"::warning::{LABEL}: {detail} (zero-volume-only signals over "
               f"{ZERO_VOLUME_WARN_SHARE:.0%}, within the {MAX_ZERO_VOLUME_SHARE:.0%} limit; left out of outcomes)")
+
+
+def summarize(records):
+    total = len(records)
+    horizons = {}
+    for n in HORIZONS:
+        pairs = [r[n] for r in records if n in r]
+        values = [p[0] for p in pairs]
+        benchmarks = [p[1] for p in pairs]
+        count = len(values)
+        horizons[str(n)] = {"mature": count, "pending": total - count,
+                            "mean": statistics.mean(values) if count else None,
+                            "median": statistics.median(values) if count else None,
+                            "winRate": 100 * sum(v > 0 for v in values) / count if count >= MIN_SAMPLE else None,
+                            "benchmarkMean": statistics.mean(benchmarks) if count else None,
+                            "insufficient": count < MIN_SAMPLE}
+    complete = [r for r in records if 20 in r]
+    return {"samples": total, "horizons": horizons,
+            "mfe": statistics.mean(r["mfe"] for r in complete) if complete else None,
+            "mae": statistics.mean(r["mae"] for r in complete) if complete else None}
+
+
+def months_before(value, months):
+    # Calendar-month rolling cohort, not a fixed number of trading days.
+    from calendar import monthrange
+    number = value.year * 12 + value.month - 1 - months
+    year, month = divmod(number, 12)
+    return date(year, month + 1, min(value.day, monthrange(year, month + 1)[1]))
 
 
 def build(root, archive):
