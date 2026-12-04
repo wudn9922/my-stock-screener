@@ -193,7 +193,7 @@ class WarrantTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.write_documents(target, {})
             self.assertEqual(json.loads((target / "2454.TW.json").read_text()), docs["2454.TW"])
-            w.write_documents(target, {"3526.TWO": {"version": 1, "underlying": "3526.TWO", "asOf": AS_OF, "warrants": []}})
+            w.write_documents(target, {"3526.TWO": {"version": 1, "underlying": "3526.TWO", "asOf": AS_OF, "warrants": []}}, retired={"2454.TW"})
             self.assertEqual([p.name for p in target.iterdir()], ["3526.TWO.json"])
 
     def test_rejects_oversized_upstream_body(self):
@@ -228,6 +228,42 @@ class WarrantTests(unittest.TestCase):
             w.publish_documents(target, good, AS_OF, SESSION)
             self.assertEqual({p.stem for p in target.iterdir()}, set(good))
             self.assertEqual(len(json.loads((target / "2454.TW.json").read_text())["warrants"]), 17)
+
+    def test_retirement_does_not_discard_an_entire_underlying_despite_market_guard_pass(self):
+        from scripts.output_guard import OutputRejected
+        def doc(symbol, market, codes, expiry="2027-04-07"):
+            return {"version": 1, "underlying": symbol, "asOf": AS_OF,
+                    "warrants": [{"market": market, "code": c, "expiryDate": expiry} for c in codes]}
+        active = {s: doc(s, market, [f"{i:06d}" for i in range(20)])
+                  for s, market in (("2454.TW", "TWSE"), ("3526.TWO", "TPEx"))}
+        old = {**active,
+               "2330.TW": doc("2330.TW", "TWSE", ["999993"]),  # missing but unexpired
+               "0050.TW": doc("0050.TW", "TWSE", ["999994"], "2026-11-25"),
+               "0056.TW": doc("0056.TW", "TWSE", ["999995"]),  # remapped below
+               "00878.TW": doc("00878.TW", "TWSE", ["999991", "999992"])}  # partly remapped
+        with TemporaryDirectory() as temp:
+            target = Path(temp) / "warrants"
+            w.write_documents(target, old)
+            (target / "foreign.json").write_text("unowned artifact")
+            private = Path(temp) / "outside.json"
+            private.write_text("outside owner")
+            (target / "006208.TW.json").symlink_to(private)
+            before = {p.name: p.read_bytes() for p in target.iterdir()}
+            with self.assertRaises(OutputRejected):
+                w.publish_documents(target, active, {"TWSE": AS_OF["TWSE"]}, SESSION)
+            with self.assertRaises(OutputRejected):
+                w.publish_documents(target, {}, AS_OF, SESSION)
+            self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, before)
+            current = {**active, "00679B.TW": doc("00679B.TW", "TWSE", ["999995", "999992"])}
+            self.assertEqual(w.publish_documents(target, current, AS_OF, SESSION), {"0050.TW", "0056.TW"})
+            self.assertEqual((target / "2330.TW.json").read_bytes(), before["2330.TW.json"])
+            self.assertEqual((target / "foreign.json").read_bytes(), before["foreign.json"])
+            self.assertTrue((target / "006208.TW.json").is_symlink())
+            self.assertEqual(private.read_text(), "outside owner")
+            remaining = json.loads((target / "00878.TW.json").read_text())
+            self.assertEqual(remaining, doc("00878.TW", "TWSE", ["999991"]))
+            self.assertEqual(w.publish_documents(target, current, AS_OF, SESSION), set())
+            self.assertEqual(json.loads((target / "00878.TW.json").read_text()), remaining)
 
     def test_unmapped_counts_warrants_not_names(self):
         from dataclasses import replace
