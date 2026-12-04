@@ -36,7 +36,7 @@ test('market chart paints configured long MAs and volume, zooms independently an
   // Both periods exceed the 130-bar initial viewport; rendering either requires
   // calculating with source history before that viewport.
   market.indices[0]!.maList = [200, 250];
-  await mockSite(page, { report });
+  await mockSite(page, { report, loopbackMarketChart: true });
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('./?page=markets&market=tw');
@@ -70,7 +70,7 @@ test('an unconfigured market chart has volume and the display-only default MA20,
   const report = buildReport(3);
   const market = (report.markets as { key: string; indices: { maList: number[] }[] }[]).find(entry => entry.key === 'tw')!;
   market.indices[0]!.maList = [];
-  await mockSite(page, { report, failingSymbols: ['^TWOII'] });
+  await mockSite(page, { report, failingSymbols: ['^TWOII'], loopbackMarketChart: true });
   await page.goto('./?page=markets&market=tw');
   const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
   const chart = card.locator('.mini-chart');

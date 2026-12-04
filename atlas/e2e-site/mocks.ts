@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Page, Route } from '@playwright/test';
+import { loopbackMarketChartPath, mockMarketChartEndpoint, useLoopbackMarketChart } from './market-chart-fixture';
 
 /**
  * Test doubles for the screener site: the daily report (Python sample + a long scan list), the symbol
@@ -164,6 +165,8 @@ export interface MockOptions {
   universe?: Json;
   /** Rows for the public user-settings `index.list` read (index_configs MAs); unset answers 503. */
   indexMas?: Json[];
+  /** Keep synthetic Yahoo chart and quote GETs local in specs that trigger WebKit TLS speculation. */
+  loopbackMarketChart?: boolean;
 }
 
 /** Screener fixtures (synthetic): full-market universe, report/growth.json and valuation/us-growth.json. */
@@ -218,7 +221,13 @@ export async function mockSite(page: Page, options: MockOptions = {}) {
       route.fulfill({ status: 200, contentType: 'application/json', body }),
     );
   }
-  await page.route('https://edge.test/functions/v1/market-chart**', (route) => {
+  if (options.loopbackMarketChart) await useLoopbackMarketChart(page);
+  const chartRoute = options.loopbackMarketChart
+    ? (url: URL) => url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+      && url.pathname === loopbackMarketChartPath
+    : mockMarketChartEndpoint + '**';
+  await page.route(chartRoute, (route) => {
+    if (options.loopbackMarketChart && route.request().method() !== 'GET') return route.fallback();
     const url = new URL(route.request().url());
     // The once-a-minute live refresh (?quotes=) changes nothing unless a test asks for it.
     if (url.searchParams.has('quotes')) return json(route, NO_LIVE_QUOTES);

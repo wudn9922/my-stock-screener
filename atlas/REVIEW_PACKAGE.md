@@ -1,3 +1,6 @@
+## WebKit chart fixtures
+Use loopback for two named test fixtures; keep external-request enforcement and all product assertions.
+
 ## 美股選股隔離指標異常
 先用現有配額查證拆股，無證據的衍生指標留空、排除排序並記數。
 
