@@ -25,6 +25,7 @@ from scripts import kline_journal
 
 from scripts.kline_instruments import SHANGHAI_INDEX, shanghai_session_done
 from scripts.kline_journal import dump_journal, fact, prune_main_journal
+from scripts import tw_archive_split_basis as tw_split_basis
 from scripts.kline_journal import merge_logs  # noqa: F401 - documented public compatibility export
 
 ROOT = Path(__file__).resolve().parent
@@ -105,6 +106,7 @@ def write_log(path, data):
     """Every main-journal writer: retention/dedup (kline_journal) and the line-per-event format."""
     _atomic(path, dump_journal(prune_main_journal(data)))
     _load_log.cache_clear()
+    _tw_price_factors.cache_clear()
 
 
 @contextmanager
@@ -204,6 +206,33 @@ def usable_frame(frame, symbol=None, log_path=None):
         mask &= ~pd.Index(frame.index).map(lambda d: str(d)[:10]).isin(excluded)
         frame.attrs["symbol"] = symbol
     return frame.loc[mask]
+
+
+@lru_cache(maxsize=8)
+def _tw_price_factors(path, mtime):
+    return tw_split_basis.factors_of(_load_log(path, mtime))
+
+
+def tw_price_factors(path=None):
+    path = Path(path or LOG_PATH)
+    return _tw_price_factors(str(path), path.stat().st_mtime_ns if path.exists() else None)
+
+
+def tw_adjusted_analysis(frame, symbol, path=None):
+    """Analysis-only OHLCV view; raw overlap checks and archive writers never call it."""
+    if (not tw_split_basis.SYMBOL.fullmatch(symbol) or frame is None or frame.empty
+            or not set(FIELDS).issubset(frame.columns)):
+        return frame
+    factors = tw_price_factors(path).get(symbol)
+    if not factors:
+        return frame
+    raw = [(str(day)[:10], *values) for day, *values in frame[FIELDS].itertuples(name=None)]
+    adjusted = tw_split_basis.apply_rows(raw, factors)
+    if adjusted is raw:
+        return frame
+    result = frame.copy()
+    result[FIELDS] = [list(row[1:]) for row in adjusted]
+    return result
 
 
 def read_csv(path, **kwargs):
