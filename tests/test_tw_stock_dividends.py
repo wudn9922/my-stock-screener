@@ -7,7 +7,10 @@ import sys
 import tempfile
 import unittest
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "atlas", "scripts"))
@@ -106,9 +109,84 @@ class Builder(unittest.TestCase):
             self.assertEqual(block["source"], div.SOURCE)
             self.assertEqual(block["checked"], "2026-11-20")
             self.assertEqual([e["perShare"] for e in block["events"]], [1.0, 2.0])
-            # fresh: nothing to fetch the next day
-            self.assertFalse(builder.due(written, date(2026, 11, 21)))
+            # The source was missing cash columns; stock events remain usable, and cash is still due.
+            self.assertNotIn("cashEvents", block)
+            self.assertTrue(builder.due(written, date(2026, 11, 21)))
             self.assertTrue(builder.due(written, date(2026, 12, 31)))
+
+    def test_cash_coverage_is_due_only_when_missing_or_aged(self):
+        today = date(2026, 12, 4)
+        fresh = {"checked": "2026-12-03", "events": []}
+        self.assertTrue(builder.due({"stockDividends": fresh}, today))
+        self.assertTrue(builder.due({"stockDividends": {**fresh, "cashEvents": None}}, today))
+        self.assertFalse(builder.due({"stockDividends": {**fresh, "cashEvents": []}}, today))
+        self.assertFalse(builder.due({"stockDividends": {**fresh, "cashEvents": [{"perShare": 3.5}]}}, today))
+        self.assertTrue(builder.due({"stockDividends": {**fresh, "cashEvents": [], "checked": "2026-11-04"}}, today))
+        for block in ("capitalReductions", "twSplits"):
+            self.assertFalse(builder.due({block: fresh}, today, block))
+
+    def test_bounded_cash_batch_keeps_normal_refreshes_and_request_limit(self):
+        today = date(2026, 12, 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "financials"
+            out.mkdir()
+            incomplete = {**ROWS[0], "stock_id": "2001"}
+            declared = {"stock_id": "2003", "year": "115", "CashExDividendTradingDate": "2026-12-15",
+                        "CashEarningsDistribution": 2.5, "CashStatutorySurplus": 1}
+            requested = []
+            test = self
+
+            class Http:
+                def get(self, url, headers):
+                    query = parse_qs(urlparse(url).query)
+                    test.assertEqual(query["dataset"], [div.DATASET])
+                    code = query["data_id"][0]
+                    requested.append(code)
+                    rows = {"2001": [incomplete], "2003": [declared]}.get(code, [])
+                    return 200, json.dumps({"msg": "success", "status": 200, "data": rows}).encode()
+            today_block = div.block([], today.isoformat())
+            for code, checked, has_cash in (("2001", "2026-12-01", False),
+                                           ("2002", "2026-12-02", False),
+                                           ("2003", "2026-12-03", False),
+                                           ("2004", "2026-12-03", True),
+                                           ("2005", "2026-11-03", True),
+                                           ("2006", "2026-12-03", False)):
+                block = div.block([], checked)
+                if has_cash:
+                    block["cashEvents"] = []
+                (out / f"{code}.TW.json").write_text(json.dumps({
+                    **document(), "symbol": f"{code}.TW", "stockDividends": block,
+                    "capitalReductions": today_block, "twSplits": today_block,
+                }))
+
+            def read(code):
+                return json.loads((out / f"{code}.TW.json").read_text())
+
+            def run(limit, budget=60):
+                args = SimpleNamespace(report_dir=tmp, out_dir=out, budget=budget, limit=limit, tickers=None)
+                self.assertEqual(builder.run(args, http=Http(), sleep=lambda *_: None,
+                                             log=lambda *_: None, today=today), 0)
+
+            with patch.object(builder, "MAX_CASH_BACKFILL_PER_RUN", 2):
+                run(None)
+                self.assertEqual(requested, ["2005", "2001", "2002"])  # normal, then oldest extra 2
+                self.assertNotIn("cashEvents", read("2001")["stockDividends"])
+                self.assertEqual(read("2002")["stockDividends"]["cashEvents"], [])  # explicit no-data success
+                self.assertNotIn("cashEvents", read("2003")["stockDividends"])
+                self.assertEqual(read("2004")["stockDividends"]["checked"], "2026-12-03")
+                self.assertEqual(read("2005")["stockDividends"]["checked"], today.isoformat())
+
+                run(None, budget=1)
+                self.assertEqual(requested, ["2005", "2001", "2002"])  # no supplemental slot left
+                run(1)
+                self.assertEqual(requested, ["2005", "2001", "2002", "2003"])
+                self.assertEqual(read("2003")["stockDividends"]["cashEvents"],
+                                 [{"exDate": "2026-12-15", "perShare": 3.5, "year": "115"}])
+                self.assertEqual(read("2003")["annual"], document()["annual"])
+                self.assertNotIn("cashEvents", read("2006")["stockDividends"])  # request limit, not cap
+                run(None)
+                self.assertEqual(requested, ["2005", "2001", "2002", "2003", "2006"])
+                self.assertNotIn("cashEvents", read("2001")["stockDividends"])  # no same-day refetch
 
     def test_growth_compares_restated_eps(self):
         doc = document()

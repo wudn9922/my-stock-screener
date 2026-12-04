@@ -1,3 +1,6 @@
+## 台股現金股利補齊
+缺 cashEvents 提前到期；正常更新優先，新增請求受原配額、間隔與時間限制。
+
 ## Atlas 瀏覽器測試禁止正式網路請求
 所有 Playwright 入口預設阻擋未 mock 的外部流量，報告只含主機、路徑；Chromium / iPhone WebKit 驗證。
 

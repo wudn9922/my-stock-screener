@@ -187,7 +187,7 @@ class Builder(unittest.TestCase):
         for code in ("5904.TWO", "8070.TW"):
             with open(os.path.join(self.out, code + ".json"), "w", encoding="utf-8") as file:
                 json.dump(poya() | {"capitalReductions": {"checked": "2026-11-22", "events": []},
-                                    "stockDividends": {"checked": "2026-11-22", "events": []}}, file)
+                                    "stockDividends": {"checked": "2026-11-22", "events": [], "cashEvents": []}}, file)
 
     def run_builder(self, answer):
         """answer(dataset, data_id) → (status, rows); returns the requested URLs."""
