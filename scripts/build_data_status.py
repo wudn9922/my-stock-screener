@@ -15,6 +15,11 @@ from urllib.request import Request, urlopen
 
 import exchange_calendars as xcals
 
+if __package__:
+    from . import market_holds
+else:
+    import market_holds
+
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "late", "stale", "missing")
 
@@ -295,6 +300,31 @@ def workflow_status(repository, token, request=github_json):
     return rows
 
 
+def held_inputs(universe, report_dir, now):
+    def read(relative):
+        try:
+            return json.loads((report_dir / relative).read_text())
+        except (OSError, ValueError):
+            return None
+
+    markets = universe.get("markets") if isinstance(universe, dict) else None
+    observations = {}
+    for market in ("TW", "US"):
+        entry = markets.get(market) if isinstance(markets, dict) else None
+        part = entry.get("archiveAdjustmentBlocks") if isinstance(entry, dict) and entry.get("scope") == "full" else None
+        observations["archive" + market] = market_holds.archive_observation(part, now)
+    observations["financialCurrency"] = market_holds.currency_observation(read("financials/index.json"), now)
+    previous = read("data-status.json")
+    last_valid = previous.get("heldInputLastValid") if isinstance(previous, dict) and previous.get("version") == 1 else None
+    diagnostics, checkpoints = {}, {}
+    for key, current in observations.items():
+        before = last_valid.get(key) if isinstance(last_valid, dict) else None
+        diagnostics[key], checkpoint = market_holds.compare_observation(current, before, now)
+        if checkpoint is not None:
+            checkpoints[key] = checkpoint
+    return diagnostics, checkpoints
+
+
 def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_error=None, workflows=()):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -311,7 +341,10 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
                     loaded[source.path] = (None, f"檔案無法讀取 {source.path}（{type(exc).__name__}）")
             doc, error = loaded[source.path]
         sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error))
-    return {"version": 1, "generatedAt": now.isoformat(), "summary": {state: sum(row["status"] == state for row in sources) for state in STATES}, "sources": sources, "workflows": list(workflows)}
+    result = {"version": 1, "generatedAt": now.isoformat(), "summary": {state: sum(row["status"] == state for row in sources) for state in STATES}, "sources": sources, "workflows": list(workflows)}
+    universe = loaded.get("universe.json", (None, None))[0]
+    result["heldInputs"], result["heldInputLastValid"] = held_inputs(universe, Path(root) / "docs/report", now)
+    return result
 
 
 def main():

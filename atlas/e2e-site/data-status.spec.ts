@@ -235,3 +235,46 @@ test("chip status rows show independent dates, retained data and weekly age; old
   }
   expect(requested.some(url => /\/report\/tw-chips\.json/.test(url))).toBe(false);
 });
+
+
+test("quality holds show safe reasons and change versus the last valid snapshot, never missing as zero", async ({ page }) => {
+  await mockSite(page);
+  const requested: string[] = [];
+  page.on("request", request => requested.push(request.url()));
+  const observedAt = "2026-10-28T10:00:00Z";
+  let showHolds = true;
+  await page.route("**/report/data-status.json", route => route.fulfill({
+    json: {
+      ...payload,
+      sources: sources.map(source => ({ ...source, status: "ok" })),
+      ...(showHolds ? { heldInputs: {
+        archiveTW: {
+          observedAt, count: 2, reasonCounts: { "incomplete-history": 2 },
+          samples: [
+            { symbol: "2330.TW", reason: "incomplete-history", failReason: "private detail" },
+            { symbol: "2317.TW", reason: "incomplete-history" },
+          ],
+          change: { previousObservedAt: "2026-10-27T10:00:00Z", previousCount: 1, delta: 1 },
+        },
+        archiveUS: { observedAt, count: 0, reasonCounts: {}, samples: [], change: null },
+        financialCurrency: null,
+      } } : {}),
+    },
+  }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const holds = page.getByRole("region", { name: "品質檢查暫停項目" });
+  const row = (name: string) => holds.getByRole("listitem").filter({ has: page.getByRole("heading", { name, exact: true }) });
+  const tw = row("台股 K 線封存調整暫停");
+  await expect(tw).toContainText("2 檔");
+  await expect(tw).toContainText("較上次有效快照增加 1 檔");
+  await expect(tw).toContainText("2330.TW（日 K 歷史不完整）");
+  await expect(tw).not.toContainText("private detail");
+  await expect(row("美股 K 線封存調整暫停")).toContainText("0 檔");
+  await expect(row("美股財報幣別變更待確認或保留")).toContainText("未提供");
+  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  showHolds = false;
+  await page.getByRole("button", { name: "重新載入狀態" }).click();
+  await expect(holds.getByText("未提供", { exact: true })).toHaveCount(3);
+  expect(requested.some(url => /\/report\/(universe\.json|financials\/index\.json)/.test(url))).toBe(false);
+});

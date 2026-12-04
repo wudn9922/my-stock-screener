@@ -96,6 +96,32 @@ describe("data status contract", () => {
       expect(legacy.data.sources[0].ageCalendarDays).toBeUndefined();
     }
   });
+  it("distinguishes observed zero, unavailable and unsafe optional holds", () => {
+    const zero = { count: 0, observedAt: "2026-10-28T08:00:00Z", reasonCounts: {}, samples: [], change: null };
+    const valid = {
+      ...zero, count: 1, reasonCounts: { "awaiting-confirmation": 1 },
+      samples: [{ symbol: "ASML", reason: "awaiting-confirmation" }],
+      change: { previousCount: 0, delta: 1, previousObservedAt: "2026-10-27T08:00:00Z" },
+    };
+    const legacy = parseDataStatus(statusFixture);
+    expect(legacy).toMatchObject({ status: "ok" });
+    if (legacy.status === "ok") expect(legacy.data.heldInputs).toBeUndefined();
+    for (const broken of [
+      { ...valid, reasonCounts: { "private-full-url": 1 } },
+      { ...valid, samples: [{ symbol: "https://secret", reason: "awaiting-confirmation" }] },
+      { ...valid, change: { ...valid.change, delta: 5 } },
+      { ...valid, count: 2 },
+    ]) {
+      const parsed = parseDataStatus({
+        ...statusFixture, heldInputs: { archiveTW: zero, archiveUS: broken, financialCurrency: valid },
+      });
+      expect(parsed.status).toBe("ok");
+      if (parsed.status === "ok") {
+        expect(parsed.data.heldInputs).toEqual({ archiveTW: zero, archiveUS: null, financialCurrency: valid });
+        expect(JSON.stringify(parsed.data)).not.toMatch(/private-full-url|https:\/\/secret/);
+      }
+    }
+  });
   it("rejects malformed dates, duplicate ids, unsafe links and unknown state", () => {
     for (const patch of [
       { status: "good" },
