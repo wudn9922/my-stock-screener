@@ -2,9 +2,9 @@
 FinMind Taiwan history: atlas/scripts/build_fundamentals_tw_finmind.py (TaiwanStockFinancialStatements →
 docs/report/fundamentals/tw-finmind.json) and its quarters / YoY for growth.json (src "finmind").
 
-Offline: the FinMind answers are synthetic fixtures in tests/fixtures/fundamentals/finmind_*.json written in
-the documented long-table layout (date / stock_id / type / value / origin_name); the mode tests publish one
-synthetic truth as single quarters, as year-to-date figures and as "Q1-Q3 single, Q4 full year".
+Offline: the fetch tests use synthetic FinMind answers in the documented long-table layout (date, stock_id,
+type, value, origin_name); the mode tests publish one synthetic truth as single quarters, year-to-date,
+and "Q1-Q3 single, Q4 full year". The 4438 regression uses both published Atlas caches.
 Run: python3 -m unittest discover -s tests
 """
 import json
@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
@@ -229,6 +230,65 @@ class ModeTest(unittest.TestCase):
         truths, store = market("quarter")
         store["data"]["9999"] = store_of({"9999": publish(truths["1100"], "ytd")})["data"]["9999"]
         self.assertEqual(fm.contradicting(store["data"], "quarter"), {"9999"})
+
+
+class SeasonalQuarterBasisTest(unittest.TestCase):
+    def setUp(self):
+        path = Path(__file__).parent / "fixtures/fundamentals/finmind_4438_revenue_basis.json"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        self.date = date(2026, 12, 4)
+        self.truths, self.store = market("quarter")
+        self.store["data"]["4438"] = fixture["finmind"]
+        normal = official_of(self.truths)
+        self.official = tw.load_store(normal)
+        self.official["data"]["4438"] = fixture["mops"]
+
+    def candidates(self):
+        logs = []
+        result, info = fm.growth_candidates(
+            fm.dump_store(self.store), {"4438": "4438.TW", "1100": "1100.TW"}, self.date,
+            tw.dump_store(self.official, tw.target_seasons(self.date)), log=logs.append,
+        )
+        return result, info, logs
+
+    def test_genuinely_seasonal_quarters_can_be_confirmed(self):
+        self.assertEqual(fm.contradicting(self.store["data"], "quarter"), {"4438"})
+        result, info, logs = self.candidates()
+        self.assertEqual(info["quarterBasisConfirmed"], ["4438"])
+        self.assertEqual(info["excluded"], 0)
+        self.assertNotIn("::warning::", "\n".join(logs))
+        _, quarters, years = result["4438.TW"]
+        self.assertEqual((quarters["end"], quarters["rev"][0]), ("2026-09-30", 1.9))
+        self.assertEqual((years["end"], years["rev"][0]), ("2025-12-31", 17.9))
+
+    def assert_excluded(self, reason):
+        result, info, logs = self.candidates()
+        self.assertIn("1100.TW", result)
+        self.assertNotIn("4438.TW", result)
+        self.assertEqual(info["exclusionReasons"], {"4438": reason})
+        self.assertIn(reason, "\n".join(logs))
+
+    def test_truly_cumulative_published_data_stays_excluded(self):
+        row = self.store["data"]["4438"]
+        for year, entries in fm.by_year(row).items():
+            _, totals = fm.field_views(entries, 0, "quarter")
+            for quarter, amount in totals.items():
+                row[tw.season_key(year, quarter)][0] = amount
+        self.assert_excluded("official-ytd-mismatch")
+
+    def test_quarter_shape_alone_cannot_override_the_verdict(self):
+        # Q1 cannot distinguish the basis; provisional/bad-kind interim rows cannot establish it.
+        for key, row in self.official["data"]["4438"].items():
+            if key.endswith("Q2"):
+                row[3] = tw.FLAG_OPENAPI
+            elif key.endswith("Q3"):
+                row[3] = tw.flags_of(1, False)
+        self.assert_excluded("insufficient-distinct-official-anchors")
+
+    def test_q4_must_independently_confirm_the_single_quarter_basis(self):
+        # This year's Q2/Q3 still match, but a published Q4 already containing the full year must fail.
+        self.store["data"]["4438"]["2025Q4"][0] = 19_423_690_000
+        self.assert_excluded("official-ytd-mismatch")
 
 
 class ConversionTest(unittest.TestCase):
