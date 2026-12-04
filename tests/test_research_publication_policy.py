@@ -121,19 +121,19 @@ class ResearchRecollectionTests(unittest.TestCase):
 
 
 class ConservativePePublicationTests(unittest.TestCase):
-    def test_quota_warning_only_after_completed_publications_and_successful_normal_analysis(self):
+    def test_capacity_warning_only_after_completed_publications_and_successful_normal_analysis(self):
         steps = workflow("conservative-pe-ai.yml")["jobs"]["refresh"]["steps"]
         final = steps[-1]
         self.assertIn("steps.analyze.outcome == 'success'", final["if"])
         self.assertEqual([s.get("id") for s in steps[-3:-1]], ["reports", "stress"])
         for outcome, reports, stress, code in (
-            ("ok", "success", "success", 0), ("quota-only", "success", "success", 0),
+            ("ok", "success", "success", 0), ("capacity-only", "success", "success", 0),
             ("failed", "success", "success", 1), ("", "success", "success", 1),
-            ("quota-only", "failure", "success", 1), ("quota-only", "success", "failure", 1),
-            ("quota-only", "skipped", "success", 1),
+            ("capacity-only", "failure", "success", 1), ("capacity-only", "success", "failure", 1),
+            ("capacity-only", "skipped", "success", 1),
         ):
             with self.subTest(outcome=outcome, reports=reports, stress=stress):
                 res = subprocess.run(["bash", "-c", final["run"]], capture_output=True, text=True,
                                      env=dict(os.environ, ANALYSIS_OUTCOME=outcome, REPORTS=reports, STRESS=stress))
                 self.assertEqual(res.returncode, code)
-                self.assertEqual("::warning::" in res.stdout, code == 0 and outcome == "quota-only")
+                self.assertEqual("::warning::" in res.stdout, code == 0 and outcome == "capacity-only")

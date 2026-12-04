@@ -151,9 +151,9 @@ class ProviderAccountingTests(unittest.TestCase):
                 with patch.object(m, "evidence_for", side_effect=lambda row, *_: (row, NEWS, SEGMENTS)):
                     counts = m.refresh_reports(chosen, Path(directory), provider.state, Mock(), Mock(),
                                                provider, Mock(), current=lambda: NOW)
-                self.assertEqual(counts, dict(attempted=5, failed=5, upstream_failed=5-actionable, quota_failed=5-actionable,
+                self.assertEqual(counts, dict(attempted=5, failed=5, upstream_failed=5-actionable, capacity_failed=5-actionable,
                                               written=0, skipped=0))
-                self.assertEqual(m.analysis_outcome(counts), "failed" if actionable else "quota-only")
+                self.assertEqual(m.analysis_outcome(counts), "failed" if actionable else "capacity-only")
 
     def test_mixed_per_stock_provider_failures_do_not_hide_non_capacity_errors(self):
         for code, upstream in ((503, True), (401, False)):
@@ -165,12 +165,13 @@ class ProviderAccountingTests(unittest.TestCase):
                     provider.analyze(PUBLIC, NEWS, SEGMENTS)
                 self.assertEqual(isinstance(caught.exception, m.UpstreamFailure), upstream)
 
-    def test_quota_exception_requires_every_request_for_the_unfinished_stock_to_be_429(self):
-        for codes, expected in (([429], True), ([503, 429], False), ([503, 503, 503], False)):
+    def test_capacity_exception_requires_every_request_for_the_unfinished_stock_to_be_allowlisted(self):
+        for codes, expected in (([429], True), ([503, 429], True), ([503, 503, 503], True),
+                                ([500, 429], False), ([502, 503, 503], False)):
             with self.subTest(codes=codes):
                 session = Mock()
                 session.post.side_effect = [response(code) for code in codes]
                 provider, _, _ = self.providers(session, ["gemini-hydrogen"])
                 with self.assertRaises(m.UpstreamFailure) as caught:
                     provider.analyze(PUBLIC, NEWS, SEGMENTS)
-                self.assertIs(caught.exception.quota_only, expected)
+                self.assertIs(caught.exception.capacity_only, expected)
