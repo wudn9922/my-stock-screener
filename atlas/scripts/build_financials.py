@@ -46,8 +46,8 @@ does not load it). Runs in the daily schedule workflow; the files are committed 
 - Refetch: no file (a miss is retried after 7 days); latest period over 100 days old and checked more
   than 3 days ago; checked more than 45 days ago. Never-fetched stocks first, then the oldest check;
   stocks whose request or payload failed on an earlier run (index.json "failures") go last.
-  With remaining budget, recheck at most two recently reported US Yahoo quarters with only per-share
-  fields following a full quarter. Wait at least a week after the last attempt (including failures).
+  With remaining budget, recheck up to MAX_EXTRA_PARTIAL_QUARTERS recently reported US Yahoo quarters
+  with only per-share fields following a full quarter. Wait at least a week after the last attempt (including failures).
 - Budget 600 s, 0.15 s between requests; 8 consecutive failed requests stop the run: files already
   written are kept, index.json is written, and the script exits 1. Each file is written atomically,
   and only when its data changed (a check that finds nothing new only updates index.json, so the
@@ -100,7 +100,9 @@ REPORT_DUE_DAYS = 100
 RECHECK_DAYS = 3
 MAX_CHECK_AGE_DAYS = 45
 PARTIAL_QUARTER_RECHECK_DAYS = 7
-MAX_EXTRA_PARTIAL_QUARTERS = 2    # per run, after the normal queue; same time/failure budgets
+# Bound opportunistic work to 30 symbols per run to improve coverage without an unbounded Yahoo burst.
+# Ordinary/foreign queues still run first and all requests share the existing time/failure budgets.
+MAX_EXTRA_PARTIAL_QUARTERS = 30
 MISS_RETRY_DAYS = 7
 KEEP_UNLISTED_DAYS = 180
 # Splits: adjacent share counts this far apart trigger the chart request; ratios closer to 1 than
