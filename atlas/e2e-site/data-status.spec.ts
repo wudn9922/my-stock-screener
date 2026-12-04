@@ -34,6 +34,10 @@ const payload = {
       startedAt: "2026-10-28T00:00:00Z",
       updatedAt: "2026-10-28T01:00:00Z",
       url: "https://github.com/wudn9922/my-stock-screener/actions/runs/123",
+      cadence: {
+        cron: ["47 8 * * 0-5"], expectedIntervalMinutes: 1440,
+        lastSuccessAt: "2026-10-25T09:15:00Z", status: "missing",
+      },
     },
     {
       file: "universe-full.yml",
@@ -94,6 +98,10 @@ test("status tab groups all states, Taiwan time, explanations and Actions links 
   );
   await expect(panel).toContainText("失敗");
   await expect(panel).toContainText("成功");
+  const workflow = panel.getByRole("listitem").filter({ has: page.getByRole("link", { name: "每日報告 ↗" }) });
+  await expect(workflow).toContainText("缺少成功執行");
+  await expect(workflow).toContainText("預期間隔 1 天");
+  await expect(workflow).toContainText("最近成功 2026/10/25 17:15");
   expect(
     requested.some((url) =>
       /\/report\/(universe|breadth|growth)\.json/.test(url),
