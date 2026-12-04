@@ -220,8 +220,6 @@ class SignalOutcomesTests(unittest.TestCase):
             self.assertEqual(result["markets"]["US"]["signals"]["ambush-v1"]["windows"]["3"]["samples"], 1)
             output = report / "signal-outcomes.json"
             # Individual unavailable signals are left out and counted, not fatal.
-            dump(ledger / f"US-{stamp}-daily-scan-v1.json", {"version": 1, "market": "US", "signalType": "daily-scan-v1",
-                                                            "triggerDate": stamp, "rows": [["AAPL", 100]]})
             for symbol in ("MSFT",) + tuple(f"S{i:02d}" for i in range(19)):
                 path = archive / "us" / symbol / "2026.csv"
                 path.parent.mkdir(parents=True)
@@ -230,6 +228,8 @@ class SignalOutcomesTests(unittest.TestCase):
             rows = [[s, 100] for s in ["AAPL", "MSFT"] + [f"S{i:02d}" for i in range(19)]]
             dump(ledger / name, {"version": 1, "market": "US", "signalType": "ambush-v1",
                                  "triggerDate": stamp, "rows": rows})
+            dump(ledger / f"US-{stamp}-daily-scan-v1.json", {"version": 1, "market": "US", "signalType": "daily-scan-v1",
+                                                            "triggerDate": stamp, "rows": rows})
             msft = archive / "us/MSFT/2026.csv"
             complete_msft = msft.read_text()
             lines = complete_msft.splitlines()
@@ -241,17 +241,18 @@ class SignalOutcomesTests(unittest.TestCase):
             zero.write_text("\n".join(lines[:1] + [lines[1].rsplit(",", 1)[0] + ",0"] + lines[2:]) + "\n")
             with redirect_stdout(io.StringIO()) as stdout:
                 result = so.build(root, archive)
-            window = result["markets"]["US"]["signals"]["ambush-v1"]["windows"]["3"]
+            window = result["markets"]["US"]["signals"]["daily-scan-v1"]["windows"]["3"]
             self.assertEqual((window["samples"], window["unavailable"]), (19, 2))
             self.assertEqual(window["horizons"]["20"]["mature"], 19)
-            self.assertIn("2/22 signals unavailable: 1 missing or quarantined, 1 zero-volume only", stdout.getvalue())
+            self.assertIn("US daily-scan-v1 2/21 signals unavailable: 1 missing or quarantined "
+                          "(includes unknown volume), 1 zero-volume only", stdout.getvalue())
             old = output.read_bytes()
             # Quarantine wins even for a zero-volume bar (S00), so the same
             # total splits differently and now the archive-gap gate rejects it.
             dump(archive / so.LOG, {"version": 1, "quarantined": [
                 {"symbol": "S00", "date": stamp, "reason": "fixture"}], "events": []})
             with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
-                    OutputRejected, "2 missing or quarantined, 0 zero-volume only"):
+                    OutputRejected, r"US daily-scan-v1 .*2/21 archive gaps over 5%"):
                 so.build(root, archive)
             self.assertEqual(old, output.read_bytes())
             # A broad gap (AAPL appears in both cohorts) keeps the previous report.
@@ -260,7 +261,7 @@ class SignalOutcomesTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()), self.assertRaisesRegex(OutputRejected, "archive gaps over 5%"):
                 so.build(root, archive)
             self.assertEqual(old, output.read_bytes())
-            # The steady level of thinly traded listings (here 3/22, between 5% and 15%)
+            # The steady level of thinly traded listings (here 2/21, between 5% and 15%)
             # is reported with a warning and left out of outcomes; the report updates.
             dump(archive / so.LOG, {"version": 1, "quarantined": [], "events": []})
             msft.write_text(complete_msft)
@@ -268,9 +269,9 @@ class SignalOutcomesTests(unittest.TestCase):
             path.write_text(zero.read_text())
             with redirect_stdout(io.StringIO()) as stdout:
                 result = so.build(root, archive)
-            self.assertIn("3/22 signals unavailable: 0 missing or quarantined, 3 zero-volume only", stdout.getvalue())
-            self.assertIn("::warning::signal outcomes", stdout.getvalue())
-            window = result["markets"]["US"]["signals"]["ambush-v1"]["windows"]["3"]
+            self.assertIn("::warning::signal outcomes: US daily-scan-v1 2/21 signals unavailable: "
+                          "0 missing or quarantined (includes unknown volume), 2 zero-volume only", stdout.getvalue())
+            window = result["markets"]["US"]["signals"]["daily-scan-v1"]["windows"]["3"]
             self.assertEqual((window["samples"], window["unavailable"]), (19, 2))
             old = output.read_bytes()
             # A systemic zero-volume anomaly (over 15%) still keeps the previous report.
@@ -283,6 +284,84 @@ class SignalOutcomesTests(unittest.TestCase):
             with self.assertRaises(OutputRejected):
                 so.build(root, archive)
             self.assertEqual(old, output.read_bytes())
+
+    def test_retired_availability_is_diagnostic_and_active_ambush_is_not_diluted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            report = root / "docs/report"
+            ledger = report / "signal-ledger"
+            archive = root / "archive"
+            legacy, active, followup = "2026-07-02", "2026-07-06", "2026-07-07"
+            dump(report / "signal-ledger-meta/ambush-v2.json", {"US": active, "TW": active})
+            dump(archive / so.LOG, {"version": 1, "quarantined": [], "events": []})
+
+            def cohort(stamp, kind, symbols):
+                dump(ledger / f"US-{stamp}-{kind}.json", {
+                    "version": 1, "market": "US", "signalType": kind,
+                    "triggerDate": stamp, "rows": [[s, 100] for s in symbols],
+                })
+
+            def bars(symbol, first_volume, active_volume=100, last_volume=100):
+                path = archive / "us" / symbol / "2026.csv"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("Date,Open,High,Low,Close,Volume\n" +
+                                f"{legacy},50.0000,55.0000,49.0000,50.0000,{first_volume}\n" +
+                                f"{active},50.0000,55.0000,49.0000,50.0000,{active_volume}\n" +
+                                f"{followup},50.0000,55.0000,49.0000,50.0000,{last_volume}\n")
+
+            normal = [f"S{i:02d}" for i in range(20)]
+            for symbol in normal:
+                bars(symbol, 100)
+            bars("^GSPC", 0, "", 0)
+            bars("ZERO", 0)
+            bars("MIXED", 0, "")
+            cohort(legacy, "ambush-v1", ["ZERO", "MIXED"])
+            cohort(active, "daily-scan-v1", normal)
+            cohort(active, "ambush-v2", ["S00"])
+            with redirect_stdout(io.StringIO()) as stdout:
+                result = so.build(root, archive)
+            self.assertIn("US ambush-v1 2/2 signals unavailable: 1 missing or quarantined "
+                          "(includes unknown volume), 1 zero-volume only", stdout.getvalue())
+            self.assertIn("retired cohort; diagnostic only: 1/1 archive gaps over 5%, "
+                          "zero-volume-only signals over 15%", stdout.getvalue())
+            signals = result["markets"]["US"]["signals"]
+            self.assertEqual(signals["ambush-v1"]["windows"]["6"]["unavailable"], 2)
+            self.assertEqual(signals["ambush-v2"]["windows"]["6"]["horizons"]["1"]["mature"], 1)
+            self.assertEqual(signals["daily-scan-v1"]["windows"]["6"]["horizons"]["1"]["mature"], 20)
+            output = report / "signal-outcomes.json"
+            before = output.read_bytes()
+
+            # Do not let the clean daily scan or earlier Ambush dilute today's active volume gap.
+            # Give the active v2 one of its own stocks so Daily Scan remains wholly healthy.
+            cohort(active, "ambush-v2", ["V2"])
+            bars("V2", 100, 0, 100)
+            # Below MIN_SAMPLE one stale listing is reported, never fatal to every market.
+            with redirect_stdout(io.StringIO()) as stdout:
+                so.build(root, archive)
+            self.assertIn("US ambush-v2 1/1 signals unavailable", stdout.getvalue())
+            self.assertIn("below the 20-signal gate sample; reported only: "
+                          "zero-volume-only signals over 15%", stdout.getvalue())
+            before = output.read_bytes()
+
+            # A full-size active cohort is still gated on its own.
+            fresh = [f"V{i:02d}" for i in range(20)]
+            for symbol in fresh:
+                bars(symbol, 100)
+            for symbol in fresh[:4]:
+                bars(symbol, 100, 0, 100)
+            cohort(active, "ambush-v2", fresh)
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                    OutputRejected, r"US ambush-v2 4/20 .*zero-volume-only signals over 15%"):
+                so.build(root, archive)
+            self.assertEqual(before, output.read_bytes())
+            for symbol in fresh[:4]:
+                bars(symbol, 100, 100, 100)
+            for symbol in fresh[:2]:
+                bars(symbol, 100, 100, "")
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                    OutputRejected, r"US ambush-v2 2/20 .*2/20 archive gaps over 5%"):
+                so.build(root, archive)
+            self.assertEqual(before, output.read_bytes())
 
     def test_taiwan_volume_is_average_not_daily_volume(self):
         stamp = "2026-07-02"
