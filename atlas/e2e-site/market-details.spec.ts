@@ -292,3 +292,121 @@ test('news digest aborts on leaving the market and ignores a late response after
   await expect(card.getByRole('alert')).toHaveCount(0);
   expect(requests).toBe(2);
 });
+
+const screenshotFixture = (source: string, file: string) => ({
+  source, file, snapshot: null, sentAt: '2026-12-03T00:00:00Z',
+});
+const screenshotDigest = {
+  version: 1,
+  latest: { generatedAt: '2026-12-03T00:00:00Z', text: '有內容的新聞正文', screenshots: [
+    screenshotFixture('WSJ', 'broken-fixture.jpg'), screenshotFixture('FT', 'good-fixture.jpg'),
+  ] },
+  history: [{ generatedAt: '2026-12-02T00:00:00Z', text: '歷史新聞正文',
+    screenshots: [screenshotFixture('WSJ', 'archive-fixture.jpg')] }],
+};
+// A real 32 × 24 JPEG; neither a remote image nor an SVG disguised as a JPG.
+const screenshotJpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAYACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCIC0kAAAAAAP/Z', 'base64');
+
+test('news screenshot 404 is isolated from the digest, healthy image and historical report', async ({ page }) => {
+  await mockSite(page);
+  let digestRequests = 0;
+  let badRequests = 0;
+  await page.route('**/report/news-digest.json', route => {
+    digestRequests += 1;
+    return route.fulfill({ json: screenshotDigest });
+  });
+  await page.route('**/news/*.jpg', route => {
+    if (route.request().url().endsWith('/broken-fixture.jpg')) {
+      badRequests += 1;
+      return route.fulfill({ status: 404, body: 'not found' });
+    }
+    return route.fulfill({ contentType: 'image/jpeg', body: screenshotJpeg });
+  });
+  await page.goto('./?page=markets&market=us');
+  const card = page.getByRole('region', { name: '華爾街新聞' });
+  await expect(card.getByText('有內容的新聞正文', { exact: true })).toBeVisible();
+  const healthy = card.getByRole('button', { name: 'FT 放大截圖', exact: true });
+  await healthy.scrollIntoViewIfNeeded();
+  await expect.poll(() => healthy.locator('img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(32);
+  const broken = card.getByRole('button', { name: 'WSJ 截圖載入失敗，查看截圖', exact: true });
+  await expect(broken.getByText('截圖載入失敗', { exact: true })).toBeVisible();
+  await expect(broken.locator('img')).toHaveCount(0);
+  expect(badRequests).toBeGreaterThanOrEqual(1);
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(card.getByText('目前沒有新聞報告。', { exact: true })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '重新載入新聞', exact: true })).toHaveCount(0);
+  await broken.click();
+  const badViewer = page.getByRole('dialog', { name: 'WSJ 新聞截圖', exact: true });
+  await expect(badViewer.getByRole('status')).toContainText('WSJ 截圖載入失敗');
+  await expect(badViewer.locator('img')).toHaveCount(0);
+  await expect(badViewer.getByRole('button', { name: '放大', exact: true })).toBeDisabled();
+  await badViewer.getByRole('button', { name: '關閉', exact: true }).click();
+  await expect(badViewer).toHaveCount(0);
+  await healthy.click();
+  const goodViewer = page.getByRole('dialog', { name: 'FT 新聞截圖', exact: true });
+  await expect.poll(() => goodViewer.locator('img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(32);
+  await expect(goodViewer.getByRole('status')).toHaveCount(0);
+  await expect(goodViewer.getByText('100%', { exact: true })).toBeVisible();
+  await goodViewer.getByRole('button', { name: '放大', exact: true }).click();
+  await expect(goodViewer.getByText('150%', { exact: true })).toBeVisible();
+  await goodViewer.getByRole('button', { name: '重設', exact: true }).click();
+  await expect(goodViewer.getByText('100%', { exact: true })).toBeVisible();
+  await goodViewer.getByRole('button', { name: '關閉', exact: true }).click();
+  await expect(goodViewer).toHaveCount(0);
+  await broken.click();
+  await expect(badViewer.getByRole('status')).toContainText('截圖載入失敗');
+  await badViewer.getByRole('button', { name: '關閉', exact: true }).click();
+  await expect(badViewer).toHaveCount(0);
+  // Same source, different report/file must start with fresh image state.
+  await card.getByLabel('歷史新聞').selectOption('2026-12-02T00:00:00Z');
+  await expect(card.getByText('歷史新聞正文', { exact: true })).toBeVisible();
+  const archive = card.getByRole('button', { name: 'WSJ 放大截圖', exact: true });
+  await archive.scrollIntoViewIfNeeded();
+  await expect.poll(() => archive.locator('img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(32);
+  await expect(card.getByText('截圖載入失敗', { exact: true })).toHaveCount(0);
+  await card.getByLabel('歷史新聞').selectOption('2026-12-03T00:00:00Z');
+  await healthy.scrollIntoViewIfNeeded();
+  await expect(broken).toBeVisible();
+  await expect(card.getByText('有內容的新聞正文', { exact: true })).toBeVisible();
+  expect(digestRequests).toBe(1);
+});
+
+test('closing a pending screenshot keeps a late 404 out of the next viewer', async ({ page }) => {
+  await mockSite(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let badRequests = 0;
+  await page.route('**/report/news-digest.json', route => route.fulfill({ json: screenshotDigest }));
+  await page.route('**/news/*.jpg', async route => {
+    if (route.request().url().endsWith('/broken-fixture.jpg')) {
+      badRequests += 1;
+      await pending;
+      return route.fulfill({ status: 404, body: 'not found' }).catch(() => undefined);
+    }
+    return route.fulfill({ contentType: 'image/jpeg', body: screenshotJpeg });
+  });
+  const card = page.getByRole('region', { name: '華爾街新聞' });
+  const badViewer = page.getByRole('dialog', { name: 'WSJ 新聞截圖', exact: true });
+  const goodViewer = page.getByRole('dialog', { name: 'FT 新聞截圖', exact: true });
+  try {
+    await page.goto('./?page=markets&market=us', { waitUntil: 'domcontentloaded' });
+    const pendingButton = card.getByRole('button', { name: 'WSJ 放大截圖', exact: true });
+    await pendingButton.scrollIntoViewIfNeeded();
+    await expect.poll(() => badRequests).toBeGreaterThanOrEqual(1);
+    await pendingButton.click();
+    await expect(badViewer).toBeVisible();
+    await badViewer.getByRole('button', { name: '關閉', exact: true }).click();
+    await expect(badViewer).toHaveCount(0);
+    await card.getByRole('button', { name: 'FT 放大截圖', exact: true }).click();
+    await expect.poll(() => goodViewer.locator('img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(32);
+  } finally {
+    release();
+  }
+  await expect(page.locator('.news-digest-card .news-thumbnail-error')).toHaveCount(1);
+  await expect(goodViewer.getByRole('status')).toHaveCount(0);
+  await expect(goodViewer.getByText('100%', { exact: true })).toBeVisible();
+  await expect(goodViewer.locator('img')).toBeVisible();
+  await goodViewer.getByRole('button', { name: '關閉', exact: true }).click();
+  await expect(goodViewer).toHaveCount(0);
+  await expect(card.getByText('有內容的新聞正文', { exact: true })).toBeVisible();
+});
