@@ -113,6 +113,7 @@ type UniverseState = { status: 'idle' } | { status: 'loading' } | UniverseLoadRe
 
 function GroupChips({
   groups,
+  reportDay,
   active,
   universeCounts,
   trendingGroup,
@@ -120,6 +121,7 @@ function GroupChips({
   compactMarket,
 }: {
   groups: readonly ReportGroup[];
+  reportDay: string;
   active: string;
   universeCounts: Partial<Record<UniverseMarketKey, number>>;
   trendingGroup: ReportGroup;
@@ -144,7 +146,7 @@ function GroupChips({
               className={`chip universe-chip ${universeKey === active ? 'active' : ''}`}
               aria-pressed={universeKey === active}
               aria-label={UNIVERSE_LABELS[market]}
-              title={`${UNIVERSE_LABELS[market]}：用條件篩選整個市場`}
+              title={`${UNIVERSE_LABELS[market]}：數字為來源名單總檔數，不是符合檔數`}
               onClick={() => onChange(universeKey)}
             >
               <Globe2 size={14} aria-hidden="true" />
@@ -167,6 +169,7 @@ function GroupChips({
                 type="button"
                 className={`chip ${group.key === active ? 'active' : ''}`}
                 aria-pressed={group.key === active}
+                title={group.kind === 'fixed' ? `${group.name}：日報日期 ${reportDay}，日報成功 ${matched} 檔、未成功 ${unmatched} 檔（非全市場統計）` : undefined}
                 onClick={() => onChange(group.key)}
               >
                 {group.name.replace(/^(?:🇹🇼|🇺🇸)?\s*(?:台股|美股)\s*[-－]?\s*/u, '')}
@@ -750,6 +753,12 @@ function ScreenerView({
     ? `${formatDateTime(groupDates[0]!, false)}${groupDates.length > 1 ? ` ～ ${formatDateTime(groupDates.at(-1)!, false)}` : ''}`
     : null;
   const headDate = universeMarketData?.asOf ? formatDateTime(universeMarketData.asOf, false) : (groupDateText ?? formatDateTime(report.reportDate, false));
+  const fixedDailyGroup = !manualList && !isTrending && !universeMarket && group.kind === 'fixed';
+  const scopedResults = fixedDailyGroup || !!universeMarket;
+  // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
+  const reportDay = report.reportDate ? formatDateTime(report.reportDate, false) : '未提供';
+  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? ambushUnavailable ??
+    (universeMarket && universePending ? '全市場名單尚未取得' : resultCountText(items, viewItems.length, activeView, hasUnmatched));
   const switchMarket = (next: UniverseMarketKey) => {
     if (next === market) return;
     const nextList = manualList && manualLists.find(list => list.market === next && list.symbols.length > 0);
@@ -835,8 +844,20 @@ function ScreenerView({
         </label>
         <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>管理自選清單</button>
       </div>
-      {!manualList && <GroupChips groups={groups} active={group.key} universeCounts={universeCounts} trendingGroup={trendingGroup} onChange={changeGroup}
+      {!manualList && <GroupChips groups={groups} reportDay={reportDay} active={group.key} universeCounts={universeCounts} trendingGroup={trendingGroup} onChange={changeGroup}
         compactMarket={compact ? market : undefined} />}
+      {scopedResults && <div className="screener-scope" role="group" aria-label="目前篩選範圍">
+        <div className="screener-scope-copy">
+          <b>目前範圍：{fixedDailyGroup ? `固定日報分組 · ${group.name}` : UNIVERSE_LABELS[market]}</b>
+          <p>{fixedDailyGroup
+            ? `日報日期 ${reportDay} · 分組數字為符合當日分組條件的成功檔數（＋為未成功），非全市場統計。`
+            : '全市場數字為來源名單總檔數，固定分組數字為日報成功檔數（＋為未成功）。'}</p>
+        </div>
+        {fixedDailyGroup && <div className="screener-scope-action">
+          <button type="button" className="text-button" onClick={() => changeGroup(UNIVERSE_GROUP_KEYS[market])}>改用{UNIVERSE_LABELS[market]}</button>
+          {filterText && <span>切換後請重新套用篩選條件</span>}
+        </div>}
+      </div>}
       {!compact && changes}
       {!compact && !isTrending && <SignalOutcomesCard market={market} />}
       <div className="screener-tools">
@@ -882,7 +903,7 @@ function ScreenerView({
             ))}
           </select>
         </label>
-        <span className="result-count">{manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? ambushUnavailable ?? resultCountText(items, viewItems.length, activeView, hasUnmatched)}</span>
+        {!scopedResults && <span className="result-count">{resultCount}</span>}
       </div>
       {!compact && <div className="save-watchlist">
         <button type="button" className="ghost-button" disabled={actionsBlocked || (!!manualList && !items.length)} onClick={toggleSaving}>
@@ -999,6 +1020,11 @@ function ScreenerView({
           名單範圍說明{noteOpen && <span>{universeMarketData.note}</span>}
         </button>
       )}
+      {scopedResults && <div className="screener-result-scope" role="group" aria-label="結果範圍與計數">
+        <b>{fixedDailyGroup ? '目前列表（僅本分組，非全市場）' : '目前列表（全市場名單內）'}</b>
+        <span className="result-count" aria-live="polite">{resultCount}</span>
+        {fixedDailyGroup && <span className="screener-scope-note">日報成功 {counts.matched.toLocaleString('en-US')} 檔 · 日報日期 {reportDay}</span>}
+      </div>}
       {!compact && showChartToggle && <button type="button" className="ghost-button screener-chart-toggle"
         aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
         {charts ? '返回篩選結果' : `連續看全部股票圖表（${items.length} 檔）`}

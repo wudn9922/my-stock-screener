@@ -237,6 +237,33 @@ class SafetyTest(unittest.TestCase):
         self.assertTrue(row['leader_lag'])
         self.assertEqual(row['breakout_count_per_1000'],10)
 
+    def test_revised_coverage_keeps_recent_count_and_light_unknown(self):
+        now = datetime(2024, 1, 9, 12, tzinfo=timezone.utc)
+        days = mw.completed_calendar('tw', now, '2021-10-01')[-500:]
+        bars = frame(np.linspace(100, 200, len(days))).set_axis(days)
+        params = {**mw.PARAMS, 'minEvaluated': 2}
+        spec = {'frames': {'A': bars, 'B': bars}, 'listed': 2, 'listingAsOf': str(days[-1].date())}
+        index = {'^TWII': bars}
+        before = mw.build_market(spec, index, 'tw', now, params)
+        self.assertEqual(before['latest']['breakout_count_per_1000'], 0)
+        self.assertIs(before['latest']['breadth_divergence'], False)
+        # The old snapshot also includes a valid, matured success-rate estimate
+        # from before this input cache's usable warmup; keep that historic row.
+        before['series'][0].update(leader_success=.2, market_success=.4,
+                                   leader_success_n=20., market_success_n=50.)
+        # Both still trade today. Correcting one stock to zero volume two sessions
+        # earlier makes this 21-session window ineligible, not a market closure.
+        revised = bars.copy()
+        revised.loc[days[-3], 'Volume'] = 0
+        spec['frames']['B'] = revised
+        after = mw.build_market(spec, index, 'tw', now, params, previous=before)
+        self.assertEqual(after['evaluated'], 2)
+        self.assertIsNotNone(after['latest']['count_p30'])  # 400 prior observations still available
+        self.assertIsNone(after['latest']['breakout_count_per_1000'])
+        self.assertIsNone(after['latest']['breadth_divergence'])
+        self.assertFalse(after['latest']['warning_complete'])
+        self.assertEqual(after['series'][-4]['breakout_count_per_1000'], 0)
+
 
 class IndexCloseTest(unittest.TestCase):
     def test_each_index_series_contains_actual_close_or_null_not_proxy_price(self):

@@ -1,0 +1,60 @@
+"""Read-only CI fixture setup: find the immutable main records named by a restored index."""
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def resolve(checkout, index, destination):
+    # Only use paths from the retained checkout, never a filename or command from the JSON.
+    paths = sorted(p for p in checkout.glob("*.csv") if re.fullmatch(r"(?:CMD|FX)-[A-Z0-9]+", p.stem))
+    if not paths or index["version"] != 1:
+        raise ValueError("Missing retained world instruments or invalid world index")
+    hashes = {}
+    for path in paths:
+        entries = [s for s in index["series"].values() if s.get("symbol") == path.stem]
+        if len(entries) != 1 or not re.fullmatch(r"[0-9a-f]{64}", entries[0].get("csvSha256") or ""):
+            raise ValueError(f"Missing or ambiguous world record digest for {path.stem}")
+        hashes[path.name] = entries[0]["csvSha256"]
+
+    if all(hashlib.sha256(p.read_bytes()).hexdigest() == hashes[p.name] for p in paths):
+        return  # Normal case: the tests already read the matching checkout.
+
+    git("fetch", "--no-tags", "--depth=1", "origin", "main")
+    pin = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+
+    def try_commit(commit):
+        records = {}
+        for path in paths:
+            result = subprocess.run(["git", "show", f"{commit}:data/world/{path.name}"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if result.returncode or hashlib.sha256(result.stdout).hexdigest() != hashes[path.name]:
+                return False
+            records[path.name] = result.stdout
+        destination.mkdir(parents=True, exist_ok=False)
+        for name, body in records.items():
+            (destination / name).write_bytes(body)
+        print(f"Matched restored world index to retained records at {commit}")
+        return True
+
+    if try_commit(pin):
+        return
+    # A newer collection may have advanced main again. Never switch to an unpinned tip
+    # or mix revisions. Bound history and fail closed if the index cannot be proven.
+    git("fetch", "--no-tags", "--depth=64", "origin", pin)
+    for commit in git("log", "--format=%H", "-n", "8", pin, "--", "data/world").decode().splitlines():
+        if commit != pin and try_commit(commit):
+            return
+    raise ValueError(f"No retained world record bundle matching world-assets.json at or before {pin}")
+
+
+if __name__ == "__main__":
+    resolve(Path("data/world"), json.loads(Path("docs/report/research/world-assets.json").read_bytes()),
+            Path(sys.argv[1]))

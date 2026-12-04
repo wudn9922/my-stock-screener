@@ -131,7 +131,7 @@ def parse_income_page(text, minimum):
             if revenue is not None:
                 values["revenue"] = [revenue, tw.REVENUE_KINDS[kind]]
             if income is not None:
-                values["netIncome"] = [income, tw.normalise(header[roles["ni"]])]
+                values["netIncome"] = [income, tw.normalise(header[tw.income_column(row, roles)])]
             if values:
                 stats["parsed"] += 1
                 entries.setdefault(code, values)

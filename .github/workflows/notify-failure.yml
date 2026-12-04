@@ -30,7 +30,7 @@ jobs:
       - name: Read trusted notification source without changing producer checkouts
         id: source
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
           path: .notify-source
@@ -67,7 +67,7 @@ jobs:
       - name: Save a public run-only delivery receipt for the cancelled-run fallback
         if: always() && steps.notice.outputs.delivered == 'true'
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: system-failure-notice-${{ github.run_id }}
           path: notification-delivered.txt

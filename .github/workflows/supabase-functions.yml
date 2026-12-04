@@ -51,7 +51,7 @@ jobs:
 
       - name: Checkout
         if: steps.token.outputs.available == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Set up Supabase CLI
         if: steps.token.outputs.available == 'true'

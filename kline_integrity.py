@@ -22,6 +22,7 @@ import pandas as pd
 
 import alpaca_bars
 
+from scripts.kline_instruments import SHANGHAI_INDEX, shanghai_session_done
 from scripts.kline_journal import dump_journal, fact, prune_main_journal
 from scripts.kline_journal import merge_logs  # noqa: F401 - documented public compatibility export
 
@@ -214,6 +215,8 @@ def session_complete(day, symbol, now=None, zone=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError("Session validation requires a timezone-aware clock")
+    if symbol == SHANGHAI_INDEX:
+        return shanghai_session_done(day, now)
     tw = symbol.endswith((".TW", ".TWO")) or symbol in ("^TWII", "^TWOII")
     local = now.astimezone(ZoneInfo(zone or ("Asia/Taipei" if tw else "America/New_York")))
     day = pd.Timestamp(day).date()

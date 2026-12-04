@@ -2,8 +2,17 @@ import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { accessEnvelope, installLineAccount, OWNER_USER_ID } from './account-fixture';
 
-async function ownerSite(page: Page, applyResult: Record<string, unknown>, options: { linkFailures?: number; applied?: unknown[] } = {}) {
+async function ownerSite(page: Page, applyResult: Record<string, unknown>, options: {
+  linkFailures?: number;
+  applied?: unknown[];
+  messageStatus?: string;
+  linkResults?: Record<string, unknown>[];
+  manualApplyResult?: Record<string, unknown>;
+  manualApplyFailures?: number;
+} = {}) {
   let linkFailures = options.linkFailures ?? 0;
+  let manualApplyFailures = options.manualApplyFailures ?? 0;
+  let linkIndex = 0;
   await mockSite(page);
   await installLineAccount(page, OWNER_USER_ID);
   let doc = { version: 1, accounts: [] as { account: { id: string }; holdings: unknown[]; revision: number }[] };
@@ -22,6 +31,8 @@ async function ownerSite(page: Page, applyResult: Record<string, unknown>, optio
       links.splice(links.findIndex((l) => l.accountId === body.accountId), 1);
       return route.fulfill({ json: { ok: true, data: { unlinked: true } } });
     }
+    if (body.action === 'holdings.statement.skip')
+      return route.fulfill({ json: { ok: true, data: { status: 'skipped', trades: 2, snapshots: 1, through: '2026-11-19' } } });
     if (body.action === 'holdings.statement.link' && linkFailures > 0) {
       linkFailures -= 1;
       return route.fulfill({ status: 503, json: { ok: false, error: '對帳單同步資料表尚未部署' } });
@@ -29,11 +40,18 @@ async function ownerSite(page: Page, applyResult: Record<string, unknown>, optio
     if (body.action === 'holdings.statement.link') {
       if (options.applied) doc.accounts[0]!.holdings = options.applied.map((h) => ({ ...(h as object), accountId: body.accountId }));
       links.push({ accountId: body.accountId, broker: body.broker, market: body.market, pending: 0 });
-      return route.fulfill({ json: { ok: true, data: applyResult } });
+      return route.fulfill({ json: { ok: true, data: options.linkResults?.[linkIndex++] ?? applyResult } });
+    }
+    if (body.action === 'holdings.statement.apply') {
+      if (manualApplyFailures > 0) {
+        manualApplyFailures -= 1;
+        return route.fulfill({ status: 503, json: { ok: false, error: '測試用套用失敗' } });
+      }
+      return route.fulfill({ json: { ok: true, data: options.manualApplyResult ?? applyResult } });
     }
     if (body.action === 'holdings.statement.status')
       return route.fulfill({ json: { ok: true, data: { links, unlinkedPending: 0, messages: [
-        { broker: 'cathay', receivedAt: '2026-11-19T12:00:00Z', reportDate: '2026-11-19', status: 'ok', trades: 2, processedAt: '2026-11-19T12:01:00Z' },
+        { broker: 'cathay', receivedAt: '2026-11-19T12:00:00Z', reportDate: '2026-11-19', status: options.messageStatus ?? String(applyResult.status), trades: 2, processedAt: '2026-11-19T12:01:00Z' },
         { broker: null, receivedAt: '2026-11-20T12:00:00Z', reportDate: null, status: 'password', trades: 0, processedAt: '2026-11-20T12:01:00Z' },
       ] } } });
     return route.fulfill({ json: { ok: true, data: String(body.action).startsWith('holdings.') ? doc : [] } });
@@ -84,6 +102,127 @@ test('owner links a SinoPac Taiwan account that stays editable', async ({ page }
   expect(calls.find((c) => c.action === 'holdings.statement.link')).toMatchObject({ broker: 'sinopac', market: 'TW' });
   // Not the read-only SinoPac API account: costs can be filled in by hand.
   await expect(page.getByRole('button', { name: '修正持股', exact: true })).toBeEnabled();
+});
+
+test('a late statement is reported as pending reconciliation, not a successful import or service outage', async ({ page }) => {
+  const { form, panel, calls } = await ownerSite(page, { status: 'out-of-order', applied: 0, symbol: 'UHS', tradeDate: '2026-11-18' });
+  await form.getByRole('textbox', { name: '帳戶名稱' }).fill('國泰美股');
+  await form.getByRole('button', { name: '建立並連結' }).click();
+  await expect(page.getByText(/已建立並連結 Email 對帳單。2026\/11\/18 UHS 對帳單晚到.*持股未變更/)).toBeVisible();
+  await expect(panel.getByRole('list')).toContainText('此帳戶的待處理資料未套用');
+  await expect(panel).not.toContainText('服務暫時無法使用');
+  // The owner's way out: skipping is confirmed, changes no holdings and asks for a manual correction.
+  const skip = panel.getByRole('button', { name: '略過晚到資料', exact: true });
+  page.once('dialog', (dialog) => void dialog.dismiss());
+  await skip.click();
+  expect(calls.some((c) => c.action === 'holdings.statement.skip')).toBe(false);
+  page.once('dialog', (dialog) => void dialog.accept());
+  await skip.click();
+  await expect(page.getByText(/已略過 2 筆成交、1 份庫存，持股未變更。請用「修正持股」.*2026\/11\/19/)).toBeVisible();
+  expect(calls.filter((c) => c.action === 'holdings.statement.skip')).toHaveLength(1);
+  await expect(skip).toBeHidden();
+  // The older out-of-order log must not revive the button after switching views.
+  const account = page.getByRole('combobox', { name: '持股帳戶', exact: true });
+  const accountId = await account.inputValue();
+  await account.selectOption('all');
+  await expect(panel).toHaveCount(0);
+  await account.selectOption(accountId);
+  await expect(panel.getByRole('button', { name: '立即套用', exact: true })).toBeVisible();
+  await expect(skip).toHaveCount(0);
+});
+
+test('the skip control is offered only while the account is blocked by a late statement', async ({ page }) => {
+  const { form, panel } = await ownerSite(page, { status: 'ok', applied: 0 });
+  await form.getByRole('textbox', { name: '帳戶名稱' }).fill('國泰美股');
+  await form.getByRole('button', { name: '建立並連結' }).click();
+  await expect(panel.getByRole('button', { name: '立即套用', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '略過晚到資料' })).toHaveCount(0);
+});
+
+test('the initial link result overrides an ok mail log, stays account-scoped and clears after a successful apply', async ({ page }) => {
+  const late = { status: 'out-of-order', applied: 0, symbol: 'UHS', tradeDate: '2026-11-18' };
+  const { form, panel, calls } = await ownerSite(page, late, {
+    messageStatus: 'ok',
+    linkResults: [late, { status: 'ok', applied: 0 }],
+    manualApplyResult: { status: 'ok', applied: 2 },
+    manualApplyFailures: 1,
+  });
+  const create = async (broker: string, name: string) => {
+    await form.getByRole('combobox', { name: '對帳單券商' }).selectOption(broker);
+    await form.getByRole('textbox', { name: '帳戶名稱' }).fill(name);
+    await form.getByRole('button', { name: '建立並連結' }).click();
+  };
+  const account = page.getByRole('combobox', { name: '持股帳戶', exact: true });
+  const skip = panel.getByRole('button', { name: '略過晚到資料', exact: true });
+  const apply = panel.getByRole('button', { name: '立即套用', exact: true });
+  await create('cathay', '國泰美股');
+  await expect(panel.getByRole('list', { name: '最近處理的對帳單' })).toContainText('已套用');
+  await expect(page.getByText(/已建立並連結 Email 對帳單。2026\/11\/18 UHS 對帳單晚到/)).toBeVisible();
+  await expect(skip).toBeVisible();
+  expect(calls.filter((c) => c.action === 'holdings.statement.apply' || c.action === 'holdings.statement.skip')).toHaveLength(0);
+  const cathayId = await account.inputValue();
+
+  await page.getByRole('button', { name: '新增帳戶', exact: true }).click();
+  await form.getByRole('combobox', { name: '新增方式' }).selectOption('email');
+  await create('sinopac', '永豐台股');
+  await expect(panel).toContainText('永豐證券 台股');
+  await expect(skip).toHaveCount(0);
+  await expect(page.getByText(/UHS 對帳單晚到/)).toHaveCount(0);
+  const sinopacId = await account.inputValue();
+  expect(sinopacId).not.toBe(cathayId);
+  await account.selectOption(cathayId);
+  await expect(panel).toContainText('國泰證券 美股');
+  await expect(skip).toBeVisible();
+
+  await apply.click();
+  await expect(panel.getByRole('alert')).toContainText('測試用套用失敗');
+  await expect(skip).toBeVisible();
+  await apply.click();
+  await expect(page.getByText('已套用 2 筆成交。', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await expect(skip).toHaveCount(0);
+  await account.selectOption(sinopacId);
+  await expect(panel).toContainText('永豐證券 台股');
+  await expect(page.getByText('已套用 2 筆成交。', { exact: true })).toHaveCount(0);
+  await account.selectOption(cathayId);
+  await expect(apply).toBeVisible();
+  await expect(skip).toHaveCount(0);
+  expect(calls.filter((c) => c.action === 'holdings.statement.apply')).toHaveLength(2);
+  expect(calls.filter((c) => c.action === 'holdings.statement.skip')).toHaveLength(0);
+});
+
+test('unlinking and linking the same broker to a new account does not reuse the old late result', async ({ page }) => {
+  const late = { status: 'out-of-order', applied: 0, symbol: 'UHS', tradeDate: '2026-11-18' };
+  const { form, panel, calls } = await ownerSite(page, late, {
+    messageStatus: 'ok',
+    linkResults: [late, { status: 'ok', applied: 0 }],
+  });
+  const account = page.getByRole('combobox', { name: '持股帳戶', exact: true });
+  const skip = panel.getByRole('button', { name: '略過晚到資料', exact: true });
+  await form.getByRole('textbox', { name: '帳戶名稱' }).fill('國泰原帳戶');
+  await form.getByRole('button', { name: '建立並連結' }).click();
+  await expect(skip).toBeVisible();
+  const oldId = await account.inputValue();
+  page.once('dialog', (dialog) => void dialog.accept());
+  await panel.getByRole('button', { name: '取消連結', exact: true }).click();
+  await expect(panel).toHaveCount(0);
+  await page.getByRole('button', { name: '新增帳戶', exact: true }).click();
+  await form.getByRole('combobox', { name: '新增方式' }).selectOption('email');
+  await form.getByRole('textbox', { name: '帳戶名稱' }).fill('國泰新帳戶');
+  await form.getByRole('button', { name: '建立並連結' }).click();
+  await expect(panel).toContainText('國泰證券 美股');
+  await expect(page.getByText('已建立並連結 Email 對帳單。沒有待套用的成交。')).toBeVisible();
+  await expect(skip).toHaveCount(0);
+  const newId = await account.inputValue();
+  expect(newId).not.toBe(oldId);
+  await account.selectOption(oldId);
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByText(/UHS 對帳單晚到/)).toHaveCount(0);
+  await account.selectOption(newId);
+  await expect(panel.getByRole('button', { name: '立即套用', exact: true })).toBeVisible();
+  await expect(skip).toHaveCount(0);
+  expect(calls.filter((c) => c.action === 'holdings.statement.link')).toHaveLength(2);
+  expect(calls.filter((c) => c.action === 'holdings.statement.apply' || c.action === 'holdings.statement.skip')).toHaveLength(0);
 });
 
 test('a failed link leaves no account behind, a linked broker cannot be added twice, and a linked account can be deleted', async ({ page }) => {

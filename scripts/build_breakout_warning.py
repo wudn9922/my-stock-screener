@@ -383,6 +383,12 @@ def validate_market(market, current, previous):
     # Legacy snapshots already record stocks and failedStocks, so they supply a baseline.
     prior = previous.get("evaluated", previous.get("stocks", 0) - previous.get("failedStocks", 0))
     retain_count(evaluated, prior, label, min_share=.85)
+    # Reading stocks successfully does not guarantee a usable rate history:
+    # Atlas rejects the whole snapshot if even one method has no rows/latest.
+    for key in MARKETS[market]["methods"]:
+        method = current["methods"].get(key) or {}
+        require(method.get("rows") and method.get("latest"), label, f"{key}: no usable rate history")
+    require(current["closes"], label, "missing index close history")
 
 
 def main(argv=None):

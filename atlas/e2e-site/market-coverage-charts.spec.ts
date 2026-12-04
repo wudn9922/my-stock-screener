@@ -4,6 +4,41 @@ import { expect, test } from '@playwright/test';
 import { buildReport, dailyBars, mockSite } from './mocks';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { formatMarketVolume } from '../src/ui/format';
+import { archiveIndexFixture } from '../tests/fixtures/archive-index';
+
+test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-04T07:00:00Z'));
+  const report = buildReport(1);
+  const indices = report.worldIndices as Array<Record<string, unknown>>;
+  report.worldIndices = [
+    { ...indices.find(index => index.symbol === '^N225'), close: 112, changePct: 2.65, asOf: '2026-12-03' },
+    indices.find(index => index.symbol === '^FTSE')!,
+  ];
+  const requested = await mockSite(page, { report, failingSymbols: ['^FTSE'] });
+  const csv = 'Date,Open,High,Low,Close,Volume\n';
+  const files = {
+    2025: csv + '2025-12-30,100,101,98,100,\n',
+    2026: csv + '2026-11-02,103,106,102,104,\n2026-11-25,109,111,108,110,\n2026-12-02,109,111,108,110,\n',
+  };
+  const archivePaths: string[] = [];
+  const root = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
+  await page.route(root + '**', route => {
+    const path = route.request().url().slice(root.length);
+    archivePaths.push(path);
+    if (path === 'index/global/%255EN225.json') return route.fulfill({ json: archiveIndexFixture('^N225', files, 'global') });
+    if (path === 'global/%5EN225/2025.csv') return route.fulfill({ contentType: 'text/csv', body: files[2025] });
+    if (path === 'global/%5EN225/2026.csv') return route.fulfill({ contentType: 'text/csv', body: files[2026] });
+    return route.fallback();
+  });
+  await page.goto('./?page=world&view=indices');
+  const n225 = page.getByRole('row', { name: /日經225/ });
+  await expect(n225).toContainText('封存至 2026-12-02');
+  await expect(n225.locator('td')).toHaveText(['112.00', '+2.65%', '0.00%', '+5.77%', '+10.00%', /./]);
+  await expect(page.getByRole('row', { name: /英國富時100/ })).toContainText('暫無資料');
+  expect(archivePaths.filter(path => path.includes('N225')).sort()).toEqual(['global/%5EN225/2025.csv', 'global/%5EN225/2026.csv', 'index/global/%255EN225.json']);
+  expect(requested).not.toContain('^N225');
+});
+
 
 test('screener chart review follows filters and search, returns to the same rows and scrolls all sixty charts', async ({ page }, info) => {
   await mockDeviceAccount(page);

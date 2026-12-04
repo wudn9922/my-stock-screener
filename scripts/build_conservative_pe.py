@@ -49,7 +49,6 @@ GROQ_MINUTE_TOKENS = 8_000
 NEWS_INTERVAL = 2
 RUN_SECONDS = 45 * 60
 MIN_REMAINING = 180
-FAILURE_THRESHOLD = 0.30
 PROBE_COUNT = 5
 PACIFIC = ZoneInfo("America/Los_Angeles")
 ENDPOINTS = {
@@ -82,7 +81,8 @@ class Exhausted(Transient):
 class UpstreamFailure(Transient):
     """Only upstream capacity/transport errors prevented this stock from completing."""
 
-    def __init__(self, exhausted=False):
+    def __init__(self, exhausted=False, *, quota_only=False):
+        self.quota_only = quota_only
         self.exhausted = exhausted
         super().__init__("All providers unavailable" if exhausted else
                          "No provider completed this stock; remaining providers may recover")
@@ -1193,21 +1193,28 @@ class Providers:
     def analyze(self, public, news, segments):
         # Preserve the no-evidence skip before checking provider availability.
         build_prompt(public, news, segments)
+        # call() can retry a 5xx/timeout before its final 429. Inspect every failed
+        # request of THIS stock, not just the last exception, nor past stocks.
+        def nonquota_requests():
+            return sum(count for reasons in self.failures.values() for reason, count in reasons.items()
+                       if reason != "http-429")
+
+        before_nonquota = nonquota_requests()
         errors = []
         for provider in self.available(wait=True):
             try:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
                 raw, model = self.call(provider, prompt, public["symbol"])
-            except ProviderTransient as error:
+            except (Transient, Skipped) as error:
                 errors.append(error)
-                continue
-            except (Transient, Skipped):
                 continue
             # Invalid answer is not an outage. Never ask another model.
             return dict(self.validate(provider, raw, sources, included, public["symbol"]), provider=provider, model=model)
         candidates = self.candidates()
         if errors and all(upstream_request_error(error) for error in errors):
-            raise UpstreamFailure(exhausted=not candidates)
+            raise UpstreamFailure(exhausted=not candidates,
+                                  quota_only=all(str(e) == "http-429" for e in errors)
+                                  and nonquota_requests() == before_nonquota)
         if candidates:
             raise Transient("No provider completed this stock; remaining providers may recover")
         raise Exhausted("All providers unavailable")
@@ -1447,7 +1454,7 @@ def stock_failure_reason(error):
 
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now):
-    counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0)
+    counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, quota_failed=0)
     for company in chosen:
         try:
             if not providers.available(wait=True):
@@ -1475,6 +1482,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             status, reason = "failed", stock_failure_reason(error)
             if isinstance(error, UpstreamFailure):
                 counts["upstream_failed"] += 1
+                counts["quota_failed"] += int(error.quota_only)
                 stop = error.exhausted
             else:
                 stop = isinstance(error, Exhausted)
@@ -1485,13 +1493,11 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
     return counts
 
 
-def exceeds_failure_threshold(counts):
-    # Ignore provider outages for the failure rate; they remain in the summary.
-    # The existing minimum sample and 30% threshold still apply to actionable failures.
-    upstream = counts.get("upstream_failed", 0)
-    actionable = counts["failed"] - upstream
-    return (counts["attempted"] >= 5 and actionable > upstream
-            and actionable > FAILURE_THRESHOLD * counts["attempted"])
+def analysis_outcome(counts):
+    """Valid skips are not failures. Unclassified failures are never assumed quota."""
+    if not counts["failed"]:
+        return "ok"
+    return "quota-only" if counts["failed"] == counts["quota_failed"] else "failed"
 
 
 def probe_symbols(selected):
@@ -1644,7 +1650,7 @@ def main():
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:
             stream.write(f'failed={counts["failed"]}\n')
-            stream.write(f'failure_threshold_exceeded={str(exceeds_failure_threshold(counts)).lower()}\n')
+            stream.write(f'analysis_outcome={analysis_outcome(counts)}\n')
 
 
 if __name__ == "__main__":

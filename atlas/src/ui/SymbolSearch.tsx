@@ -145,11 +145,17 @@ export function SymbolSearch({
   }, [activeIndex]);
   useEffect(() => {
     if (mode !== 'dropdown' || !open) return;
-    const outside = (event: PointerEvent) => {
+    const outside = (event: Event) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
+    // Observe the new focus target, not input blur: clear/IPO controls stay inside,
+    // and a touch selection may briefly blur the input before its click.
+    document.addEventListener('focusin', outside, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside, true);
+    };
   }, [mode, open]);
   const choose = (result: SearchResult | undefined) => {
     if (!result) return;

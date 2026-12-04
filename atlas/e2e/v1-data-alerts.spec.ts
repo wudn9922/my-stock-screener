@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { openPanel, openStockMenu, setProvider } from './site-helpers';
+import { closePanel, markerPixelCount, openPanel, openStockMenu, searchSymbol, setProvider } from './site-helpers';
 import type { AlertDefinition } from '../src/storage/schema';
 import type { Bar, BarResult, Timeframe } from '../src/market-data/MarketDataProvider';
 
@@ -343,4 +343,64 @@ test('visible active alerts baseline history, trigger once on a newly closed bar
   expect(persisted?.lastTriggered).toBe(crossingTime);
   expect(persisted?.lastEvaluated).toBe(crossingTime);
   await expect(page.locator('.alert-card')).toHaveCount(1);
+});
+
+test('backtest cannot reuse another series while the selected history is pending', async ({ page }) => {
+  await installYahooRoutes(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/api\/yahoo\?/, async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('symbol') === 'NVDA' && url.searchParams.get('timeframe') === '1W') {
+      await pending;
+    }
+    await route.fallback();
+  });
+  try {
+    await page.goto('/');
+    await loaded(page);
+    await setProvider(page, 'yahoo');
+    await openPanel(page, 'backtest');
+    const panel = page.locator('.backtest-panel');
+    const run = panel.getByRole('button', { name: '執行回測' });
+    await expect(panel).toContainText('Yahoo normalized browser fixture');
+    await panel.getByLabel('參考均線週期').fill('2');
+    await run.click();
+    await expect(panel).toContainText('已選用 3 根');
+    await closePanel(page);
+    await searchSymbol(page, 'NVDA');
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+    const request = page.waitForRequest(req => new URL(req.url()).searchParams.get('timeframe') === '1W' &&
+      new URL(req.url()).searchParams.get('symbol') === 'NVDA');
+    await page.getByLabel('週期 1W', { exact: true }).click();
+    await request;
+    await openPanel(page, 'backtest');
+    await expect(panel).toContainText('NVDA · 1W');
+    await expect(panel).toContainText('等待圖表資料來源');
+    await expect(run).toBeDisabled();
+    await expect(panel.locator('.backtest-results')).toHaveCount(0);
+    release();
+    await expect(panel).toContainText('Yahoo normalized browser fixture');
+    await run.click();
+    await expect(panel).toContainText('已選用 12 根');
+  } finally {
+    release();
+  }
+});
+
+test('editing a backtest parameter discards the result calculated with the old settings', async ({ page }) => {
+  await page.goto('/');
+  await loaded(page);
+  await openPanel(page, 'backtest');
+  const panel = page.locator('.backtest-panel');
+  await panel.getByLabel('參考均線週期').fill('2');
+  await panel.getByRole('button', { name: '執行回測' }).click();
+  await expect(panel.locator('summary').filter({ hasText: '訊號' })).toHaveText(/^訊號（[1-9]\d*）$/);
+  await expect.poll(() => markerPixelCount(page)).toBeGreaterThan(0);
+  await panel.getByLabel('部位方向').selectOption('short');
+  await expect(panel.locator('.backtest-results')).toHaveCount(0);
+  await expect(panel).not.toContainText('已選用');
+  await expect.poll(() => markerPixelCount(page)).toBe(0);
+  await panel.getByRole('button', { name: '執行回測' }).click();
+  await expect(panel.locator('.backtest-results')).toBeVisible();
 });

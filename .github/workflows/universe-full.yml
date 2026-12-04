@@ -61,7 +61,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
 
@@ -94,7 +94,7 @@ jobs:
           fi
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
 
@@ -103,7 +103,7 @@ jobs:
 
       # 最近一次保存的日 K 快取（key 每次不同，restore-keys 取最新的一份）
       - name: Restore daily-bar cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full
           key: universe-full-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -112,7 +112,7 @@ jobs:
       - name: Shallow checkout permanent K-line archive
         id: archive_checkout
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: kline-archive
           path: .cache/kline-archive
@@ -171,7 +171,7 @@ jobs:
       - name: Save daily-bar cache
         id: cache_save
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full
           key: universe-full-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -190,7 +190,7 @@ jobs:
 
       - name: Transfer archive append payload
         if: always() && steps.archive_stage.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: kline-daily-${{ github.run_id }}
           path: ${{ steps.archive_instrument_stage.outcome == 'success' && '.cache/kline-combined-payload/' || '.cache/kline-payload/' }}
@@ -311,19 +311,19 @@ jobs:
       group: kline-archive-publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: pip install --quiet pandas requests 'exchange-calendars>=4.5,<5.0'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: kline-archive
           path: .cache/kline-archive
           fetch-depth: 1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: kline-daily-${{ github.run_id }}
           path: .cache/kline-payload

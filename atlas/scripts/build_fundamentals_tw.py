@@ -200,6 +200,9 @@ def normalise(text):
     return re.sub(r"\s+", "", str(text or "").translate(_FULL_WIDTH)).replace(" ", "")
 
 
+MISSING_NUMBERS = ("", "-", "--", "---", "N/A", "NA", "null", "None")
+
+
 def number(value):
     """'1,234' / '-1,234' / '(1,234)' / 12.5 → float; '', '--', '-', 'N/A' → None."""
     if value is None or isinstance(value, bool):
@@ -207,7 +210,7 @@ def number(value):
     if isinstance(value, (int, float)):
         return float(value) if math.isfinite(value) else None
     text = normalise(value).replace(",", "")
-    if text in ("", "-", "--", "---", "N/A", "NA", "null", "None"):
+    if text in MISSING_NUMBERS:
         return None
     negative = text.startswith("(") and text.endswith(")")
     text = text.strip("()")
@@ -275,13 +278,21 @@ def column_map(headers):
     if roles["ni"] is None:
         roles["ni"] = next((i for i, name in enumerate(names)
                             if "歸屬於母公司業主" in name and ("淨利" in name or "淨損" in name) and "綜合" not in name), None)
-    if roles["ni"] is None:
-        roles["ni"] = find(TOTAL_NI_KEYS)
+    roles["total_ni"] = find(TOTAL_NI_KEYS)
     if roles["code"] is None:
         raise MopsFormatError(f"no company code column (公司代號) among {names[:12]}")
     if roles["eps"] is None and roles["rev"] is None and "interest" not in roles:
         raise MopsFormatError(f"no EPS (基本每股盈餘) or revenue (營業收入/淨收益/收益/收入) column among {names[:20]}")
     return roles
+
+
+def income_column(values, roles):
+    """Keep the parent's column unless this issuer has no attributable amount."""
+    index = roles["ni"]
+    value = values[index] if index is not None and index < len(values) else None
+    if value is None or (isinstance(value, str) and normalise(value) in MISSING_NUMBERS):
+        return roles["total_ni"]
+    return index
 
 
 def entry_from(values, roles):
@@ -297,7 +308,7 @@ def entry_from(values, roles):
         revenue = None if None in parts else parts[0] + parts[1]
     else:
         revenue = number(cell(roles["rev"]))
-    eps, ni = number(cell(roles["eps"])), number(cell(roles["ni"]))
+    eps, ni = number(cell(roles["eps"])), number(cell(income_column(values, roles)))
     if revenue is None and eps is None:
         return None
     return code, [compact(revenue), compact(eps), compact(ni), roles["kind"] or 0]

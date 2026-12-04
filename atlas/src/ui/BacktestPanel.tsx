@@ -1,5 +1,5 @@
 import { HelpDisclosure } from './HelpDisclosure';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { closedBars, type BarResult, type Timeframe } from '../market-data/MarketDataProvider';
 import { getMarketProfile, type MarketProfile } from '../market-data/MarketProfile';
 import { runBacktest } from '../strategy/BacktestEngine';
@@ -55,13 +55,15 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
   const [includedSessionCloseObservations, setIncludedSessionCloseObservations] = useState(0);
   const [error, setError] = useState('');
 
-  useEffect(() => {
+  const clearRun = useCallback(() => {
     setOutput(null);
     setClosedBarCount(null);
     setIncludedSessionCloseObservations(0);
     setError('');
     onResult(null);
-  }, [symbol, timeframe, result, onResult]);
+  }, [onResult]);
+
+  useEffect(clearRun, [symbol, timeframe, result, clearRun]);
 
   const run = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -160,7 +162,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
       <HelpDisclosure label="回測執行與價格說明">
         研究用途：只使用已收盤 K 棒，以下一根 K 棒開盤價模擬成交；訊號不會下單。{adjustedText}
       </HelpDisclosure>
-      <form className="research-form" onSubmit={run}>
+      <form className="research-form" onSubmit={run} onChange={clearRun}>
         <p className="small">均線百分比進出場</p>
         <div className="research-field-row">
             <label>
@@ -274,7 +276,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
             ? '只會使用已過收盤時間的 K 棒。'
             : `已選用 ${closedBarCount} 根已收盤 K 棒；尚未收盤的 K 棒不納入。`}
         </p>
-        <button className="primary-button" type="submit" style={{ minHeight: 44 }}>
+        <button className="primary-button" type="submit" disabled={!result} style={{ minHeight: 44 }}>
           執行回測
         </button>
       </form>
@@ -283,7 +285,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
           {error}
         </p>
       )}
-      {output && (
+      {result && output && (
         <div className="backtest-results" aria-live="polite">
           <h3>模擬結果</h3>
           <p className="small muted">

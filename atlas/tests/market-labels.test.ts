@@ -41,6 +41,14 @@ const projection: DrawingProjection = {
 };
 
 describe('market-aware chart and measurement labels', () => {
+  it('uses the chart’s quote precision and unit for MEXC prices, not the hashed symbol’s equity currency', () => {
+    const drawing = priceRange('^RMEXCFIXTURE');
+    drawing.points[0].price = 1e-9;
+    drawing.points[1].price = 1.1e-9;
+    expect(measurementLabel(drawing, { ...projection, formatPrice: v => `${v.toFixed(10)} USDT` }))
+      .toBe('+0.0000000001 USDT (+10.00%)');
+  });
+
   it('uses Taipei calendar dates for Taiwan monthly crosshair and month ticks', () => {
     const timestamp = (Date.parse('2026-09-30T16:00:00Z') / 1000) as UTCTimestamp;
     const options = labels('2330.TW', '1M');

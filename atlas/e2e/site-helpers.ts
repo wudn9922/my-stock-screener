@@ -118,3 +118,32 @@ export async function clickExport(page: Page): Promise<void> {
   await page.getByRole('button', { name: '匯出設定', exact: true }).click();
   await closePanel(page);
 }
+
+export async function markerPixelCount(page: Page): Promise<number> {
+  return page.getByTestId('chart').evaluate((host) => {
+    // This reads only visible chart pixels; it does not inspect the chart engine or marker state.
+    const markerColors = [
+      [102, 219, 187], // public BUY/COVER marker color
+      [240, 155, 170], // public EXIT/SELL marker color
+    ];
+    let count = 0;
+    for (const canvas of host.querySelectorAll('canvas')) {
+      const context = canvas.getContext('2d');
+      if (!context || canvas.width === 0 || canvas.height === 0) continue;
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 3] < 150) continue;
+        if (
+          markerColors.some(
+            ([red, green, blue]) =>
+              Math.abs(pixels[i] - red) <= 12 &&
+              Math.abs(pixels[i + 1] - green) <= 12 &&
+              Math.abs(pixels[i + 2] - blue) <= 12,
+          )
+        )
+          count++;
+      }
+    }
+    return count;
+  });
+}

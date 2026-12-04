@@ -26,6 +26,9 @@ export function DrawableCandleChart({
   source,
   unit,
   precision = 2,
+  priceFormatter,
+  plotLabel,
+  dailyOnly = false,
   calendar = 'regular',
   marketSymbol,
   showVolume = false,
@@ -38,6 +41,9 @@ export function DrawableCandleChart({
   source: string;
   unit: string;
   precision?: number;
+  priceFormatter?: (price: number) => string;
+  plotLabel?: string;
+  dailyOnly?: boolean;
   calendar?: 'regular' | 'continuous-utc';
   marketSymbol?: string;
   showVolume?: boolean;
@@ -54,7 +60,7 @@ export function DrawableCandleChart({
   );
   const saved = store.symbol(symbol);
   const [timeframe, setTimeframe] = useState<Timeframe>(
-    ["1D", "1W", "1M"].includes(saved.preferences.timeframe)
+    !dailyOnly && ["1D", "1W", "1M"].includes(saved.preferences.timeframe)
       ? saved.preferences.timeframe
       : "1D",
   );
@@ -114,9 +120,9 @@ export function DrawableCandleChart({
     if (state.ready && !restored.current) {
       restored.current = true;
       const tf = store.symbol(symbol).preferences.timeframe;
-      if (["1D", "1W", "1M"].includes(tf)) setTimeframe(tf);
+      if (!dailyOnly && ["1D", "1W", "1M"].includes(tf)) setTimeframe(tf);
     }
-  }, [state.ready, symbol]);
+  }, [state.ready, symbol, dailyOnly]);
   useEffect(() => {
     const chart = engine.current;
     if (!chart || !shown.length) return;
@@ -139,8 +145,9 @@ export function DrawableCandleChart({
       s.preferences.views[timeframe],
       showVolume,
       calendar,
+      priceFormatter ? value => `${priceFormatter(value)} ${unit}` : undefined,
     );
-    chart.setPricePrecision(precision);
+    chart.setPricePrecision(precision, priceFormatter);
     if (showVolume) {
       // Drawing identity is synthetic; volume units belong to the real ticker.
       const priceFormat = { type: 'custom' as const, minMove: 1,
@@ -148,7 +155,7 @@ export function DrawableCandleChart({
       chart.volume.applyOptions({ priceFormat });
       chart.volumeAverage.applyOptions({ priceFormat });
     }
-  }, [state.ready, symbol, timeframe, shown, source, market, marketSymbol, precision, calendar, showVolume, showIndicators]);
+  }, [state.ready, symbol, timeframe, shown, source, market, marketSymbol, precision, priceFormatter, unit, calendar, showVolume, showIndicators]);
   useEffect(() => {
     engine.current?.setUpDownColors(upDownColors(prefs.colors));
     engine.current?.sync(
@@ -206,7 +213,7 @@ export function DrawableCandleChart({
       aria-label={`${source}可畫線K線圖`}
     >
       <div className="candle-toolbar">
-        <div role="group" aria-label="K線週期">
+        {!dailyOnly && <div role="group" aria-label="K線週期">
           {(["1D", "1W", "1M"] as const).map((tf) => (
             <button
               key={tf}
@@ -216,7 +223,7 @@ export function DrawableCandleChart({
               {{ "1D": "日K", "1W": "週K", "1M": "月K" }[tf]}
             </button>
           ))}
-        </div>
+        </div>}
         <label>
           繪圖
           <select
@@ -277,6 +284,8 @@ export function DrawableCandleChart({
       <div
         ref={host}
         className="candle-host"
+        role={plotLabel ? 'img' : undefined}
+        aria-label={plotLabel}
         data-testid="research-candle-host"
       />
       <div ref={hiddenSource} hidden />
