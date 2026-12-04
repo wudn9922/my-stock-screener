@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
-from kline_integrity import usable_frame, read_csv as read_kline_csv
+from kline_integrity import usable_frame, read_csv as read_kline_csv, tw_adjusted_analysis
 from scripts.market_sessions import analysis_prices, market_prices
 
 UNIVERSE_VERSION = 1
@@ -201,7 +201,8 @@ def read_price_csv(path):
         return pd.DataFrame()
 
     try:
-        return clean_prices(read_kline_csv(path, index_col=0, parse_dates=True))
+        raw = clean_prices(read_kline_csv(path, index_col=0, parse_dates=True))
+        return tw_adjusted_analysis(raw, os.path.basename(path).removesuffix(".csv"))
     except Exception as exc:
         print(f"⚠️ {os.path.basename(path)} 讀取失敗：{type(exc).__name__}: {exc}")
         return pd.DataFrame()
