@@ -4,6 +4,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import type { BrowserContext, Page } from '@playwright/test';
+import type { Boundary } from '../e2e-support/test';
 import { DEVICE_USER_ID } from './account-fixture';
 const sdk = buildSync({
   stdin: {
@@ -59,6 +60,7 @@ export function sdkIdentityFixture() {
 }
 export async function installRealSdk(
   context: BrowserContext,
+  networkGuard: Boundary,
   identity = sdkIdentityFixture(),
 ) {
   const exchanges: { frameUrl: string; hasVerifier: boolean }[] = [];
@@ -70,8 +72,10 @@ export async function installRealSdk(
     '..',
     process.env.SITE_OUT_DIR || 'test-results/site-dist',
   );
-  await context.route(`${SDK_TEST_ORIGIN}/**`, async (r) => {
-    const path = decodeURIComponent(new URL(r.request().url()).pathname);
+  await networkGuard.registerHttpsFixture(context, SDK_TEST_ORIGIN, (url) =>
+    url.pathname === '/my-stock-screener/' || url.pathname.startsWith('/my-stock-screener/atlas/'),
+  async (url) => {
+    const path = decodeURIComponent(url.pathname);
     const relative =
       path === '/my-stock-screener/'
         ? 'index.html'
@@ -80,7 +84,7 @@ export async function installRealSdk(
           : null;
     const file = relative ? resolve(dist, relative) : '';
     if (!file.startsWith(dist + '/'))
-      return r.fulfill({ status: 404, body: '' });
+      return { status: 404, body: '' };
     try {
       const contentType = file.endsWith('.js')
         ? 'text/javascript; charset=utf-8'
@@ -91,9 +95,9 @@ export async function installRealSdk(
             : file.endsWith('.json')
               ? 'application/json'
               : 'application/octet-stream';
-      return r.fulfill({ contentType, body: await readFile(file) });
+      return { contentType, body: await readFile(file) };
     } catch {
-      return r.fulfill({ status: 404, body: '' });
+      return { status: 404, body: '' };
     }
   });
   await context.route('https://static.line-scdn.net/liff/edge/2/sdk.js', (r) =>
@@ -145,14 +149,21 @@ export async function installRealSdk(
     }
     return r.abort();
   });
-  await context.route('https://access.line.me/liff/v1/authorize**', (r) =>
-    r.abort(),
+  await networkGuard.registerHttpsFixture(context, 'https://access.line.me',
+    (url) => url.pathname === '/liff/v1/authorize',
+    () => 'abort',
   );
-  await context.route('**/my-stock-screener/sdk-fixture', (r) =>
-    r.fulfill({
+  await networkGuard.registerHttpsFixture(context, SDK_TEST_ORIGIN,
+    (url) => url.pathname === '/my-stock-screener/sdk-fixture',
+    () => ({
       contentType: 'text/html',
       body: '<!doctype html><html><meta charset="utf-8"><body>Offline SDK entry</body></html>',
     }),
+  );
+  // The isolated build has no generated trending snapshot.
+  await networkGuard.registerHttpsFixture(context, SDK_TEST_ORIGIN,
+    (url) => url.pathname === '/my-stock-screener/report/trending-stocks.json',
+    () => ({ status: 404 }),
   );
   return { identity, exchanges };
 }

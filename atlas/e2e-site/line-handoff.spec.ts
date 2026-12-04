@@ -78,6 +78,7 @@ for (const scenario of [
   test(`installed PWA reverse-code handoff: ${scenario}`, async ({
     page,
     isolatedContext,
+    networkGuard,
   }) => {
     const actions: Record<string, unknown>[] = [];
     let completed = false,
@@ -249,7 +250,7 @@ for (const scenario of [
     const sender = await isolatedContext({ serviceWorkers: 'block' });
     try {
       await route(sender);
-      const sdk = await installRealSdk(sender, identity);
+      const sdk = await installRealSdk(sender, networkGuard, identity);
       const callback = await sender.newPage();
       await mockSite(callback, { report: buildReport(20) });
       const target = sdkTestUrl(

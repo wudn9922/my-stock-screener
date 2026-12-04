@@ -1,7 +1,7 @@
 import { test as base, type BrowserContext, type BrowserContextOptions } from '@playwright/test';
 import { networkBoundary } from './network-boundary.mjs';
 
-type Boundary = Awaited<ReturnType<typeof networkBoundary>>;
+export type Boundary = Awaited<ReturnType<typeof networkBoundary>>;
 type NetworkFixtures = {
   networkGuard: Boundary;
   isolatedContext: (options?: BrowserContextOptions) => Promise<BrowserContext>;

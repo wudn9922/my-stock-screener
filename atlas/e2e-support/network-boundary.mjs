@@ -48,8 +48,11 @@ const needsMock = (url) => isWeb(url) && (!loopback.has(url.hostname) || product
 
 export async function networkBoundary() {
   const violations = new Map();
+  const refusedTunnels = new Map();
+  const fixtureTraffic = new Map();
+  const tally = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
   function record(label) {
-    violations.set(label, (violations.get(label) ?? 0) + 1);
+    tally(violations, label);
   }
   const rejectProxyRequest = (request, response) => {
     try { record(label(new URL(request.url))); }
@@ -60,8 +63,8 @@ export async function networkBoundary() {
   server.on('connect', (request, socket) => {
     try {
       // CONNECT provides only the authority; never open a tunnel to inspect it.
-      const host = safeHost(new URL('https://' + request.url));
-      record(host + ' (TLS tunnel blocked before any path was sent)');
+      const destination = new URL('https://' + request.url);
+      tally(refusedTunnels, destination.host);
     } catch { record('<unidentified external host>'); }
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
   });
@@ -88,9 +91,31 @@ export async function networkBoundary() {
         await route.abort('blockedbyclient');
       });
     },
+    // WebKit may speculatively CONNECT before Playwright completes an HTTPS
+    // mock. An explicitly registered fixture actually served in this test can
+    // explain one attempt to that exact authority. The socket still gets 403,
+    // and an unmocked request with a known path is never excused.
+    async registerHttpsFixture(target, origin, matches, respond) {
+      const base = new URL(origin);
+      if (base.protocol !== 'https:' || base.origin !== origin) throw new Error('Invalid HTTPS fixture origin');
+      await target.route((url) => url.origin === origin && matches(url), async (route) => {
+        const result = await respond(new URL(route.request().url()));
+        if (result === 'abort') await route.abort('blockedbyclient');
+        else await route.fulfill(result);
+        tally(fixtureTraffic, base.host);
+      });
+    },
     assertClean() {
-      if (violations.size) {
-        const repr = Array.from(violations, ([destination, count]) => `  ${destination} (${count})`).join('\n');
+      const unexplained = new Map(violations);
+      for (const [authority, count] of refusedTunnels) {
+        const remaining = count - (fixtureTraffic.get(authority) ?? 0);
+        if (remaining <= 0) continue;
+        const host = safeHost(new URL('https://' + authority));
+        const key = host + ' (TLS tunnel blocked before any path was sent)';
+        unexplained.set(key, (unexplained.get(key) ?? 0) + remaining);
+      }
+      if (unexplained.size) {
+        const repr = Array.from(unexplained, ([destination, count]) => `  ${destination} (${count})`).join('\n');
         throw new Error('Unmocked external request blocked; add an explicit fixture:\n' + repr);
       }
     },

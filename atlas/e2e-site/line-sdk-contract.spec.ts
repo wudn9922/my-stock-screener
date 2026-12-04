@@ -7,8 +7,9 @@ import { installRealSdk, sdkLogin, sdkTestUrl } from './line-sdk-fixture';
 test('real SDK exchanges a code in its original partition but cannot exchange it in a fresh partition', async ({
   page,
   isolatedContext,
+  networkGuard,
 }) => {
-  const sdk = await installRealSdk(page.context());
+  const sdk = await installRealSdk(page.context(), networkGuard);
   await mockSite(page, { report: buildReport(20) });
   await page.route('**/functions/v1/user-settings', (r) =>
     r.fulfill({ json: accessEnvelope(DEVICE_USER_ID) }),
@@ -26,7 +27,7 @@ test('real SDK exchanges a code in its original partition but cannot exchange it
   expect(sdk.exchanges).toHaveLength(1);
   const separate = await isolatedContext({ serviceWorkers: 'block' });
   try {
-    const isolated = await installRealSdk(separate, sdk.identity);
+    const isolated = await installRealSdk(separate, networkGuard, sdk.identity);
     const other = await separate.newPage();
     await mockSite(other, { report: buildReport(20) });
     await other.goto(callback);
@@ -45,8 +46,9 @@ test('real SDK exchanges a code in its original partition but cannot exchange it
 
 test('primary root handles the real SDK callback before SDK secondary navigation', async ({
   page,
+  networkGuard,
 }) => {
-  const sdk = await installRealSdk(page.context());
+  const sdk = await installRealSdk(page.context(), networkGuard);
   await mockSite(page, { report: buildReport(20) });
   const actions: string[] = [];
   await page.route('**/functions/v1/user-settings', (r) => {

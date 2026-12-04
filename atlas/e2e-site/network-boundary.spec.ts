@@ -1,5 +1,5 @@
 import { test, expect } from '../e2e-support/test';
-import { createServer, get } from 'node:http';
+import { createServer, get, request } from 'node:http';
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 
 // .invalid is reserved and cannot resolve. The proxy also never resolves it.
@@ -65,6 +65,46 @@ test('a browser request bypassing route interception still cannot open a TLS tun
     await expect(page.goto(url)).rejects.toThrow();
     expect(() => boundary.assertClean()).toThrow(`${host} (TLS tunnel blocked before any path was sent)`);
     expect(() => boundary.assertClean()).not.toThrow(/apikey|private_query_not_for_logs|not_for_logs/);
+  } finally {
+    await context.close();
+    await boundary.close();
+  }
+});
+
+test('refused TLS speculation is attributed only to fulfilled, exact HTTPS fixtures', async ({ browser }) => {
+  const fixtureHost = 'atlas-scoped-fixture.invalid';
+  const origin = `https://${fixtureHost}`;
+  const boundary = await networkBoundary();
+  const context = await browser.newContext({ proxy: boundary.proxy, serviceWorkers: 'block' });
+  function connectThroughProxy(port: number) {
+    return new Promise<void>((resolve, reject) => {
+      request(boundary.proxy.server, { method: 'CONNECT', path: `${fixtureHost}:${port}` })
+        .once('error', reject)
+        .once('connect', (response, socket) => {
+          socket.destroy();
+          if (response.statusCode !== 403) reject(new Error('TLS proxy must refuse fixture authorities as well'));
+          else resolve();
+        }).end();
+    });
+  }
+  try {
+    await boundary.register(context);
+    await boundary.registerHttpsFixture(context, origin, url => url.pathname === '/fixture',
+      () => ({ body: 'fixture', headers: { 'access-control-allow-origin': '*' } }),
+    );
+    await connectThroughProxy(443);
+    expect(() => boundary.assertClean()).toThrow(/TLS tunnel blocked/);
+    const page = await context.newPage();
+    await page.goto('data:text/html,<title>Offline fixture test</title>');
+    expect(await page.evaluate(url => fetch(url).then(r => r.text()), origin + '/fixture')).toBe('fixture');
+    expect(() => boundary.assertClean()).not.toThrow();
+    // One served fixture accounts for at most one refusal. It does not spill
+    // to other ports or permit even one unmatched path.
+    await connectThroughProxy(443);
+    await connectThroughProxy(9443);
+    await expect(page.evaluate(url => fetch(url).then(() => undefined), origin + '/unmatched')).rejects.toThrow();
+    expect(() => boundary.assertClean()).toThrow(`${fixtureHost}/unmatched (1)`);
+    expect(() => boundary.assertClean()).toThrow(/\(TLS tunnel blocked before any path was sent\) \(2\)/);
   } finally {
     await context.close();
     await boundary.close();
