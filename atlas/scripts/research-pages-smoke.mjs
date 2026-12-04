@@ -34,8 +34,14 @@ for (const [name, type, settings] of [
       ? route.fulfill({ status: 503, json: { ok: false, error: 'No live index settings in Pages smoke' } })
       : route.fallback(),
   );
+  const reportArchive = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/index/';
+  const optionalStockManifests = new Set(['tw/2330.TW.json', 'tw/6488.TWO.json', 'us/AAPL.json']);
   await context.route(
-    'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/index/{tw,us}/%255E*.json',
+    (url) => {
+      if (!url.href.startsWith(reportArchive)) return false;
+      const relativePath = url.href.slice(reportArchive.length);
+      return /^(?:tw|us)\/%255E[^/?#]+\.json$/.test(relativePath) || optionalStockManifests.has(relativePath);
+    },
     (route) => route.fulfill({ status: 404 }),
   );
   const page = await context.newPage();
