@@ -251,7 +251,8 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None):
     warmup = params["leaderReturnDays"] + cfg["successWindow"] + params["observationDays"] + params["smoothDays"]
     cutoff = observed_days[min(warmup, len(observed_days) - 1)]
     count.loc[count.index < cutoff] = old_counts.reindex(count.index).combine_first(count).loc[count.index < cutoff]
-    count = count.combine_first(old_counts).reindex(calendar)
+    # Beyond warmup the current inputs are authoritative: a failed coverage
+    # window must stay unknown, even when a previous snapshot had a count.
     p30 = past_quantile(count, params)
     primary = indices[cfg["indices"][0]].reindex(calendar).Close
     if pd.isna(primary.iloc[-1]) or primary.iloc[-1] <= 0:
