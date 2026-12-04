@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { createSourceFetcher, fixtureDirFromEnv, type SourceFetcher } from './lib/source-fetcher';
 import { directoryItemsFromDocument } from './symbol-directory';
 import { enrichTaiwanValuation, taipeiBuildDate } from './taiwan-valuation-history';
+import { chooseTwsePe, twseDatedReportUrl, TWSE_DATED_FIXTURE } from './twse-valuation-date';
 import {
   addFrame,
   annualYearsToFetch,
@@ -110,9 +111,11 @@ async function buildUs(fetcher: SourceFetcher, todayMs: number, allowed: Readonl
 
 async function buildTaiwanExchange(
   fetcher: SourceFetcher,
+  twseDatedFetcher: SourceFetcher,
   exchange: 'TWSE' | 'TPEx',
   previous: Record<string, ValuationRecord>,
   supplementalAnnual: ReadonlyMap<string, { eps: number; fiscalYear: number }>,
+  now: number,
   fallbackDate: string,
 ) {
   const urls = exchange === 'TWSE'
@@ -126,14 +129,34 @@ async function buildTaiwanExchange(
         close: ['https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes', 'tpex_mainboard_daily_close_quotes.json'],
         eps: ['https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O', 'mopsfin_t187ap14_O.json'],
       };
-  const pe = parseTaiwanPe(await fetcher.json(urls.pe[0]!, { fixture: urls.pe[1]! }));
-  // Prices and full-year EPS are optional: without them only the exchange P/E is published.
-  const close = await fetcher.json(urls.close[0]!, { fixture: urls.close[1]! }).then(parseTaiwanClose, () => new Map());
-  const annual = await fetcher.json(urls.eps[0]!, { fixture: urls.eps[1]! }).then(parseTaiwanAnnualEps, () => new Map());
   const previousForExchange = Object.fromEntries(Object.entries(previous).filter(([, record]) => record.source === exchange));
+  let pe = await fetcher.json(urls.pe[0]!, { fixture: urls.pe[1]! }).then(parseTaiwanPe, error => {
+    if (exchange !== 'TWSE') throw error;
+    console.log(`::warning::TWSE OpenAPI daily P/E unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  });
+  const selected = exchange === 'TWSE'
+    ? await chooseTwsePe(pe, previousForExchange, now, fetcher.offline ? 1 : 500, day =>
+      twseDatedFetcher.json(twseDatedReportUrl(day), { fixture: TWSE_DATED_FIXTURE, emptyOn: [404] }))
+    : null;
+  if (selected?.source === 'retained') {
+    return { items: previousForExchange, stats: { pe: 0, peDate: selected.date, peFeed: selected.source } };
+  }
+  if (selected) pe = selected.pe;
+  // Prices and full-year EPS are optional: without them only the exchange P/E is published.
+  const close = selected?.source === 'TWSE dated'
+    ? selected.close
+    : await fetcher.json(urls.close[0]!, { fixture: urls.close[1]! }).then(parseTaiwanClose, () => new Map());
+  if (selected?.source === 'TWSE OpenAPI') {
+    for (const [code, value] of close) {
+      if (!value.date || value.date !== selected.date) close.delete(code);
+    }
+  }
+  const annual = await fetcher.json(urls.eps[0]!, { fixture: urls.eps[1]! }).then(parseTaiwanAnnualEps, () => new Map());
   return {
     items: buildTaiwanRecords({ exchange, pe, close, annual, previous: previousForExchange, supplementalAnnual, fallbackDate, includeBlank: true }),
-    stats: { pe: pe.length, close: close.size, annualEps: annual.size },
+    stats: { pe: pe.length, close: close.size, annualEps: annual.size,
+      ...(selected ? { peDate: selected.date, peFeed: selected.source } : {}) },
   };
 }
 
@@ -179,6 +202,7 @@ async function main() {
 
   if (markets.includes('tw')) {
     const fetcher = createSourceFetcher({ fixtureDir, minIntervalMs: 500 });
+    const twseDatedFetcher = createSourceFetcher({ fixtureDir, minIntervalMs: 500, retries: 0 });
     try {
       const previousDocument = (await readJson(join(OUT_DIR, 'tw.json'))) as Partial<ValuationDocument> | undefined;
       const previous = (previousDocument?.items ?? {}) as Record<string, ValuationRecord>;
@@ -190,7 +214,7 @@ async function main() {
       let loggedMismatches = 0;
       for (const exchange of ['TWSE', 'TPEx'] as const) {
         try {
-          const result = await buildTaiwanExchange(fetcher, exchange, previous, supplementalAnnual, todayIso);
+          const result = await buildTaiwanExchange(fetcher, twseDatedFetcher, exchange, previous, supplementalAnnual, todayMs, todayIso);
           // Preserve the original usable-exchange-record coverage gate: blank rows alone cannot pass it.
           const count = Object.values(result.items).filter(record => record.epsTtm !== null || record.epsAnnual !== null || record.exchangePeTtm != null).length;
           if (count < (offline ? 1 : 500)) throw new Error(`only ${count} records`);
@@ -216,7 +240,7 @@ async function main() {
         version: 1,
         market: 'TW',
         generatedAt,
-        source: 'TWSE OpenAPI BWIBBU_ALL / STOCK_DAY_ALL / t187ap14_L; TPEx OpenAPI tpex_mainboard_peratio_analysis / daily_close_quotes / mopsfin_t187ap14_O; Yahoo Finance annual EPS (tw-annual.json)',
+        source: 'TWSE dated BWIBBU_d or OpenAPI BWIBBU_ALL / STOCK_DAY_ALL / t187ap14_L; TPEx OpenAPI tpex_mainboard_peratio_analysis / daily_close_quotes / mopsfin_t187ap14_O; Yahoo Finance annual EPS (tw-annual.json)',
         notes: 'exchangePeTtm is the exchange P/E (latest four quarters); epsTtm = close / exchangePeTtm; epsAnnual from a full-year (Q4) exchange statement, kept until the next one, or from Yahoo Finance annual EPS in TWD (annualSource) when no exchange statement for that or a later year is stored. Optional financial-history EPS fields supersede exchange P/E when restated or when exchange P/E is unavailable.',
         items,
       };
@@ -227,7 +251,7 @@ async function main() {
       failed = true;
       console.log(`::warning::Taiwan valuation not rebuilt (previous file kept): ${error instanceof Error ? error.message : String(error)}`);
     } finally {
-      await fetcher.close();
+      await Promise.all([fetcher.close(), twseDatedFetcher.close()]);
     }
   }
   if (failed) process.exitCode = 1;
