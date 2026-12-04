@@ -15,15 +15,25 @@ import { mexcUnderlying } from '../src/holdings/mexcEquities.ts';
 const [file, ...rest] = process.argv.slice(2);
 const html = file === '--announcements';
 if (!file || (html ? !rest.length : rest.length)) throw new Error('Expected a TSV file or --announcements HTML file(s)');
+const officialOrigin = 'https://www.mexc.com';
+// A single optional language or language-region segment (e.g. zh-TW, en-PH).
+// Keep the exact HTTPS origin, product path and USDT pair; do not accept other paths,
+// query strings, fragments, ports, protocol-relative hosts or encoded lookalikes.
+function productHref(href, allowRelative = false) {
+  const path = href.startsWith(officialOrigin + '/') ? href.slice(officialOrigin.length) : allowRelative ? href : '';
+  const product = /^\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?(futures|exchange)\/([A-Z0-9]{1,20})_USDT\/?$/.exec(path);
+  return product && product[0] === path ? { path: product[1], base: product[2] } : null;
+}
 function fromTradingTables(source) {
-  if (!/(?:stock futures|tokenized stocks?|tokenized (?:stock )?ETFs?)/i.test(source)) {
+  if (!/(?:stock futures|tokenized stocks?|tokenized (?:stock )?ETFs?|股票合約)/i.test(source)) {
     throw new Error('Not a stock-listing announcement');
   }
   const products = [];
   for (const [table] of source.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/gi)) {
-    if (!/Trading Pair/i.test(table.replace(/<[^>]*>/g, ' '))) continue;
-    for (const match of table.matchAll(/<a\s[^>]*?\bhref=["'](?:https:\/\/www\.mexc\.com)?(\/(?:futures|exchange)\/[A-Z0-9]{1,20}_USDT)\/?["']/g)) {
-      products.push(`https://www.mexc.com${match[1]}\t?`);
+    if (!/(?:Trading Pair|交易對)/i.test(table.replace(/<[^>]*>/g, ' '))) continue;
+    for (const match of table.matchAll(/<a\b[^>]*?\shref\s*=\s*(["'])([^"']*)\1/gi)) {
+      const product = productHref(match[2], true);
+      if (product) products.push(`${officialOrigin}/${product.path}/${product.base}_USDT\t?`);
     }
   }
   if (!products.length) throw new Error('No supported stock trading-table links; inspect the source format');
@@ -35,11 +45,11 @@ const seen = new Map();
 for (const [index, line] of entries.entries()) {
   if (!line.trim() || line.startsWith('#')) continue;
   const [url, expected, ...extra] = line.split('\t');
-  const product = /^https:\/\/www\.mexc\.com\/(futures|exchange)\/([A-Z0-9]{1,20})_USDT\/?$/.exec(url);
+  const product = productHref(url);
   if (!product || !expected || !/^(?:\?|[A-Z0-9][A-Z0-9.-]{0,19})$/.test(expected) || extra.length) {
     throw new Error(`Bad product URL or underlying on line ${index + 1}`);
   }
-  const [, path, base] = product;
+  const { path, base } = product;
   const key = `${path}/${base}`;
   if (seen.has(key) && seen.get(key).expected !== expected) throw new Error(`Conflicting underlying for ${key}`);
   const market = path === 'futures' ? 'futures' : 'spot';
