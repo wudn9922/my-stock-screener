@@ -38,6 +38,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
 import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
@@ -369,9 +370,16 @@ class Run:
         self.clock = clock
         self.sleep = sleep
         self.log = log
-        self.deadline = clock() + args.budget
+        self.started = clock()
+        self.deadline = self.started + args.budget
         self.cache_dir = args.cache_dir
         self.state = uc.load_state(self.cache_dir)
+        if getattr(args, "archive_dir", None) and not getattr(args, "offline", False):
+            # Legacy blocks have no original timestamp. Start observing them now;
+            # retryAfter/full/last describe other events and cannot date this block.
+            for symbol, entry in self.state["symbols"].items():
+                if market_of(symbol) in args.markets and entry.get("archiveAdjustmentBlocked"):
+                    entry.setdefault(block_age.BLOCKED_AT, block_age.stamp(self.now))
         self.lists_cache = uc.read_json(os.path.join(self.cache_dir, "lists.json"), {}) or {}
         self.problems = []
         self.warnings = []
@@ -394,6 +402,9 @@ class Run:
     # ---- helpers
     def time_left(self):
         return self.deadline - self.clock()
+
+    def observed_at(self):
+        return self.now + timedelta(seconds=max(0, self.clock() - self.started))
 
     def closed_dates(self, market):
         key = market.lower()
@@ -1067,6 +1078,8 @@ class Run:
                 try:
                     frame, archive_adjustment = self.adjustment_source(symbol, frame)
                 except (ValueError, RuntimeError, OSError) as exc:
+                    if not self.entry(symbol).get("archiveAdjustmentBlocked"):
+                        self.entry(symbol)[block_age.BLOCKED_AT] = block_age.stamp(self.observed_at())
                     uc.record_failure(self.state, symbol, self.today, str(exc))
                     self.entry(symbol)["archiveAdjustmentBlocked"] = True
                     self.entry(symbol)["archiveAdjustmentBlockReason"] = (
@@ -1086,6 +1099,7 @@ class Run:
             if archive_adjustment:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
             if repairing:
+                self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)
                 self.entry(symbol).pop("archiveAdjustmentBlockReason", None)
                 self.entry(symbol)["archiveAdjustmentChecked"] = self.today
@@ -1292,8 +1306,8 @@ def describe(market, info, listed, rows, reasons, profiles_date):
     return label, note
 
 
-def write_markets(report_dir, built, today):
-    """逐市場寫入：只替換 built 中的市場，其他市場保留 universe.json 原本的內容；內容沒變不改檔。"""
+def write_markets(report_dir, built, today, *, ages=None):
+    """保留未建立市場的行情；封存阻擋診斷可獨立更新，內容沒變不改檔。"""
     existing = report_metrics.read_universe_json(report_dir)
     existing_fields = report_metrics.fields_of(existing) if existing else list(report_metrics.UNIVERSE_FIELDS)
     parts = {}
@@ -1303,6 +1317,13 @@ def write_markets(report_dir, built, today):
             parts[market] = (built[market], FULL_FIELDS)
         elif existing and isinstance((existing.get("markets") or {}).get(market), dict):
             parts[market] = (existing["markets"][market], existing_fields)
+
+    if not parts:
+        return None
+    for market, age in (ages or {}).items():
+        if market in parts:
+            entry, fields = parts[market]
+            parts[market] = ({**entry, block_age.FIELD: age}, fields)
 
     report_date = (existing or {}).get("reportDate") or max(
         (entry.get("asOf") or "" for entry, _ in parts.values()), default=None
@@ -1394,7 +1415,23 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
         if entry is not None:
             built[market] = entry
 
-    if built:
+    ages = {}
+    if getattr(args, "archive_dir", None) and not args.offline:
+        at = job.observed_at()
+        for market in job.markets:
+            entries = {symbol: entry for symbol, entry in job.state["symbols"].items()
+                       if market_of(symbol) == market}
+            ages[market] = block_age.measure(entries, market, at, job.closed_dates(market))
+            if ages[market]["overdueCount"]:
+                job.warnings.append(f"{market} 永久 K 線封存：{ages[market]['overdueCount']} 檔阻擋超過 "
+                                    f"{block_age.THRESHOLD_SESSIONS} 個交易日（個股請見步驟摘要）")
+        if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary_path, "a", encoding="utf-8") as stream:
+                stream.write(block_age.markdown(ages))
+
+    if ages:
+        write_markets(args.report_dir, built, job.today, ages=ages)
+    elif built:
         write_markets(args.report_dir, built, job.today)
 
     summary = {

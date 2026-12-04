@@ -272,6 +272,20 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
     return result
 
 
+def evaluate_archive(source, document, now, generated, error, universe):
+    if __package__:
+        from . import archive_block_age as block_age
+    else:
+        import archive_block_age as block_age
+
+    row = evaluate(source, document, now, archive_generated=generated, error=error)
+    if isinstance(universe, dict):
+        age = block_age.validated(universe.get("markets"), source.market)
+        if age is not None:
+            row[block_age.FIELD] = age
+    return row
+
+
 def github_json(path, repository, token, accept="application/vnd.github+json"):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("未設定有效的 GITHUB_REPOSITORY")
@@ -332,7 +346,10 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     loaded, sources = {}, []
     for source in SOURCES:
         if source.path == "@archive":
-            doc, error = archive, archive_error or (None if archive else "無法讀取 kline-archive manifest.json")
+            error = archive_error or (None if archive else "無法讀取 kline-archive manifest.json")
+            universe, _ = loaded.get("universe.json", (None, None))
+            sources.append(evaluate_archive(source, archive, now, archive_generated, error, universe))
+            continue
         else:
             if source.path not in loaded:
                 try:
