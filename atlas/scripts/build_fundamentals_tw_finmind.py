@@ -47,7 +47,8 @@ for rev / eps / ni (detect_modes), over every company-year with four positive va
   that share <= 20% and Q4 >= Q1 + Q2 + Q3 in >= 80%  → "q4annual" (Q1-Q3 single quarters, Q4 = full year);
   fewer than MIN_EVIDENCE years → "unknown" (eps / ni then follow rev), otherwise "ambiguous" (not used).
 Revenue that is not decisive means FinMind is not used at all. The verdict and its evidence are logged by
-every run, --verify and build_growth.py. Stocks whose own revenue years contradict the verdict are left out.
+every run, --verify and build_growth.py. Stocks whose own revenue years contradict the verdict are left out
+unless official MOPS comparisons confirm the quarter basis.
 Quarters / years from the verdict: year-to-date → Qn = YTD(n) - YTD(n-1) (EPS on the share basis of the
 later report: (NI(n) - NI(n-1)) x EPS(n) / NI(n), as build_fundamentals_tw), year = Q4; single quarters →
 year = sum of the four quarters (EPS too: FinMind's Q4 is full year - Q1..Q3). Every Q4 is flagged derived
@@ -491,7 +492,7 @@ def detect_modes(data, min_evidence=MIN_EVIDENCE):
 
 
 def contradicting(data, mode, min_years=3):
-    """Codes whose own revenue years clearly contradict the dataset's verdict (they are left out)."""
+    """Codes whose own revenue shapes flag a different basis from the dataset verdict."""
     by_code = {}
     for code, _, quad in year_quads(data, "rev"):
         by_code.setdefault(code, []).append(ytd_like(quad))
@@ -719,6 +720,47 @@ def cross_check(data, modes, official_document):
     return result
 
 
+def confirm_quarter_basis(row, official_row, scale):
+    """Require the quarterly reading to explain both interim and annual MOPS totals in two fiscal years."""
+    interim, annual = set(), set()
+    for year, entries in by_year(row).items():
+        _, totals = field_views(entries, FIELD_AT["rev"], "quarter")
+        for quarter, value in totals.items():
+            if quarter == 1:
+                continue  # Q1 is identical on either basis.
+            published = official_row.get(tw.season_key(year, quarter))
+            if published is None or not published[0] or published[0] <= 0:
+                continue
+            raw, _, _, kind = entries[quarter]
+            if published[3] & tw.FLAG_OPENAPI or tw.kind_of(published[3]) != kind:
+                continue  # Independent YTD figures, not a provisional source or another revenue concept.
+            official_total = published[0] * scale
+            if abs(value / official_total - 1) > CROSS_CHECK_TOLERANCE:
+                return "official-ytd-mismatch"
+            if abs(raw / official_total - 1) > CROSS_CHECK_TOLERANCE:
+                (annual if quarter == 4 else interim).add(year)
+    if len(interim & annual) < 2:
+        return "insufficient-distinct-official-anchors"
+    return None
+
+
+def verdict_exclusions(data, mode, official, check):
+    """Use same-issuer MOPS evidence only to clear false-positive quarter shape flags."""
+    rejected = {code: "revenue-shape-conflicts-with-dataset" for code in sorted(contradicting(data, mode))}
+    if mode != "quarter" or not rejected or check["count"] < CROSS_CHECK_MIN or not check["ok"]:
+        return rejected, []
+    official_rows = tw.load_store(official)["data"]
+    confirmed = []
+    for code in list(rejected):
+        reason = confirm_quarter_basis(data[code], official_rows.get(code, {}), check["scale"])
+        if reason is None:
+            confirmed.append(code)
+            del rejected[code]
+        else:
+            rejected[code] = reason
+    return rejected, confirmed
+
+
 def growth_candidates(document, symbols, today, official=None, log=print, dividends=None):
     """
     tw-finmind.json + {code: symbol} → ({symbol: (None, quarterly block, annual block)}, info). Nothing when
@@ -741,10 +783,13 @@ def growth_candidates(document, symbols, today, official=None, log=print, divide
         log(f"::warning::FinMind not used: its year-to-date revenue differs from the official tw.json one "
             f"(median ratio {check['median']} over {check['count']} companies)")
         return {}, info
-    bad = contradicting(comparison, modes["rev"])
+    bad, confirmed = verdict_exclusions(comparison, modes["rev"], official, check)
     if bad:
-        log(f"::warning::FinMind: {len(bad)} stocks contradict the {modes['rev']} verdict and are left out: {sorted(bad)[:12]}")
-    info["excluded"] = len(bad)
+        log(f"::warning::FinMind: {len(bad)} stocks contradict the {modes['rev']} verdict and are left out: "
+            f"{list(bad.items())[:12]}")
+    if confirmed:
+        log(f"FinMind quarter basis confirmed by official cumulative revenue: {confirmed[:12]}")
+    info.update({"excluded": len(bad), "exclusionReasons": bad, "quarterBasisConfirmed": confirmed})
     result = {}
     official_annual = official_annual_eps(official)
     for code, row in store["data"].items():
@@ -944,8 +989,10 @@ def verify(store, codes, today, official, financials_dir, log=print):
         f"median ratio {middle}, within 2% {within}")
     log(f"Revenue kinds by industry (financial formats and stocks without revenue): "
         f"{json.dumps(kinds_by_industry(store, codes), ensure_ascii=False)}")
-    bad = contradicting(store["data"], modes["rev"]) if modes["rev"] else set()
-    log(f"Stocks contradicting the revenue verdict (left out of growth.json): {len(bad)} {sorted(bad)[:20]}")
+    bad, confirmed = verdict_exclusions(store["data"], modes["rev"], official, check) if modes["rev"] else ({}, [])
+    log(f"Stocks contradicting the revenue verdict (left out of growth.json): {len(bad)} {list(bad.items())[:20]}")
+    if confirmed:
+        log(f"FinMind quarter basis confirmed by official cumulative revenue: {confirmed[:20]}")
     log("Spot checks (newest five published quarters; derived quarters / years with the verdict):")
     for line in spot_lines(store, modes, codes):
         log(line)

@@ -26,7 +26,7 @@ const ENV: Record<string, string> = {
 };
 
 /** An offline stand-in for public.atlas_web_push plus the storage-policy table and the push services. */
-function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string) => number); reason?: (endpoint: string) => string; env?: Record<string, string> } = {}) {
+function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string> } = {}) {
   const env = { ...ENV, ...options.env };
   const devices: Row[] = [];
   const rpcCalls: { operation: string; account: string; payload: Row }[] = [];
@@ -61,8 +61,9 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
       probes.push((init!.headers as Record<string, string>).apikey);
       return new Response('[]', { status: (init!.headers as Record<string, string>).apikey === CLOUD_RUN_KEY ? 200 : 401 });
     }
-    sent.push({ url, headers: init!.headers as Record<string, string>, body: new Uint8Array(init!.body as ArrayBuffer) });
-    const status = typeof options.status === 'function' ? options.status(url) : options.status ?? 201;
+    const headers = init!.headers as Record<string, string>;
+    sent.push({ url, headers, body: new Uint8Array(init!.body as ArrayBuffer) });
+    const status = typeof options.status === 'function' ? options.status(url, headers) : options.status ?? 201;
     return new Response(status >= 400 && options.reason ? JSON.stringify({ reason: options.reason(url) }) : null, { status });
   };
   const deps: webPush.PushDeps = { db, env: (name) => env[name], fetch: pushFetch, now: () => 1_800_000_000_000 };
@@ -120,9 +121,21 @@ describe('web push endpoint and payload validation', () => {
     expect(decoded.title).toHaveLength(100);
     expect(decoded.body).toHaveLength(400);
     expect(payload.length).toBeLessThanOrEqual(webPush.MAX_PAYLOAD_BYTES);
-    expect(() => webPush.buildPayload({ title: 'x', url: CHART, tag: 'bad tag!' }, 1)).toThrow();
-    expect(webPush.topicFor('2330.TW:breakout_up:20')).toBe('2330_TW_breakout_up_20');
-    expect(webPush.topicFor('x'.repeat(80))).toHaveLength(32);
+    for (const tag of ['', 'bad tag!'])
+      expect(() => webPush.buildPayload({ title: 'x', url: CHART, tag }, 1)).toThrow();
+  });
+
+  it('uses a stable, canonical RFC 8030 Topic without collapsing punctuation or shared prefixes', async () => {
+    const tags = ['2330.TW:ma20', '2330_TW:ma20', 'BRK-B:line', 'BRK.B:line', 'atlas-test',
+      `${'x'.repeat(63)}a`, `${'x'.repeat(63)}b`, 'a'];
+    const topics = await Promise.all(tags.map(webPush.topicFor));
+    expect(new Set(topics).size).toBe(tags.length);
+    for (const [i, topic] of topics.entries()) {
+      expect(topic).toMatch(/^[A-Za-z0-9_-]{32}$/);
+      expect(base64UrlDecode(topic)).toHaveLength(24);
+      expect(base64UrlEncode(base64UrlDecode(topic))).toBe(topic);
+      expect(await webPush.topicFor(tags[i])).toBe(topic);
+    }
   });
 });
 
@@ -170,7 +183,7 @@ describe('push.notify server-to-server authentication', () => {
     const message = offline.sent.find(entry => entry.url.includes('googleapis'))!;
     expect(message.headers['Content-Encoding']).toBe('aes128gcm');
     expect(message.headers.TTL).toBe('3600');
-    expect(message.headers.Topic).toBe('2330_TW_breakout_up_20');
+    expect(message.headers.Topic).toBe(await webPush.topicFor('2330.TW:breakout_up:20'));
     expect(message.headers.Authorization).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${VAPID.pub}$`));
     const claims = JSON.parse(new TextDecoder().decode(base64UrlDecode(message.headers.Authorization.split('.')[1])));
     expect(claims.aud).toBe('https://fcm.googleapis.com');
@@ -216,6 +229,76 @@ describe('push delivery', () => {
     await send();
     expect(appleTokens().at(-1)).not.toBe(initial);
     expect(appleTokens().at(-2)).toBe(appleTokens().at(-1));
+  });
+
+  it('retries exact 400 BadWebPushTopic once without Topic through push.notify', async () => {
+    const offline = fixture({
+      grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      status: (url, headers) => url.includes('apple.com') && headers.Topic ? 400 : 201,
+      reason: () => 'BadWebPushTopic',
+    });
+    const endpoint = 'https://web.push.apple.com/private-endpoint?token=private-token';
+    offline.devices.push({ id: 'a1', account: A, endpoint, ...UA },
+      { id: 'g1', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/one', ...UA });
+    const tag = `${A}:breakout_up:20`;
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const result = await offline.request(notify({ tag }), bearer());
+      expect(result.body.data).toEqual({ devices: 2, sent: 2, removed: 0, failed: 0 });
+      const apple = offline.sent.filter(entry => entry.url === endpoint);
+      expect(apple).toHaveLength(2);
+      expect(apple[0].headers.Topic).toBe(await webPush.topicFor(tag));
+      const remainingHeaders = { ...apple[0].headers };
+      delete remainingHeaders.Topic;
+      expect(apple[1].headers).toEqual(remainingHeaders);
+      expect(apple[1].body).toEqual(apple[0].body);
+      expect(offline.sent.filter(entry => entry.url.includes('googleapis'))).toHaveLength(1);
+      const reports = offline.rpcCalls.filter(call => call.operation === 'report');
+      expect(reports).toHaveLength(1);
+      expect(reports[0].payload).toEqual({ ok: ['a1', 'g1'], gone: [], failed: [] });
+      expect(info.mock.calls).toEqual([
+        ['Web push retry without Topic', 'web.push.apple.com', 'ma', 400, 'BadWebPushTopic'],
+        ['Web push retry result', 'web.push.apple.com', 'ma', 201],
+      ]);
+      const logs = JSON.stringify(info.mock.calls);
+      for (const sensitive of [A, endpoint, 'private-token', apple[0].headers.Topic, SERVICE_KEY, VAPID.pub, CHART])
+        expect(logs).not.toContain(sensitive);
+    } finally { info.mockRestore(); }
+  });
+
+  it('counts an explicitly rejected retry once and only logs a safe provider family and tag class', async () => {
+    const offline = fixture({ status: 400, reason: () => 'BadWebPushTopic' });
+    offline.devices.push({ id: 'a1', account: A, endpoint: 'https://opaque-id.push.apple.com/private-id', ...UA });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await webPush.sendToUser(offline.deps, A, { title: 'test', url: CHART, tag: A });
+      expect(result).toEqual({ devices: 1, sent: 0, removed: 0, failed: 1 });
+      expect(offline.sent).toHaveLength(2);
+      expect(offline.sent[1].headers).not.toHaveProperty('Topic');
+      expect(offline.rpcCalls.at(-1)?.payload).toEqual({ ok: [], gone: [], failed: ['a1'] });
+      expect(info.mock.calls).toEqual([
+        ['Web push retry without Topic', 'push.apple.com', 'other', 400, 'BadWebPushTopic'],
+        ['Web push retry result', 'push.apple.com', 'other', 400],
+      ]);
+      expect(error.mock.calls).toEqual([['Web push delivery failed', 400, 'BadWebPushTopic']]);
+    } finally { info.mockRestore(); error.mockRestore(); }
+  });
+
+  it.each([
+    [400, undefined], [400, 'BadUrgency'], [400, 'BadWebPushTopic '], [401, 'BadWebPushTopic'],
+    [413, 'PayloadTooLarge'], [429, 'TooManyRequests'], [503, 'BadWebPushTopic'],
+  ])('does not retry %s with reason %s', async (status, reason) => {
+    const offline = fixture({ status, reason: reason === undefined ? undefined : () => reason });
+    offline.devices.push({ id: 'a1', account: A, endpoint: 'https://web.push.apple.com/private', ...UA });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await webPush.sendToUser(offline.deps, A, { title: 'test', url: CHART, tag: 'atlas-test' }))
+        .toEqual({ devices: 1, sent: 0, removed: 0, failed: 1 });
+      expect(offline.sent).toHaveLength(1);
+      expect(info).not.toHaveBeenCalled();
+    } finally { info.mockRestore(); error.mockRestore(); }
   });
 
   it('logs a known Apple rejection reason without copying response text or subscription URLs', async () => {

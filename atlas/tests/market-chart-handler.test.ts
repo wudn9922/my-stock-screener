@@ -53,7 +53,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { now?: number; fail?: string; fill?: boolean; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response } = {}) {
+function harness(options: { now?: number; fail?: string; fill?: boolean; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -82,7 +82,8 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; limits?
     }
     if (!validation.YAHOO_HOSTS.includes(url.hostname as typeof validation.YAHOO_HOSTS[number])) throw new Error('Unexpected network in offline fixture');
     const symbol = decodeURIComponent(url.pathname.split('/').at(-1)!);
-    if (symbol === '^TWOII') return new Response('', { status: 404 });
+    const yahooStatus = options.yahooStatus?.[symbol] ?? (symbol === '^TWOII' ? 404 : undefined);
+    if (yahooStatus) return new Response('', { status: yahooStatus });
     const raw = misYahoo(symbol, true);
     if (options.fill && symbol === '^TWII') {
       const r = raw.chart.result[0]!, q = r.indicators.quote[0]!;
@@ -103,6 +104,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; limits?
   const env: Record<string, string> = { SUPABASE_URL: 'https://db.offline.test', SUPABASE_SERVICE_ROLE_KEY: 'service-role-fixture', LINE_LOGIN_CHANNEL_ID: '1234567890', ...options.env };
   const source = readFileSync(new URL('../../supabase/functions/market-chart/index.ts', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
+  const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
     ...validation, ...mexc, ...mis, TwseMisClient: BoundMis,
     ...accountIdentity, ...deviceSession, ...storageAccess,
@@ -112,15 +114,19 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; limits?
     getStorageAccess: async (_db: unknown, userId: string) => ({ storageMode: modes[userId] ?? 'none' }),
     Deno: { env: { get: (name: string) => env[name] }, serve: (handler: typeof serve) => { serve = handler; } },
     fetch: fetcher, Date: Clock, Request, Response, URL, URLSearchParams, AbortSignal, structuredClone,
-    console: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    console: { log: vi.fn(), warn, error: vi.fn() },
   });
-  return { calls, lineCalls, mexcCalls, quota, advance: (ms: number) => { now += ms; }, fail: (value: string) => { fail = value; },
+  return { calls, lineCalls, mexcCalls, quota, warn, advance: (ms: number) => { now += ms; }, fail: (value: string) => { fail = value; },
     request: (query: string, token: string | null = 'line-token-user-0001', init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       if (token !== null) headers.set('X-Atlas-Token', token);
       return serve(new Request('https://offline.test/?' + query, { ...init, headers }));
     },
-    misCalls: () => calls.filter(url => url.hostname === 'mis.twse.com.tw') };
+    misCalls: () => calls.filter(url => url.hostname === 'mis.twse.com.tw'),
+    yahooSymbols: () => calls
+      .filter(url => validation.YAHOO_HOSTS.includes(url.hostname as typeof validation.YAHOO_HOSTS[number]))
+      .map(url => decodeURIComponent(url.pathname.split('/').at(-1)!)),
+  };
 }
 
 describe('market-chart warrant book endpoint', () => {
@@ -220,10 +226,46 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     expect(h.misCalls()[0]!.searchParams.get('ex_ch')).toBe('tse_t00.tw|tse_2330.tw|otc_o00.tw|otc_6488.tw');
     expect(results['^TWII'].chart.result[0].meta).toMatchObject({ atlasLiveSource: 'twse-mis', regularMarketPrice: 42306.23 });
     expect(results['^TWOII'].chart.result[0].timestamp).toEqual([MIS_TODAY]);
+    expect(results['^TWOII'].chart.result[0].meta.atlasLiveSource).toBe('twse-mis');
+    expect([...new Set(h.yahooSymbols())].sort()).toEqual(['2330.TW', '6488.TWO', 'AAPL', '^TWII'].sort());
+    expect(h.warn).not.toHaveBeenCalled();
     expect(results['6488.TWO'].chart.result[0].indicators.quote[0].volume.at(-1)).toBe(100000);
     expect(results['2330.TW'].chart.result[0].indicators.quote[0].close.at(-1)).toBeNull();
     expect(results.AAPL).toEqual(validation.slimChartPayload(misYahoo('AAPL', true)));
     await h.request('quotes=^TWII,6488.TWO'); expect(h.misCalls()).toHaveLength(1);
+  });
+  it.each(['http', 'stale', 'absent'])('does not fall back to Yahoo or emit a failure for unavailable OTC MIS (%s)', async (fail) => {
+    const h = fail === 'absent' ? harness({ warrants: [] }) : harness({ fail });
+    const response = await h.request('quotes=%5Etwoii');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ results: {}, errors: {} });
+    expect(h.misCalls()[0]!.searchParams.get('ex_ch')).toBe('otc_o00.tw');
+    expect(h.yahooSymbols()).toEqual([]);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+  it.each([
+    '2026-11-05T00:59:59Z', // before market open
+    '2026-11-05T05:30:01Z', // no fake final close after the MIS window
+    '2026-11-07T01:47:00Z', // weekend
+  ])('has no upstream request or synthetic OTC quote outside the MIS session: %s', async (date) => {
+    const h = harness({ now: Date.parse(date) });
+    expect(await (await h.request('quotes=%5ETWOII')).json()).toMatchObject({ results: {}, errors: {} });
+    expect(h.misCalls()).toEqual([]);
+    expect(h.yahooSymbols()).toEqual([]);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('does not classify OTC as Yahoo rate-limited in a mixed batch (MIS fails: %s)', async (misFails) => {
+    // ^TWOII is beyond the initial six workers, where a prior Yahoo 429 otherwise
+    // marks unstarted quotes rate_limited instead of calling Yahoo for them.
+    const h = harness({ yahooStatus: { AAPL: 429 }, fail: misFails ? 'http' : undefined });
+    const { results, errors } = await (await h.request('quotes=AAPL,AMZN,GOOG,META,MSFT,NVDA,AMD,QQQ,SPY,TSLA,^TWOII')).json();
+    expect(errors.AAPL).toBe('rate_limited');
+    expect(errors).not.toHaveProperty('^TWOII');
+    expect(h.yahooSymbols()).not.toContain('^TWOII');
+    if (misFails) expect(results).not.toHaveProperty('^TWOII');
+    else expect(results['^TWOII'].chart.result[0].timestamp).toEqual([MIS_TODAY]);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn.mock.calls[0]![0]).not.toContain('^TWOII');
   });
   it.each(['^TWII', '6488.TWO'])('overlays a daily chart request for %s with a short HTTP cache', async (symbol) => {
     const h = harness(), response = await h.request(`symbol=${encodeURIComponent(symbol)}&interval=1d&range=5y`);

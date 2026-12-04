@@ -211,6 +211,9 @@ async function fetchDaily(request: ChartRequest): Promise<ChartOutcome> {
 // Recent quote rows per symbol, shared by every viewer reaching this instance.
 const quoteCache = new Map<string, { at: number; payload: unknown }>();
 const QUOTE_CONCURRENCY = 6;
+// Yahoo does not serve this index. Keep this exception confined to the live quote
+// batch; full charts use their existing history path and never get a lone MIS bar.
+const MIS_ONLY_QUOTE_SYMBOL = "^TWOII";
 const mis = new TwseMisClient();
 
 async function quoteBatch(
@@ -232,6 +235,9 @@ async function quoteBatch(
   // One MIS batch for the Taiwan members; Yahoo history and #224 fills run unchanged in parallel.
   const taiwan = mis.get(validation.symbols);
   const pending = validation.symbols.filter((symbol) => {
+    // Filter before reading the Yahoo cache or assigning Yahoo rate-limit errors.
+    // When MIS has no fresh quote, omit the symbol without an error or fake close.
+    if (symbol === MIS_ONLY_QUOTE_SYMBOL) return false;
     const cached = quoteCache.get(symbol);
     if (cached && now - cached.at < QUOTE_CACHE_SECONDS * 1000) {
       results[symbol] = cached.payload;

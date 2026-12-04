@@ -120,3 +120,11 @@
 .data-status-panel .help-disclosure > summary {
   min-height: 44px;
 }
+
+.data-status-hold {
+  padding: 10px 0;
+}
+.data-status-hold h4,
+.data-status-hold p {
+  margin: 0 0 4px;
+}

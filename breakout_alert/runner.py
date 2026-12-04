@@ -26,6 +26,8 @@ from breakout_alert.list_notifications import (
     drawing_allowed_tickers,
     filter_drawing_watchlist,
     filter_ma_configs,
+    v2_allowed_tickers,
+    v2_ma_configs,
 )
 
 
@@ -396,22 +398,31 @@ def main():
             print("ℹ️ 此帳號未啟用雲端儲存，略過私人監控與狀態寫入。")
             return
 
-        # 清理失敗不能影響本次監控
-        try:
-            store.prune_orphan_states(
-                monitor_configs
+        stocks = getattr(store, "user_stocks", ())
+        lists = getattr(store, "watchlist_rows", ())
+        unified = getattr(store, "unified_notification_lists", None)
+        if unified is not None and getattr(store, "watchlist_rows_complete", False):
+            allowed = v2_allowed_tickers(
+                unified, stocks, lists,
+                {market: decision.session_date for market, decision in due_decisions.items()},
             )
-        except Exception as exc:
-            print(
-                "⚠️ 清理孤兒狀態列失敗，已略過："
-                f"{type(exc).__name__}: {exc}"
+            alert_configs = v2_ma_configs(
+                allowed["ma"], stocks, store.user_id, monitor_configs, notification_settings,
             )
-
-        # 孤兒清理用完整設定（關閉通知不刪基準）；提醒只用已啟用的清單，每檔一次
-        alert_configs = filter_ma_configs(
-            monitor_configs,
-            notification_settings
-        )
+            drawing_allowed = allowed["drawing"]
+            # Rollback must retain the full V1 state; a V2 opt-out or missing daily
+            # rule result is not evidence that a symbol's baseline is orphaned.
+        else:
+            # Preserve the existing V1 scope for orphan cleanup and alerts.
+            try:
+                store.prune_orphan_states(monitor_configs)
+            except Exception as exc:
+                print(
+                    "⚠️ 清理孤兒狀態列失敗，已略過："
+                    f"{type(exc).__name__}: {exc}"
+                )
+            alert_configs = filter_ma_configs(monitor_configs, notification_settings)
+            drawing_allowed = drawing_allowed_tickers(notification_settings, stocks, lists)
 
         due_configs = [
             config
@@ -442,11 +453,7 @@ def main():
 
         drawing_watchlist = filter_drawing_watchlist(
             drawing_watchlist,
-            drawing_allowed_tickers(
-                notification_settings,
-                getattr(store, "user_stocks", ()),
-                getattr(store, "watchlist_rows", ())
-            )
+            drawing_allowed
         )
 
         if not notification_settings.all_lists:
