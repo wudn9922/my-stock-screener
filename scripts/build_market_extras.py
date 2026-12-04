@@ -6,7 +6,7 @@ observations retain their actual timestamps. Raw response bodies are never publi
 from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
@@ -105,13 +105,34 @@ def extended_quote(payload, symbol, mode, now):
 
 CORE_QUOTES = ('AAPL', 'NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA')
 MODES = ('pre', 'post')
+FORMER_QUOTE_RETENTION_DAYS = 30
 
 def last_attempt(snapshot, mode):
     # Neither a quote's trading time nor a legacy batch timestamp proves a request
     # was made for this slot. Missing metadata (including pre-upgrade) is due first.
     return (snapshot.get(mode) or {}).get('attemptedAt') or ''
 
-def previously_quoted_listings(dest, current):
+def retention_anchor(snapshot, now):
+    """Bootstrap legacy snapshots once; former-tier attempts must not extend eligibility."""
+    if any(not isinstance(snapshot.get(mode, {}), dict) for mode in MODES):
+        return None
+    attempts = [snapshot[m]['attemptedAt'] for m in MODES if 'attemptedAt' in snapshot.get(m, {})]
+    stamps = attempts or [snapshot.get('checkedAt')]
+    if 'lastActiveAttemptAt' in snapshot:
+        # Still validate the slot metadata used by oldest-first ordering.
+        stamps = [snapshot['lastActiveAttemptAt'], *attempts]
+    try:
+        times = [datetime.fromisoformat(s.replace('Z', '+00:00')) for s in stamps if isinstance(s, str)]
+        if len(times) != len(stamps) or any(t.tzinfo is None or t > now for t in times):
+            return None
+        anchor = times[0] if 'lastActiveAttemptAt' in snapshot else max(times)
+        if now - anchor <= timedelta(days=FORMER_QUOTE_RETENTION_DAYS):
+            return anchor.isoformat()
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+def previously_quoted_listings(dest, current, now):
     """Retain public quote coverage for still-listed symbols after report membership rotates."""
     former = {p.stem: p for p in (dest / 'extended-quotes').glob('*.json')
               if SYMBOL.fullmatch(p.stem) and p.stem not in current}
@@ -136,21 +157,25 @@ def previously_quoted_listings(dest, current):
             continue
         if any(isinstance(old.get(mode), dict) and old[mode].get('price') and old[mode].get('asOf')
                for mode in MODES):
-            result[symbol] = old
+            anchor = retention_anchor(old, now)
+            if anchor is not None:
+                result[symbol] = (old, anchor)
     return result
 
 
-def quote_queue(dest, candidates, limit):
-    symbols = dict.fromkeys(s for s in [*CORE_QUOTES, *candidates] if isinstance(s, str) and SYMBOL.fullmatch(s))
-    previous = {s: read(dest / 'extended-quotes' / f'{s}.json', {}) for s in symbols}
-    retained = previously_quoted_listings(dest, symbols)
-    symbols.update(dict.fromkeys(retained))
-    previous.update(retained)
-    core = [s for s in CORE_QUOTES if s in symbols]
-    # Stable oldest-first scheduling *before* the cap so the long tail rotates.
-    rest = sorted((s for s in symbols if s not in CORE_QUOTES),
-                  key=lambda s: min(last_attempt(previous[s], mode) for mode in MODES))
-    return [(s, previous[s]) for s in (core + rest)[:limit]]
+def quote_queue(dest, candidates, limit, now):
+    current = dict.fromkeys(s for s in [*CORE_QUOTES, *candidates] if isinstance(s, str) and SYMBOL.fullmatch(s))
+    previous = {s: read(dest / 'extended-quotes' / f'{s}.json', {}) for s in current}
+    def oldest(entry):
+        return min(last_attempt(entry[1], mode) for mode in MODES)
+    # A None anchor denotes a current symbol. Only an actual attempt can refresh its clock.
+    core = [(s, previous[s], None) for s in CORE_QUOTES]
+    active = sorted(((s, previous[s], None) for s in current if s not in CORE_QUOTES), key=oldest)
+    queue = core + active
+    if len(queue) < limit:
+        retained = previously_quoted_listings(dest, current, now)
+        queue.extend(sorted(((s, old, anchor) for s, (old, anchor) in retained.items()), key=oldest))
+    return queue[:limit]
 
 def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     now = now or datetime.now(timezone.utc)
@@ -198,9 +223,9 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     report = read(dest / 'latest.json', {})
     symbols = trending + [s for g in report.get('groups', []) for s in [i.get('symbol', '') for i in g.get('items', [])]]
     # No personal watchlists/account data is read. Public report symbols only, with a transparent cap.
-    queue = quote_queue(dest, symbols, limit)
+    queue = quote_queue(dest, symbols, limit, now)
     deadline = time.monotonic() + budget
-    def one(symbol, old):
+    def one(symbol, old, retained_anchor):
         path = dest / 'extended-quotes' / f'{symbol}.json'
         output = {'version': 1, 'symbol': symbol, 'checkedAt': checked, 'source': 'Nasdaq 公開延長時段成交快照（非即時）'}
         attempted = 0
@@ -222,11 +247,12 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
         # A skipped symbol wasn't checked. Preserve the old snapshot, including
         # checkedAt, byte-for-byte; do not create empty 'fresh' snapshots either.
         if attempted:
+            output['lastActiveAttemptAt'] = retained_anchor or checked
             write(path, output)
         return attempted
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = [pool.submit(one, symbol, old) for symbol, old in queue]
+        futures = [pool.submit(one, *item) for item in queue]
         counts = [0, 0, 0]
         for future in as_completed(futures):
             counts[future.result()] += 1

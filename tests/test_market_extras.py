@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import tempfile
@@ -67,6 +67,103 @@ class MarketExtrasTests(unittest.TestCase):
                              '2026-11-04T00:59:53+00:00')
             self.assertEqual(json.loads((quotes / 'DELISTED.json').read_text())['checkedAt'], before)
             self.assertFalse((quotes / 'NEW.json').exists())
+
+    def test_current_tier_never_loses_slots_to_a_large_older_listed_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); report = root / 'docs/report'; quotes = report / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            current = ['NEWEST', 'OLDER', 'TIED']
+            former = [f'OLD{i:03d}' for i in range(250)]
+            (report / 'latest.json').write_text(json.dumps({'groups': [{'items': [{'symbol': s} for s in current]}]}))
+            (report / 'universe.json').write_text(json.dumps({
+                'version': 1, 'fields': ['symbol'], 'markets': {'US': {'rows': [[s] for s in former]}}}))
+            for symbol in current + former:
+                # Within each tier the *older slot* decides; tie order stays stable.
+                days = (1 if symbol == 'NEWEST' else 2) if symbol in current else (12 if symbol == former[-1] else 10)
+                stamp = (NOW - timedelta(days=days)).isoformat()
+                (quotes / f'{symbol}.json').write_text(json.dumps({
+                    'version': 1, 'symbol': symbol, 'checkedAt': NOW.isoformat(),
+                    'pre': {'attemptedAt': stamp}, 'post': {'price': 5, 'asOf': stamp, 'attemptedAt': NOW.isoformat()}}))
+            def run(limit, when):
+                attempted = []
+                def get(url):
+                    if '/ipo/' in url:
+                        return calendar()
+                    attempted.append(url.split('/quote/')[1].split('/')[0])
+                    return {'data': None}
+                collect(root, get, when, limit=len(CORE_QUOTES) + limit)
+                return attempted
+            self.assertCountEqual(run(2, NOW), list(CORE_QUOTES) * 2 + ['OLDER', 'TIED'] * 2)
+            self.assertCountEqual(run(4, NOW + timedelta(hours=1)), list(CORE_QUOTES) * 2 + (current + [former[-1]]) * 2)
+
+    def test_former_expiry_does_not_slide_and_active_reentry_requires_an_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); report = root / 'docs/report'; quotes = report / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            path = quotes / 'EX.json'
+            anchor = NOW - timedelta(days=30)
+            path.write_text(json.dumps({'version': 1, 'symbol': 'EX', 'checkedAt': NOW.isoformat(),
+                'pre': {'attemptedAt': (anchor - timedelta(days=1)).isoformat()},
+                'post': {'price': 4, 'asOf': anchor.isoformat(), 'attemptedAt': anchor.isoformat()}}))
+            (report / 'universe.json').write_text(json.dumps({
+                'version': 1, 'fields': ['symbol'], 'markets': {'US': {'rows': [['EX']]}}}))
+            def run(when, current=False, budget=150):
+                (report / 'trending-stocks.json').write_text(json.dumps({'symbols': ['EX'] if current else []}))
+                requested = []
+                def get(url):
+                    if '/ipo/' in url:
+                        return calendar()
+                    if '/EX/' in url:
+                        requested.append(url.split('=')[-1])
+                    return {'data': None}
+                collect(root, get, when, limit=len(CORE_QUOTES) + 1, budget=budget)
+                return sorted(requested)
+            self.assertEqual(run(NOW - timedelta(days=1)), ['post', 'pre'])
+            self.assertEqual(run(NOW), ['post', 'pre'])  # Exactly 30 days still eligible.
+            retained = path.read_bytes()
+            after = NOW + timedelta(seconds=1)
+            self.assertEqual(run(after), [])
+            self.assertEqual(path.read_bytes(), retained)
+            self.assertEqual(run(after, current=True, budget=0), [])
+            self.assertEqual(run(after), [])
+            self.assertEqual(path.read_bytes(), retained)
+            self.assertEqual(run(after, current=True), ['post', 'pre'])
+            self.assertEqual(run(after + timedelta(days=30)), ['post', 'pre'])
+            self.assertEqual(run(after + timedelta(days=30, seconds=1)), [])
+
+    def test_unusable_former_anchor_never_uses_trade_time_or_file_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); report = root / 'docs/report'; quotes = report / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            expires = (NOW - timedelta(days=31)).isoformat()
+            cases = {
+                'MISSING': {}, 'BROKEN': {'checkedAt': 'n/a'},
+                'NAIVE': {'checkedAt': '2026-11-01T12:00:00'},
+                'FUTURE': {'checkedAt': (NOW + timedelta(hours=2)).isoformat()},
+                'EXPIRED': {'checkedAt': expires},
+                'BADMODE': {'pre': 'bad', 'checkedAt': NOW.isoformat()},
+                'BADATTEMPT': {'pre': {'attemptedAt': 'bad'}, 'checkedAt': NOW.isoformat()},
+                'BADCLOCK': {'lastActiveAttemptAt': 'bad', 'checkedAt': NOW.isoformat()},
+                'DIRTYSLOT': {'pre': {'attemptedAt': 12}, 'lastActiveAttemptAt': NOW.isoformat()},
+                'FROZEN': {'lastActiveAttemptAt': expires, 'checkedAt': NOW.isoformat()},
+            }
+            before = {}
+            for symbol, extra in cases.items():
+                path = quotes / f'{symbol}.json'
+                path.write_text(json.dumps({'version': 1, 'symbol': symbol,
+                    'post': {'price': 1, 'asOf': NOW.isoformat()}, **extra}))
+                before[path] = path.read_bytes()
+            (report / 'universe.json').write_text(json.dumps({'version': 1, 'fields': ['symbol'],
+                'markets': {'US': {'rows': [[s] for s in cases]}}}))
+            attempted = []
+            def get(url):
+                if '/ipo/' in url:
+                    return calendar()
+                attempted.append(url.split('/quote/')[1].split('/')[0])
+                return {'data': None}
+            collect(root, get, NOW)
+            self.assertCountEqual(attempted, list(CORE_QUOTES) * 2)
+            self.assertTrue(all(p.read_bytes() == content for p, content in before.items()))
 
     def test_cutoff_preserves_checked_and_trade_times_and_requeues_unattempted_slot(self):
         with tempfile.TemporaryDirectory() as tmp:
