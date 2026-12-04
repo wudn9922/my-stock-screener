@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import splitSnapshots from './fixtures/market/split-misdetection-snapshots.json';
 import { archiveIndexFixture } from './fixtures/archive-index';
 import { describe, expect, it, vi } from 'vitest';
-import { KlineArchive, mergeArchiveDaily, parseArchiveCsv } from '../src/market-data/KlineArchive';
+import { KlineArchive, mergeArchiveDaily, parseArchiveCsv, parseArchiveIndex } from '../src/market-data/KlineArchive';
 import { ArchiveFirstProvider } from '../src/market-data/ArchiveFirstProvider';
 import { CachedMarketDataProvider } from '../src/market-data/CachedMarketDataProvider';
 import { TimeMapper, regularSessionOpen } from '../src/chart/TimeMapper';
@@ -115,6 +115,33 @@ describe('archive reader C1', () => {
     await expect(new KlineArchive({ fetcher, cache: false, now }).getDaily('^TWII')).rejects.toThrow('年度檔');
     expect(vi.mocked(fetcher).mock.calls.filter(([url]) => String(url).includes('/2026.csv?archive-reload='))).toHaveLength(1);
   });
+  it('reads public global indexes with validated identity and trading-date keys, without applying a US holiday', async () => {
+    const symbol = '^N225';
+    const previous = 'Date,Open,High,Low,Close,Volume\n2025-12-30,100,101,99,100,0\n';
+    const current = 'Date,Open,High,Low,Close,Volume\n2026-07-03,101,105,100,104,\n';
+    const manifest = archiveIndexFixture(symbol, { 2024: csv(2024), 2025: previous, 2026: current }, 'global');
+    const paths: string[] = [];
+    const fetcher: typeof fetch = async input => {
+      const path = new URL(String(input)).pathname;
+      paths.push(path);
+      if (path === '/index/global/%255EN225.json') return Response.json(manifest);
+      if (path === '/global/%5EN225/2025.csv') return new Response(previous);
+      if (path === '/global/%5EN225/2026.csv') return new Response(current);
+      return new Response(null, { status: 404 });
+    };
+    const archive = new KlineArchive({ fetcher, baseUrl: 'https://archive.test/', cache: false, now });
+    expect(parseArchiveIndex(manifest, symbol)?.path).toBe('global/%5EN225');
+    expect(() => parseArchiveIndex({ ...manifest, market: 'us' }, symbol)).toThrow('路徑');
+    expect(() => parseArchiveIndex({ ...manifest, path: 'global/%5EFTSE' }, symbol)).toThrow('路徑');
+    expect(() => parseArchiveIndex({ ...manifest, symbol: '^FTSE' }, symbol)).toThrow('身分');
+    expect(await archive.getDaily(symbol)).toBeNull(); // workspace route untouched
+    const result = await archive.getGlobalIndexDaily(symbol, { from: Date.UTC(2025, 11, 1) / 1000, to: Date.UTC(2026, 6, 3) / 1000 });
+    expect(result?.bars.map(bar => bar.time)).toEqual([Date.UTC(2025, 11, 30) / 1000, Date.UTC(2026, 6, 3) / 1000]);
+    expect(result?.missingVolumeAt).toEqual([Date.UTC(2026, 6, 3) / 1000]);
+    expect(result?.archive).toMatchObject({ lastDate: '2026-07-03', incomplete: false });
+    expect(paths.sort()).toEqual(['/global/%5EN225/2025.csv', '/global/%5EN225/2026.csv', '/index/global/%255EN225.json']);
+  });
+
   it('keeps partial available history when an older year is missing; retries failed files', async () => {
     let fail = true;
     const fetcher = vi.fn(async (url: RequestInfo | URL) => new Response(String(url).endsWith('.json') ? JSON.stringify(index)
