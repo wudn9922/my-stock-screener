@@ -157,6 +157,41 @@ test('tapping a notification moves the signed-in Home Screen app to the requeste
   expect(actions.find(action => action.action === 'access.get')?.idToken).toBe(TOKEN);
 });
 
+test('a notification during the initial router subscription opens its chart without reloading', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
+  await mockSite(page, { report: buildReport(20) });
+  const actions = await cloudAccount(page, true);
+  await page.addInitScript(() => {
+    const addListener = window.addEventListener.bind(window);
+    window.addEventListener = (...args: Parameters<Window['addEventListener']>) => {
+      const [type] = args;
+      const html = document.documentElement;
+      // Deliver after Site's first commit but immediately before its route listener sees events.
+      if (type === 'popstate' && !html.dataset.startupTap && document.querySelector('.site[data-page="watchlist"]')) {
+        html.dataset.startupTap = 'sent';
+        const url = new URL('?page=chart&symbol=NVDA&tf=1D', location.href).href;
+        const scriptURL = new URL('push-sw.js', location.href).href;
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = event => {
+          html.dataset.startupTap = event.data === url ? 'accepted' : 'wrong-url';
+          port1.close();
+          port2.close();
+        };
+        navigator.serviceWorker.dispatchEvent(Object.assign(new Event('message'), {
+          source: { scriptURL }, data: { type: 'atlas-push-open', url }, ports: [port2],
+        }));
+      }
+      addListener(...args);
+    };
+  });
+  await page.goto('./?page=watchlist');
+  await expect(page.locator('html')).toHaveAttribute('data-startup-tap', 'accepted');
+  await expect(page).toHaveURL(/page=chart&symbol=NVDA&tf=1D/);
+  await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
+  expect(actions.find(action => action.action === 'access.get')?.idToken).toBe(TOKEN);
+});
+
 test('iPhone standalone display mode opens a chart when a notification disappears without a click message', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standaloneDisplay: true, subscribed: true, remembered: true });
   await mockSite(page, { report: buildReport(20) });

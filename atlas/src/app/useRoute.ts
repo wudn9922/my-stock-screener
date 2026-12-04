@@ -36,6 +36,9 @@ export function useRoute(fallback: Page) {
       publish({ route: parsed.route, id: latest.current.id + 1, source: 'url', state: window.history.state });
     };
     window.addEventListener('popstate', pop);
+    // A notification can change the URL between the initial render and this effect.
+    // Reconcile after subscribing so a tap already acknowledged by the push worker isn't lost.
+    if (!sameRoute(parseRoute(window.location.search, fallback).route, latest.current.route)) pop();
     return () => window.removeEventListener('popstate', pop);
   }, [fallback, publish]);
   /**
