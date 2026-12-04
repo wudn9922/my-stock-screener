@@ -195,6 +195,9 @@ export function parseUniverse(data: unknown, url = ''): UniverseLoadResult {
     const items: GroupItem[] = [];
     const seen = new Set<string>();
     for (const row of Array.isArray(entry.rows) ? entry.rows : []) {
+      // Marked source rows are retained for diagnostics, not for screeners,
+      // rule watchlists, or rankings (including keep-missing filters).
+      if (market === 'US' && Array.isArray(row) && 'dataAnomaly' in index && textOrNull(row[index.dataAnomaly!])) continue;
       const item = universeRowToItem(row, index, { benchmark, asOf });
       if (item && !seen.has(item.symbol)) {
         seen.add(item.symbol);
