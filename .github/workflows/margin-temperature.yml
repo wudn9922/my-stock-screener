@@ -15,7 +15,17 @@ concurrency:
   group: margin-temperature-update
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: margin-temperature.yml
   update:
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -53,7 +63,7 @@ jobs:
           done
           exit 1
   notify-system-failure:
-    needs: ["update"]
+    needs: ["delivery-slot", "update"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

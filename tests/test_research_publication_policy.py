@@ -19,6 +19,14 @@ def workflow(name):
     return yaml.load((ROOT / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
 
 
+def assert_final_publication_receipt(case, steps, publication):
+    case.assertEqual(steps[-2]["id"], publication)
+    receipt = steps[-1]
+    case.assertTrue(receipt["name"].startswith("Scheduled delivery receipt "))
+    case.assertIn(f"steps.{publication}.outcome == 'success'", receipt["if"])
+    case.assertEqual(receipt["run"], "echo 'Scheduled delivery publication was verified.'")
+
+
 class ResearchRecollectionTests(unittest.TestCase):
     def test_real_publication_stale_recollection_second_change_bad_sha_and_publisher_failure(self):
         with TemporaryDirectory() as directory:
@@ -88,11 +96,13 @@ class ResearchRecollectionTests(unittest.TestCase):
         self.assertIn("needs.refresh.result == 'success'", first["env"]["ALLOW_RECOLLECT"])
         self.assertEqual(retry["steps"][0]["with"]["ref"], "main")
         self.assertIn("git rev-parse --verify HEAD", retry["steps"][1]["run"])
-        self.assertEqual(end["steps"][-1]["env"]["SOURCE_SHA"], "${{ needs.recollect.outputs.source }}")
-        self.assertEqual(end["steps"][-1]["env"]["ALLOW_RECOLLECT"], "false")
-        self.assertNotEqual(first["env"]["ARTIFACTS"], end["steps"][-1]["env"]["ARTIFACTS"])
-        self.assertEqual(end["steps"][-2]["with"]["name"], retry["steps"][-1]["with"]["name"])
-        self.assertEqual(end["steps"][-1]["run"], first["run"])
+        assert_final_publication_receipt(self, end["steps"], "republish")
+        publication = end["steps"][-2]
+        self.assertEqual(publication["env"]["SOURCE_SHA"], "${{ needs.recollect.outputs.source }}")
+        self.assertEqual(publication["env"]["ALLOW_RECOLLECT"], "false")
+        self.assertNotEqual(first["env"]["ARTIFACTS"], publication["env"]["ARTIFACTS"])
+        self.assertEqual(end["steps"][-3]["with"]["name"], retry["steps"][-1]["with"]["name"])
+        self.assertEqual(publication["run"], first["run"])
         self.assertEqual(retry["env"]["MARKET"], "${{ needs.plan.outputs.market }}")
         self.assertEqual(retry["env"]["BACKFILL_DAYS"], "${{ inputs.days || '95' }}")
         with TemporaryDirectory() as directory:
@@ -123,9 +133,10 @@ class ResearchRecollectionTests(unittest.TestCase):
 class ConservativePePublicationTests(unittest.TestCase):
     def test_capacity_warning_only_after_completed_publications_and_successful_normal_analysis(self):
         steps = workflow("conservative-pe-ai.yml")["jobs"]["refresh"]["steps"]
-        final = steps[-1]
+        assert_final_publication_receipt(self, steps, "finalize_publication")
+        final = steps[-2]
         self.assertIn("steps.analyze.outcome == 'success'", final["if"])
-        self.assertEqual([s.get("id") for s in steps[-3:-1]], ["reports", "stress"])
+        self.assertEqual([s.get("id") for s in steps[-4:-2]], ["reports", "stress"])
         for outcome, reports, stress, code in (
             ("ok", "success", "success", 0), ("capacity-only", "success", "success", 0),
             ("failed", "success", "success", 1), ("", "success", "success", 1),

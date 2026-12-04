@@ -10,8 +10,17 @@ concurrency:
   group: generated-maintenance
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: generated-squash.yml
   squash:
-    if: vars.GENERATED_BRANCH_MODE == '1' && github.ref == 'refs/heads/main'
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (vars.GENERATED_BRANCH_MODE == '1' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -22,7 +31,7 @@ jobs:
           GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
         run: python scripts/generated_branch.py squash
   notify-system-failure:
-    needs: ["squash"]
+    needs: ["delivery-slot", "squash"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
