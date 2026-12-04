@@ -70,6 +70,15 @@ create table if not exists public.atlas_statement_layouts (
 -- Set by atlas_statement_skip: the owner corrected this account by hand to the broker's figures at
 -- the end of this date, so statement rows dated on or before it are already reflected.
 alter table public.atlas_statement_links add column if not exists reconciled_through date;
+-- Older applied_at markers cannot distinguish a ledger application from reconciliation.
+alter table public.atlas_statement_trades add column if not exists disposition text
+  check (disposition in ('applied', 'skipped'));
+alter table public.atlas_statement_snapshots add column if not exists disposition text
+  check (disposition in ('applied', 'skipped'));
+create index if not exists atlas_statement_trade_messages
+  on public.atlas_statement_trades(line_user_id, broker, message_id);
+create index if not exists atlas_statement_snapshot_messages
+  on public.atlas_statement_snapshots(line_user_id, broker, message_id);
 alter table public.atlas_statement_layouts enable row level security;
 alter table public.atlas_statement_links enable row level security;
 alter table public.atlas_statement_snapshots enable row level security;
@@ -89,6 +98,73 @@ begin
   select storage_mode into mode from public.atlas_storage_access where line_user_id = owner_id;
   return coalesce(mode, case when owner_id = public.atlas_storage_owner_id() then 'cloud' else 'none' end) = 'cloud';
 end $$;
+
+-- A message is terminal only when every trade/snapshot is settled in the
+-- currently linked account for its exact owner, broker and market. Status is
+-- metadata only: it never changes holdings, ledger marks or the mail body.
+create or replace function public.atlas_statement_message_disposition(owner_id text, broker_code text, mail_id text, expected_trades integer)
+returns text language sql security invoker set search_path = '' as $$
+  with ledger as (
+    select t.market, t.trade_date as day, t.account_id, t.applied_at, t.disposition, true as is_trade
+      from public.atlas_statement_trades t
+      where t.line_user_id = owner_id and t.broker = broker_code and t.message_id = mail_id
+    union all
+    select s.market, s.report_date, s.account_id, s.applied_at, s.disposition, false
+      from public.atlas_statement_snapshots s
+      where s.line_user_id = owner_id and s.broker = broker_code and s.message_id = mail_id
+  )
+  select case
+    when count(*) = 0 or not bool_and(x.applied_at is not null and l.account_id is not null) then null
+    -- A known skip is not a claim that every parsed trade was applied.
+    when bool_or(x.disposition = 'skipped') then 'skipped'
+    -- A duplicate trade can be owned by another mail. Fewer recorded rows
+    -- than the parser counted are not sufficient proof to claim fully applied.
+    when count(*) filter (where x.is_trade) is distinct from expected_trades then null
+    -- Legacy rows covered by a recorded cutoff could have been skipped. Do not
+    -- infer that they were applied when no explicit disposition was recorded.
+    when bool_or(x.disposition is null and x.day <= l.reconciled_through) then null
+    when exists (select 1 from public.atlas_statement_layouts p
+      where p.line_user_id = owner_id and p.message_id = mail_id and p.code = 'partial') then 'partial'
+    else 'ok' end
+  from ledger x left join public.atlas_statement_links l
+    on l.line_user_id = owner_id and l.broker = broker_code and l.market = x.market
+      and l.account_id = x.account_id;
+$$;
+
+create or replace function public.atlas_statement_refresh_messages(owner_id text, broker_code text, mail_ids text[])
+returns void language sql security invoker set search_path = '' as $$
+  with resolved as materialized (
+    select m.message_id, public.atlas_statement_message_disposition(owner_id, broker_code, m.message_id, m.trades) as status
+      from public.atlas_statement_messages m
+      where m.line_user_id = owner_id and m.broker = broker_code and m.message_id = any(mail_ids)
+        and m.status in ('no-account', 'oversell', 'out-of-order', 'conflict', 'ok')
+  )
+  update public.atlas_statement_messages m set status = r.status from resolved r
+    where m.line_user_id = owner_id and m.broker = broker_code and m.message_id = r.message_id
+      and m.status in ('no-account', 'oversell', 'out-of-order', 'conflict', 'ok')
+      and r.status is not null and m.status is distinct from r.status;
+$$;
+
+-- Ingest records its result after apply in an UPSERT. Its INSERT takes the
+-- same owner lock as apply before any row lock, so a late result cannot undo a
+-- newer settlement. The disposition lookup reads committed rows after locking.
+create or replace function public.atlas_statement_guard_message_status()
+returns trigger language plpgsql security invoker set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' and new.status in ('no-account', 'oversell', 'out-of-order', 'conflict', 'ok') then
+    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('atlas-statement:' || new.line_user_id, 0));
+  end if;
+  if tg_op = 'UPDATE' and old.status = 'skipped' then
+    new.status := 'skipped';
+  elsif new.status in ('no-account', 'oversell', 'out-of-order', 'conflict', 'ok') then
+    new.status := coalesce(public.atlas_statement_message_disposition(new.line_user_id, new.broker, new.message_id, new.trades), new.status);
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists atlas_statement_guard_message_status on public.atlas_statement_messages;
+create trigger atlas_statement_guard_message_status before insert or update on public.atlas_statement_messages
+  for each row execute function public.atlas_statement_guard_message_status();
 
 -- Applies every not-yet-applied trade and position snapshot of one broker/market to its linked
 -- account, in date order (a day's trades before that day's snapshot), through the existing
@@ -117,6 +193,8 @@ declare
   reconciled_trades text[] := '{}';
   reconciled_snapshots date[] := '{}';
   reconciled integer;
+  trade_mail_ids text[];
+  snapshot_mail_ids text[];
   holdings jsonb := '[]'::jsonb;
   result jsonb;
   symbol_key text;
@@ -243,12 +321,21 @@ begin
       jsonb_build_object('account', account, 'holdings', holdings), revision_value);
     if result->>'status' <> 'ok' then return jsonb_build_object('status', result->>'status'); end if;
   end if;
-  update public.atlas_statement_trades t set applied_at = clock_timestamp(), account_id = link.account_id
-    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code
-      and t.trade_key = any(applied || reconciled_trades);
-  update public.atlas_statement_snapshots s set applied_at = clock_timestamp(), account_id = link.account_id
-    where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code
-      and s.report_date = any(snapshots || reconciled_snapshots);
+  with settled as (
+    update public.atlas_statement_trades t set applied_at = clock_timestamp(), account_id = link.account_id,
+      disposition = case when t.trade_key = any(reconciled_trades) then 'skipped' else 'applied' end
+      where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code
+        and t.trade_key = any(applied || reconciled_trades)
+      returning t.message_id
+  ) select array_agg(distinct message_id) into trade_mail_ids from settled;
+  with settled as (
+    update public.atlas_statement_snapshots s set applied_at = clock_timestamp(), account_id = link.account_id,
+      disposition = case when s.report_date = any(reconciled_snapshots) then 'skipped' else 'applied' end
+      where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code
+        and s.report_date = any(snapshots || reconciled_snapshots)
+      returning s.message_id
+  ) select array_agg(distinct message_id) into snapshot_mail_ids from settled;
+  perform public.atlas_statement_refresh_messages(owner_id, broker_code, trade_mail_ids || snapshot_mail_ids);
   reconciled := coalesce(array_length(reconciled_trades, 1), 0) + coalesce(array_length(reconciled_snapshots, 1), 0);
   return jsonb_build_object('status','ok','applied',coalesce(array_length(applied, 1), 0),
     'snapshots',coalesce(array_length(snapshots, 1), 0),'missingCost',missing)
@@ -268,18 +355,26 @@ declare
   snapshot_count integer;
   last_trade date;
   last_snapshot date;
+  trade_mail_ids text[];
+  snapshot_mail_ids text[];
 begin
   -- Validates the owner, takes the same per-owner lock and applies normally when nothing is late.
   result := public.atlas_statement_apply(owner_id, broker_code, market_code);
   if result->>'status' <> 'out-of-order' then return result; end if;
   select * into link from public.atlas_statement_links l
     where l.line_user_id = owner_id and l.broker = broker_code and l.market = market_code;
-  update public.atlas_statement_trades t set applied_at = clock_timestamp(), account_id = link.account_id
-    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.applied_at is null;
-  get diagnostics trade_count = row_count;
-  update public.atlas_statement_snapshots s set applied_at = clock_timestamp(), account_id = link.account_id
-    where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code and s.applied_at is null;
-  get diagnostics snapshot_count = row_count;
+  with settled as (
+    update public.atlas_statement_trades t set applied_at = clock_timestamp(), account_id = link.account_id,
+      disposition = 'skipped'
+      where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.applied_at is null
+      returning t.message_id
+  ) select count(*), array_agg(distinct message_id) into trade_count, trade_mail_ids from settled;
+  with settled as (
+    update public.atlas_statement_snapshots s set applied_at = clock_timestamp(), account_id = link.account_id,
+      disposition = 'skipped'
+      where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code and s.applied_at is null
+      returning s.message_id
+  ) select count(*), array_agg(distinct message_id) into snapshot_count, snapshot_mail_ids from settled;
   select max(t.trade_date) into last_trade from public.atlas_statement_trades t
     where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.account_id = link.account_id;
   select max(s.report_date) into last_snapshot from public.atlas_statement_snapshots s
@@ -288,11 +383,27 @@ begin
     set reconciled_through = greatest(l.reconciled_through, last_trade, last_snapshot)
     where l.line_user_id = owner_id and l.account_id = link.account_id
     returning l.reconciled_through into last_trade;
+  perform public.atlas_statement_refresh_messages(owner_id, broker_code, trade_mail_ids || snapshot_mail_ids);
   return jsonb_build_object('status','skipped','trades',trade_count,'snapshots',snapshot_count,'through',last_trade);
 end $$;
 revoke all on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text),
-  public.atlas_statement_skip(text,text,text) from public, anon, authenticated;
+  public.atlas_statement_skip(text,text,text), public.atlas_statement_message_disposition(text,text,text,integer),
+  public.atlas_statement_refresh_messages(text,text,text[]), public.atlas_statement_guard_message_status()
+  from public, anon, authenticated;
 grant execute on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text),
-  public.atlas_statement_skip(text,text,text) to service_role;
+  public.atlas_statement_skip(text,text,text), public.atlas_statement_message_disposition(text,text,text,integer),
+  public.atlas_statement_refresh_messages(text,text,text[]), public.atlas_statement_guard_message_status()
+  to service_role;
+
+-- One-time repair of stale oversell metadata. Running the migration again is
+-- harmless. No changes to holdings, applied_at, the ledger or message timestamps.
+with resolved as materialized (
+  select m.line_user_id, m.message_id, m.broker,
+    public.atlas_statement_message_disposition(m.line_user_id, m.broker, m.message_id, m.trades) as status
+  from public.atlas_statement_messages m where m.status = 'oversell'
+)
+update public.atlas_statement_messages m set status = r.status from resolved r
+  where m.line_user_id = r.line_user_id and m.message_id = r.message_id
+    and m.broker = r.broker and m.status = 'oversell' and r.status = 'ok';
 notify pgrst, 'reload schema';
 commit;

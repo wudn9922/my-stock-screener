@@ -28,6 +28,7 @@ interface ApplyResult {
 }
 const MESSAGES: Record<string, string> = {
   ok: '已套用',
+  skipped: '包含略過的晚到資料，該部分未計入持股',
   partial: '成交已套用，庫存未能讀取（修正後自動重讀）',
   'no-account': '成交已保存，尚未連結帳戶',
   'out-of-order': '對帳單順序衝突，此帳戶的待處理資料未套用；請依交易日期核對成交、庫存與均價',
