@@ -97,22 +97,31 @@ def snapshot_cohorts(snapshot, market, stamp, *, ambush_type="ambush-v1"):
               if -2 - 1e-9 <= row["ma20"] <= 1 + 1e-9 and row["ma20Slope5"] > 0
               and (field is None or row[field] >= floor)]
     result = {ambush_type: sorted(ambush)}
-    groups = [g for g in snapshot["report"]["groups"]
+    scan = daily_scan_rows(snapshot["report"], market, stamp)
+    if scan:
+        result["daily-scan-v1"] = scan
+    return result
+
+
+def daily_scan_rows(report, market, stamp, *, require_latest=False):
+    """Extract observed public rows, never infer a zero-signal session."""
+    groups = [g for g in report["groups"]
               if g.get("key") == market.lower() + "_all" and g.get("market") == market and g.get("kind") == "scan"]
     require(len(groups) <= 1, LABEL, "duplicate public scan group")
-    if groups:
-        group = groups[0]
-        items = group["items"]
-        require(isinstance(items, list) and group.get("count") == len(items), LABEL, "scan count mismatch")
-        # Old snapshots omit reportDate. A group with no matching row is not
-        # evidence of a zero-signal session; do not fabricate a cohort.
-        matching = [item for item in items if item.get("asOf") == stamp]
-        if matching:
-            unique_keys((item.get("symbol") for item in matching), LABEL)
-            require(all(valid_symbol(item.get("symbol"), market) and positive(item.get("close"))
-                        for item in matching), LABEL, "invalid scan entry")
-            result["daily-scan-v1"] = sorted((item["symbol"], item["close"]) for item in matching)
-    return result
+    if not groups:
+        return []
+    group = groups[0]
+    items = group["items"]
+    require(isinstance(items, list) and group.get("count") == len(items), LABEL, "scan count mismatch")
+    # A newer report may contain a few old quotes for halted or stale names.
+    # Its stale tail alone cannot establish the full older daily-scan cohort.
+    if require_latest and any(isinstance(item.get("asOf"), str) and item["asOf"] > stamp for item in items):
+        return []
+    matching = [item for item in items if item.get("asOf") == stamp]
+    unique_keys((item.get("symbol") for item in matching), LABEL)
+    require(all(valid_symbol(item.get("symbol"), market) and positive(item.get("close"))
+                for item in matching), LABEL, "invalid scan entry")
+    return sorted((item["symbol"], item["close"]) for item in matching)
 
 
 def rollout_dates(marker):
@@ -165,6 +174,8 @@ def capture(root, *, now=None):
             market, stamp, kind = matched.groups()
             day(stamp)
             check_ambush_boundary(market, stamp, kind, starts)
+    latest = report / "latest.json"
+    public_report = load(latest) if latest.is_file() else None
     staged = []
     for market in MARKETS:
         rollout = starts[market]
@@ -183,6 +194,19 @@ def capture(root, *, now=None):
                 if not paths[kind].exists():
                     staged.append((paths[kind], {"version": 1, "market": market, "signalType": kind,
                                                 "triggerDate": stamp, "rows": rows}))
+            scan_path = paths["daily-scan-v1"]
+            if public_report and "daily-scan-v1" not in cohorts and not scan_path.exists():
+                # A universe snapshot can be taken before the daily scan is published.
+                # Keep that snapshot frozen; only the absent scan shard can be added.
+                require(public_report.get("version") == 1, LABEL, "unsupported public report version")
+                report_date = public_report.get("reportDate")
+                day(report_date)
+                rows = daily_scan_rows(public_report, market, stamp, require_latest=True)
+                if rows and report_date >= stamp:
+                    staged.append((scan_path, {"version": 1, "market": market, "signalType": "daily-scan-v1",
+                                               "triggerDate": stamp, "rows": rows,
+                                               "source": {"kind": "public-report", "reportDate": report_date,
+                                                          "generatedAt": public_report.get("generatedAt")}}))
     if new_marker:
         require(not marker.exists(), LABEL, "v2 rollout marker already exists")
         write(marker, starts)
@@ -341,6 +365,11 @@ def months_before(value, months):
     return date(year, month + 1, min(value.day, monthrange(year, month + 1)[1]))
 
 
+def missing_daily_scan_dates(dates, start, end, batches):
+    observed = {stamp for stamp, _ in batches}
+    return [d for d in dates if start <= d <= end and d not in observed]
+
+
 def build(root, archive):
     report = root / "docs/report"
     path = report / "signal-outcomes.json"
@@ -395,6 +424,8 @@ def build(root, archive):
                                                unavailable=sum(stamp >= cutoff for stamp in unavailable))
                                        for m, cutoff in cutoffs.items()}}
         markets[market] = {"observedThrough": through, "asOf": anchor, "benchmark": benchmark, "signals": types}
+        markets[market]["missingDailyScanDates"] = missing_daily_scan_dates(
+            dates, max(min(stamps), cutoffs["6"]), anchor, cohorts.get((market, "daily-scan-v1"), []))
     require(bool(markets) and set(previous.get("markets", {})) <= set(markets), LABEL, "market coverage lost")
     document = {"version": 1, "generatedAt": datetime.now(timezone.utc).isoformat(), "minSample": MIN_SAMPLE,
                 "ledgerFiles": names, "markets": markets}
