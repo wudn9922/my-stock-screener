@@ -81,6 +81,7 @@ docs/report/**/*.tmp
 /.cache/stock-digest-state.json
 # Public display-only IPO/extended-session snapshots (generated owner: marketExtras).
 /docs/report/ipo-watch.json
+/docs/report/extended-quotes-status.json
 /docs/report/extended-quotes/*.json
 /docs/report/warrants/*.json
 /docs/report/conservative-pe/
