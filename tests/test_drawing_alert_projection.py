@@ -97,6 +97,44 @@ class DrawingProjectionTest(unittest.TestCase):
         self.assertEqual(self.notifier.pushes[0]["level"], 95)
         self.assertEqual(self.notifier.pushes[0]["direction"], da.DIRECTION_DOWN)
 
+    def test_us_postmarket_keeps_local_daily_bar_for_both_anchor_conventions(self):
+        for opening in ("T00:00:00+00:00", "T14:30:00+00:00"):
+            with self.subTest(opening=opening):
+                # Nov 26 was Thanksgiving. Next actual session after Fri 27 is Mon 30.
+                days = ("2026-11-24", "2026-11-25", "2026-11-27", "2026-11-30", "2026-12-01")
+                bars = tuple(stamp(day + opening) for day in days)
+                geometry = (bars[0], 100, bars[1], 110, 1)
+                with patch("breakout_alert.trend_levels.market_bars", return_value=(bars, {})):
+                    for when in ("2026-11-30T23:59:00+00:00", "2026-12-01T00:00:00+00:00",
+                                 "2026-12-01T00:30:00+00:00"):
+                        self.assertEqual(project_trend(geometry, "US", "1D", when), 130)
+                    self.assertEqual(project_trend(geometry, "US", "1D", "2026-12-01T15:00:00+00:00"), 140)
+
+    def test_us_month_end_does_not_send_false_postmarket_breakdown(self):
+        d = drawing("trend", "2026-09-01T00:00:00+00:00", 100,
+                    "2026-10-01T00:00:00+00:00", 110, "1M")
+        d["symbol"] = "AAPL"
+        wl = da.build_watchlist([{"ticker": "AAPL", "drawings": [d]}])
+
+        def step_us(when, session_date, session_type):
+            q = quote(125)
+            q.quoted_at = when
+            session = decision(session_date)
+            session.session_type = session_type
+            return da.DrawingAlertEngine(self.store, self.notifier).process(
+                watchlist=wl, quotes={"AAPL": q}, due_decisions={"US": session}, now=dt(when))
+
+        # All three quotes are Monday, Nov 30, New York. The November line is still 120.
+        self.assertEqual(step_us("2026-11-30T23:30:00+00:00", "2026-11-30", "after_hours")["baseline"], 1)
+        for when in ("2026-12-01T00:00:00+00:00", "2026-12-01T00:30:00+00:00"):
+            self.assertEqual(step_us(when, "2026-11-30", "after_hours")["unchanged"], 1)
+        self.assertFalse(self.notifier.pushes)
+        # The threshold changes to 130 in the actual December session. Confirm exactly once.
+        self.assertEqual(step_us("2026-12-01T14:30:00+00:00", "2026-12-01", "regular")["pending"], 1)
+        self.assertEqual(step_us("2026-12-01T15:00:00+00:00", "2026-12-01", "regular")["alert_sent"], 1)
+        self.assertEqual([(p["level"], p["direction"]) for p in self.notifier.pushes],
+                         [(130, da.DIRECTION_DOWN)])
+
     def test_week_month_and_unknown_chart_grid(self):
         for tf, start, end, current in [
             ("1W", "2026-11-16", "2026-11-23", "2026-11-30"),
