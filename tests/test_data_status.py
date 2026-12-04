@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 import sys
 import tempfile
@@ -17,6 +17,16 @@ def now(text):
 
 
 class DataStatusTests(unittest.TestCase):
+    def test_extended_quotes_reports_coverage_not_trade_time(self):
+        source = next(s for s in SOURCES if s.id == "extended-quotes")
+        now = datetime(2026, 12, 4, 15, tzinfo=UTC)
+        doc = {"version": 1, "generatedAt": now.isoformat(), "counts": {"stale": 268, "missing": 2},
+               "rosterValidated": True}
+        status = evaluate(source, doc, now)
+        self.assertEqual(status["counts"], {"stale": 268, "missing": 2})
+        self.assertIn("48 小時", status["reason"])
+        self.assertEqual(evaluate(source, {**doc, "counts": {"stale": -1}}, now)["status"], "missing")
+
     def test_large_archive_manifest_uses_authenticated_raw_media_without_a_base64_envelope(self):
         manifest = {'version': 2, 'markets': {'tw': {'lastDate': '2026-11-04'}}, 'bySymbol': {'synthetic': 'x' * 1_100_000}}
         with patch('build_data_status.urlopen', return_value=io.BytesIO(json.dumps(manifest).encode())) as request:
