@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from scripts.build_tw_monthly_revenue import build, run, MAX_SAFE_INTEGER, SOURCES
+from scripts.build_tw_monthly_revenue import build, mops_url, parse_mops_csv, run, MAX_SAFE_INTEGER, SOURCES
 from scripts.output_guard import OutputRejected
 
 
@@ -223,3 +223,98 @@ def test_next_month_preserves_baseline_if_previous_month_incomplete():
     partial = build({"TW": sources()["TW"][:6], "TWO": sources()["TWO"]}, old, now=NOW)
     following = build(sources("11511"), partial, now=NOW)
     assert following["coverageByMarket"]["TW"]["expected"] == 20
+
+
+DECEMBER = datetime(2026, 11, 30, 17, 0, tzinfo=timezone.utc)  # Dec 1 in Taipei
+MOPS_HEADER = "資料年月,公司代號,公司名稱,營業收入-當月營收,營業收入-上月營收,營業收入-去年當月營收"
+
+
+def mops_csv(*lines, encoding="utf-8-sig"):
+    return ("\r\n".join([MOPS_HEADER, *lines]) + "\r\n").encode(encoding)
+
+
+def test_mops_early_reports_advance_only_confirmed_issuers_and_preserve_true_zero():
+    official = sources()
+    tw = parse_mops_csv(mops_csv(
+        '11511,2330,台積電,"1,200",100,110',
+        "11511,2317,鴻海,尚未申報,--,--",
+        "11511,3000,港灣,0,100,100", encoding="cp950"), "TW", "2026-11")
+    otc = parse_mops_csv(mops_csv("11511,6488,環球晶,-2,100,---"), "TWO", "2026-11")
+    old = build(official, now=NOW)
+    new = build(official, old, now=DECEMBER, mops_by_market={"TW": tw, "TWO": otc})
+    assert new["asOf"] == "2026-11"
+    assert new["coverage"] == {"month": "2026-11", "reported": 3, "expected": 21}
+    assert new["items"]["2330.TW"]["asOf"] == "2026-11"
+    assert new["items"]["2330.TW"]["rows"][-1]["revenue"] == 1200000
+    assert new["items"]["2330.TW"]["rows"][-1]["source"] == "MOPS"
+    assert new["items"]["3000.TW"]["rows"][-1]["revenue"] == 0
+    assert new["items"]["6488.TWO"]["rows"][-1]["revenue"] == -2000
+    assert new["items"]["6488.TWO"]["rows"][-1]["priorYearRevenue"] is None
+    assert new["items"]["2317.TW"]["asOf"] == "2026-10"
+    assert not any(row["month"] == "2026-11" for row in new["items"]["2317.TW"]["rows"])
+    assert new["items"]["2317.TW"]["yoy3"] is None
+
+    # A failed/empty MOPS poll the next day cannot take away confirmed early rows.
+    unchanged = build(official, new, now=DECEMBER)
+    assert unchanged["items"] == new["items"]
+    assert unchanged["coverage"] == new["coverage"]
+    # As the exchange adopts that month, it wins on overlap; a missing same-month
+    # official anchor should still fail under the old OpenAPI-only gate.
+    mixed = {"TW": [row("2330", "11511", "1,250"), row("2317", "11511", "900")], "TWO": official["TWO"]}
+    adopted = build(mixed, unchanged, now=DECEMBER, mops_by_market={"TW": tw})
+    assert adopted["items"]["2330.TW"]["rows"][-1]["revenue"] == 1250000
+    assert "source" not in adopted["items"]["2330.TW"]["rows"][-1]
+    assert adopted["coverage"]["reported"] == 4
+    with pytest.raises(OutputRejected, match="1/2 below 85% retention"):
+        build({"TW": mixed["TW"][1:], "TWO": official["TWO"]}, adopted, now=DECEMBER, mops_by_market={"TW": tw})
+
+
+def test_mops_fetch_uses_one_bulk_file_per_board_per_taipei_day(tmp_path, capsys):
+    output = tmp_path / "monthly.json"
+    old = sources()
+    requested, pauses = [], []
+
+    def fetch(url):
+        return old[next(k for k, v in SOURCES.items() if v == url)]
+
+    def fetch_mops(url):
+        requested.append(url)
+        return mops_csv("11511,2330,台積電,0,100,110") if "/sii/" in url else mops_csv()
+
+    first = run(output, fetch, fetch_mops=fetch_mops, now=DECEMBER, sleep=pauses.append)
+    tw_url, otc_url = (mops_url(suffix, "2026-11") for suffix in ("TW", "TWO"))
+    assert requested == [tw_url, otc_url]
+    assert pauses == [10]
+    assert first["asOf"] == "2026-11"
+    assert first["mopsChecksByMarket"]["TWO"]["status"] == "no-rows"
+    again = run(output, fetch, fetch_mops=fetch_mops, now=DECEMBER, sleep=pauses.append)
+    assert requested == [tw_url, otc_url]
+    assert again == first
+
+    def forbidden(url):
+        requested.append(url)
+        return b"<html>FOR SECURITY REASONS, THIS PAGE CAN NOT BE ACCESSED.</html>"
+
+    next_day = datetime(2026, 12, 1, 17, 0, tzinfo=timezone.utc)
+    last = run(output, fetch, fetch_mops=forbidden, now=next_day, sleep=pauses.append)
+    assert requested == [tw_url, otc_url, tw_url]  # no repeat or second-board request on refusal
+    assert pauses == [10]
+    assert last["asOf"] == "2026-11" and last["items"] == first["items"]
+    assert {entry["status"] for entry in last["mopsChecksByMarket"].values()} == {"blocked"}
+    assert "MOPS refused access" in capsys.readouterr().out
+
+
+def test_mops_unconfirmed_or_wrong_month_does_not_promote_period(tmp_path):
+    output = tmp_path / "monthly.json"
+    old = sources()
+    def fetch(url):
+        return old[next(k for k, v in SOURCES.items() if v == url)]
+
+    def unconfirmed(url):
+        return mops_csv("11511,2330,台積電,--,100,110") if "/sii/" in url else mops_csv("11510,6488,環球晶,90,100,100")
+
+    result = run(output, fetch, fetch_mops=unconfirmed, now=DECEMBER, sleep=lambda _: None)
+    assert result["asOf"] == "2026-10"
+    assert result["items"]["2330.TW"]["asOf"] == "2026-10"
+    assert result["mopsChecksByMarket"]["TWO"]["status"] == "unavailable"
+    assert result["mopsChecksByMarket"]["TW"]["status"] == "no-rows"

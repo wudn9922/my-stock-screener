@@ -1019,16 +1019,19 @@ test('Taiwan monthly revenue chart preserves gaps and reuses financial time cont
     month, revenue: i === 2 ? -689729000 : (i + 1) * 100000000, priorMonthRevenue: 100000000,
     priorYearRevenue: i === 2 ? -125906000 : 100000000, reported: true,
     mom: i === 2 ? -789.729 : i * 100, yoy: i === 2 ? null : i * 100,
+    ...(i === 2 ? { source: 'MOPS' } : {}),
   }));
+  let asOf = '2026-10';
   await page.route('**/my-stock-screener/report/tw-monthly-revenue.json', route => route.fulfill({ json: {
-    version: 1, unit: 'TWD', asOf: '2026-10', generatedAt: '2026-11-29',
-    coverage: { month: '2026-10', reported: 1, expected: 10 },
-    items: { '2330.TW': { rows, yoy3: null } },
+    version: 1, unit: 'TWD', asOf, generatedAt: '2026-11-29',
+    coverage: { month: asOf, reported: 1, expected: 10 },
+    items: { '2330.TW': { rows, yoy3: null, asOf: '2026-10' } },
   } }));
   await page.goto('./?page=financials&symbol=2330.TW&p=a');
   const card = page.getByRole('region', { name: '台股月營收' });
   await expect(card).toContainText('10 月營收公布中（1/10 家）');
   await expect(card).toContainText('2026-10：-6.9 億元');
+  await expect(card).toContainText('2026-10 已公布（公開資訊觀測站）');
   await expect(card).toContainText('年增 —%');
   await expect(card.getByRole('button', { name: '2026-10 營收 -6.9 億元，年增 —%' })).toHaveClass(/negative/);
   const axis = card.getByRole('group', { name: '月營收與年增率時間軸' });
@@ -1038,6 +1041,11 @@ test('Taiwan monthly revenue chart preserves gaps and reuses financial time cont
   await axis.getByRole('button', { name: '重設時間軸' }).click();
   await expect(axis).toContainText('12 月');
   await expect(card.getByRole('group', { name: '月營收與年增率', exact: true })).toBeVisible();
+
+  asOf = '2026-11';  // A different issuer has reported; this company's latest month is still October.
+  await page.reload();
+  await expect(card).toContainText('2026-11 尚未取得公司公告，最近公告月份 2026-10');
+  await expect(card).toContainText('2026-11：— 億元');
 });
 
 test('conservative PE shows exact filing risk and separate US-only mechanical stress', async ({ page }) => {
