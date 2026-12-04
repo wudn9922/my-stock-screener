@@ -56,7 +56,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ vars.GENERATED_BRANCH_MODE == '1' && 'main' || github.ref }}
+          # All initial artifacts come from the revision checked by the publishing gate.
+          ref: ${{ github.sha }}
       - name: Restore generated inputs
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
@@ -78,7 +79,7 @@ jobs:
       - name: Refresh institutional flows and official turnover
         env:
           BACKFILL_DAYS: ${{ inputs.days || '95' }}
-        run: python scripts/build_research.py institutional --days "$BACKFILL_DAYS" --budget 600
+        run: python scripts/research_refresh_module.py institutional --days "$BACKFILL_DAYS"
       - name: Stage validated module only
         run: python scripts/research_publish.py stage institutional --dest /tmp/research-output
       - uses: actions/upload-artifact@v4
@@ -104,7 +105,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ vars.GENERATED_BRANCH_MODE == '1' && 'main' || github.ref }}
+          # All initial artifacts come from the revision checked by the publishing gate.
+          ref: ${{ github.sha }}
       - name: Restore generated inputs
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
@@ -141,17 +143,15 @@ jobs:
           BACKFILL_DAYS: ${{ inputs.days || '95' }}
         run: |
           set -euo pipefail
-          case "$MODULE" in
-            volume) python scripts/build_research.py volume --market "$MARKET" ;;
-            alerts) python scripts/build_research.py alerts --days "$BACKFILL_DAYS" --budget 600 ;;
-            world) python scripts/build_world_assets.py ;;
-          esac
+          if [[ "$MODULE" != sec ]]; then
+            python scripts/research_refresh_module.py "$MODULE" --market "$MARKET" --days "$BACKFILL_DAYS"
+          fi
       - name: Refresh SEC with operator-provided contact only
         if: matrix.module == 'sec'
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           BACKFILL_DAYS: ${{ inputs.days || '95' }}
-        run: python scripts/build_sec_radar.py --days "$BACKFILL_DAYS" --budget 600
+        run: python scripts/research_refresh_module.py sec --days "$BACKFILL_DAYS"
       - name: Stage validated module only
         env:
           MODULE: ${{ matrix.module }}
@@ -167,7 +167,9 @@ jobs:
           path: .cache/research
           key: research-sec-v2-${{ github.run_id }}-${{ github.run_attempt }}
   publish:
-    # Only this job can write; independent failed modules do not discard successful artifacts.
+    outputs:
+      recollect: ${{ steps.publish.outputs.recollect }}
+    # Only the two publication steps can write; independent failed modules do not discard successful artifacts.
     needs: [plan, institutional, refresh]
     if: always() && needs.plan.result == 'success' && !cancelled() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -192,49 +194,113 @@ jobs:
           pattern: research-snapshot-*
           path: /tmp/research-artifacts
           merge-multiple: true
-      - name: Publish validated research outputs to generated
-        if: vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
+      - name: Publish validated artifacts if collection code is still current
+        id: publish
         env:
           SOURCE_SHA: ${{ github.sha }}
+          # If any collector genuinely failed, do not reclassify this run as a benign race.
+          ALLOW_RECOLLECT: ${{ needs.refresh.result == 'success' && (needs.institutional.result == 'success' || needs.institutional.result == 'skipped') }}
+          ARTIFACTS: /tmp/research-artifacts
+        run: bash scripts/research_publish_current.sh
+  recollect:
+    # Retry stays INSIDE the active workflow's concurrency lock; no pending run can replace it.
+    needs: [plan, publish]
+    if: always() && !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.recollect == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      source: ${{ steps.source.outputs.sha }}
+    env:
+      BACKFILL_DAYS: ${{ inputs.days || '95' }}
+      MARKET: ${{ needs.plan.outputs.market }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: main
+      - name: Capture actual latest main once for every retry collector
+        id: source
+        run: echo "sha=$(git rev-parse --verify HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pandas requests openpyxl xlrd lxml
+      - name: Restore generated inputs
+        id: generated_restore
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        run: python scripts/generated_branch.py restore
+      - uses: actions/cache/restore@v4
+        with:
+          path: .cache/universe-full
+          key: research-read-full-market-${{ github.run_id }}-recollection
+          restore-keys: universe-full-v1-
+      - uses: actions/cache/restore@v4
+        if: needs.plan.outputs.taiwan == 'true'
+        with:
+          path: .cache/universe-full/institutions
+          key: research-institutional-v2-${{ github.run_id }}-recollection
+          restore-keys: research-institutional-v2-
+      - uses: actions/cache/restore@v4
+        if: contains(fromJSON(needs.plan.outputs.modules), 'sec')
+        with:
+          path: .cache/research
+          key: research-sec-v2-${{ github.run_id }}-recollection
+          restore-keys: research-sec-v2-
+      - name: Collect institutional flows first for this retry's volume input
+        if: needs.plan.outputs.taiwan == 'true'
         run: |
-          set -euo pipefail
-          git fetch origin main
-          if ! git diff --quiet "$SOURCE_SHA" origin/main -- 'scripts/*research*.py' kline_integrity.py scripts/kline_journal.py scripts/build_sec_radar.py scripts/build_world_assets.py 'atlas/src/report/research*.ts' .github/workflows/research-data.yml .github/generated-paths.json scripts/generated_branch.py; then
-            echo '::error::Research implementation changed during collection; rerun on current main.'
-            exit 1
-          fi
-          python scripts/research_publish.py overlay --dest docs/report/research --artifacts /tmp/research-artifacts
-          python scripts/generated_branch.py publish research
-
-      - name: Publish all successful modules in one commit
-        if: vars.GENERATED_BRANCH_MODE != '1'
+          python scripts/research_refresh_module.py institutional --days "$BACKFILL_DAYS"
+          python scripts/research_publish.py stage institutional --dest /tmp/research-retry
+      - name: Collect only non-SEC modules in the original market plan
         env:
-          SOURCE_SHA: ${{ github.sha }}
+          MODULES: ${{ needs.plan.outputs.modules }}
         run: |
-          set -euo pipefail
-          git config user.name 'github-actions[bot]'
-          git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
-          for attempt in 1 2 3; do
-            git fetch origin main
-            git reset --hard origin/main
-            if ! git diff --quiet "$SOURCE_SHA" HEAD -- 'scripts/*research*.py' kline_integrity.py scripts/kline_journal.py scripts/build_sec_radar.py scripts/build_world_assets.py 'atlas/src/report/research*.ts' .github/workflows/research-data.yml .github/generated-paths.json scripts/generated_branch.py; then
-              echo '::error::Research implementation changed during collection; rerun on current main.'
-              exit 1
-            fi
-            python scripts/research_publish.py overlay --dest docs/report/research --artifacts /tmp/research-artifacts
-            git add docs/report/research data docs/report/kline-corrections.json
-            if git diff --cached --quiet; then
-              echo 'No research data changes; no commit or Pages deployment.'
-              exit 0
-            fi
-            git commit -m 'Refresh research public data'
-            if git push origin HEAD:main; then exit 0; fi
-            sleep $((attempt * 5))
-          done
-          exit 1
+          python scripts/research_refresh_module.py recollect-public --modules "$MODULES" \
+            --market "$MARKET" --days "$BACKFILL_DAYS" --dest /tmp/research-retry
+      - name: Collect SEC only when requested by the original plan
+        if: contains(fromJSON(needs.plan.outputs.modules), 'sec')
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: |
+          python scripts/research_refresh_module.py sec --days "$BACKFILL_DAYS"
+          python scripts/research_publish.py stage sec --dest /tmp/research-retry
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recollected-research
+          path: /tmp/research-retry
+          if-no-files-found: error
+          retention-days: 7
+  publish-recollection:
+    needs: recollect
+    if: needs.recollect.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pandas
+      - name: Restore generated inputs
+        id: generated_restore
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        run: python scripts/generated_branch.py restore
+      - uses: actions/download-artifact@v4
+        with:
+          name: recollected-research
+          path: /tmp/research-retry
+      - name: Publish only the complete recollection or fail
+        env:
+          SOURCE_SHA: ${{ needs.recollect.outputs.source }}
+          ALLOW_RECOLLECT: 'false'
+          ARTIFACTS: /tmp/research-retry
+        run: bash scripts/research_publish_current.sh
   notify-system-failure:
-    needs: ["plan", "institutional", "refresh", "publish"]
+    needs: ["plan", "institutional", "refresh", "publish", "recollect", "publish-recollection"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
