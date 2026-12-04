@@ -113,6 +113,41 @@ test('refused TLS speculation is attributed only to fulfilled, exact HTTPS fixtu
 });
 
 
+test('a plain page.route mock that served a request explains one refused TLS speculation', async ({ browser }) => {
+  const mockHost = 'atlas-plain-route.invalid';
+  const origin = `https://${mockHost}`;
+  const boundary = await networkBoundary();
+  const context = await browser.newContext({ proxy: boundary.proxy, serviceWorkers: 'block' });
+  const connect = () => new Promise<void>((resolve, reject) => {
+    request(boundary.proxy.server, { method: 'CONNECT', path: `${mockHost}:443` })
+      .once('error', reject)
+      .once('connect', (response, socket) => {
+        socket.destroy();
+        if (response.statusCode !== 403) reject(new Error('TLS proxy must refuse mocked authorities as well'));
+        else resolve();
+      }).end();
+  });
+  try {
+    await boundary.register(context);
+    const page = await context.newPage();
+    await page.route(`${origin}/served`, route => route.fulfill({ body: 'ok', headers: { 'access-control-allow-origin': '*' } }));
+    await page.route(`${origin}/aborted`, route => route.abort());
+    await page.goto('data:text/html,<title>Plain route test</title>');
+    await connect();
+    expect(() => boundary.assertClean()).toThrow(/TLS tunnel blocked/);
+    expect(await page.evaluate(url => fetch(url).then(r => r.text()), origin + '/served')).toBe('ok');
+    expect(() => boundary.assertClean()).not.toThrow();
+    // An aborted mock serves nothing, so it explains nothing.
+    await expect(page.evaluate(url => fetch(url).then(() => undefined), origin + '/aborted')).rejects.toThrow();
+    await connect();
+    expect(() => boundary.assertClean()).toThrow(`${mockHost} (TLS tunnel blocked before any path was sent) (1)`);
+  } finally {
+    await context.close();
+    await boundary.close();
+  }
+});
+
+
 test('financials archive fixture stays on loopback without masking any other external request', async ({ browser }) => {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>');
