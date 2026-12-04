@@ -101,12 +101,15 @@ def backfill(archive_dir, cache_dir, payload_dir, years=2, budget=1800, markets=
             if official_otc:
                 frame = archive_tpex_index.history(target, now, job.net, time_left=job.time_left, sleep=sleep)
             else:
-                frame = job.fetch_chart(symbol, bu.FULL_RANGE, completed_market='TW' if archive.market_of(symbol) == 'tw' else 'US') if symbol in extra else job.fetch_chart(symbol, bu.FULL_RANGE)
+                frame = job.fetch_chart(symbol, bu.FULL_RANGE, completed_market=instruments.session_market(symbol)) if symbol in extra else job.fetch_chart(symbol, bu.FULL_RANGE)
             # Empty/rejected source frames can have a plain Index without .date.
             if not frame.empty:
                 frame = frame[frame.index.date >= target]
             if frame.empty:
                 raise ValueError(f"no data from source: Yahoo returned no valid completed sessions for {symbol} in the requested period")
+            if (symbol == instruments.SHANGHAI_INDEX and archive.first_date(archive_dir, symbol) is None
+                    and not instruments.has_shanghai_seed_history(frame.index, now)):
+                raise ValueError('Shanghai initial history does not cover the 1Y and YTD references')
             rows = archive.frame_rows(frame)
             relative = f"{archive.market_of(symbol)}/{symbol}.csv"
             content = archive.csv_text(rows)

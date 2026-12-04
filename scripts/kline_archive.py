@@ -36,7 +36,10 @@ FIELDS = ["Date", "Open", "High", "Low", "Close", "Volume"]
 LOG = "docs/report/kline-corrections.json"
 CONFLICTS = "state/conflicts.json"
 PROGRESS = "state/backfill.json"
-from kline_instruments import bucket as instrument_bucket, url_path as instrument_url_path, INDEX_METADATA, INSTRUMENTS_STATE
+from kline_instruments import (
+    bucket as instrument_bucket, url_path as instrument_url_path, INDEX_METADATA, INSTRUMENTS_STATE,
+    SHANGHAI_INDEX, is_index as archive_index_symbol, session_market as archive_session_market,
+)
 
 SYMBOL = re.compile(r"^[A-Z0-9^][A-Z0-9.^=_-]{0,39}$")
 README = """# Permanent full-market daily K-lines
@@ -778,7 +781,7 @@ def _metadata(stats, instruments=None):
         market, symbol, year_file = name.split("/")
         if market not in markets:
             markets[market] = {"symbols": [], "firstDate": None, "lastDate": None, "rows": 0, "csvBytes": 0}
-        item = details.setdefault(symbol, {"market": market, "path": instrument_url_path(symbol), "kind": "index" if symbol.startswith("^") else "stock", **{k: v for k, v in INDEX_METADATA.get(symbol, {}).items() if k not in ("symbol", "bucket")}, **(instruments or {}).get(symbol, {}), "firstDate": stat["firstDate"], "lastDate": stat["lastDate"], "rows": 0, "csvBytes": 0, "years": {}})
+        item = details.setdefault(symbol, {"market": market, "path": instrument_url_path(symbol), "kind": "index" if archive_index_symbol(symbol) else "stock", **{k: v for k, v in INDEX_METADATA.get(symbol, {}).items() if k not in ("symbol", "bucket")}, **(instruments or {}).get(symbol, {}), "firstDate": stat["firstDate"], "lastDate": stat["lastDate"], "rows": 0, "csvBytes": 0, "years": {}})
         item["firstDate"] = min(item["firstDate"], stat["firstDate"])
         item["lastDate"] = max(item["lastDate"], stat["lastDate"])
         item["rows"] += stat["rows"]
@@ -914,7 +917,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
                 by_date = {r[0]: r for r in fresh}
                 by_date.update({r[0]: r for r in rows if r[0] > fresh[-1][0]})
                 rows = [by_date[day] for day in sorted(by_date)]
-            if any(not uc.session_done(row[0], "TW" if market_of(symbol) == "tw" else "US", now) for row in rows):
+            if any(not uc.session_done(row[0], archive_session_market(symbol), now) for row in rows):
                 raise ValueError("Cache includes an unfinished session")
             existing = symbol_rows(archive, symbol, {r[0][:4] for r in rows})
             known = {r[0]: r for r in existing}
@@ -922,7 +925,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
             for bar in rows:
                 # Count the entire stock cohort, including already archived rows;
                 # a changed-only denominator cannot identify legacy closures.
-                if not symbol.startswith('^') and instrument_kinds.get(symbol,{}).get('kind') != 'etf':
+                if not archive_index_symbol(symbol) and instrument_kinds.get(symbol,{}).get('kind') != 'etf':
                     observations.setdefault((market, bar[0]), []).append(bar[1] == bar[2] == bar[3] == bar[4] and bar[5] == '0')
                     key = (market, bar[0])
                     positive[key] = positive.get(key,0) + int(bool(bar[5]) and Decimal(bar[5]) > 0)
@@ -1004,8 +1007,10 @@ def _apply_operations(archive, payload, now, audit):
         if (not isinstance(metadata, dict) or metadata.get('kind') not in ('etf', 'index')
                 or set(metadata) != {'kind', 'name', 'currency', 'timezone', 'source'}
                 or any(not isinstance(v, str) or len(v) > 250 or any(ord(c) < 32 for c in v) for v in metadata.values())
-                or (symbol.startswith('^') != (metadata['kind'] == 'index'))):
+                or (archive_index_symbol(symbol) != (metadata['kind'] == 'index'))):
             raise ValueError('Invalid instrument metadata')
+        if symbol == SHANGHAI_INDEX and any(metadata[key] != INDEX_METADATA[symbol][key] for key in ('name', 'currency', 'timezone')):
+            raise ValueError('Invalid Shanghai index venue metadata')
     prepared = []
     now = now or datetime.now(timezone.utc)
     started = time.perf_counter()
@@ -1018,10 +1023,14 @@ def _apply_operations(archive, payload, now, audit):
         path = payload / expected
         if path.is_symlink() or digest(path.read_bytes()) != item["sha256"]:
             raise ValueError("Transport CSV digest mismatch")
+        if item["symbol"] == SHANGHAI_INDEX and SHANGHAI_INDEX not in instruments:
+            accepted = json_read(archive / INSTRUMENTS_STATE, {}).get('symbols', {}).get(SHANGHAI_INDEX)
+            if not accepted:
+                raise ValueError('Initial Shanghai transport requires exact instrument metadata')
         identity = (item["symbol"], item["sha256"])
         if identity not in audit.validated:
             rows = read_rows(path, strict=True)
-            market = "TW" if market_of(item["symbol"]) == "tw" else "US"
+            market = archive_session_market(item["symbol"])
             if any(not uc.session_done(row[0], market, now) for row in rows):
                 raise ValueError("Archive transport includes an unfinished session")
             audit.validated.add(identity)
@@ -1139,7 +1148,7 @@ def bootstrap(archive, cache, now=None):
         if target.exists() and uc.is_complete(state["symbols"].get(symbol)):
             continue
         rows = latest_rows(archive, symbol, uc.KEEP_BARS)
-        rows = [r for r in rows if uc.session_done(r[0], "TW" if market_of(symbol) == "tw" else "US", now)
+        rows = [r for r in rows if uc.session_done(r[0], archive_session_market(symbol), now)
                 and r[0] not in closed.get(market_of(symbol),set())]
         if not rows:
             continue

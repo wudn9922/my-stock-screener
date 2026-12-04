@@ -42,6 +42,7 @@ import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
 import twii_volume  # noqa: E402
 import kline_integrity as kline  # noqa: E402
+import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
 
 TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
@@ -819,7 +820,13 @@ class Run:
 
     # ---- 5. 逐檔請求
     def fetch_raw_chart_once(self, symbol, range_):
-        rows, _, _ = src.parse_yahoo_chart(self.net.chart(symbol, range_), symbol)
+        rows, _, meta = src.parse_yahoo_chart(self.net.chart(symbol, range_), symbol)
+        if symbol == instruments.SHANGHAI_INDEX and rows:
+            profile = instruments.INDEX_METADATA[symbol]
+            if (meta.get('symbol') != symbol or meta.get('instrumentType') != 'INDEX'
+                    or meta.get('exchangeTimezoneName') != profile['timezone']
+                    or meta.get('currency') != profile['currency']):
+                raise src.SourceFormatError(f'Yahoo chart {symbol}: index identity or venue mismatch')
         return pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
 
     def fetch_chart(self, symbol, range_, *, completed_market=None):
@@ -833,6 +840,8 @@ class Run:
 
             try:
                 market = completed_market or market_of(symbol)
+                if (market == 'CN') != (symbol == instruments.SHANGHAI_INDEX):
+                    raise ValueError('The Shanghai session policy requires the exact archive index')
                 raw = self.fetch_raw_chart_once(symbol, range_)
                 if symbol == '^TWII' and not raw.empty:
                     # Index-only archive refresh uses the chart, not Yahoo's v7 quote.
@@ -847,7 +856,9 @@ class Run:
                 checked = kline.accept_frame(raw, symbol, refetch=lambda:self.fetch_raw_chart_once(symbol, range_), now=self.now,
                     source_url='https://query1.finance.yahoo.com/v8/finance/chart/' + symbol,
                     retained_path=uc.bars_path(self.cache_dir, symbol))
-                return sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now),self.closed_dates(market))
+                # CN is the exact Shanghai archive instrument, never a US stock cohort.
+                closed = () if market == 'CN' else self.closed_dates(market)
+                return sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
             except RateLimited:
                 continue
 

@@ -1,17 +1,20 @@
 """Public archive-only instrument scope; never reads account/watchlist secrets or prices."""
 from __future__ import annotations
 import csv
+from datetime import date, time, timedelta
 import io
 import json
 from pathlib import Path
 import re
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / 'config/kline-archive-instruments.json'
 US_SYMBOL = re.compile(r'^[A-Z][A-Z0-9.-]{0,14}$')
 TW_SYMBOL = re.compile(r'^[0-9]{4,6}[A-Z]?\.(TW|TWO)$')
 INSTRUMENTS_STATE = 'state/instruments.json'
+SHANGHAI_INDEX = '000001.SS'
 REPORT_FILES = ('latest.json', 'themes.json', 'themes-tw.json', 'trending-stocks.json')
 PUBLIC_CATALOG_URL = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/generated/docs/atlas/symbols/taiwan.json'
 NASDAQ_LISTS = ('https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt', 'https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt')
@@ -28,6 +31,45 @@ def bucket(symbol):
 
 def url_path(symbol):
     return f'{bucket(symbol)}/{quote(symbol, safe="")}'
+
+
+def is_index(symbol):
+    # Preserve the existing Yahoo caret convention and admit exactly the
+    # configured Shanghai cash index, not arbitrary Shanghai/Shenzhen equities.
+    return symbol.startswith('^') or symbol == SHANGHAI_INDEX and symbol in INDEX_METADATA
+
+
+def session_market(symbol):
+    if symbol == SHANGHAI_INDEX and symbol in INDEX_METADATA:
+        return 'CN'
+    return 'TW' if bucket(symbol) == 'tw' else 'US'
+
+
+def shanghai_local_time(now):
+    if now.tzinfo is None:
+        raise ValueError('Shanghai session validation requires a timezone-aware clock')
+    return now.astimezone(ZoneInfo(INDEX_METADATA[SHANGHAI_INDEX]['timezone']))
+
+
+def shanghai_session_done(day, now):
+    # Cash index closing auction ends 15:00; keep a 30-minute data-lag buffer.
+    # Shanghai does not trade on weekends, even on national makeup workdays.
+    local = shanghai_local_time(now)
+    day = date.fromisoformat(str(day)[:10])
+    return day.weekday() < 5 and (day < local.date() or day == local.date() and local.time() >= time(15, 30))
+
+
+def has_shanghai_seed_history(days, now):
+    """A new index can't be marked complete from an upstream partial range."""
+    today = shanghai_local_time(now).date()
+    dates = sorted({date.fromisoformat(str(day)[:10]) for day in days})
+    if len(dates) < 200:
+        return False
+    first, latest = dates[0], dates[-1]
+    previous_december = date(latest.year - 1, 12, 1)
+    return (0 <= (today - latest).days <= 14
+            and first <= latest - timedelta(days=366)
+            and any(previous_december <= day < date(latest.year, 1, 1) for day in dates))
 
 def nasdaq_etfs(text):
     """Use the exchange ETF flag, never name heuristics or guesses about a ticker."""
