@@ -335,13 +335,31 @@ class SignalOutcomesTests(unittest.TestCase):
             # Give the active v2 one of its own stocks so Daily Scan remains wholly healthy.
             cohort(active, "ambush-v2", ["V2"])
             bars("V2", 100, 0, 100)
+            # Below MIN_SAMPLE one stale listing is reported, never fatal to every market.
+            with redirect_stdout(io.StringIO()) as stdout:
+                so.build(root, archive)
+            self.assertIn("US ambush-v2 1/1 signals unavailable", stdout.getvalue())
+            self.assertIn("below the 20-signal gate sample; reported only: "
+                          "zero-volume-only signals over 15%", stdout.getvalue())
+            before = output.read_bytes()
+
+            # A full-size active cohort is still gated on its own.
+            fresh = [f"V{i:02d}" for i in range(20)]
+            for symbol in fresh:
+                bars(symbol, 100)
+            for symbol in fresh[:4]:
+                bars(symbol, 100, 0, 100)
+            cohort(active, "ambush-v2", fresh)
             with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
-                    OutputRejected, r"US ambush-v2 1/1 .*zero-volume-only signals over 15%"):
+                    OutputRejected, r"US ambush-v2 4/20 .*zero-volume-only signals over 15%"):
                 so.build(root, archive)
             self.assertEqual(before, output.read_bytes())
-            bars("V2", 100, 0, "")
+            for symbol in fresh[:4]:
+                bars(symbol, 100, 100, 100)
+            for symbol in fresh[:2]:
+                bars(symbol, 100, 100, "")
             with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
-                    OutputRejected, r"US ambush-v2 1/1 .*1/1 archive gaps over 5%"):
+                    OutputRejected, r"US ambush-v2 2/20 .*2/20 archive gaps over 5%"):
                 so.build(root, archive)
             self.assertEqual(before, output.read_bytes())
 

@@ -295,6 +295,16 @@ def check_availability(market, kind, results):
         else:
             print(f"{detail} (retired cohort; diagnostic only)")
         return
+    if evaluated < MIN_SAMPLE:
+        # A handful of signals cannot establish a source problem; one stale listing in a
+        # small new cohort must not freeze every market's report.
+        reasons = [message for over, message in ((archive_over, archive_message), (zero_over, zero_message)) if over]
+        if reasons:
+            print(f"::warning::{LABEL}: {detail} (below the {MIN_SAMPLE}-signal gate sample; "
+                  f"reported only: {', '.join(reasons)})")
+        else:
+            print(detail)
+        return
     print(detail)
     require(not archive_over, LABEL, f"{detail} ({archive_message})")
     require(not zero_over, LABEL, f"{detail} ({zero_message})")
