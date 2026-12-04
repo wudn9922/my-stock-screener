@@ -3,7 +3,7 @@ import { HoldingsError } from './holdings.ts';
 
 /**
  * E-mail statement sync (owner only): link a holdings account to one broker + market, read the
- * processing log, apply stored trades now, or unlink. Trades arrive through the statement-sync
+ * processing log, apply stored trades now, skip data blocked as out of order, or unlink. Trades arrive through the statement-sync
  * Cloud Run service; nothing here touches PDFs, passwords or Gmail.
  */
 /** Broker → the market its supported e-mail report covers (國泰複委託日報告 = US, 永豐當日成交回報 = TW). */
@@ -29,12 +29,17 @@ async function accounts(db: Db, owner: string): Promise<{ id: string; kind: stri
   return (data.document.accounts as { account: { id: string; kind: string } }[]).map((entry) => entry.account);
 }
 
-async function apply(db: Db, owner: string, link: Link) {
-  const { data, error } = await db.rpc('atlas_statement_apply', { owner_id: owner, broker_code: link.broker, market_code: link.market });
+/** atlas_statement_apply, or atlas_statement_skip (which applies normally unless the data is out of order). */
+async function apply(db: Db, owner: string, link: Link, fn: 'atlas_statement_apply' | 'atlas_statement_skip' = 'atlas_statement_apply') {
+  const { data, error } = await db.rpc(fn, { owner_id: owner, broker_code: link.broker, market_code: link.market });
   if (error) throw missingTable(error) ? unavailable() : new HoldingsError(503, '對帳單同步暫時無法使用。');
+  if (data?.status === 'skipped')
+    return { status: 'skipped', trades: Number(data.trades ?? 0), snapshots: Number(data.snapshots ?? 0),
+      ...(data.through ? { through: String(data.through) } : {}) };
   return { status: String(data?.status ?? 'service'), applied: Number(data?.applied ?? 0),
     snapshots: Number(data?.snapshots ?? 0), missingCost: Number(data?.missingCost ?? 0),
-    ...(data?.symbol ? { symbol: String(data.symbol), tradeDate: String(data.tradeDate ?? '') } : {}) };
+    ...(data?.symbol ? { symbol: String(data.symbol) } : {}),
+    ...(data?.tradeDate ? { tradeDate: String(data.tradeDate) } : {}) };
 }
 
 async function status(db: Db, owner: string) {
@@ -86,6 +91,10 @@ export async function handleStatement(db: Db, owner: string, adminId: string | n
   if (action === 'holdings.statement.apply') {
     if (!link) throw new HoldingsError(404, '此帳戶尚未連結對帳單同步。');
     return apply(db, owner, link);
+  }
+  if (action === 'holdings.statement.skip') {
+    if (!link) throw new HoldingsError(404, '此帳戶尚未連結對帳單同步。');
+    return apply(db, owner, link, 'atlas_statement_skip');
   }
   if (action === 'holdings.statement.unlink') {
     const { error } = await db.from('atlas_statement_links').delete().eq('line_user_id', owner).eq('account_id', accountId);

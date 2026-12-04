@@ -91,8 +91,9 @@ end $$;
 -- account, in date order (a day's trades before that day's snapshot), through the existing
 -- replaceAccount CAS. The holdings write and the "applied" marks commit in ONE transaction, so
 -- nothing is ever counted twice. Manual corrections made on the site stay until the next snapshot:
--- trades are applied on top of whatever the account holds now. Anything dated on or before the
--- newest applied snapshot is already reflected in it and is only marked applied.
+-- trades are applied on top of whatever the account holds now. An applied inventory describes
+-- quantities, not cost: unseen trades that would invalidate the linked account's existing
+-- ordering are left pending with out-of-order rather than replayed or marked applied.
 create or replace function public.atlas_statement_apply(owner_id text, broker_code text, market_code text)
 returns jsonb language plpgsql security invoker set search_path = '' as $$
 declare
@@ -106,6 +107,7 @@ declare
   q numeric;
   c numeric;
   baseline date;
+  last_applied_trade date;
   last_pending date;
   applied text[] := '{}';
   snapshots date[] := '{}';
@@ -120,13 +122,19 @@ begin
   select * into link from public.atlas_statement_links l
     where l.line_user_id = owner_id and l.broker = broker_code and l.market = market_code;
   if not found then return jsonb_build_object('status','no-account'); end if;
-  select max(s.report_date) filter (where s.applied_at is not null), max(s.report_date) filter (where s.applied_at is null)
+  select max(s.report_date) filter (where s.applied_at is not null and s.account_id = link.account_id and s.positions <> '{}'::jsonb),
+      max(s.report_date) filter (where s.applied_at is null and s.positions <> '{}'::jsonb)
     into baseline, last_pending from public.atlas_statement_snapshots s
     where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code;
-  if last_pending is null and not exists (select 1 from public.atlas_statement_trades t where t.line_user_id = owner_id
-      and t.broker = broker_code and t.market = market_code and t.applied_at is null) then
+  if not exists (select 1 from public.atlas_statement_snapshots s where s.line_user_id = owner_id
+        and s.broker = broker_code and s.market = market_code and s.applied_at is null)
+      and not exists (select 1 from public.atlas_statement_trades t where t.line_user_id = owner_id
+        and t.broker = broker_code and t.market = market_code and t.applied_at is null) then
     return jsonb_build_object('status','ok','applied',0);
   end if;
+  select max(t.trade_date) into last_applied_trade from public.atlas_statement_trades t
+    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code
+      and t.account_id = link.account_id and t.applied_at is not null;
   select value into entry from jsonb_array_elements(public.atlas_holdings_action('list', owner_id)->'document'->'accounts')
     where value->'account'->>'id' = link.account_id::text;
   account := entry->'account';
@@ -151,7 +159,13 @@ begin
     if event.kind = 1 then
       snapshots := snapshots || event.day;
       -- An empty list is never read as "sold everything".
-      continue when (baseline is not null and event.day <= baseline) or event.positions = '{}'::jsonb;
+      continue when event.positions = '{}'::jsonb;
+      -- Inventory can zero a cost basis as well as resize a position. A later inventory
+      -- has quantities only: it does not prove a previously unseen snapshot is redundant.
+      -- An exact resend has the same primary key and never enters this pending cursor.
+      if event.day <= baseline or event.day < last_applied_trade then
+        return jsonb_build_object('status','out-of-order','tradeDate',event.day);
+      end if;
       baseline := event.day;
       -- Quantities follow the broker; the total cost of a held symbol stays (so a stock dividend
       -- lowers the average). A symbol with no known cost gets 0 and is reported as missingCost.
@@ -167,8 +181,20 @@ begin
       end loop;
       continue;
     end if;
+    -- Check each event selected by this cursor, not a separate preflight query: newly
+    -- inserted pending rows could otherwise race the validation. No holdings or marks
+    -- have been written yet. A manually corrected balance alone does not acknowledge
+    -- late trades; such reconciliation needs an explicit account-specific decision.
+    if event.day <= baseline or (event.day <= last_applied_trade and exists (
+      select 1 from public.atlas_statement_trades later
+      where later.line_user_id = owner_id and later.broker = broker_code and later.market = market_code
+        and later.account_id = link.account_id and later.applied_at is not null
+        and later.symbol = event.symbol and later.side <> event.side
+        and (later.trade_date, later.trade_key) > (event.day, event.ref)
+    )) then
+      return jsonb_build_object('status','out-of-order','symbol',event.symbol,'tradeDate',event.day);
+    end if;
     applied := applied || event.ref;
-    continue when baseline is not null and event.day <= baseline;
     q := coalesce((book->event.symbol->>'q')::numeric, 0);
     c := coalesce((book->event.symbol->>'c')::numeric, 0);
     if event.side = 'buy' then
@@ -209,9 +235,41 @@ begin
   return jsonb_build_object('status','ok','applied',coalesce(array_length(applied, 1), 0),
     'snapshots',coalesce(array_length(snapshots, 1), 0),'missingCost',missing);
 end $$;
-revoke all on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text)
-  from public, anon, authenticated;
-grant execute on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text)
-  to service_role;
+-- The owner's way out of out-of-order: only while apply still refuses, every pending trade and
+-- snapshot of this broker/market is marked applied WITHOUT changing holdings. The owner then
+-- corrects the account by hand to the broker's figures as of `through`; later statements apply on
+-- top as usual, and anything dated on or before `through` that arrives afterwards is refused again.
+create or replace function public.atlas_statement_skip(owner_id text, broker_code text, market_code text)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  link public.atlas_statement_links%rowtype;
+  result jsonb;
+  trade_count integer;
+  snapshot_count integer;
+  last_trade date;
+  last_snapshot date;
+begin
+  -- Validates the owner, takes the same per-owner lock and applies normally when nothing is late.
+  result := public.atlas_statement_apply(owner_id, broker_code, market_code);
+  if result->>'status' <> 'out-of-order' then return result; end if;
+  select * into link from public.atlas_statement_links l
+    where l.line_user_id = owner_id and l.broker = broker_code and l.market = market_code;
+  update public.atlas_statement_trades t set applied_at = clock_timestamp(), account_id = link.account_id
+    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.applied_at is null;
+  get diagnostics trade_count = row_count;
+  update public.atlas_statement_snapshots s set applied_at = clock_timestamp(), account_id = link.account_id
+    where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code and s.applied_at is null;
+  get diagnostics snapshot_count = row_count;
+  select max(t.trade_date) into last_trade from public.atlas_statement_trades t
+    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.account_id = link.account_id;
+  select max(s.report_date) into last_snapshot from public.atlas_statement_snapshots s
+    where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code and s.account_id = link.account_id;
+  return jsonb_build_object('status','skipped','trades',trade_count,'snapshots',snapshot_count,
+    'through',greatest(last_trade, last_snapshot));
+end $$;
+revoke all on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text),
+  public.atlas_statement_skip(text,text,text) from public, anon, authenticated;
+grant execute on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text),
+  public.atlas_statement_skip(text,text,text) to service_role;
 notify pgrst, 'reload schema';
 commit;

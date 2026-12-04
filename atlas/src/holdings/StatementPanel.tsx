@@ -17,15 +17,20 @@ export interface StatementStatus {
 }
 interface ApplyResult {
   status: string;
-  applied: number;
+  applied?: number;
   missingCost?: number;
   symbol?: string;
   tradeDate?: string;
+  /** holdings.statement.skip only. */
+  trades?: number;
+  snapshots?: number;
+  through?: string;
 }
 const MESSAGES: Record<string, string> = {
   ok: '已套用',
   partial: '成交已套用，庫存未能讀取（修正後自動重讀）',
   'no-account': '成交已保存，尚未連結帳戶',
+  'out-of-order': '對帳單順序衝突，此帳戶的待處理資料未套用；請依交易日期核對成交、庫存與均價',
   oversell: '賣出股數超過帳上持股，已暫停套用',
   conflict: '持股剛被修改，請按「立即套用」重試',
   forbidden: '雲端儲存未授權，未更新持股',
@@ -44,6 +49,16 @@ export function applyText(result: ApplyResult): string {
       (result.applied ? `已套用 ${result.applied} 筆成交。` : '沒有待套用的成交。') +
       (result.missingCost ? `有 ${result.missingCost} 檔庫存沒有成本資料，請用「修正持股」補上平均成本。` : '')
     );
+  if (result.status === 'skipped')
+    return (
+      `已略過 ${result.trades ?? 0} 筆成交、${result.snapshots ?? 0} 份庫存，持股未變更。` +
+      `請用「修正持股」把股數與平均成本改成券商${result.through ? ` ${result.through.replaceAll('-', '/')} ` : '最新'}對帳單的數字，之後的對帳單會照常套用。`
+    );
+  if (result.status === 'out-of-order')
+    return (
+      `${[result.tradeDate?.replaceAll('-', '/'), result.symbol].filter(Boolean).join(' ')} 對帳單晚到，與已套用的資料順序衝突，此帳戶暫停套用，持股未變更。`.trim() +
+      '請依交易日期核對；確認後按「略過晚到資料」，再用「修正持股」改成券商最新對帳單的數字。'
+    );
   if (result.status === 'oversell')
     return `${result.tradeDate ?? ''} ${result.symbol ?? ''} 賣出股數超過帳上持股，已暫停套用。請用「修正持股」補上該檔在這筆成交前的持股，再按「立即套用」。`.trim();
   return label(result.status) + '。';
@@ -57,17 +72,25 @@ export function StatementPanel({ accountId, status, onChanged }: {
 }) {
   const link = status.links.find((l) => l.accountId === accountId);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  // Latest apply/skip result on this page; null falls back to the newest processed e-mail.
+  const [result, setResult] = useState<string | null>(null);
   const context = getStorageContextKey();
-  useEffect(() => setError(''), [accountId]);
+  useEffect(() => {
+    setError('');
+    setResult(null);
+  }, [accountId]);
   if (!link) return null;
   const messages = status.messages.filter((m) => m.broker === link.broker || m.broker === null).slice(0, 8);
+  const blocked = (result ?? status.messages.find((m) => m.broker === link.broker)?.status) === 'out-of-order';
   const run = (action: string, done: (value: never) => string) => {
     setBusy(true);
     setError('');
     void holdingsContextApi<never>(context, action, { accountId })
       .then(async (value) => {
         await holdingsStore().reload();
-        if (context === getStorageContextKey()) onChanged(done(value));
+        if (context !== getStorageContextKey()) return;
+        setResult(String((value as { status?: unknown } | null)?.status ?? '') || null);
+        onChanged(done(value));
       })
       .catch((reason: unknown) => {
         if (context === getStorageContextKey()) setError(reason instanceof Error ? reason.message : '對帳單同步暫時無法使用。');
@@ -102,6 +125,16 @@ export function StatementPanel({ accountId, status, onChanged }: {
           onClick={() => run('holdings.statement.apply', (value: ApplyResult) => applyText(value))}>
           {busy ? '處理中…' : '立即套用'}
         </button>
+        {blocked && (
+          <button type="button" className="text-button" disabled={busy}
+            onClick={() => {
+              if (confirm('略過後，此帳戶目前所有待處理的對帳單資料（含晚到的）都不會套用到持股，之後收到的對帳單照常套用。' +
+                '略過後請用「修正持股」把股數與平均成本改成券商最新對帳單的數字。確定略過？'))
+                run('holdings.statement.skip', (value: ApplyResult) => applyText(value));
+            }}>
+            略過晚到資料
+          </button>
+        )}
         <button type="button" className="text-button" disabled={busy}
           onClick={() => {
             if (confirm('取消連結後不再自動更新此帳戶，持股會保留。確定取消？'))

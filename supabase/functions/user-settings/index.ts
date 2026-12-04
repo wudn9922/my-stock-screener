@@ -41,7 +41,7 @@ import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.
  *   device.session.revoke                                 以 deviceToken 登出這台裝置
  *   push.subscribe / push.unsubscribe / push.status / push.test   手機通知（見 webPush.ts）
  *   push.notify                                           僅限 Cloud Run 提醒服務（service-role key，不用 idToken）
- *   holdings.statement.status / link / apply / unlink     僅擁有者：Email 對帳單同步（見 statement.ts）
+ *   holdings.statement.status / link / apply / skip / unlink     僅擁有者：Email 對帳單同步（見 statement.ts）
  *
  * 信箱登入以 Authorization: Bearer 傳送。LINE 登入仍用 idToken 或 atlasdev. 裝置 token。
  */
