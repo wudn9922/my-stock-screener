@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { clickExport, searchSymbol } from './site-helpers';
 import { chooseDrawingTool } from './drawing-picker-helper';
 import type { Bar, BarResult, Timeframe } from '../src/market-data/MarketDataProvider';

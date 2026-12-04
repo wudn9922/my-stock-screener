@@ -2,7 +2,8 @@ import { settleLayout } from './layout';
 import { accountPreference, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { mockSite, yahooChart } from './mocks';
 
 /** Synthetic financials files (made-up numbers in the builder's format), keyed by file name. */
@@ -396,7 +397,7 @@ test('Taiwan financials retain the quarterly controls and do not show a Futu lin
   await expect(page.getByRole('link', { name: '在富途 App 開啟' })).toHaveCount(0);
 });
 
-test('Taiwan statement table choices have shareable URLs and survive reloads and a new session', async ({ page, browser }) => {
+test('Taiwan statement table choices have shareable URLs and survive reloads and a new session', async ({ page, isolatedContext }) => {
   await mockFinancials(page);
   await page.goto('./?page=financials&symbol=2330.TW&p=q&view=table');
   const statements = page.getByRole('group', { name: '報表' });
@@ -411,7 +412,7 @@ test('Taiwan statement table choices have shareable URLs and survive reloads and
   await expect(page).toHaveURL(/symbol=2330\.TW&p=q&view=table&statement=cashflow$/);
   await expect(page.getByRole('region', { name: '現金流數字表，可左右捲動' })).toBeVisible();
   const sharedUrl = page.url();
-  const freshContext = await browser.newContext();
+  const freshContext = await isolatedContext();
   const freshPage = await freshContext.newPage();
   await mockFinancials(freshPage);
   await freshPage.goto(sharedUrl);
@@ -423,7 +424,7 @@ test('Taiwan statement table choices have shareable URLs and survive reloads and
 });
 
 for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現金流']] as const) {
-  test(`[PR419] saved table preference shares ${statement} from a legacy URL to a fresh visitor`, async ({ page, browser }) => {
+  test(`[PR419] saved table preference shares ${statement} from a legacy URL to a fresh visitor`, async ({ page, isolatedContext }) => {
     await mockDeviceAccount(page);
     await mockFinancials(page);
     const legacyUrl = './?page=financials&symbol=2330.TW&p=q';
@@ -445,7 +446,7 @@ for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現
     expect.soft(new URL(sharedUrl).searchParams.get('view'), 'The shared link must include the effective table mode').toBe('table');
 
     // Keep the project device settings but explicitly remove all account/preference storage.
-    const freshContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    const freshContext = await isolatedContext({ storageState: { cookies: [], origins: [] } });
     try {
       const freshPage = await freshContext.newPage();
       await mockFinancials(freshPage);
@@ -459,7 +460,7 @@ for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現
     }
   });
 
-  test(`[PR419] explicit ${statement} link survives periods, reload, K-line and a fresh visitor`, async ({ page, browser }) => {
+  test(`[PR419] explicit ${statement} link survives periods, reload, K-line and a fresh visitor`, async ({ page, isolatedContext }) => {
     await mockMarketLogin(page);
     await mockFinancials(page);
     await page.goto(`./?page=financials&symbol=2330.TW&tf=1W&p=q&view=table&statement=${statement}`);
@@ -489,7 +490,7 @@ for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現
     await expect(page.getByTestId('ohlc-header')).toContainText('O ', { timeout: 20000 });
     await page.getByRole('navigation', { name: '個股頁面' }).getByRole('button', { name: '財務', exact: true }).click();
     await assertStatement(page, 'q');
-    const freshContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    const freshContext = await isolatedContext({ storageState: { cookies: [], origins: [] } });
     try {
       const freshPage = await freshContext.newPage();
       await mockFinancials(freshPage);

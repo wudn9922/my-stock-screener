@@ -1,7 +1,8 @@
 import { settleLayout } from "./layout";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from "./mocks";
 import { researchFixtureBody, researchFixtureRoot } from "./research-fixtures";
 const report = resolve(import.meta.dirname, "../../docs/report");

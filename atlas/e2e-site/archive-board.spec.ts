@@ -1,5 +1,6 @@
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { clock, archives, manualList } from './archive-fixture';
 import { dailyBars, mockSite } from './mocks';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';

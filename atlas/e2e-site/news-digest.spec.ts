@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockSite } from './mocks';
 
 test('news digest renders text, expands screenshot and switches history', async ({ page }, info) => {

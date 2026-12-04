@@ -19,4 +19,16 @@ export default ts.config(
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
     rules: { '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }] },
   },
+  {
+    files: ['e2e/**/*.ts', 'e2e-pages/**/*.ts', 'e2e-site/**/*.ts'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        paths: [{
+          name: '@playwright/test',
+          importNames: ['test'],
+          message: 'Import test from ../e2e-support/test to require network isolation.',
+        }],
+      }],
+    },
+  },
 );

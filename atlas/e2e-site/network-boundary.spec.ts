@@ -1,0 +1,72 @@
+import { test, expect } from '../e2e-support/test';
+import { createServer, get } from 'node:http';
+import { networkBoundary } from '../e2e-support/network-boundary.mjs';
+
+// .invalid is reserved and cannot resolve. The proxy also never resolves it.
+const host = 'atlas-unmocked.invalid';
+const sensitive = 'private_query_not_for_logs';
+const url = `https://${host}/functions/v1/chart-drawings?apikey=${sensitive}#not_for_logs`;
+
+test('external requests must be mocked; denied URLs only report host and path', async ({ browser }) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>');
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Loopback fixture has no port');
+  const boundary = await networkBoundary();
+  const context = await browser.newContext({ serviceWorkers: 'block', proxy: boundary.proxy });
+  try {
+    await boundary.register(context);
+    const page = await context.newPage();
+    await page.route(`https://${host}/mocked`, route => route.fulfill({
+      body: 'mocked', headers: { 'access-control-allow-origin': '*' },
+    }));
+    await page.goto(`http://127.0.0.1:${address.port}/probe`);
+    const response = await page.evaluate((endpoint) => fetch(endpoint).then(response => response.text()), `https://${host}/mocked`);
+    expect(response).toBe('mocked');
+    expect(() => boundary.assertClean()).not.toThrow();
+    await expect(page.evaluate((endpoint) => fetch(endpoint).then(() => undefined), url)).rejects.toThrow();
+    expect(() => boundary.assertClean()).toThrow(`${host}/functions/v1/chart-drawings (1)`);
+    const opaque = 'O9paQuECapabilityA17withSubstantialLength';
+    const pushPath = `https://web.push.apple.com/Q1shortSecret7?token=${sensitive}`;
+    await expect(page.evaluate((endpoint) => fetch(endpoint).then(() => undefined), pushPath)).rejects.toThrow();
+    await expect(page.evaluate((endpoint) => fetch(endpoint).then(() => undefined), `https://${host}/files/${opaque}`)).rejects.toThrow();
+    // Direct HTTP proxy fallback must sanitize the path too (not only page routing).
+    await new Promise<void>((resolve, reject) => {
+      get(`${boundary.proxy.server}/`, { path: `http://${host}/subscription/${opaque}?trailing=${sensitive}` },
+        response => {
+          expect(response.statusCode).toBe(403);
+          response.resume();
+          response.once('end', resolve);
+        }).once('error', reject);
+    });
+    expect(() => boundary.assertClean()).toThrow('push.apple.com/[push-path-redacted] (1)');
+    expect(() => boundary.assertClean()).toThrow(`${host}/subscription/[redacted] (1)`);
+    expect(() => boundary.assertClean()).toThrow(`${host}/files/[redacted] (1)`);
+    expect(() => boundary.assertClean()).not.toThrow(/apikey|private_query_not_for_logs|not_for_logs|Q1shortSecret7|O9paQuECapability/);
+  } finally {
+    await context.close();
+    await boundary.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('a browser request bypassing route interception still cannot open a TLS tunnel', async ({ browser }) => {
+  const boundary = await networkBoundary();
+  const context = await browser.newContext({ proxy: boundary.proxy });
+  try {
+    const page = await context.newPage();
+    // Deliberately do not register the route; this exercises the same lower
+    // boundary needed for redirects and service-worker traffic on WebKit.
+    await expect(page.goto(url)).rejects.toThrow();
+    expect(() => boundary.assertClean()).toThrow(`${host} (TLS tunnel blocked before any path was sent)`);
+    expect(() => boundary.assertClean()).not.toThrow(/apikey|private_query_not_for_logs|not_for_logs/);
+  } finally {
+    await context.close();
+    await boundary.close();
+  }
+});

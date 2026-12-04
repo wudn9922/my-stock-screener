@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { clickDrawingUtility } from './drawing-picker-helper';
 import { writeFile } from 'node:fs/promises';
 test('2,500 bars + 8 SMAs + 100 drawings remain operable; record headless RAF scheduling only', async ({

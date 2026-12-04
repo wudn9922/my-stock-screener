@@ -1,4 +1,4 @@
-import { test } from '@playwright/test';
+import { test } from '../e2e-support/test';
 import { verifyTimeframeOwnership } from './timeframe-scope-helper';
 
 test('1D, 1W and 1M indicators and drawings stay isolated through reload and export', async ({

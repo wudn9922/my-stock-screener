@@ -9,12 +9,15 @@ import { yahooProxy } from './src/market-data/yahooProxy';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'VITE_');
   const isStaticHosting = process.env.VITE_STATIC_HOSTING === '1';
+  // Playwright can serve local fixtures, but local dev API paths must never
+  // silently forward to Yahoo or SEC from a test.
+  const allowUpstream = !isStaticHosting && process.env.ATLAS_TEST_LOCAL_NETWORK !== '1';
   return {
   base: process.env.VITE_PUBLIC_BASE || '/',
   plugins: [
     react(),
     marketProxyCsp(process.env.VITE_MARKET_PROXY_URL || env.VITE_MARKET_PROXY_URL),
-    ...(!isStaticHosting ? [yahooProxy(), secProxy()] : []),
+    ...(allowUpstream ? [yahooProxy(), secProxy()] : []),
     versionedServiceWorker(),
   ],
   test: { include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'] },

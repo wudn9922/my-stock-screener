@@ -1,5 +1,6 @@
 import { settleLayout } from './layout';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite, screenerFixtures } from './mocks';
 
 /** Fundamental (EPS / revenue growth) and relative-strength filters on the full-market lists. */

@@ -1,6 +1,7 @@
 import { settleLayout } from './layout';
 import { openListActions } from './archive-fixture';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
 import { accessEnvelope, accountPreference, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { createWatchlist } from '../src/watchlists/model';

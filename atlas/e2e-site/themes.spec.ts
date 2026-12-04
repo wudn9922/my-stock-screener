@@ -2,7 +2,8 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
 import { resolve } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 
 const themesBody = readFileSync(resolve(import.meta.dirname, '../src/report/fixtures/themes.sample.json'), 'utf8');

@@ -1,3 +1,6 @@
+## Atlas 瀏覽器測試禁止正式網路請求
+所有 Playwright 入口預設阻擋未 mock 的外部流量，報告只含主機、路徑；Chromium / iPhone WebKit 驗證。
+
 ## Atlas PR 瀏覽器回歸分片
 完整站台回歸分六台獨立建置，保留單 worker、截圖與原名 verify 必要檢查；不改測試條件。
 

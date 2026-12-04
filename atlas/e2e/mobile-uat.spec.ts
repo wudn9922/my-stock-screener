@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { clickExport, searchSymbol } from './site-helpers';
 import { chooseDrawingTool } from './drawing-picker-helper';
 import { DemoProvider } from '../src/market-data/DemoProvider';

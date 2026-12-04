@@ -1,6 +1,7 @@
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { accountDatabase, mockDeviceAccount } from './account-fixture';
 import { chooseDrawingTool } from '../e2e/drawing-picker-helper';

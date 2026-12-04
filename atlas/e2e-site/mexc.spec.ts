@@ -1,5 +1,6 @@
 import { settleLayout } from './layout';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { installLineAccount } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';

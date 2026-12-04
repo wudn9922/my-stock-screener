@@ -1,5 +1,6 @@
 import { settleLayout } from './layout';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { mockMarketLogin } from './account-fixture';

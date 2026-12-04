@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { searchSymbol, setProvider } from '../e2e/site-helpers';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

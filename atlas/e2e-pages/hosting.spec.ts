@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { clickExport, expectProvider, openPanel as openWorkspacePanel, searchSymbol, setProvider } from '../e2e/site-helpers';
 import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
 import { readFileSync } from 'node:fs';

@@ -1,5 +1,6 @@
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
 
 async function isPhone(page: Page) {

@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page, type Route } from '@playwright/test';
 import { closePanel, markerPixelCount, openPanel, openStockMenu, searchSymbol, setProvider } from './site-helpers';
 import type { AlertDefinition } from '../src/storage/schema';
 import type { Bar, BarResult, Timeframe } from '../src/market-data/MarketDataProvider';

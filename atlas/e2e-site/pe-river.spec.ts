@@ -2,7 +2,8 @@ import { settleLayout } from './layout';
 import { existsSync, readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
 import { resolve } from 'node:path';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 
 /**

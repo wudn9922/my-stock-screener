@@ -22,5 +22,10 @@ export default defineConfig({
     { name: 'ipad-webkit', use: { ...devices['iPad Pro 11'] } },
     { name: 'iphone-webkit', use: { ...devices['iPhone 13'] } },
   ],
-  webServer: { command: 'npm run dev', url: 'http://127.0.0.1:5173', reuseExistingServer: true },
+  webServer: {
+    command: 'node node_modules/vite/bin/vite.js --host 127.0.0.1 --strictPort',
+    env: { ATLAS_TEST_LOCAL_NETWORK: '1' },
+    url: 'http://127.0.0.1:5173',
+    reuseExistingServer: false,
+  },
 });

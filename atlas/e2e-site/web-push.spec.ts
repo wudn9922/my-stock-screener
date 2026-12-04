@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { accessEnvelope, DEVICE_USER_ID } from './account-fixture';
 import { isCompactConsole } from './console-nav';
 import { buildReport, mockSite } from './mocks';

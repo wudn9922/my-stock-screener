@@ -1,7 +1,8 @@
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { isCompactConsole, openConsoleSection } from './console-nav';
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
 import { accessEnvelope, mockDeviceAccount } from './account-fixture';
 

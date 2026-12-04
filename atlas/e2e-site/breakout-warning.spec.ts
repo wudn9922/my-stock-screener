@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockSite } from './mocks';
 
 // Keep only the explicit 390px success screenshot for this layout change.

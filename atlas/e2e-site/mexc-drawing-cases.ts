@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import type { Drawing } from '../src/drawing/DrawingModel';
 import { accessEnvelope, accountDatabase, DEVICE_USER_ID, installLineAccount, SECOND_USER_ID, type TestStorageMode } from './account-fixture';
 import { settleLayout } from './layout';

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { openPanel as openWorkspacePanel, searchSymbol } from '../e2e/site-helpers';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

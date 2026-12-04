@@ -1,4 +1,5 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type BrowserContext, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
 import { accessEnvelope, DEVICE_USER_ID } from './account-fixture';
 import {
@@ -76,7 +77,7 @@ for (const scenario of [
 ] as const)
   test(`installed PWA reverse-code handoff: ${scenario}`, async ({
     page,
-    browser,
+    isolatedContext,
   }) => {
     const actions: Record<string, unknown>[] = [];
     let completed = false,
@@ -245,7 +246,7 @@ for (const scenario of [
       }),
     ).toBeVisible();
     const originalUrl = page.url();
-    const sender = await browser.newContext({ serviceWorkers: 'block' });
+    const sender = await isolatedContext({ serviceWorkers: 'block' });
     try {
       await route(sender);
       const sdk = await installRealSdk(sender, identity);
@@ -680,9 +681,9 @@ test('no launch hint when the page is hidden right after the LINE scheme dispatc
 });
 
 test('the launch sheet is readable before JavaScript or SDK initialization', async ({
-  browser,
+  isolatedContext,
 }, info) => {
-  const context = await browser.newContext({
+  const context = await isolatedContext({
     javaScriptEnabled: false,
     serviceWorkers: 'block',
   });

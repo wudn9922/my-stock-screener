@@ -1,5 +1,6 @@
 import { settleLayout } from './layout';
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart, NO_LIVE_QUOTES } from './mocks';
 import { closeStockMenu, openStockMenu } from '../e2e/site-helpers';

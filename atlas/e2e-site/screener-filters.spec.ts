@@ -1,5 +1,6 @@
 import { accessEnvelope, accountPreference, installLineAccount, mockDeviceAccount } from './account-fixture';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite, screenerFixtures } from './mocks';
 
 // Set SCREENSHOT_DIR to keep a picture of the sheet (used for manual visual checks, not by CI).
@@ -101,7 +102,7 @@ test('temporary filters reset across groups and markets, start from the URL on f
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(legacy);
 });
 
-test('average volume AND stacked annual gates survive sharing and saved strategies while fresh visits reset', async ({ page, browser }) => {
+test('average volume AND stacked annual gates survive sharing and saved strategies while fresh visits reset', async ({ page, isolatedContext }) => {
   const universe = screenerFixtures.universe() as { fields: string[]; markets: { TW: { rows: unknown[][] } } };
   const growth = screenerFixtures.growth() as { rows: unknown[][] };
   universe.markets.TW.rows = universe.markets.TW.rows.slice(0, 5);
@@ -140,7 +141,7 @@ test('average volume AND stacked annual gates survive sharing and saved strategi
   await expect(page.locator('.result-count')).toHaveText('1 / 5 檔');
   await expect(page.locator('.screener-row')).toContainText('1301');
   const sharedUrl = page.url();
-  const fresh = await browser.newPage();
+  const fresh = await (await isolatedContext()).newPage();
   try {
     await setup(fresh);
     await fresh.goto(sharedUrl);

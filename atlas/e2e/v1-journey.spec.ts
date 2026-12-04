@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { clickExport, expectProvider, markerPixelCount, openPanel as openWorkspacePanel, searchSymbol } from './site-helpers';
 import { chooseDrawingTool, clickDrawingUtility } from './drawing-picker-helper';
 import type { CDPSession } from 'playwright-core';

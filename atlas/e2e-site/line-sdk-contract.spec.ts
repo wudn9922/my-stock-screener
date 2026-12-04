@@ -1,11 +1,12 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockSite, buildReport } from './mocks';
 import { accessEnvelope, DEVICE_USER_ID } from './account-fixture';
 import { installRealSdk, sdkLogin, sdkTestUrl } from './line-sdk-fixture';
 
 test('real SDK exchanges a code in its original partition but cannot exchange it in a fresh partition', async ({
   page,
-  browser,
+  isolatedContext,
 }) => {
   const sdk = await installRealSdk(page.context());
   await mockSite(page, { report: buildReport(20) });
@@ -23,7 +24,7 @@ test('real SDK exchanges a code in its original partition but cannot exchange it
     'device',
   );
   expect(sdk.exchanges).toHaveLength(1);
-  const separate = await browser.newContext({ serviceWorkers: 'block' });
+  const separate = await isolatedContext({ serviceWorkers: 'block' });
   try {
     const isolated = await installRealSdk(separate, sdk.identity);
     const other = await separate.newPage();

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test, type Page, type Locator } from "@playwright/test";
+import { test } from '../e2e-support/test';
+import { expect, type Page, type Locator } from '@playwright/test';
 import { mockSite } from "./mocks";
 import { mockDeviceAccount, accountDatabase } from "./account-fixture";
 import { researchFixtureBody } from "./research-fixtures";

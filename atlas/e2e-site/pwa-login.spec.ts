@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
 import { accessEnvelope, accountDatabase, DEVICE_USER_ID, SECOND_USER_ID } from './account-fixture';
 import { buildReport, mockSite } from './mocks';

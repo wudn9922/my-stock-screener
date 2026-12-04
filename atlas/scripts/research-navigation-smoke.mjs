@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium, webkit, devices } from 'playwright';
+import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 
 const csv = 'Date,Open,High,Low,Close,Volume\n2026-01-02,100,101,99,100,1000\n';
 const index = { version: 1, symbol: 'AAPL', market: 'us', path: 'us/AAPL', firstDate: '2026-01-02', lastDate: '2026-01-02',
@@ -68,13 +69,15 @@ try {
     ['iphone-webkit', webkit, devices['iPhone 13']],
     ['desktop-chromium', chromium, { viewport: { width: 1440, height: 900 } }],
   ]) {
+    const boundary = await networkBoundary();
     const browser = await type.launch();
     try {
       for (const scenario of ['index', 'body', 'unavailable', 'cancelled-leave']) {
         mode = scenario === 'cancelled-leave' ? 'index' : scenario;
         seen = new Promise(resolve => { markSeen = resolve; });
         fallbackRequests = 0;
-        const context = await browser.newContext({ ...settings, serviceWorkers: 'block' });
+        const context = await browser.newContext({ ...settings, serviceWorkers: 'block', proxy: boundary.proxy });
+        await boundary.register(context);
         const page = await context.newPage();
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
@@ -127,7 +130,11 @@ try {
           release(); await context.close();
         }
       }
-    } finally { await browser.close(); }
+    } finally {
+      await browser.close();
+      await boundary.close();
+      boundary.assertClean();
+    }
   }
 } finally {
   release(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));

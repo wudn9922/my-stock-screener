@@ -2,7 +2,8 @@ import { settleLayout } from './layout';
 import { mockDeviceAccount, accountPreference } from './account-fixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { universeBody, type UniverseOptions } from '../tests/fixtures/industry/universeGen';
 
