@@ -50,6 +50,7 @@ export async function networkBoundary() {
   const violations = new Map();
   const refusedTunnels = new Map();
   const fixtureTraffic = new Map();
+  const servedByFixture = new WeakSet();
   const tally = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
   function record(label) {
     tally(violations, label);
@@ -90,18 +91,31 @@ export async function networkBoundary() {
         record(label(new URL(route.request().url())));
         await route.abort('blockedbyclient');
       });
+      // A test's own page/context route that fulfilled an external HTTPS request
+      // counts as fixture traffic too (see registerHttpsFixture). Aborted or
+      // unmocked requests fail and are never counted here.
+      context.on('requestfinished', (request) => {
+        if (servedByFixture.has(request)) return;
+        try {
+          const url = new URL(request.url());
+          if (url.protocol === 'https:' && !loopback.has(url.hostname)) tally(fixtureTraffic, url.host);
+        } catch { /* unparsable URLs explain nothing */ }
+      });
     },
-    // WebKit may speculatively CONNECT before Playwright completes an HTTPS
-    // mock. An explicitly registered fixture actually served in this test can
-    // explain one attempt to that exact authority. The socket still gets 403,
-    // and an unmocked request with a known path is never excused.
+    // WebKit and Chromium may speculatively CONNECT before Playwright completes
+    // an HTTPS mock. A fixture actually served in this test can explain one
+    // attempt to that exact authority. The socket still gets 403, and an
+    // unmocked request with a known path is never excused.
     async registerHttpsFixture(target, origin, matches, respond) {
       const base = new URL(origin);
       if (base.protocol !== 'https:' || base.origin !== origin) throw new Error('Invalid HTTPS fixture origin');
       await target.route((url) => url.origin === origin && matches(url), async (route) => {
         const result = await respond(new URL(route.request().url()));
         if (result === 'abort') await route.abort('blockedbyclient');
-        else await route.fulfill(result);
+        else {
+          servedByFixture.add(route.request());
+          await route.fulfill(result);
+        }
         tally(fixtureTraffic, base.host);
       });
     },

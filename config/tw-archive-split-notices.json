@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "notices": [
+    {"symbol":"6949.TW","suspendFrom":"2026-08-27","resume":"2026-09-07","shareRatio":20,"source":"https://www.twse.com.tw/exchangeReport/TWTB7U?date=20260907&response=html"},
+    {"symbol":"0052.TW","suspendFrom":"2025-11-19","resume":"2025-11-26","shareRatio":7,"source":"https://www.twse.com.tw/zh/ETFortune/announcement?company=A00010&date=20251125&fund=0052&seq=1&type=all"},
+    {"symbol":"00662.TW","suspendFrom":"2026-11-11","resume":"2026-11-17","shareRatio":5,"source":"https://www.twse.com.tw/zh/announcement/split/twtcau.html"},
+    {"symbol":"00674R.TW","suspendFrom":"2026-04-15","resume":"2026-04-22","shareRatio":0.2,"source":"https://www.twse.com.tw/staticFiles/news/news/tsecnews/8a8216d69c37647f019d006388080277.pdf"},
+    {"symbol":"00676R.TW","suspendFrom":"2025-02-12","resume":"2025-02-19","shareRatio":0.16666666666666666,"source":"https://www.twse.com.tw/zh/ETFortune/announcement?company=A00010&date=20250218&fund=00676R&seq=1&type=all"},
+    {"symbol":"00706L.TW","suspendFrom":"2025-10-15","resume":"2025-10-22","shareRatio":0.25,"source":"https://www.twse.com.tw/zh/ETFortune/announcement?company=A00005&date=20251021&fund=00706L&seq=1&type=all"},
+    {"symbol":"00715L.TW","suspendFrom":"2025-12-03","resume":"2025-12-10","shareRatio":0.5,"source":"https://www.twse.com.tw/zh/ETFortune/announcement?company=A00043&date=20251209&fund=00715L&seq=2&type=other"}
+  ]
+}

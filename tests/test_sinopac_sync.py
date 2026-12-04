@@ -50,6 +50,76 @@ class Tests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(SyncError):
                 convert([row(price=value)], [], CAT)
 
+    def test_valid_explicit_zero_positions_are_counted_but_never_divided_or_written(self):
+        sold_off = row(quantity=0)
+        del sold_off["price"]  # There is no remaining cost basis to describe.
+        common = [sold_off, row(code="6488", quantity=1, price="120")]
+        shares = [NS(**row(quantity="0.00", price=None)),
+                  dict(row(code="6488", quantity=250, price="130"), exchange=NS(value="OTC"))]
+        result, skipped = convert(common, shares, CAT)
+        self.assertEqual(skipped, 2)
+        self.assertEqual(result, [{"symbol": "6488.TWO", "quantity": "1250", "averageCost": "122"}])
+        self.assertEqual(convert([row(quantity=0, direction="Sell")], [], CAT), ([], 1))
+        # An optional market the SDK leaves unset uses the catalog, like an absent field.
+        self.assertEqual(convert([dict(row(code="6488", quantity=1, price="120"), exchange=None)], [], CAT)[0],
+                         [{"symbol": "6488.TWO", "quantity": "1000", "averageCost": "120"}])
+
+    def test_existing_short_and_sell_exclusions_do_not_require_long_book_fields(self):
+        short = {"direction": "Buy", "cond": "ShortSelling", "price": "PRIVATE", "quantity": None}
+        sell = {"direction": "Sell", "cond": "Cash", "exchange": "unavailable", "price": None}
+        self.assertEqual(convert([short, sell], [{"cond": "SBLShortSelling"}], CAT), ([], 3))
+
+    def test_invalid_long_rows_fail_even_when_they_look_like_zero_positions(self):
+        cases = [
+            (dict(row(quantity=0), cond="private.Cash"), "invalid:cond"),
+            (row(quantity=0, cond="Emerging"), "invalid:cond"),
+            (dict(row(quantity=0), direction="Private"), "invalid:cond"),
+            (dict(row(quantity=0), exchange="private.TSE"), "invalid:exchange"),
+            (dict(row(quantity=0), exchange="EMERGING"), "invalid:exchange"),
+            (row(code="私密資料", quantity=0), "invalid:code"),
+            (row(code="9999", quantity=0), "invalid:code"),
+            (row(quantity=None), "invalid:quantity"),
+            (row(quantity=""), "invalid:quantity"),
+            (row(quantity="NaN"), "invalid:quantity"),
+            (row(quantity="-1"), "invalid:quantity"),
+            (row(quantity="1.5"), "invalid:quantity"),
+            (row(quantity=1, price=None), "invalid"),
+        ]
+        for item, code in cases:
+            with self.subTest(code=code, row=item), self.assertRaises(SyncError) as caught:
+                convert([item], [], CAT)
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(str(caught.exception), "永豐資料無法完整辨識，未更新持股")
+        missing = row()
+        del missing["quantity"]
+        with self.assertRaises(SyncError) as caught:
+            convert([missing], [], CAT)
+        self.assertEqual(caught.exception.code, "invalid:quantity")
+
+    def test_sync_finish_records_safe_categories_without_partial_replacement(self):
+        for bad, code in [
+            (row(cond="private-token"), "invalid:cond"),
+            (dict(row(), exchange="private-token"), "invalid:exchange"),
+            (row(code="private-token"), "invalid:code"),
+            (row(quantity="private-token"), "invalid:quantity"),
+        ]:
+            repo = Mock()
+            repo.claim.return_value = True
+            repo.list.return_value = {"accounts": []}
+            with self.subTest(code=code), self.assertRaises(SyncError) as caught:
+                self.sync(repo, lambda: ([row(), bad], []))
+            self.assertEqual(caught.exception.code, code)
+            repo.replace.assert_not_called()
+            repo.finish.assert_called_once_with(OWNER, ACCOUNT, code, 0, False)
+
+    def test_sync_writes_a_valid_empty_snapshot_and_records_zero_exclusion(self):
+        repo = Mock()
+        repo.claim.return_value = True
+        repo.list.return_value = {"accounts": []}
+        self.assertEqual(self.sync(repo, lambda: ([row(quantity=0, price=0)], []))["code"], "ok")
+        self.assertEqual(repo.replace.call_args.args[2:], ([], None))
+        repo.finish.assert_called_once_with(OWNER, ACCOUNT, "ok", 1, True)
+
     def test_login_failure_logout(self):
         api = Mock()
         api.login.side_effect = RuntimeError("SENSITIVE")
@@ -224,6 +294,37 @@ class HttpTests(unittest.TestCase):
                 403,
             )
             connect.assert_not_called()
+
+
+    def test_http_failure_never_serializes_provider_value(self):
+        from unittest.mock import patch
+
+        config = {k: "fake" for k in self.module.CONFIG}
+        config.update(SINOPAC_SHARED_SECRET="x" * 48, SINOPAC_OWNER_ID=OWNER, SINOPAC_ACCOUNT_ID=ACCOUNT)
+        repo = Mock()
+        repo.claim.return_value = True
+        repo.list.return_value = {"accounts": []}
+        with patch.dict(self.module.CONFIG, config), patch("builtins.open", Mock()), patch.object(
+            self.module.json, "load", side_effect=[
+                {"validFrom": "2000-01-01", "validTo": "9999-12-31",
+                 "markets": {"TW": {"sessions": self._all_days()}}},
+                CAT,
+            ],
+        ), patch.object(self.module, "Repository", return_value=repo), patch.object(
+            self.module, "positions", return_value=([row(quantity="PRIVATE invalid")], []),
+        ):
+            response = self.module.app.test_client().post("/sync",
+                headers={"X-Sinopac-Secret": "x" * 48}, json={"ownerId": OWNER, "accountId": ACCOUNT})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json, {"code": "invalid:quantity", "message": "永豐資料無法完整辨識，未更新持股"})
+        repo.finish.assert_called_once_with(OWNER, ACCOUNT, "invalid:quantity", 0, False)
+        repo.replace.assert_not_called()
+
+    def _all_days(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        return [datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()]
 
 
 class Boundaries(unittest.TestCase):

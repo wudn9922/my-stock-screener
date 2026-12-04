@@ -5,6 +5,7 @@ import { usableBarResult } from './KlineIntegrity';
 import { calendarDate, getMarketProfile, marketDateTime } from './MarketProfile';
 import { normalizeSymbol, type Bar, type BarResult, type MarketRange, type Quote } from './MarketDataProvider';
 import { closedMarketDates, loadMarketClosures, withoutClosedDates } from './MarketClosures';
+import { adjustTwArchiveBars, loadTwArchiveSplits } from './TwArchiveSplits';
 
 export const ARCHIVE_BASE = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
 export const ARCHIVE_SOURCE = 'GitHub 永久封存';
@@ -55,9 +56,13 @@ export function parseArchiveCsv(text: string, symbol: string, year: number): Bar
     const profile = getMarketProfile(symbol);
     const time = symbol === '^TWOII' || globalIndices.has(symbol) ? bucket : marketDateTime(date, profile.sessionOpenMinutes, profile);
     const [open, high, low, close] = values.slice(1, 5).map(value => value.trim() ? Number(value) : NaN);
-    const volume = values[5]!.trim() ? Number(values[5]) : 0;
-    if (!values[5]!.trim()) missingVolumeAt.push(time);
-    bars.push({ time, open: open!, high: high!, low: low!, close: close!, volume });
+    const volumeUnknown = !values[5]!.trim();
+    const volume = volumeUnknown ? 0 : Number(values[5]);
+    if (volumeUnknown) missingVolumeAt.push(time);
+    const noTrade = /\.TW(?:O)?$/.test(symbol) && !volumeUnknown && volume === 0
+      && open === high && high === low && low === close;
+    bars.push({ time, open: open!, high: high!, low: low!, close: close!, volume,
+      ...(noTrade ? { noTrade: true } : {}), ...(volumeUnknown ? { volumeUnknown: true } : {}) });
   }
   return usableBarResult({ bars, missingVolumeAt, source: ARCHIVE_SOURCE, session: 'regular', delayed: true,
     adjusted: true, priceBasis: 'split-adjusted', dataState: 'delayed', market: getMarketProfile(symbol) }, symbol, '1D');
@@ -188,6 +193,7 @@ export class KlineArchive {
     if (!entry) return null;
     // The published closure policy only covers US/TW, not overseas venues.
     const policyRequest = entry.market === 'global' ? null : loadMarketClosures(this.fetcher,this.now());
+    const splitRequest = entry.market === 'tw' ? loadTwArchiveSplits(this.fetcher, this.now()) : null;
     const loadYears = async (snapshot: ArchiveEntry, reload = false) => {
       const first = range?.from === undefined ? 0 : new Date(range.from * 1000).getUTCFullYear();
       const last = range?.to === undefined ? 9999 : new Date(range.to * 1000).getUTCFullYear();
@@ -211,11 +217,11 @@ export class KlineArchive {
     }
     const valid = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     if (!valid.length) throw new Error('此代號的封存年度檔暫時無法讀取');
-    const policy = await policyRequest;
+    const [policy, splits] = await Promise.all([policyRequest, splitRequest]);
     signal?.throwIfAborted();
     const closed = policy ? closedMarketDates(symbol, policy) : new Set<string>();
     const all = valid.flatMap(result => result.bars);
-    const projected = withoutClosedDates(all,symbol,closed);
+    const projected = adjustTwArchiveBars(withoutClosedDates(all,symbol,closed), symbol, splits?.[symbol]);
     const bars = projected.filter(bar => (range?.from === undefined || bar.time >= range.from) && (range?.to === undefined || bar.time <= range.to));
     if (!bars.length) throw new Error('此區間沒有有效封存資料');
     const missing = valid.flatMap(result => result.missingVolumeAt ?? []).filter(time => bars.some(bar => bar.time === time));
@@ -240,7 +246,7 @@ export class KlineArchive {
         if (hash !== sha) throw new ArchiveYearHashError('封存年度檔 SHA-256 不符');
         return { ...parseArchiveCsv(text, symbol, year), asOf: this.now() / 1000 };
       };
-      const provider = { id: 'kline-archive-year', cacheVersion: `${entry.market === 'global' ? 'world-index-date-v1' : 'market-closure-source-v2'}:${year}:${version}`, supportedTimeframes: ['1D'] as const,
+      const provider = { id: 'kline-archive-year', cacheVersion: `${entry.market === 'global' ? 'world-index-date-v1' : 'archive-volume-receipt-v3'}:${year}:${version}`, supportedTimeframes: ['1D'] as const,
         getBars: load, getQuote: async (): Promise<Quote> => { throw new Error('Archive year has no quote endpoint'); } };
       if (this.options.cache === false) pending = load();
       else {

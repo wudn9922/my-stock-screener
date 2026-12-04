@@ -84,6 +84,8 @@ SOURCES = (
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
     Source("tw-finmind", "台股財報（FinMind）", "TW", "fundamentals/tw-finmind.json", "fetch.*.0", 65, 85, "quarterly", generated_field="fetch.*.0"),
+    Source("extended-quotes", "美股延長盤報價", "US", "extended-quotes-status.json", "generatedAt",
+           1, 3, calendar="XNYS", publish_minutes=360, counts_field="counts"),
     Source("trending", "熱門股", "US", "trending-stocks.json", "fetchedAt", calendar="XNYS", publish_minutes=360, generated_field="fetchedAt"),
     Source("archive-tw", "台股 K 線封存（市場最新）", "TW", "@archive", "markets.tw.lastDate", publish_minutes=TW_PIPELINE_MINUTES),
     Source("archive-us", "美股 K 線封存（市場最新）", "US", "@archive", "markets.us.lastDate", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
@@ -268,6 +270,13 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
             result["reason"] += "只檢查市場最新 K 線日期，不代表每檔均已補齊。"
         if source.counts_field:
             counts = select(document, source.counts_field)
+            if source.id == "extended-quotes":
+                if (document.get("version") != 1 or not isinstance(counts, dict)
+                        or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))):
+                    raise ValueError("延長盤快照涵蓋率無效")
+                result["reason"] += "落後指關注名單股票任一延長時段逾 48 小時未嘗試擷取，不是最後成交的時間。"
+                if document.get("rosterValidated") is not True:
+                    result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}
             result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:

@@ -43,7 +43,12 @@ test('owner SinoPac status, manual sync, error and read-only imported portfolio'
     if (b.action === 'access.get') return route.fulfill({ json: accessEnvelope(OWNER_USER_ID, 'cloud', true) });
     if (b.action === 'holdings.sinopac.sync') {
       synced++;
-      if (synced > 1)
+      if (synced === 3)
+        return route.fulfill({
+          status: 503,
+          json: { ok: false, error: '永豐資料無法完整辨識，未更新持股' },
+        });
+      if (synced === 2)
         return route.fulfill({
           json: {
             ok: true,
@@ -72,7 +77,7 @@ test('owner SinoPac status, manual sync, error and read-only imported portfolio'
                   accountId: id,
                   lastSyncAt: synced ? '2026-11-09T01:05:00Z' : '2026-11-09T01:00:00Z',
                   lastSuccessAt: null,
-                  code: synced ? 'timeout' : 'closed',
+                  code: synced === 3 ? 'invalid:quantity' : synced ? 'timeout' : 'closed',
                   skippedShorts: 2,
                 }
               : [],
@@ -86,7 +91,7 @@ test('owner SinoPac status, manual sync, error and read-only imported portfolio'
     .click();
   const panel = page.getByRole('region', { name: '永豐台股自動同步' });
   await expect(panel).toContainText('休市未同步');
-  await expect(panel).toContainText('有 2 筆融券部位未匯入');
+  await expect(panel).toContainText('有 2 筆部位未匯入（融券或零股數）');
   await expect(page.getByRole('button', { name: '修正持股', exact: true })).toBeDisabled();
   await panel.getByRole('button', { name: '同步', exact: true }).click();
   await expect(panel.getByRole('alert')).toContainText('永豐同步逾時');
@@ -99,6 +104,11 @@ test('owner SinoPac status, manual sync, error and read-only imported portfolio'
   await expect(panel.getByRole('alert')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '修正持股', exact: true })).toBeDisabled();
   expect(synced).toBe(2);
+  await panel.getByRole('button', { name: '同步', exact: true }).click();
+  await expect(panel.getByRole('alert')).toHaveText('永豐資料無法完整辨識，未更新持股');
+  await expect(panel.getByRole('status')).toHaveText('永豐資料無法完整辨識，未更新持股');
+  await expect(panel.getByText('原因：股數缺少或格式不正確')).toBeVisible();
+  expect(synced).toBe(3);
   if (info.project.name === 'mobile-chromium') {
     expect(page.viewportSize()?.width).toBe(390);
     await panel.scrollIntoViewIfNeeded();

@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
-from kline_integrity import usable_frame, read_csv as read_kline_csv
+from kline_integrity import usable_frame, read_csv as read_kline_csv, tw_adjusted_analysis
 from scripts.market_sessions import analysis_prices, market_prices
 
 UNIVERSE_VERSION = 1
@@ -201,7 +201,8 @@ def read_price_csv(path):
         return pd.DataFrame()
 
     try:
-        return clean_prices(read_kline_csv(path, index_col=0, parse_dates=True))
+        raw = clean_prices(read_kline_csv(path, index_col=0, parse_dates=True))
+        return tw_adjusted_analysis(raw, os.path.basename(path).removesuffix(".csv"))
     except Exception as exc:
         print(f"⚠️ {os.path.basename(path)} 讀取失敗：{type(exc).__name__}: {exc}")
         return pd.DataFrame()
@@ -321,7 +322,7 @@ def wilder_atr(high, low, close, bars=ATR_BARS):
     return finite_or_none(atr)
 
 
-def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY"):
+def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="US"):
     """
     df：OHLCV 日 K（DatetimeIndex）；bench_close：基準收盤 Series 或 None。
     回傳 metrics dict（資料契約見 DESIGN 第 1 節），沒有任何有效 K 線時回傳 None。
@@ -336,7 +337,6 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY"):
 
     close = df["Close"].to_numpy(dtype=float)
     high = df["High"].to_numpy(dtype=float)
-    low = df["Low"].to_numpy(dtype=float)
     volume = df["Volume"].to_numpy(dtype=float)
     dates = df.index
     bars = len(close)
@@ -414,51 +414,47 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY"):
 
     rs_score = rs_score_from_relatives(relative)
 
-    # 波動收斂：ATR(14) 佔收盤 %、近 20 根高低區間寬度 %（最低價 ≤ 0 的壞資料給 None）
-    atr = wilder_atr(high, low, close)
-    atr_pct = atr / last * 100 if atr is not None and last > 0 else None
+    # Preserve chart/return chronology. Known flat zero-share Taiwanese rows
+    # are explicit no-trade placeholders, not a session of zero volatility.
+    unknown_volume_dates = set(df.attrs.get(UNKNOWN_VOLUME_DATES, ()))
+    known_volume = df.index.map(lambda d: d.isoformat() not in unknown_volume_dates)
+    trades = df
+    if market == "TW":
+        flat = df[["Open", "High", "Low", "Close"]].eq(df["Close"], axis="index").all(axis=1)
+        trades = df.loc[~(flat & df["Volume"].eq(0) & known_volume)]
+    trade_high = trades["High"].to_numpy(dtype=float)
+    trade_low = trades["Low"].to_numpy(dtype=float)
+    trade_close = trades["Close"].to_numpy(dtype=float)
+    trade_volume = trades["Volume"].to_numpy(dtype=float)
+    atr = wilder_atr(trade_high, trade_low, trade_close)
+    atr_pct = atr / trade_close[-1] * 100 if atr is not None else None
 
     range20 = None
-
-    if bars >= RANGE_BARS:
-        lowest = float(low[-RANGE_BARS:].min())
-        highest = float(high[-RANGE_BARS:].max())
-
+    if len(trades) >= RANGE_BARS:
+        lowest = float(trade_low[-RANGE_BARS:].min())
+        highest = float(trade_high[-RANGE_BARS:].max())
         if lowest > 0:
             range20 = (highest - lowest) / lowest * 100
 
-    # 量比：今日成交量 ÷ 前一個交易日成交量（前一日為 0 或缺值時為 None）
+    # Today's volume comparison remains literal: a no-trade date isn't a
+    # trade day, so don't relabel the preceding return as today's volume ratio.
     vol_vs_prev = None
+    if bars >= 2 and volume[-2] > 0 and volume[-1] > 0:
+        vol_vs_prev = volume[-1] / volume[-2]
 
-    if bars >= 2:
-        previous_volume = float(volume[-2])
-
-        # a last bar with no volume yet (the data source has not filled it) is "unknown", not 0
-        if previous_volume > 0 and volume[-1] > 0:
-            vol_vs_prev = volume[-1] / previous_volume
-
-    # turnover20 與 volumeAvg20 共用最近 20 根的完整成交量窗口；真零仍有效。
-    unknown_volume_dates = set(df.attrs.get(UNKNOWN_VOLUME_DATES, ()))
-    complete_volume_window = bars >= VOLUME_AVERAGE_BARS and all(
+    # Unknown volume does not become zero or get silently skipped. Only
+    # confirmed flat zero-share placeholders are outside the TW trade window.
+    complete_volume_window = len(trades) >= VOLUME_AVERAGE_BARS and all(
         day.isoformat() not in unknown_volume_dates
-        for day in dates[-VOLUME_AVERAGE_BARS:]
+        for day in trades.index[-VOLUME_AVERAGE_BARS:]
     )
     turnover = None
-
     if complete_volume_window:
-        turnover = finite_or_none(
-            (close[-TURNOVER_BARS:] * volume[-TURNOVER_BARS:]).mean()
-        )
-
+        turnover = finite_or_none((trade_close[-TURNOVER_BARS:] * trade_volume[-TURNOVER_BARS:]).mean())
         if turnover is not None:
             turnover = int(round(turnover))
-
-    # 最近 20 個交易日（含資料日）的平均成交量，維持股為資料單位。
-    # 不足完整窗口或窗口中有未知量時，不以補零、單日量或成交金額推估。
     volume_average = (
-        round_or_none(volume[-VOLUME_AVERAGE_BARS:].mean())
-        if complete_volume_window
-        else None
+        round_or_none(trade_volume[-VOLUME_AVERAGE_BARS:].mean()) if complete_volume_window else None
     )
 
     return {
@@ -626,7 +622,7 @@ def build_stock_record(symbol, df, bench, market, name=""):
         return None
 
     bench_symbol, bench_close = _bench_parts(bench, market)
-    metrics = compute_stock_metrics(df, bench_close, bench_symbol)
+    metrics = compute_stock_metrics(df, bench_close, bench_symbol, market=market)
 
     if metrics is None:
         return None
@@ -756,7 +752,7 @@ def make_lookup(universe, data_dir, bench_map):
         try:
             df = read_price_csv(os.path.join(data_dir, f"{symbol}.csv"))
             df = analysis_prices(df, (universe.get(market) or {}).get("nonTradingDates", ()))
-            metrics = compute_stock_metrics(df, bench_close, bench_symbol)
+            metrics = compute_stock_metrics(df, bench_close, bench_symbol, market=market)
 
             if metrics is not None:
                 market_universe = universe.get(market) or {}
