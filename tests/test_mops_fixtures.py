@@ -72,7 +72,10 @@ class MopsFixturesTest(unittest.TestCase):
                         self.assertEqual(row[0], spot["revenue"])
                         self.assertEqual(row[1], spot["basic_eps"])
                         if spot.get("parent_net_income_column"):
-                            self.assertEqual(row[2], spot["parent_net_income"])
+                            income = spot["parent_net_income"]
+                            if income is None:
+                                income = spot["fallback_total_net_income"]
+                            self.assertEqual(row[2], income)
 
 
 if __name__ == "__main__":
