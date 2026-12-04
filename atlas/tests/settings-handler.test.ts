@@ -76,6 +76,9 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
         }
         if (mode === 'update') matched.forEach((row) => Object.assign(row, value));
         if (mode === 'delete') matched.forEach((row) => rows.splice(rows.indexOf(row), 1));
+        if (tableName === 'atlas_alert_settings' && columns) matched = matched.map(row =>
+          Object.fromEntries(columns.split(',').map(key => [key, row[key]])),
+        );
         return Promise.resolve(
           resolve({
             data: head ? null : single ? (matched[0] ?? null) : structuredClone(matched),
@@ -171,6 +174,35 @@ describe('user-settings per-list notification settings', () => {
     expect(fixture.rows.find((row) => row.line_user_id === other.line_user_id)).toEqual(other);
     expect((await fixture.request({ action: 'alerts.settings.get' })).body.data.settings.mode).toBe('custom');
   });
+  it('keeps old clients on V1 and does not overwrite or expose a staged sibling column', async () => {
+    const staged = { version: 2, ready: true, legacyUpdatedAt: 'fixture', lists: {} };
+    const original = { version: 1, mode: 'all', lists: {} };
+    const fixture = handlerFixture([{ line_user_id: owner, settings: original, settings_v2: staged }], 1, true, 'atlas_alert_settings');
+    const read = await fixture.request({ action: 'alerts.settings.get' });
+    expect(read.body.data).toEqual({ settings: original, updated_at: null });
+    expect((await fixture.request({ action: 'alerts.settings.save', settings: staged })).status).toBe(400);
+    const saved = await fixture.request({ action: 'alerts.settings.save', settings: { version: 1, mode: 'custom', lists: {} } });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data).not.toHaveProperty('settings_v2');
+    expect(fixture.rows[0]?.settings_v2).toEqual(staged);
+  });
+
+  it('validates V2 separately and canonicalizes mute symbols without merging TW and TPEx', () => {
+    const key = 'watchlist:D93F0AA6-C873-4F97-8CF9-45A7B55B6439';
+    const root = { version: 2, ready: false, legacyUpdatedAt: 'fixture' };
+    expect(alertSettings.validateAlertSettingsV2({ ...root, lists: {
+      [key]: { ma: true, drawing: false, muted: ['2330', '2330.tw', '2330.TWO', 'Brk.B', 'brk-b'] },
+    } })).toEqual({ ...root, lists: {
+      [key.toLowerCase()]: { ma: true, drawing: false, muted: ['2330.TW', '2330.TWO', 'BRK-B'] },
+    } });
+    for (const lists of [
+      { [key]: { ma: 1, drawing: false, muted: [] } },
+      { [key]: { ma: true, drawing: false, muted: ['^TWII'] } },
+      { [key]: { ma: true, drawing: false, muted: Array(501).fill('AAPL') } },
+      { [key]: { ma: true, drawing: false, muted: [] }, [key.toLowerCase()]: { ma: false, drawing: true, muted: [] } },
+    ]) expect(() => alertSettings.validateAlertSettingsV2({ ...root, lists })).toThrow();
+  });
+
   it('rejects malformed settings and reads a corrupt stored row as every list notifying', async () => {
     const fixture = handlerFixture([{ line_user_id: owner, settings: { version: 9 } }], 1, true, 'atlas_alert_settings');
     for (const settings of [null, { version: 1, mode: 'some' }, { version: 1, mode: 'custom', lists: { 'group:ungrouped': { ma: true } } },

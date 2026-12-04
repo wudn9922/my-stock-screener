@@ -48,7 +48,10 @@ GROQ_DAILY_TOKENS = 200_000
 GROQ_MINUTE_TOKENS = 8_000
 NEWS_INTERVAL = 2
 RUN_SECONDS = 45 * 60
-MIN_REMAINING = 180
+MIN_REMAINING = 180  # Do not start another stock late in the analysis window.
+MIN_REQUEST_SECONDS = 10
+REQUEST_CLEANUP_SECONDS = 15  # Preserve the buffer before the analysis deadline.
+CAPACITY_ERRORS = frozenset({"http-429", "http-503", "timeout"})
 PROBE_COUNT = 5
 PACIFIC = ZoneInfo("America/Los_Angeles")
 ENDPOINTS = {
@@ -81,8 +84,8 @@ class Exhausted(Transient):
 class UpstreamFailure(Transient):
     """Only upstream capacity/transport errors prevented this stock from completing."""
 
-    def __init__(self, exhausted=False, *, quota_only=False):
-        self.quota_only = quota_only
+    def __init__(self, exhausted=False, *, capacity_only=False):
+        self.capacity_only = capacity_only
         self.exhausted = exhausted
         super().__init__("All providers unavailable" if exhausted else
                          "No provider completed this stock; remaining providers may recover")
@@ -1015,7 +1018,7 @@ class Providers:
         # Wait only if every remaining provider is cooling and there is time to call one.
         earliest = min(candidates, key=lambda key: self.cooling[key])
         delay = max(0, self.cooling[earliest] - self.clock())
-        required = max(MIN_REMAINING, self.rows[earliest].get("timeout_seconds", 90) + 15)
+        required = MIN_REMAINING
         if self.deadline - self.clock() < delay + required:
             return []
         self.sleep(delay)
@@ -1048,9 +1051,8 @@ class Providers:
         if provider not in self.available(prompt):
             raise Exhausted("Provider unavailable")
         row = self.rows[provider]
-        timeout = row.get("timeout_seconds", 90)
-        # Preserve the publication buffer and allow the entire configured HTTP timeout.
-        required = max(MIN_REMAINING, timeout + 15)
+        configured_timeout = row.get("timeout_seconds", 90)
+        minimum_budget = MIN_REQUEST_SECONDS + REQUEST_CLEANUP_SECONDS
         model = row["model"]
         url = row["base_url"]
         if row["type"] == "gemini":
@@ -1080,16 +1082,20 @@ class Providers:
         for attempt in range(4):  # up to two transient retries and one rate-limit retry
             # A Retry-After/backoff never overrides the provider's rate-limit pacing.
             remaining = max(0, delay, self.next.get(provider, 0) - self.clock())
-            if remaining > 120 or self.deadline - self.clock() < remaining + required:
+            if remaining > 120:
                 if last_error:
                     self.cool_down(provider, symbol)
                 raise last_error or ProviderTransient("deferred")
+            if self.deadline - self.clock() < remaining + minimum_budget:
+                if last_error:
+                    self.cool_down(provider, symbol)
+                raise last_error or StopRun()
             if not provider_available(self.state, row, self.current(), prompt):
                 if last_error:
                     self.cool_down(provider, symbol)
                 raise last_error or Exhausted("Provider unavailable")
             self.sleep(remaining)
-            if (self.deadline - self.clock() < required
+            if (self.deadline - self.clock() < minimum_budget
                     or self.current().date().isoformat() != self.state["day"]):
                 raise last_error or StopRun()
             try:
@@ -1099,6 +1105,12 @@ class Providers:
                 if last_error is not None:
                     raise last_error from None
                 raise
+            # Reserving/publishing the ledger takes real time. Re-read the monotonic
+            # clock right before the POST rather than granting a new full timeout.
+            timeout = min(configured_timeout, self.deadline - self.clock() - REQUEST_CLEANUP_SECONDS)
+            if timeout < MIN_REQUEST_SECONDS or self.current().date().isoformat() != self.state["day"]:
+                # Leave any already persisted pre-request reservation intact, fail closed.
+                raise last_error or StopRun()
             self.used[provider] = self.used.get(provider, 0) + 1
             if attempt:
                 self.retries[provider] = self.retries.get(provider, 0) + 1
@@ -1193,28 +1205,40 @@ class Providers:
     def analyze(self, public, news, segments):
         # Preserve the no-evidence skip before checking provider availability.
         build_prompt(public, news, segments)
-        # call() can retry a 5xx/timeout before its final 429. Inspect every failed
-        # request of THIS stock, not just the last exception, nor past stocks.
-        def nonquota_requests():
+        # A known final status cannot hide an earlier unknown failure on this
+        # stock, even inside one provider's retries.
+        def noncapacity_requests():
             return sum(count for reasons in self.failures.values() for reason, count in reasons.items()
-                       if reason != "http-429")
+                       if reason not in CAPACITY_ERRORS)
 
-        before_nonquota = nonquota_requests()
+        before_noncapacity = noncapacity_requests()
         errors = []
         for provider in self.available(wait=True):
             try:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
                 raw, model = self.call(provider, prompt, public["symbol"])
+            except StopRun:
+                if not errors:
+                    raise
+                break
             except (Transient, Skipped) as error:
                 errors.append(error)
                 continue
             # Invalid answer is not an outage. Never ask another model.
             return dict(self.validate(provider, raw, sources, included, public["symbol"]), provider=provider, model=model)
-        candidates = self.candidates()
+        try:
+            candidates = self.candidates()
+        except StopRun:
+            if not errors:
+                raise
+            # The run may stop admitting new stocks without turning this
+            # unfinished stock's observed failure into a normal skip.
+            candidates = []
         if errors and all(upstream_request_error(error) for error in errors):
             raise UpstreamFailure(exhausted=not candidates,
-                                  quota_only=all(str(e) == "http-429" for e in errors)
-                                  and nonquota_requests() == before_nonquota)
+                                  capacity_only=all(isinstance(e, ProviderTransient) and str(e) in CAPACITY_ERRORS
+                                                    for e in errors)
+                                  and noncapacity_requests() == before_noncapacity)
         if candidates:
             raise Transient("No provider completed this stock; remaining providers may recover")
         raise Exhausted("All providers unavailable")
@@ -1454,7 +1478,7 @@ def stock_failure_reason(error):
 
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now):
-    counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, quota_failed=0)
+    counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
     for company in chosen:
         try:
             if not providers.available(wait=True):
@@ -1482,7 +1506,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             status, reason = "failed", stock_failure_reason(error)
             if isinstance(error, UpstreamFailure):
                 counts["upstream_failed"] += 1
-                counts["quota_failed"] += int(error.quota_only)
+                counts["capacity_failed"] += int(error.capacity_only)
                 stop = error.exhausted
             else:
                 stop = isinstance(error, Exhausted)
@@ -1494,10 +1518,10 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
 
 
 def analysis_outcome(counts):
-    """Valid skips are not failures. Unclassified failures are never assumed quota."""
+    """Valid skips are not failures. Unclassified failures are never assumed transient capacity."""
     if not counts["failed"]:
         return "ok"
-    return "quota-only" if counts["failed"] == counts["quota_failed"] else "failed"
+    return "capacity-only" if counts["failed"] == counts["capacity_failed"] else "failed"
 
 
 def probe_symbols(selected):
@@ -1639,8 +1663,8 @@ def main():
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '
                f'skipped: {counts["skipped"]} | failed: {counts["failed"]} | missing reports: {missing}\n\n'
-               f'Failure breakdown: provider capacity/transport {counts["upstream_failed"]}; '
-               f'other {counts["failed"] - counts["upstream_failed"]}\n\n'
+               f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
+               f'actionable {counts["failed"] - counts["capacity_failed"]}\n\n'
                f'UTC slots reserved: {state["used"]}/{cap}\n\n'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:

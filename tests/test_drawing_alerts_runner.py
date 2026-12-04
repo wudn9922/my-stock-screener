@@ -262,6 +262,45 @@ class RunnerTest(unittest.TestCase):
         # Baselines of disabled lists are not pruned.
         self.assertEqual(world.pruned_drawing_states, [{"2330.TW", "2317.TW"}])
 
+    def test_ready_v2_suppresses_muted_stock_without_pruning_and_keeps_index(self):
+        from breakout_alert.list_notifications import parse_ready_v2_settings
+
+        world = World([self.ma_config(), self.ma_config("^TWII")],
+                      [{"ticker": "2330.TW", "drawings": [horizontal("2330.TW", "mute", 100)]}])
+        world.configs[1]["group_id"] = "admin_index"
+        self.patch(world)
+        store = world.patches["SupabaseStore"]
+        store.user_id = "U" + "0" * 32
+        store.user_stocks = [{"id": 1, "line_user_id": store.user_id, "ticker": "2330.TW",
+                              "group_id": "tw_g1", "ma1": 20}]
+        store.watchlist_rows_complete = True
+        store.unified_notification_lists = parse_ready_v2_settings({
+            "version": 2, "ready": True, "legacyUpdatedAt": "fixture-revision",
+            "lists": {"group:tw_g1": {"ma": True, "drawing": True, "muted": ["2330"]}},
+        }, "fixture-revision")
+
+        def no_prune(*_):
+            self.fail("V2 must not prune V1 MA state")
+
+        store.prune_orphan_states = no_prune
+        runner.main()
+        self.assertEqual(world.engine_calls, [["^TWII"]])
+        self.assertEqual(world.quote_calls, [["^TWII"]])
+        self.assertEqual(world.pruned_drawing_states, [{"2330.TW"}])
+        self.assertEqual(world.state_rows, {})
+        self.assertEqual(world.messages, [])
+
+    def test_unavailable_v2_membership_preserves_legacy_scope(self):
+        world = World([self.ma_config()], [])
+        self.patch(world)
+        store = world.patches["SupabaseStore"]
+        store.unified_notification_lists = {}  # A valid ready document, not missing.
+        store.watchlist_rows_complete = False  # Source did not load, so it cannot be used.
+        runner.main()
+        self.assertEqual(world.engine_calls, [["2330.TW"]])
+        self.assertEqual(world.quote_calls, [["2330.TW"]])
+        self.assertEqual(world.messages, [])
+
     def test_only_drawings_still_runs(self):
         world = World([], [{"ticker": "2317.TW", "drawings": [horizontal("2317.TW", "a", 100)]}])
         self.patch(world)

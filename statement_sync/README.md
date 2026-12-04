@@ -19,6 +19,7 @@
 3. **GitHub repository variables**：設定 `STATEMENT_SYNC_ENABLED=true`，再手動執行一次「Deploy statement sync」workflow。輸出的網址就是服務位址。其餘沿用既有的 `GCP_*`、`CLOUD_RUN_BREAKOUT_IMAGE`、`SINOPAC_SUPABASE_URL`、`ADMIN_LINE_USER_ID`。
    第一次部署後，擁有者在 Cloud Shell 執行一次 `gcloud run services update statement-sync --region us-central1 --no-invoker-iam-check`，讓 Apps Script 不需 Google 身分驗證即可呼叫（服務仍以 `X-Statement-Secret` 驗證）。部署帳號沒有修改存取權限的權限，之後的部署會保留這個設定。
 4. **Gmail Apps Script**：到 <https://script.google.com> 建新專案，貼上 [`apps_script/Code.gs`](apps_script/Code.gs)。在「專案設定 → 指令碼屬性」加入 `STATEMENT_URL`（上一步的網址）與 `STATEMENT_SECRET`（同 `statement-shared-secret`），執行一次 `syncStatements` 並授權，再執行一次 `installDailyTrigger`。券商寄件網域由服務的 `/senders` 提供，之後新增券商不必再改這份程式。
+   已設好排程後，GitHub 的 Cloud Run 部署不會更新 Gmail 裡的程式。若更新了 `apps_script/Code.gs`，請在**原** Apps Script 專案替換程式並儲存，沿用原有屬性與觸發器，不要另安裝第二個。
 5. **Atlas**：持股 → 新增帳戶 → 新增方式「Email 對帳單」→ 國泰證券（美股）或永豐證券（台股）→ 建立並連結。已收到的成交會立刻套用。一家券商只能連結一個帳戶；連結失敗時剛建立的空帳戶會自動移除。刪除已連結的帳戶會同時取消連結。
 
 ## 處理結果代碼
@@ -36,6 +37,7 @@
 
 ## 資料異常時怎麼處理
 
+- **兩家同時停更**。先分清楚 Cloud Run 部署成功與 Gmail 每日執行成功：Apps Script 的「執行項目」可確認上次執行時間、結果代碼；Atlas 的「最近處理的對帳單」顯示報告日期（沒有時為收件日）。`attachment-or-transport-error` 表示該討論串保留待重試，其他討論串仍繼續；不要提供 PDF、信件內容、密碼或持股數字。
 - **修正持股**。遇到配股、分割、要補期初持股，或看到 `oversell`（賣出股數超過帳上持股）時，在 Atlas「持股」選擇該帳戶，按「修正持股」，調整股數與成本。缺少股票時按「新增修正列」。若因 `oversell` 暫停，請補上該檔在那筆賣出前的持股。按「用這份資料取代此帳戶持股」後，之後套用的成交會以修正後的持股為基礎加減。
 - **立即套用**。修正 `oversell` 後，或看到「持股剛被修改」時，在 Atlas「持股」選擇已連結的帳戶，到「Email 對帳單同步」按「立即套用」。系統會以目前持股按日期重試尚未套用的成交，成功時顯示套用筆數或「沒有待套用的成交」。若仍有賣出股數超過持股，這批成交會繼續等待套用。
 - **略過晚到資料**。看到 `out-of-order`（對帳單順序衝突）時，代表有較早日期的對帳單在之後的資料已套用後才送到；直接套用會讓平均成本或股數不正確，所以此帳戶的待處理資料都暫停。先依交易日期核對券商對帳單，再到「Email 對帳單同步」按「略過晚到資料」並確認：此帳戶目前所有待處理的成交與庫存都標記為已處理、不改持股。接著用「修正持股」把股數與平均成本改成畫面上提示日期的券商對帳單數字。這個日期會記在連結上：之後才送到、日期在它（含當天）以前的對帳單，視為已包含在修正後的持股裡，只標記為已處理、不會重複計入；之後日期的對帳單照常套用。若晚到的是這個日期之後、但比已套用資料更早的對帳單，會再次暫停，可以再按一次略過。

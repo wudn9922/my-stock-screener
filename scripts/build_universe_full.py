@@ -45,6 +45,7 @@ import twii_volume  # noqa: E402
 import kline_integrity as kline  # noqa: E402
 import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
+from market_holds import AdjustmentHold, archive_blocks  # noqa: E402
 
 TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
 TPEX_COMPANIES_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
@@ -934,7 +935,7 @@ class Run:
         closed = self.closed_dates(market_of(symbol))
         archived = {row[0]: row for row in retained if row[0] not in closed}
         if not archived:
-            raise ValueError("No trading sessions in retained archive")
+            raise AdjustmentHold("archive-unusable", "No trading sessions in retained archive")
 
         def observed(source):
             return {row[0]: row for row in archive.frame_rows(source)}
@@ -942,7 +943,7 @@ class Run:
         fresh = observed(frame)
         if archived.keys() - fresh.keys():
             if self.time_left() < 30:
-                raise ValueError("Insufficient budget for retained daily history")
+                raise AdjustmentHold("insufficient-budget", "Insufficient budget for retained daily history")
             # range=max can omit individual sessions. Request the exact retained period once;
             # pad the leading UTC boundary to include the exchange-local opening session.
             start = datetime.fromisoformat(min(archived)).replace(tzinfo=timezone.utc) - timedelta(days=1)
@@ -951,17 +952,17 @@ class Run:
             except RateLimited:
                 raise
             except Exception as exc:  # transport exceptions may contain query credentials
-                raise ValueError(f"Retained daily history unavailable ({type(exc).__name__})") from exc
+                raise AdjustmentHold("history-unavailable", f"Retained daily history unavailable ({type(exc).__name__})") from exc
             self.sleep(REQUEST_DELAY)
             if complete.empty:
-                raise ValueError("Empty retained daily history")
+                raise AdjustmentHold("history-unavailable", "Empty retained daily history")
             overlap = uc.compare_overlap(frame, complete)
             if overlap is None or not overlap["ok"] or complete.index[-1] < frame.index[-1]:
-                raise ValueError("Daily history endpoints disagree or are stale")
+                raise AdjustmentHold("inconsistent-history", "Daily history endpoints disagree or are stale")
             frame, fresh = complete, observed(complete)
         missing = archived.keys() - fresh.keys()
         if missing:
-            raise ValueError(f"Daily source missing {len(missing)} retained sessions (first {min(missing)})")
+            raise AdjustmentHold("incomplete-history", f"Daily source missing {len(missing)} retained sessions (first {min(missing)})")
 
         # Never reuse the old receipt's close or infer a split multiple. Read the original
         # close from permanent history and the replacement from the actual transport.
@@ -970,7 +971,7 @@ class Run:
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
             return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
         if any(fresh[d] != row for d, row in archived.items()):
-            raise ValueError("Retained OHLCV differs without a price adjustment witness")
+            raise AdjustmentHold("inconsistent-history", "Retained OHLCV differs without a price adjustment witness")
         return frame, None  # stale receipt or corrupt rolling cache; source already matches archive
 
     def execute(self, queue):
@@ -1068,6 +1069,10 @@ class Run:
                 except (ValueError, RuntimeError, OSError) as exc:
                     uc.record_failure(self.state, symbol, self.today, str(exc))
                     self.entry(symbol)["archiveAdjustmentBlocked"] = True
+                    self.entry(symbol)["archiveAdjustmentBlockReason"] = (
+                        exc.reason if isinstance(exc, AdjustmentHold) else
+                        "history-unavailable" if isinstance(exc, RateLimited) else "verification-required"
+                    )
                     self.warnings.append(f"{symbol} 永久封存調整延後：{exc}")
                     if isinstance(exc, RateLimited):
                         self.chart_stopped = "Yahoo 持續限流（永久封存歷史調整），停止逐檔請求"
@@ -1082,6 +1087,7 @@ class Run:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
             if repairing:
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)
+                self.entry(symbol).pop("archiveAdjustmentBlockReason", None)
                 self.entry(symbol)["archiveAdjustmentChecked"] = self.today
                 if not archive_adjustment and pending_receipt:
                     receipt_path = Path(self.cache_dir) / "archive-adjustments" / (symbol + ".json")
@@ -1161,7 +1167,15 @@ class Run:
         label, note = describe(market, info, len(listing), len(rows), reasons, self.us_profiles_date)
         self.log(f"📊 {market} 全市場：名單 {len(listing):,}、輸出 {len(rows):,}、排除 {dict(reasons)}")
 
+        # This is a snapshot of held adjustments for this listed cohort, not a
+        # claim that every symbol was fetched or that any new bars were published.
+        archive_dir = getattr(self.args, "archive_dir", None)
+        manifest = uc.read_json(Path(archive_dir) / "manifest.json") if archive_dir else None
+        archive_markets = manifest.get("markets") if isinstance(manifest, dict) else None
+        blocks = (archive_blocks(entries, self.now.astimezone(timezone.utc).isoformat())
+                  if isinstance(archive_markets, dict) and isinstance(archive_markets.get(market.lower()), dict) else None)
         return {
+            **({"archiveAdjustmentBlocks": blocks} if blocks is not None else {}),
             "benchmark": universe["benchmark"],
             "asOf": universe["asOf"],
             "universe": label,

@@ -23,11 +23,12 @@ export const ATLAS_PATH = '/my-stock-screener/atlas/';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TAG = /^[A-Za-z0-9._:^=-]{1,64}$/;
 const SEND_TIMEOUT_MS = 8000;
+const BAD_TOPIC_REASON = 'BadWebPushTopic';
 const encoder = new TextEncoder();
 const VAPID_REFRESH_SECONDS = 11 * 3600; // The signed token expires after 12 hours.
 const vapidTokens = new Map<string, { refreshAt: number; jwt: Promise<string> }>();
 const APPLE_FAILURE_REASONS = new Set([
-  'BadTtl', 'BadUrgency', 'BadWebPushRequest', 'BadWebPushTopic', 'VapidPkHashMismatch',
+  'BadTtl', 'BadUrgency', 'BadWebPushRequest', BAD_TOPIC_REASON, 'VapidPkHashMismatch',
   'IdleTimeout', 'BadAuthorizationHeader', 'BadJwtToken', 'BadVapidPublicKey', 'BadPath',
   'MethodNotAllowed', 'PayloadTooLarge', 'TooManyRequests',
 ]);
@@ -114,15 +115,17 @@ export function buildPayload(message: Partial<PushMessage>, nowMs: number) {
   if (!title) throw new WebPushError(400, '通知標題不可空白。');
   const url = validateAtlasUrl(message.url);
   const tag = String(message.tag ?? '');
+  // Reject missing/empty tags before generating or sending a Topic.
   if (!TAG.test(tag)) throw new WebPushError(400, '通知分類格式不正確。');
   const payload = encoder.encode(JSON.stringify({ title, body, url, tag, ts: nowMs }));
   if (payload.length > MAX_PAYLOAD_BYTES) throw new WebPushError(413, '通知內容過長。');
   return { payload, tag };
 }
 
-/** RFC 8030 Topic: up to 32 URL-safe characters; a newer message with the same topic replaces a queued one. */
-export function topicFor(tag: string) {
-  return tag.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32);
+/** RFC 8030 §5.4: 24 hash bytes give exactly 32 unpadded base64url characters. */
+export async function topicFor(tag: string) {
+  // Hash the whole tag rather than coalescing different tags with the same sanitized prefix.
+  return base64UrlEncode((await digest(tag)).subarray(0, 24));
 }
 
 async function digest(text: string) {
@@ -192,43 +195,74 @@ async function pushAuthorization(keys: VapidKeys, endpoint: URL, nowSeconds: num
 }
 
 type Outcome = 'ok' | 'gone' | 'failed';
-async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload: Uint8Array, tag: string): Promise<Outcome> {
+
+function pushHostForLog(host: string) {
+  // Never log arbitrary subdomains, which may include an opaque identifier.
+  if (PUSH_HOSTS.has(host) || host === 'api.push.apple.com') return host;
+  return PUSH_HOST_SUFFIXES.find((suffix) => host.endsWith(suffix))?.slice(1) ?? 'unknown';
+}
+
+function tagForLog(tag: string) {
+  // A tag is supplied by the sender and may contain account or alert content.
+  if (tag === 'atlas-test') return 'test';
+  if (/^[^:]+:(?:ma[0-9]+|breakout_(?:up|down):[0-9]+)$/.test(tag)) return 'ma';
+  if (/^[^:]+:line$/.test(tag)) return 'drawing';
+  return 'other';
+}
+
+async function readDelivery(response: Response, host: string) {
+  const { status } = response;
+  if (response.ok || status === 404 || status === 410) {
+    await response.body?.cancel().catch(() => {});
+    return { status, outcome: response.ok ? 'ok' as const : 'gone' as const };
+  }
+  if (status === 400 || host.endsWith('.push.apple.com')) {
+    const error = await response.json().catch(() => null) as { reason?: unknown } | null;
+    if (typeof error?.reason === 'string' && (error.reason === BAD_TOPIC_REASON
+      || (host.endsWith('.push.apple.com') && APPLE_FAILURE_REASONS.has(error.reason))))
+      return { status, outcome: 'failed' as const, reason: error.reason };
+  } else {
+    await response.body?.cancel().catch(() => {});
+  }
+  return { status, outcome: 'failed' as const };
+}
+
+async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload: Uint8Array, topic: string, tagClass: string): Promise<Outcome> {
   let endpoint: URL;
   try { endpoint = new URL(validateEndpoint(target.endpoint)); } catch { return 'gone'; }
   const controller = new AbortController();
+  // Both attempts share the existing per-device deadline.
   const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
   try {
     const body = await encryptPushPayload(payload, base64UrlDecode(target.p256dh), base64UrlDecode(target.auth));
-    const response = await deps.fetch(endpoint, {
+    const headers = {
+      Authorization: await pushAuthorization(keys, endpoint, Math.floor((deps.now?.() ?? Date.now()) / 1000)),
+      'Content-Encoding': 'aes128gcm',
+      'Content-Type': 'application/octet-stream',
+      TTL: '3600',
+      Urgency: 'high',
+    };
+    const post = async (topic?: string) => readDelivery(await deps.fetch(endpoint, {
       method: 'POST',
       redirect: 'manual',
       signal: controller.signal,
-      headers: {
-        Authorization: await pushAuthorization(keys, endpoint, Math.floor((deps.now?.() ?? Date.now()) / 1000)),
-        'Content-Encoding': 'aes128gcm',
-        'Content-Type': 'application/octet-stream',
-        TTL: '3600',
-        Urgency: 'high',
-        Topic: topicFor(tag),
-      },
+      headers: topic ? { ...headers, Topic: topic } : headers,
       body: body.slice().buffer as ArrayBuffer,
-    });
-    // 404/410: the browser unsubscribed or the subscription expired; delete it.
-    if (response.ok || response.status === 404 || response.status === 410) {
-      await response.body?.cancel().catch(() => {});
-      return response.ok ? 'ok' : 'gone';
+    }), endpoint.hostname);
+
+    let result = await post(topic);
+    if (result.status === 400 && result.reason === BAD_TOPIC_REASON && !controller.signal.aborted) {
+      const host = pushHostForLog(endpoint.hostname);
+      console.info('Web push retry without Topic', host, tagClass, result.status, BAD_TOPIC_REASON);
+      // The service explicitly rejected the first request; retry only once without the optional header.
+      result = await post();
+      console.info('Web push retry result', host, tagClass, result.status);
     }
-    if (endpoint.hostname.endsWith('.push.apple.com')) {
-      const error = await response.json().catch(() => null) as { reason?: unknown } | null;
-      if (typeof error?.reason === 'string' && APPLE_FAILURE_REASONS.has(error.reason)) {
-        console.error('Web push delivery failed', response.status, error.reason);
-        return 'failed';
-      }
-    } else {
-      await response.body?.cancel().catch(() => {});
+    if (result.outcome === 'failed') {
+      if (result.reason) console.error('Web push delivery failed', result.status, result.reason);
+      else console.error('Web push delivery failed', result.status);
     }
-    console.error('Web push delivery failed', response.status);
-    return 'failed';
+    return result.outcome;
   } catch (error) {
     // Never log endpoints (they are bearer capabilities) or payloads.
     console.error('Web push delivery error', error instanceof Error ? error.name : 'unknown');
@@ -245,7 +279,9 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
   const targets = await rpc(deps.db, 'targets', lineUserId) as Target[] | null;
   const list = Array.isArray(targets) ? targets.slice(0, MAX_SUBSCRIPTIONS_PER_USER) : [];
   if (!list.length) return { devices: 0, sent: 0, removed: 0, failed: 0 };
-  const outcomes = await Promise.all(list.map((target) => deliver(deps, keys, target, payload, tag)));
+  const topic = await topicFor(tag);
+  const tagClass = tagForLog(tag);
+  const outcomes = await Promise.all(list.map((target) => deliver(deps, keys, target, payload, topic, tagClass)));
   const ids = (kind: Outcome) => list.filter((_, index) => outcomes[index] === kind).map((target) => target.id);
   const report = { ok: ids('ok'), gone: ids('gone'), failed: ids('failed') };
   try { await rpc(deps.db, 'report', lineUserId, report); } catch { /* delivery already happened; bookkeeping retries next time */ }

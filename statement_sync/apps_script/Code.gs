@@ -22,32 +22,42 @@ function syncStatements() {
   const label = GmailApp.getUserLabelByName(LABEL) || GmailApp.createLabel(LABEL);
   const query = '(' + senders.map((s) => 'from:' + s).join(' OR ') + ') has:attachment filename:pdf newer_than:60d -label:"' + LABEL + '"';
   const results = [];
+  let failed = false;
   for (const thread of GmailApp.search(query, 0, 30)) {
-    let done = true;
-    for (const message of thread.getMessages()) {
-      message.getAttachments({ includeInlineImages: false }).forEach((file, index) => {
-        if (!/\.pdf$/i.test(file.getName()) && file.getContentType() !== 'application/pdf') return;
-        const response = UrlFetchApp.fetch(base + '/ingest', {
-          method: 'post',
-          contentType: 'application/json',
-          headers: { 'X-Statement-Secret': secret },
-          muteHttpExceptions: true,
-          payload: JSON.stringify({
-            messageId: message.getId() + ':' + index,
-            from: message.getFrom(),
-            receivedAt: message.getDate().toISOString(),
-            pdf: Utilities.base64Encode(file.getBytes()),
-          }),
+    try {
+      let done = true;
+      for (const message of thread.getMessages()) {
+        message.getAttachments({ includeInlineImages: false }).forEach((file, index) => {
+          if (!/\.pdf$/i.test(file.getName()) && file.getContentType() !== 'application/pdf') return;
+          const response = UrlFetchApp.fetch(base + '/ingest', {
+            method: 'post',
+            contentType: 'application/json',
+            headers: { 'X-Statement-Secret': secret },
+            muteHttpExceptions: true,
+            payload: JSON.stringify({
+              messageId: message.getId() + ':' + index,
+              from: message.getFrom(),
+              receivedAt: message.getDate().toISOString(),
+              pdf: Utilities.base64Encode(file.getBytes()),
+            }),
+          });
+          let result = {};
+          try { result = JSON.parse(response.getContentText()); } catch (e) { result = {}; }
+          results.push(message.getDate().toISOString().slice(0, 10) + ' ' + (result.code || response.getResponseCode()));
+          const status = response.getResponseCode();
+          if (status < 200 || status >= 300 || result.done !== true) done = false;
         });
-        let result = {};
-        try { result = JSON.parse(response.getContentText()); } catch (e) { result = {}; }
-        results.push(message.getDate().toISOString().slice(0, 10) + ' ' + (result.code || response.getResponseCode()));
-        if (!result.done) done = false;
-      });
+      }
+      if (done) thread.addLabel(label);
+    } catch (e) {
+      // A Gmail attachment read or UrlFetch transport error can throw even with muteHttpExceptions.
+      // Do not acknowledge this thread, export private error text, or strand the other broker.
+      failed = true;
+      results.push('attachment-or-transport-error');
     }
-    if (done) thread.addLabel(label);
   }
   console.log(results.length ? results.join('\n') : '沒有新的對帳單');
+  if (failed) throw new Error('有對帳單信件讀取或傳送失敗，已保留待下次排程重試。');
 }
 
 /** 服務支援的券商寄件網域；服務暫時連不上時用內建清單。 */

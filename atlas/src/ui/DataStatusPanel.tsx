@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import {
   DATA_STATUS_LABELS,
+  HOLD_REASON_LABELS,
   fetchDataStatus,
   groupDataStatus,
   statusSummary,
   workflowLabel,
+  type DataStatus,
   type DataStatusResult,
 } from "../report/dataStatus";
 import { PageState } from "./PageState";
@@ -25,6 +27,43 @@ const taipei = (value: string | null) =>
           hourCycle: "h23",
         }).format(new Date(value))
     : "未提供";
+
+const heldLabels = {
+  archiveTW: "台股 K 線封存調整暫停",
+  archiveUS: "美股 K 線封存調整暫停",
+  financialCurrency: "美股財報幣別變更待確認或保留",
+} as const;
+
+function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
+  return (
+    <section className="console-card" aria-label="品質檢查暫停項目">
+      <h3>品質檢查暫停項目</h3>
+      <p>這些數字只計入已觀測到的暫停項目，不代表整個市場停更。</p>
+      <ul className="data-status-list">
+        {(Object.keys(heldLabels) as (keyof typeof heldLabels)[]).map(key => {
+          const hold = holds?.[key];
+          const change = hold?.change;
+          return (
+            <li key={key} className="data-status-hold">
+              <h4>{heldLabels[key]}</h4>
+              {!hold ? <p>未提供</p> : <>
+                <p><b>{hold.count.toLocaleString("zh-TW")} 檔</b> · 觀測於 {taipei(hold.observedAt)}（台灣時間）</p>
+                {change && <p>較上次有效快照{change.delta > 0
+                  ? `增加 ${change.delta} 檔`
+                  : change.delta < 0 ? `減少 ${-change.delta} 檔` : "無變動"}
+                  （上次 {change.previousCount} 檔，{taipei(change.previousObservedAt)}）</p>}
+                {hold.count > 0 && <p>原因：{(Object.keys(hold.reasonCounts) as (keyof typeof HOLD_REASON_LABELS)[])
+                  .map(reason => `${HOLD_REASON_LABELS[reason]} ${hold.reasonCounts[reason]} 檔`).join("、")}</p>}
+                {hold.samples.length > 0 && <p>例：{hold.samples
+                  .map(({ symbol, reason }) => `${symbol}（${HOLD_REASON_LABELS[reason]}）`).join("、")}</p>}
+              </>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
 
 export function DataStatusPanel() {
   const [state, setState] = useState<DataStatusResult>();
@@ -55,7 +94,8 @@ export function DataStatusPanel() {
       <div className="console-card data-status-summary" role="status">
         <h2>
           {allOk
-            ? "全部正常"
+            ? (Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
+              ? "新鮮度全部正常" : "全部正常")
             : `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </h2>
         <p>
@@ -70,6 +110,7 @@ export function DataStatusPanel() {
           重新載入狀態
         </button>
       </div>
+      <HeldInputs holds={data.heldInputs} />
       {groupDataStatus(data.sources)
         .filter((group) => group.sources.length)
         .map((group) => (

@@ -142,13 +142,13 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$REPORTS" != success || "$STRESS" != success ]]; then
-            echo "::error::Publication incomplete. No quota exception applies."
+            echo "::error::Publication incomplete. No transient-capacity exception applies."
             exit 1
           fi
           case "$ANALYSIS_OUTCOME" in
             ok) ;;
-            quota-only) echo "::warning::Completed outputs published. Remaining analysis failures were provider HTTP 429 only; see provider counts in the job summary." ;;
-            *) echo "::error::Non-quota or unclassified analysis failure; see job summary."; exit 1 ;;
+            capacity-only) echo "::warning::Completed outputs published. Remaining analysis failures were upstream HTTP 429, HTTP 503 or provider timeouts only; see provider counts in the job summary." ;;
+            *) echo "::error::Hard or unclassified analysis failure; see job summary."; exit 1 ;;
           esac
   notify-system-failure:
     needs: ["verify", "refresh"]
