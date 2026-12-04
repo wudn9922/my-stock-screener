@@ -44,6 +44,7 @@ import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
 import us_universe_quality as us_quality  # noqa: E402
 import twii_volume  # noqa: E402
+import yahoo_splits  # noqa: E402
 import kline_integrity as kline  # noqa: E402
 import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
@@ -177,7 +178,7 @@ class Network:
         self.crumb = crumb
 
     def chart(self, symbol, range_):
-        params = {"range": range_, "interval": "1d", "events": "split", "includePrePost": "false"}
+        params = {"range": range_, "interval": "1d", "events": "splits", "includePrePost": "false"}
 
         if self.crumb:
             params["crumb"] = self.crumb
@@ -187,7 +188,7 @@ class Network:
     def chart_period(self, symbol, start, end):
         """Same Yahoo OHLC basis, exact bounded history for permanent-archive backfill."""
         params = {"period1": int(start.timestamp()), "period2": int(end.timestamp()),
-                  "interval": "1d", "events": "split", "includePrePost": "false"}
+                  "interval": "1d", "events": "splits", "includePrePost": "false"}
         if self.crumb:
             params["crumb"] = self.crumb
         return self.get_json(YAHOO_CHART_URL.format(symbol=symbol), params, timeout=30)
@@ -871,7 +872,7 @@ class Run:
             payload = self.net.chart_period(symbol, *range_)
         else:
             payload = self.net.chart(symbol, range_)
-        rows, _, meta = src.parse_yahoo_chart(payload, symbol)
+        rows, events, meta = src.parse_yahoo_chart(payload, symbol)
         if meta.get("dataGranularity") not in (None, "1d") or (
             isinstance(range_, tuple) and meta.get("dataGranularity") != "1d"
         ):
@@ -884,6 +885,15 @@ class Run:
                     or meta.get('exchangeTimezoneName') != profile['timezone']
                     or meta.get('currency') != profile['currency']):
                 raise src.SourceFormatError(f'Yahoo chart {symbol}: index identity or venue mismatch')
+        if market_of(symbol) == "US" and events:
+            # Only the named stock can supply split evidence. Chart close is
+            # already adjusted in the normal case; ambiguous inputs stay as-is.
+            if meta.get("symbol") != symbol or meta.get("exchangeTimezoneName") != "America/New_York":
+                raise src.SourceFormatError(f"Yahoo chart {symbol}: split event identity mismatch")
+            events = [event for event in events if uc.session_done(event[0], "US", self.now)]
+            rows, applied = yahoo_splits.reassess_rows(rows, events)
+            for day, new, old in applied:
+                self.log(f"Yahoo US split source: {symbol} {day} {new}:{old}, normalized pre-event prices")
         return pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
 
     def fetch_chart(self, symbol, range_, *, completed_market=None):
