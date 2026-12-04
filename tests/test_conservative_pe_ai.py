@@ -237,14 +237,14 @@ class ScenarioTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(m, "news_items", side_effect=[[], NEWS, NEWS, NEWS, NEWS]):
             output = Path(directory)
             counts = m.refresh_reports(chosen, output, state, Mock(), sec, providers, publish, current=lambda: NOW)
-            self.assertEqual(counts, dict(attempted=4, written=1, skipped=1, failed=2, upstream_failed=0, quota_failed=0))
+            self.assertEqual(counts, dict(attempted=4, written=1, skipped=1, failed=2, upstream_failed=0, capacity_failed=0))
             self.assertEqual([p.name for p in output.iterdir()], ["THIRD.json"])
             self.assertEqual(publish.call_count, 4)
             self.assertEqual(state["used"], 4)
         self.assertEqual(m.analysis_outcome(counts), "failed")
-        self.assertEqual(m.analysis_outcome({"failed": 2, "quota_failed": 2}), "quota-only")
-        self.assertEqual(m.analysis_outcome({"failed": 3, "quota_failed": 2}), "failed")
-        self.assertEqual(m.analysis_outcome({"failed": 1, "quota_failed": 0}), "failed")
+        self.assertEqual(m.analysis_outcome({"failed": 2, "capacity_failed": 2}), "capacity-only")
+        self.assertEqual(m.analysis_outcome({"failed": 3, "capacity_failed": 2}), "failed")
+        self.assertEqual(m.analysis_outcome({"failed": 1, "capacity_failed": 0}), "failed")
 
     def test_probe_uses_identical_prompt_and_no_publisher(self):
         session = Mock()
@@ -461,7 +461,14 @@ class ScenarioTests(unittest.TestCase):
                 provider.rows[key] = dict(provider.rows[key], daily_limit=1)
                 session.post.side_effect = [response(503), response(503), response(503)]
             if limited == "deadline":
-                session.post.return_value = response(503)
+                # Spend nearly the whole window on the first request and the
+                # remaining time cannot fit a second request plus the buffer.
+                tick = [0.]
+                provider.clock = lambda: tick[0]
+                def slow(*args, **kwargs):
+                    tick[0] = provider.deadline - m.REQUEST_CLEANUP_SECONDS
+                    return response(503)
+                session.post.side_effect = slow
             with self.assertRaisesRegex(m.ProviderTransient, "http-503"):
                 provider.call(key, "public")
             attempts = 1
