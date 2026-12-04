@@ -970,18 +970,18 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         if (output / "baseline").exists():
             raise ValueError("Baseline transport destination must be fresh")
         shutil.copytree(previous, output / "baseline")
-        # The pre-collection snapshot may carry the very receipt the collector just
-        # invalidated. Never apply it first, even when the symbol is blocked today.
-        # Keep ordinary accepted baseline appends for rolling eviction and pruning.
+        # The pre-collection snapshot may carry prices on the now-unproven basis.
+        # A hold blocks all writes for that symbol, both normal appends and corrections.
+        # Keep ordinary accepted baseline appends for other symbols (rolling eviction/pruning).
         baseline_path = output / "baseline" / "operations.json"
         baseline = json_read(baseline_path, {})
         def superseded(item):
             proof = item.get("correction")
             entry = entries.get(item["symbol"], {})
-            if not proof:
-                return False
             if entry.get("archiveAdjustmentBlocked"):
                 return True
+            if not proof:
+                return False
             if entry.get("archiveAdjustmentChecked"):
                 current = json_read(cache / "archive-adjustments" / (item["symbol"] + ".json"), {})
                 return current.get("id") != proof.get("id")
