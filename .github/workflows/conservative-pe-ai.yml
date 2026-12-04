@@ -39,14 +39,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: python -m pip install requests lxml
       - run: python -m unittest discover -s tests -p 'test_conservative_pe*.py' -v
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
+          package-manager-cache: false
           node-version: '22'
       - run: npm ci
         working-directory: atlas
@@ -77,10 +78,10 @@ jobs:
       contents: write
     steps:
       - run: echo "CONSERVATIVE_PE_AI_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: python -m pip install requests lxml
@@ -100,9 +101,10 @@ jobs:
           if not available:
               print("No remaining UTC stock or provider budget; second sweep skipped.")
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         if: steps.budget.outputs.analyze != 'false'
         with:
+          package-manager-cache: false
           node-version: '22'
       - run: npm ci
         if: steps.budget.outputs.analyze != 'false'

@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           # All initial artifacts come from the revision checked by the publishing gate.
@@ -62,16 +62,16 @@ jobs:
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/generated_branch.py restore
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: pip install pandas requests
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full
           key: research-read-full-market-${{ github.run_id }}-institutional
           restore-keys: universe-full-v1-
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full/institutions
           key: research-institutional-v2-${{ github.run_id }}-${{ github.run_attempt }}
@@ -82,12 +82,12 @@ jobs:
         run: python scripts/research_refresh_module.py institutional --days "$BACKFILL_DAYS"
       - name: Stage validated module only
         run: python scripts/research_publish.py stage institutional --dest /tmp/research-output
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: research-snapshot-institutional
           path: /tmp/research-output
           retention-days: 7
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: always()
         with:
           path: .cache/universe-full/institutions
@@ -102,7 +102,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           # All initial artifacts come from the revision checked by the publishing gate.
@@ -111,17 +111,17 @@ jobs:
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/generated_branch.py restore
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: pip install pandas requests openpyxl xlrd lxml
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: matrix.module != 'world'
         with:
           path: .cache/universe-full
           key: research-read-full-market-${{ github.run_id }}-${{ matrix.module }}
           restore-keys: universe-full-v1-
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: matrix.module == 'sec'
         with:
           path: .cache/research
@@ -129,7 +129,7 @@ jobs:
           restore-keys: research-sec-v2-
       - name: Use this run's official turnover for Taiwan volume
         if: matrix.module == 'volume' && needs.institutional.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: research-snapshot-institutional
           path: /tmp/research-institutional
@@ -156,12 +156,12 @@ jobs:
         env:
           MODULE: ${{ matrix.module }}
         run: python scripts/research_publish.py stage "$MODULE" --dest /tmp/research-output
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: research-snapshot-${{ matrix.module }}
           path: /tmp/research-output
           retention-days: 7
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: always() && matrix.module == 'sec'
         with:
           path: .cache/research
@@ -177,11 +177,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
       # research_publish imports kline_integrity, which needs pandas.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: pip install pandas
@@ -189,7 +189,7 @@ jobs:
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/generated_branch.py restore
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: research-snapshot-*
           path: /tmp/research-artifacts
@@ -214,14 +214,14 @@ jobs:
       BACKFILL_DAYS: ${{ inputs.days || '95' }}
       MARKET: ${{ needs.plan.outputs.market }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
           ref: main
       - name: Capture actual latest main once for every retry collector
         id: source
         run: echo "sha=$(git rev-parse --verify HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: pip install pandas requests openpyxl xlrd lxml
@@ -229,18 +229,18 @@ jobs:
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/generated_branch.py restore
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full
           key: research-read-full-market-${{ github.run_id }}-recollection
           restore-keys: universe-full-v1-
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: needs.plan.outputs.taiwan == 'true'
         with:
           path: .cache/universe-full/institutions
           key: research-institutional-v2-${{ github.run_id }}-recollection
           restore-keys: research-institutional-v2-
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: contains(fromJSON(needs.plan.outputs.modules), 'sec')
         with:
           path: .cache/research
@@ -264,7 +264,7 @@ jobs:
         run: |
           python scripts/research_refresh_module.py sec --days "$BACKFILL_DAYS"
           python scripts/research_publish.py stage sec --dest /tmp/research-retry
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: recollected-research
           path: /tmp/research-retry
@@ -278,10 +278,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: pip install pandas
@@ -289,7 +289,7 @@ jobs:
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/generated_branch.py restore
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: recollected-research
           path: /tmp/research-retry

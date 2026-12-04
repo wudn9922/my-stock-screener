@@ -93,8 +93,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
@@ -113,10 +113,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - name: Verify conservative Yahoo backfill from pinned baseline
@@ -137,8 +137,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - name: Verify reviewed SEC restatement write set independently
@@ -159,7 +159,7 @@ jobs:
     # 2026-12 成功執行已達約 58 分鐘（瀏覽器回歸約 52 分鐘），留餘裕避免新增測試後被逾時取消
     timeout-minutes: 80
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Restore generated inputs for PR readers after cutover
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
@@ -180,7 +180,7 @@ jobs:
           if ! git diff --quiet "$PR_BASE_SHA" HEAD -- docs/report/research/world-assets.json; then
             git restore --source=HEAD -- docs/report/research/world-assets.json docs/report/research/candles data/world
           fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
@@ -210,7 +210,7 @@ jobs:
           npm run build
           VITE_PUBLIC_BASE=/my-stock-screener/atlas/ npm run build:pages
           npm run refresh:watchlists
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: atlas-pages-pr-build
           path: |
@@ -246,7 +246,7 @@ jobs:
           done
           cd atlas
           npm run test:research-pages
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: research-pages-live
@@ -256,14 +256,14 @@ jobs:
       - name: Desktop, phone and WebKit regressions
         working-directory: atlas
         run: npm run test:site -- foreign-flow.spec.ts rut-volume.spec.ts chart-resume.spec.ts chart-mobile-recovery.spec.ts market-closures.spec.ts market-calendar.spec.ts archive-intraday-fill.spec.ts archive-first.spec.ts archive-board.spec.ts archive-sidebar.spec.ts archive-mini-charts.spec.ts pr-a-live-clock.spec.ts pr-a-quote-status.spec.ts pr-a-extended-quotes.spec.ts pr-a-legacy-location.spec.ts pr-a-price-alert.spec.ts startup-watchlist.spec.ts market-details.spec.ts live-quotes.spec.ts timeframe-fixed-studies.spec.ts watchlist-reasons.spec.ts screener-pe.spec.ts eps-share-basis.spec.ts breadth-signals.spec.ts market-lists-pe.spec.ts market-coverage-charts.spec.ts market-bond-drawing.spec.ts warrants.spec.ts layout-followups.spec.ts rates.spec.ts stock-parameter-consistency.spec.ts stock-ma-parameter-sync.spec.ts index-ma-parameter-sync.spec.ts chart-watchlist-followups.spec.ts monitor-signals.spec.ts screener-health-layout.spec.ts watchlist-board.spec.ts mexc.spec.ts sinopac.spec.ts holdings.spec.ts holdings-hide.spec.ts data-status.spec.ts analysis-comparisons.spec.ts nav-inventory.spec.ts stock-views.spec.ts account-privacy.spec.ts legacy-import.spec.ts parameter-console.spec.ts unified-console.spec.ts screener-filters.spec.ts screener-monthly-revenue.spec.ts screener-growth-source.spec.ts data-integrity.spec.ts closed-market.spec.ts pwa-install.spec.ts pwa-login.spec.ts pwa-update.spec.ts line-handoff.spec.ts line-sdk-contract.spec.ts navigation-recovery.spec.ts market-chart-controls.spec.ts world-btc.spec.ts analysis-panel-layout.spec.ts notes-density.spec.ts financials.spec.ts pe-river.spec.ts themes.spec.ts themes-map.spec.ts breakouts.spec.ts breakout-warning.spec.ts index-volume.spec.ts stock-volatility.spec.ts research-modules.spec.ts drawable-research.spec.ts ma-recommendation.spec.ts trending-refresh.spec.ts workspace-refinements.spec.ts margin-temperature.spec.ts me-page.spec.ts unified-lists.spec.ts share-stock.spec.ts csp-browser.spec.ts web-push.spec.ts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: atlas-breakout-previews
           path: atlas/test-results/site/**/four-outcome-card.png
           if-no-files-found: ignore
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: atlas-market-analysis-previews
@@ -283,10 +283,10 @@ jobs:
             atlas/test-results/site/**/pwa-*.png
           if-no-files-found: ignore
           retention-days: 7
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: tw-pe-restated-390
@@ -340,7 +340,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_breakout_outcomes.py' -v
           python -m unittest discover -s tests -p 'test_market_warnings.py' -v
           python -m unittest discover -s tests -p 'test_breakout_warning.py' -v
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: failure()
         with:
           name: atlas-review-browser-evidence
@@ -353,8 +353,8 @@ jobs:
       run:
         working-directory: atlas
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
@@ -376,7 +376,7 @@ jobs:
             sleep 1
           done
           npx playwright test e2e/offline.spec.ts e2e/v1-data-alerts.spec.ts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: atlas-archive-compact-evidence
@@ -391,17 +391,17 @@ jobs:
     # real cache; leave time for the unchanged research checks and artifacts too.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Restore generated inputs for full-market readers
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
           GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
         run: python scripts/generated_branch.py restore
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - run: pip install numpy pandas
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full
           key: full-market-breakout-review-${{ github.run_id }}
@@ -417,13 +417,13 @@ jobs:
           if [ -d docs/report/research/turnover ]; then cp -a docs/report/research/turnover /tmp/full-market-research/; fi
           python scripts/build_research.py institutional --days 0 --budget 0 --cache .cache/universe-full --out /tmp/full-market-research
           python scripts/build_research.py volume --cache .cache/universe-full --out /tmp/full-market-research
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: full-market-research
           path: /tmp/full-market-research
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: full-market-breakouts
           path: /tmp/full-market-breakouts/breakouts.json
@@ -435,8 +435,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
@@ -451,7 +451,7 @@ jobs:
       - name: Verify affected UI at 375px on Chromium and WebKit
         working-directory: atlas
         run: npx playwright test --config e2e-site/playwright.compact.config.ts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: atlas-compact-ui-evidence
@@ -462,8 +462,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
@@ -477,7 +477,7 @@ jobs:
       - name: Calendar and existing live/closed/navigation cases at 375px
         working-directory: atlas
         run: npx playwright test --config e2e-site/playwright.calendar-compact.config.ts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: calendar-compact-browser-evidence
@@ -489,8 +489,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
