@@ -1,5 +1,5 @@
--- Applied automatically (idempotently) by the "Deploy Supabase Edge Functions" workflow before it
--- deploys user-settings; can also be run by hand in the Supabase SQL editor. Requires atlas_holdings.sql and account_storage_permissions.sql.
+-- Idempotent. Applied only when the "Deploy Supabase Edge Functions" workflow is run by hand with
+-- apply_statement_sync_sql checked, or by hand in the Supabase SQL editor. Requires atlas_holdings.sql and account_storage_permissions.sql.
 -- Holds parsed broker trades (no PDFs, no passwords, no e-mail bodies).
 begin;
 create table if not exists public.atlas_statement_links (
@@ -67,6 +67,9 @@ create table if not exists public.atlas_statement_layouts (
   created_at timestamptz not null default clock_timestamp(),
   primary key (line_user_id, message_id)
 );
+-- Set by atlas_statement_skip: the owner corrected this account by hand to the broker's figures at
+-- the end of this date, so statement rows dated on or before it are already reflected.
+alter table public.atlas_statement_links add column if not exists reconciled_through date;
 alter table public.atlas_statement_layouts enable row level security;
 alter table public.atlas_statement_links enable row level security;
 alter table public.atlas_statement_snapshots enable row level security;
@@ -111,6 +114,9 @@ declare
   last_pending date;
   applied text[] := '{}';
   snapshots date[] := '{}';
+  reconciled_trades text[] := '{}';
+  reconciled_snapshots date[] := '{}';
+  reconciled integer;
   holdings jsonb := '[]'::jsonb;
   result jsonb;
   symbol_key text;
@@ -156,6 +162,12 @@ begin
       and s.broker = broker_code and s.market = market_code and s.applied_at is null
     order by 2, 1, 3
   loop
+    -- Already in the figures the owner reconciled to: handled, never counted (again).
+    if event.day <= link.reconciled_through then
+      if event.kind = 1 then reconciled_snapshots := reconciled_snapshots || event.day;
+      else reconciled_trades := reconciled_trades || event.ref; end if;
+      continue;
+    end if;
     if event.kind = 1 then
       snapshots := snapshots || event.day;
       -- An empty list is never read as "sold everything".
@@ -215,30 +227,38 @@ begin
       'id', coalesce(book->event.symbol->>'id', pg_catalog.gen_random_uuid()::text),
       'source', coalesce(book->event.symbol->>'source', 'api'), 'q', q, 'c', c));
   end loop;
-  for symbol_key, item in select key, value from jsonb_each(book) loop
-    if (item->>'q')::numeric > 0 then
-      missing := missing + case when (item->>'c')::numeric = 0 then 1 else 0 end;
-      holdings := holdings || jsonb_build_array(jsonb_build_object(
-        'id', item->>'id', 'accountId', link.account_id::text, 'symbol', symbol_key, 'market', market_code,
-        'quantity', round((item->>'q')::numeric, 18)::text,
-        'averageCost', round((item->>'c')::numeric / (item->>'q')::numeric, 18)::text,
-        'costCurrency', account->>'currency', 'source', item->>'source'));
-    end if;
-  end loop;
-  result := public.atlas_holdings_action('replaceAccount', owner_id,
-    jsonb_build_object('account', account, 'holdings', holdings), revision_value);
-  if result->>'status' <> 'ok' then return jsonb_build_object('status', result->>'status'); end if;
+  -- Rows covered by the reconciled date alone leave the holdings (and their revision) untouched.
+  if array_length(applied, 1) is not null or array_length(snapshots, 1) is not null then
+    for symbol_key, item in select key, value from jsonb_each(book) loop
+      if (item->>'q')::numeric > 0 then
+        missing := missing + case when (item->>'c')::numeric = 0 then 1 else 0 end;
+        holdings := holdings || jsonb_build_array(jsonb_build_object(
+          'id', item->>'id', 'accountId', link.account_id::text, 'symbol', symbol_key, 'market', market_code,
+          'quantity', round((item->>'q')::numeric, 18)::text,
+          'averageCost', round((item->>'c')::numeric / (item->>'q')::numeric, 18)::text,
+          'costCurrency', account->>'currency', 'source', item->>'source'));
+      end if;
+    end loop;
+    result := public.atlas_holdings_action('replaceAccount', owner_id,
+      jsonb_build_object('account', account, 'holdings', holdings), revision_value);
+    if result->>'status' <> 'ok' then return jsonb_build_object('status', result->>'status'); end if;
+  end if;
   update public.atlas_statement_trades t set applied_at = clock_timestamp(), account_id = link.account_id
-    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.trade_key = any(applied);
+    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code
+      and t.trade_key = any(applied || reconciled_trades);
   update public.atlas_statement_snapshots s set applied_at = clock_timestamp(), account_id = link.account_id
-    where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code and s.report_date = any(snapshots);
+    where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code
+      and s.report_date = any(snapshots || reconciled_snapshots);
+  reconciled := coalesce(array_length(reconciled_trades, 1), 0) + coalesce(array_length(reconciled_snapshots, 1), 0);
   return jsonb_build_object('status','ok','applied',coalesce(array_length(applied, 1), 0),
-    'snapshots',coalesce(array_length(snapshots, 1), 0),'missingCost',missing);
+    'snapshots',coalesce(array_length(snapshots, 1), 0),'missingCost',missing)
+    || case when reconciled > 0 then jsonb_build_object('reconciled', reconciled) else '{}'::jsonb end;
 end $$;
 -- The owner's way out of out-of-order: only while apply still refuses, every pending trade and
 -- snapshot of this broker/market is marked applied WITHOUT changing holdings. The owner then
--- corrects the account by hand to the broker's figures as of `through`; later statements apply on
--- top as usual, and anything dated on or before `through` that arrives afterwards is refused again.
+-- corrects the account by hand to the broker's figures at the end of `through`, which is stored on
+-- the link: rows dated on or before it that arrive later are marked handled without being counted,
+-- and later statements apply on top as usual.
 create or replace function public.atlas_statement_skip(owner_id text, broker_code text, market_code text)
 returns jsonb language plpgsql security invoker set search_path = '' as $$
 declare
@@ -264,8 +284,11 @@ begin
     where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.account_id = link.account_id;
   select max(s.report_date) into last_snapshot from public.atlas_statement_snapshots s
     where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code and s.account_id = link.account_id;
-  return jsonb_build_object('status','skipped','trades',trade_count,'snapshots',snapshot_count,
-    'through',greatest(last_trade, last_snapshot));
+  update public.atlas_statement_links l
+    set reconciled_through = greatest(l.reconciled_through, last_trade, last_snapshot)
+    where l.line_user_id = owner_id and l.account_id = link.account_id
+    returning l.reconciled_through into last_trade;
+  return jsonb_build_object('status','skipped','trades',trade_count,'snapshots',snapshot_count,'through',last_trade);
 end $$;
 revoke all on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text),
   public.atlas_statement_skip(text,text,text) from public, anon, authenticated;
