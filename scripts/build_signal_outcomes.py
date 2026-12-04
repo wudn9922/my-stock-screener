@@ -23,16 +23,13 @@ MARKETS = {"TW": "^TWII", "US": "^GSPC"}
 # Versioned configuration is also imported by the Atlas preset. Never change a published cohort.
 AMBUSH_V2 = json.loads((ROOT / "config/ambush-v2.json").read_text())
 TYPES = ("ambush-v1", "ambush-v2", "daily-scan-v1")
+RETIRED_TYPES = frozenset({"ambush-v1"})
 MARKET_TZ = {"TW": "Asia/Taipei", "US": "America/New_York"}
 HORIZONS = (1, 5, 20)
 MIN_SAMPLE = 20
-# Missing or quarantined bars indicate an archive gap. Observed zero-volume stock bars are
-# present but unusable, so guard each cause separately; a broad zero-volume issue is still unsafe.
+# Missing, quarantined or unknown-volume bars indicate an archive gap. Explicitly zero-volume
+# stock bars are present but unusable; keep the two coverage gates distinct.
 MAX_UNAVAILABLE_SHARE = .05
-# Thinly traded US listings report zero-volume sessions every day (about 70-90 of ~5,300 archive
-# symbols), so 7-8% of US signals have at least one zero-volume session in their 20-session
-# window. That steady level is reported and left out of outcomes; only a broader share, which
-# points at a data-source problem rather than illiquid listings, keeps the previous report.
 ZERO_VOLUME_WARN_SHARE = .05
 MAX_ZERO_VOLUME_SHARE = .15
 ZERO_VOLUME = object()
@@ -234,10 +231,14 @@ def archive_reader(archive, start, end):
     def bars(symbol):
         if symbol not in cache:
             rows = symbol_rows(archive, symbol, years=years)
+            # The archive preserves source-null volume as a blank, not a 0. An OHLC
+            # bar alone is insufficient to establish trading in a stock. The market
+            # benchmarks only supply a reference price, so their volume is immaterial.
+            is_benchmark = symbol in MARKETS.values()
             cache[symbol] = {
-                row[0]: ZERO_VOLUME if row[5] == "0" and symbol not in MARKETS.values()
+                row[0]: ZERO_VOLUME if row[5] == "0" and not is_benchmark
                 else tuple(float(v) for v in row[1:5])
-                for row in rows if row[0] not in blocked[symbol]
+                for row in rows if row[0] not in blocked[symbol] and (is_benchmark or row[5] != "")
             }
         return cache[symbol]
     return bars
@@ -253,7 +254,7 @@ def evaluate(stamp, symbol, dates, through, bars, benchmark):
     needed = [stamp, *due]
     require(all(d in index for d in needed), LABEL, f"{benchmark} missing bars for {stamp}")
     if not all(d in stock for d in needed):
-        return None  # missing/quarantined wins even if another required bar has zero volume
+        return None  # missing/quarantined/unknown wins even if another required bar has zero volume
     if any(stock[d] is ZERO_VOLUME for d in needed):
         return ZERO_VOLUME  # no outcome without trades at every needed session
     base, ref = stock[stamp][3], index[stamp][3]
@@ -297,6 +298,39 @@ def months_before(value, months):
     return date(year, month + 1, min(value.day, monthrange(year, month + 1)[1]))
 
 
+def check_availability(market, kind, results):
+    """Keep retired history visible without pooling its defects into an active cohort."""
+    evaluated = len(results)
+    archive_missing = sum(r is None for _, r in results)
+    zero_volume_only = sum(r is ZERO_VOLUME for _, r in results)
+    if not (archive_missing or zero_volume_only):
+        return
+    detail = (f"{market} {kind} {archive_missing + zero_volume_only}/{evaluated} signals unavailable: "
+              f"{archive_missing} missing or quarantined (includes unknown volume), "
+              f"{zero_volume_only} zero-volume only")
+    archive_evaluated = evaluated - zero_volume_only
+    archive_over = archive_missing > MAX_UNAVAILABLE_SHARE * archive_evaluated
+    zero_over = zero_volume_only > MAX_ZERO_VOLUME_SHARE * evaluated
+    zero_warn = zero_volume_only > ZERO_VOLUME_WARN_SHARE * evaluated
+    archive_message = f"{archive_missing}/{archive_evaluated} archive gaps over {MAX_UNAVAILABLE_SHARE:.0%}"
+    zero_message = f"zero-volume-only signals over {MAX_ZERO_VOLUME_SHARE:.0%}"
+    if kind in RETIRED_TYPES:
+        reasons = [message for over, message in ((archive_over, archive_message), (zero_over, zero_message)) if over]
+        if zero_warn and not zero_over:
+            reasons.append(f"zero-volume-only signals over {ZERO_VOLUME_WARN_SHARE:.0%}")
+        if reasons:
+            print(f"::warning::{LABEL}: {detail} (retired cohort; diagnostic only: {', '.join(reasons)})")
+        else:
+            print(f"{detail} (retired cohort; diagnostic only)")
+        return
+    print(detail)
+    require(not archive_over, LABEL, f"{detail} ({archive_message})")
+    require(not zero_over, LABEL, f"{detail} ({zero_message})")
+    if zero_warn:
+        print(f"::warning::{LABEL}: {detail} (zero-volume-only signals over "
+              f"{ZERO_VOLUME_WARN_SHARE:.0%}, within the {MAX_ZERO_VOLUME_SHARE:.0%} limit; left out of outcomes)")
+
+
 def build(root, archive):
     report = root / "docs/report"
     path = report / "signal-outcomes.json"
@@ -331,7 +365,6 @@ def build(root, archive):
         require(anchor in dates, LABEL, "non-session report anchor")
         cutoffs = {str(m): months_before(day(anchor), m).isoformat() for m in (1, 3, 6)}
         types = {}
-        evaluated = archive_missing = zero_volume_only = 0
         for kind in TYPES:
             batches = cohorts.get((market, kind), [])
             if not batches:
@@ -343,9 +376,7 @@ def build(root, archive):
                 require(stamp in dates, LABEL, "signal date is not a market session")
                 for symbol, _observed_close in rows:
                     results.append((stamp, evaluate(stamp, symbol, dates, through, bars, benchmark)))
-            evaluated += len(results)
-            archive_missing += sum(r is None for _, r in results)
-            zero_volume_only += sum(r is ZERO_VOLUME for _, r in results)
+            check_availability(market, kind, results)
             unavailable = [stamp for stamp, r in results if r is None or r is ZERO_VOLUME]
             types[kind] = {"startDate": batches[0][0], "lastSignalDate": batches[-1][0],
                            "capturedSessions": len(batches),
@@ -353,18 +384,6 @@ def build(root, archive):
                                                            and r is not None and r is not ZERO_VOLUME]),
                                                unavailable=sum(stamp >= cutoff for stamp in unavailable))
                                        for m, cutoff in cutoffs.items()}}
-        detail = (f"{market} {archive_missing + zero_volume_only}/{evaluated} signals unavailable: "
-                  f"{archive_missing} missing or quarantined, {zero_volume_only} zero-volume only")
-        if archive_missing or zero_volume_only:
-            print(detail)
-        archive_evaluated = evaluated - zero_volume_only
-        require(archive_missing <= MAX_UNAVAILABLE_SHARE * archive_evaluated, LABEL,
-                f"{detail} ({archive_missing}/{archive_evaluated} archive gaps over {MAX_UNAVAILABLE_SHARE:.0%})")
-        require(zero_volume_only <= MAX_ZERO_VOLUME_SHARE * evaluated, LABEL,
-                f"{detail} (zero-volume-only signals over {MAX_ZERO_VOLUME_SHARE:.0%})")
-        if zero_volume_only > ZERO_VOLUME_WARN_SHARE * evaluated:
-            print(f"::warning::{LABEL}: {detail} (zero-volume-only signals over "
-                  f"{ZERO_VOLUME_WARN_SHARE:.0%}, below the {MAX_ZERO_VOLUME_SHARE:.0%} limit; left out of outcomes)")
         markets[market] = {"observedThrough": through, "asOf": anchor, "benchmark": benchmark, "signals": types}
     require(bool(markets) and set(previous.get("markets", {})) <= set(markets), LABEL, "market coverage lost")
     document = {"version": 1, "generatedAt": datetime.now(timezone.utc).isoformat(), "minSample": MIN_SAMPLE,
