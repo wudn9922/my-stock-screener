@@ -34,6 +34,14 @@ concurrency:
   group: conservative-pe-ai-${{ github.event.pull_request.number || 'daily' }}
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1' && vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: conservative-pe-ai.yml
   verify:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -71,7 +79,8 @@ jobs:
       - run: npx vitest run tests/conservative-pe-ai.test.ts
         working-directory: atlas
   refresh:
-    if: github.event_name != 'pull_request' && vars.GENERATED_BRANCH_MODE == '1' && vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1'
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'pull_request' && vars.GENERATED_BRANCH_MODE == '1' && vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -134,6 +143,7 @@ jobs:
         if: always() && !cancelled() && inputs.mode != 'probe' && steps.analyze.outputs.publish_stress == 'true'
         run: python scripts/generated_branch.py publish conservativePeStress
       - name: Finalize the normal analysis after both publishers
+        id: finalize_publication
         if: always() && !cancelled() && steps.analyze.outcome == 'success' && inputs.mode != 'probe'
         env:
           ANALYSIS_OUTCOME: ${{ steps.analyze.outputs.analysis_outcome }}
@@ -150,8 +160,11 @@ jobs:
             capacity-only) echo "::warning::Completed outputs published. Remaining analysis failures were upstream HTTP 429, HTTP 503 or provider timeouts only; see provider counts in the job summary." ;;
             *) echo "::error::Hard or unclassified analysis failure; see job summary."; exit 1 ;;
           esac
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.finalize_publication.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
-    needs: ["verify", "refresh"]
+    needs: ["delivery-slot", "verify", "refresh"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

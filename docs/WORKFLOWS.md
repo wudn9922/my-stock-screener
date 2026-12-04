@@ -25,7 +25,7 @@ Daily Stock Screener、Atlas Research Terminal、Financial Statement History、O
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
 | [`breadth-calibration.yml`](../.github/workflows/breadth-calibration.yml) | Recalibrate US breadth signals | 定期資料更新 | cron `0 8 1 1,4,7,10 *`（每季首月 1 日 16:00）；手動 | 重新校準美股市場寬度訊號並檢查樣本與成交覆蓋。 | 是 |
-| [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）；手動 | 分批重算股票的建議均線參數。 | 是 |
+| [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）、`17 7 3 * *`（3 日同時段備援）；手動 | 分批重算股票的建議均線參數。 | 是 |
 | [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（週一～週五 22:30）；手動 | 更新台股融資溫度快照。 | 是 |
 | [`market-calendar.yml`](../.github/workflows/market-calendar.yml) | Market trading calendar | 定期資料更新 | cron `20 0 * * *`（每日 08:20）；手動 | 產生並發布未來台美股交易日曆。 | 是 |
 | [`market-extras.yml`](../.github/workflows/market-extras.yml) | IPO and extended quotes | 定期資料更新 | cron `41 12,13,21,22,1 * * 1-6`（週一～週六 09:41、20:41、21:41，週二～週日 05:41、06:41）；手動 | 在美股交易日更新 IPO 和盤前盤後報價快照。 | 是 |
@@ -84,8 +84,11 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
+| [`scheduled-slot-guard.yml`](../.github/workflows/scheduled-slot-guard.yml) | Scheduled delivery guard | 共用 helper | `workflow_call` | 以 Actions 唯讀紀錄確認該交付時段已發布；不執行發佈。 | 否（呼叫者處理） |
 | [`notify-failure.yml`](../.github/workflows/notify-failure.yml) | System failure notification helper | 共用 helper | `workflow_call` | 呼叫共用 action 發送 Discord 故障通知，必要時改送 LINE，並保存送達紀錄。 | 否（本身提供通知功能） |
 | [`failure-notice-fallback.yml`](../.github/workflows/failure-notice-fallback.yml) | System failure notification fallback | 共用 helper | `workflow_run`：[下列上游完成](#故障通知備援的上游) | 上游失敗、取消或逾時且無送達紀錄時，直接呼叫共用通知 action 補送。 | 否（直接呼叫 action） |
+
+排程工作在原有的寫入鎖內檢查同一交付時段。排隊、失敗、無產出與不同種類的交付不算成功；只有 Actions 記錄確認產出步驟成功，才略過重複執行。手動維護照常；兩個外部 MOPS 時段及 GitHub 凌晨備援各自計算，需在同時段重跑可改用 `force`。
 
 ### 故障通知備援的上游
 

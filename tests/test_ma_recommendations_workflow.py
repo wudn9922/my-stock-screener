@@ -43,27 +43,58 @@ class MaRecommendationsWorkflowTests(unittest.TestCase):
         self.assertEqual(STEPS["Commit and Push changes"]["if"],
                          "env.MA_TRIAL != 'true' && vars.GENERATED_BRANCH_MODE != '1'")
 
-    def test_backup_schedule_skips_when_the_month_already_succeeded(self):
+    def test_backup_requires_a_real_monthly_publication_receipt(self):
         self.assertEqual([c["cron"] for c in DOC["on"]["schedule"]], ["17 7 2 * *", "17 7 3 * *"])
         self.assertIn("試跑", DOC["run-name"])
-        self.assertEqual(DOC["jobs"]["build"]["needs"], ["due"])
-        self.assertEqual(DOC["jobs"]["build"]["if"], "needs.due.outputs.run == 'true'")
-        self.assertEqual(DOC["jobs"]["due"]["permissions"], {"actions": "read"})
-        self.assertIn("due", DOC["jobs"]["notify-system-failure"]["needs"])
-        script = DOC["jobs"]["due"]["steps"][0]["run"]
-        for event, runs, expected in (("workflow_dispatch", "0", "true"), ("schedule", "1", "false"), ("schedule", "0", "true")):
-            with self.subTest(event=event, runs=runs), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                (root / "gh").write_text(f"#!/bin/sh\necho {runs}\n")
-                (root / "gh").chmod(0o755)
-                body = (script.replace("${{ github.event_name }}", event).replace("${{ github.repository }}", "o/r")
-                        .replace("${{ github.run_id }}", "1"))
-                output, summary = root / "out", root / "summary"
-                result = subprocess.run(["bash", "-e", "-c", body], capture_output=True, text=True,
-                                        env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}",
-                                             "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)})
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(output.read_text().strip(), f"run={expected}")
+        jobs = DOC["jobs"]
+        self.assertNotIn("due", jobs)
+        guard = jobs["delivery-slot"]
+        self.assertEqual(guard["permissions"], {"contents": "read", "actions": "read"})
+        self.assertEqual(guard["with"], {
+            "file": "ma-recommendations.yml",
+            "record-only": "${{ github.event_name == 'workflow_dispatch' }}",
+        })
+        for nonstandard in ("limit == ''", "|| 'main') == 'main'",
+                            "|| 'auto') == 'auto'", "|| '1500') == '1500'"):
+            self.assertIn(nonstandard, guard["if"])
+        self.assertEqual(jobs["build"]["needs"], "delivery-slot")
+        self.assertIn("github.event_name == 'workflow_dispatch' ||", jobs["build"]["if"])
+        self.assertIn("needs.delivery-slot.result == 'success'", jobs["build"]["if"])
+        self.assertIn("needs.delivery-slot.outputs.skip == 'false'", jobs["build"]["if"])
+        self.assertEqual(jobs["notify-system-failure"]["needs"], ["delivery-slot", "build"])
+
+        steps = list(STEPS.values())
+        receipt = steps[-1]
+        self.assertEqual(receipt["name"], "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}")
+        self.assertIn("needs.delivery-slot.outputs.slot != ''", receipt["if"])
+        self.assertIn("env.MA_TRIAL != 'true'", receipt["if"])
+        self.assertIn("(steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')",
+                      receipt["if"])
+        self.assertEqual(steps[-3]["id"], "publish_generated")
+        self.assertEqual(steps[-2]["id"], "publish_legacy")
+
+    def test_auto_shard_keeps_the_month_of_the_delivery_slot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            checkout = root / "_ma-selector/scripts"
+            checkout.mkdir(parents=True)
+            (checkout / "build_recommendations.py").write_text(STUB + "\n# --shard\n")
+            # Claim February as the automatic slot while simulating a later job date.
+            fake_date = root / "date"
+            fake_date.write_text("#!/bin/sh\nprintf '04\n'\n")
+            fake_date.chmod(0o755)
+            for slot, expected in (("2026-02-01T00:00:00+00:00", "1/3"), ("", "0/3")):
+                with self.subTest(slot=slot):
+                    result = subprocess.run(
+                        ["bash", "-e", "-o", "pipefail", "-c", STEPS["Build recommendations"]["run"]],
+                        cwd=root, capture_output=True, text=True,
+                        env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "LIMIT": "", "PRUNE": "1",
+                             "SHARD_INPUT": "auto", "MAX_MISSING": "1500", "MA_TRIAL": "false",
+                             "DELIVERY_SLOT": slot, "GITHUB_STEP_SUMMARY": str(root / "summary.md")},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    args = ast.literal_eval((root / "args.txt").read_text())
+                    self.assertEqual(args[args.index("--shard") + 1], expected)
 
     def test_trial_and_formal_commands_with_current_and_legacy_checkout(self):
         for modern, limit, prune in ((True, "2", "1"), (True, "2", "0"), (True, "", "1"),
