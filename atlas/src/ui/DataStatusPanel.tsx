@@ -11,6 +11,7 @@ import {
 } from "../report/dataStatus";
 import { PageState } from "./PageState";
 import { HelpDisclosure } from "./HelpDisclosure";
+import { ArchiveHealthSection } from "./ArchiveHealthSection";
 import "./dataStatus.css";
 
 const taipei = (value: string | null) =>
@@ -89,12 +90,13 @@ export function DataStatusPanel() {
   const { data } = state;
   const counts = statusSummary(data.sources);
   const allOk = counts.ok === data.sources.length;
+  const archiveWarning = Object.values(data.archiveHealth?.metrics ?? {}).some(metric => metric.state === "warning");
   return (
     <section className="data-status-panel" aria-label="資料狀態">
       <div className="console-card data-status-summary" role="status">
         <h2>
           {allOk
-            ? (Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
+            ? (archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
               ? "新鮮度全部正常" : "全部正常")
             : `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </h2>
@@ -110,6 +112,7 @@ export function DataStatusPanel() {
           重新載入狀態
         </button>
       </div>
+      {data.archiveHealth && <ArchiveHealthSection snapshot={data.archiveHealth} />}
       <HeldInputs holds={data.heldInputs} />
       {groupDataStatus(data.sources)
         .filter((group) => group.sources.length)
