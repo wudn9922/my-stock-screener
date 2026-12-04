@@ -20,6 +20,14 @@ concurrency:
   group: warrant-data-${{ github.event.pull_request.number || 'daily' }}
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: warrant-data.yml
   verify:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -36,7 +44,8 @@ jobs:
           deno-version: v2.x
       - run: deno check --no-lock --config supabase/functions/market-chart/deno.json supabase/functions/market-chart/index.ts
   refresh:
-    if: github.event_name != 'pull_request' && vars.GENERATED_BRANCH_MODE == '1'
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'pull_request' && vars.GENERATED_BRANCH_MODE == '1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -56,7 +65,7 @@ jobs:
       - name: Publish the warrant-owned files
         run: python scripts/generated_branch.py publish warrants
   notify-system-failure:
-    needs: ["verify", "refresh"]
+    needs: ["delivery-slot", "verify", "refresh"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
