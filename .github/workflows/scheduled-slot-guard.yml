@@ -1,0 +1,44 @@
+name: Scheduled delivery guard
+on:
+  workflow_call:
+    inputs:
+      file:
+        description: 'The calling workflow file in the approved delivery catalog'
+        required: true
+        type: string
+      record-only:
+        description: 'Allow full manual maintenance to publish without deduplicating it'
+        type: boolean
+        default: false
+    outputs:
+      skip:
+        value: ${{ jobs.lookup.outputs.skip }}
+      slot:
+        value: ${{ jobs.lookup.outputs.slot }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lookup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+      slot: ${{ steps.check.outputs.slot }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check the calling workflow's publication evidence
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: ${{ inputs.file }}
+          RECORD_ONLY: ${{ inputs.record-only }}
+        run: |
+          if [ "$RECORD_ONLY" = "true" ]; then
+            python scripts/scheduled_workflow_guard.py "$WORKFLOW_FILE" --record-only
+          else
+            python scripts/scheduled_workflow_guard.py "$WORKFLOW_FILE"
+          fi

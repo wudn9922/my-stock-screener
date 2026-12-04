@@ -263,13 +263,35 @@ class DedupeRecoveryTest(unittest.TestCase):
 
 
 class ExternalHeartbeatTest(unittest.TestCase):
+    def test_delivery_requires_a_real_health_check_and_completed_side_effects(self):
+        import yaml
+
+        with (ROOT / '.github/workflows/daily-watchdog.yml').open() as source:
+            workflow = yaml.load(source, Loader=yaml.BaseLoader)
+        jobs = workflow['jobs']
+        self.assertEqual(jobs['delivery-slot']['if'], "github.event_name == 'schedule'")
+        self.assertEqual(jobs['delivery-slot']['with']['file'], 'daily-watchdog.yml')
+        self.assertEqual(jobs['check']['needs'], 'delivery-slot')
+        self.assertIn("github.event_name == 'workflow_dispatch' ||", jobs['check']['if'])
+        self.assertIn("needs.delivery-slot.outputs.skip == 'false'", jobs['check']['if'])
+        receipt = jobs['check']['steps'][-1]
+        self.assertEqual(receipt['name'], "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}")
+        self.assertIn("needs.delivery-slot.outputs.slot != ''", receipt['if'])
+        for critical in ('health', 'health_cache_restore', 'external_heartbeat'):
+            self.assertIn(f"steps.{critical}.outcome == 'success'", receipt['if'])
+        self.assertIn("steps.health.outputs.has_events == 'false' ||", receipt['if'])
+        self.assertIn("steps.health_notice.outcome == 'success' && steps.health_notice.outputs.delivered == 'true'", receipt['if'])
+        self.assertIn("steps.health.outputs.state_changed == 'false' ||", receipt['if'])
+        self.assertIn("steps.commit_health_state.outcome == 'success' && steps.health_cache_save.outcome == 'success'", receipt['if'])
+        self.assertNotIn('continue-on-error', receipt)
+
     def test_heartbeat_structure_and_offline_shell(self):
         import subprocess
         import yaml
 
         workflow = yaml.safe_load((ROOT / '.github/workflows/daily-watchdog.yml').read_text())
         steps = workflow['jobs']['check']['steps']
-        step = steps[-1]
+        step = next(step for step in steps if step.get('id') == 'external_heartbeat')
         self.assertEqual(step['name'], 'Ping external watchdog heartbeat')
         self.assertTrue(step['continue-on-error'])
         self.assertEqual(step['if'], '${{ always() && !cancelled() }}')
