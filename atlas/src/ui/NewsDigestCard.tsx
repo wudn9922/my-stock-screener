@@ -2,6 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { fetchNewsDigest, newsImageUrl, staleSnapshot, type NewsEntry, type NewsImage } from '../report/newsDigest';
 import './newsDigest.css';
 
+function NewsThumbnail({ image, onOpen }: { image: NewsImage; onOpen: () => void }) {
+  const [failed, setFailed] = useState(false);
+  return <button type="button" aria-label={image.source + (failed ? ' 截圖載入失敗，查看截圖' : ' 放大截圖')} onClick={onOpen}>
+    {failed ? <span className="news-thumbnail-error">截圖載入失敗</span> :
+      <img loading="lazy" src={newsImageUrl(image.file)} alt={image.source} onError={() => setFailed(true)} />}
+  </button>;
+}
+
 function ImageViewer({ image, onClose }: { image: NewsImage; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -9,16 +17,18 @@ function ImageViewer({ image, onClose }: { image: NewsImage; onClose: () => void
   const touches = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{ distance: number; zoom: number } | null>(null);
   const [zoom, setZoom] = useState(1);
+  const [failed, setFailed] = useState(false);
   const clamp = (n: number) => Math.max(1, Math.min(5, n));
   useEffect(() => { dialog.current?.showModal(); }, []);
   const reset = () => { setZoom(1); viewport.current?.scrollTo(0, 0); };
   return <dialog ref={dialog} className="news-viewer" aria-label={image.source + ' 新聞截圖'} onCancel={onClose}>
     <div className="news-viewer-toolbar">
-      <button onClick={() => setZoom(n => clamp(n - .5))} aria-label="縮小">－</button>
-      <button onClick={() => setZoom(n => clamp(n + .5))} aria-label="放大">＋</button>
-      <button onClick={reset}>重設</button><button onClick={onClose}>關閉</button>
+      <button disabled={failed} onClick={() => setZoom(n => clamp(n - .5))} aria-label="縮小">－</button>
+      <button disabled={failed} onClick={() => setZoom(n => clamp(n + .5))} aria-label="放大">＋</button>
+      <button disabled={failed} onClick={reset}>重設</button><button onClick={onClose}>關閉</button>
       <span>{Math.round(zoom * 100)}%</span>
     </div>
+    {failed ? <p className="news-viewer-error" role="status">{image.source} 截圖載入失敗，請關閉後查看其他截圖。</p> :
     <div ref={viewport} className="news-viewer-scroll" onWheel={event => setZoom(n => clamp(n + (event.deltaY < 0 ? .25 : -.25)))}
       onPointerDown={event => {
         const el = event.currentTarget;
@@ -43,8 +53,8 @@ function ImageViewer({ image, onClose }: { image: NewsImage; onClose: () => void
       }}
       onPointerUp={event => { touches.current.delete(event.pointerId); drag.current = null; pinch.current = null; }}
       onPointerCancel={event => { touches.current.delete(event.pointerId); drag.current = null; pinch.current = null; }}>
-      <img src={newsImageUrl(image.file)} alt={image.source} draggable={false} style={{ width: zoom * 100 + '%' }} />
-    </div>
+      <img src={newsImageUrl(image.file)} alt={image.source} draggable={false} style={{ width: zoom * 100 + '%' }} onError={() => setFailed(true)} />
+    </div>}
   </dialog>;
 }
 
@@ -78,14 +88,14 @@ export function NewsDigestCard() {
         {entries?.map(row => <option key={row.generatedAt} value={row.generatedAt}>{new Date(row.generatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}</option>)}
       </select></label>
       <p className="news-digest-text">{entry.text}</p>
-      <div className="news-digest-images">{entry.screenshots.map(item => <figure key={item.file}>
-        <button aria-label={item.source + ' 放大截圖'} onClick={() => setImage(item)}><img loading="lazy" src={newsImageUrl(item.file)} alt={item.source} /></button>
+      <div className="news-digest-images">{entry.screenshots.map(item => <figure key={`${entry.generatedAt}:${item.file}`}>
+        <NewsThumbnail image={item} onOpen={() => setImage(item)} />
         <figcaption>{item.source} · {item.snapshot ? new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : 'snapshot 時間未提供'} {staleSnapshot(item) ? '（舊）' : ''}</figcaption>
       </figure>)}</div>
     </> : load.status === 'error' ? <>
       <p role="alert">新聞載入失敗，請稍後重試。</p>
       <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
     </> : <p role="status">{load.status === 'ready' ? '目前沒有新聞報告。' : '正在載入新聞…'}</p>}
-    {image && <ImageViewer image={image} onClose={() => setImage(null)} />}
+    {image && <ImageViewer key={image.file} image={image} onClose={() => setImage(null)} />}
   </section>;
 }
