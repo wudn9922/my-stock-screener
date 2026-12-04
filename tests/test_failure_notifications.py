@@ -156,7 +156,9 @@ class WorkflowCoverageTest(unittest.TestCase):
     REVIEW = {'atlas-review.yml', 'research-review.yml', 'generated-verify.yml', 'kline-archive-review.yml',
               'failure-notice-review.yml', 'sinopac-sync-test.yml',
               'statement-sync-test.yml', 'holdings-principal-review.yml', 'workflow-lint.yml'}
-    HELPERS = {'notify-failure.yml', 'failure-notice-fallback.yml'}
+    # The scheduled guard is a read-only reusable job; each caller's own
+    # notification depends on it, rather than sending a duplicate notification.
+    HELPERS = {'notify-failure.yml', 'failure-notice-fallback.yml', 'scheduled-slot-guard.yml'}
 
     def test_all_producers_notify_without_altering_review_workflows(self):
         count = 0
@@ -192,7 +194,11 @@ class WorkflowCoverageTest(unittest.TestCase):
                 if heartbeat:
                     self.assertEqual(path.name, 'daily-watchdog.yml')
                     self.assertEqual(name, 'check')
-                    self.assertEqual(heartbeat, [steps[-1]])
+                    receipt = steps[-1]
+                    self.assertTrue(receipt['name'].startswith('Scheduled delivery receipt '))
+                    self.assertIn("steps.external_heartbeat.outcome == 'success'", receipt['if'])
+                    self.assertEqual(receipt['run'], 'echo "Daily watchdog delivery finished"')
+                    self.assertEqual(heartbeat, [steps[-2]])  # Final step that can have external effects.
                     self.assertEqual(heartbeat[0]['continue-on-error'], 'true')
                     self.assertEqual(heartbeat[0]['if'], '${{ always() && !cancelled() }}')
                     self.assertEqual(heartbeat[0]['env']['WATCHDOG_FAILED'], "${{ job.status == 'failure' }}")

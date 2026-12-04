@@ -12,8 +12,17 @@ concurrency:
   group: market-calendar-generated
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: market-calendar.yml
   calendar:
-    if: vars.GENERATED_BRANCH_MODE == '1'
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (vars.GENERATED_BRANCH_MODE == '1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -31,7 +40,7 @@ jobs:
       - name: Publish only the calendar owner
         run: python scripts/generated_branch.py publish calendar
   notify-system-failure:
-    needs: ["calendar"]
+    needs: ["delivery-slot", "calendar"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
