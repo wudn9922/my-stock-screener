@@ -43,6 +43,8 @@ const schema = z.object({
         generatedAt: z.union([timestamp, date]).nullable(),
         expectedDate: date.nullable(),
         lagTradingDays: z.number().int().nonnegative().nullable(),
+        // TDCC weekly data uses calendar age, never a trading-day lag.
+        ageCalendarDays: z.number().int().nonnegative().nullable().optional(),
         status: z.enum(["ok", "late", "stale", "missing"]),
         reason: z.string(),
         counts: z

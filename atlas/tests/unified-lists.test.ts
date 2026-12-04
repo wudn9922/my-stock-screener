@@ -108,7 +108,15 @@ describe('one list view over groups, watchlists and chart favourites', () => {
     const [favorites, tw, rulesList, group] = buildUnifiedLists({ groups: [custom], stocks: [], watchlists: [manual, rules], favorites: [], cloud: false });
     expect(listAvailability(favorites, 'JPY=X')).toBeNull();
     expect(listAvailability(tw, 'NVDA')).toBe('僅限台股');
-    expect(listAvailability(tw, '6488.TWO')).toBeNull();
+    const us = { ...tw, market: 'US' as const };
+    for (const symbol of ['6488.TW', '6488.TWO', '^TWII', '^TWOII']) {
+      expect(listAvailability(tw, symbol)).toBeNull();
+      expect(listAvailability(us, symbol)).toBe('僅限美股');
+    }
+    for (const symbol of ['BRK.B', 'BRK-B', '^GSPC']) {
+      expect(listAvailability(us, symbol)).toBeNull();
+      expect(listAvailability(tw, symbol)).toBe('僅限台股');
+    }
     expect(listAvailability(rulesList, 'NVDA')).toBe('條件清單由篩選條件決定');
     expect(listAvailability(group, 'JPY=X')).toBe('此代號不能加入分組');
   });

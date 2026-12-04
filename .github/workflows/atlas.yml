@@ -46,7 +46,7 @@ jobs:
         shell: bash
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
           fetch-depth: 1
@@ -57,7 +57,7 @@ jobs:
         run: python scripts/generated_branch.py restore
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
@@ -96,7 +96,7 @@ jobs:
       # 美股本益比改用 Yahoo：SEC 對 GitHub Actions 的 IP 一律回 403（與 User-Agent 無關），
       # Yahoo 的報價／財報端點則會對 Node fetch 回 429，所以用 Python + curl_cffi（模擬 Chrome TLS）。
       - name: Set up Python (US valuation)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
 
@@ -154,7 +154,7 @@ jobs:
       - name: Shallow checkout permanent K-line archive (P/E river)
         id: pe_river_archive
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: kline-archive
           path: .cache/kline-archive
@@ -183,7 +183,7 @@ jobs:
         name: Restore full-market daily bars for saved watchlists (read-only)
         if: vars.ATLAS_WATCHLIST_SYNC_ENABLED == '1'
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full
           key: atlas-watchlists-universe-read-${{ github.run_id }}-${{ github.run_attempt }}

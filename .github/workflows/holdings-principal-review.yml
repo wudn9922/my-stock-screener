@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Audit account reconstruction paths
         run: git grep -n -E 'HoldingAccount|validateHoldingAccount|replaceAccount|atlas_holdings_action|atlas_holding_accounts|repo\.replace' -- atlas/src/holdings supabase/functions supabase/manual sinopac_sync statement_sync
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
           cache: npm
@@ -49,7 +49,7 @@ jobs:
         env:
           ATLAS_HOLDINGS_PRINCIPAL_SCREENSHOT: '1'
         run: npm run test:site -- holdings.spec.ts --project=iphone-webkit -g 'W3 principal|received MIS prints'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: holdings-principal-390

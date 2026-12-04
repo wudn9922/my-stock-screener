@@ -15,6 +15,7 @@ try:
     from pypdf import PdfReader, PdfWriter
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.pdfgen import canvas
 
@@ -25,11 +26,15 @@ except ImportError as missing:  # the statement-sync workflow installs these; ot
 # Subset of WenQuanYi Zen Hei (GPL with font-embedding exception) holding only the fixture's characters.
 FONT = Path(__file__).resolve().parent / "fixtures/statement/cjk-subset.ttf"
 pdfmetrics.registerFont(TTFont("CJK", str(FONT)))
+pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
 COLUMNS = {"ref": 48, "product": 70, "market": 196, "type": 222, "ccy": 250, "qty": 288, "price": 338,
            "amount": 390, "fee": 430, "tax": 462, "net": 508, "date": 560}
 UHS = ("00007040", "UHS/Universal Health Servi", "美國", "賣出", "1.000000", "181.315200000", "181.320000", "0.15", "0.01", "181.16", "181.16")
 MMS = ("00008934", "MMS/Maximus Inc", "美國", "賣出", "4.000000", "62.159200000", "248.640000", "0.20", "0.01", "248.43", "248.43")
 BUY = ("00009001", "BRK.B/Berkshire Hathaway ETF", "美國", "買進", "2.000000", "100.000000000", "200.000000", "0.30", "0.00", "-200.30", "-200.30")
+
+
+DIVIDEND = ("00007127", "ZQEX/Example Holding", "美國", "除息", "25.000000", "0.080000000", "2.000000", "0.00", "0.20", "1.80", "1.80")
 
 
 def report(rows=(UHS, MMS), subtotal="429.59", extra_section=None, password="A123456789", settle=None):
@@ -53,14 +58,17 @@ def report(rows=(UHS, MMS), subtotal="429.59", extra_section=None, password="A12
         pdf.drawString(COLUMNS["product"], y, product)
         for key, value in (("ccy", "USD"), ("price", price), ("net", net)):
             pdf.drawCentredString(COLUMNS[key], y, value)
-        for key, value in (("market", market), ("type", side), ("qty", qty), ("amount", amount), ("fee", fee), ("tax", tax), ("date", "2026/11/23")):
+        for key, value in (("market", market), ("qty", qty), ("amount", amount), ("fee", fee), ("tax", tax), ("date", "2026/11/23")):
             pdf.drawCentredString(COLUMNS[key], y - 5.7, value)
+        pdf.setFont("STSong-Light", 5.2)
+        pdf.drawCentredString(COLUMNS["type"], y - 5.7, side)
+        pdf.setFont("CJK", 5.2)
         ccy, rate = settle or ("USD", "1.0000")
         for key, value in (("ccy", ccy), ("price", rate), ("net", settled)):
             pdf.drawCentredString(COLUMNS[key], y - 12, value)
         y -= 24
     pdf.setFont("CJK", 9)
-    pdf.drawString(440, y, f"小計 Subtotal: USD {subtotal}")
+    pdf.drawString(440, y, f"小計 Subtotal: USD {subtotal}" if subtotal is not None else "小計")
     if extra_section:
         pdf.drawString(40, y - 30, extra_section)
     pdf.drawString(40, y - 60, "手續費及相關費用說明如下：1.股票費用為該市場之交易稅費。")
@@ -112,6 +120,42 @@ class CathayDailyReportTests(unittest.TestCase):
         with self.assertRaises(StatementError) as caught:
             parse_statement(report(rows=(positive_buy,), subtotal="200.30"), passwords=["A123456789"])
         self.assertEqual(caught.exception.detail, "arithmetic")
+
+    def test_dividend_can_reconcile_cash_without_changing_holdings(self):
+        statement = parse_statement(report(rows=(DIVIDEND, BUY, UHS), subtotal="-17.34", password=None))
+        self.assertEqual([(t.symbol, t.side, t.amount) for t in statement.trades], [
+            ("BRK-B", "buy", Decimal("200.30")), ("UHS", "sell", Decimal("181.16")),
+        ])
+        dividend_only = parse_statement(report(rows=(DIVIDEND,), subtotal="1.80", password=None))
+        self.assertEqual(dividend_only.trades, ())
+        twd = DIVIDEND[:10] + ("57.60",)
+        self.assertFalse(parse_statement(
+            report(rows=(twd,), subtotal="1.80", settle=("TWD", "32.0000"), password=None)
+        ).trades)
+
+    def test_dividends_require_an_unambiguous_usd_subtotal(self):
+        with self.assertRaises(StatementError) as caught:
+            parse_statement(report(rows=(DIVIDEND,), subtotal="1.80", extra_section="小計 Subtotal: USD 1.80", password=None))
+        self.assertEqual(caught.exception.detail, "subtotal")
+
+    def test_dividend_and_trade_references_share_duplicate_guard(self):
+        duplicate = (DIVIDEND[0], *UHS[1:])
+        with self.assertRaises(StatementError) as caught:
+            parse_statement(report(rows=(DIVIDEND, duplicate), subtotal="182.96", password=None))
+        self.assertEqual(caught.exception.detail, "duplicate")
+
+    def test_dividends_do_not_disable_cash_checks_or_accept_other_operations(self):
+        cases = (
+            (DIVIDEND, "-19.14", "subtotal"),  # sum of the trade rows only
+            (DIVIDEND, None, "subtotal"),
+            (DIVIDEND[:9] + ("-1.80", "-1.80"), "-20.94", "arithmetic"),
+            (DIVIDEND[:6] + ("9.00",) + DIVIDEND[7:], "-17.34", "arithmetic"),
+            (DIVIDEND[:3] + ("除權",) + DIVIDEND[4:], "-17.34", "row"),
+        )
+        for dividend, subtotal, reason in cases:
+            with self.subTest(reason=reason), self.assertRaises(StatementError) as caught:
+                parse_statement(report(rows=(dividend, BUY, UHS), subtotal=subtotal, password=None))
+            self.assertEqual((caught.exception.code, caught.exception.detail), ("unrecognized", reason))
 
     def test_wrong_password_and_unrelated_pdf(self):
         with self.assertRaises(StatementError) as caught:

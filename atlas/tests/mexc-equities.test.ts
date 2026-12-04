@@ -12,6 +12,7 @@ describe('MEXC equity identity', () => {
     ['MSFTON/USDT', 'MSFT'],
     ['TSMON/USDT', 'TSM'],
     ['BILION/USDT', 'BILI'],
+    ['NOKON/USDT', 'NOK'],
   ])('opens the verified stock/ETF for spot %s', (pair, underlying) => {
     expect(mexcUnderlying('spot', pair)).toBe(underlying);
   });
@@ -24,6 +25,13 @@ describe('MEXC equity identity', () => {
     ['ROBINHOOD_USDT', 'HOOD'],
     ['QQQSTOCK_USDT', 'QQQ'],
     ['AMDLSTOCK_USDT', 'AMDL'],
+    ['NOKSTOCK_USDT', 'NOK'],
+    ['BRKBSTOCK_USDT', 'BRK-B'],
+    ['VXXSTOCK_USDT', 'VXX'],
+    ['JEPQSTOCK_USDT', 'JEPQ'],
+    ['DLTRSTOCK_USDT', 'DLTR'], ['BURLSTOCK_USDT', 'BURL'], ['DKSSTOCK_USDT', 'DKS'],
+    ['KYMRSTOCK_USDT', 'KYMR'], ['ANFSTOCK_USDT', 'ANF'],
+    ['QBTSSTOCK_USDT', 'QBTS'],
   ])('opens the verified stock/ETF for futures %s', (pair, underlying) => {
     expect(mexcUnderlying('futures', pair)).toBe(underlying);
   });
@@ -34,6 +42,10 @@ describe('MEXC equity identity', () => {
     ['spot', 'QQQ/USDT'], ['spot', 'TESLA/USDT'], ['spot', 'AAPLX/USDC'], ['spot', 'AAPLX_USDT'],
     ['futures', 'BTC_USDT'], ['futures', 'AAPLX_USDT'], ['futures', 'NVDA_USDT'],
     ['futures', 'TSLASTOCK_USDT'], ['futures', 'FAKESTOCK_USDT'], ['futures', 'TESLA/USDT'],
+    ['spot', 'NOK/USDT'], ['spot', 'NOKSTOCK/USDT'], ['spot', 'GLWSTOCK/USDT'],
+    ['futures', 'NOK_USDT'], ['futures', 'NOKON_USDT'], ['futures', 'GLW_USDT'],
+    ['futures', 'INFQSTOCK_USDT'], ['futures', 'BRKASTOCK_USDT'],
+    ['futures', 'ARGXSTOCK_USDT'], ['futures', 'ARGX_USDT'], ['spot', 'ARGXSTOCK/USDT'],
   ] as const)('does not infer a stock from %s %s', (market, pair) => {
     expect(mexcUnderlying(market, pair)).toBeNull();
   });

@@ -1,6 +1,6 @@
 """Expansion stays public, append-only and separate from screener/account data."""
 import copy
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 from pathlib import Path
 import sys
@@ -231,6 +231,152 @@ class ExpansionTests(_ArchiveCase):
         self.assertEqual(manifest['markets']['us']['symbols'], ['SPY'])
         self.assertEqual(manifest['markets']['global']['symbols'], ['^N225'])
         ka.verify(self.archive)
+
+    @staticmethod
+    def shanghai_metadata():
+        return {'kind': 'index', 'name': '上證綜合指數', 'currency': 'CNY',
+                'timezone': 'Asia/Shanghai', 'source': 'website index configuration'}
+
+    @staticmethod
+    def shanghai_chart(days, **meta_overrides):
+        return {'chart': {'result': [{
+            'meta': {'symbol': '000001.SS', 'instrumentType': 'INDEX',
+                     'currency': 'CNY', 'exchangeTimezoneName': 'Asia/Shanghai', **meta_overrides},
+            'timestamp': [int(day.timestamp()) for day in days],
+            'indicators': {'quote': [{'open': [100] * len(days), 'high': [102] * len(days),
+                                      'low': [99] * len(days), 'close': [101] * len(days),
+                                      'volume': [None] * len(days)}]},
+        }]}}
+
+    def test_shanghai_exact_symbol_seeds_then_increments_without_us_calendar(self):
+        symbol = scope.SHANGHAI_INDEX
+        self.assertEqual(scope.bucket(symbol), 'global')
+        self.assertEqual(scope.url_path(symbol), 'global/000001.SS')
+        self.assertFalse(scope.is_index('600000.SS'))
+        self.assertFalse(scope.is_index('000001.SZ'))
+        eligible, _ = scope.scope(reports=self.root, getter=lambda _: '')
+        self.assertEqual(eligible[symbol], self.shanghai_metadata())
+        self.assertNotIn('000001.SZ', eligible)
+        self.assertEqual(scope.session_market('^HSI'), 'US')  # other instruments unchanged
+        # NYSE is closed for the US July 4 observance on this Friday; the Shanghai
+        # bar has its own actual local date. Include valid prior-year references.
+        end = datetime(2026, 7, 3, 1, 30, tzinfo=timezone.utc)
+        before = end.replace(hour=7, minute=29)
+        after = before + timedelta(minutes=1)
+        first = datetime(2025, 4, 7, 1, 30, tzinfo=timezone.utc)
+        days = [first + timedelta(days=i) for i in range((end - first).days + 1)]
+        days = [day for day in days if day.weekday() < 5]
+        days.append(end + timedelta(days=1))  # vendor placeholder on Saturday
+        calls = []
+        response = self.shanghai_chart(days)
+
+        class Net:
+            def connect_yahoo(self): pass
+            def quote(self, symbols): raise AssertionError('Unexpected v7 quote for Shanghai')
+            def chart(self, requested, range_):
+                calls.append((requested, range_))
+                return response
+
+        selected = {symbol: eligible[symbol]}
+        def refresh(now):
+            with patch.object(bu.Run, 'closed_dates', side_effect=AssertionError('Unexpected US policy')):
+                return daily.refresh(self.archive, self.cache, selected=selected, now=now, net=Net(), sleep=lambda _: None)
+
+        self.assertEqual(refresh(before)['appended'], 1)
+        self.assertEqual(calls, [(symbol, '2y')])
+        daily.stage(self.archive, self.cache, self.payload, now=before)
+        ka.apply_operations(self.archive, self.payload, now=before)
+        original = ka.symbol_rows(self.archive, symbol)
+        self.assertEqual(original[-1][0], '2026-07-02')
+        self.assertLessEqual(date.fromisoformat(original[0][0]), date(2025, 7, 2))
+
+        response = self.shanghai_chart(days[-12:])
+        self.assertEqual(refresh(after)['appended'], 1)
+        self.assertEqual(calls[-1], (symbol, '1mo'))
+        followup = self.root / 'shanghai-followup'
+        plan = daily.stage(self.archive, self.cache, followup, now=after)
+        self.assertEqual(len(plan['symbols']), 1, plan)
+        item = plan['symbols'][0]
+        self.assertEqual(item['file'], 'global/000001.SS.csv')
+
+        with self.assertRaisesRegex(ValueError, 'unfinished session'):
+            ka.apply_operations(self.archive, followup, now=before)
+        csv_path = followup / item['file']
+        body = csv_path.read_bytes()
+        csv_path.write_bytes(body + b'corrupted')
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            ka.apply_operations(self.archive, followup, now=after)
+        csv_path.write_bytes(body)
+        ka.apply_operations(self.archive, followup, now=after)
+        published = ka.symbol_rows(self.archive, symbol)
+        self.assertEqual(published[:-1], original)
+        self.assertEqual(published[-1][0], '2026-07-03')
+        self.assertEqual(published[-1][-1], '')  # unknown volume, not an invented zero
+        doc = ka.json_read(self.archive / 'index/global/000001.SS.json', {})
+        self.assertEqual((doc['symbol'], doc['market'], doc['currency'], doc['timezone']),
+                         (symbol, 'global', 'CNY', 'Asia/Shanghai'))
+        self.assertEqual(doc['years']['2026']['sha256'],
+                         ka.digest((self.archive / 'global/000001.SS/2026.csv').read_bytes()))
+        ka.verify(self.archive)
+
+        response = {'chart': {'result': []}}
+        self.assertEqual(refresh(after + timedelta(days=3))['failed'], 1)
+        self.assertEqual(ka.symbol_rows(self.archive, symbol), published)
+        self.assertEqual(uc.entry_of(uc.load_state(str(self.cache)), symbol)['last'], '2026-07-03')
+
+    def test_shanghai_incomplete_seed_and_mismatched_vendor_metadata_are_rejected(self):
+        current = NOW.replace(hour=1)
+        payloads = [
+            self.shanghai_chart([current]),
+            self.shanghai_chart([current], symbol='000001.SZ'),
+            self.shanghai_chart([current], instrumentType='EQUITY'),
+            self.shanghai_chart([current], exchangeTimezoneName='America/New_York'),
+            self.shanghai_chart([current], currency='USD'),
+        ]
+        class Net:
+            def connect_yahoo(self): pass
+            def chart(self, _symbol, _range): return payloads.pop(0)
+        for i in range(5):
+            result = daily.refresh(self.archive, self.cache / str(i), selected={scope.SHANGHAI_INDEX: self.shanghai_metadata()},
+                                   now=NOW, net=Net(), sleep=lambda _: None)
+            self.assertEqual(result['failed'], 1)
+            self.assertFalse(Path(uc.bars_path(str(self.cache / str(i)), scope.SHANGHAI_INDEX)).exists())
+
+    def test_shanghai_explicit_backfill_uses_same_scope_and_data_guards(self):
+        symbol = scope.SHANGHAI_INDEX
+        first = NOW.replace(year=2025, month=6, hour=1)
+        dates = [first + timedelta(days=i) for i in range((NOW - first).days + 1)]
+        packet = self.shanghai_chart([day for day in dates if day.weekday() < 5])
+        class Net:
+            def connect_yahoo(self): pass
+            def chart(self, requested, _range):
+                if requested != symbol:
+                    raise AssertionError('Only the exact Shanghai index was requested')
+                return packet
+        with patch.object(bu.Run, 'closed_dates', side_effect=AssertionError('Unexpected US policy')):
+            plan = bf.backfill(self.archive, self.cache, self.payload, years=2, budget=60, markets='US',
+                               now=NOW, net=Net(), include_instruments=True, segment='indices',
+                               only_symbols=symbol, sleep=lambda _: None, scope_getter=lambda _: '')
+        self.assertEqual([item['symbol'] for item in plan['symbols']], [symbol])
+        self.assertEqual(plan['instruments'][symbol], self.shanghai_metadata())
+        transport = self.payload / 'operations.json'
+        ka.json_write(transport, {**plan, 'instruments': {}})
+        with self.assertRaisesRegex(ValueError, 'requires exact instrument metadata'):
+            ka.apply_operations(self.archive, self.payload, now=NOW)
+        ka.json_write(transport, plan)
+        ka.apply_operations(self.archive, self.payload, now=NOW)
+        self.assertEqual(ka.first_date(self.archive, symbol), '2025-06-04')
+        self.assertEqual(ka.symbol_rows(self.archive, symbol)[-1][0], '2026-11-04')
+        ka.verify(self.archive)
+
+    def test_shanghai_transport_does_not_admit_another_ss_or_sz_as_index(self):
+        for symbol in ('000001.SZ', '600000.SS', '000001.SS'):
+            with self.subTest(symbol=symbol):
+                metadata = {**self.shanghai_metadata(), 'currency': 'USD'}
+                ka.json_write(self.payload / 'operations.json', {
+                    'version': 1, 'mode': 'daily', 'symbols': [], 'instruments': {symbol: metadata}})
+                with self.assertRaisesRegex(ValueError, 'Invalid .*metadata'):
+                    ka.apply_operations(self.archive, self.payload, now=NOW)
 
     def test_twii_ignores_index_quote_zero_when_chart_has_real_volume(self):
         self.seed('^TWII', [row('2026-11-04', close=100, volume=4641300)])

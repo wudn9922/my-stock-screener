@@ -106,3 +106,24 @@ test('A3 an actually empty monthly IPO calendar is explained without losing cura
   await expect(page.getByRole('option', { name: /ANT.*Anthropic/ })).toBeVisible();
   await expect(page.getByText('本月行事曆暫無資料', { exact: true })).toBeVisible();
 });
+
+test('returning to the visible chart picks up a newer published extended trade without reloading', async ({ page }) => {
+  await setup(page, false);
+  let requests = 0;
+  await page.route('**/report/extended-quotes/AAPL.json', route => {
+    requests++;
+    return route.fulfill({ json: { ...snapshot, post: requests === 1 ? snapshot.post :
+      { status: 'ok', price: 107, asOf: '2026-11-04T22:31:00Z' } } });
+  });
+  await page.goto('./?page=chart&symbol=AAPL');
+  const line = page.getByTestId('extended-quotes-toggle');
+  await expect(line).toContainText('盤後 102.00');
+  await page.clock.setSystemTime(new Date('2026-11-04T22:37:00Z'));
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(line).toContainText('盤後 107.00', { timeout: 5000 });
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
+  expect(requests).toBe(2);
+});

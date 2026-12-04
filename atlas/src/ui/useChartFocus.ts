@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export function useChartFocus<T extends HTMLElement>() {
+export function useChartFocus<T extends HTMLElement>(active: boolean) {
   const containerRef = useRef<T>(null);
   const [isFocused, setIsFocused] = useState(false);
   const nativeFullscreen = useRef(false);
@@ -55,6 +55,11 @@ export function useChartFocus<T extends HTMLElement>() {
     nativeFullscreen.current = false;
     setIsFocused(false);
   }, []);
+
+  // The site keeps the chart mounted when browser history switches to another page.
+  useEffect(() => {
+    if (!active && isFocused) void exit();
+  }, [active, isFocused, exit]);
 
   return { containerRef, isFocused, enter, exit };
 }

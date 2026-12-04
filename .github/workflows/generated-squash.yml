@@ -14,7 +14,7 @@ jobs:
     if: vars.GENERATED_BRANCH_MODE == '1' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
       - name: Replace generated history with exactly the same current tree

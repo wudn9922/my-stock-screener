@@ -46,6 +46,8 @@ does not load it). Runs in the daily schedule workflow; the files are committed 
 - Refetch: no file (a miss is retried after 7 days); latest period over 100 days old and checked more
   than 3 days ago; checked more than 45 days ago. Never-fetched stocks first, then the oldest check;
   stocks whose request or payload failed on an earlier run (index.json "failures") go last.
+  With remaining budget, recheck up to MAX_EXTRA_PARTIAL_QUARTERS recently reported US Yahoo quarters
+  with only per-share fields following a full quarter. Wait at least a week after the last attempt (including failures).
 - Budget 600 s, 0.15 s between requests; 8 consecutive failed requests stop the run: files already
   written are kept, index.json is written, and the script exits 1. Each file is written atomically,
   and only when its data changed (a check that finds nothing new only updates index.json, so the
@@ -97,6 +99,10 @@ KEEP_REVISIONS = 50
 REPORT_DUE_DAYS = 100
 RECHECK_DAYS = 3
 MAX_CHECK_AGE_DAYS = 45
+PARTIAL_QUARTER_RECHECK_DAYS = 7
+# Bound opportunistic work to 30 symbols per run to improve coverage without an unbounded Yahoo burst.
+# Ordinary/foreign queues still run first and all requests share the existing time/failure budgets.
+MAX_EXTRA_PARTIAL_QUARTERS = 30
 MISS_RETRY_DAYS = 7
 KEEP_UNLISTED_DAYS = 180
 # Splits: adjacent share counts this far apart trigger the chart request; ratios closer to 1 than
@@ -1692,6 +1698,30 @@ def needs_refresh(state, today, miss=None):
     return due and age > RECHECK_DAYS
 
 
+def partial_quarter_due(document, today, checked, failed=None):
+    """A recent Yahoo EPS-only quarter after a comparable full US quarter can fill in later."""
+    if document.get("market") != "US" or document.get("foreignReporter") is True:
+        return False
+    section = document.get("quarterly") or {}
+    ends = section.get("end") or []
+    if len(ends) < 2 or ((section.get("src") or ["yahoo"])[-1] != "yahoo"):
+        return False
+    end, prior = parse_day(ends[-1]), parse_day(ends[-2])
+    if not end or not prior or not (0 <= (today - end).days <= REPORT_DUE_DAYS
+                                    and 75 <= (end - prior).days <= 120):
+        return False
+    last = max((d for d in (parse_day(checked), parse_day(failed)) if d), default=None)
+    if not last or (today - last).days < PARTIAL_QUARTER_RECHECK_DAYS:
+        return False
+    series = section.get("values") or {}
+    current = {field for field, values in series.items()
+               if isinstance(values, list) and len(values) == len(ends) and values[-1] is not None}
+    if not (current & {"epsDiluted", "epsBasic"}) or current.difference(PER_SHARE_FIELDS):
+        return False
+    return all(isinstance(series.get(k), list) and len(series[k]) == len(ends)
+               and series[k][-2] is not None for k in ("revenue", "netIncome"))
+
+
 def index_item(document, checked=None, last_listed=None):
     annual = (document.get("annual") or {}).get("end") or []
     quarterly = (document.get("quarterly") or {}).get("end") or []
@@ -1803,8 +1833,19 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
     foreign_due = [key for key in pending if key in foreign_set]
     order = interleave([key for key in pending if key not in foreign_set], foreign_due, FOREIGN_SHARE)
 
+    # Spare capacity only: no delayed regular/ADR work, no second request for a normally due key.
+    ordinary = set(order)
+    extra = sorted((key for key in listed if key not in ordinary and key in documents
+                    and partial_quarter_due(documents[key], today, items[key]["checkedAt"], failed.get(key))),
+                   # Prioritize newly released periods; within the same quarter rotate oldest attempt first.
+                   key=lambda key: (-parse_day(items[key]["latestQuarter"]).toordinal(),
+                                    max(items[key]["checkedAt"] or "", failed.get(key, "")), priority[key]))
+    extra = extra[:MAX_EXTRA_PARTIAL_QUARTERS]
+    order.extend(extra)
+
     stats = {
-        "symbols": len(listed), "pending": len(pending), "requested": 0, "updated": 0, "unchanged": 0,
+        "partialQuarterRequested": 0,
+        "symbols": len(listed), "pending": len(order), "requested": 0, "updated": 0, "unchanged": 0,
         "restated": 0,
         "splitChecks": 0, "misses": 0, "stopped": None, "failed": False, "corrupt": corrupt,
         "errors": [], "deleted": [],
@@ -1818,6 +1859,8 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         if clock() > deadline:
             stats["stopped"] = "time budget"
             break
+        if key in extra:
+            stats["partialQuarterRequested"] += 1
         try:
             payload = fetch(key)
             failures = 0

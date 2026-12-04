@@ -1,3 +1,15 @@
+## Atlas PR 瀏覽器回歸分片
+完整站台回歸分六台獨立建置，保留單 worker、截圖與原名 verify 必要檢查；不改測試條件。
+
+## 權證清單重試即時載入狀態
+自我審查：以標的與 attempt 隔離結果，合併同一失敗畫面的重複重試；新增 503 延遲、有效零、再試及切標的取消測試，保留顛倒日期不查報價，無獨立審查。
+
+## 世界指數歷史報酬
+自我審查：海外指數讀取既有公開封存，保留每日報告報價並標明封存日期；不改個股／大盤工作區資料或假日規則，無獨立審查。
+
+## 未來 14 天事件更新失敗保留快照
+自我審查：分離載入狀態與最後有效公開事件快照，取消過期請求，保留訪客／持股投影規則；新增 503、重試、切頁與零事件測試，無獨立審查。
+
 ## 指數圖表均線與 index_configs 共用（大盤）
 自我審查：指數 1D/1W/1M 的 SMA 即 index_configs（僅管理員自動儲存，其他人唯讀並擋編輯）；公開 index.list 免登入讀取，失敗沿用報告 maList；週／月存 index_configs.timeframe_mas，需先套用 SQL；無獨立審查。
 
@@ -1705,3 +1717,6 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - Wall Street news digest: offline fixtures and 390px WebKit screenshot in PR CI artifacts; no independent review.
 
 - Market warning index overlays: close from completed index sessions, optional legacy schema, shared TimeChart log left axis; 390px WebKit evidence via index-volume spec CI, no independent review.
+
+- MIS close regression: controlled expiry/close response gates, browser body-consumption barrier; original assertions retained. No product changes or independent review.
+- Node scheduling model reproduced the race; checkout/Playwright unavailable in this Chat. Target repeat-each=20 and desktop/iPhone CI pending.

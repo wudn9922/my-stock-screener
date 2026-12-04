@@ -9,8 +9,10 @@ export type HoldingChartTarget =
   | { kind: 'mexc'; market: MexcMarket; pair: string };
 
 // Only direct benchmark matches to cash indices already available as Atlas charts.
-// iShares IWM tracks the Russell 2000; State Street SPY tracks the S&P 500.
-const INDEX_BY_BENCHMARK_ETF = new Map([['IWM', '^RUT'], ['SPY', '^GSPC']]);
+// IWM tracks Russell 2000; SPY and IVV track S&P 500; DIA tracks DJIA.
+// https://www.ishares.com/us/products/239726/ishares-core-sp-500-etf
+// https://www.ssga.com/us/en/institutional/etfs/state-street-spdr-dow-jones-industrial-average-etf-trust-dia
+const INDEX_BY_BENCHMARK_ETF = new Map([['IWM', '^RUT'], ['SPY', '^GSPC'], ['IVV', '^GSPC'], ['DIA', '^DJI']]);
 
 /** Compare complete exchange identifiers, never infer an equity from a coin's name or suffix. */
 export function mexcChartTarget(market: MexcMarket, pair: string): HoldingChartTarget | null {

@@ -12,3 +12,5 @@
 .news-viewer-toolbar button{min-height:44px;min-width:44px}
 .news-viewer-scroll{height:calc(100% - 55px);overflow:auto;touch-action:none;overscroll-behavior:contain}
 .news-viewer-scroll img{max-width:none;display:block;user-select:none}
+.news-thumbnail-error{display:grid;place-items:center;box-sizing:border-box;min-height:120px;padding:8px;color:var(--text-3)}
+.news-viewer-error{padding:12px;line-height:1.6}

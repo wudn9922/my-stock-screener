@@ -40,7 +40,7 @@ jobs:
             fi
           done
           echo 'ready=true' >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         if: steps.config.outputs.ready == 'true'
       - uses: google-github-actions/auth@v2
         if: steps.config.outputs.ready == 'true'

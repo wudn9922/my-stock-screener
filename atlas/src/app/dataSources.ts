@@ -5,7 +5,7 @@
 import { createScreenerMarketProvider } from '../market-data/createScreenerMarketProvider';
 import { loadSymbolDirectory, loadSymbolCatalog, searchSymbols } from '../market-data/SymbolCatalog';
 import type { Bar, BarResult, MarketDataProvider } from '../market-data/MarketDataProvider';
-import { klineArchive } from '../market-data/KlineArchive';
+import { isGlobalArchivedIndex, klineArchive } from '../market-data/KlineArchive';
 import { worldAssetFor } from '../market-data/worldAssets';
 
 export interface StockSearchEntry {
@@ -37,6 +37,24 @@ export function getDailyBarResult(symbol: string): Promise<BarResult> {
 /** Daily bars for overview pages, de-duplicated per page session. */
 export function getDailyBars(symbol: string): Promise<Bar[]> {
   return getDailyBarResult(symbol).then((result) => result.bars);
+}
+
+/** Public date-keyed history for the overseas index comparator, separate from workspace chart candles. */
+export async function getWorldIndexHistory(symbol: string): Promise<{ bars: Bar[]; archiveDate?: string }> {
+  if (isGlobalArchivedIndex(symbol)) {
+    const now = new Date();
+    // The longest view is 1Y. One additional month preserves a reference close
+    // across market holidays, with no need for the full permanent history.
+    const from = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 13, 1) / 1000;
+    const to = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000;
+    try {
+      const result = await klineArchive().getGlobalIndexDaily(symbol, { from, to });
+      if (result?.archive) return { bars: result.bars, archiveDate: result.archive.lastDate };
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+    }
+  }
+  return { bars: await getDailyBars(symbol) };
 }
 
 export function sixMonthRange(now = Date.now()) {

@@ -113,6 +113,30 @@ class SinopacDailyReportTests(unittest.TestCase):
         self.assertEqual([(t.symbol, t.side, t.amount) for t in statement.trades],
                          [("031863.TW", "buy", Decimal("1542")), ("2308.TW", "sell", Decimal("2986"))])
 
+    def test_alternate_sell_settlement_sign_preserves_the_validated_proceeds(self):
+        alternate_sell = (*SELL[:9], "-2,986", *SELL[10:])
+        statement = parse(report(rows=(WARRANT, alternate_sell), sells="3,000"))
+        self.assertEqual([(t.symbol, t.side, t.amount) for t in statement.trades],
+                         [("031863.TW", "buy", Decimal("1542")), ("2308.TW", "sell", Decimal("2986"))])
+        self.assertEqual(statement.snapshot, {"market": "TW", "positions": {"031863.TW": Decimal("14000"), "2308.TW": Decimal("30")}})
+        with self.assertRaises(StatementError) as caught:
+            parse(report(rows=(WARRANT, alternate_sell), sells="2,986"))
+        self.assertEqual(caught.exception.detail, "total")
+
+    def test_sell_sign_exception_does_not_admit_other_negative_cells_or_negative_proceeds(self):
+        cases = (
+            (WARRANT[:9] + ("-1,542",) + WARRANT[10:], "row"),
+            (SELL[:9] + ("-1,111",) + SELL[10:], "arithmetic"),
+            (SELL[:9] + ("-2,986", "-5") + SELL[11:], "row"),
+            (SELL[:9] + ("-2,986", "5", "-9") + SELL[12:], "row"),
+            (SELL[:8] + ("-0", "-2,986") + SELL[10:], "row"),
+            (SELL[:9] + ("-2,986", "5,977") + SELL[11:], "arithmetic"),
+        )
+        for trade, detail in cases:
+            with self.subTest(detail=detail), self.assertRaises(StatementError) as caught:
+                parse(report(rows=(trade,), sells="3,000"))
+            self.assertEqual((caught.exception.code, caught.exception.detail), ("unrecognized", detail))
+
     def test_wrong_numbers_totals_margin_and_currency_are_rejected(self):
         cases = (
             (dict(rows=(WARRANT[:9] + ("1,600",) + WARRANT[10:],)), ("unrecognized", "arithmetic")),

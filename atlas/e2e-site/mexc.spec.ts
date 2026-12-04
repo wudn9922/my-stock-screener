@@ -167,10 +167,12 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   await expect(page).toHaveURL(/page=chart&symbol=AAPL/);
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
   await page.goBack();
+  await expect(page).toHaveURL(/page=watchlist/);
   await contract('AAPLSTOCK_USDT').click();
   await expect(page).toHaveURL(/page=chart&symbol=AAPL/);
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
   await page.goBack();
+  await expect(page).toHaveURL(/page=watchlist/);
 
   await spot('ETH/USDT').click();
   await expect(page).toHaveURL(/page=mexc&market=spot&pair=ETH%2FUSDT/);
@@ -889,3 +891,126 @@ test('[mexc-chart] opens PayPal and the Russell 2000 from MEXC holdings without 
   }
   expect(f.urls.some(url => new URL(url).searchParams.has('mexcMarket'))).toBe(false);
 });
+
+
+test('new MEXC stock futures use the underlying charts and deduplicated holding navigation', async ({ page }) => {
+  const f = await setup(page);
+  f.setBalances([
+    { asset: 'BTC', free: '0.1', locked: '0' },
+    { asset: 'ETH', free: '2', locked: '0' },
+    { asset: 'USDT', free: '100', locked: '0' },
+    { asset: 'NOKON', free: '20', locked: '0' },
+  ]);
+  f.setTickers([
+    { symbol: 'BTCUSDT', price: '65000' },
+    { symbol: 'ETHUSDT', price: '3500' },
+    { symbol: 'NOKONUSDT', price: '8' },
+  ]);
+  const futures = futuresResponses();
+  const position = (futures[positionsPath] as Record<string, unknown>[])[0]!;
+  const contracts = [
+    { symbol: 'NOKSTOCK_USDT', fairPrice: '8' },
+    { symbol: 'GLWSTOCK_USDT', fairPrice: '100' },
+    { symbol: 'IWM_USDT', fairPrice: '280' },
+    { symbol: 'BTC_USDT', fairPrice: '59000' },
+    { symbol: 'NOK_USDT', fairPrice: '9' }, // unverified, despite the matching marketing ticker
+    { symbol: 'ARGXSTOCK_USDT', fairPrice: '500' }, // listed, but the reference share/market is unverified
+  ];
+  f.setFutures({
+    ...futures,
+    [positionsPath]: contracts.map(({ symbol, fairPrice }) => ({ ...position, symbol, holdAvgPrice: fairPrice })),
+    [detailPath]: contracts.map(({ symbol }) => ({ symbol, contractSize: '1' })),
+    [tickerPath]: contracts,
+  });
+  const candles: { market: string; pair: string }[] = [];
+  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.has('mexcMarket'), route => {
+    const params = new URL(route.request().url()).searchParams;
+    const market = params.get('mexcMarket') ?? '', pair = params.get('mexcPair') ?? '';
+    candles.push({ market, pair });
+    expect(route.request().method()).toBe('GET');
+    expect(route.request().url()).not.toContain(TEST_KEY);
+    expect(route.request().headers()).not.toHaveProperty('x-mexc-apikey');
+    return route.fulfill({ json: { success: true, code: 0, data: {
+      time: [1792972800, 1793059200, 1793145600],
+      open: [10, 11, 12], high: [12, 13, 14], low: [9, 10, 11], close: [11, 12, 13], vol: [123, 456, 789],
+    } } });
+  });
+  await enterKeys(page);
+  await confirmCosts(page, { NOKON: '7' });
+  const confirmed = structuredClone(f.documents);
+  const futuresPanel = panel(page).getByRole('region', { name: '合約部位', exact: true });
+  const holding = (pair: string) => panel(page).getByRole('button', { name: pair, exact: true });
+  const contractButtons = futuresPanel.locator('.mexc-futures-positions .holdings-symbol');
+  await expect(contractButtons).toHaveCount(6);
+  const expectedTargets = new Map([
+    ['NOKSTOCK_USDT', 'NOK'], ['GLWSTOCK_USDT', 'GLW'], ['IWM_USDT', '^RUT'],
+  ]);
+  // Use the observed holding order, but an independently specified set of stock targets.
+  const order = (await contractButtons.allTextContents()).flatMap(pair => {
+    const target = expectedTargets.get(pair.trim());
+    return target ? [target] : [];
+  });
+  expect([...order].sort()).toEqual(['GLW', 'NOK', '^RUT']);
+  const nav = page.getByRole('navigation', { name: '清單切換' });
+  const previous = nav.getByRole('button', { name: '上一檔', exact: true });
+  const next = nav.getByRole('button', { name: '下一檔', exact: true });
+  const expectChart = async (symbol: string) => {
+    await expect.poll(() => {
+      const params = new URL(page.url()).searchParams;
+      return [params.get('page'), params.get('symbol')];
+    }).toEqual(['chart', symbol]);
+    await expect(page.getByTestId('active-symbol')).toHaveText(symbol);
+    await expect(nav).toContainText(`第 ${order.indexOf(symbol) + 1}／3 檔`);
+  };
+  await expect(holding('NOKSTOCK_USDT')).toHaveAttribute('title', '開啟 NOK 個股圖表');
+  await holding('NOKSTOCK_USDT').click();
+  await expectChart('NOK');
+  // Walk the full displayed stock queue, including both ends; NOKON must not add a duplicate.
+  for (let i = order.indexOf('NOK') - 1; i >= 0; i--) {
+    await previous.click();
+    await expectChart(order[i]!);
+  }
+  await expect(previous).toBeDisabled();
+  for (let i = 1; i < order.length; i++) {
+    await next.click();
+    await expectChart(order[i]!);
+  }
+  await expect(next).toBeDisabled();
+  await page.goBack();
+  await expect(holding('NOKSTOCK_USDT')).toBeVisible();
+  for (const [pair, symbol, label] of [
+    ['GLWSTOCK_USDT', 'GLW', '個股'],
+    ['IWM_USDT', '^RUT', '指數'],
+    ['NOKON/USDT', 'NOK', '個股'],
+  ]) {
+    await expect(holding(pair)).toHaveAttribute('title', `開啟 ${symbol} ${label}圖表`);
+    await holding(pair).click();
+    await expectChart(symbol);
+    await page.goBack();
+    await expect(holding(pair)).toBeVisible();
+  }
+  expect(candles).toEqual([]);
+
+  for (const pair of ['BTC_USDT', 'NOK_USDT', 'ARGXSTOCK_USDT']) {
+    await expect(holding(pair)).toHaveAttribute('title', `開啟 MEXC ${pair} 永續合約圖表`);
+    await holding(pair).click();
+    await expect.poll(() => {
+      const params = new URL(page.url()).searchParams;
+      return [params.get('page'), params.get('market'), params.get('pair')];
+    }).toEqual(['mexc', 'futures', pair]);
+    await expect(page.getByRole('img', { name: `${pair} MEXC 合約日 K 線圖` })).toBeVisible();
+    await expect(nav).toHaveCount(0);
+    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await expect(holding(pair)).toBeVisible();
+  }
+  expect(candles).toEqual([
+    { market: 'futures', pair: 'BTC_USDT' },
+    { market: 'futures', pair: 'NOK_USDT' },
+    { market: 'futures', pair: 'ARGXSTOCK_USDT' },
+  ]);
+  expect(f.documents).toEqual(confirmed);
+  expect(f.urls.some(url => url.startsWith('https://api.mexc.com/'))).toBe(false);
+});
+
+// Run the MEXC drawing cases on the same official browser targets as holdings.
+import './mexc-drawing-cases';

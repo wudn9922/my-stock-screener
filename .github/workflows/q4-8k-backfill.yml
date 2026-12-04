@@ -55,7 +55,7 @@ jobs:
       RUNS_BRANCH: runs/q4-8k
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Select branch
         run: |
@@ -81,7 +81,7 @@ jobs:
           python "$RUNNER_TEMP/generated_branch.py" --config "$RUNNER_TEMP/generated-paths.json" restore
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
@@ -127,7 +127,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: q4-8k-report-${{ inputs.mode }}
           path: |

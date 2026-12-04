@@ -223,3 +223,30 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await settleLayout(page);
   await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
 });
+
+test('[chart-resume] browser Back leaves fullscreen and Forward restores the inline chart', async ({ page }) => {
+  await page.route(url => url.hostname !== '127.0.0.1' && url.hostname !== 'localhost', route => route.abort());
+  await mockSite(page);
+  await archives(page, ['2330.TW']);
+  await page.goto('./?page=watchlist');
+  await searchSymbol(page, '2330');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const chartUrl = page.url();
+  const toolbar = page.locator('.chart-toolbar');
+  const enter = toolbar.getByRole('button', { name: '全螢幕圖表', exact: true });
+  if (await enter.isVisible()) await enter.click();
+  else {
+    await openStockMenu(page);
+    await page.getByRole('button', { name: '全螢幕圖表', exact: true }).click();
+  }
+  await expect(toolbar.getByRole('button', { name: '離開全螢幕', exact: true })).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL(/page=watchlist/);
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement == null)).toBe(true);
+  await expect(page.getByRole('region', { name: '自選行情' })).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(chartUrl);
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
+});

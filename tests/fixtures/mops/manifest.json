@@ -3,7 +3,8 @@
   "units": {
     "revenue": "TWD thousands",
     "parent_net_income": "TWD thousands",
-    "basic_eps": "TWD"
+    "basic_eps": "TWD",
+    "fallback_total_net_income": "TWD thousands"
   },
   "spot_check_basis": "Read independently from HTML tables; when the only revenue columns are 利息淨收益 and 利息以外淨損益, their sum is used. A null value is not zero.",
   "fixtures": {
@@ -142,7 +143,8 @@
           "revenue": 917265,
           "parent_net_income": null,
           "basic_eps": 0.62,
-          "parent_net_income_column": true
+          "parent_net_income_column": true,
+          "fallback_total_net_income": 190189
         },
         "6027": {
           "revenue": -475,
@@ -160,7 +162,8 @@
           "revenue": 75377761,
           "parent_net_income": null,
           "basic_eps": 0.52,
-          "parent_net_income_column": true
+          "parent_net_income_column": true,
+          "fallback_total_net_income": 641571
         }
       },
       "parser_kinds": {
@@ -366,7 +369,8 @@
           "revenue": 31008481,
           "parent_net_income": null,
           "basic_eps": 1.35,
-          "parent_net_income_column": true
+          "parent_net_income_column": true,
+          "fallback_total_net_income": 12085972
         },
         "2855": {
           "revenue": 4497543,
@@ -384,7 +388,8 @@
           "revenue": 84155,
           "parent_net_income": null,
           "basic_eps": -5.15,
-          "parent_net_income_column": true
+          "parent_net_income_column": true,
+          "fallback_total_net_income": -163406
         },
         "2317": {
           "revenue": 4358733357,
@@ -396,7 +401,8 @@
           "revenue": 40610906,
           "parent_net_income": null,
           "basic_eps": 0.74,
-          "parent_net_income_column": true
+          "parent_net_income_column": true,
+          "fallback_total_net_income": 4149098
         },
         "6467": {
           "revenue": 36013,
@@ -523,7 +529,8 @@
           "revenue": 1393230,
           "parent_net_income": null,
           "basic_eps": 4.69,
-          "parent_net_income_column": true
+          "parent_net_income_column": true,
+          "fallback_total_net_income": 1276548
         },
         "1240": {
           "revenue": 1423618,

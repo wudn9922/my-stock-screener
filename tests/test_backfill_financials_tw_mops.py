@@ -40,6 +40,22 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(page["entries"]["2801"]["revenue"][0], 10000000)
         self.assertEqual(page["entries"]["2801"]["taxProvision"][0], 700000)
 
+    def test_net_income_fallback_uses_the_issuer_cell_and_its_actual_heading(self):
+        text = fixture("mops_net_income_rows.html")
+        actual = tw.parse_mops(text)["entries"]
+        backfilled = backfill.parse_income_page(text, 0)["entries"]
+        parent, total = "淨利(淨損)歸屬於母公司業主", "本期淨利(淨損)"
+        for code, amount, heading in (("8101", -120, total), ("8102", 95, parent),
+                                      ("8103", None, None), ("8104", 0, parent)):
+            with self.subTest(code=code):
+                self.assertEqual(actual[code][2], amount)
+                self.assertEqual(backfilled[code].get("netIncome"), [amount, heading] if heading else None)
+
+        # Do not subtract a parent's Q1 YTD from a whole-company Q2 YTD (or vice versa).
+        quarters = {("2016Q1", "sii"): {"8101": {"netIncome": [10, parent]}},
+                    ("2016Q2", "sii"): backfilled}
+        self.assertNotIn("netIncome", backfill.publishable_periods(quarters)["8101"]["quarterly"].get("2016-06-30", {}))
+
     def test_rejected_and_truncated_pages_are_transport_failures(self):
         for name in ("mops_blocked.html", "mops_t163sb04_truncated.html"):
             with self.assertRaises(tw.MopsTransportError):

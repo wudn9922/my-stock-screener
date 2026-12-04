@@ -13,7 +13,7 @@
   font-size: 0.875rem;
 }
 
-.mexc-market-plot {
+.mexc-market-chart .candle-host {
   width: 100%;
   height: clamp(260px, 57vh, 520px);
   min-width: 0;

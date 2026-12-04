@@ -11,12 +11,31 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
   const [state, setState] = useState<{ symbol: string; data?: ExtendedSnapshot; error?: string }>();
   useEffect(() => {
     if (!active) return;
-    let current = true;
-    void loadExtendedSnapshot(symbol, attempt > 0).then(
-      data => { if (current) setState({ symbol, data }); },
-      error => { if (current) setState({ symbol, error: error instanceof Error && /尚未收錄|HTTP/.test(error.message) ? error.message : '延長時段快照連線失敗或格式無效' }); },
-    );
-    return () => { current = false; };
+    let version = 0;
+    const refresh = (force: boolean) => {
+      const request = ++version;
+      void loadExtendedSnapshot(symbol, force).then(
+        data => { if (request === version) setState({ symbol, data }); },
+        error => {
+          if (request !== version) return;
+          setState(last => ({ symbol, data: last?.symbol === symbol ? last.data : undefined,
+            error: error instanceof Error && /尚未收錄|HTTP/.test(error.message) ? error.message : '延長時段快照連線失敗或格式無效' }));
+        },
+      );
+    };
+    refresh(attempt > 0);
+    // Returning to a long-lived tab does not remount the chart. Reuse the shared
+    // expiring cache; only the explicit retry button bypasses it. No per-row timer.
+    const resume = () => { if (document.visibilityState === 'visible') refresh(false); };
+    window.addEventListener('focus', resume);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      version++;
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('pageshow', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
   }, [symbol, active, attempt]);
   return state?.symbol === symbol ? state : null;
 }
@@ -111,6 +130,7 @@ export function ExtendedQuotes({
           </section>
         );
       })}
+      {current?.error && current.data && <p role="status">{current.error}；保留上次取得的快照與成交時間。</p>}
       <p>
         延長時段與正常交易報價分開；公開快照按排程更新，非即時行情。未成交／尚未收錄不使用收盤價代替。
       </p>

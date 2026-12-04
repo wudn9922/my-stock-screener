@@ -320,3 +320,90 @@ for (const source of valuationCases) {
     } finally { data.releaseAll(); }
   });
 }
+
+async function fixedScopeFixture(page: Page, withUnmatched = false) {
+  await mockDeviceAccount(page);
+  const report = buildReport(20);
+  report.reportDate = '2026-10-07';
+  const group = (report.groups as { key: string; items: unknown[] }[]).find(group => group.key === 'us_g2')!;
+  group.items = withUnmatched ? [{ symbol: 'MSFT', name: 'Microsoft', status: 'unmatched', close: 100,
+    maList: [20], maValues: { 20: 90 }, asOf: '2026-10-06' }] : [];
+  const universe = {
+    version: 1, reportDate: '2026-10-08', fields: ['symbol', 'name', 'close', 'changePct', 'volume', 'asOf'],
+    markets: { US: { benchmark: 'SPY', scope: 'full', asOf: '2026-10-08', universe: '測試美股名單',
+      rows: [['AAPL', 'Apple', 100, 1, 100000, '2026-10-08'], ['MSFT', 'Microsoft', 100, 1, 100000, '2026-10-08']] } },
+  };
+  await mockSite(page, { report, universe });
+  await page.route('**/atlas/valuation/us.json', route => route.fulfill({ json: { version: 1, market: 'US',
+    items: { AAPL: { epsTtm: 10, epsAnnual: 10, source: 'SEC frames' }, MSFT: { epsTtm: 2, epsAnnual: 2, source: 'SEC frames' } } } }));
+}
+
+test('zero in the fixed low-P/E daily group is not a zero for the US full-market screener', async ({ page }, info) => {
+  await fixedScopeFixture(page);
+  await page.goto('./?page=screener&group=us_g2&f=pe::20');
+  const groups = page.getByRole('group', { name: '選股群組', exact: true });
+  const lowPe = groups.getByRole('button', { name: /^低本益比/ });
+  const scope = page.getByRole('group', { name: '目前篩選範圍', exact: true });
+  const result = page.getByRole('group', { name: '結果範圍與計數', exact: true });
+  await expect(lowPe).toHaveAttribute('aria-pressed', 'true');
+  await expect(lowPe.locator('.chip-count')).toHaveText('0');
+  await expect(scope).toContainText('目前範圍：固定日報分組 · 美股-低本益比');
+  await expect(scope).toContainText('日報日期 2026/10/07');
+  await expect(scope).toContainText('成功檔數（＋為未成功），非全市場統計');
+  await expect(scope).toContainText('切換後請重新套用篩選條件');
+  await expect(result).toBeVisible();
+  await expect(result).toContainText('目前列表（僅本分組，非全市場）');
+  await expect(result).toContainText('日報成功 0 檔 · 日報日期 2026/10/07');
+  await expect(result.locator('.result-count')).toBeVisible();
+  await expect(result.locator('.result-count')).toHaveText('0 檔');
+  await expect(page.locator('.active-filters-count')).toHaveText('符合 0 / 0');
+  await expect(page.locator('.screener-row')).toHaveCount(0);
+  await expect(page.locator('.list-empty')).toContainText('沒有符合篩選條件的股票');
+  expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  if (info.project.name === 'iphone-webkit') await page.screenshot({ path: info.outputPath('screener-fixed-scope-390.png') });
+
+  await scope.getByRole('button', { name: '改用美股全市場篩選', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('group')).toBe('universe-us');
+  // Keep the existing scope-switch behavior: temporary conditions are not carried across groups.
+  expect(new URL(page.url()).searchParams.get('f')).toBeNull();
+  await expect(scope).toContainText('目前範圍：美股全市場篩選');
+  await expect(scope).toContainText('全市場數字為來源名單總檔數');
+  await expect(scope.getByRole('button', { name: '改用美股全市場篩選', exact: true })).toHaveCount(0);
+  await expect(groups.getByRole('button', { name: '美股全市場篩選', exact: true }).locator('.chip-count')).toHaveText('2');
+  await expect(result).toContainText('目前列表（全市場名單內）');
+  await expect(result.locator('.result-count')).toHaveText('2 檔');
+  await expect(page.locator('.screener-meta').filter({ hasText: '測試美股名單' })).toContainText('資料日 2026/10/08');
+  await expect(page.locator('.screener-row')).toHaveCount(2);
+
+  // Apply the identical numeric condition in the full-market source using the existing filter sheet.
+  await page.getByRole('button', { name: '篩選條件', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: '篩選條件' });
+  await sheet.getByRole('navigation', { name: '篩選分類' }).getByRole('button', { name: '基本面', exact: true }).click();
+  await sheet.getByRole('region', { name: '本益比', exact: true }).getByRole('button', { name: '≤20 倍', exact: true }).click();
+  await sheet.getByRole('button', { name: '套用（1 檔）', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('f')).toBe('pe::20');
+  await expect(result.locator('.result-count')).toHaveText('1 / 2 檔');
+  await expect(page.locator('.active-filters-count')).toHaveText('符合 1 / 2');
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['AAPL']);
+  await expect(lowPe.locator('.chip-count')).toHaveText('0');
+  await expect(result).not.toContainText('日報日期 2026/10/07');
+  expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('fixed daily chip zero still distinguishes unmatched rows and the daily report date', async ({ page }) => {
+  await fixedScopeFixture(page, true);
+  await page.goto('./?page=screener&group=us_g2');
+  const chip = page.getByRole('group', { name: '選股群組', exact: true }).getByRole('button', { name: /^低本益比/ });
+  const result = page.getByRole('group', { name: '結果範圍與計數', exact: true });
+  await expect(chip.locator('.chip-count')).toHaveText('0');
+  await expect(chip.locator('.chip-unmatched')).toHaveText('+1');
+  await expect(page.getByRole('group', { name: '目前篩選範圍', exact: true })).toContainText('日報日期 2026/10/07');
+  await expect(result).toContainText('日報成功 0 檔 · 日報日期 2026/10/07');
+  await expect(result.locator('.result-count')).toHaveText('0 檔成功＋1 檔未成功');
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['MSFT']);
+  await page.getByRole('group', { name: '成功與未成功股票', exact: true }).getByRole('button', { name: /^成功/ }).click();
+  await expect(page.locator('.screener-row')).toHaveCount(0);
+  await expect(result.locator('.result-count')).toHaveText('0 檔');
+  await expect(result).toContainText('日報成功 0 檔');
+  await expect(chip.locator('.chip-unmatched')).toHaveText('+1');
+});

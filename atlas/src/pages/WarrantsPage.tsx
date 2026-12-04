@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { usePageActive } from '../app/pageActivity';
 import type { PageProps } from './pageProps';
 import { SymbolSearch } from '../ui/SymbolSearch';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, underlyingPattern, warrantDate, WARRANT_BATCH, type WarrantFile, type WarrantQuote } from '../report/warrants';
+import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, underlyingPattern, warrantDate, WARRANT_BATCH, type WarrantQuote } from '../report/warrants';
 import { useWarrantQuotes, WARRANT_AUTO_REFRESH_MAX } from './useWarrantQuotes';
+import { currentWarrantList, nextWarrantListAttempt, type WarrantListResult } from './warrantListState';
 import './warrants.css';
 
 const amount = (value: number | null | undefined) => value == null ? '—' : String(value);
@@ -14,7 +15,7 @@ const statusText: Record<WarrantQuote['status'], string> = {
 
 export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps & { symbol?: string }) {
   const active = usePageActive();
-  const [loaded, setLoaded] = useState<{ symbol: string; file: WarrantFile | null; error?: string } | null>(null);
+  const [loaded, setLoaded] = useState<WarrantListResult | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [type, setType] = useState<'' | 'call' | 'put'>('');
   const [from, setFrom] = useState('');
@@ -25,17 +26,24 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
     if (!active) return;
     const controller = new AbortController();
     void loadWarrants(symbol, controller.signal).then(file => {
-      if (!controller.signal.aborted) setLoaded({ symbol, file });
+      if (!controller.signal.aborted) setLoaded({ symbol, attempt, file });
     }).catch(error => {
-      if (!controller.signal.aborted) setLoaded({ symbol, file: null, error: error instanceof Error ? error.message : '權證清單載入失敗' });
+      if (!controller.signal.aborted) setLoaded({ symbol, attempt, file: null, error: error instanceof Error ? error.message : '權證清單載入失敗' });
     });
     return () => controller.abort();
   }, [symbol, active, attempt]);
-  const file = loaded?.symbol === symbol ? loaded.file : null;
+  // The new attempt is loading immediately, before its effect starts. Old errors
+  // (and old symbols) cannot supply the list or start a quote scan.
+  const current = currentWarrantList(loaded, symbol, attempt);
+  const file = current?.file ?? null;
   const today = warrantDate(Date.now());
-  const filtered = useMemo(() => filterWarrants(file?.warrants ?? [], type, from, to, today), [file, type, from, to, today]);
+  const invalidDateRange = !!from && !!to && from > to;
+  // An inverted range is invalid input, not a verified empty set. Disable the
+  // quote scan even if the master file arrives or a previous scan is running.
+  const filtered = useMemo(() => invalidDateRange ? [] : filterWarrants(file?.warrants ?? [], type, from, to, today),
+    [file, type, from, to, today, invalidDateRange]);
   const key = useMemo(() => filtered.map(row => row.symbol).join(','), [filtered]);
-  const { access, now, scan, autoRefresh, refresh } = useWarrantQuotes(active, key);
+  const { access, now, scan, autoRefresh, refresh } = useWarrantQuotes(active && !invalidDateRange, key);
   const quotes = useMemo(() => currentWarrantQuotes(scan?.samples ?? {}, now), [scan, now]);
   const comparable = useMemo(() => Object.values(quotes).filter(quote => spreadPercent(quote) !== null).length, [quotes]);
   const ranked = useMemo(() => sortWarrants(filtered, quotes), [filtered, quotes]);
@@ -54,13 +62,20 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
         <label>認購／認售<select value={type} onChange={event => { setType(event.target.value as typeof type); setOffset(0); }}>
           <option value="">全部</option><option value="call">認購</option><option value="put">認售</option>
         </select></label>
-        <label>到期日自<input type="date" value={from} onChange={event => { setFrom(event.target.value); setOffset(0); }} /></label>
-        <label>到期日至<input type="date" value={to} onChange={event => { setTo(event.target.value); setOffset(0); }} /></label>
+        <label>到期日自<input type="date" value={from} aria-invalid={invalidDateRange || undefined}
+          aria-describedby={invalidDateRange ? 'warrant-date-range-error' : undefined}
+          onChange={event => { setFrom(event.target.value); setOffset(0); }} /></label>
+        <label>到期日至<input type="date" value={to} aria-invalid={invalidDateRange || undefined}
+          aria-describedby={invalidDateRange ? 'warrant-date-range-error' : undefined}
+          onChange={event => { setTo(event.target.value); setOffset(0); }} /></label>
       </div>
+      {invalidDateRange && <>
+        <p id="warrant-date-range-error" role="alert">開始日期不可晚於結束日期。</p>
+        <button type="button" className="ghost-button" onClick={() => { setFrom(''); setTo(''); setOffset(0); }}>清除到期日</button>
+      </>}
     </section>
-    {loaded?.symbol !== symbol ? <p role="status">載入官方權證清單…</p> : loaded.error ? <p role="alert">{loaded.error} <button onClick={() => setAttempt(value => value + 1)}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>
+    {invalidDateRange ? null : !current ? <p role="status">載入官方權證清單…</p> : current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(value => nextWarrantListAttempt(value, attempt))}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>
       <p className="muted">主檔 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。只列最後交易日為今天或之後的權證。</p>
-      {from && to && from > to && <p role="alert">開始日期不可晚於結束日期。</p>}
       <p>符合 {filtered.length.toLocaleString()} 檔。有效雙邊價差率由小至大排序，缺價置末。</p>
       {key && <div className="warrant-coverage">
         <div role="status">

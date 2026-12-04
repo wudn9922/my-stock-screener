@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { openListActions } from './archive-fixture';
 import { expect, test, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { directory, mockSite } from './mocks';
 import { isCompactConsole, openConsoleSection } from './console-nav';
 import { accessEnvelope, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
@@ -302,4 +302,161 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   }
   await expect(page.locator('.page-title')).toHaveText('自選');
   await expect(page.getByRole('group', { name: '我的自選清單' }).getByRole('option')).toHaveCount(2);
+});
+
+test('stock search keyboard focus closes only the dropdown outside its root, preserving internal controls and sheet selection', async ({ page }) => {
+  await mockSite(page);
+  // NVDZ exists only in this directory fixture. Seeing it proves the debounced
+  // directory search has completed, not just the local NVDA + direct NVD fallback.
+  await page.route('**/my-stock-screener/atlas/symbols/directory.json', route => route.fulfill({ json: {
+    ...directory, items: [...directory.items, ['NVDZ', 'Keyboard navigation fixture', 'NASDAQ']],
+  } }));
+  await page.route('**/report/ipo-watch.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-12-04T00:00:00Z', companies: [{
+      id: 'fixture-ipo', name: '測試 IPO 公司', symbol: 'QAZIPO', aliases: [],
+      status: '申請上市，掛牌日待確認', exchange: 'Nasdaq（申請）',
+      filedDate: '2026-11-30', listingDate: null, price: null,
+      checkedAt: '2026-12-04T00:00:00Z', sourceUrl: 'https://www.sec.gov/',
+    }],
+  } }));
+  await page.goto('./?page=markets&market=tw');
+  await expect(page.locator('.site')).toBeVisible();
+  const sheetMode = await page.locator('.site-tabbar').isVisible();
+  const dialog = page.getByRole('dialog', { name: '搜尋股票' });
+  if (sheetMode) await page.locator('.site-topbar').getByRole('button', { name: '搜尋股票', exact: true }).click();
+  const root = sheetMode ? dialog.locator('.symbol-search-box.sheet') : page.locator('.site-topbar .symbol-search-box.dropdown');
+  const input = root.getByRole('combobox', { name: '搜尋股票' });
+  const results = root.locator('.search-results');
+  const clear = root.getByRole('button', { name: '清除搜尋' });
+  await input.fill('NVDA');
+  await expect(results.getByRole('option').first()).toBeVisible();
+  await expect(input).toHaveAttribute('aria-expanded', 'true');
+
+  if (!sheetMode) {
+    // The real DOM order is brand → search input → clear → display settings.
+    const brand = page.locator('.site-brand');
+    const settings = page.locator('.site-topbar').getByRole('button', { name: '顯示設定', exact: true });
+    await input.press('Tab');
+    await expect(clear).toBeFocused();
+    await expect(results).toBeVisible();
+    await page.keyboard.press('Shift+Tab');
+    await expect(input).toBeFocused();
+    await expect(results).toBeVisible();
+    await page.keyboard.press('Shift+Tab');
+    await expect(brand).toBeFocused();
+    await expect(results).toHaveCount(0);
+    await expect(input).toHaveAttribute('aria-expanded', 'false');
+    await expect(input).not.toHaveAttribute('aria-activedescendant', /.+/);
+    await input.focus();
+    await expect(results).toBeVisible();
+    await input.press('Tab');
+    await expect(clear).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(settings).toBeFocused();
+    await expect(results).toHaveCount(0);
+    await expect(input).toHaveAttribute('aria-expanded', 'false');
+    await expect(input).not.toHaveAttribute('aria-activedescendant', /.+/);
+    await input.focus();
+  } else {
+    await dialog.getByRole('button', { name: '取消', exact: true }).focus();
+    await expect(dialog).toBeVisible();
+    await expect(results).toBeVisible();
+    await input.focus();
+  }
+
+  await clear.focus();
+  await expect(results).toBeVisible();
+  await clear.press('Enter');
+  await expect(input).toHaveValue('');
+  await expect(results).toBeVisible();
+
+  await input.fill('QAZIPO');
+  await results.getByRole('option').filter({ hasText: '測試 IPO 公司' }).click();
+  const ipo = root.getByRole('region', { name: 'IPO 公司資料' });
+  const back = ipo.getByRole('button', { name: '返回搜尋' });
+  const filing = ipo.getByRole('link', { name: '查看官方申報／IPO 行事曆' });
+  await expect(ipo).toBeVisible();
+  if (!sheetMode) {
+    await input.focus();
+    await input.press('Tab');
+    await expect(clear).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(back).toBeFocused();
+    await expect(ipo).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(filing).toBeFocused();
+    await expect(ipo).toBeVisible();
+    await page.keyboard.press('Shift+Tab');
+    await expect(back).toBeFocused();
+    await expect(ipo).toBeVisible();
+    await back.press('Enter');
+    await expect(input).toBeFocused();
+    await expect(results.getByRole('listbox')).toBeVisible();
+    await results.getByRole('option').filter({ hasText: '測試 IPO 公司' }).click();
+    await filing.focus();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('.site-topbar').getByRole('button', { name: '顯示設定', exact: true })).toBeFocused();
+    await expect(results).toHaveCount(0);
+    await input.focus();
+    await input.fill('NVDA');
+    await expect(results.getByRole('listbox')).toBeVisible();
+    await page.getByRole('heading', { name: '大盤', exact: true }).click();
+    await expect(results).toHaveCount(0);
+  } else {
+    await back.focus();
+    await expect(ipo).toBeVisible();
+    await filing.focus();
+    await expect(ipo).toBeVisible();
+    await back.click();
+    await expect(results.getByRole('listbox')).toBeVisible();
+  }
+
+  // A composing Enter must not select. Normal arrow navigation/Enter and touch
+  // selection still go through the existing stock-search route.
+  // Keep the emulated pointer outside the changing results; pointerenter is
+  // intentionally allowed to change the highlighted option in production.
+  await input.focus();
+  const box = await input.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await input.fill('NVD');
+  const options = results.getByRole('option');
+  await expect(options.filter({ hasText: 'NVDA' }).first()).toBeVisible();
+  await expect.poll(() => options.count()).toBeGreaterThan(1);
+  await expect(options).toHaveCount(3);
+  await expect(options.locator('.result-text b')).toHaveText(['NVDA', 'NVDZ', 'NVD']);
+  await expect(options.nth(1)).toContainText('Keyboard navigation fixture');
+  await expect(input).toHaveValue('NVD');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAttribute('aria-expanded', 'true');
+
+  const first = await options.nth(0).getAttribute('id');
+  const second = await options.nth(1).getAttribute('id');
+  expect(first).toBeTruthy();
+  expect(second).toBeTruthy();
+  expect(second).not.toBe(first);
+  await expect(input).toHaveAttribute('aria-activedescendant', first!);
+  await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowDown');
+  await expect(input).not.toHaveAttribute('aria-activedescendant', first!);
+  await expect(input).toHaveAttribute('aria-activedescendant', second!);
+  await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true');
+  await expect(input).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(input).toHaveAttribute('aria-activedescendant', first!);
+  await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true');
+  await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'markets');
+  await expect(results).toBeVisible();
+  await input.fill('NVDA');
+  const stock = results.getByRole('option').filter({ hasText: 'NVDA' }).first();
+  await expect(stock).toBeVisible();
+  if (sheetMode) {
+    await stock.tap();
+    await expect(dialog).toHaveCount(0);
+  } else {
+    await input.press('Enter');
+    await expect(results).toHaveCount(0);
+  }
+  await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
 });

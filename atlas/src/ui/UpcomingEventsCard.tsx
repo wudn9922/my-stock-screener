@@ -3,7 +3,8 @@ import { accessState } from '../auth/access';
 import { usePageActive } from '../app/pageActivity';
 import { holdingsStore } from '../holdings/store';
 import type { SavedWatchlist } from '../watchlists/model';
-import { EVENTS_UNAVAILABLE, fetchUpcomingEvents, generatedDateTaipei, groupUpcomingEvents, type UpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
+import { EVENTS_UNAVAILABLE, fetchUpcomingEvents, generatedDateTaipei, groupUpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
+import { initialUpcomingEventsRefresh, refreshUpcomingEvents } from '../events/UpcomingEventsRefresh';
 import './upcoming-events.css';
 
 const labels: Record<UpcomingEvent['kind'], string> = {
@@ -15,8 +16,8 @@ const labels: Record<UpcomingEvent['kind'], string> = {
 export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[] }) {
   const active = usePageActive();
   const [open, setOpen] = useState(false);
-  const [data, setData] = useState<UpcomingEvents | null>(null);
-  const [error, setError] = useState(false);
+  const [{ data, status }, setRefresh] = useState(initialUpcomingEventsRefresh);
+  const [retry, setRetry] = useState(0);
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const holdings = holdingsStore();
   const snapshot = useSyncExternalStore(holdings.subscribe, holdings.getSnapshot);
@@ -28,13 +29,9 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
   useEffect(() => {
     if (!open || !active) return;
     const abort = new AbortController();
-    void fetchUpcomingEvents(abort.signal).then(value => {
-      if (!abort.signal.aborted) { setData(value); setError(false); }
-    }).catch(() => {
-      if (!abort.signal.aborted) { setData(null); setError(true); }
-    });
+    void refreshUpcomingEvents(fetchUpcomingEvents, abort.signal, setRefresh);
     return () => abort.abort();
-  }, [open, active]);
+  }, [open, active, retry]);
   // This is a projection only: never visit, evaluate, persist or sync a list.
   const symbols = [...lists.flatMap(list => list.kind === 'manual' ? list.symbols
     : (list.history.at(-1) ?? list.lastViewed)?.members.map(member => member.symbol) ?? []),
@@ -45,10 +42,15 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
     <div className="upcoming-events-body">
       <p className="muted">自選清單及可用持股 · 市場事件另列 · 日期及倒數依交易所當地時間。</p>
       {snapshot.error && <p className="muted">持股資料暫時無法取得；仍顯示可用清單。</p>}
-      {error ? <p role="status">{EVENTS_UNAVAILABLE}</p> : !data ? <p role="status">載入中…</p> : <>
-        <p className="muted">更新 {generatedDateTaipei(data.generatedAt)} · 台股財報／法說會尚無預告來源；現金股利依既有約 30 天逐檔更新，可能尚未涵蓋新公告。</p>
+      {status === 'failed' && <>
+        <p role="status">{data ? '事件更新失敗，以下保留上次成功資料。' : `${EVENTS_UNAVAILABLE}。尚無上次成功資料。`}</p>
+        <button type="button" className="ghost-button" onClick={() => setRetry(n => n + 1)}>重試更新事件</button>
+      </>}
+      {status === 'loading' && <p role="status">{data ? '正在更新事件，暫時顯示上次成功資料。' : '載入中…'}</p>}
+      {data && <>
+        <p className="muted">更新 <time dateTime={data.generatedAt}>{generatedDateTaipei(data.generatedAt)}</time> · 台股財報／法說會尚無預告來源；現金股利依既有約 30 天逐檔更新，可能尚未涵蓋新公告。</p>
         <p className="muted">財報日期涵蓋 {data.coverage.earnings.toLocaleString()} 檔 · 現金股利已讀取 {data.coverage.cashDividends.toLocaleString()} 檔。</p>
-        {!groups.length && <p role="status">已收錄的事件中，未來 14 天沒有符合的項目。</p>}
+        {!groups.length && <p role="status">{status === 'ready' ? '已收錄的事件中' : '上次成功資料收錄的事件中'}，未來 14 天沒有符合的項目。</p>}
         {groups.map(group => <section key={group.date} className="upcoming-event-day" aria-label={group.date}>
           <h3><time dateTime={group.date}>{group.date}</time></h3>
           <ul>{group.rows.map((row, i) => {
