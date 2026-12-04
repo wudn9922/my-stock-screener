@@ -273,6 +273,62 @@ class StatementSyncSqlTests(_PostgresFixture):
         self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "1")
         self.assertEqual(self.call("select count(*) from public.atlas_statement_snapshots where applied_at is null;"), "2")
 
+    def skip(self, owner=OWNER, role="service_role", success=True, broker="cathay", market="US"):
+        result = self.call(f"select public.atlas_statement_skip('{owner}','{broker}','{market}');", role=role, success=success)
+        return json.loads(result) if success else result
+
+    def test_skip_releases_a_blocked_account_without_touching_holdings(self):
+        manual = {"id": str(uuid.UUID(int=9, version=4)), "accountId": ACCOUNT, "symbol": "UHS", "market": "US",
+                  "quantity": "100", "averageCost": "100", "costCurrency": "USD", "source": "manual"}
+        self.account(holdings=[manual])
+        self.link()
+        self.trade("2026-11-19:00000002", "buy", 40, 200, 8000)
+        self.assertEqual(self.apply()["status"], "ok")
+        before = self.current()
+        # A late opposing trade blocks the account, and a newer statement queues up behind it.
+        self.trade("2026-11-18:00000001", "sell", 40, 150, 6000, day="2026-11-18")
+        self.trade("2026-11-20:00000003", "buy", 1, 210, 210, day="2026-11-20")
+        self.assertEqual(self.apply()["status"], "out-of-order")
+        self.assertEqual(self.skip(), {"status": "skipped", "trades": 2, "snapshots": 0, "through": "2026-11-20"})
+        self.assertEqual(self.current(), before)
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "0")
+        self.assertEqual(self.call(f"select count(*) from public.atlas_statement_trades where account_id = '{ACCOUNT}';"), "3")
+        # A re-sent e-mail is harmless, a newer statement applies on top of the manual correction,
+        # and data on or before the skipped date that shows up later is refused again.
+        self.trade("2026-11-18:00000001", "sell", 40, 150, 6000, day="2026-11-18")
+        self.assertEqual(self.apply(), {"status": "ok", "applied": 0})
+        self.trade("2026-11-21:00000004", "sell", 10, 220, 2200, day="2026-11-21")
+        self.assertEqual(self.apply()["applied"], 1)
+        self.assertEqual(float(self.current()[1]["UHS"]["quantity"]), 130)
+        self.trade("2026-11-17:00000005", "sell", 1, 150, 150, day="2026-11-17")
+        self.assertEqual(self.apply()["status"], "out-of-order")
+
+    def test_skip_covers_late_snapshots_and_applies_normally_when_nothing_is_late(self):
+        self.account(kind="tw-broker")
+        tw = {"broker": "sinopac", "market": "TW"}
+        self.link(**tw)
+        # Nothing late: skip is an ordinary apply and marks nothing as skipped.
+        self.trade("02", "buy", 5, 100, 500, symbol="1234.TW", **tw)
+        self.assertEqual(self.skip(**tw), {"status": "ok", "applied": 1, "snapshots": 0, "missingCost": 0})
+        self.assertEqual(self.skip(**tw), {"status": "ok", "applied": 0})
+        before = self.current()
+        self.snapshot("2026-11-18", {"1234.TW": "2"})
+        self.assertEqual(self.apply(**tw)["status"], "out-of-order")
+        self.assertEqual(self.skip(**tw), {"status": "skipped", "trades": 0, "snapshots": 1, "through": "2026-11-19"})
+        self.assertEqual(self.current(), before)
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_snapshots where applied_at is null;"), "0")
+
+    def test_skip_is_service_only_and_follows_the_same_owner_rules(self):
+        for role in ("anon", "authenticated"):
+            self.assertIn("permission denied", self.skip(role=role, success=False))
+        self.assertEqual(self.skip(owner="not-a-line-id")["status"], "invalid")
+        self.assertEqual(self.skip()["status"], "no-account")
+        self.account(kind="tw-broker")
+        self.link(owner=USER)  # a non-owner without a cloud grant
+        self.trade("2026-11-19:00000001", "buy", 1, 10, 10, owner=USER)
+        self.assertEqual(self.skip(owner=USER)["status"], "forbidden")
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "1")
+
     def test_market_mismatch_and_revoked_cloud_grant_are_refused(self):
         self.account(kind="tw-broker")
         self.link()

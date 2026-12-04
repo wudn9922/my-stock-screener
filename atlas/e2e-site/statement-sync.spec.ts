@@ -22,6 +22,8 @@ async function ownerSite(page: Page, applyResult: Record<string, unknown>, optio
       links.splice(links.findIndex((l) => l.accountId === body.accountId), 1);
       return route.fulfill({ json: { ok: true, data: { unlinked: true } } });
     }
+    if (body.action === 'holdings.statement.skip')
+      return route.fulfill({ json: { ok: true, data: { status: 'skipped', trades: 2, snapshots: 1, through: '2026-11-19' } } });
     if (body.action === 'holdings.statement.link' && linkFailures > 0) {
       linkFailures -= 1;
       return route.fulfill({ status: 503, json: { ok: false, error: '對帳單同步資料表尚未部署' } });
@@ -87,12 +89,30 @@ test('owner links a SinoPac Taiwan account that stays editable', async ({ page }
 });
 
 test('a late statement is reported as pending reconciliation, not a successful import or service outage', async ({ page }) => {
-  const { form, panel } = await ownerSite(page, { status: 'out-of-order', applied: 0 });
+  const { form, panel, calls } = await ownerSite(page, { status: 'out-of-order', applied: 0, symbol: 'UHS', tradeDate: '2026-11-18' });
   await form.getByRole('textbox', { name: '帳戶名稱' }).fill('國泰美股');
   await form.getByRole('button', { name: '建立並連結' }).click();
-  await expect(page.getByText(/已建立並連結 Email 對帳單。對帳單順序衝突/)).toBeVisible();
+  await expect(page.getByText(/已建立並連結 Email 對帳單。2026\/11\/18 UHS 對帳單晚到.*持股未變更/)).toBeVisible();
   await expect(panel.getByRole('list')).toContainText('此帳戶的待處理資料未套用');
   await expect(panel).not.toContainText('服務暫時無法使用');
+  // The owner's way out: skipping is confirmed, changes no holdings and asks for a manual correction.
+  const skip = panel.getByRole('button', { name: '略過晚到資料', exact: true });
+  page.once('dialog', (dialog) => void dialog.dismiss());
+  await skip.click();
+  expect(calls.some((c) => c.action === 'holdings.statement.skip')).toBe(false);
+  page.once('dialog', (dialog) => void dialog.accept());
+  await skip.click();
+  await expect(page.getByText(/已略過 2 筆成交、1 份庫存，持股未變更。請用「修正持股」.*2026\/11\/19/)).toBeVisible();
+  expect(calls.filter((c) => c.action === 'holdings.statement.skip')).toHaveLength(1);
+  await expect(skip).toBeHidden();
+});
+
+test('the skip control is offered only while the account is blocked by a late statement', async ({ page }) => {
+  const { form, panel } = await ownerSite(page, { status: 'ok', applied: 0 });
+  await form.getByRole('textbox', { name: '帳戶名稱' }).fill('國泰美股');
+  await form.getByRole('button', { name: '建立並連結' }).click();
+  await expect(panel.getByRole('button', { name: '立即套用', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '略過晚到資料' })).toHaveCount(0);
 });
 
 test('a failed link leaves no account behind, a linked broker cannot be added twice, and a linked account can be deleted', async ({ page }) => {

@@ -112,4 +112,23 @@ describe('e-mail statement sync bridge', () => {
     expect(await handle(db, owner, owner, { action: 'holdings.statement.unlink', accountId: us })).toEqual({ unlinked: true });
     expect(tables.atlas_statement_links).toEqual([]);
   });
+
+  it('skips data blocked as out of order only for a linked account and reports what was skipped', async () => {
+    const { db, tables, rpc } = fakeDb(accounts, { status: 'skipped', trades: 2, snapshots: 1, through: '2026-11-20' });
+    await expect(handle(db, owner, owner, { action: 'holdings.statement.skip', accountId: us })).rejects.toMatchObject({ status: 404 });
+    expect(rpc).not.toHaveBeenCalled();
+    tables.atlas_statement_links.push({ line_user_id: owner, account_id: us, broker: 'cathay', market: 'US' });
+    expect(await handle(db, owner, owner, { action: 'holdings.statement.skip', accountId: us }))
+      .toEqual({ status: 'skipped', trades: 2, snapshots: 1, through: '2026-11-20' });
+    expect(rpc).toHaveBeenLastCalledWith('atlas_statement_skip', { owner_id: owner, broker_code: 'cathay', market_code: 'US' });
+    await expect(handle(db, owner, 'U' + 'b'.repeat(32), { action: 'holdings.statement.skip', accountId: us }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
+  it('keeps the date of an out-of-order snapshot that names no symbol', async () => {
+    const { db, tables } = fakeDb(accounts, { status: 'out-of-order', tradeDate: '2026-11-18' });
+    tables.atlas_statement_links.push({ line_user_id: owner, account_id: tw, broker: 'sinopac', market: 'TW' });
+    expect(await handle(db, owner, owner, { action: 'holdings.statement.apply', accountId: tw }))
+      .toEqual({ status: 'out-of-order', applied: 0, snapshots: 0, missingCost: 0, tradeDate: '2026-11-18' });
+  });
 });

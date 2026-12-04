@@ -235,9 +235,41 @@ begin
   return jsonb_build_object('status','ok','applied',coalesce(array_length(applied, 1), 0),
     'snapshots',coalesce(array_length(snapshots, 1), 0),'missingCost',missing);
 end $$;
-revoke all on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text)
-  from public, anon, authenticated;
-grant execute on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text)
-  to service_role;
+-- The owner's way out of out-of-order: only while apply still refuses, every pending trade and
+-- snapshot of this broker/market is marked applied WITHOUT changing holdings. The owner then
+-- corrects the account by hand to the broker's figures as of `through`; later statements apply on
+-- top as usual, and anything dated on or before `through` that arrives afterwards is refused again.
+create or replace function public.atlas_statement_skip(owner_id text, broker_code text, market_code text)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  link public.atlas_statement_links%rowtype;
+  result jsonb;
+  trade_count integer;
+  snapshot_count integer;
+  last_trade date;
+  last_snapshot date;
+begin
+  -- Validates the owner, takes the same per-owner lock and applies normally when nothing is late.
+  result := public.atlas_statement_apply(owner_id, broker_code, market_code);
+  if result->>'status' <> 'out-of-order' then return result; end if;
+  select * into link from public.atlas_statement_links l
+    where l.line_user_id = owner_id and l.broker = broker_code and l.market = market_code;
+  update public.atlas_statement_trades t set applied_at = clock_timestamp(), account_id = link.account_id
+    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.applied_at is null;
+  get diagnostics trade_count = row_count;
+  update public.atlas_statement_snapshots s set applied_at = clock_timestamp(), account_id = link.account_id
+    where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code and s.applied_at is null;
+  get diagnostics snapshot_count = row_count;
+  select max(t.trade_date) into last_trade from public.atlas_statement_trades t
+    where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code and t.account_id = link.account_id;
+  select max(s.report_date) into last_snapshot from public.atlas_statement_snapshots s
+    where s.line_user_id = owner_id and s.broker = broker_code and s.market = market_code and s.account_id = link.account_id;
+  return jsonb_build_object('status','skipped','trades',trade_count,'snapshots',snapshot_count,
+    'through',greatest(last_trade, last_snapshot));
+end $$;
+revoke all on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text),
+  public.atlas_statement_skip(text,text,text) from public, anon, authenticated;
+grant execute on function public.atlas_statement_policy_ok(text), public.atlas_statement_apply(text,text,text),
+  public.atlas_statement_skip(text,text,text) to service_role;
 notify pgrst, 'reload schema';
 commit;
