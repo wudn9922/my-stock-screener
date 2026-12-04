@@ -1714,3 +1714,6 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - Wall Street news digest: offline fixtures and 390px WebKit screenshot in PR CI artifacts; no independent review.
 
 - Market warning index overlays: close from completed index sessions, optional legacy schema, shared TimeChart log left axis; 390px WebKit evidence via index-volume spec CI, no independent review.
+
+- MIS close regression: controlled expiry/close response gates, browser body-consumption barrier; original assertions retained. No product changes or independent review.
+- Node scheduling model reproduced the race; checkout/Playwright unavailable in this Chat. Target repeat-each=20 and desktop/iPhone CI pending.
