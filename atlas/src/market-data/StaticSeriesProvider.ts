@@ -98,6 +98,8 @@ export function aggregateBars(daily: readonly Bar[], timeframe: '1W' | '1M', mar
       current.low = Math.min(current.low, bar.low);
       current.close = bar.close;
       current.volume += bar.volume;
+      if (!bar.noTrade) delete current.noTrade;
+      if (bar.volumeUnknown) current.volumeUnknown = true;
     }
   }
   return [...buckets.values()].sort((a, b) => a.time - b.time);

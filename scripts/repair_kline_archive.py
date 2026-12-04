@@ -97,7 +97,7 @@ def price_factor(witnesses, day):
         return (ordered[1]+ordered[2])/2, None
 
 
-def plan_backfill(root, client, targets=REPAIR_DAYS):
+def plan_backfill(root, client, targets=REPAIR_DAYS, *, candidates_by_day=None):
     symbols = sorted(p.name for p in (Path(root)/'tw').iterdir() if p.is_dir())
     report = dict(noTradePolicy='skip all zero-volume or missing-OHLC observations',
                   indexVolumePolicy='unknown: MI_5MINS_HIST publishes OHLC only', days=[])
@@ -108,7 +108,8 @@ def plan_backfill(root, client, targets=REPAIR_DAYS):
         comparisons = {d: client.observations(d)[0] for d in neighbors}
         rows, skipped, existing = [], [], 0
         years = {d[:4] for d in [day, *neighbors]}
-        for symbol in symbols:
+        candidates = symbols if candidates_by_day is None else sorted(set(symbols) & candidates_by_day[day])
+        for symbol in candidates:
             current = {r[0]: r for r in archive.symbol_rows(root, symbol, years)}
             if day in current:
                 existing += 1

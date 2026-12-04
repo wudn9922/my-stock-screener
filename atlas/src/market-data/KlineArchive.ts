@@ -55,9 +55,13 @@ export function parseArchiveCsv(text: string, symbol: string, year: number): Bar
     const profile = getMarketProfile(symbol);
     const time = symbol === '^TWOII' || globalIndices.has(symbol) ? bucket : marketDateTime(date, profile.sessionOpenMinutes, profile);
     const [open, high, low, close] = values.slice(1, 5).map(value => value.trim() ? Number(value) : NaN);
-    const volume = values[5]!.trim() ? Number(values[5]) : 0;
-    if (!values[5]!.trim()) missingVolumeAt.push(time);
-    bars.push({ time, open: open!, high: high!, low: low!, close: close!, volume });
+    const volumeUnknown = !values[5]!.trim();
+    const volume = volumeUnknown ? 0 : Number(values[5]);
+    if (volumeUnknown) missingVolumeAt.push(time);
+    const noTrade = /\.TW(?:O)?$/.test(symbol) && !volumeUnknown && volume === 0
+      && open === high && high === low && low === close;
+    bars.push({ time, open: open!, high: high!, low: low!, close: close!, volume,
+      ...(noTrade ? { noTrade: true } : {}), ...(volumeUnknown ? { volumeUnknown: true } : {}) });
   }
   return usableBarResult({ bars, missingVolumeAt, source: ARCHIVE_SOURCE, session: 'regular', delayed: true,
     adjusted: true, priceBasis: 'split-adjusted', dataState: 'delayed', market: getMarketProfile(symbol) }, symbol, '1D');
@@ -240,7 +244,7 @@ export class KlineArchive {
         if (hash !== sha) throw new ArchiveYearHashError('封存年度檔 SHA-256 不符');
         return { ...parseArchiveCsv(text, symbol, year), asOf: this.now() / 1000 };
       };
-      const provider = { id: 'kline-archive-year', cacheVersion: `${entry.market === 'global' ? 'world-index-date-v1' : 'market-closure-source-v2'}:${year}:${version}`, supportedTimeframes: ['1D'] as const,
+      const provider = { id: 'kline-archive-year', cacheVersion: `${entry.market === 'global' ? 'world-index-date-v1' : 'archive-volume-receipt-v3'}:${year}:${version}`, supportedTimeframes: ['1D'] as const,
         getBars: load, getQuote: async (): Promise<Quote> => { throw new Error('Archive year has no quote endpoint'); } };
       if (this.options.cache === false) pending = load();
       else {

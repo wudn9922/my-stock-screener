@@ -24,6 +24,16 @@ describe('completed daily stock volatility', () => {
     });
     expect(stockVolatility(flat().map((bar) => ({ ...bar, high: 100, low: 100 })))).toMatchObject({ atr: 0, atrPercent: 0, intradayRangePercent: 0 });
   });
+  it('skips flagged archival no-trade bars, including trailing ones, without guessing from zero', () => {
+    const bars = flat(23);
+    bars[10] = { ...bars[10]!, high: 100, low: 100, volume: 0, noTrade: true };
+    bars[22] = { ...bars[22]!, high: 100, low: 100, volume: 0, noTrade: true };
+    const expected = stockVolatility(bars.filter(bar => !bar.noTrade));
+    expect(stockVolatility(bars)).toEqual(expected);
+    expect(expected?.time).toBe(bars[21]!.time);
+    const unknown = bars.map(bar => ({ ...bar, noTrade: undefined }));
+    expect(stockVolatility(unknown)?.atr).not.toBe(expected?.atr);
+  });
   it('includes overnight gaps in ATR, excludes them from intraday range and uses daily close as denominator', () => {
     const bars = flat(22);
     bars[21] = { ...bars[21], open: 110, high: 112, low: 108, close: 110 };
