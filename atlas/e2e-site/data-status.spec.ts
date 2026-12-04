@@ -173,3 +173,64 @@ test("missing, malformed and offline status files keep settings usable and suppo
       : page.getByRole("region", { name: "顯示與App", exact: true }),
   ).toBeVisible();
 });
+
+
+test("chip status rows show independent dates, retained data and weekly age; old snapshots do not imply fresh sources", async ({ page }) => {
+  await mockSite(page);
+  const requested: string[] = [];
+  page.on("request", request => requested.push(request.url()));
+  const chips = [
+    { id: "chips-twse", name: "台股籌碼 TWSE（上市外資）", market: "TW", status: "ok",
+      dataDate: "2026-10-28", generatedAt: null, expectedDate: "2026-10-28", lagTradingDays: 0, reason: "已達正常更新範圍" },
+    { id: "chips-tpex", name: "台股籌碼 TPEx（上櫃外資）", market: "TW", status: "stale",
+      dataDate: "2026-10-27", generatedAt: null, expectedDate: "2026-10-28", lagTradingDays: 1, reason: "來源本次更新失敗，沿用舊資料" },
+    { id: "chips-tdcc", name: "台股籌碼 TDCC（集保股東）", market: "TW", status: "ok",
+      dataDate: "2026-10-23", generatedAt: null, expectedDate: null, lagTradingDays: null, ageCalendarDays: 5, reason: "每週更新" },
+  ];
+  let legacy = false;
+  await page.route("**/report/data-status.json", route => route.fulfill({
+    json: {
+      ...payload,
+      sources: legacy ? chips.map(row => ({
+        ...row, status: "missing", dataDate: null, generatedAt: null, lagTradingDays: null,
+        ...(row.id === "chips-tdcc" ? { ageCalendarDays: null } : {}),
+        reason: "無法判定：舊版籌碼快照未提供各來源日期及狀態；不能以整包 generatedAt 推定已更新。",
+      })) : chips,
+    },
+  }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const panel = page.getByRole("region", { name: "資料狀態", exact: true });
+  const tw = panel.getByRole("region", { name: "台股資料狀態" });
+  const item = (name: string) => tw.locator(".data-status-source").filter({ has: page.getByText(name, { exact: true }) });
+  for (const [name, day, status] of [
+    ["台股籌碼 TWSE（上市外資）", "2026-10-28", "正常"],
+    ["台股籌碼 TPEx（上櫃外資）", "2026-10-27", "過期"],
+    ["台股籌碼 TDCC（集保股東）", "2026-10-23", "正常"],
+  ]) {
+    const row = item(name!);
+    await expect(row.locator(".data-status-badge")).toHaveText(status!);
+    await expect(row.locator(".data-status-dates")).toContainText("資料日 " + day);
+    await expect(row.locator(".data-status-dates")).toContainText("更新 未提供");
+  }
+  await expect(panel.getByRole("heading", { level: 2 })).toHaveText("0 項延遲・1 項過期・0 項缺少");
+  const tpex = item(chips[1]!.name);
+  await tpex.locator("summary").click();
+  await expect(tpex).toContainText("沿用舊資料");
+  const tdcc = item(chips[2]!.name);
+  await tdcc.locator("summary").click();
+  await expect(tdcc.getByText("每週更新 · 距資料日 5 個日曆日", { exact: true })).toBeVisible();
+  await expect(tdcc.getByText(/落後.*個交易日/)).toHaveCount(0);
+
+  legacy = true;
+  await panel.getByRole("button", { name: "重新載入狀態" }).click();
+  await expect(panel.getByRole("heading", { level: 2 })).toHaveText("0 項延遲・0 項過期・3 項缺少");
+  await expect(tw.locator(".data-status-badge").filter({ hasText: /^缺少$/ })).toHaveCount(3);
+  for (const chip of chips) {
+    const row = item(chip.name);
+    await expect(row.locator(".data-status-dates")).toContainText("資料日 未提供");
+    await row.locator("summary").click();
+    await expect(row.getByText(/舊版籌碼快照未提供各來源日期及狀態/)).toBeVisible();
+  }
+  expect(requested.some(url => /\/report\/tw-chips\.json/.test(url))).toBe(false);
+});

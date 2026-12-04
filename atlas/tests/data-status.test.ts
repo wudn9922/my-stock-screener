@@ -73,11 +73,35 @@ describe("data status contract", () => {
     });
     expect(workflowLabel(parsed.data.workflows[0])).toBe("失敗");
   });
+  it("reads independent chip source dates and weekly calendar age without requiring new fields in old reports", () => {
+    const chips = [
+      { ...source("chips-twse", "TW", "ok"), dataDate: "2026-10-28", lagTradingDays: 0 },
+      { ...source("chips-tpex", "TW", "stale"), dataDate: "2026-10-27", lagTradingDays: 1 },
+      { ...source("chips-tdcc", "TW", "ok"), dataDate: "2026-10-23", expectedDate: null, ageCalendarDays: 5 },
+    ];
+    const parsed = parseDataStatus({ ...statusFixture, sources: chips });
+    expect(parsed.status).toBe("ok");
+    if (parsed.status !== "ok") return;
+    expect(parsed.data.sources.map(row => [row.id, row.dataDate, row.status, row.generatedAt])).toEqual([
+      ["chips-twse", "2026-10-28", "ok", null],
+      ["chips-tpex", "2026-10-27", "stale", null],
+      ["chips-tdcc", "2026-10-23", "ok", null],
+    ]);
+    expect(parsed.data.sources[2]).toMatchObject({ ageCalendarDays: 5, lagTradingDays: null, expectedDate: null });
+    expect(statusSummary(parsed.data.sources)).toEqual({ ok: 2, late: 0, stale: 1, missing: 0 });
+    const legacy = parseDataStatus({ ...statusFixture, sources: [source("chips", "TW", "ok")] });
+    expect(legacy.status).toBe("ok");
+    if (legacy.status === "ok") {
+      expect(legacy.data.sources).toHaveLength(1);
+      expect(legacy.data.sources[0].ageCalendarDays).toBeUndefined();
+    }
+  });
   it("rejects malformed dates, duplicate ids, unsafe links and unknown state", () => {
     for (const patch of [
       { status: "good" },
       { dataDate: "2026-02-30" },
       { lagTradingDays: -1 },
+      { ageCalendarDays: -1 },
     ]) {
       expect(
         parseDataStatus({

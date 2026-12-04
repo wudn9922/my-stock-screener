@@ -33,6 +33,8 @@ class Source:
     publish_minutes: int = 120
     generated_field: str = "generatedAt"
     counts_field: str = ""
+    source_status_field: str = ""
+    weekly_calendar_age: bool = False
 
 
 # The daily report and full-market universe publish around 23:20-23:40 Taipei (15:20-15:40Z):
@@ -40,6 +42,13 @@ class Source:
 # ~20h after its close. Grace covers that schedule with slack, so normal timing is not "late".
 TW_PIPELINE_MINUTES = 12 * 60
 US_PIPELINE_MINUTES = 22 * 60
+# Chips runs at 19:41 Taipei with a 45-minute job budget. Allow until
+# 21:30 (eight hours after the ordinary close) for the daily sources.
+CHIPS_PIPELINE_MINUTES = 8 * 60
+# TDCC publishes a weekly observation, not a daily trading session.
+# Match the chips view's existing >10-calendar-day stale threshold.
+TDCC_NORMAL_AGE_DAYS = 7
+TDCC_STALE_AGE_DAYS = 11
 
 # All cadence, date selectors, publication grace and thresholds live in this table.
 # Quarterly entries monitor refresh coverage, NOT whether a new fiscal quarter is due.
@@ -54,7 +63,12 @@ SOURCES = (
     Source("themes-us", "美股題材", "US", "themes.json", "asOf", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
     Source("themes-tw", "台股題材", "TW", "themes-tw.json", "asOf", publish_minutes=TW_PIPELINE_MINUTES),
     Source("rates", "利率（FRED）", "全球", "rates.json", "asOf", 3, 6, calendar="XNYS", publish_minutes=360),
-    Source("chips", "台股籌碼", "TW", "tw-chips.json", "generatedAt", 5, 10, "weekly"),
+    Source("chips-twse", "台股籌碼 TWSE（上市外資）", "TW", "tw-chips.json", "sources.twse.asOf",
+           publish_minutes=CHIPS_PIPELINE_MINUTES, generated_field="", source_status_field="sources.twse.status"),
+    Source("chips-tpex", "台股籌碼 TPEx（上櫃外資）", "TW", "tw-chips.json", "sources.tpex.asOf",
+           publish_minutes=CHIPS_PIPELINE_MINUTES, generated_field="", source_status_field="sources.tpex.status"),
+    Source("chips-tdcc", "台股籌碼 TDCC（集保股東）", "TW", "tw-chips.json", "sources.tdcc.asOf",
+           kind="weekly", generated_field="", source_status_field="sources.tdcc.status", weekly_calendar_age=True),
     Source("growth", "成長財務彙整", "無", "growth.json", "generatedAt", 1, 3),
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
@@ -134,29 +148,62 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
               "calendar": source.calendar, "publishGraceMinutes": source.publish_minutes,
               "dataDate": None, "generatedAt": None, "expectedDate": None,
               "lagTradingDays": None, "status": "missing", "reason": ""}
+    if source.weekly_calendar_age:
+        # Never represent a weekly source's age as trading-day lag.
+        result.pop("normalDelayTradingDays")
+        result.pop("staleAfterTradingDays")
+        result.update(ageCalendarDays=None, normalAgeCalendarDays=TDCC_NORMAL_AGE_DAYS,
+                      staleAfterCalendarDays=TDCC_STALE_AGE_DAYS)
     try:
-        result["expectedDate"] = expected_date(source, now)
+        if not source.weekly_calendar_age:
+            result["expectedDate"] = expected_date(source, now)
         if error:
             raise ValueError(error)
         if not isinstance(document, dict):
             raise ValueError("資料不是 JSON 物件")
         # Date-only fields are source session labels. Timestamp-only sources use
         # their exchange timezone; a fresh collection is not a new fiscal period.
+        if source.source_status_field and "sources" not in document:
+            raise ValueError("舊版籌碼快照未提供各來源日期及狀態；不能以整包 generatedAt 推定已更新")
         value = select(document, source.date_field)
+        if source.source_status_field and (not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
+            raise ValueError("籌碼來源 asOf 必須是有效的 ISO 日期")
         timestamp = parsed_time(value)
         day = timestamp.date().isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else timestamp.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
+        today = now.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
         result["dataDate"] = day
-        if day > now.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat():
+        if day > today:
+            if source.source_status_field:
+                result["dataDate"] = None
             raise ValueError("來源日期在未來，無法判定更新狀態")
-        generated = archive_generated if source.path == "@archive" else select(document, source.generated_field)
+        generated = archive_generated if source.path == "@archive" else select(document, source.generated_field) if source.generated_field else None
         # A fetch date has no time-of-day; don't invent midnight UTC / 08:00 TW.
         if generated:
             generated_time = parsed_time(generated)
             result["generatedAt"] = generated if re.fullmatch(r"\d{4}-\d{2}-\d{2}", generated) else generated_time.isoformat()
-        lag = lag_days(source, day, result["expectedDate"])
-        result["lagTradingDays"] = lag
-        result["status"] = "ok" if lag <= source.normal_delay else "stale" if lag >= source.stale_after else "late"
-        result["reason"] = ("已達正常更新範圍" if result["status"] == "ok" else f"落後 {lag} 個交易日") + f"；正常容許 {source.normal_delay} 個交易日。"
+        if source.weekly_calendar_age:
+            age = (date.fromisoformat(today) - date.fromisoformat(day)).days
+            result["ageCalendarDays"] = age
+            result["status"] = "ok" if age <= TDCC_NORMAL_AGE_DAYS else "stale" if age >= TDCC_STALE_AGE_DAYS else "late"
+            result["reason"] = f"每週更新；距有效資料日 {age} 個日曆日，正常容許 {TDCC_NORMAL_AGE_DAYS} 天，超過 10 天為過期。"
+        else:
+            lag = lag_days(source, day, result["expectedDate"])
+            result["lagTradingDays"] = lag
+            result["status"] = "ok" if lag <= source.normal_delay else "stale" if lag >= source.stale_after else "late"
+            result["reason"] = ("已達正常更新範圍" if result["status"] == "ok" else f"落後 {lag} 個交易日") + f"；正常容許 {source.normal_delay} 個交易日。"
+        if source.source_status_field:
+            # The producer may have retained old data after this source failed,
+            # even if a different source advanced the enclosing file timestamp.
+            upstream = select(document, source.source_status_field)
+            if upstream == "stale":
+                result["status"] = "stale"
+                result["reason"] = "來源本次更新失敗，沿用舊資料；" + result["reason"]
+            elif upstream == "unavailable":
+                result["status"] = "missing"
+                result["reason"] = "來源暫時無法取得；" + result["reason"]
+            elif upstream != "ok":
+                raise ValueError("籌碼來源未提供可辨識的更新狀態")
+            result["reason"] += "依各來源有效資料日判定，整包快照時間不代表該來源更新時間。"
         if source.id in ("breakouts-tw", "breakouts-us"):
             result["reason"] += "每週更新一次（週六），平日沿用上次有效報表。"
         if source.kind == "quarterly":

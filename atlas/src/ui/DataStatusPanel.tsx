@@ -97,10 +97,14 @@ export function DataStatusPanel() {
                     </summary>
                     <div className="data-status-reason">
                       <p>{source.reason}</p>
-                      <p>
-                        應更新至 {source.expectedDate ?? "無法判定"} · 落後{" "}
-                        {source.lagTradingDays ?? "未知"} 個交易日
-                      </p>
+                      {source.ageCalendarDays !== undefined ? (
+                        <p>每週更新 · 距資料日 {source.ageCalendarDays ?? "未知"} 個日曆日</p>
+                      ) : (
+                        <p>
+                          應更新至 {source.expectedDate ?? "無法判定"} · 落後{" "}
+                          {source.lagTradingDays ?? "未知"} 個交易日
+                        </p>
+                      )}
                     </div>
                   </details>
                 </li>
@@ -134,7 +138,7 @@ export function DataStatusPanel() {
         )}
       </section>
       <HelpDisclosure label="狀態判定說明">
-        依交易所日曆、收盤後發布寬限及各來源正常延遲判定，週末與休市不計落後。季度財報顯示擷取日期，不代表財報季度。這是檢查時間當下的快照；重新載入不會觸發資料收集。
+        日更來源依交易所日曆、收盤後發布寬限及各來源正常延遲判定，週末與休市不計落後。TDCC 為週更，以有效資料日的日曆天數判定，不比較日更交易日；籌碼整包快照時間不代表各來源更新時間。季度財報顯示擷取日期，不代表財報季度。這是檢查時間當下的快照；重新載入不會觸發資料收集。
       </HelpDisclosure>
     </section>
   );

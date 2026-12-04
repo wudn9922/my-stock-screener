@@ -102,6 +102,75 @@ class DataStatusTests(unittest.TestCase):
             self.assertEqual(report["summary"]["missing"], len(SOURCES))
             self.assertIn("latest.json", report["sources"][0]["reason"])
 
+    def test_chips_partial_refresh_uses_each_source_not_bundle_timestamp(self):
+        at = now("2026-10-28T14:00:00Z")  # Taiwan 22:00, after the chips run window
+        doc = {"generatedAt": at.isoformat(), "sources": {
+            "twse": {"asOf": "2026-10-28", "status": "ok"},
+            "tpex": {"asOf": "2026-10-27", "status": "stale"},
+            "tdcc": {"asOf": "2026-10-23", "status": "ok"},
+        }}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "docs/report"
+            path.mkdir(parents=True)
+            body = json.dumps(doc)
+            (path / "tw-chips.json").write_text(body)
+            report = build(folder, at)
+            rows = {row["id"]: row for row in report["sources"] if row["path"] == "tw-chips.json"}
+            self.assertEqual(set(rows), {"chips-twse", "chips-tpex", "chips-tdcc"})
+            twse, tpex, tdcc = (rows[f"chips-{key}"] for key in ("twse", "tpex", "tdcc"))
+            self.assertEqual((twse["status"], twse["dataDate"], twse["lagTradingDays"]), ("ok", "2026-10-28", 0))
+            self.assertEqual((tpex["status"], tpex["dataDate"], tpex["lagTradingDays"]), ("stale", "2026-10-27", 1))
+            self.assertIn("沿用舊資料", tpex["reason"])
+            self.assertEqual((tdcc["status"], tdcc["dataDate"], tdcc["ageCalendarDays"]), ("ok", "2026-10-23", 5))
+            self.assertIsNone(tdcc["expectedDate"])
+            self.assertIsNone(tdcc["lagTradingDays"])
+            self.assertTrue(all(row["generatedAt"] is None for row in rows.values()))
+            self.assertEqual((path / "tw-chips.json").read_text(), body)
+            self.assertEqual(sum(report["summary"].values()), len(SOURCES))
+            self.assertEqual(report["summary"]["ok"], 2)
+
+    def test_chips_source_status_and_cadence_boundaries(self):
+        chips = {s.id: s for s in SOURCES if s.path == "tw-chips.json"}
+        at = now("2026-10-28T14:00:00Z")
+        def row(key, day, status, stamp=at):
+            return evaluate(chips[f"chips-{key}"], {"generatedAt": stamp.isoformat(), "sources": {
+                key: {"asOf": day, "status": status}
+            }}, stamp)
+        # An upstream OK is not proof that its data date advanced; errors never become OK.
+        self.assertEqual(row("tpex", "2026-10-27", "ok")["status"], "late")
+        self.assertEqual(row("twse", "2026-10-28", "stale")["status"], "stale")
+        self.assertEqual(row("twse", "2026-10-28", "unavailable")["status"], "missing")
+        self.assertEqual(row("twse", "2026-10-28", "unknown")["status"], "missing")
+        self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T10:35:00Z"))["status"], "ok")
+        self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T13:29:00Z"))["status"], "ok")
+        self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T13:30:00Z"))["status"], "late")
+        for age, day, status in [(7, "2026-10-21", "ok"), (8, "2026-10-20", "late"),
+                                 (10, "2026-10-18", "late"), (11, "2026-10-17", "stale")]:
+            weekly = row("tdcc", day, "ok")
+            self.assertEqual((weekly["ageCalendarDays"], weekly["status"]), (age, status))
+            self.assertIsNone(weekly["lagTradingDays"])
+            self.assertIsNone(weekly["expectedDate"])
+        self.assertEqual(row("tdcc", "2026-10-23", "stale")["status"], "stale")
+        self.assertEqual(row("tdcc", "2026-10-23", "unavailable")["status"], "missing")
+        for day in (None, "2026-02-30", "2026-10-29", "2026-10-28T10:00:00Z"):
+            self.assertEqual(row("twse", day, "ok")["status"], "missing")
+
+    def test_chips_legacy_or_partial_metadata_never_fabricates_freshness(self):
+        at = now("2026-10-28T14:00:00Z")
+        chips = [s for s in SOURCES if s.path == "tw-chips.json"]
+        legacy = {"generatedAt": at.isoformat(), "stocks": {"2330.TW": {"foreign": {"asOf": "2026-10-28"}}}}
+        for source in chips:
+            row = evaluate(source, legacy, at)
+            self.assertEqual((row["status"], row["dataDate"], row["generatedAt"]), ("missing", None, None))
+            self.assertIn("舊版籌碼快照", row["reason"])
+        partial = dict(legacy, sources={"twse": {"asOf": "2026-10-28", "status": "ok"}})
+        for source in chips:
+            row = evaluate(source, partial, at)
+            self.assertEqual(row["status"], "ok" if source.id == "chips-twse" else "missing")
+        no_status = dict(legacy, sources={"twse": {"asOf": "2026-10-28"}})
+        twse = evaluate(chips[0], no_status, at)
+        self.assertEqual((twse["status"], twse["dataDate"]), ("missing", "2026-10-28"))
+
     def test_real_shapes_and_conservative_fetch_coverage(self):
         at = now("2026-10-28T12:00:00Z")
         docs = {
