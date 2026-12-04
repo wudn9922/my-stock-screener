@@ -53,7 +53,7 @@ def seed_selected(archive_dir, cache_dir, selected, state, now):
         if uc.is_complete(state['symbols'].get(symbol)) and not old.empty:
             continue
         rows = archive.latest_rows(archive_dir, symbol, uc.KEEP_BARS)
-        rows = [r for r in rows if uc.session_done(r[0], 'TW' if archive.market_of(symbol) == 'tw' else 'US', now)]
+        rows = [r for r in rows if uc.session_done(r[0], instruments.session_market(symbol), now)]
         if not rows: continue
         frame = uc.frame_from_rows(rows)
         frame = uc.write_bars(path, frame, now=now, exclude_dates=closed.get(archive.market_of(symbol),()))
@@ -89,8 +89,10 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
         if not selected: return {**counts, 'warnings': warnings}
         # ^TWII Yahoo v7 quote may report zero even while historical v8 chart has
         # valid daily shares. Never let a v7 index quote manufacture an archive 0.
-        yahoo_symbols = sorted(s for s in selected if s not in ('^TWOII', '^TWII'))
-        yahoo_ready = not (yahoo_symbols or '^TWII' in selected) or job.connect_yahoo()
+        # Shanghai also uses only verified v8 chart candles; a stock-shaped
+        # batch quote is insufficient to establish its exact instrument and session.
+        yahoo_symbols = sorted(s for s in selected if s not in ('^TWOII', '^TWII', instruments.SHANGHAI_INDEX))
+        yahoo_ready = not any(s != '^TWOII' for s in selected) or job.connect_yahoo()
         if not yahoo_ready: warnings.append('Yahoo unavailable; keep accepted cache and archive')
         quotes = job.quote_bars(yahoo_symbols, 'Archive ETFs/indices') if yahoo_symbols and yahoo_ready else {}
         ordered = sorted(selected, key=lambda s: (state['symbols'].get(s, {}).get('lastAttemptAt', ''), s))
@@ -101,8 +103,9 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
             entry['lastAttemptAt'] = now.isoformat()
             path = uc.bars_path(str(cache_dir), symbol)
             old = uc.read_bars(path)
-            market = 'TW' if archive.market_of(symbol) == 'tw' else 'US'
-            bar = None if symbol == '^TWII' else quotes.get(symbol)
+            market = instruments.session_market(symbol)
+            bar = quotes.get(symbol)
+            initial_shanghai = market == 'CN' and old.empty
             try:
                 if symbol != '^TWOII' and not yahoo_ready:
                     counts['failed'] += 1
@@ -131,7 +134,9 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                     frame = uc.merge_incremental(old, fresh) if not old.empty else fresh
                 if frame.empty:
                     raise ValueError('no data from source: no valid completed sessions')
-                frame = uc.write_bars(path, frame, now=now, exclude_dates=job.closed_dates(market))
+                if initial_shanghai and not instruments.has_shanghai_seed_history(frame.index, now):
+                    raise ValueError('Shanghai initial history does not cover the 1Y and YTD references')
+                frame = uc.write_bars(path, frame, now=now, exclude_dates=() if market == 'CN' else job.closed_dates(market))
                 uc.record_frame(state, symbol, frame, now.date().isoformat(), full=not uc.is_complete(entry), verified=True)
                 counts['appended'] += 1
             except Exception as exc:

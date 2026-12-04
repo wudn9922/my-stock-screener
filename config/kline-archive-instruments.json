@@ -17,6 +17,7 @@
     {"symbol":"^FTSE","name":"英國富時100","bucket":"global","currency":"GBP","timezone":"Europe/London"},
     {"symbol":"^GSPTSE","name":"加拿大TSX","bucket":"global","currency":"CAD","timezone":"America/Toronto"},
     {"symbol":"^HSI","name":"香港恆生","bucket":"global","currency":"HKD","timezone":"Asia/Hong_Kong"},
+    {"symbol":"000001.SS","name":"上證綜合指數","bucket":"global","currency":"CNY","timezone":"Asia/Shanghai"},
     {"symbol":"^BSESN","name":"印度SENSEX","bucket":"global","currency":"INR","timezone":"Asia/Kolkata"},
     {"symbol":"^AXJO","name":"澳洲ASX200","bucket":"global","currency":"AUD","timezone":"Australia/Sydney"},
     {"symbol":"^BVSP","name":"巴西Bovespa","bucket":"global","currency":"BRL","timezone":"America/Sao_Paulo"}
