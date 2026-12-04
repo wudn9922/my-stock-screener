@@ -1,6 +1,7 @@
 import { test, expect } from '../e2e-support/test';
 import { createServer, get, request } from 'node:http';
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
+import { mockMissingTaiwanArchiveIndex, optionalTaiwanArchiveIndex } from './financials-fixture';
 
 // .invalid is reserved and cannot resolve. The proxy also never resolves it.
 const host = 'atlas-unmocked.invalid';
@@ -108,5 +109,49 @@ test('refused TLS speculation is attributed only to fulfilled, exact HTTPS fixtu
   } finally {
     await context.close();
     await boundary.close();
+  }
+});
+
+
+test('financials archive fixture stays on loopback without masking any other external request', async ({ browser }) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>');
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Loopback fixture has no port');
+  const origin = `http://127.0.0.1:${address.port}`;
+  const boundary = await networkBoundary();
+  const context = await browser.newContext({ proxy: boundary.proxy, serviceWorkers: 'block' });
+  try {
+    await boundary.register(context);
+    const page = await context.newPage();
+    await mockMissingTaiwanArchiveIndex(page);
+    await page.goto(origin);
+    const result = await page.evaluate(async (endpoint) => {
+      const response = await fetch(new Request(endpoint));
+      return { status: response.status, origin: new URL(response.url).origin, fixture: response.headers.get('x-atlas-test-fixture') };
+    }, optionalTaiwanArchiveIndex);
+    expect(result).toEqual({ status: 404, origin, fixture: 'archive-unavailable' });
+    const aborted = await page.evaluate(async (endpoint) => {
+      try { await fetch(endpoint, { signal: AbortSignal.abort() }); }
+      catch (error) { return (error as Error).name; }
+      return null;
+    }, optionalTaiwanArchiveIndex);
+    expect(aborted).toBe('AbortError');
+    expect(() => boundary.assertClean()).not.toThrow();
+
+    const otherIndex = optionalTaiwanArchiveIndex.replace('2330.TW', '6488.TWO');
+    await expect(page.evaluate(endpoint => fetch(endpoint).then(() => undefined), otherIndex)).rejects.toThrow();
+    await expect(page.evaluate(endpoint => fetch(endpoint, { method: 'POST' }).then(() => undefined), optionalTaiwanArchiveIndex)).rejects.toThrow();
+    expect(() => boundary.assertClean()).toThrow('raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/index/tw/6488.TWO.json (1)');
+    expect(() => boundary.assertClean()).toThrow('raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/index/tw/2330.TW.json (1)');
+  } finally {
+    await context.close();
+    await boundary.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });

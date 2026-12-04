@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { mockSite, yahooChart } from './mocks';
+import { mockMissingTaiwanArchiveIndex } from './financials-fixture';
 
 /** Synthetic financials files (made-up numbers in the builder's format), keyed by file name. */
 const fixtures: Record<string, string> = Object.fromEntries(
@@ -69,6 +70,7 @@ async function mockFinancials(
   trackedFiles: Record<string, string> = {},
 ) {
   await mockSite(page);
+  await mockMissingTaiwanArchiveIndex(page);
   await page.route('**/my-stock-screener/report/financials/*.json', (route) => {
     const key = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop()!.replace(/\.json$/, ''));
     if (overrides[key] === 'garbled') return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>x</title>' });
@@ -397,16 +399,8 @@ test('Taiwan financials retain the quarterly controls and do not show a Futu lin
   await expect(page.getByRole('link', { name: '在富途 App 開啟' })).toHaveCount(0);
 });
 
-test('Taiwan statement table choices have shareable URLs and survive reloads and a new session', async ({ page, isolatedContext, networkGuard }) => {
-  const mockStatements = async (target: Page) => {
-    await mockFinancials(target);
-    // This test uses retained financials, not the optional K-line archive.
-    await networkGuard.registerHttpsFixture(target, 'https://raw.githubusercontent.com',
-      (url) => url.pathname === '/wudn9922/my-stock-screener/kline-archive/index/tw/2330.TW.json' && !url.search,
-      () => ({ status: 404 }),
-    );
-  };
-  await mockStatements(page);
+test('Taiwan statement table choices have shareable URLs and survive reloads and a new session', async ({ page, isolatedContext }) => {
+  await mockFinancials(page);
   await page.goto('./?page=financials&symbol=2330.TW&p=q&view=table');
   const statements = page.getByRole('group', { name: '報表' });
   await expect(statements.getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -422,7 +416,7 @@ test('Taiwan statement table choices have shareable URLs and survive reloads and
   const sharedUrl = page.url();
   const freshContext = await isolatedContext();
   const freshPage = await freshContext.newPage();
-  await mockStatements(freshPage);
+  await mockFinancials(freshPage);
   await freshPage.goto(sharedUrl);
   await expect(freshPage.getByRole('group', { name: '報表' }).getByRole('button', { name: '現金流', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(freshPage.getByRole('region', { name: '現金流數字表，可左右捲動' })).toBeVisible();
