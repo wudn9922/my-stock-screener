@@ -17,18 +17,22 @@ def parse_quote_time(value):
         return None
 
 
+def quote_date(dt, market):
+    """A trade timestamp is an instant, even when it happens to be UTC midnight."""
+    return dt.astimezone(ZoneInfo("America/New_York" if market == "US" else "Asia/Taipei")).date()
+
+
 def bar_date(dt, market, timeframe):
     utc = dt.astimezone(timezone.utc)
     if market == "US":
         # Accept legacy UTC-midnight day anchors; current US bars use New York.
         if timeframe != "1D" or not any((utc.hour, utc.minute, utc.second, utc.microsecond)):
             return utc.date()
-        return dt.astimezone(ZoneInfo("America/New_York")).date()
-    return dt.astimezone(ZoneInfo("Asia/Taipei")).date()
+    return quote_date(dt, market)
 
 
 def period_index(dt, market, timeframe, *, anchor=False):
-    day = bar_date(dt, market, timeframe)
+    day = bar_date(dt, market, timeframe) if anchor else quote_date(dt, market)
     zone = ZoneInfo("Asia/Taipei") if market == "TW" else timezone.utc
     if timeframe == "1M":
         index = day.year * 12 + day.month - 1
@@ -78,7 +82,8 @@ def project_trend(geometry, market, timeframe, quoted_at):
             current = period_index(quote, market, timeframe)
         else:
             first = bar_date(a, market, "1D")
-            last = max(bar_date(b, market, "1D"), bar_date(quote, market, "1D"))
+            session_day = quote_date(quote, market)
+            last = max(bar_date(b, market, "1D"), session_day)
             # Bound intraday allocations; daily is still bounded by the
             # already configured exchange calendar.
             if timeframe != "1D" and (last - first).days > 366:
@@ -95,9 +100,13 @@ def project_trend(geometry, market, timeframe, quoted_at):
                 return i + (stamp - bars[i]) / (bars[i + 1] - bars[i])
 
             start, end = anchor_position(t0), anchor_position(t1)
-            current = bisect_right(bars, quote.timestamp()) - 1
+            # Legacy daily bars are date keys, not midnight market sessions.
+            # A US post-market trade at 19:00 ET can be on the next UTC day.
+            query = (datetime.combine(session_day, datetime.min.time(), timezone.utc).timestamp()
+                     if utc_daily else quote.timestamp())
+            current = bisect_right(bars, query) - 1
             if current < 0 or bar_date(datetime.fromtimestamp(bars[current], timezone.utc),
-                                      market, "1D") != bar_date(quote, market, "1D"):
+                                      market, "1D") != session_day:
                 return None
             if timeframe != "1D" and (
                 quote.timestamp() - bars[current] >= INTERVALS[timeframe]
