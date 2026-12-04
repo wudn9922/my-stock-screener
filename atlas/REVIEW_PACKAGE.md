@@ -1,3 +1,6 @@
+## 資料狀態顯示台股封存健康
+監控分割候選、壞片段、缺檔及無成交比例，未知不當成零。
+
 ## WebKit chart fixtures
 Use loopback for two named test fixtures; keep external-request enforcement and all product assertions.
 
