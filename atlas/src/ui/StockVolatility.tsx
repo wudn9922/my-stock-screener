@@ -37,7 +37,7 @@ export function StockVolatility({ symbol, provider, reloadToken, tabStyle = fals
         ? '日線不足或資料無效（至少需 21 根完整日線）'
         : `日線至 ${date}${result.cacheStatus === 'stale' ? ' · 離線舊快取' : ''}`;
   const atrFormula =
-    'ATR(20)%＝Wilder ATR(20) ÷ 同日收盤價 × 100；TR＝max(最高−最低、|最高−前收|、|最低−前收|)。前 20 個 TR 取平均後，每日以 (前 ATR×19＋當日 TR)÷20 更新。';
+    'ATR(20)%＝Wilder ATR(20) ÷ 同日收盤價 × 100；TR＝max(最高−最低、|最高−前收|、|最低−前收|)。前 20 個 TR 取平均後，每日以 (前 ATR×19＋當日 TR)÷20 更新。封存台股中已辨識為無成交的平盤 K 線不列入。';
   const rangeFormula = '20 日平均日內振幅＝最近 20 根完整日線的 (最高−最低) ÷ 前一交易日收盤價 × 100，再取平均；不含隔夜跳空。';
   return (
     <div className="ws-volatility" data-testid="stock-volatility" aria-label={`${symbol} 日線波動`} aria-busy={!current}>
