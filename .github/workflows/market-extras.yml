@@ -12,8 +12,17 @@ concurrency:
   group: market-extras
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: market-extras.yml
   refresh:
-    if: vars.GENERATED_BRANCH_MODE == '1'
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (vars.GENERATED_BRANCH_MODE == '1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -36,10 +45,14 @@ jobs:
         if: steps.session.outputs.is_session == 'true'
         run: python scripts/build_market_extras.py
       - name: Publish only new display snapshots
+        id: publish_quotes
         if: steps.session.outputs.is_session == 'true'
         run: python scripts/generated_branch.py publish marketExtras
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.publish_quotes.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
-    needs: ["refresh"]
+    needs: ["delivery-slot", "refresh"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

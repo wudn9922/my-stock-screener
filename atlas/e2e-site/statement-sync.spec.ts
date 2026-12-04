@@ -10,9 +10,11 @@ async function ownerSite(page: Page, applyResult: Record<string, unknown>, optio
   linkResults?: Record<string, unknown>[];
   manualApplyResult?: Record<string, unknown>;
   manualApplyFailures?: number;
+  reflectManualSettlement?: boolean;
 } = {}) {
   let linkFailures = options.linkFailures ?? 0;
   let manualApplyFailures = options.manualApplyFailures ?? 0;
+  let currentMessageStatus = options.messageStatus ?? String(applyResult.status);
   let linkIndex = 0;
   await mockSite(page);
   await installLineAccount(page, OWNER_USER_ID);
@@ -48,11 +50,13 @@ async function ownerSite(page: Page, applyResult: Record<string, unknown>, optio
         manualApplyFailures -= 1;
         return route.fulfill({ status: 503, json: { ok: false, error: '測試用套用失敗' } });
       }
-      return route.fulfill({ json: { ok: true, data: options.manualApplyResult ?? applyResult } });
+      const result = options.manualApplyResult ?? applyResult;
+      if (options.reflectManualSettlement && result.status === 'ok') currentMessageStatus = 'ok';
+      return route.fulfill({ json: { ok: true, data: result } });
     }
     if (body.action === 'holdings.statement.status')
       return route.fulfill({ json: { ok: true, data: { links, unlinkedPending: 0, messages: [
-        { broker: 'cathay', receivedAt: '2026-11-19T12:00:00Z', reportDate: '2026-11-19', status: options.messageStatus ?? String(applyResult.status), trades: 2, processedAt: '2026-11-19T12:01:00Z' },
+        { broker: 'cathay', receivedAt: '2026-11-19T12:00:00Z', reportDate: '2026-11-19', status: currentMessageStatus, trades: 2, processedAt: '2026-11-19T12:01:00Z' },
         { broker: null, receivedAt: '2026-11-20T12:00:00Z', reportDate: null, status: 'password', trades: 0, processedAt: '2026-11-20T12:01:00Z' },
       ] } } });
     return route.fulfill({ json: { ok: true, data: String(body.action).startsWith('holdings.') ? doc : [] } });
@@ -90,6 +94,33 @@ test('owner creates a Cathay US account linked to e-mail statements and sees its
     await panel.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath('statement-sync-390.png') });
   }
+});
+
+test('recent statements show refreshed applied metadata and distinguish explicit skips', async ({ page }) => {
+  const { form, panel } = await ownerSite(page, { status: 'oversell', symbol: 'UHS' }, {
+    manualApplyResult: { status: 'ok', applied: 2 }, reflectManualSettlement: true,
+  });
+  await form.getByRole('textbox', { name: '帳戶名稱' }).fill('國泰美股');
+  await form.getByRole('button', { name: '建立並連結' }).click();
+  const log = panel.getByRole('list', { name: '最近處理的對帳單' });
+  await expect(log).toContainText('賣出股數超過帳上持股，已暫停套用');
+  await panel.getByRole('button', { name: '立即套用', exact: true }).click();
+  await expect(log.getByText('已套用', { exact: true })).toBeVisible();
+  await expect(log).not.toContainText('賣出股數超過帳上持股');
+  // No provider or DB query: emulate a historical message the SQL marked skipped.
+  const accountId = await page.getByRole('combobox', { name: '持股帳戶', exact: true }).inputValue();
+  await page.route('**/functions/v1/user-settings', (route) =>
+    route.request().postDataJSON().action === 'holdings.statement.status'
+      ? route.fulfill({ json: { ok: true, data: {
+          links: [{ accountId, broker: 'cathay', market: 'US', pending: 0 }],
+          unlinkedPending: 0,
+          messages: [{ broker: 'cathay', receivedAt: '2026-11-19T12:00:00Z', reportDate: '2026-11-19',
+            status: 'skipped', trades: 2, processedAt: '2026-11-19T12:01:00Z' }],
+        } } })
+      : route.fallback());
+  await panel.getByRole('button', { name: '立即套用', exact: true }).click();
+  await expect(log).toContainText('包含略過的晚到資料，該部分未計入持股');
+  await expect(log.getByText('已套用', { exact: true })).toHaveCount(0);
 });
 
 test('owner links a SinoPac Taiwan account that stays editable', async ({ page }) => {
