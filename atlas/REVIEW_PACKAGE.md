@@ -1,3 +1,6 @@
+## 研究頁僅讀單檔股票的位元組範圍
+資料站忽略 Range 時取消回應並顯示錯誤；保留既有索引與 206，Vitest 及 Chromium／iPhone WebKit 驗證。
+
 ## Atlas 瀏覽器測試禁止正式網路請求
 所有 Playwright 入口預設阻擋未 mock 的外部流量，報告只含主機、路徑；Chromium / iPhone WebKit 驗證。
 
