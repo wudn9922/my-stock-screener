@@ -103,3 +103,25 @@
   margin: 0;
   list-style: none;
 }
+
+/* Daily groups and full-market lists count different things; keep both scope labels visible on phones. */
+.screener-scope,
+.screener-result-scope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 2px 12px;
+  padding: 0 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.screener-scope-copy { flex: 1 1 240px; min-width: 0; }
+.screener-scope-copy p { margin: 2px 0 0; }
+.screener-scope-action { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.screener-scope-action button { min-height: 44px; }
+.screener-scope-action span,
+.screener-scope-note { color: var(--text-3); }
+.screener-result-scope .result-count { color: var(--text-2); font-weight: 650; white-space: normal; }
