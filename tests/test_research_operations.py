@@ -392,7 +392,7 @@ class StablePublication(unittest.TestCase):
                 for k, job in wf["jobs"].items()
                 if job.get("permissions", wf["permissions"]).get("contents") == "write"
             ],
-            ["publish"],
+            ["publish", "publish-recollection"],
         )
         steps = wf["jobs"]["refresh"]["steps"]
         run = next(

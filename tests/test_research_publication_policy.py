@@ -1,10 +1,14 @@
 """Exercise the real workflow commands offline. Never call GitHub or a data provider."""
+import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+from scripts.research_refresh_module import command, recollect_public
 
 import yaml
 
@@ -16,90 +20,104 @@ def workflow(name):
 
 
 class ResearchRecollectionTests(unittest.TestCase):
-    def test_real_git_diff_distinguishes_missing_revision_changes_and_boring_commits(self):
+    def test_real_publication_stale_recollection_second_change_bad_sha_and_publisher_failure(self):
         with TemporaryDirectory() as directory:
-            repo = Path(directory)
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
             def git(*args):
                 return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
-            git("init", "-q")
+            git("init", "-qb", "main")
             git("config", "user.email", "test@example.invalid")
             git("config", "user.name", "test")
             (repo / "scripts").mkdir()
-            (repo / "scripts/build_research.py").write_text("original\n")
+            for f in ("research_publish_current.sh", "research_publication_guard.py"):
+                shutil.copy(ROOT / "scripts" / f, repo / "scripts" / f)
+            # These stubs only record calls; all git comparisons/fetch/commit/push are real, to a temp bare remote.
+            body = ("import os,sys\nwith open(os.environ['CALLS'],'a') as f: print(sys.argv[1], file=f)\n"
+                    "sys.exit(1 if os.environ.get('FAIL') == sys.argv[1] else 0)\n")
+            for f in ("research_publish.py", "generated_branch.py"):
+                (repo / "scripts" / f).write_text(body)
+            for f in ("docs/report/research/file", "data/file", "docs/report/kline-corrections.json"):
+                p = repo / f
+                p.parent.mkdir(exist_ok=True, parents=True)
+                p.write_text("{}")
             git("add", ".")
             git("commit", "-qm", "base")
             base = git("rev-parse", "HEAD")
+            remote = root / "bare"
+            git("clone", "--bare", ".", str(remote))
+            git("remote", "add", "origin", remote.as_uri())
             (repo / "README").touch()
-            git("add", ".")
-            git("commit", "-qm", "irrelevant")
-            git("update-ref", "refs/remotes/origin/main", "HEAD")
-            def guard(sha, window):
-                out = repo / "out"
-                out.write_text("")
-                result = subprocess.run([sys.executable, str(ROOT / "scripts/research_publication_guard.py")],
-                                        cwd=repo, env=dict(os.environ, SOURCE_SHA=sha, RETRY_WINDOW=window,
-                                                           GITHUB_OUTPUT=str(out)), capture_output=True)
-                return result.returncode, out.read_text()
-            self.assertEqual(guard(base, "none"), (0, ""))
-            bad, out = guard("nonexistent-sha", "none")
-            self.assertNotIn(bad, (0, 75))
-            self.assertEqual(out, "")
-            (repo / "scripts/build_research.py").write_text("modified\n")
-            git("add", "scripts")
-            git("commit", "-qm", "implementation")
-            git("update-ref", "refs/remotes/origin/main", "HEAD")
-            self.assertEqual(guard(base, "none"), (75, "recollect=true\n"))
-            for market in ("TW", "US", "all"):
-                with self.subTest(market=market):
-                    bad, out = guard(base, market)
-                    self.assertNotIn(bad, (0, 75))
-                    self.assertEqual(out, "")
-                    self.assertEqual(guard(git("rev-parse", "HEAD"), market), (0, ""))
+            git("add", "."); git("commit", "-qm", "irrelevant"); git("push", "-q", "origin", "HEAD:main")
+            def publish(sha, allow, mode, fail=""):
+                out, calls = root / "out", root / "calls"
+                out.write_text(""); calls.write_text("")
+                res = subprocess.run(["bash", "scripts/research_publish_current.sh"], cwd=repo, capture_output=True,
+                                     env=dict(os.environ, ALLOW_RECOLLECT=allow, SOURCE_SHA=sha, ARTIFACTS=str(root),
+                                              GENERATED_BRANCH_MODE=mode, FAIL=fail, CALLS=str(calls), GITHUB_OUTPUT=str(out)))
+                return res.returncode, out.read_text(), calls.read_text().splitlines()
+            for mode, steps in (("1", ["overlay", "publish"]), ("0", ["overlay"])):
+                self.assertEqual(publish(base, "true", mode), (0, "", steps))
+                self.assertNotEqual(publish("bad-sha", "true", mode)[0], 0)
+            (repo / "scripts/build_research.py").touch()
+            git("add", "."); git("commit", "-qm", "implementation"); git("push", "-q", "origin", "HEAD:main")
+            latest = git("rev-parse", "HEAD")
+            for mode in ("0", "1"):
+                self.assertEqual(publish(base, "true", mode), (0, "recollect=true\n", []))
+                rc, marker, calls = publish(base, "false", mode)
+                self.assertNotEqual(rc, 0)
+                self.assertEqual((marker, calls), ("", []))
+                self.assertEqual(publish(latest, "false", mode)[0], 0)
+                self.assertNotEqual(publish(latest, "false", mode, "overlay")[0], 0)
+            self.assertNotEqual(publish(latest, "false", "1", "publish")[0], 0)
 
-    def test_recollection_preserves_original_plan_and_only_dispatches_to_main(self):
+    def test_retry_stays_in_same_run_with_original_plan_and_isolated_artifact(self):
         wf = workflow("research-data.yml")
-        retry = wf["on"]["workflow_dispatch"]["inputs"]["retry_window"]
-        self.assertEqual(retry["options"], ["none", "TW", "US", "all"])
-        self.assertEqual(retry["default"], "none")
-        self.assertNotIn("pull_request", wf["on"])
         jobs = wf["jobs"]
+        retry, end = jobs["recollect"], jobs["publish-recollection"]
+        self.assertEqual(wf["concurrency"], {"group": "research-public-data", "cancel-in-progress": "false"})
+        self.assertFalse(any("dispatches" in step.get("run", "") for j in jobs.values() for step in j.get("steps", [])))
+        self.assertNotIn("permissions", retry)  # read-only default; no dispatch token
+        self.assertIn("needs.publish.outputs.recollect == 'true'", retry["if"])
+        self.assertEqual(end["needs"], "recollect")
+        self.assertIn("needs.recollect.result == 'success'", end["if"])
+        first = next(s for s in jobs["publish"]["steps"] if s.get("id") == "publish")
         for job in ("institutional", "refresh"):
-            checkout = next(step for step in jobs[job]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
-            self.assertEqual(checkout["with"]["ref"], jobs["publish"]["env"]["SOURCE_SHA"])
+            self.assertEqual(jobs[job]["steps"][0]["with"]["ref"], first["env"]["SOURCE_SHA"])
+        self.assertIn("needs.refresh.result == 'success'", first["env"]["ALLOW_RECOLLECT"])
+        self.assertEqual(retry["steps"][0]["with"]["ref"], "main")
+        self.assertIn("git rev-parse --verify HEAD", retry["steps"][1]["run"])
+        self.assertEqual(end["steps"][-1]["env"]["SOURCE_SHA"], "${{ needs.recollect.outputs.source }}")
+        self.assertEqual(end["steps"][-1]["env"]["ALLOW_RECOLLECT"], "false")
+        self.assertNotEqual(first["env"]["ARTIFACTS"], end["steps"][-1]["env"]["ARTIFACTS"])
+        self.assertEqual(end["steps"][-2]["with"]["name"], retry["steps"][-1]["with"]["name"])
+        self.assertEqual(end["steps"][-1]["run"], first["run"])
+        self.assertEqual(retry["env"]["MARKET"], "${{ needs.plan.outputs.market }}")
+        self.assertEqual(retry["env"]["BACKFILL_DAYS"], "${{ inputs.days || '95' }}")
         with TemporaryDirectory() as directory:
-            output = Path(directory) / "output"
-            def plan(schedule, window):
-                output.write_text("")
+            for schedule in ("23 11 * * 1-5", "23 5 * * 2-6", ""):
+                out = Path(directory) / "output"
+                out.write_text("")
                 subprocess.run(["bash", "-eu", "-c", jobs["plan"]["steps"][0]["run"]], check=True,
-                               env=dict(os.environ, GITHUB_OUTPUT=str(output), SCHEDULE=schedule, RETRY_WINDOW=window))
-                return output.read_text()
-            for schedule, market in (("23 11 * * 1-5", "TW"), ("23 5 * * 2-6", "US"), ("", "all")):
-                self.assertEqual(plan(schedule, "none"), plan("", market))
-                self.assertIn(f"market={market}\n", output.read_text())
-
-            dispatch = jobs["recollect"]["steps"][0]
-            fake = Path(directory) / "gh"
-            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGV_LOG"\nexit "$MOCK_RC"\n')
-            fake.chmod(0o755)
-            env = dict(os.environ, REPO="test/repo", WINDOW="TW", DAYS="17", ARGV_LOG=str(output),
-                       PATH=directory + os.pathsep + os.environ["PATH"])
-            for rc in ("0", "1"):
-                step = subprocess.run(["bash", "-c", dispatch["run"]], env=dict(env, MOCK_RC=rc),
-                                      capture_output=True, text=True)
-                self.assertEqual(step.returncode, int(rc))
-                self.assertEqual("::warning::" in step.stdout, rc == "0")
-                self.assertEqual(output.read_text().splitlines(), ["api", "--method", "POST",
-                                 "repos/test/repo/actions/workflows/research-data.yml/dispatches", "-f",
-                                 "ref=main", "-f", "inputs[retry_window]=TW", "-f", "inputs[days]=17"])
-        self.assertEqual(jobs["recollect"]["permissions"], {"actions": "write"})
-        self.assertIn("needs.publish.result == 'success'", jobs["recollect"]["if"])
-        self.assertIn("needs.publish.outputs.recollect == 'true'", jobs["recollect"]["if"])
-        self.assertIn("recollect", jobs["notify-system-failure"]["needs"])
-        for step in jobs["publish"]["steps"]:
-            if step.get("id") in ("records", "generated"):
-                script = step["run"]
-                self.assertLess(script.index('if [ "$guard" = 75 ]; then exit 0; fi'), script.index(" overlay "))
-                self.assertLess(script.index('exit "$guard"'), script.index(" overlay "))
+                               env=dict(os.environ, GITHUB_OUTPUT=str(out), SCHEDULE=schedule))
+                plan = dict(line.split("=", 1) for line in out.read_text().splitlines())
+                modules = json.loads(plan["modules"])
+                with patch("scripts.research_refresh_module.subprocess.run") as run:
+                    recollect_public(modules, plan["market"], "17", directory)
+                    expected = []
+                    for module in modules:
+                        if module != "sec":
+                            expected.extend([command(module, plan["market"], "17"),
+                                             ["scripts/research_publish.py", "stage", module, "--dest", directory]])
+                    self.assertEqual([call.args[0][1:] for call in run.call_args_list], expected)
+                    self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+        with patch("scripts.research_refresh_module.subprocess.run", side_effect=subprocess.CalledProcessError(1, "collect")) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                recollect_public(["volume", "world"], "US", "17", "/unused")
+            self.assertEqual(run.call_count, 1)
+            with self.assertRaises(ValueError):
+                recollect_public(["unknown"], "TW", "17", "/unused")
 
 
 class ConservativePePublicationTests(unittest.TestCase):
