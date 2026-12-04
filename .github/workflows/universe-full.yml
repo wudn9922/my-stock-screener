@@ -46,15 +46,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: universe-full.yml
   build:
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
     outputs:
       archive_payload: ${{ steps.archive_stage.outcome == 'success' }}
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}
       notify_summary: ${{ steps.collect_notification_outcomes.outputs.summary }}
-    # workflow_run 只有在每日報告成功時才繼續
-    if: >-
-      github.event_name != 'workflow_run'
-      || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     # 實際 35–60 分鐘（建清單 ~23 分、進場成功率 ~25 分）；60 分鐘上限在 2026-11-13 切斷了最後的風險警示步驟。
     # concurrency 不取消進行中的執行，放寬上限只會讓下一次排隊，不會重疊。
@@ -276,7 +282,11 @@ jobs:
           if [ -d docs/report/breakouts-archive ]; then
             git add --ignore-removal -- docs/report/breakouts-archive
           fi
-          git commit -m "Auto-update full-market universe" || { echo "No changes to commit"; exit 0; }
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Auto-update full-market universe"
           # 每日報告與 Atlas workflow 也會推送到 main，失敗時重新 rebase 後重試
           for attempt in 1 2 3; do
             git pull --rebase
@@ -339,7 +349,7 @@ jobs:
       - name: Merge archive correction events into the existing main journal
         run: python scripts/kline_archive_git.py journal --archive-dir .cache/kline-archive
   notify-system-failure:
-    needs: ["build", "archive"]
+    needs: ["delivery-slot", "build", "archive"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs['build'].outputs.notify_partial == 'true') }}
     permissions:
       contents: read
