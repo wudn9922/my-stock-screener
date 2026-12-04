@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { currentWarrantQuotes, filterWarrants, sortWarrants, spreadPercent, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { describe, expect, it, vi } from 'vitest';
+import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
+import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
 const quote = (bid: number | null, ask: number | null, status: WarrantQuote['status'] = 'available'): WarrantQuote => ({ status, bid, ask, quoteTime: 1, bidSize: 1, askSize: 1 });
 describe('warrant report and spread', () => {
@@ -61,5 +62,51 @@ describe('warrant report and spread', () => {
     expect(Object.values(currentWarrantQuotes(samples, time * 1000)).map(value => value.status)).toEqual(['no_quote', 'no_quote', 'no_quote']);
     const unavailable = { '066186.TW': { book: { ...quote(1, 1.2, 'source_unavailable'), quoteTime: null }, session: 'regular' as const, asOf: time } };
     expect(currentWarrantQuotes(unavailable, time * 1000)['066186.TW']).toMatchObject({ status: 'source_unavailable', bid: null, bidSize: null, ask: null, askSize: null });
+  });
+});
+
+describe('warrant list retry identity', () => {
+  const symbol = '2330.TW';
+  const error = { symbol, attempt: 0, file: null, error: '權證清單載入失敗（HTTP 503）' };
+  const empty = { version: 1 as const, underlying: symbol, asOf: { TWSE: '2026-11-26', TPEx: '2026-11-26' }, warrants: [] };
+  it('immediately hides a failed attempt, and coalesces multiple clicks from that attempt', () => {
+    expect(currentWarrantList(error, symbol, 0)).toBe(error);
+    const attempt = nextWarrantListAttempt(0, 0);
+    expect(attempt).toBe(1);
+    expect(currentWarrantList(error, symbol, attempt)).toBeNull();
+    expect(nextWarrantListAttempt(attempt, 0)).toBe(attempt);
+    const failedAgain = { ...error, attempt };
+    expect(currentWarrantList(failedAgain, symbol, attempt)).toBe(failedAgain);
+    expect(nextWarrantListAttempt(attempt, attempt)).toBe(2);
+  });
+  it('distinguishes pending, wrong symbol, old attempt, valid zero and missing file', () => {
+    const ready = { symbol, attempt: 1, file: empty };
+    expect(currentWarrantList(null, symbol, 1)).toBeNull();
+    expect(currentWarrantList(ready, '6488.TWO', 1)).toBeNull();
+    expect(currentWarrantList(ready, symbol, 2)).toBeNull();
+    expect(currentWarrantList(ready, symbol, 1)?.file?.warrants).toEqual([]);
+    expect(currentWarrantList({ ...ready, file: null }, symbol, 1)).not.toBeNull();
+  });
+  it('uses the real list loader for 503, a delayed valid empty response, 404 and wrong-symbol rejection', async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      fetcher.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+      await expect(loadWarrants(symbol, controller.signal)).rejects.toThrow('HTTP 503');
+      let release!: (response: Response) => void;
+      fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { release = resolve; }));
+      const retry = loadWarrants(symbol, controller.signal);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ cache: 'no-cache', signal: controller.signal });
+      release(Response.json(empty));
+      await expect(retry).resolves.toEqual(empty);
+      fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await expect(loadWarrants(symbol, controller.signal)).resolves.toBeNull();
+      fetcher.mockResolvedValueOnce(Response.json({ ...empty, underlying: '6488.TWO' }));
+      await expect(loadWarrants(symbol, controller.signal)).rejects.toThrow('權證清單標的不符');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

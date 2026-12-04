@@ -294,3 +294,145 @@ test('resumes the outstanding batch after Retry-After and discloses incomplete c
   expect(requests.map(values => values.length)).toEqual([20, 1, 1]);
   expect(requests[2]).toEqual(requests[1]);
 });
+
+test('warrant list retry immediately replaces 503 with loading, coalesces clicks and accepts a valid empty file', async ({ page }) => {
+  const viewport = page.viewportSize();
+  await site(page, REGULAR);
+  if (viewport) await page.setViewportSize(viewport);
+  const delayed = deferred();
+  let requests = 0;
+  const quotes: string[] = [];
+  await page.route('**/report/warrants/2330.TW.json', async route => {
+    requests++;
+    if (requests === 1) return route.fulfill({ status: 503, body: 'unavailable' });
+    await delayed.promise;
+    return route.fulfill({ json: file('2330.TW', []) });
+  });
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams.get('warrantQuotes');
+    if (query === null) return route.fallback();
+    quotes.push(query);
+    return route.fulfill({ status: 503, body: 'unexpected quote request' });
+  });
+  const error = page.getByRole('alert').filter({ hasText: '權證清單載入失敗（HTTP 503）' });
+  const retry = page.getByRole('button', { name: '重試', exact: true });
+  const loading = page.getByText('載入官方權證清單…', { exact: true });
+  const count = page.getByText(/^符合 \d+ 檔。/);
+  const empty = page.getByText('沒有符合條件的權證。', { exact: true });
+  try {
+    await page.goto('./?page=warrants&symbol=2330.TW');
+    await expect(error).toBeVisible();
+    await expect(retry).toBeEnabled();
+    await expect(loading).toHaveCount(0);
+    await expect(empty).toHaveCount(0);
+    expect(requests).toBe(1);
+    // Two events in one browser task exercise the guard even before React paints.
+    await retry.evaluate(button => {
+      (button as HTMLButtonElement).click();
+      (button as HTMLButtonElement).click();
+    });
+    await expect(loading).toBeVisible();
+    await expect(error).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    await expect(count).toHaveCount(0);
+    await expect(empty).toHaveCount(0);
+    await expect.poll(() => requests).toBe(2);
+    await page.clock.fastForward(1_000);
+    await expect(loading).toBeVisible();
+    expect(requests).toBe(2);
+    expect(quotes).toEqual([]);
+    delayed.resolve();
+    await expect(count).toContainText('符合 0 檔。');
+    await expect(empty).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    await expect(error).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    expect(requests).toBe(2);
+    expect(quotes).toEqual([]);
+  } finally {
+    delayed.resolve();
+  }
+});
+
+test('failed warrant retry can be retried again, and switching underlying cancels the old pending list', async ({ page }) => {
+  const viewport = page.viewportSize();
+  await site(page, REGULAR);
+  if (viewport) await page.setViewportSize(viewport);
+  const failure = deferred(), old = deferred(), oldSettled = deferred();
+  const requests: string[] = [], cancellations: string[] = [], quotes: string[] = [];
+  let attempts = 0;
+  page.on('requestfailed', request => {
+    if (request.url().includes('/report/warrants/2330.TW.json')) cancellations.push(request.url());
+  });
+  await page.route('**/report/warrants/2330.TW.json', async route => {
+    requests.push('2330.TW');
+    attempts++;
+    if (attempts === 1) return route.fulfill({ status: 503, body: 'unavailable' });
+    if (attempts === 2) {
+      await failure.promise;
+      return route.fulfill({ status: 503, body: 'still unavailable' });
+    }
+    await old.promise;
+    try {
+      // The old server response would contain a row if accepted.
+      await route.fulfill({ json: file('2330.TW', [warrant('066186')]) });
+    } catch (error) {
+      if (!cancellations.length) throw error;
+    } finally {
+      oldSettled.resolve();
+    }
+  });
+  await page.route('**/report/warrants/6488.TWO.json', route => {
+    requests.push('6488.TWO');
+    return route.fulfill({ json: file('6488.TWO', [warrant('714060', 'put', '2027-01-08', 'TPEx')]) });
+  });
+  await page.route('https://edge.test/functions/v1/market-chart**', async route => {
+    const query = new URL(route.request().url()).searchParams.get('warrantQuotes');
+    if (query === null) return route.fallback();
+    quotes.push(query);
+    const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
+    return route.fulfill({ json: reply(now, 'regular', { '714060.TWO': book(1.1, 1.2, now) }) });
+  });
+  const error = page.getByRole('alert').filter({ hasText: '權證清單載入失敗（HTTP 503）' });
+  const retry = page.getByRole('button', { name: '重試', exact: true });
+  const loading = page.getByText('載入官方權證清單…', { exact: true });
+  try {
+    await page.goto('./?page=warrants&symbol=2330.TW');
+    await expect(error).toBeVisible();
+    await retry.click();
+    await expect(loading).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect.poll(() => requests.length).toBe(2);
+    failure.resolve();
+    await expect(error).toBeVisible();
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(loading).toBeVisible();
+    await expect(error).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    await expect.poll(() => requests.length).toBe(3);
+    expect(quotes).toEqual([]);
+
+    const search = page.getByRole('region', { name: '權證篩選' }).getByRole('combobox', { name: '搜尋股票' });
+    await search.fill('6488.TWO');
+    await search.press('Enter');
+    await expect(page).toHaveURL(/page=warrants&symbol=6488.TWO/);
+    await expect.poll(() => cancellations.length).toBeGreaterThan(0);
+    await expect(list(page)).toHaveCount(1);
+    await expect(row(page, '714060.TWO')).toBeVisible();
+    await expect(row(page, '714060.TWO').locator('.warrant-book dd')).toHaveText(['1.1', '1.2', '8.70%']);
+    old.resolve();
+    await oldSettled.promise;
+    await page.clock.fastForward(1_000);
+    await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('6488.TWO');
+    await expect(row(page, '714060.TWO')).toBeVisible();
+    await expect(row(page, '066186.TW')).toHaveCount(0);
+    await expect(loading).toHaveCount(0);
+    await expect(error).toHaveCount(0);
+    expect(requests).toEqual(['2330.TW', '2330.TW', '2330.TW', '6488.TWO']);
+    expect(quotes).toEqual(['714060.TWO']);
+  } finally {
+    failure.resolve();
+    old.resolve();
+  }
+});
