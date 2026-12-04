@@ -273,6 +273,8 @@ class SupabaseStore:
     watchlists_loaded = False
     user_stocks = ()
     watchlist_rows = ()
+    watchlist_rows_complete = False
+    unified_notification_lists = None
 
     def __init__(self):
         self.rest_url = (
@@ -656,20 +658,40 @@ class SupabaseStore:
 
         A revoked cloud grant still raises CloudStorageDenied from _request.
         """
-        from breakout_alert.list_notifications import DEFAULT_SETTINGS, parse_settings
+        from breakout_alert.list_notifications import DEFAULT_SETTINGS, parse_ready_v2_settings, parse_settings
+        self.unified_notification_lists = None
+        params = {
+            "select": "settings,line_user_id",
+            "line_user_id": f"eq.{self.user_id}",
+            "limit": "1",
+        }
+
+        def own_row(rows):
+            if (isinstance(rows, list) and rows and isinstance(rows[0], dict)
+                    and rows[0].get("line_user_id") == self.user_id):
+                return rows[0]
+            return {}
+
+        if (os.environ.get("ATLAS_LIST_NOTIFICATIONS_V2_ENABLED") == "1"
+                and os.environ.get("ATLAS_WATCHLIST_SYNC_ENABLED") == "1"):
+            # Opt-in only. The field does not exist in Phase 1; any unsupported
+            # or unsuccessful optional read is followed by the proven V1 request.
+            try:
+                row = own_row(self._request("GET", "atlas_alert_settings", params={
+                    **params, "select": "settings,line_user_id,updated_at,settings_v2",
+                }))
+            except SupabaseRequestError:
+                print("ℹ️ 清單通知 v2 尚未就緒，沿用既有通知設定")
+            else:
+                self.unified_notification_lists = parse_ready_v2_settings(row.get("settings_v2"), row.get("updated_at"))
+                return parse_settings(row.get("settings"))
         try:
-            rows = self._request("GET", "atlas_alert_settings", params={
-                "select": "settings,line_user_id",
-                "line_user_id": f"eq.{self.user_id}",
-                "limit": "1",
-            })
+            row = own_row(self._request("GET", "atlas_alert_settings", params=params))
         except SupabaseRequestError as exc:
             # Not deployed yet (PostgREST 404) or a transient error: keep today's alerts.
             print(f"ℹ️ 清單通知設定無法讀取，沿用「所有清單都通知」：HTTP {exc.status_code}")
             return DEFAULT_SETTINGS
-        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict) or rows[0].get("line_user_id") != self.user_id:
-            return DEFAULT_SETTINGS
-        return parse_settings(rows[0].get("settings"))
+        return parse_settings(row.get("settings"))
 
     def get_watchlist_monitor_configs(self, fixed_parameters=None, enabled_ids=None):
         """Opt-in Atlas lists reuse the existing MA breakout engine/notifier.
@@ -681,6 +703,7 @@ class SupabaseStore:
         """
         self.watchlists_loaded = False
         self.watchlist_rows = []
+        self.watchlist_rows_complete = False
         enabled_ids = enabled_ids or set()
         if os.environ.get("ATLAS_WATCHLIST_SYNC_ENABLED") != "1":
             return []
@@ -692,6 +715,9 @@ class SupabaseStore:
             if not isinstance(rows, list):
                 raise ValueError("watchlists response must be a list")
             self.watchlist_rows = [row for row in rows if isinstance(row, dict) and row.get("line_user_id") == self.user_id]
+            self.watchlist_rows_complete = len(self.watchlist_rows) == len(rows) and all(
+                isinstance(row.get("definition"), dict) for row in self.watchlist_rows
+            )
             configs = []
             complete = True
             for row in rows:
@@ -771,6 +797,7 @@ class SupabaseStore:
             self.watchlists_loaded = complete
             return configs
         except Exception as exc:
+            self.watchlist_rows_complete = False
             print(f"⚠️ Atlas 清單設定未就緒，本次保留狀態並略過清單提醒：{type(exc).__name__}")
             return []
 

@@ -18,7 +18,7 @@ of them, so re-enabling a list does not lose state.
 import re
 from dataclasses import dataclass, field
 
-from breakout_alert.supabase_store import parameter_ticker_key
+from breakout_alert.supabase_store import fixed_parameter_map, parameter_ticker_key
 
 ALL = "all"
 CUSTOM = "custom"
@@ -164,3 +164,119 @@ def filter_drawing_watchlist(watchlist, allowed):
         valid_tickers=watchlist.valid_tickers,
         line_count=sum(len(entry.lines) for entry in entries),
     )
+
+
+# V2 is stored separately from the existing settings JSON. An older settings
+# client must neither see it nor overwrite it by saving its V1 preferences.
+MAX_MUTED = 500
+V2_STOCK_KEY = re.compile(r"(?:[0-9]{4,6}[A-Z]?\.(?:TW|TWO)|[A-Z][A-Z0-9-]{0,14})")
+UNIFIED_STATE_GROUP = "unified_lists"
+
+
+def v2_stock_key(raw):
+    if not isinstance(raw, str):
+        return None
+    key = parameter_ticker_key(raw)
+    return key if V2_STOCK_KEY.fullmatch(key) else None
+
+
+def parse_ready_v2_settings(raw, legacy_updated_at):
+    """Return normalized V2 lists only when the staged revision is ready.
+
+    `None` is a request to use legacy semantics, while `{}` is a valid
+    opted-in setting with all stock notifications disabled.
+    """
+    if not isinstance(raw, dict) or raw.get("version") != 2:
+        return None
+    if (raw.get("ready") is not True or not isinstance(legacy_updated_at, str)
+            or not legacy_updated_at or raw.get("legacyUpdatedAt") != legacy_updated_at):
+        return None
+    lists = raw.get("lists")
+    if not isinstance(lists, dict) or len(lists) > MAX_LISTS:
+        return None
+    parsed = {}
+    for key, flags in lists.items():
+        if not isinstance(key, str) or not LIST_KEY.fullmatch(key) or not isinstance(flags, dict):
+            return None
+        key = key.lower() if key.startswith("watchlist:") else key
+        if key in parsed or any(type(flags.get(kind)) is not bool for kind in KINDS):
+            return None
+        muted = flags.get("muted")
+        if not isinstance(muted, list) or len(muted) > MAX_MUTED:
+            return None
+        muted_keys = {v2_stock_key(ticker) for ticker in muted}
+        if None in muted_keys:
+            return None
+        parsed[key] = {**{kind: flags[kind] for kind in KINDS}, "muted": muted_keys}
+    return parsed
+
+
+def current_v2_watchlist_members(definition, session_dates):
+    if not isinstance(definition, dict):
+        return ()
+    if definition.get("kind") == "manual":
+        symbols = definition.get("symbols")
+        return symbols if isinstance(symbols, list) else ()
+    if definition.get("kind") != "rules":
+        return ()
+    market = definition.get("market")
+    if market not in ("TW", "US"):
+        return ()
+    day = session_dates.get(market)
+    history = definition.get("history")
+    if not day or not isinstance(history, list):
+        return ()
+    # Never borrow the prior session, use a future snapshot, or notify when
+    # membership has not yet been evaluated for the applicable exchange date.
+    snapshot = next((h for h in reversed(history) if isinstance(h, dict) and h.get("date") == day), None)
+    members = snapshot.get("members") if snapshot else None
+    if not isinstance(members, list):
+        return ()
+    return (key for m in members if isinstance(m, dict)
+            and (key := v2_stock_key(m.get("symbol")))
+            and (key.endswith((".TW", ".TWO")) == (market == "TW")))
+
+
+def v2_allowed_tickers(lists, stocks, watchlist_rows, session_dates):
+    """Return the union per notification kind; a mute applies to one list only."""
+    allowed = {kind: set() for kind in KINDS}
+
+    def include(key, members):
+        flags = lists.get(key)
+        if flags is None:
+            return
+        tickers = {ticker for raw in members if (ticker := v2_stock_key(raw))}
+        for kind in KINDS:
+            if flags[kind]:
+                allowed[kind].update(tickers - flags["muted"])
+
+    # Group keys can be kept in a transitional parity fixture. Once migrated,
+    # settings list only the copied watchlist keys; stale group rows do not opt in.
+    for stock in stocks:
+        group = str(stock.get("group_id") or "").strip()
+        if group not in NON_MEMBER_GROUPS:
+            include(f"group:{group}", [stock.get("ticker")])
+    for row in watchlist_rows:
+        key = f"watchlist:{str(row.get('id') or '').lower()}"
+        include(key, current_v2_watchlist_members(row.get("definition"), session_dates))
+    return allowed
+
+
+def v2_ma_configs(allowed, stocks, user_id, monitor_configs, legacy_settings):
+    """One state/notification config per ticker, with genuinely configured 1D MAs."""
+    periods = fixed_parameter_map(stocks, user_id)
+    # Preserve the last V1 config lineage at cutover, not the identity of
+    # whichever V2 list currently allows the ticker. New tickers use a stable key.
+    legacy_configs = filter_ma_configs(monitor_configs, legacy_settings)
+    kept = [config for config in legacy_configs if config_list_key(config) is None]
+    anchors = {parameter_ticker_key(config["ticker"]): config for config in legacy_configs
+               if config_list_key(config) is not None}
+    for ticker in sorted(allowed & periods.keys()):
+        config = anchors.get(ticker) or {
+            "stock_id": None, "line_user_id": user_id,
+            "group_id": UNIFIED_STATE_GROUP, "raw_group_id": UNIFIED_STATE_GROUP, "group_name": "清單",
+            "ticker": ticker, "market": "TW" if ticker.endswith((".TW", ".TWO")) else "US",
+            "is_dynamic_group": True,
+        }
+        kept.append({**config, "ma_list": periods[ticker]})
+    return kept
