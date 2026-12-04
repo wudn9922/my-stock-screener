@@ -111,9 +111,41 @@ def last_attempt(snapshot, mode):
     # was made for this slot. Missing metadata (including pre-upgrade) is due first.
     return (snapshot.get(mode) or {}).get('attemptedAt') or ''
 
+def previously_quoted_listings(dest, current):
+    """Retain public quote coverage for still-listed symbols after report membership rotates."""
+    former = {p.stem: p for p in (dest / 'extended-quotes').glob('*.json')
+              if SYMBOL.fullmatch(p.stem) and p.stem not in current}
+    if not former:
+        return {}
+    universe = read(dest / 'universe.json', {})
+    if not isinstance(universe, dict) or universe.get('version') != 1:
+        return {}
+    fields, markets = universe.get('fields'), universe.get('markets')
+    if not isinstance(fields, list) or fields.count('symbol') != 1 or not isinstance(markets, dict):
+        return {}
+    market = markets.get('US')
+    if not isinstance(market, dict) or not isinstance(market.get('rows'), list):
+        return {}
+    column = fields.index('symbol')
+    listed = {row[column] for row in market['rows'] if isinstance(row, list) and len(row) > column
+              and isinstance(row[column], str)}
+    result = {}
+    for symbol in sorted(former.keys() & listed):
+        old = read(former[symbol], {})
+        if not isinstance(old, dict) or old.get('version') != 1 or old.get('symbol') != symbol:
+            continue
+        if any(isinstance(old.get(mode), dict) and old[mode].get('price') and old[mode].get('asOf')
+               for mode in MODES):
+            result[symbol] = old
+    return result
+
+
 def quote_queue(dest, candidates, limit):
     symbols = dict.fromkeys(s for s in [*CORE_QUOTES, *candidates] if isinstance(s, str) and SYMBOL.fullmatch(s))
     previous = {s: read(dest / 'extended-quotes' / f'{s}.json', {}) for s in symbols}
+    retained = previously_quoted_listings(dest, symbols)
+    symbols.update(dict.fromkeys(retained))
+    previous.update(retained)
     core = [s for s in CORE_QUOTES if s in symbols]
     # Stable oldest-first scheduling *before* the cap so the long tail rotates.
     rest = sorted((s for s in symbols if s not in CORE_QUOTES),
