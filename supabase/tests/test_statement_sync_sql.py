@@ -294,14 +294,15 @@ class StatementSyncSqlTests(_PostgresFixture):
         self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "0")
         self.assertEqual(self.call(f"select count(*) from public.atlas_statement_trades where account_id = '{ACCOUNT}';"), "3")
         # A re-sent e-mail is harmless, a newer statement applies on top of the manual correction,
-        # and data on or before the skipped date that shows up later is refused again.
+        # and data on or before the reconciled date that shows up later is never counted.
         self.trade("2026-11-18:00000001", "sell", 40, 150, 6000, day="2026-11-18")
         self.assertEqual(self.apply(), {"status": "ok", "applied": 0})
         self.trade("2026-11-21:00000004", "sell", 10, 220, 2200, day="2026-11-21")
         self.assertEqual(self.apply()["applied"], 1)
         self.assertEqual(float(self.current()[1]["UHS"]["quantity"]), 130)
         self.trade("2026-11-17:00000005", "sell", 1, 150, 150, day="2026-11-17")
-        self.assertEqual(self.apply()["status"], "out-of-order")
+        self.assertEqual(self.apply(), {"status": "ok", "applied": 0, "snapshots": 0, "missingCost": 0, "reconciled": 1})
+        self.assertEqual(float(self.current()[1]["UHS"]["quantity"]), 130)
 
     def test_skip_covers_late_snapshots_and_applies_normally_when_nothing_is_late(self):
         self.account(kind="tw-broker")
@@ -317,6 +318,54 @@ class StatementSyncSqlTests(_PostgresFixture):
         self.assertEqual(self.skip(**tw), {"status": "skipped", "trades": 0, "snapshots": 1, "through": "2026-11-19"})
         self.assertEqual(self.current(), before)
         self.assertEqual(self.call("select count(*) from public.atlas_statement_snapshots where applied_at is null;"), "0")
+
+    def test_rows_on_or_before_the_reconciled_date_are_never_counted_again(self):
+        manual = {"id": str(uuid.UUID(int=9, version=4)), "accountId": ACCOUNT, "symbol": "UHS", "market": "US",
+                  "quantity": "100", "averageCost": "100", "costCurrency": "USD", "source": "manual"}
+        self.account(holdings=[manual])
+        self.link()
+        self.trade("2026-11-19:00000002", "buy", 40, 200, 8000)
+        self.assertEqual(self.apply()["status"], "ok")
+        self.trade("2026-11-18:00000001", "sell", 40, 150, 6000, day="2026-11-18")
+        self.assertEqual(self.skip()["through"], "2026-11-19")
+        # The owner corrects the account to the broker's figures at the end of 2026-11-19.
+        entry, _ = self.current()
+        corrected = dict(manual, quantity="100", averageCost="140")
+        self.account(holdings=[corrected], revision=entry["revision"])
+        before = self.current()
+        # Same-day and same-direction older trades that show up afterwards are already in those
+        # figures: they are marked handled without being recounted.
+        self.trade("2026-11-19:00000009", "buy", 5, 210, 1050)
+        self.trade("2026-11-17:00000003", "buy", 3, 90, 270, day="2026-11-17")
+        self.assertEqual(self.apply(), {"status": "ok", "applied": 0, "snapshots": 0, "missingCost": 0, "reconciled": 2})
+        self.assertEqual(self.current(), before)  # not even a new revision
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "0")
+        # The day after the reconciled date applies normally.
+        self.trade("2026-11-20:00000004", "buy", 10, 220, 2200, day="2026-11-20")
+        self.assertEqual(self.apply()["applied"], 1)
+        self.assertEqual(float(self.current()[1]["UHS"]["quantity"]), 110)
+
+    def test_reconciled_date_also_covers_late_snapshots_and_survives_a_second_skip(self):
+        self.account(kind="tw-broker")
+        tw = {"broker": "sinopac", "market": "TW"}
+        self.link(**tw)
+        self.trade("02", "buy", 5, 100, 500, symbol="1234.TW", **tw)
+        self.assertEqual(self.apply(**tw)["applied"], 1)
+        self.snapshot("2026-11-18", {"1234.TW": "2"})
+        self.assertEqual(self.skip(**tw)["through"], "2026-11-19")
+        before = self.current()
+        self.snapshot("2026-11-19", {"1234.TW": "7"})
+        self.assertEqual(self.apply(**tw), {"status": "ok", "applied": 0, "snapshots": 0, "missingCost": 0, "reconciled": 1})
+        self.assertEqual(self.current(), before)
+        # Another late row before the reconciled date no longer blocks, and a second skip
+        # (after a later block) only ever moves the date forward.
+        self.trade("2026-11-25:B", "sell", 9, 100, 900, day="2026-11-25", symbol="1234.TW", **tw)
+        self.assertEqual(self.apply(**tw)["status"], "oversell")
+        self.snapshot("2026-11-26", {"1234.TW": "1"})
+        self.assertEqual(self.apply(**tw)["applied"], 1)
+        self.snapshot("2026-11-24", {"1234.TW": "3"})
+        self.assertEqual(self.skip(**tw)["through"], "2026-11-26")
+        self.assertEqual(self.call("select reconciled_through from public.atlas_statement_links;"), "2026-11-26")
 
     def test_skip_is_service_only_and_follows_the_same_owner_rules(self):
         for role in ("anon", "authenticated"):
