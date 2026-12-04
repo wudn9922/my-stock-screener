@@ -6,15 +6,19 @@ const amount = z.number().refine(Number.isSafeInteger);
 const percent = z.number().finite().nullable();
 const row = z.object({
   month, revenue: amount, priorMonthRevenue: amount.nullable(), priorYearRevenue: amount.nullable(),
-  reported: z.boolean(), mom: percent, yoy: percent,
+  reported: z.boolean(), mom: percent, yoy: percent, source: z.literal('MOPS').optional(),
 });
-const record = z.object({ rows: z.array(row).min(1).max(24), yoy3: percent });
+const record = z.object({ rows: z.array(row).min(1).max(24), yoy3: percent, asOf: month.nullable().optional() });
 const coverage = z.object({ month, reported: z.number().int().nonnegative(), expected: z.number().int().positive() });
 const schema = z.object({
   version: z.literal(1), unit: z.literal('TWD'), asOf: month, generatedAt: z.string(),
   coverage: coverage.optional(), items: z.record(z.string(), z.unknown()),
 });
 export type MonthlyRevenueFile = Omit<z.infer<typeof schema>, 'items'> & { items: Record<string, z.infer<typeof record>> };
+export function latestMonthlyRevenueReport(rows: readonly z.infer<typeof row>[]): string | null {
+  return rows.reduce<string | null>((latest, item) => item.reported ? item.month : latest, null);
+}
+
 export function parseMonthlyRevenue(raw: unknown): MonthlyRevenueFile | null {
   const result = schema.safeParse(raw);
   if (!result.success) return null;
@@ -25,8 +29,9 @@ export function parseMonthlyRevenue(raw: unknown): MonthlyRevenueFile | null {
     const parsed = record.safeParse(value);
     if (!parsed.success || !/^\d{4,6}[A-Z]?\.(TW|TWO)$/.test(symbol)) continue;
     const item = parsed.data;
-    if (item.rows.some((r, i) => r.month > file.asOf || r.month < offsetMonth(file.asOf, -23) ||
+    if (item.rows.some((r, i) => r.month > file.asOf || r.month < offsetMonth(file.asOf, -23) || (r.source && !r.reported) ||
         (i > 0 && r.month <= item.rows[i - 1]!.month))) continue;
+    if (item.asOf !== undefined && item.asOf !== latestMonthlyRevenueReport(item.rows)) continue;
     items[symbol] = item;
   }
   // Preserve the unavailable result when every supplied record is corrupt.

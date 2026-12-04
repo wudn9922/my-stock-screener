@@ -53,6 +53,18 @@ describe('monthly revenue', () => {
     expect(applyFilters(items, parseFilters('mrev:1:10'), context).map(i => i.symbol)).toEqual(['2330.TW', '2317.TW']);
     expect(applyFilters(items, parseFilters('mrev:1:10;nd:keep'), context).map(i => i.symbol)).toEqual(['2330.TW', '2317.TW', '1101.TW']);
   });
+  it('preserves per-company observation dates without promoting comparative values', () => {
+    const file = parseMonthlyRevenue({ ...fixture, asOf: '2026-11', items: {
+      '2330.TW': { asOf: '2026-11', rows: [{ ...row('2026-11', null), source: 'MOPS', revenue: 0 }], yoy3: null },
+      '2317.TW': { asOf: '2026-10', rows: [row('2026-10', 10)], yoy3: null },
+      '1101.TW': { asOf: '2026-11', rows: [{ ...row('2026-11', null), reported: false }], yoy3: null },
+    } })!;
+    expect(file.items['2330.TW']?.asOf).toBe('2026-11');
+    expect(file.items['2330.TW']?.rows[0]).toMatchObject({ revenue: 0, source: 'MOPS' });
+    expect(file.items['2317.TW']?.asOf).toBe('2026-10');
+    expect(monthlyYoYs(file, '2317.TW', 2)).toEqual([null, 10]);
+    expect(file.items['1101.TW']).toBeUndefined();
+  });
   it('applies both Taiwan monthly gates when a valid file has no comparable values for the entire group', () => {
     const file = parseMonthlyRevenue({ ...fixture, items: Object.fromEntries(
       Object.keys(fixture.items).map(symbol => [symbol, { rows: [row('2026-10', null)], yoy3: null }]),
