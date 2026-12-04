@@ -43,20 +43,28 @@ class StatementSyncSqlTests(_PostgresFixture):
             definition["principal"] = principal
         return self.holdings("replaceAccount", {"account": definition, "holdings": list(holdings)}, revision)
 
-    def link(self, market="US", owner=OWNER, broker="cathay"):
-        self.call(f"insert into public.atlas_statement_links(line_user_id,account_id,broker,market) values ('{owner}','{ACCOUNT}','{broker}','{market}');")
+    def link(self, market="US", owner=OWNER, broker="cathay", account_id=ACCOUNT):
+        self.call(f"insert into public.atlas_statement_links(line_user_id,account_id,broker,market) values ('{owner}','{account_id}','{broker}','{market}');")
 
-    def trade(self, key, side, quantity, price, amount, day="2026-11-19", symbol="UHS", owner=OWNER, broker="cathay", market="US"):
+    def trade(self, key, side, quantity, price, amount, day="2026-11-19", symbol="UHS", owner=OWNER, broker="cathay", market="US", message="m1"):
         currency = "TWD" if market == "TW" else "USD"
         self.call(
             "insert into public.atlas_statement_trades(line_user_id,broker,market,trade_key,trade_date,symbol,side,quantity,price,amount,currency,message_id) "
-            f"values ('{owner}','{broker}','{market}','{key}','{day}','{symbol}','{side}',{quantity},{price},{amount},'{currency}','m1') on conflict do nothing;"
+            f"values ('{owner}','{broker}','{market}','{key}','{day}','{symbol}','{side}',{quantity},{price},{amount},'{currency}','{message}') on conflict do nothing;"
         )
 
-    def snapshot(self, day, positions):
+    def snapshot(self, day, positions, message="m1"):
         body = json.dumps(positions)
         self.call("insert into public.atlas_statement_snapshots(line_user_id,broker,market,report_date,positions,message_id) "
-                  f"values ('{OWNER}','sinopac','TW','{day}','{body}'::jsonb,'m1') on conflict do nothing;")
+                  f"values ('{OWNER}','sinopac','TW','{day}','{body}'::jsonb,'{message}') on conflict do nothing;")
+
+    def message(self, name, status, owner=OWNER, broker="cathay", trades=1):
+        self.call("insert into public.atlas_statement_messages(line_user_id,message_id,broker,status,trades,processed_at) "
+                  f"values ('{owner}','{name}','{broker}','{status}',{trades},'2026-11-23T03:00:00Z') "
+                  f"on conflict(line_user_id,message_id) do update set status=excluded.status;")
+
+    def message_state(self, name, owner=OWNER):
+        return self.call(f"select status from public.atlas_statement_messages where line_user_id='{owner}' and message_id='{name}';")
 
     def apply(self, owner=OWNER, role="service_role", success=True, broker="cathay", market="US"):
         result = self.call(f"select public.atlas_statement_apply('{owner}','{broker}','{market}');", role=role, success=success)
@@ -128,6 +136,136 @@ class StatementSyncSqlTests(_PostgresFixture):
         self.assertEqual(result["symbol"], "UHS")
         self.assertEqual(self.current()[0]["revision"], 1)
         self.assertEqual(self.call("select count(*) from public.atlas_statement_trades where applied_at is null;"), "1")
+
+    def test_completed_earlier_buy_clears_old_oversell_in_only_its_exact_scope(self):
+        self.account()
+        self.link()
+        other_market = str(uuid.UUID(int=2, version=4))
+        other_broker = str(uuid.UUID(int=3, version=4))
+        old_account = str(uuid.UUID(int=4, version=4))
+        self.link(market="TW", account_id=other_market)
+        self.link(market="TW", broker="sinopac", account_id=other_broker)
+        self.link(owner=USER)
+
+        self.trade("sell", "sell", 2, 100, 200, message="settles")
+        self.assertEqual(self.apply()["status"], "oversell")
+        self.message("settles", "oversell")
+        # The same mail ID is independent for another tenant.
+        self.trade("sell", "sell", 2, 100, 200, owner=USER, message="settles")
+        self.message("settles", "oversell", owner=USER)
+        # Inconsistent metadata in unrelated accounts is not a side effect of this apply.
+        for key, broker, market, account_id in [
+            ("other-market", "cathay", "TW", other_market),
+            ("other-broker", "sinopac", "TW", other_broker),
+            ("former-account", "cathay", "US", old_account),
+        ]:
+            self.trade(key, "sell", 1, 100, 100, broker=broker, market=market, message=key)
+            self.message(key, "oversell", broker=broker)
+            self.call(f"update public.atlas_statement_trades set account_id='{account_id}', applied_at=now() where trade_key='{key}';")
+
+        self.trade("buy", "buy", 3, 100, 300, day="2026-11-18", message="late-buy")
+        self.assertEqual(self.apply()["applied"], 2)
+        self.assertEqual(float(self.current()[1]["UHS"]["quantity"]), 1)
+        self.assertEqual(self.message_state("settles"), "ok")
+        self.assertEqual(self.message_state("settles", USER), "oversell")
+        for name in ("other-market", "other-broker", "former-account"):
+            self.assertEqual(self.message_state(name), "oversell")
+        self.assertEqual(self.call("select count(*) from public.atlas_statement_trades "
+                                   "where trade_key in ('buy','sell') and disposition='applied';"), "2")
+        # Ingest writes after applying; an older failure arriving late can't replace success.
+        self.message("settles", "conflict")
+        self.assertEqual(self.message_state("settles"), "ok")
+        self.message("late-buy", "oversell")
+        self.assertEqual(self.message_state("late-buy"), "ok")
+        self.assertEqual(self.apply()["applied"], 0)
+
+    def test_one_message_stays_pending_when_another_market_row_is_not_settled(self):
+        self.account()
+        self.link()
+        self.link(market="TW", account_id=str(uuid.UUID(int=5, version=4)))
+        self.trade("us", "buy", 3, 100, 300, message="split-market")
+        self.trade("tw", "sell", 2, 100, 200, market="TW", symbol="2330.TW", message="split-market")
+        self.message("split-market", "oversell", trades=2)
+        self.assertEqual(self.apply()["applied"], 1)
+        self.assertEqual(self.message_state("split-market"), "oversell")
+
+    def test_message_skip_and_cutoff_remain_distinct_from_applied_even_after_reingest(self):
+        self.account()
+        self.link()
+        self.trade("buy-first", "buy", 4, 100, 400, day="2026-11-18", message="accepted")
+        self.trade("sell-later", "sell", 1, 100, 100, day="2026-11-20", message="accepted")
+        self.message("accepted", "no-account", trades=2)
+        self.assertEqual(self.apply()["applied"], 2)
+        self.assertEqual(self.message_state("accepted"), "ok")
+        before = self.current()
+
+        self.trade("late-buy", "buy", 9, 100, 900, day="2026-11-19", message="skip-this")
+        # Only one of the two parsed keys is associated with this message
+        # after deduplication. A proven partial skip is still not "applied".
+        self.message("skip-this", "out-of-order", trades=2)
+        self.assertEqual(self.skip()["status"], "skipped")
+        self.assertEqual(self.message_state("skip-this"), "skipped")
+        self.assertEqual(self.message_state("accepted"), "ok")
+        self.message("skip-this", "ok")  # Exact resend must not erase the recorded skip.
+        self.assertEqual(self.message_state("skip-this"), "skipped")
+
+        self.trade("covered", "buy", 7, 100, 700, day="2026-11-20", message="covered-later")
+        self.message("covered-later", "oversell")
+        self.assertEqual(self.apply()["reconciled"], 1)
+        self.assertEqual(self.message_state("covered-later"), "skipped")
+        self.assertEqual(self.current(), before)
+
+    def test_skip_refreshes_snapshot_only_messages(self):
+        self.account(kind="tw-broker")
+        tw = {"broker": "sinopac", "market": "TW"}
+        self.link(**tw)
+        self.trade("first", "buy", 1, 100, 100, symbol="2330.TW", **tw)
+        self.assertEqual(self.apply(**tw)["applied"], 1)
+        self.snapshot("2026-11-18", {"2330.TW": "2"}, message="only-snapshot")
+        self.message("only-snapshot", "out-of-order", broker="sinopac", trades=0)
+        self.assertEqual(self.skip(**tw)["snapshots"], 1)
+        self.assertEqual(self.message_state("only-snapshot"), "skipped")
+
+    def test_successful_settlement_preserves_partial_and_parse_error_semantics(self):
+        self.account()
+        self.link()
+        self.trade("parsed-buy", "buy", 1, 100, 100, message="parsed-partially")
+        self.message("parsed-partially", "oversell")
+        self.call(f"insert into public.atlas_statement_layouts(line_user_id,message_id,code,pages) "
+                  f"values ('{OWNER}','parsed-partially','partial','[]'::jsonb);")
+        self.message("unreadable", "password", trades=0)
+        self.assertEqual(self.apply()["applied"], 1)
+        self.assertEqual(self.message_state("parsed-partially"), "partial")
+        self.assertEqual(self.message_state("unreadable"), "password")
+
+    def test_manual_sql_repair_only_changes_confirmed_legacy_oversell_metadata(self):
+        self.account()
+        self.link()
+        self.call("update public.atlas_statement_links set reconciled_through = '2026-11-18';")
+        self.trade("confirmed", "sell", 1, 100, 100, day="2026-11-20", message="confirmed")
+        self.trade("ambiguous", "sell", 1, 100, 100, day="2026-11-18", message="ambiguous")
+        self.trade("pending", "sell", 1, 100, 100, day="2026-11-20", message="pending")
+        self.trade("partly-matched", "sell", 1, 100, 100, day="2026-11-20", message="partly-matched")
+        self.message("partly-matched", "oversell", trades=2)  # One parsed trade has no matching mail ID.
+        self.trade("actually-skipped", "sell", 1, 100, 100, day="2026-11-18", message="actually-skipped")
+        for name, status in [("confirmed", "oversell"), ("ambiguous", "oversell"), ("pending", "oversell"),
+                             ("no-rows", "oversell"), ("actually-skipped", "skipped")]:
+            self.message(name, status)
+        self.call(f"update public.atlas_statement_trades set account_id='{ACCOUNT}', applied_at='2026-11-24T01:00:00Z' "
+                  "where trade_key <> 'pending';")
+        self.call("update public.atlas_statement_trades set disposition='skipped' where trade_key='actually-skipped';")
+        before = self.call("select jsonb_agg(t order by t.trade_key) from public.atlas_statement_trades t;")
+        holdings_before = self.current()
+        for _ in range(2):  # Both DDL and the historical data repair are idempotent.
+            self.run_sql(MIGRATION.read_text())
+            self.assertEqual(self.message_state("confirmed"), "ok")
+            for name in ("ambiguous", "pending", "no-rows", "partly-matched"):
+                self.assertEqual(self.message_state(name), "oversell")
+            self.assertEqual(self.message_state("actually-skipped"), "skipped")
+            self.assertEqual(self.call("select processed_at::text from public.atlas_statement_messages "
+                                       "where message_id='confirmed';"), "2026-11-23 03:00:00+00")
+            self.assertEqual(self.call("select jsonb_agg(t order by t.trade_key) from public.atlas_statement_trades t;"), before)
+            self.assertEqual(self.current(), holdings_before)
 
     def test_late_opposing_trade_does_not_change_existing_cost_or_mark_pending_applied(self):
         manual = {"id": str(uuid.UUID(int=9, version=4)), "accountId": ACCOUNT, "symbol": "UHS", "market": "US",
