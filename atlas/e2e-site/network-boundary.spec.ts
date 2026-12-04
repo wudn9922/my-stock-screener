@@ -1,5 +1,6 @@
 import { test, expect } from '../e2e-support/test';
 import { createServer, get, request } from 'node:http';
+import { createConnection } from 'node:net';
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 import { mockMissingTaiwanArchiveIndex, optionalTaiwanArchiveIndex } from './financials-fixture';
 
@@ -68,6 +69,34 @@ test('a browser request bypassing route interception still cannot open a TLS tun
     expect(() => boundary.assertClean()).not.toThrow(/apikey|private_query_not_for_logs|not_for_logs/);
   } finally {
     await context.close();
+    await boundary.close();
+  }
+});
+
+test('a peer resetting a denied CONNECT does not interrupt test teardown', async () => {
+  const boundary = await networkBoundary();
+  const port = Number(new URL(boundary.proxy.server).port);
+  const peer = createConnection({ host: '127.0.0.1', port });
+  const closed = new Promise<void>(resolve => peer.once('close', () => resolve()));
+  try {
+    const refusal = new Promise<string>((resolve, reject) => {
+      let received = '';
+      peer.once('error', reject);
+      peer.once('end', () => reject(new Error('The proxy did not return a complete denial')));
+      peer.on('data', chunk => {
+        received += chunk.toString();
+        if (!received.includes('\r\n\r\n')) return;
+        // A browser can abandon this connection immediately after the refusal.
+        peer.resetAndDestroy();
+        resolve(received);
+      });
+    });
+    peer.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`);
+    expect(await refusal).toMatch(/^HTTP\/1\.1 403 Forbidden\r\n/);
+    await closed;
+    expect(() => boundary.assertClean()).toThrow(`${host} (TLS tunnel blocked before any path was sent) (1)`);
+  } finally {
+    peer.destroy();
     await boundary.close();
   }
 });

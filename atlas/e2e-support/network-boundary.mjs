@@ -62,6 +62,12 @@ export async function networkBoundary() {
   };
   const server = createServer(rejectProxyRequest);
   server.on('connect', (request, socket) => {
+    // Node relinquishes HTTP error handling on raw CONNECT sockets. A browser
+    // may reset a rejected speculative tunnel while its context is closing.
+    socket.on('error', (error) => {
+      if (error.code !== 'ECONNRESET') record('<rejecting CONNECT socket error>');
+      socket.destroy();
+    });
     try {
       // CONNECT provides only the authority; never open a tunnel to inspect it.
       const destination = new URL('https://' + request.url);
