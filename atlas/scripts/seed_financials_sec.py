@@ -1979,6 +1979,12 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         except ValueError as error:
             stored = None
             info.update(status="corrupt-previous", reason=str(error), previous="corrupt")
+    # The domestic USD writer can apply a known ADR factor, not discover one.
+    # Reconcile an unproven basis via the matching-currency foreign upgrade instead.
+    migrated_foreign = bool(stored and previous.get("currencyHistory") and previous.get("foreignReporter"))
+    if migrated_foreign and (adr_eps_factor(previous) is None or previous["adrRatio"].get("basis") != "ADR"):
+        info.update(status="skipped", reason="confirmed foreign currency history; use the foreign SEC upgrade")
+        return None, info
     if stored is not None and stored["currency"] not in (None, CURRENCY):
         info.update(status="skipped", reason=f"stored currency {stored['currency']}")
         return None, info
@@ -2108,7 +2114,9 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         flags.add("capex-sign")
     if adjusted:
         flags.add("split-adjusted")
-    grade = quality(annual, quarterly, flags, False)
+    if migrated_foreign:
+        flags.add("currency-changed")
+    grade = quality(annual, quarterly, flags, migrated_foreign)
     grade["issues"] += sorted(code for code in sec_issues if code not in ISSUES)
     # Quality gates: ≥ 4 annual points of each GATE_FIELDS field, else partial / limited
     short = any(
@@ -2129,7 +2137,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         "symbol": key,
         "market": "US",
         "currency": CURRENCY,
-        "foreignReporter": False,
+        "foreignReporter": migrated_foreign,
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "checkedAt": today_iso,
         "source": SOURCE_MIXED,
@@ -2770,6 +2778,9 @@ def upgrade_document(previous, sec, key, now, fetch_splits=None):
     info = {"status": "upgraded", "epsBasis": None, "adrRatio": None, "detail": None, "counts": counts,
             "level": None, "splitAdjusted": False, "shareJump": False, "chart": None, "chartError": None}
     if yahoo["currency"] and sec["currency"] != yahoo["currency"]:
+        if previous.get("currencyHistory"):
+            info.update(status="no-sec-data", detail="SEC history is not in the confirmed active currency")
+            return None, info
         document = dict(sec)
         grade = dict(sec_grade)
         grade["issues"] = list(sec_grade.get("issues") or [])
@@ -2818,6 +2829,8 @@ def upgrade_document(previous, sec, key, now, fetch_splits=None):
 
     revisions = merge_revisions(yahoo["revisions"], revised_a + revised_q, annual, quarterly, renamed)
     flags = {item["kind"] for item in revisions}
+    if previous.get("currencyHistory"):
+        flags.add("currency-changed")
     if "capex-sign" in carried_codes:
         flags.add("capex-sign")
     if adjusted:
@@ -2899,6 +2912,8 @@ def seed_upgrade(key, cik_map, client, out_dir, now, splits=None):
         document, info = upgrade_document(previous, sec, key, now, fetch_splits)
     except Exception as error:  # noqa: BLE001 - one bad payload must not stop the run
         return _outcome("extract-error", f"{type(error).__name__}: {error}")
+    if document is None:
+        return _outcome(info["status"], info["detail"])
     size = write_atomic(path, document)
     split = {"chart": info["chart"], "chartError": info["chartError"], "adjusted": info["splitAdjusted"],
              "events": document["split"]["events"]}
