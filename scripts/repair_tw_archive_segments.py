@@ -1,0 +1,251 @@
+"""Re-fetch transient Taiwan archive segments and narrowly repair or quarantine."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import kline_integrity as ki  # noqa: E402
+from scripts import kline_archive as archive, market_sessions as sessions  # noqa: E402
+from scripts.official_tw_quotes import OfficialClient  # noqa: E402
+
+SYMBOL = re.compile(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?")
+PRICE_DRIFT = Decimal(".005")
+REQUEST_LIMIT = 40
+
+
+def traded(row):
+    return bool(row[5]) and Decimal(row[5]) > 0
+
+
+def flat_no_trade(row):
+    return row[5] == "0" and len(set(row[1:5])) == 1
+
+
+class Official:
+    """One exact official report per market/day through the bounded existing client."""
+    def __init__(self, client, limit):
+        self.client = client
+        self.left = limit
+        self.fetched = {}
+
+    def row(self, symbol, day):
+        market = "tpex" if symbol.endswith(".TWO") else "twse"
+        key = (market, day)
+        if key not in self.fetched:
+            if self.left <= 0:
+                raise RuntimeError("official-report-budget-exhausted")
+            self.left -= 1
+            values, _, _ = self.client.get(market, day)
+            self.fetched[key] = (values, self.client.records[f"{market}-{day}"]["url"])
+        values, url = self.fetched[key]
+        return values.get(symbol), url
+
+
+def near(x, y):
+    return y > 0 and abs(x / y - 1) <= PRICE_DRIFT
+
+
+def factor(official, symbol, past, future):
+    """Find the surrounding archive's price basis before considering replacement rows."""
+    def ratios(rows):
+        result, witness_day = [], None
+        for row in rows:
+            if not traded(row):
+                continue
+            day = date.fromisoformat(row[0])
+            if witness_day is not None and abs(day - witness_day).days > 7:
+                break  # Do not use a new share basis after a separate suspension.
+            other, _ = official.row(symbol, row[0])
+            if other:
+                witness_day = day
+                result.append(Decimal(row[4]) / Decimal(other[4]))
+            if len(result) == 2:
+                break
+        return result
+
+    # A flat zero-volume first return (halt) is a candidate boundary, never an official trade.
+    # In that case exact old-basis left closes can still prove the old nominal unit.
+    before = ratios(past)
+    if not before:
+        return None
+    if flat_no_trade(future[0]):
+        absent, _ = official.row(symbol, future[0][0])
+        if absent is None and len(before) == 2 and all(near(r, Decimal(1)) for r in before):
+            return Decimal(1)
+    after = ratios(future)
+    witnesses = before + after
+    if not after or any(not near(x, witnesses[0]) for x in witnesses):
+        return None
+    if all(near(r, Decimal(1)) for r in witnesses):
+        return Decimal(1)
+    if len(before) != 2:
+        return None
+    if len(after) == 1:
+        # Three near-exact witnesses may establish an integral unit conversion;
+        # an estimated adjustment or an arbitrary name-based guess never does.
+        ratio = witnesses[0]
+        magnitude = max(ratio, 1 / ratio)
+        multiple = int(magnitude.to_integral_value())
+        if not 2 <= multiple <= 50:
+            return None
+        exact = Decimal(multiple) if ratio > 1 else 1 / Decimal(multiple)
+        return exact if all(abs(r / exact - 1) <= Decimal(".0001") for r in witnesses) else None
+    ordered = sorted(witnesses)
+    return (ordered[1] + ordered[2]) / 2
+
+
+def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
+    closes = [r[4] for r in rows]
+    plans = []
+    for begin, finish in ki.transient_scale_bounds(closes):
+        affected = rows[begin:finish + 1]
+        first, last = affected[0][0], affected[-1][0]
+        before, after = rows[begin - 1], rows[finish + 1]
+        # Missing CSV rows don't shorten real passage of time.
+        distance = sum(first <= day < after[0] for day in calendar)
+        if not (start.isoformat() <= first <= last <= end.isoformat() and after[0] in calendar
+                and 1 <= distance <= ki.TRANSIENT_SCALE_SESSIONS):
+            continue
+        item = {"symbol": symbol, "runStart": first, "runEnd": last, "sessions": distance,
+                "status": "pending", "reason": None, "rows": []}
+        plans.append(item)
+        if (any(blocked.get(r[0]) not in (None, ki.TRANSIENT_SCALE_HOLD) for r in [before, *affected, after])
+                or ki.scale_run_original_reason(archive.values(before), [archive.values(r) for r in affected],
+                                                archive.values(after), transient=True)):
+            item["reason"] = "unusable-original-or-boundary"
+            continue
+        # Halt placeholders are not real source prints. Their separate archive
+        # policy determines how to display them; never authorize an opposite repair.
+        if not all(map(traded, affected)):
+            item["reason"] = "nontrading-row-in-excursion"
+            continue
+        try:
+            scale = factor(official, symbol, rows[max(0, begin - 8):begin][::-1], rows[finish + 1:finish + 9])
+            if scale is None:
+                item["reason"] = "unproven-neighbor-basis"
+                continue
+            originals = []
+            for old in affected:
+                raw, url = official.row(symbol, old[0])
+                if raw is None or raw[0] != old[0] or not archive._valid_tw_source(url):
+                    break
+                new = archive.normalize([old[0], *(Decimal(v) * scale for v in raw[1:5]), Decimal(raw[5]) / scale])
+                originals.append({"date": old[0], "old": list(old), "new": list(new),
+                                  "sourceUrl": url, "runStart": first, "runEnd": last, "segmentVersion": 1})
+            if len(originals) != len(affected):
+                item["reason"] = "official-session-observation-missing"
+                continue
+        except (OSError, ValueError, RuntimeError, ArithmeticError):
+            item["reason"] = "source-unavailable-or-budget-exhausted"
+            continue
+        item["rows"] = originals
+        if any(ki.scale_source_reason(archive.values(before), archive.values(after), archive.values(row["new"]))
+               for row in originals):
+            item.update(status="quarantined", reason="refetched-segment-still-off-basis")
+        elif any(row["new"] == row["old"] for row in originals):
+            item.update(reason="unresolved-transient-segment")
+        else:
+            item.update(status="corrected", factor=str(scale))
+    # If two real hypotheses would touch or overlap, never select arbitrarily.
+    actionable = [item for item in plans if item["status"] != "pending"]
+    conflicted = set()
+    positions = {row[0]: i for i, row in enumerate(rows)}
+    for i, left in enumerate(actionable):
+        for j, right in enumerate(actionable[i + 1:], i + 1):
+            if positions[right["runStart"]] <= positions[left["runEnd"]] + 1:
+                conflicted.update((i, j))
+    for i in conflicted:
+        actionable[i].update(status="pending", reason="ambiguous-transient-segments")
+    return plans
+
+
+def apply(archive_dir, plans, now):
+    """Validate the full repair plan before writing to the isolated archive checkout."""
+    grouped = defaultdict(list)
+    saved = defaultdict(dict)
+    path = archive_dir / archive.LOG
+    for row in ki.read_log(path)["quarantined"]:
+        saved[row["symbol"]][row["date"]] = row["reason"]
+    checked = now.isoformat()
+    terminal = [item for item in plans if item["status"] != "pending"]
+    for item in terminal:
+        symbol = item["symbol"]
+        baseline = {r[0]: r for r in archive.symbol_rows(archive_dir, symbol, {r["date"][:4] for r in item["rows"]})}
+        for row in item["rows"]:
+            if baseline.get(row["date"]) != tuple(row["old"]) or not archive._valid_tw_source(row["sourceUrl"]):
+                raise ValueError("Transient segment changed after planning")
+        if item["status"] == "corrected":
+            grouped[symbol].extend({**row, "fetchedAt": checked} for row in item["rows"])
+    for symbol, entries in grouped.items():
+        archive._validate_scale_changes(symbol, archive.symbol_rows(archive_dir, symbol), entries)
+    for symbol, entries in grouped.items():
+        archive.correct_scale_rows(archive_dir, symbol, entries)
+    with ki.batched_journal():
+        for item in terminal:
+            symbol = item["symbol"]
+            quarantine = item["status"] == "quarantined"
+            for row in item["rows"]:
+                prior = saved[symbol].get(row["date"])
+                if (quarantine and prior is not None) or (not quarantine and prior != ki.TRANSIENT_SCALE_HOLD):
+                    continue
+                ki.log_event(symbol, row["date"], item["status"], old=archive.values(row["old"]),
+                             new=archive.values(row["new"]), source_url=row["sourceUrl"], fetched_at=checked,
+                             reason=ki.TRANSIENT_SCALE_HOLD if quarantine else ki.TRANSIENT_SCALE_RELEASE, log_path=path)
+    if grouped:
+        archive.update_manifest(archive_dir)
+
+
+def run(archive_dir, start, end, client, *, write=False, now=None, limit=REQUEST_LIMIT, log=print):
+    closed = sessions.verified_closures("tw")
+    calendar = sessions.exchange_sessions("tw", start.isoformat(), (end + timedelta(days=30)).isoformat()) - closed.keys()
+    official = Official(client, limit)
+    plans = []
+    blocked = defaultdict(dict)
+    for row in ki.read_log(archive_dir / archive.LOG)["quarantined"]:
+        blocked[row["symbol"]][row["date"]] = row["reason"]
+    years = {str(y) for y in range(start.year - 1, end.year + 1)}
+    for folder in sorted((archive_dir / "tw").iterdir()):
+        if folder.is_dir() and SYMBOL.fullmatch(folder.name):
+            rows = archive.symbol_rows(archive_dir, folder.name, years)
+            plans.extend(plan_symbol(folder.name, rows, calendar, official, blocked[folder.name], start, end))
+    counts = Counter(item["status"] for item in plans)
+    summary = {"badSegments": len(plans), "repairedSegments": counts["corrected"],
+               "quarantinedSegments": counts["quarantined"], "unverifiedSegments": counts["pending"],
+               "officialRequests": limit - official.left}
+    log("TW transient-scale segments: " + json.dumps(summary, sort_keys=True))
+    for item in plans[:25]:
+        log(f'{item["symbol"]} {item["runStart"]}..{item["runEnd"]}: {item["status"]} {item["reason"] or ""}'.rstrip())
+    if summary["unverifiedSegments"] or summary["quarantinedSegments"]:
+        log(f"::warning::TW archive scale diagnostics: {summary['unverifiedSegments']} unverified; "
+            f"{summary['quarantinedSegments']} confirmed unusable after re-fetch")
+    if write:
+        apply(archive_dir, plans, now or datetime.now(timezone.utc))
+    return summary, plans
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive-dir", required=True, type=Path)
+    parser.add_argument("--source-cache", required=True, type=Path)
+    parser.add_argument("--start", required=True, type=date.fromisoformat)
+    parser.add_argument("--end", required=True, type=date.fromisoformat)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--offline", action="store_true", help="Require already downloaded official responses")
+    args = parser.parse_args(argv)
+    if not 0 <= (args.end - args.start).days <= 366 or args.end >= date.today():
+        parser.error("Range must be historical and span at most 366 days")
+    run(args.archive_dir, args.start, args.end, OfficialClient(args.source_cache, offline=args.offline), write=args.apply)
+
+
+if __name__ == "__main__":
+    main()
