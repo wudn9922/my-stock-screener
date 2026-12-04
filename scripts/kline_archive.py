@@ -277,10 +277,15 @@ def merge_main_log(root, destination=None):
     if not source.exists():
         return
     destination = Path(destination or ki.LOG_PATH)
-    incoming = {"version": 1, "events": [e for e in ki.read_log(source)["events"]
-                if e["status"] == "corrected" and str(e.get("reason", "")).startswith("kline-archive/adjustment-year:")]}
-    for record in incoming["events"]:
-        validate_adjustment_audit(record)
+    incoming = {"version": 1, "events": []}
+    for record in ki.read_log(source)["events"]:
+        if record["status"] == "corrected" and str(record.get("reason", "")).startswith("kline-archive/adjustment-year:"):
+            validate_adjustment_audit(record)
+            incoming["events"].append(record)
+        elif ((record["status"], record.get("reason")) in {("quarantined", ki.TRANSIENT_SCALE_HOLD),
+                                                           ("corrected", ki.TRANSIENT_SCALE_RELEASE)}
+              and _valid_transient_status(record)):
+            incoming["events"].append(record)
     current = ki.read_log(destination)
     known = {e["id"]: e for e in current["events"]}
     if not incoming["events"] or all(known.get(e["id"]) == e for e in incoming["events"]):
@@ -1245,14 +1250,33 @@ def _baseline_blobs(root, entries):
 SCALE_REPAIR_REASON = "scale-outlier-corrected"
 
 
+def _valid_transient_status(record):
+    try:
+        return (re.fullmatch(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?", record["symbol"])
+                and date.fromisoformat(record["date"]).isoformat() == record["date"]
+                and bool(record.get("fetchedAt")) and _valid_tw_source(record.get("sourceUrl")))
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def _valid_tw_source(source):
+    from urllib.parse import urlparse
+    parsed = urlparse(source or "")
+    return parsed.scheme == "https" and parsed.netloc in ("www.twse.com.tw", "www.tpex.org.tw")
+
+
 def _validate_scale_changes(symbol, baseline_rows, entries):
-    groups = ki.validate_scale_run_groups([row[0] for row in baseline_rows], entries)
+    transient = any(item.get("segmentVersion") == 1 for item in entries)
+    if transient and (market_of(symbol) != "tw" or not all(item.get("segmentVersion") == 1 for item in entries)):
+        raise ValueError("Mixed or out-of-market transient scale evidence")
+    groups = ki.validate_scale_run_groups([row[0] for row in baseline_rows], entries,
+                                          max_rows=ki.TRANSIENT_SCALE_SESSIONS if transient else 3)
     replacements = {}
     from urllib.parse import urlparse
     for start, end, group in groups:
         previous, *currents, following = baseline_rows[start-1:end+2]
         a, b = values(previous), values(following)
-        failure = ki.scale_run_original_reason(a, [values(row) for row in currents], b)
+        failure = ki.scale_run_original_reason(a, [values(row) for row in currents], b, transient=transient)
         if failure:
             raise ValueError("Scale correction rejected: " + failure)
         for current, item in zip(currents, group):
@@ -1267,7 +1291,8 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
                 raise ValueError("Scale correction rejected: " + failure)
             host = urlparse(item["sourceUrl"]).hostname
             allowed = ("data.alpaca.markets",) if market_of(symbol) == "us" else ("www.twse.com.tw", "www.tpex.org.tw")
-            if market_of(symbol) not in ("us", "tw") or host not in allowed or not item.get("fetchedAt"):
+            if (market_of(symbol) not in ("us", "tw") or host not in allowed or not item.get("fetchedAt")
+                    or transient and not _valid_tw_source(item["sourceUrl"])):
                 raise ValueError("Invalid independent scale correction source")
             replacements[day] = new
     return replacements
