@@ -11,6 +11,11 @@ const verifiedNewFutures = [
   ['TTSTOCK_USDT', 'TT'],
   ['VXXSTOCK_USDT', 'VXX'],
   ['SMTCSTOCK_USDT', 'SMTC'],
+  ['DLTRSTOCK_USDT', 'DLTR'],
+  ['BURLSTOCK_USDT', 'BURL'],
+  ['DKSSTOCK_USDT', 'DKS'],
+  ['KYMRSTOCK_USDT', 'KYMR'],
+  ['ANFSTOCK_USDT', 'ANF'],
   ['ORLYSTOCK_USDT', 'ORLY'],
   ['JEPQSTOCK_USDT', 'JEPQ'],
   ['CSXSTOCK_USDT', 'CSX'],
@@ -19,7 +24,6 @@ const verifiedNewFutures = [
   ['DECKSTOCK_USDT', 'DECK'],
   ['MSISTOCK_USDT', 'MSI'],
   ['SOSTOCK_USDT', 'SO'],
-  ['ARGXSTOCK_USDT', 'ARGX'],
   ['LAESSTOCK_USDT', 'LAES'],
   ['QBTSSTOCK_USDT', 'QBTS'],
 ] as const;
@@ -60,6 +64,7 @@ describe('charts opened from the MEXC holdings catalog', () => {
     ['spot', 'EOGSTOCK/USDT'], ['spot', 'CVX/USDT'], ['spot', 'SOON/USDT'], ['spot', 'SATS/USDT'],
     ['futures', 'BTC_USDT'], ['spot', 'BTC/USDT'], ['futures', 'NOK_USDT'], ['spot', 'NOK/USDT'],
     ['futures', 'NOKON_USDT'], ['futures', 'INFQSTOCK_USDT'], ['futures', 'VXX_USDT'], ['futures', 'JEPQ_USDT'],
+    ['futures', 'ARGXSTOCK_USDT'], ['futures', 'ARGX_USDT'], ['spot', 'ARGXSTOCK/USDT'],
   ] as const)('keeps %s %s on its own exchange chart', (market, pair) => {
     expect(mexcChartTarget(market, pair)).toEqual({ kind: 'mexc', market, pair });
   });
@@ -94,7 +99,7 @@ describe('offline catalog reconciliation', () => {
 // The localized NOK URL is from the official zh-TW contract page. Other locale
 // variants exercise the same strict parsing rules without relying on the network.
 describe('localized official MEXC product URLs', () => {
-  it('reconciles all 18 reviewed contracts and deduplicates locale variants', async () => {
+  it('reconciles all 22 reviewed contracts and deduplicates locale variants', async () => {
     const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
@@ -113,7 +118,7 @@ describe('localized official MEXC product URLs', () => {
         spawnSync(process.execPath, ['scripts/audit-mexc-listings.mjs', ...args], { encoding: 'utf8' });
       const check = audit(tsv);
       expect(check.status).toBe(0);
-      expect(check.stdout).toContain('verified=20 review=0 total=20');
+      expect(check.stdout).toContain('verified=24 review=0 total=24');
 
       const html = join(directory, 'products.html');
       await writeFile(html, [
@@ -131,6 +136,52 @@ describe('localized official MEXC product URLs', () => {
       const inventory = audit('--announcements', html);
       expect(inventory.status).toBe(0);
       expect(inventory.stdout).toContain('covered=3 review=0 total=3');
+
+      // Minimal fixture shaped like the official zh-TW Dec 3 announcement:
+      // https://www.mexc.com/zh-TW/announcements/article/first-in-market-17827791540092
+      const chinese = join(directory, 'stocks-zh-TW.html');
+      const article = [
+        '<h1>MEXC 將於 12月3日 上線 LAES 和 QBTS 股票合約</h1>',
+        '<h2>合約交易詳情</h2><figure><table><tbody>',
+        '<tr><td><strong>功能</strong></td><td>詳情</td><td>詳情</td></tr>',
+        '<tr><td><div>交易對</div></td>',
+        '<td><p><strong><a href="https://www.mexc.com/zh-TW/futures/LAESSTOCK_USDT">LAESUSDT</a></strong></p></td>',
+        '<td><p><strong><a href="https://www.mexc.com/zh-TW/futures/QBTSSTOCK_USDT">QBTSUSDT</a></strong></p></td></tr>',
+        '<tr><td>上線時間</td><td>2026年12月3日 19:30</td><td>2026年12月3日 19:30</td></tr>',
+        '</tbody></table></figure>',
+        '<table><tr><td>其他資訊</td><td><a href="/zh-TW/futures/BTC_USDT">unrelated</a></td></tr></table>',
+      ].join('');
+      await writeFile(chinese, article);
+      const zhInventory = audit('--announcements', chinese);
+      expect(zhInventory.status).toBe(0);
+      expect(zhInventory.stdout).toContain('covered=2 review=0 total=2');
+
+      // The other Dec 3 announcement names ARGX without proving its reference market.
+      // A listed product can therefore be UNMAPPED even though the localized URL is valid.
+      await writeFile(chinese, article.replace('</tbody>', [
+        '<tr><td>交易對</td><td><a href="/zh-TW/futures/ARGXSTOCK_USDT">ARGXUSDT</a></td></tr>',
+        '<tr><td>交易對</td><td><a href="http://www.mexc.com/zh-TW/futures/FAKE_USDT">wrong protocol</a></td></tr>',
+        '<tr><td>交易對</td><td><a href="https://www.mexc.com.evil.test/zh-TW/futures/FAKE_USDT">wrong host</a></td></tr>',
+        '<tr><td>交易對</td><td><a href="/zh-TW/extra/futures/FAKE_USDT">wrong path</a></td></tr>',
+        '<tr><td>交易對</td><td><a href="/zh-TW/futures/FAKE_USDC">wrong quote</a></td></tr>',
+        '</tbody>',
+      ].join('')));
+      const zhUnknown = audit('--announcements', chinese);
+      expect(zhUnknown.status).toBe(1);
+      expect(zhUnknown.stdout).toContain('UNMAPPED\tfutures\tARGXSTOCK_USDT\t?\t-');
+      expect(zhUnknown.stdout).toContain('covered=2 review=1 total=3');
+      expect(zhUnknown.stdout).not.toContain('FAKE');
+      expect(zhUnknown.stdout).not.toContain('BTC');
+
+      for (const [invalidArticle, message] of [
+        [article.replace('股票合約', '其他合約'), 'Not a stock-listing announcement'],
+        [article.replace('交易對', '其他資料'), 'No supported stock trading-table links'],
+      ] as const) {
+        await writeFile(chinese, invalidArticle);
+        const invalid = audit('--announcements', chinese);
+        expect(invalid.status).not.toBe(0);
+        expect(invalid.stderr).toContain(message);
+      }
 
       for (const url of [
         'https://www.mexc.com.evil.test/zh-TW/futures/NOKSTOCK_USDT',

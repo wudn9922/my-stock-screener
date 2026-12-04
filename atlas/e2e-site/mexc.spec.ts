@@ -914,6 +914,7 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
     { symbol: 'IWM_USDT', fairPrice: '280' },
     { symbol: 'BTC_USDT', fairPrice: '59000' },
     { symbol: 'NOK_USDT', fairPrice: '9' }, // unverified, despite the matching marketing ticker
+    { symbol: 'ARGXSTOCK_USDT', fairPrice: '500' }, // listed, but the reference share/market is unverified
   ];
   f.setFutures({
     ...futures,
@@ -940,7 +941,7 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
   const futuresPanel = panel(page).getByRole('region', { name: '合約部位', exact: true });
   const holding = (pair: string) => panel(page).getByRole('button', { name: pair, exact: true });
   const contractButtons = futuresPanel.locator('.mexc-futures-positions .holdings-symbol');
-  await expect(contractButtons).toHaveCount(5);
+  await expect(contractButtons).toHaveCount(6);
   const expectedTargets = new Map([
     ['NOKSTOCK_USDT', 'NOK'], ['GLWSTOCK_USDT', 'GLW'], ['IWM_USDT', '^RUT'],
   ]);
@@ -990,7 +991,7 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
   }
   expect(candles).toEqual([]);
 
-  for (const pair of ['BTC_USDT', 'NOK_USDT']) {
+  for (const pair of ['BTC_USDT', 'NOK_USDT', 'ARGXSTOCK_USDT']) {
     await expect(holding(pair)).toHaveAttribute('title', `開啟 MEXC ${pair} 永續合約圖表`);
     await holding(pair).click();
     await expect.poll(() => {
@@ -1005,6 +1006,7 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
   expect(candles).toEqual([
     { market: 'futures', pair: 'BTC_USDT' },
     { market: 'futures', pair: 'NOK_USDT' },
+    { market: 'futures', pair: 'ARGXSTOCK_USDT' },
   ]);
   expect(f.documents).toEqual(confirmed);
   expect(f.urls.some(url => url.startsWith('https://api.mexc.com/'))).toBe(false);

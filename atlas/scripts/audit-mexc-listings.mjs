@@ -25,12 +25,12 @@ function productHref(href, allowRelative = false) {
   return product && product[0] === path ? { path: product[1], base: product[2] } : null;
 }
 function fromTradingTables(source) {
-  if (!/(?:stock futures|tokenized stocks?|tokenized (?:stock )?ETFs?)/i.test(source)) {
+  if (!/(?:stock futures|tokenized stocks?|tokenized (?:stock )?ETFs?|股票合約)/i.test(source)) {
     throw new Error('Not a stock-listing announcement');
   }
   const products = [];
   for (const [table] of source.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/gi)) {
-    if (!/Trading Pair/i.test(table.replace(/<[^>]*>/g, ' '))) continue;
+    if (!/(?:Trading Pair|交易對)/i.test(table.replace(/<[^>]*>/g, ' '))) continue;
     for (const match of table.matchAll(/<a\b[^>]*?\shref\s*=\s*(["'])([^"']*)\1/gi)) {
       const product = productHref(match[2], true);
       if (product) products.push(`${officialOrigin}/${product.path}/${product.base}_USDT\t?`);

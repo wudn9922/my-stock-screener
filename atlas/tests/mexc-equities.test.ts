@@ -29,6 +29,9 @@ describe('MEXC equity identity', () => {
     ['BRKBSTOCK_USDT', 'BRK-B'],
     ['VXXSTOCK_USDT', 'VXX'],
     ['JEPQSTOCK_USDT', 'JEPQ'],
+    ['DLTRSTOCK_USDT', 'DLTR'], ['BURLSTOCK_USDT', 'BURL'], ['DKSSTOCK_USDT', 'DKS'],
+    ['KYMRSTOCK_USDT', 'KYMR'], ['ANFSTOCK_USDT', 'ANF'],
+    ['QBTSSTOCK_USDT', 'QBTS'],
   ])('opens the verified stock/ETF for futures %s', (pair, underlying) => {
     expect(mexcUnderlying('futures', pair)).toBe(underlying);
   });
@@ -42,6 +45,7 @@ describe('MEXC equity identity', () => {
     ['spot', 'NOK/USDT'], ['spot', 'NOKSTOCK/USDT'], ['spot', 'GLWSTOCK/USDT'],
     ['futures', 'NOK_USDT'], ['futures', 'NOKON_USDT'], ['futures', 'GLW_USDT'],
     ['futures', 'INFQSTOCK_USDT'], ['futures', 'BRKASTOCK_USDT'],
+    ['futures', 'ARGXSTOCK_USDT'], ['futures', 'ARGX_USDT'], ['spot', 'ARGXSTOCK/USDT'],
   ] as const)('does not infer a stock from %s %s', (market, pair) => {
     expect(mexcUnderlying(market, pair)).toBeNull();
   });

@@ -156,6 +156,12 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   // Nov 24: the later listing supersedes SMTC's Sep 16 delisting. VXX is an ETN, not ^VIX.
   // https://www.mexc.com/announcements/article/first-in-market-17827791539926
   ['TTSTOCK', 'TT'], ['VXXSTOCK', 'VXX'], ['SMTCSTOCK', 'SMTC'],
+  // Nov 25: exact futures trading-pair identifiers. The DLTR product page identifies
+  // Dollar Tree, despite the incorrect issuer description in the listing article.
+  // https://www.mexc.com/announcements/article/first-in-market-17827791539943
+  // https://www.mexc.com/futures/DLTRSTOCK_USDT
+  ['DLTRSTOCK', 'DLTR'], ['BURLSTOCK', 'BURL'], ['DKSSTOCK', 'DKS'],
+  ['KYMRSTOCK', 'KYMR'], ['ANFSTOCK', 'ANF'],
   // Nov 27: JEPQ is the ETF itself, not a cash index.
   // https://www.mexc.com/announcements/article/first-in-market-17827791539989
   ['ORLYSTOCK', 'ORLY'], ['JEPQSTOCK', 'JEPQ'], ['CSXSTOCK', 'CSX'],
@@ -166,7 +172,9 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   // Dec 3: the later QBTS listing supersedes its Nov 13 delisting.
   // https://www.mexc.com/announcements/article/first-in-market-17827791540098
   // https://www.mexc.com/announcements/article/first-in-market-17827791540092
-  ['MSISTOCK', 'MSI'], ['SOSTOCK', 'SO'], ['ARGXSTOCK', 'ARGX'],
+  ['MSISTOCK', 'MSI'], ['SOSTOCK', 'SO'],
+  // ARGXSTOCK deliberately remains unmapped: both Nasdaq ADSs and Brussels ordinary
+  // shares use ARGX; the MEXC listing has not established which market is referenced.
   ['LAESSTOCK', 'LAES'], ['QBTSSTOCK', 'QBTS'],
   // TWSE/TPEx primary shares named in the MEXC listings (not US ADR substitutes).
   // https://www.mexc.com/announcements/article/first-in-market-17827791538885
