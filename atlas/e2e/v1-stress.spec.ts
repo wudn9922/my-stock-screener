@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { chooseDrawingTool, clickDrawingUtility } from './drawing-picker-helper';
 import { DEFAULT_FIB_LEVELS } from '../src/tools/Fibonacci';
 import { DemoProvider } from '../src/market-data/DemoProvider';

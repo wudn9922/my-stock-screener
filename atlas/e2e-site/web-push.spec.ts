@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
-import { accessEnvelope, DEVICE_USER_ID } from './account-fixture';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
+import { accessEnvelope, DEVICE_USER_ID, mockEmptyCloudDrawings } from './account-fixture';
 import { isCompactConsole } from './console-nav';
 import { buildReport, mockSite } from './mocks';
 
@@ -61,9 +62,10 @@ const devices = (subscribed: boolean) => [
   { id: '00000000-0000-4000-8000-000000000002', label: 'Android · Chrome', service: 'Google', createdAt: '2026-11-10T08:00:00Z', lastSuccessAt: null, failureCount: 0, current: false },
 ];
 
-function cloudAccount(page: Page, subscribed: boolean) {
+async function cloudAccount(page: Page, subscribed: boolean) {
+  await mockEmptyCloudDrawings(page);
   const actions: Record<string, unknown>[] = [];
-  void page.route('**/functions/v1/user-settings', route => {
+  await page.route('**/functions/v1/user-settings', route => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     actions.push(body);
     const data = body.action === 'access.get' ? accessEnvelope(DEVICE_USER_ID, 'cloud').data
@@ -112,7 +114,7 @@ test('signed-out users are asked to log in before a subscription can be saved', 
 test('denied permission explains how to re-enable it in the system settings', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, permission: 'denied', remembered: true });
   await mockSite(page, { report: buildReport(20) });
-  cloudAccount(page, false);
+  await cloudAccount(page, false);
   const panel = await openPanel(page);
   await expect(panel).toContainText('通知權限已被封鎖');
   await expect(panel).toContainText('「設定」→「通知」');
@@ -122,7 +124,7 @@ test('denied permission explains how to re-enable it in the system settings', as
 test('installed app: device list, test notification and turning this device off', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, permission: 'granted', subscribed: true, remembered: true });
   await mockSite(page, { report: buildReport(20) });
-  const actions = cloudAccount(page, true);
+  const actions = await cloudAccount(page, true);
   await page.setViewportSize({ width: 390, height: 844 });
   const panel = await openPanel(page);
   const toggle = panel.getByRole('switch', { name: /在這台裝置接收通知/ });
@@ -145,7 +147,7 @@ test('installed app: device list, test notification and turning this device off'
 test('tapping a notification moves the signed-in Home Screen app to the requested stock', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
   await mockSite(page, { report: buildReport(20) });
-  const actions = cloudAccount(page, true);
+  const actions = await cloudAccount(page, true);
   await page.goto('./?page=watchlist');
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
   expect(await tapNotification(page, 'NVDA')).toBe(true);
@@ -158,7 +160,7 @@ test('tapping a notification moves the signed-in Home Screen app to the requeste
 test('iPhone standalone display mode opens a chart when a notification disappears without a click message', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standaloneDisplay: true, subscribed: true, remembered: true });
   await mockSite(page, { report: buildReport(20) });
-  cloudAccount(page, true);
+  await cloudAccount(page, true);
   await page.goto('./?page=watchlist');
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
   await page.evaluate(() => new Promise<void>((resolve, reject) => {
@@ -204,7 +206,7 @@ async function tapNotification(page: Page, symbol: string) {
 test('reopening the chart by notification keeps the requested stock in the URL for reload', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
   await mockSite(page, { report: buildReport(20) });
-  cloudAccount(page, true);
+  await cloudAccount(page, true);
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await page.locator('.site-tabbar').getByRole('button', { name: '自選', exact: true }).click();

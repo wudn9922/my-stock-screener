@@ -1,7 +1,8 @@
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { openListActions } from './archive-fixture';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { directory, mockSite } from './mocks';
 import { isCompactConsole, openConsoleSection } from './console-nav';
 import { accessEnvelope, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';

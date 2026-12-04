@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { expectProvider, openPanel, saveState } from './site-helpers';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';

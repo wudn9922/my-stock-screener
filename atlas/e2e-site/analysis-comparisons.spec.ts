@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { buildReport, mockSite } from "./mocks";
 import { accountPreference, mockDeviceAccount, mockMarketLogin } from "./account-fixture";
 

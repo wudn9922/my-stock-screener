@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { researchFixtureBody } from './research-fixtures';
 import { closeStockMenu, openStockMenu } from '../e2e/site-helpers';

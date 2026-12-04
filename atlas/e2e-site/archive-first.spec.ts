@@ -1,7 +1,8 @@
 import { settleLayout } from './layout';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { mockMarketLogin } from './account-fixture';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { dailyBars, mockSite } from './mocks';
 
 const archiveRoot = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';

@@ -1,6 +1,7 @@
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { buildReport, dailyBars, mockSite } from './mocks';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { formatMarketVolume } from '../src/ui/format';

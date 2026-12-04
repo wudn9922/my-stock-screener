@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { accessEnvelope, accountPreference, DEVICE_USER_ID, installLineAccount, mockDeviceAccount, SECOND_USER_ID } from './account-fixture';
 import { openListActions } from './archive-fixture';

@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockSite } from './mocks';
 import { mockDeviceAccount } from './account-fixture';
 const routes = ['watchlist', 'markets', 'screener', 'chart&symbol=AAPL'];

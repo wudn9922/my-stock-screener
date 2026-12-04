@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
-import { test, expect } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockSite } from './mocks';
 import { accessEnvelope, installLineAccount, mockDeviceAccount, DEVICE_USER_ID, OWNER_USER_ID } from './account-fixture';
 test('owner SinoPac status, manual sync, error and read-only imported portfolio', async ({ page }, info) => {

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { archives } from './archive-fixture';
 import { accountDatabase, mockDeviceAccount } from './account-fixture';

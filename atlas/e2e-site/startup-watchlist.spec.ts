@@ -1,5 +1,6 @@
 import { settleLayout } from "./layout";
-import { expect, test } from "@playwright/test";
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockSite, buildReport } from "./mocks";
 import { mockDeviceAccount, accountPreference, mockMarketLogin } from "./account-fixture";
 import { createWatchlist, visitWatchlist } from "../src/watchlists/model";

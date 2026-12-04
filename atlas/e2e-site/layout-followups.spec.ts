@@ -1,6 +1,7 @@
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockSite } from './mocks';
 import { researchFixtureBody } from './research-fixtures';
 import { openStockMenu } from '../e2e/site-helpers';

@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Request } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page, type Request } from '@playwright/test';
 import { mockSite, NO_LIVE_QUOTES, yahooChart } from './mocks';
 import { archives } from './archive-fixture';
 import { mockDeviceAccount } from './account-fixture';

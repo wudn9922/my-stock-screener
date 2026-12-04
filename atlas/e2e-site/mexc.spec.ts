@@ -1,7 +1,8 @@
 import { settleLayout } from './layout';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
-import { installLineAccount } from './account-fixture';
+import { installLineAccount, mockEmptyCloudDrawings } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
 import { createMexcFixture, MEXC_USER, TEST_KEY, TEST_SECRET } from '../tests/fixtures/mexcHarness';
 import {
@@ -21,6 +22,7 @@ async function setup(page: Page, mode: 'cloud' | 'device' | 'none' = 'cloud') {
     request = fixture.handler();
   await page.clock.install({ time: fixture.now() });
   await installLineAccount(page, MEXC_USER);
+  if (mode === 'cloud') await mockEmptyCloudDrawings(page);
   await mockSite(page, { fundamentals: true });
   await page.route('**/report/research/**', (route) =>
     route.fulfill({

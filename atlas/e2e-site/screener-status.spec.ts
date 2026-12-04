@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite } from './mocks';
 

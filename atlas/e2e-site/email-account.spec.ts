@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { accessEnvelope, accountDatabase, accountPreference, DEVICE_USER_ID } from './account-fixture';
 import { archives } from './archive-fixture';
 import { openConsoleSection } from './console-nav';

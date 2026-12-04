@@ -1,6 +1,7 @@
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { searchSymbol } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 import { mockSite } from './mocks';

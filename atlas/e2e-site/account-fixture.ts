@@ -45,3 +45,16 @@ export async function mockDeviceAccount(page: Page, isAdmin = false, storageMode
 export function mockMarketLogin(page: Page) {
   return mockDeviceAccount(page, false, 'none');
 }
+
+/** Cloud snippets that open charts can read an empty drawing library; writes still fail closed. */
+export async function mockEmptyCloudDrawings(page: Page) {
+  await page.route('**/functions/v1/chart-drawings', (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    let action: unknown;
+    try { action = route.request().postDataJSON()?.action; }
+    catch { return route.fallback(); }
+    return action === 'atlas.list'
+      ? route.fulfill({ json: { ok: true, records: [] } })
+      : route.fallback();
+  });
+}

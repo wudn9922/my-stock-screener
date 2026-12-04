@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { mockSite } from './mocks';
 
 test('deployment checks preserve the current page until the user explicitly reloads', async ({ page }) => {

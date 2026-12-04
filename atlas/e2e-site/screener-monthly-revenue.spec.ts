@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
 
 const url = './?page=screener&group=tw_g1&f=mrev:3:10;mrev3:10';

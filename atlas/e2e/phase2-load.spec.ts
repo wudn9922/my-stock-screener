@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { clickDrawingUtility } from './drawing-picker-helper';
 import { DEFAULT_FIB_LEVELS } from '../src/tools/Fibonacci';
 test('Phase 2 mixed geometry: 2,500 bars, 8 SMAs and 100 locked objects keep pan/zoom operable', async ({

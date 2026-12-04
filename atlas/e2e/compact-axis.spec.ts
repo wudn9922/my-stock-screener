@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import type { UTCTimestamp } from 'lightweight-charts';
 import type { Bar, BarResult } from '../src/market-data/MarketDataProvider';
 

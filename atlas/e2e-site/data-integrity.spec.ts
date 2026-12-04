@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
 
 test('mixed universe dates are labelled, grouped and scoped in filters', async ({ page }) => {

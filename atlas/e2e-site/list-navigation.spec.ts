@@ -1,7 +1,8 @@
 import { settleLayout } from './layout';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { mockDeviceAccount } from './account-fixture';
 import { openListActions } from './archive-fixture';
 import { buildReport, mockSite } from './mocks';

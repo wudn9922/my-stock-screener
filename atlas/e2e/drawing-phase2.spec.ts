@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Page } from '@playwright/test';
 import { clickExport, openPanel, searchSymbol } from './site-helpers';
 import { chooseDrawingTool, clickDrawingUtility } from './drawing-picker-helper';
 import type { SymbolState } from '../src/storage/schema';

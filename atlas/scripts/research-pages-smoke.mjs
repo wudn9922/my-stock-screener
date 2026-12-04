@@ -1,6 +1,7 @@
 // Serve the actual Pages build + repository report directory first; see docs/RESEARCH_ACCEPTANCE.md.
-// No requests are mocked. Artifacts stay in ignored test-results/.
+// Report and Pages bytes stay real and local. Optional backend reads have explicit offline fixtures.
 import { chromium, webkit, devices } from "playwright";
+import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 import { writeFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 const out = process.env.RESEARCH_PAGES_OUT
@@ -15,13 +16,34 @@ for (const [name, type, settings] of [
   ["desktop-chromium", chromium, { viewport: { width: 1440, height: 900 } }],
   ["iphone-webkit", webkit, devices["iPhone 13"]],
 ]) {
+  const boundary = await networkBoundary();
   const browser = await type.launch();
   const context = await browser.newContext({
     ...settings,
+    proxy: boundary.proxy,
     serviceWorkers: "block",
     locale: "zh-TW",
     timezoneId: "Asia/Taipei",
   });
+  await boundary.register(context);
+  // This smoke verifies bytes served by Pages, not the optional live cloud
+  // overlay or the separate permanent archive. Exercise the retained data
+  // fallback without passing on any other user-settings action.
+  await context.route('**/functions/v1/user-settings', (route) =>
+    route.request().method() === 'POST' && route.request().postDataJSON()?.action === 'index.list'
+      ? route.fulfill({ status: 503, json: { ok: false, error: 'No live index settings in Pages smoke' } })
+      : route.fallback(),
+  );
+  const reportArchive = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/index/';
+  const optionalStockManifests = new Set(['tw/2330.TW.json', 'tw/6488.TWO.json', 'us/AAPL.json']);
+  await context.route(
+    (url) => {
+      if (!url.href.startsWith(reportArchive)) return false;
+      const relativePath = url.href.slice(reportArchive.length);
+      return /^(?:tw|us)\/%255E[^/?#]+\.json$/.test(relativePath) || optionalStockManifests.has(relativePath);
+    },
+    (route) => route.fulfill({ status: 404 }),
+  );
   const page = await context.newPage();
   const errors = [];
   const research = [];
@@ -152,7 +174,7 @@ for (const [name, type, settings] of [
     );
     results.push({
       project: name,
-      source: "Unmocked Pages build with actual committed report JSON",
+      source: "Local Pages build with actual generated report JSON",
       research,
       monthly,
       indexVolume,
@@ -186,6 +208,8 @@ for (const [name, type, settings] of [
     throw error;
   } finally {
     await browser.close();
+    await boundary.close();
+    boundary.assertClean();
   }
 }
 await writeFile(

@@ -1,4 +1,5 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { expect, type Locator } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { buildReport, mockSite } from './mocks';
 
