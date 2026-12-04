@@ -72,6 +72,9 @@ function Signed({ value, percent = false }: { value: string | null; percent?: bo
     </span>
   );
 }
+// The link is scoped to the storage identity, account and broker (new links create a new account id).
+const statementResultKey = (context: string, accountId: string, broker: string) => JSON.stringify([context, accountId, broker]);
+
 export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChart' | 'navigate'>) {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const store = holdingsStore();
@@ -101,13 +104,23 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   const [statementBroker, setStatementBroker] = useState('cathay');
   const [statementStatus, setStatementStatus] = useState<StatementStatus | null>(null),
     [statementRefresh, setStatementRefresh] = useState(0);
+  // Keep the latest explicit apply/skip result for each link, even across account view changes.
+  const [statementResults, setStatementResults] = useState<Record<string, string>>({});
+  const rememberStatementResult = (key: string, status: string | null) => {
+    setStatementResults((current) => {
+      if (status !== null) return { ...current, [key]: status };
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  };
   const [brokerKey, setBrokerKey] = useState('mexc');
   const [marketKey, setMarketKey] = useState('tw'),
     [name, setName] = useState(''),
     [editing, setEditing] = useState(false),
     [initial, setInitial] = useState<Holding[] | undefined>(),
     [connecting, setConnecting] = useState(false);
-  const [message, setMessage] = useState(''),
+  const [message, setMessage] = useState<string | { context: string; accountId: string; text: string }>(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const [{ quotes, retained: retainedQuotes }, setQuoteBook] = useState<{
@@ -287,7 +300,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   // (the server refuses everyone else anyway). Others keep editing a legacy CSV SinoPac account.
   const sinopacAdmin = access.isAdmin;
   // An account fed by e-mail statements is edited like any other (corrections, costs).
-  const statementLinked = !!selected && !!statementStatus?.links.some((l) => l.accountId === selected.account.id);
+  const statementLink = statementStatus?.links.find((l) => l.accountId === selected?.account.id);
+  const statementLinked = !!statementLink;
+  const selectedStatementKey = statementLink && statementResultKey(context, statementLink.accountId, statementLink.broker);
+  const visibleMessage = typeof message === 'string' ? message
+    : message.context === context && message.accountId === selected?.account.id ? message.text : '';
   // One account per broker: a broker already linked to an existing account cannot be linked again.
   const linkedAccountOf = (broker: string) => {
     const link = statementStatus?.links.find((l) => l.broker === broker);
@@ -479,7 +496,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       )}
       {snapshot.error && <p role="alert">{snapshot.error}</p>}
       {error && <p role="alert">{error}</p>}
-      {message && <p role="status">{message}</p>}
+      {visibleMessage && <p role="status">{visibleMessage}</p>}
       <div className="holdings-toolbar">
         <button
           className="primary-button"
@@ -627,7 +644,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                   void store
                     .replace(account, [])
                     .then(() =>
-                      holdingsContextApi<Parameters<typeof applyText>[0]>(getStorageContextKey(), 'holdings.statement.link', {
+                      holdingsContextApi<Parameters<typeof applyText>[0]>(context, 'holdings.statement.link', {
                         accountId: account.id,
                         broker: entry.key,
                         market,
@@ -639,9 +656,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                     )
                     .then(async (result) => {
                       await store.reload();
+                      if (context !== getStorageContextKey()) return;
+                      rememberStatementResult(statementResultKey(context, account.id, entry.key), result.status);
                       setSessionView(account.id);
                       setCreating(false);
-                      setMessage('已建立並連結 Email 對帳單。' + applyText(result));
+                      setMessage({ context, accountId: account.id, text: '已建立並連結 Email 對帳單。' + applyText(result) });
                     })
                     .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '建立未完成，請重新載入持股後重試。'))
                     .finally(() => {
@@ -706,12 +725,15 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       {sinopacAdmin && creating && method === 'api' && brokerKey === 'sinopac' && (
         <SinopacPanel onCreated={() => setCreating(false)} />
       )}
-      {statementOwner && statementStatus && selected && (
+      {statementOwner && statementStatus && statementLink && selectedStatementKey && (
         <StatementPanel
-          accountId={selected.account.id}
+          key={selectedStatementKey}
+          accountId={statementLink.accountId}
           status={statementStatus}
-          onChanged={(text) => {
-            setMessage(text);
+          result={statementResults[selectedStatementKey] ?? null}
+          onChanged={(text, result) => {
+            rememberStatementResult(selectedStatementKey, result);
+            setMessage({ context, accountId: statementLink.accountId, text });
             setStatementRefresh((n) => n + 1);
           }}
         />
@@ -778,7 +800,10 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                   ? holdingsContextApi(getStorageContextKey(), 'holdings.statement.unlink', { accountId: removed })
                   : Promise.resolve();
                 void unlink
-                  .then(() => store.removeAccount(removed))
+                  .then(() => {
+                    if (selectedStatementKey) rememberStatementResult(selectedStatementKey, null);
+                    return store.removeAccount(removed);
+                  })
                   .then(() => {
                     visibility.update((current) => forgetAccount(current, removed));
                     setEditing(false);

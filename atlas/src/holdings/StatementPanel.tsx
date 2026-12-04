@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { getStorageContextKey } from '../auth/storage';
 import { formatDateTime } from '../ui/format';
 import { holdingsContextApi } from './contextApi';
@@ -65,20 +65,16 @@ export function applyText(result: ApplyResult): string {
 }
 
 /** Owner-only status and controls for an account linked to e-mail statements. */
-export function StatementPanel({ accountId, status, onChanged }: {
+export function StatementPanel({ accountId, status, result, onChanged }: {
   accountId: string;
   status: StatementStatus;
-  onChanged: (message: string) => void;
+  /** Latest explicit link/apply/skip status for this link; null falls back to the newest processed e-mail. */
+  result: string | null;
+  onChanged: (message: string, result: string | null) => void;
 }) {
   const link = status.links.find((l) => l.accountId === accountId);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  // Latest apply/skip result on this page; null falls back to the newest processed e-mail.
-  const [result, setResult] = useState<string | null>(null);
   const context = getStorageContextKey();
-  useEffect(() => {
-    setError('');
-    setResult(null);
-  }, [accountId]);
   if (!link) return null;
   const messages = status.messages.filter((m) => m.broker === link.broker || m.broker === null).slice(0, 8);
   const blocked = (result ?? status.messages.find((m) => m.broker === link.broker)?.status) === 'out-of-order';
@@ -89,8 +85,8 @@ export function StatementPanel({ accountId, status, onChanged }: {
       .then(async (value) => {
         await holdingsStore().reload();
         if (context !== getStorageContextKey()) return;
-        setResult(String((value as { status?: unknown } | null)?.status ?? '') || null);
-        onChanged(done(value));
+        const nextResult = action === 'holdings.statement.unlink' ? null : String((value as { status?: unknown } | null)?.status ?? '') || null;
+        onChanged(done(value), nextResult);
       })
       .catch((reason: unknown) => {
         if (context === getStorageContextKey()) setError(reason instanceof Error ? reason.message : '對帳單同步暫時無法使用。');

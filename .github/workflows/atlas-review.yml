@@ -504,3 +504,6 @@ jobs:
         env:
           ATLAS_EMAIL_AUTH_TESTS: '1'
         run: npm run test:site -- email-account.spec.ts --project=desktop-chromium --project=iphone-webkit
+      - name: Verify mocked statement linking and recovery
+        working-directory: atlas
+        run: npm run test:site -- statement-sync.spec.ts --project=desktop-chromium --project=iphone-webkit
