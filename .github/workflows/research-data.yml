@@ -10,6 +10,11 @@ on:
       days:
         description: 'Calendar backfill days (resumable, bounded by job budget)'
         default: '95'
+      retry_window:
+        description: 'Automatic one-time recollection of this market window'
+        type: choice
+        options: [none, TW, US, all]
+        default: none
   push:
     branches: [main]
     paths: ['scripts/*research*.py', 'scripts/build_sec_radar.py', 'scripts/build_world_assets.py', '.github/workflows/research-data.yml']
@@ -31,14 +36,15 @@ jobs:
     steps:
       - id: plan
         env:
+          RETRY_WINDOW: ${{ inputs.retry_window || 'none' }}
           SCHEDULE: ${{ github.event.schedule }}
         run: |
-          if [ "$SCHEDULE" = '23 11 * * 1-5' ]; then
+          if [ "${RETRY_WINDOW:-none}" = TW ] || [ "$SCHEDULE" = '23 11 * * 1-5' ]; then
             echo 'taiwan=true' >> "$GITHUB_OUTPUT"
             echo 'market=TW' >> "$GITHUB_OUTPUT"
             # Recheck completed world sessions in both existing windows if the earlier cron is delayed.
             echo 'modules=["volume","alerts","world"]' >> "$GITHUB_OUTPUT"
-          elif [ "$SCHEDULE" = '23 5 * * 2-6' ]; then
+          elif [ "${RETRY_WINDOW:-none}" = US ] || [ "$SCHEDULE" = '23 5 * * 2-6' ]; then
             echo 'taiwan=false' >> "$GITHUB_OUTPUT"
             echo 'market=US' >> "$GITHUB_OUTPUT"
             echo 'modules=["volume","sec","world"]' >> "$GITHUB_OUTPUT"
@@ -167,6 +173,11 @@ jobs:
           path: .cache/research
           key: research-sec-v2-${{ github.run_id }}-${{ github.run_attempt }}
   publish:
+    outputs:
+      recollect: ${{ steps.generated.outputs.recollect || steps.records.outputs.recollect }}
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+      RETRY_WINDOW: ${{ inputs.retry_window || 'none' }}
     # Only this job can write; independent failed modules do not discard successful artifacts.
     needs: [plan, institutional, refresh]
     if: always() && needs.plan.result == 'success' && !cancelled() && github.ref == 'refs/heads/main'
@@ -192,36 +203,35 @@ jobs:
           pattern: research-snapshot-*
           path: /tmp/research-artifacts
           merge-multiple: true
+      - name: Fetch the exact collection revision for both publication modes
+        run: git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
       - name: Publish validated research outputs to generated
+        id: generated
         if: vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
-        env:
-          SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           git fetch origin main
-          if ! git diff --quiet "$SOURCE_SHA" origin/main -- 'scripts/*research*.py' kline_integrity.py scripts/kline_journal.py scripts/build_sec_radar.py scripts/build_world_assets.py 'atlas/src/report/research*.ts' .github/workflows/research-data.yml .github/generated-paths.json scripts/generated_branch.py; then
-            echo '::error::Research implementation changed during collection; rerun on current main.'
-            exit 1
-          fi
+          guard=0
+          python scripts/research_publication_guard.py || guard=$?
+          if [ "$guard" = 75 ]; then exit 0; fi
+          if [ "$guard" != 0 ]; then exit "$guard"; fi
           python scripts/research_publish.py overlay --dest docs/report/research --artifacts /tmp/research-artifacts
           python scripts/generated_branch.py publish research
 
       - name: Publish all successful modules in one commit
+        id: records
         if: vars.GENERATED_BRANCH_MODE != '1'
-        env:
-          SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
           for attempt in 1 2 3; do
             git fetch origin main
             git reset --hard origin/main
-            if ! git diff --quiet "$SOURCE_SHA" HEAD -- 'scripts/*research*.py' kline_integrity.py scripts/kline_journal.py scripts/build_sec_radar.py scripts/build_world_assets.py 'atlas/src/report/research*.ts' .github/workflows/research-data.yml .github/generated-paths.json scripts/generated_branch.py; then
-              echo '::error::Research implementation changed during collection; rerun on current main.'
-              exit 1
-            fi
+            guard=0
+            python scripts/research_publication_guard.py || guard=$?
+            if [ "$guard" = 75 ]; then exit 0; fi
+            if [ "$guard" != 0 ]; then exit "$guard"; fi
             python scripts/research_publish.py overlay --dest docs/report/research --artifacts /tmp/research-artifacts
             git add docs/report/research data docs/report/kline-corrections.json
             if git diff --cached --quiet; then
@@ -233,8 +243,26 @@ jobs:
             sleep $((attempt * 5))
           done
           exit 1
+  recollect:
+    needs: [plan, publish]
+    if: always() && !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.recollect == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Queue the identical collection window once on latest main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WINDOW: ${{ needs.plan.outputs.market }}
+          DAYS: ${{ inputs.days || '95' }}
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/actions/workflows/research-data.yml/dispatches" \
+            -f ref=main -f "inputs[retry_window]=$WINDOW" -f "inputs[days]=$DAYS"
+          echo "::warning::Research implementation changed during collection. Stale artifacts discarded; queued one fresh $WINDOW collection on main."
   notify-system-failure:
-    needs: ["plan", "institutional", "refresh", "publish"]
+    needs: ["plan", "institutional", "refresh", "publish", "recollect"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

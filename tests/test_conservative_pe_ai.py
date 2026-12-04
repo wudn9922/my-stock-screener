@@ -237,14 +237,14 @@ class ScenarioTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(m, "news_items", side_effect=[[], NEWS, NEWS, NEWS, NEWS]):
             output = Path(directory)
             counts = m.refresh_reports(chosen, output, state, Mock(), sec, providers, publish, current=lambda: NOW)
-            self.assertEqual(counts, dict(attempted=4, written=1, skipped=1, failed=2, upstream_failed=0))
+            self.assertEqual(counts, dict(attempted=4, written=1, skipped=1, failed=2, upstream_failed=0, quota_failed=0))
             self.assertEqual([p.name for p in output.iterdir()], ["THIRD.json"])
             self.assertEqual(publish.call_count, 4)
             self.assertEqual(state["used"], 4)
-        self.assertFalse(m.exceeds_failure_threshold(counts))
-        self.assertTrue(m.exceeds_failure_threshold({"attempted": 5, "failed": 2}))
-        self.assertFalse(m.exceeds_failure_threshold({"attempted": 10, "failed": 3}))
-        self.assertTrue(m.exceeds_failure_threshold({"attempted": 10, "failed": 4}))
+        self.assertEqual(m.analysis_outcome(counts), "failed")
+        self.assertEqual(m.analysis_outcome({"failed": 2, "quota_failed": 2}), "quota-only")
+        self.assertEqual(m.analysis_outcome({"failed": 3, "quota_failed": 2}), "failed")
+        self.assertEqual(m.analysis_outcome({"failed": 1, "quota_failed": 0}), "failed")
 
     def test_probe_uses_identical_prompt_and_no_publisher(self):
         session = Mock()
