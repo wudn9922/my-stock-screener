@@ -310,6 +310,7 @@ test('Taiwan synthetic file exposes the oldest of 60 quarters inside the scrolla
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const table = page.locator('.fin-table');
   const quarterlyHeaders = table.locator('thead th');
+  await expect(quarterlyHeaders.nth(60)).toBeAttached();
   expect(await quarterlyHeaders.count()).toBeGreaterThanOrEqual(61);
   await quarterlyHeaders.nth(60).scrollIntoViewIfNeeded();
   await expect(quarterlyHeaders.nth(60)).toContainText(/Q[1-4]/);
