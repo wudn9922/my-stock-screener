@@ -22,10 +22,21 @@ concurrency:
   group: research-public-data
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: research-data.yml
   plan:
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
     outputs:
       taiwan: ${{ steps.plan.outputs.taiwan }}
+      slot: ${{ needs.delivery-slot.outputs.slot }}
       market: ${{ steps.plan.outputs.market }}
       modules: ${{ steps.plan.outputs.modules }}
     steps:
@@ -202,6 +213,9 @@ jobs:
           ALLOW_RECOLLECT: ${{ needs.refresh.result == 'success' && (needs.institutional.result == 'success' || needs.institutional.result == 'skipped') }}
           ARTIFACTS: /tmp/research-artifacts
         run: bash scripts/research_publish_current.sh
+      - name: "Scheduled delivery receipt ${{ needs.plan.outputs.slot }}"
+        if: needs.plan.outputs.slot != '' && steps.publish.outcome == 'success' && steps.publish.outputs.recollect != 'true' && needs.refresh.result == 'success' && (needs.institutional.result == 'success' || needs.institutional.result == 'skipped')
+        run: echo 'Scheduled delivery publication was verified.'
   recollect:
     # Retry stays INSIDE the active workflow's concurrency lock; no pending run can replace it.
     needs: [plan, publish]
@@ -210,6 +224,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       source: ${{ steps.source.outputs.sha }}
+      slot: ${{ needs.plan.outputs.slot }}
     env:
       BACKFILL_DAYS: ${{ inputs.days || '95' }}
       MARKET: ${{ needs.plan.outputs.market }}
@@ -294,13 +309,17 @@ jobs:
           name: recollected-research
           path: /tmp/research-retry
       - name: Publish only the complete recollection or fail
+        id: republish
         env:
           SOURCE_SHA: ${{ needs.recollect.outputs.source }}
           ALLOW_RECOLLECT: 'false'
           ARTIFACTS: /tmp/research-retry
         run: bash scripts/research_publish_current.sh
+      - name: "Scheduled delivery receipt ${{ needs.recollect.outputs.slot }}"
+        if: needs.recollect.outputs.slot != '' && steps.republish.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
-    needs: ["plan", "institutional", "refresh", "publish", "recollect", "publish-recollection"]
+    needs: ["delivery-slot", "plan", "institutional", "refresh", "publish", "recollect", "publish-recollection"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

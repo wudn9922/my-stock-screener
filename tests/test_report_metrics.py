@@ -71,6 +71,23 @@ def strict_json(value):
 
 
 class ComputeStockMetricsTest(unittest.TestCase):
+    def test_tw_trade_statistics_exclude_only_observed_flat_zero_and_keep_missing_unknown(self):
+        df = make_prices([100] * 24, volumes=[1000] * 24, highs=[102] * 24, lows=[98] * 24)
+        no_trade = df.index[[5, 16, 23]]
+        df.loc[no_trade, ["High", "Low", "Volume"]] = [100, 100, 0]
+        real = df.drop(index=no_trade)
+        tw = report_metrics.compute_stock_metrics(df, market="TW")
+        control = report_metrics.compute_stock_metrics(real, market="TW")
+        self.assertEqual(tw["bars"], len(df))
+        self.assertEqual(tw["volumeAvg20"], 1000)
+        self.assertIsNone(tw["volVsPrev"])
+        for field in ("atrPct", "range20", "turnover20"):
+            self.assertEqual(tw[field], control[field], field)
+        self.assertLess(report_metrics.compute_stock_metrics(df)["volumeAvg20"], 1000)
+        df.loc[no_trade[1], "Volume"] = float("nan")
+        self.assertIsNone(report_metrics.compute_stock_metrics(df, market="TW")["volumeAvg20"])
+        self.assertIsNone(report_metrics.compute_stock_metrics(df, market="TW")["turnover20"])
+
     def test_rising_stock(self):
         df = make_prices(geometric(100, 1.01, 260))
         metrics = report_metrics.compute_stock_metrics(df, None, "SPY")

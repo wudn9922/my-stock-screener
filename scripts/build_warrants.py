@@ -303,7 +303,11 @@ class Underlyings:
 
 def read_previous(output, as_of):
     identities = {}
+    if output.is_symlink():
+        raise ValueError("Refusing a symlinked warrant directory")
     for path in sorted(output.glob("*.json")):
+        if not SYMBOL.fullmatch(path.stem) or not path.is_file() or path.is_symlink():
+            continue
         previous = json.loads(path.read_text())
         if previous["version"] != 1 or previous["underlying"] != path.stem or not SYMBOL.fullmatch(path.stem):
             raise ValueError(f"Invalid previous warrant file: {path.name}")
@@ -356,9 +360,15 @@ def documents(warrants, as_of, through, issues, underlyings, issuers, previous, 
     return result, sorted(unknown_underlyings)
 
 
-def write_documents(output, contents):
+def write_documents(output, contents, retired=()):
     if not contents or any(not SYMBOL.fullmatch(symbol) for symbol in contents):
         raise ValueError("Refusing to publish an empty or invalid warrant catalogue")
+    if output.is_symlink() or any(not SYMBOL.fullmatch(symbol) or symbol in contents for symbol in retired):
+        raise ValueError("Refusing invalid warrant retention target")
+    targets = [output / f"{symbol}.json" for symbol in contents]
+    obsolete = [output / f"{symbol}.json" for symbol in sorted(retired)]
+    if any(path.is_symlink() for path in (*targets, *obsolete)):
+        raise ValueError("Refusing a symlinked warrant snapshot")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as tmp:
         staged = Path(tmp)
@@ -367,33 +377,70 @@ def write_documents(output, contents):
         output.mkdir(exist_ok=True)
         for path in staged.iterdir():
             path.replace(output / path.name)
-        for path in output.glob("*.json"):
-            if path.stem not in contents:
-                path.unlink()
+        for path in obsolete:
+            path.unlink()
 
 
 def validate_catalogue(output, contents, as_of, through):
     # Compare active prior warrant codes by listing venue, not by underlying suffix.
+    if output.is_symlink():
+        raise ValueError("Refusing a symlinked warrant directory")
+    require(isinstance(as_of, dict) and set(as_of) == set(MASTERS) and all(as_of.values()),
+            f"warrants {through}", "complete receipts from TWSE and TPEx are required")
     current, prior = defaultdict(list), defaultdict(list)
+    retained_by_file = {}
     for symbol, doc in contents.items():
         for row in doc["warrants"]:
             current[row["market"]].append(row["code"])
     for path in output.glob("*.json"):
+        # Only this producer's regular per-underlying files can be retired.
+        # Do not read unrelated paths as if they were a valid market receipt.
+        if not SYMBOL.fullmatch(path.stem) or not path.is_file() or path.is_symlink():
+            continue
         doc = json.loads(path.read_text())
+        require(isinstance(doc, dict) and doc.get("version") == 1 and doc.get("underlying") == path.stem
+                and isinstance(doc.get("warrants"), list),
+                f"warrants {through}", f"invalid earlier snapshot: {path.name}")
+        require(isinstance(doc.get("asOf"), dict) and set(doc["asOf"]) == set(MASTERS)
+                and all(doc["asOf"][market] <= source for market, source in as_of.items()),
+                f"warrants {through}", f"stale source receipt for {path.name}")
+        live = set()
         for row in doc["warrants"]:
             if date.fromisoformat(row["expiryDate"]) >= through:
-                prior[row["market"]].append(row["code"])
+                key = row["market"], row["code"]
+                live.add(key)
+                prior[key[0]].append(key[1])
+        retained_by_file[path.stem] = (doc, live)
     for market in MASTERS:
         label = f"{market} warrants {as_of[market]} through {through}"
         now = unique_keys(current[market], label)
         before = unique_keys(prior[market], label + " prior active")
         retain_keys(now, before, label, min_share=.85)
     require(bool(contents), f"warrants {through}", "no mapped underlying documents")
+    placed = {(market, code) for market, codes in current.items() for code in codes}
+    absent = retained_by_file.keys() - contents.keys()
+    # A pass at the market level can still hide all missing rows for ONE
+    # underlying. Keep such a file; delete only if its active terms are present
+    # under a corrected underlying or the file contains no unexpired terms.
+    retired, preserved = set(), {}
+    for symbol in absent:
+        old, live = retained_by_file[symbol]
+        unmapped = live - placed
+        if not unmapped:
+            retired.add(symbol)
+        elif unmapped != live:
+            # One part was remapped. Keep only the other, still-live terms
+            # under their previous receipt, so the next run sees no duplicates.
+            preserved[symbol] = {**old, "warrants": [
+                row for row in old["warrants"] if (row["market"], row["code"]) in unmapped
+            ]}
+    return retired, preserved
 
 
 def publish_documents(output, contents, as_of, through):
-    validate_catalogue(output, contents, as_of, through)
-    write_documents(output, contents)
+    retired, preserved = validate_catalogue(output, contents, as_of, through)
+    write_documents(output, {**contents, **preserved}, retired)
+    return retired
 
 
 def main():
@@ -466,7 +513,8 @@ def main():
     skipped = defaultdict(int)
     contents, missing = documents(warrants, as_of, through, issues, underlyings, issuers, previous, details, skipped)
     print(f'Unmapped warrant counts {as_of}: ' + str({market: skipped[market] for market in MASTERS}), flush=True)
-    publish_documents(args.output, contents, as_of, through)
+    retired = publish_documents(args.output, contents, as_of, through)
+    print(f"Warrant files retired after validating term coverage: {len(retired)}", flush=True)
     rows = [row for doc in contents.values() for row in doc["warrants"]]
     print(f"Published {len(rows)} warrants across {len(contents)} underlyings. Missing issuer: "
           f"{sum(row['issuer'] is None for row in rows)}. Unmapped underlyings: {missing}")

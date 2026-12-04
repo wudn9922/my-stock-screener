@@ -27,6 +27,11 @@ import math
 import re
 from datetime import date, datetime, timedelta, timezone
 
+if __package__:
+    from .yahoo_splits import parse_events
+else:
+    from yahoo_splits import parse_events
+
 try:
     from zoneinfo import ZoneInfo
 except ImportError:  # pragma: no cover - Python < 3.9
@@ -769,17 +774,9 @@ def parse_yahoo_chart(payload, symbol=""):
         day = local_day(stamp, zone_name, gmtoffset).isoformat()
         rows[day] = (day, open_, high, low, close, volume)
 
-    splits = []
-
-    for event in ((result.get("events") or {}).get("splits") or {}).values():
-        if not isinstance(event, dict) or event.get("date") is None:
-            continue
-
-        numerator = number(event.get("numerator"))
-        denominator = number(event.get("denominator"))
-
-        if numerator and denominator:
-            splits.append((local_day(event["date"], zone_name, gmtoffset).isoformat(), numerator, denominator))
+    events = result.get("events")
+    splits = parse_events(events.get("splits") if isinstance(events, dict) else None,
+                          lambda stamp: local_day(stamp, zone_name, gmtoffset).isoformat())
 
     return [rows[day] for day in sorted(rows)], sorted(splits), meta
 

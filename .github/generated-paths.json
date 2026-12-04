@@ -19,9 +19,10 @@
       "docs/report/market-warnings.json",
       "docs/report/breakout-warning.json",
       "docs/report/market-closures.json",
+      "docs/report/tw-split-factors.json",
       "docs/report/breakouts-archive/*.json"
     ],
-    "marketExtras": ["docs/report/ipo-watch.json", "docs/report/extended-quotes/*.json"],
+    "marketExtras": ["docs/report/ipo-watch.json", "docs/report/extended-quotes-status.json", "docs/report/extended-quotes/*.json"],
     "usSegments": ["docs/report/fundamentals/us-segments.json"],
     "conservativePeAi": ["docs/report/conservative-pe/*.json"],
     "conservativePeAiBudget": ["docs/report/conservative-pe-budget.json"],

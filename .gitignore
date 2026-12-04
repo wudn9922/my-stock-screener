@@ -61,6 +61,7 @@ docs/report/**/*.tmp
 /docs/report/market-warnings.json
 /docs/report/breakout-warning.json
 /docs/report/market-closures.json
+/docs/report/tw-split-factors.json
 /docs/report/breakouts-archive/*.json
 /docs/report/research/
 /docs/report/tw-chips.json
@@ -81,6 +82,7 @@ docs/report/**/*.tmp
 /.cache/stock-digest-state.json
 # Public display-only IPO/extended-session snapshots (generated owner: marketExtras).
 /docs/report/ipo-watch.json
+/docs/report/extended-quotes-status.json
 /docs/report/extended-quotes/*.json
 /docs/report/warrants/*.json
 /docs/report/conservative-pe/

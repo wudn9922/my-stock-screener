@@ -15,6 +15,7 @@ on:
       - "Deploy assembled Pages"
       - "Squash generated snapshot"
       - "Official TW archive repair"
+      - "Taiwan archive gap recovery"
       - "Alpaca US missing daily bars repair"
       - "Compare Yahoo and Alpaca US daily bars"
       - "Permanent K-line Backfill"
