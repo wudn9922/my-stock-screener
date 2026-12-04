@@ -235,6 +235,7 @@ export function App({
     s = store.symbol(symbol),
     tf = s.preferences.timeframe;
   const providerId = state.app.provider as ProviderId;
+  const chartContext = `${symbol}:${tf}:${providerId}`;
   const parameters = useStockParameters(state.ready && providerId !== 'demo' && !symbol.startsWith('^'));
   const savedListStore = watchlistStore();
   const { document: savedLists } = useSyncExternalStore(savedListStore.subscribe, savedListStore.getSnapshot);
@@ -263,7 +264,7 @@ export function App({
     [result, setResult] = useState<BarResult | null>(null),
     // The data a backtest runs on: set by loads and manual refreshes, not by the live minute refresh
     // (which would otherwise clear a finished backtest every minute).
-    [loadedResult, setLoadedResult] = useState<BarResult | null>(null),
+    [loadedSeries, setLoadedSeries] = useState<{ context: string; result: BarResult } | null>(null),
     [quote, setQuote] = useState<{ symbol: string; provider: string; quote: Quote } | null>(null),
     [pe, setPe] = useState<{ symbol: string; figures: PeFigures } | null>(null),
     [quotes, setQuotes] = useState<Record<string, Quote>>({}),
@@ -274,7 +275,7 @@ export function App({
     [drawingPickerOpen, setDrawingPickerOpen] = useState(false),
     [reloadToken, setReloadToken] = useState(0);
   const [drawingMenuPoint, setDrawingMenuPoint] = useState<Point | null>(null);
-  const loadedContext = useRef('');
+  const currentSeries = loadedSeries?.context === chartContext ? loadedSeries.result : null;
   const [drawingMenuBounds, setDrawingMenuBounds] = useState<{ top: number; bottom: number } | null>(null);
   const [quickEditing, setQuickEditing] = useState(false);
   const [visibleWatchSymbols, setVisibleWatchSymbols] = useState<string[]>([]);
@@ -312,8 +313,7 @@ export function App({
       setTool('select');
       setSelected(null);
       setResult(refreshed);
-      loadedContext.current = `${symbol}:${tf}:${providerId}`;
-      setLoadedResult(refreshed);
+      setLoadedSeries({ context: chartContext, result: refreshed });
       setDataError('');
       if (refreshed.quote) setQuote({ symbol, provider: providerId, quote: refreshed.quote });
       setNotice(`已更新 ${symbol} 的 ${tf} K 線；${refreshed.source}。`);
@@ -401,7 +401,7 @@ export function App({
   const errors = useSyncExternalStore(errorLog.subscribe, errorLog.getSnapshot);
   const alertSession = useRef('');
   useDialogFocus(modal, drawingPickerOpen ? 'drawing-tool-picker' : undefined);
-  const chartFocus = useChartFocus<HTMLDivElement>();
+  const chartFocus = useChartFocus<HTMLDivElement>(active);
   const hostRef = useRef<HTMLDivElement>(null),
     headerRef = useRef<HTMLDivElement>(null),
     legendRef = useRef<HTMLDivElement>(null),
@@ -480,12 +480,11 @@ export function App({
     const abort = new AbortController();
     let live = true;
     chart.clear();
-    loadedContext.current = '';
     setTool('select');
     setSelected(null);
     setLoading(true);
     setResult(null);
-    setLoadedResult(null);
+    setLoadedSeries(null);
     setDataError('');
     setLoginRequired(false);
     setEventsStatus(
@@ -526,8 +525,7 @@ export function App({
         );
         setResult(result);
         liveState.current.result = result;
-        loadedContext.current = `${symbol}:${tf}:${providerId}`;
-        setLoadedResult(result);
+        setLoadedSeries({ context: chartContext, result });
         setLoading(false);
         if (result.archive && (tf === '1W' || tf === '1M') && provider.getOlderBars) {
           void provider.getOlderBars(symbol, tf, result, abort.signal).then(extended => {
@@ -540,7 +538,7 @@ export function App({
             chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
               legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
             liveState.current.result = next;
-            setResult(next); setLoadedResult(next);
+            setResult(next); setLoadedSeries({ context: chartContext, result: next });
           }).catch(() => undefined);
         }
         if (!provider.getCorporateEvents) {
@@ -575,7 +573,7 @@ export function App({
       abort.abort();
       chart.flushView();
     };
-  }, [state.ready, symbol, tf, providerId, reloadToken, loadHistory]);
+  }, [state.ready, symbol, tf, providerId, reloadToken, loadHistory, chartContext]);
   // Header quote (daily change, independent of the chart interval) and P/E.
   useEffect(() => {
     if (!state.ready) return;
@@ -1209,9 +1207,9 @@ export function App({
           )}
         </>
       ) : panel === 'backtest' ? (
-        <BacktestPanel symbol={symbol} timeframe={tf} market={market} result={loadedResult} onResult={onStrategy} />
+        <BacktestPanel symbol={symbol} timeframe={tf} market={market} result={currentSeries} onResult={onStrategy} />
       ) : panel === 'alerts' ? (
-        <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} anchor={!loading && loadedContext.current === `${symbol}:${tf}:${providerId}` && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
+        <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
       ) : (
         <>
           <label className="provider-field">
@@ -1773,7 +1771,7 @@ export function App({
                     <span>上市外資買賣超 · 公開顯示授權待確認</span>
                     <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
                   </> : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
-                    : loadedContext.current === `${symbol}:${tf}:${providerId}` && result && engine.current
+                    : currentSeries && result && engine.current
                       ? <Suspense fallback={<span>載入外資買賣超…</span>}>
                           <DailyForeignFlow key={symbol} symbol={symbol} bars={result.bars}
                             chart={engine.current.chart} colors={colorConvention} />

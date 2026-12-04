@@ -1,5 +1,6 @@
 import { FIXED_PARAMETER_GROUPS, type ParameterGroup, type ParameterStock } from '../cloud/settingsApi';
 import { FIXED_STOCK_GROUP, parameterMAs, parameterTickerKey, stockParameterRows } from '../cloud/stockParameters';
+import { TAIWAN_INDEX_EXCHANGES } from '../market-data/MarketProfile';
 import type { SavedWatchlist } from '../watchlists/model';
 
 /**
@@ -36,7 +37,10 @@ export const isGroupKey = (key: string) => key.startsWith('group:');
 export const DEFAULT_LIST_MAS: readonly number[] = [20, 50, 200];
 const PARAMETER_TICKER = /^[A-Z0-9.^_-]{1,30}$/;
 
-export const symbolMarket = (symbol: string): 'TW' | 'US' => (/\.(TW|TWO)$/i.test(symbol) ? 'TW' : 'US');
+export function symbolMarket(symbol: string): 'TW' | 'US' {
+  const ticker = symbol.trim().toUpperCase();
+  return /\.(TW|TWO)$/.test(ticker) || Object.hasOwn(TAIWAN_INDEX_EXCHANGES, ticker) ? 'TW' : 'US';
+}
 /** The parameter API's ticker format (no FX `=X` or other symbols the stocks table rejects). */
 export const canJoinGroup = (symbol: string) => PARAMETER_TICKER.test(symbol.trim().toUpperCase());
 

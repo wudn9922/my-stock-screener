@@ -20,6 +20,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } fro
 import type { PageProps } from './pageProps';
 import { SecRadar } from '../ui/research/SecRadar';
 import { ParameterConsole } from '../ui/ParameterConsole';
+import { symbolMarket } from '../lists/unifiedLists';
 import { ListManager } from '../ui/ListManager';
 import { watchlistStore } from '../watchlists/store';
 import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistSchema, type WatchlistVisit } from '../watchlists/model';
@@ -323,8 +324,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         ),
       ];
       if (!symbols.length) throw new Error('請至少輸入一個完整代號，例如 2330.TW 或 NVDA。');
-      if (symbols.some((symbol) => (market === 'TW' ? !/\.(TW|TWO)$/.test(symbol) : /\.(TW|TWO)$/.test(symbol))))
-        throw new Error('請使用所選市場的完整代號；台股包含 .TW 或 .TWO。');
+      if (symbols.some((symbol) => symbolMarket(symbol) !== market))
+        throw new Error('請使用所選市場的完整代號；台股股票代號包含 .TW 或 .TWO。');
       const next = createWatchlist({
         name,
         market,

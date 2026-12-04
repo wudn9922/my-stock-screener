@@ -3,6 +3,12 @@ import { loadMarginTemperature, type MarginTemperature, type TemperatureReading,
 import './marginTemperature.css';
 
 type RangeKey = '3y' | '10y' | 'all';
+function rowsForRange(data: MarginTemperature, range: RangeKey): TemperatureReading[] {
+  if (range === 'all') return data.rows;
+  const year = Number(data.asOf.slice(0, 4)) - (range === '3y' ? 3 : 10);
+  const cutoff = `${year}${data.asOf.slice(4)}`;
+  return data.rows.filter(row => row.date >= cutoff);
+}
 const percent = (value: number | null, digits = 1) => value === null ? '資料不足' : `${value.toFixed(digits)}%`;
 const number = (value: number) => value.toLocaleString('zh-TW', { maximumFractionDigits: 2 });
 const labelFor = (row: TemperatureReading) => [row.hot ? '過熱提醒' : '', row.cold ? '過冷提醒' : ''].filter(Boolean).join('＋') || '中性';
@@ -60,14 +66,17 @@ function SparkPanel({ rows, kind }: { rows: TemperatureReading[]; kind: 'pct' | 
     {value !== null && <circle cx={xp(rows.length - 1, rows.length)} cy={y(value)} r="4.5" fill={heat ? '#edb06e' : '#86b7eb'} stroke="#101720" strokeWidth="1.5" />}
   </svg>;
 }
-function HistoricalChart({ rows }: { rows: TemperatureReading[] }) {
+function HistoricalChart({ rows, focusDate, onSelectDate }: {
+  rows: TemperatureReading[]; focusDate: string | null; onSelectDate: (date: string) => void;
+}) {
   const closingLogs = rows.map(row => Math.log(row.close));
   const min = Math.min(...closingLogs), max = Math.max(...closingLogs);
   const plotY = (value: number) => 198 - 175 * (Math.log(value) - min) / (max - min || 1);
   const latest = rows.at(-1)!;
-  const [focus, setFocus] = useState<number | null>(null);
-  const selected = rows[focus ?? rows.length - 1] ?? latest;
-  const markerX = xp(focus ?? rows.length - 1, rows.length);
+  const focusIndex = focusDate === null ? -1 : rows.findIndex(row => row.date === focusDate);
+  const selectedIndex = focusIndex < 0 ? rows.length - 1 : focusIndex;
+  const selected = rows[selectedIndex]!;
+  const markerX = xp(selectedIndex, rows.length);
   return <figure className="mt-history" aria-label="台股融資溫度歷史走勢">
     <div className="mt-chart-legend">
       <span><i className="mt-legend-index" />加權指數（對數刻度）</span>
@@ -83,14 +92,18 @@ function HistoricalChart({ rows }: { rows: TemperatureReading[] }) {
       <text x="3" y="198" fill="#9ba7b7" fontSize="11">{number(Math.exp(min))}</text>
       <path d={pathFor(rows, r => r.close, plotY)} fill="none" stroke="#d3ddec" strokeWidth="2" vectorEffect="non-scaling-stroke" />
       <circle cx={xp(rows.length - 1, rows.length)} cy={plotY(latest.close)} r="4" fill="#d3ddec" />
-      {focus !== null && <line x1={markerX} x2={markerX} y1="12" y2="201" stroke="#a9b1bf" strokeDasharray="3 5" />}
+      {focusIndex >= 0 && <line data-testid="margin-temperature-history-marker" x1={markerX} x2={markerX} y1="12" y2="201" stroke="#a9b1bf" strokeDasharray="3 5" />}
     </svg>
     <div className="mt-plot-foot"><span>{rows[0]?.date}</span><span>加權指數（對數軸）</span><span>{latest.date}</span></div>
     <SparkPanel rows={rows} kind="pct" />
     <SparkPanel rows={rows} kind="mdd" />
     <div className="mt-chart-legend"><span><i className="mt-legend-hot-line" />熱度分位線／90 虛線</span><span><i className="mt-legend-cold-line" />冷度降幅線／−30% 虛線</span><span>實心圓點：最新資料</span></div>
     <label className="mt-inspector">查閱歷史週
-      <input type="range" min="0" max={Math.max(rows.length - 1, 0)} value={focus ?? rows.length - 1} onChange={event => setFocus(Number(event.target.value))} />
+      <input type="range" min="0" max={rows.length - 1} value={selectedIndex} aria-valuetext={selected.date}
+        onChange={event => {
+          const row = rows[Number(event.target.value)];
+          if (row) onSelectDate(row.date);
+        }} />
     </label>
     <figcaption className="mt-inspector-detail" aria-live="polite">{selected.date} · 加權指數 {number(selected.close)} · 熱度 {percent(selected.pct)} · 冷度 {percent(selected.mdd)} · {labelFor(selected)}</figcaption>
   </figure>;
@@ -113,12 +126,15 @@ function Gauge({ title, value, range, threshold, cold }: {
 
 export function TemperatureBody({ data }: { data: MarginTemperature }) {
   const [range, setRange] = useState<RangeKey>('all');
-  const rows = useMemo(() => {
-    if (range === 'all') return data.rows;
-    const year = Number(data.asOf.slice(0, 4)) - (range === '3y' ? 3 : 10);
-    const cutoff = `${year}${data.asOf.slice(4)}`;
-    return data.rows.filter(row => row.date >= cutoff);
-  }, [data, range]);
+  const [focusDate, setFocusDate] = useState<string | null>(null);
+  const rows = useMemo(() => rowsForRange(data, range), [data, range]);
+  const changeRange = (nextRange: RangeKey) => {
+    const nextRows = rowsForRange(data, nextRange);
+    // A date (not its position in a particular range) identifies the chosen week.
+    // Clear excluded dates permanently so expanding the range cannot resurrect them.
+    setFocusDate(previous => previous !== null && nextRows.some(row => row.date === previous) ? previous : null);
+    setRange(nextRange);
+  };
   const current = data.latest;
   return <>
     <div className="mt-status-line"><div className="mt-status-tags" aria-label={`目前狀態：${labelFor(current)}`}>
@@ -134,10 +150,10 @@ export function TemperatureBody({ data }: { data: MarginTemperature }) {
       <span>相對大盤分位</span> <b>{relativeText(current.ratioPct)}</b></p>}
     <p className="mt-fixed"><b>僅描述融資水位偏熱／偏冷，非買賣訊號。</b></p>
     <div className="mt-chart-tools"><h3>加權指數與融資溫度歷史圖</h3>
-      <label>顯示區間<select aria-label="融資溫度歷史區間" value={range} onChange={event => setRange(event.target.value as RangeKey)}>
+      <label>顯示區間<select aria-label="融資溫度歷史區間" value={range} onChange={event => changeRange(event.target.value as RangeKey)}>
         <option value="3y">近 3 年</option><option value="10y">近 10 年</option><option value="all">全部（2007 年起）</option>
       </select></label></div>
-    {rows.length > 1 && <HistoricalChart key={range} rows={rows} />}
+    {rows.length > 1 && <HistoricalChart rows={rows} focusDate={focusDate} onSelectDate={setFocusDate} />}
     <details className="mt-data-table"><summary>表格檢視 · 全部 {data.rows.length} 週資料</summary>
       <div className="mt-table-scroll"><table><thead><tr><th>日期</th><th>加權指數</th><th>熱度</th><th>冷度</th><th>狀態</th></tr></thead><tbody>
         {[...data.rows].reverse().map(row => <tr key={row.date}><td>{row.date}</td><td>{number(row.close)}</td><td>{percent(row.pct)}</td><td>{percent(row.mdd)}</td><td>{labelFor(row)}</td></tr>)}

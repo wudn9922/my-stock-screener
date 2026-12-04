@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { accessEnvelope, accountPreference, DEVICE_USER_ID, installLineAccount, mockDeviceAccount, SECOND_USER_ID } from './account-fixture';
+import { openListActions } from './archive-fixture';
 import { isCompactConsole } from './console-nav';
 import type { ParameterGroup, ParameterStock } from '../src/cloud/settingsApi';
 
@@ -82,6 +83,41 @@ test('chart star opens 加入清單: one tap per list, 建議均線 for a new gr
   await expect(sheet).toBeHidden();
   await expect(star).toBeFocused();
   await expect(star).toHaveAttribute('aria-label', /^已在清單中/);
+});
+
+test('a manual watchlist created on the Taiwan index chart reopens under the Taiwan market', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page);
+  await page.goto('./?page=chart&symbol=%5ETWII');
+  const star = page.getByTestId('list-star').filter({ visible: true });
+  await expect(star).toHaveAttribute('aria-label', /：\^TWII$/);
+  await star.click();
+  const sheet = page.getByRole('dialog', { name: '加入清單' });
+  await sheet.getByRole('textbox', { name: '新清單名稱' }).fill('指數追蹤');
+  await sheet.getByRole('button', { name: '新增', exact: true }).click();
+  await expect(sheet.getByRole('checkbox', { name: /^指數追蹤/ })).toBeChecked();
+
+  await page.goto('./?page=watchlist');
+  const picker = page.getByRole('combobox', { name: '選擇自選清單' });
+  await expect(picker.locator('option:checked')).toHaveText('指數追蹤（台股）');
+});
+
+test('the manual watchlist form validates Taiwan indices against the selected market', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page);
+  await page.goto('./?page=watchlist');
+  await openListActions(page);
+  await page.getByRole('button', { name: '建立手動清單', exact: true }).click();
+  await page.getByRole('textbox', { name: '手動清單名稱' }).fill('台股清單');
+  await page.getByRole('combobox', { name: '手動清單市場' }).selectOption('US');
+  await page.getByRole('textbox', { name: '手動清單股票' }).fill('^TWOII');
+  const save = page.getByRole('button', { name: '儲存手動清單', exact: true });
+  await save.click();
+  await expect(page.getByRole('alert').filter({ hasText: '請使用所選市場的完整代號' })).toBeVisible();
+  await page.getByRole('combobox', { name: '手動清單市場' }).selectOption('TW');
+  await save.click();
+  await expect(page.getByRole('combobox', { name: '選擇自選清單' }).locator('option:checked')).toHaveText('台股清單（台股）');
+  await expect(page.getByRole('list', { name: '自選行情列表' }).getByRole('link')).toHaveAttribute('href', '?page=chart&symbol=%5ETWOII');
 });
 
 test('我的 › 清單 manages groups, watchlists and favourites in one place; the old 自訂分組 link opens it', async ({ page }, testInfo) => {

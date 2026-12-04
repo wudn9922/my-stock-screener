@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { researchFixtureBody } from '../e2e-site/research-fixtures';
+import * as integrity from '../src/market-data/KlineIntegrity';
 import { WorldAssetProvider } from '../src/market-data/WorldAssetProvider';
 import { createScreenerMarketProvider } from '../src/market-data/createScreenerMarketProvider';
 import { WORLD_ASSETS } from '../src/market-data/worldAssets';
@@ -54,6 +55,31 @@ describe('read-only world asset workbench provider', () => {
     await expect(provider.getBars(WORLD_ASSETS[0]!.symbol, '1D')).rejects.toThrow('清單');
     expect(request).toHaveBeenCalledTimes(1);
     expect(String(request.mock.calls[0]![0])).toBe('/report/research/world-assets.json');
+  });
+  it('does not load another edition of a supplied manifest when the requested entry was absent', async () => {
+    const request = fetcher();
+    const provider = new WorldAssetProvider('/report/', request);
+    await expect(provider.load(WORLD_ASSETS[0]!.symbol, undefined, null)).rejects.toThrow('尚未取得');
+    const btc = await provider.load(WORLD_ASSETS[6]!.symbol, undefined, null);
+    expect(btc.asset.providerSymbol).toBe('BTCUSDT');
+    expect(btc.bars.at(-1)?.close).toBe(btc.asset.latest);
+    expect(request).not.toHaveBeenCalled();
+  });
+  it('requires the last usable candle, not just the raw file, to match the published day even when consecutive closes are equal', async () => {
+    const fixture = JSON.parse(researchFixtureBody('world-assets.json').toString()).series.wti;
+    const lastTime = Date.parse(fixture.asOf + 'T12:00:00Z') / 1000;
+    const original = integrity.usableBars;
+    const quarantine = vi.spyOn(integrity, 'usableBars').mockImplementation((...args) =>
+      original(...args).filter(bar => bar.time !== lastTime));
+    try {
+      const request = fetcher((path, raw) => {
+        if (path !== 'candles/wti.json') return;
+        const bars = raw.bars as [string, number, number, number, number, number | null][];
+        bars[bars.length - 2] = ['2026-10-21', fixture.latest, fixture.latest, fixture.latest, fixture.latest, null];
+      });
+      await expect(new WorldAssetProvider('/report/', request).load(WORLD_ASSETS[0]!.symbol))
+        .rejects.toThrow('K線與報價快照');
+    } finally { quarantine.mockRestore(); }
   });
   it('uses the same configured report root as the existing world page', async () => {
     vi.stubEnv('VITE_REPORT_URL', 'https://reports.example/v2/latest.json');

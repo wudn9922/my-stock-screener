@@ -201,3 +201,105 @@ test('restore missing cloud lists from an empty device', async ({ page }, testIn
   expect(persisted.lists).toHaveLength(5);
   expect(persisted.lists.map((list: { id: string }) => list.id)).toEqual(rows.map(row => row.id));
 });
+
+test('upcoming events retain the last successful report on 503 after reopening and returning to the kept watchlist', async ({ page }) => {
+  await mockSite(page);
+  await trending(page, ['MSFT']);
+  let holdingsReads = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    if (route.request().method() === 'POST' && String(route.request().postDataJSON()?.action).startsWith('holdings.')) {
+      holdingsReads++;
+      return route.fulfill({ status: 503, body: 'fixture: no holdings' });
+    }
+    return route.fallback();
+  });
+  const now = Date.now();
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  const oldTime = new Date(now - 86400000).toISOString(), newTime = new Date(now).toISOString();
+  const events = (detail: string) => [{ symbol: null, market: 'US', kind: 'fomc', date: today, detail, source: 'fixture' }];
+  let response: 'old' | 'fail' | 'new' = 'old', requests = 0;
+  await page.route('**/report/upcoming-events.json', route => {
+    requests++;
+    expect(new URL(route.request().url()).search).toBe('');
+    return response === 'fail' ? route.fulfill({ status: 503, body: 'unavailable' }) : route.fulfill({ json: {
+      version: 1, generatedAt: response === 'old' ? oldTime : newTime,
+      coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 },
+      events: events(response === 'old' ? '上次有效測試事件' : '重新取得測試事件'), moves: {},
+    } });
+  });
+  await page.goto('./?page=watchlist');
+  const card = page.locator('.upcoming-events');
+  const toggle = card.locator('summary');
+  const timestamp = (value: string) => card.locator(`time[datetime="${value}"]`);
+  const failure = card.getByRole('status').filter({ hasText: '事件更新失敗' });
+  await toggle.click();
+  await expect(card).toContainText('上次有效測試事件');
+  await expect(timestamp(oldTime)).toBeVisible();
+  expect(requests).toBe(1);
+
+  response = 'fail';
+  await toggle.click();
+  await expect(card).toHaveJSProperty('open', false);
+  await toggle.click();
+  await expect(failure).toBeVisible();
+  await expect(card).toContainText('上次有效測試事件');
+  await expect(timestamp(oldTime)).toBeVisible();
+  await expect(card).not.toContainText('未來 14 天沒有符合的項目');
+  expect(requests).toBe(2);
+
+  await page.locator('nav:visible').getByRole('button', { name: '我的', exact: true }).click();
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'console');
+  expect(requests).toBe(2);
+  await page.locator('nav:visible').getByRole('button', { name: '自選', exact: true }).click();
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  await expect.poll(() => requests).toBe(3);
+  await expect(failure).toBeVisible();
+  await expect(card).toContainText('上次有效測試事件');
+  await expect(timestamp(oldTime)).toBeVisible();
+
+  response = 'new';
+  await card.getByRole('button', { name: '重試更新事件' }).click();
+  await expect(card).toContainText('重新取得測試事件');
+  await expect(timestamp(newTime)).toBeVisible();
+  await expect(timestamp(oldTime)).toHaveCount(0);
+  await expect(failure).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '重試更新事件' })).toHaveCount(0);
+  expect(requests).toBe(4);
+  expect(holdingsReads).toBe(0);
+});
+
+test('upcoming events on 我的 distinguish first failure, valid zero and stale zero', async ({ page }) => {
+  await mockSite(page);
+  const generatedAt = new Date().toISOString();
+  let fail = true, requests = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    if (route.request().method() === 'POST' && String(route.request().postDataJSON()?.action).startsWith('holdings.')) {
+      return route.fulfill({ status: 503, body: 'fixture: no holdings' });
+    }
+    return route.fallback();
+  });
+  await page.route('**/report/upcoming-events.json', route => {
+    requests++;
+    return fail ? route.fulfill({ status: 503, body: 'unavailable' }) : route.fulfill({ json: {
+      version: 1, generatedAt, coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 }, events: [], moves: {},
+    } });
+  });
+  await page.goto('./?page=console');
+  const card = page.locator('.upcoming-events'), toggle = card.locator('summary');
+  await toggle.click();
+  await expect(card.getByRole('status')).toContainText('尚無上次成功資料');
+  await expect(card.locator('time')).toHaveCount(0);
+  await expect(card).not.toContainText('未來 14 天沒有符合的項目');
+  fail = false;
+  await card.getByRole('button', { name: '重試更新事件' }).click();
+  await expect(card.getByRole('status')).toHaveText('已收錄的事件中，未來 14 天沒有符合的項目。');
+  await expect(card.locator(`time[datetime="${generatedAt}"]`)).toBeVisible();
+  fail = true;
+  await toggle.click();
+  await expect(card).toHaveJSProperty('open', false);
+  await toggle.click();
+  await expect(card.getByRole('status').filter({ hasText: '事件更新失敗' })).toBeVisible();
+  await expect(card.getByRole('status').filter({ hasText: '上次成功資料收錄' })).toContainText('未來 14 天沒有符合的項目');
+  await expect(card.locator(`time[datetime="${generatedAt}"]`)).toBeVisible();
+  expect(requests).toBe(3);
+});
