@@ -29,6 +29,10 @@ export interface Bar {
   low: number;
   close: number;
   volume: number;
+  /** Archived TW stock session: an observed flat zero-share placeholder, not missing volume. */
+  noTrade?: true;
+  /** Display uses a zero sentinel; the underlying archive value was absent. */
+  volumeUnknown?: true;
 }
 export interface Quote {
   symbol: string;

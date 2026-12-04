@@ -27,6 +27,15 @@ describe('archive reader C1', () => {
     expect(mapper.toLogical(savedTime)).toBe(0);
     expect(bars[0]!.time).toBe(savedTime);
   });
+  it('keeps TW flat zero bars with an explicit no-trade flag, separate from unknown volume', () => {
+    const data = 'Date,Open,High,Low,Close,Volume\n2026-01-05,100,100,100,100,0\n2026-01-06,100,100,100,100,\n2026-01-07,100,101,98,100,0\n';
+    const archive = parseArchiveCsv(data, '6488.TWO', 2026);
+    expect(archive.bars.map(bar => bar.noTrade)).toEqual([true, undefined, undefined]);
+    expect(archive.missingVolumeAt).toEqual([archive.bars[1]!.time]);
+    expect(archive.bars.map(bar => bar.volumeUnknown)).toEqual([undefined, true, undefined]);
+    expect(parseArchiveCsv(data, '^TWII', 2026).bars.some(bar => bar.noTrade)).toBe(false);
+    expect(parseArchiveCsv(data, 'AAPL', 2026).bars.some(bar => bar.noTrade)).toBe(false);
+  });
   it('reuses previous-year CSV in the existing IndexedDB cache across reader instances; current year refreshes on a new day', async () => {
     let clock = now();
     const paths: string[] = [];

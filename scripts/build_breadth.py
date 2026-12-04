@@ -51,7 +51,7 @@ US_FALLBACK_LABEL = "S&P 500＋自選美股"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
-from kline_integrity import usable_frame
+from kline_integrity import usable_frame, tw_adjusted_analysis
 from scripts.market_sessions import UNKNOWN_VOLUME_DATES, market_prices
 DEFAULT_DATA_DIR = os.path.join(REPO_ROOT, "data")
 DEFAULT_OUT = os.path.join(REPO_ROOT, "docs", "report", "breadth.json")
@@ -87,7 +87,7 @@ def load_daily_bars(csv_path, price_columns=("Close",)):
     bars = bars.dropna(subset=["Date", *required_prices])
     bars = bars.drop_duplicates("Date", keep="last").sort_values("Date").set_index("Date")
     bars.attrs[UNKNOWN_VOLUME_DATES] = tuple(day.isoformat() for day in bars.index[bars.pop("_volume_unknown")])
-    return bars if len(bars) else None
+    return tw_adjusted_analysis(bars, os.path.basename(csv_path).removesuffix(".csv")) if len(bars) else None
 
 
 def select_tw_symbols(filenames):
