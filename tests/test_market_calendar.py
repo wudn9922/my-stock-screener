@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from zoneinfo import ZoneInfo
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_market_calendar import build, is_session, utc_now, write_calendar
 
@@ -69,10 +71,10 @@ class MarketCalendarTests(unittest.TestCase):
 
     def test_calendar_respects_repository_generated_mode(self):
         root = Path(__file__).resolve().parents[1]
-        workflow = (root / ".github/workflows/market-calendar.yml").read_text()
-        self.assertIn("GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}", workflow)
-        self.assertIn("if: vars.GENERATED_BRANCH_MODE == '1'", workflow)
-        self.assertNotIn("GENERATED_BRANCH_MODE: '1'", workflow)
+        workflow = yaml.safe_load((root / ".github/workflows/market-calendar.yml").read_text())
+        self.assertEqual(workflow["env"]["GENERATED_BRANCH_MODE"], "${{ vars.GENERATED_BRANCH_MODE }}")
+        for job in ("calendar", "delivery-slot"):
+            self.assertIn("vars.GENERATED_BRANCH_MODE == '1'", workflow["jobs"][job]["if"])
 
     def test_only_generated_owner_and_workflow_gates(self):
         root = Path(__file__).resolve().parents[1]
