@@ -890,11 +890,15 @@ def stage_cache(cache, archive, output, now=None, previous=None):
     references = {market:sessions.archive_primary(archive,market,now) for market in ('tw','us')}
     instrument_kinds = json_read(Path(archive)/INSTRUMENTS_STATE,{}).get('symbols',{})
     instrument_kinds = {**instrument_kinds,**json_read(cache/'scope.json',{}).get('symbols',{})}
-    for symbol, entry in sorted(uc.load_state(str(cache))["symbols"].items()):
+    entries = uc.load_state(str(cache))["symbols"]
+    for symbol, entry in sorted(entries.items()):
         try:
             market_of(symbol)
         except ValueError as exc:
             plan["skipped"].append({"symbol": symbol, "reason": str(exc)})
+            continue
+        if entry.get("archiveAdjustmentBlocked"):
+            plan["skipped"].append({"symbol": symbol, "reason": "Pending verified daily adjustment source"})
             continue
         if not uc.is_complete(entry):
             continue
@@ -966,6 +970,24 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         if (output / "baseline").exists():
             raise ValueError("Baseline transport destination must be fresh")
         shutil.copytree(previous, output / "baseline")
+        # The pre-collection snapshot may carry the very receipt the collector just
+        # invalidated. Never apply it first, even when the symbol is blocked today.
+        # Keep ordinary accepted baseline appends for rolling eviction and pruning.
+        baseline_path = output / "baseline" / "operations.json"
+        baseline = json_read(baseline_path, {})
+        def superseded(item):
+            proof = item.get("correction")
+            entry = entries.get(item["symbol"], {})
+            if not proof:
+                return False
+            if entry.get("archiveAdjustmentBlocked"):
+                return True
+            if entry.get("archiveAdjustmentChecked"):
+                current = json_read(cache / "archive-adjustments" / (item["symbol"] + ".json"), {})
+                return current.get("id") != proof.get("id")
+            return False
+        baseline["symbols"] = [item for item in baseline["symbols"] if not superseded(item)]
+        json_write(baseline_path, baseline)
         plan["baseline"] = True
     json_write(output / "operations.json", plan)
     return plan
