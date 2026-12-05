@@ -77,7 +77,7 @@ const workflowCadence = z.object({
 }).optional().catch(undefined);
 
 const workflowDelivery = z.object({
-  status: z.enum(["ok", "missing", "unknown"]),
+  status: z.enum(["ok", "missing", "unknown", "not_expected"]),
   lastDispatchAt: timestamp.nullable(),
   lastReceiptSlot: timestamp.nullable(),
   missingSlots: z.array(timestamp).max(12),
@@ -87,6 +87,7 @@ export const WORKFLOW_DELIVERY_LABELS = {
   ok: "外部觸發或排程已抵達",
   missing: "外部觸發未抵達",
   unknown: "無法判定",
+  not_expected: "未設定外部觸發",
 } as const;
 
 export const WORKFLOW_CADENCE_LABELS = {

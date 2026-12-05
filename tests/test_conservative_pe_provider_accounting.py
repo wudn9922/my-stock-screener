@@ -130,6 +130,64 @@ class ProviderAccountingTests(unittest.TestCase):
         self.assertEqual(provider.tpm_wait_count, 1)
         self.assertAlmostEqual(provider.tpm_wait_seconds, 8.7)
 
+    def test_refresh_reports_waits_in_chunks_when_earliest_is_groq_after_300s(self):
+        session = Mock()
+        session.post.return_value = model_answer("groq", json.dumps(ANSWER))
+        provider, _, _ = self.providers(session, ["groq-qwen", "gemini-hydrogen", "gemini-flash", "cloudflare-qwen"])
+        for key in ("gemini-hydrogen", "gemini-flash"):
+            row = provider.rows[key]
+            provider.state["windows"][m.quota_key(row)] = dict(
+                day=m.quota_day(row, NOW), used=row["daily_limit"], attempts=row["daily_limit"], tokens=0)
+        provider.cooling.update({"groq-qwen": 300, "cloudflare-qwen": 320})
+        with (TemporaryDirectory() as directory,
+              patch.object(provider, "sleep", wraps=provider.sleep) as sleep,
+              patch.object(m, "evidence_for", return_value=(PUBLIC, NEWS, SEGMENTS))):
+            counts = m.refresh_reports([PUBLIC], Path(directory), provider.state, Mock(), Mock(),
+                                       provider, Mock(), current=lambda: NOW)
+            self.assertEqual((counts["attempted"], counts["written"]), (1, 1))
+            self.assertEqual([call.args[0] for call in sleep.call_args_list if call.args[0]], [60] * 5)
+            self.assertEqual(provider.used, {"groq-qwen": 1})
+            self.assertEqual(provider.tpm_wait_seconds, 0)
+
+    def test_wait_for_cooling_groq_preserves_budget_and_stops_at_utc_rollover(self):
+        for reason in ("budget", "rollover"):
+            with self.subTest(reason=reason):
+                provider, row, _ = self.providers(Mock(), ["groq-qwen"])
+                provider.cooling[row["id"]] = 300
+                if reason == "budget":
+                    provider.deadline = 300 + m.MIN_REMAINING - 1
+                else:
+                    provider.current = lambda: NOW if provider.clock() < 60 else NOW + dt.timedelta(days=1)
+                self.assertEqual(provider.available(wait=True), [])
+                self.assertEqual(provider.clock(), 0 if reason == "budget" else 60)
+                provider.session.post.assert_not_called()
+
+    def test_groq_missing_retry_after_preserves_long_token_reset_for_next_stock(self):
+        session = Mock()
+        session.post.return_value = response(429, headers={"x-ratelimit-reset-tokens": "2m"})
+        provider, row, _ = self.providers(session, ["groq-qwen"])
+        with self.assertRaisesRegex(m.ProviderTransient, "http-429"):
+            provider.call(row["id"], "test")
+        self.assertEqual(session.post.call_count, 1)
+        provider.sleep(119)
+        self.assertNotIn(row["id"], provider.available())
+        provider.sleep(1)
+        self.assertIn(row["id"], provider.available())
+
+    def test_tpm_wait_summary_excludes_longer_retry_after_or_minimum_interval(self):
+        for headers in (
+            {"Retry-After": "40", "x-ratelimit-limit-tokens": "8000",
+             "x-ratelimit-remaining-tokens": "7855", "x-ratelimit-reset-tokens": "7s"},
+            {"Retry-After": "10", "x-ratelimit-reset-tokens": "7s"},
+        ):
+            with self.subTest(headers=headers):
+                session = Mock()
+                session.post.side_effect = [response(429, headers=headers), model_answer("groq", json.dumps(ANSWER))]
+                provider, row, _ = self.providers(session, ["groq-qwen"])
+                provider.call(row["id"], "test")
+                self.assertEqual(provider.clock(), 40 if "x-ratelimit-limit-tokens" in headers else 60)
+                self.assertEqual((provider.tpm_wait_count, provider.tpm_wait_seconds), (1, 7))
+
     def test_success_receipt_preflight_wait_only_when_minute_tokens_are_insufficient(self):
         for balance, waits in (("4000", 1), ("7855", 0)):
             with self.subTest(balance=balance):

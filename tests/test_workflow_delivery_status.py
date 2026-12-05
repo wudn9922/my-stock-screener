@@ -81,12 +81,49 @@ class DeliveryStatus(TestCase):
                                      ("2026-12-04T21:07:01Z", True)):
             status = monitor.observe(api_for(), "fundamentals.yml", stamp(checked_at))
             self.assertEqual(backup in status["missingSlots"], expected)
-        late, early = "2026-12-04T20:23:00Z", "2026-12-04T17:23:00Z"
-        for at, expected in ((late, "ok"), (early, "missing")):
-            evidence = [job("delivery-slot / lookup", step(monitor.ARRIVAL, at))]
-            observed = monitor.observe(api_for([run(1, at)], {(1, 1): evidence}),
-                                       "fundamentals.yml", stamp("2026-12-04T21:08:00Z"))
-            self.assertEqual(observed["status"], expected)
+        # At 22:00 UTC the current day's native backup AND both external
+        # times are mature. The later dispatch covers the native backup only.
+        early, backup, late = ("2026-12-04T17:23:00Z", "2026-12-04T19:37:00Z", "2026-12-04T20:23:00Z")
+        for arrivals, missing in (((late,), [early]), ((early,), [backup, late]), ((early, late), [])):
+            with self.subTest(arrivals=arrivals):
+                runs = [run(i, at) for i, at in enumerate(arrivals, 1)]
+                jobs = {(i, 1): [job("delivery-slot / lookup", step(monitor.ARRIVAL, at))]
+                        for i, at in enumerate(arrivals, 1)}
+                observed = monitor.observe(api_for(runs, jobs), "fundamentals.yml", stamp("2026-12-04T22:00:00Z"))
+                self.assertEqual(observed["missingSlots"], [stamp(at).isoformat() for at in missing])
+                self.assertEqual(observed["status"], "missing" if missing else "ok")
+                self.assertEqual(observed["lastDispatchAt"], stamp(arrivals[-1]).isoformat())
+
+    def test_native_run_delayed_fifty_minutes_and_still_active_at_minute_92(self):
+        slot = "2026-12-04T08:47:00+00:00"
+        created, checked, finished = "2026-12-04T09:37:00Z", "2026-12-04T10:19:00Z", "2026-12-04T10:22:00Z"
+        for status in ("queued", "in_progress"):
+            observed = monitor.observe(api_for([run(1, created, "schedule", status)]), "schedule.yml", stamp(checked))
+            self.assertEqual((observed["status"], observed["missingSlots"]), ("unknown", []))
+        # Once the same run is terminal, its receipt, not a sticky hold,
+        # decides whether this delivery can be accounted for.
+        for proof, result in (([], "missing"), ([job("build", step(guard.PUBLISH, finished),
+                                                    step(f"{guard.RECEIPT} {slot}", finished))], "ok")):
+            observed = monitor.observe(api_for([run(1, created, "schedule")], {(1, 1): proof}),
+                                       "schedule.yml", stamp(finished))
+            self.assertEqual(observed["status"], result)
+
+    def test_native_hold_is_not_an_external_fundamentals_arrival(self):
+        early, late = "2026-12-04T17:23:00+00:00", "2026-12-04T20:23:00+00:00"
+        # GitHub's 19:37 schedule got created after 20:23. It can account
+        # for the native backup, NOT either of the external-only jobs.
+        observed = monitor.observe(api_for([run(2, "2026-12-04T20:27:00Z", "schedule", "in_progress")]),
+                                   "fundamentals.yml", stamp("2026-12-04T22:00:00Z"))
+        self.assertEqual((observed["status"], observed["missingSlots"]), ("missing", [early, late]))
+
+    def test_native_only_policy_without_external_delivery_keeps_receipt_metadata(self):
+        slot, at = "2026-12-04T03:17:00+00:00", "2026-12-04T03:45:00Z"
+        jobs = [job("refresh", step("Publish completed reports even after a partial failure", at),
+                    step("Publish mechanical stress separately from AI", at), step(f"{guard.RECEIPT} {slot}", at))]
+        for runs, receipts, latest in (([], {}, None), ([run(2, at, "schedule")], {(2, 1): jobs}, slot)):
+            observed = monitor.observe(api_for(runs, receipts), "conservative-pe-ai.yml", stamp("2026-12-04T18:00:00Z"))
+            self.assertEqual(observed, {"status": "not_expected", "missingSlots": [],
+                                        "lastDispatchAt": None, "lastReceiptSlot": latest})
 
     def test_legacy_opt_in_keeps_attribution_but_receipt_is_same_attempt_and_publisher(self):
         at = "2026-12-04T09:00:00Z"

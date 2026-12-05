@@ -44,7 +44,7 @@ export const statusFixture = {
   ],
 };
 describe("data status contract", () => {
-  it("accepts old status JSON and keeps missing and unknown delivery evidence distinct", () => {
+  it("accepts old status JSON and distinguishes missing, unknown and unconfigured external delivery", () => {
     const old = parseDataStatus(statusFixture);
     expect(old.status).toBe("ok");
     if (old.status === "ok") expect(old.data.workflows[0].delivery).toBeUndefined();
@@ -54,17 +54,19 @@ describe("data status contract", () => {
       lastReceiptSlot: "2026-10-26T16:47:00Z",
       missingSlots: ["2026-10-27T08:47:00Z"],
     };
-    for (const status of ["missing", "unknown"] as const) {
-      const value = { ...delivery, status, missingSlots: status === "missing" ? delivery.missingSlots : [] };
+    for (const [status, label] of [
+      ["missing", "外部觸發未抵達"], ["unknown", "無法判定"], ["not_expected", "未設定外部觸發"],
+    ] as const) {
+      const value = status === "not_expected"
+        ? { status, lastDispatchAt: null, lastReceiptSlot: null, missingSlots: [] }
+        : { ...delivery, status, missingSlots: status === "missing" ? delivery.missingSlots : [] };
       const parsed = parseDataStatus({
         ...statusFixture, workflows: [{ ...statusFixture.workflows[0], delivery: value }],
       });
       expect(parsed.status).toBe("ok");
       if (parsed.status === "ok") {
         expect(parsed.data.workflows[0].delivery).toEqual(value);
-        expect(WORKFLOW_DELIVERY_LABELS[parsed.data.workflows[0].delivery!.status]).toBe(
-          status === "missing" ? "外部觸發未抵達" : "無法判定",
-        );
+        expect(WORKFLOW_DELIVERY_LABELS[parsed.data.workflows[0].delivery!.status]).toBe(label);
       }
     }
   });

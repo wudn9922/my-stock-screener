@@ -1027,11 +1027,9 @@ class Providers:
         earliest = min(candidates, key=lambda key: self.cooling[key])
         delay = max(0, self.cooling[earliest] - self.clock())
         required = MIN_REMAINING
-        if (self.rows[earliest]["secret"] == "GROQ_API_KEY" and delay > PROVIDER_MAX_WAIT
-                or self.deadline - self.clock() < delay + required):
-            return []
-        # Preserve other providers' configured cooldown behavior, without any
-        # single sleep hiding a UTC rollover or eating publication headroom.
+        # A long cooldown (including Groq) is not exhaustion. Wait for the
+        # earliest viable provider in bounded chunks, preserving headroom and
+        # checking the UTC accounting day before each sleep.
         while delay > 0:
             if self.current().date().isoformat() != self.state["day"] or self.deadline - self.clock() < delay + required:
                 return []
@@ -1074,7 +1072,9 @@ class Providers:
         self.sleep(seconds)
         if token_wait > 0 and seconds > 0:
             self.tpm_wait_count += 1
-            self.tpm_wait_seconds += max(0., self.clock() - started)
+            # Retry-After, standard pacing, and token waits overlap. Credit
+            # at most the token component, never the whole wall-clock sleep.
+            self.tpm_wait_seconds += min(token_wait, max(0., self.clock() - started))
 
     def cool_down(self, provider, symbol):
         if symbol != self.last_failed_symbol.get(provider):
@@ -1220,14 +1220,15 @@ class Providers:
                 # without Retry-After and even if our request estimate fits.
                 # A nonzero RPD balance is not proof of the exact cause (e.g. TPD).
                 reported_reset = rate_reset_seconds(rate_headers.get("x-ratelimit-reset-tokens"))
-                token_hint = token_reset if token_reset is not None else reported_reset if retry_after is not None else None
-                wait = max(retry_after or 0, token_hint or 0)
+                # A partial receipt is not enough to authorize a same-stock
+                # retry by itself, but its reset is still a cooldown floor.
+                wait = max(retry_after or 0, reported_reset or 0)
                 has_hint = retry_after is not None or token_reset is not None
                 if (has_hint and wait <= PROVIDER_MAX_WAIT and not retried_rate_limit
                         and self.fits_groq_bucket(provider, prompt)
                         and provider_available(self.state, row, self.current(), prompt)):
                     delay = wait
-                    retry_token_wait = token_hint or 0
+                    retry_token_wait = reported_reset or 0
                     retried_rate_limit = True
                     continue
                 self.cooling[provider] = self.clock() + max(row["min_interval_seconds"], wait)

@@ -27,16 +27,25 @@ EXTERNALLY_EXPECTED = frozenset({
 
 
 def matured_slots(filename, now):
-    # Check each recurring expression's most recent matured occurrence; an
-    # afternoon success must not hide an independent missed morning recipe.
+    # The ability to opt a manual run in is not evidence that anyone set
+    # up an external schedule. Still collect receipt metadata in observe().
+    if filename not in EXTERNALLY_EXPECTED:
+        return {}
     cutoff = now - DEADLINE - timedelta(microseconds=1)
     clock = guard.clock_for(filename)
-    return {
-        planned: (clock.containing_slot(planned),
-                  guard.allowed_receipt_slots(filename, clock.containing_slot(planned), cron, "workflow_dispatch"))
-        for cron in guard.SCHEDULES[filename][1]
-        for planned in (guard.CronClock((cron,)).containing_slot(cutoff),)
-    }
+    expected = {}
+    for cron in (*guard.SCHEDULES[filename][1], *guard.DISPATCH_SLOTS.get(filename, ())):
+        # One cron may encode multiple independent times, e.g. UTC 17:23
+        # *and* 20:23. A single containing_slot(cron) would keep only one.
+        schedule = guard.parse_cron(cron)
+        calendar = cron.split(maxsplit=2)[2]
+        for hour in schedule.hours:
+            for minute in schedule.minutes:
+                planned = guard.CronClock((f"{minute} {hour} {calendar}",)).containing_slot(cutoff)
+                slot = clock.containing_slot(planned)
+                aliases = guard.allowed_receipt_slots(filename, slot, cron, "workflow_dispatch")
+                expected.setdefault(planned, (slot, set()))[1].update(aliases)
+    return expected
 
 
 def _reported_time(time):
@@ -88,10 +97,11 @@ def observe(fetch, filename, now, previous=None):
     """Fixture-injectable/read-only; null API evidence must never raise an alarm."""
     publication, clock = guard.POLICIES[filename], guard.clock_for(filename)
     expected = matured_slots(filename, now)
-    earliest = min(slot for slot, _ in expected.values())
+    earliest = min((slot for slot, _ in expected.values()), default=None)
     previous = previous if isinstance(previous, dict) else {}
     dispatched, receipt = _timestamp(previous.get("lastDispatchAt")), _timestamp(previous.get("lastReceiptSlot"))
-    dispatch_slots, held_slots, schedule_receipts = set(), set(), set()
+    dispatch_slots, schedule_receipts = set(), set()
+    held_dispatches, held_schedules = set(), set()
     request_budget = ATTEMPT_BUDGET
     partial_history, checked_dispatches = False, set()
     try:
@@ -106,8 +116,8 @@ def observe(fetch, filename, now, previous=None):
                           key=lambda item: item[0], reverse=True)
             # If old rows were truncated, absence of exact-slot evidence may
             # be a sampling artifact. Do not turn that into a Discord alert.
-            lower = earliest - (guard.EARLY_DISPATCH if external else timedelta(0))
-            if len(rows) >= RUN_LIMIT and rows[-1][0] >= lower:
+            if (earliest is not None and len(rows) >= RUN_LIMIT
+                    and rows[-1][0] >= earliest - (guard.EARLY_DISPATCH if external else timedelta(0))):
                 partial_history = True
             for created, row in rows:
                 if created > now:
@@ -150,14 +160,27 @@ def observe(fetch, filename, now, previous=None):
                 elif external and row.get("status") in ACTIVE_RUN:
                     # Nothing in the runs endpoint identifies the inputs of
                     # a queued manual/opted-in request before its marker runs.
-                    held_slots.add(implied)
+                    held_dispatches.add(implied)
+                elif not external and expected and row.get("status") in ACTIVE_RUN:
+                    # REST does not give us github.event.schedule. Restrict
+                    # a delayed run to plausible native recipes, never to a
+                    # separate external-only slot crossed during its delay.
+                    for cron in guard.SCHEDULES[filename][1]:
+                        native = guard.CronClock((cron,)).containing_slot(created)
+                        held_schedules.add(clock.containing_slot(native))
         dispatched = max(checked_dispatches | ({dispatched} if dispatched else set()), default=None)
         missed = {planned for planned, (slot, aliases) in expected.items()
                   if slot not in schedule_receipts and not aliases & dispatch_slots}
-        uncertain = any(expected[planned][1] & held_slots for planned in missed)
-        if missed and (partial_history or uncertain):
+        if not expected:
+            return _response("not_expected", [], dispatched, receipt)
+        if missed and partial_history:
             return _response("unknown", [], dispatched, receipt)
-        return _response("missing" if missed else "ok", missed, dispatched, receipt)
+        # A pending run is uncertainty, not a receipt or a confirmed miss.
+        # It cannot suppress a different, independently known missed slot.
+        confirmed = {planned for planned in missed
+                     if expected[planned][0] not in held_schedules and not expected[planned][1] & held_dispatches}
+        status = "missing" if confirmed else "unknown" if missed else "ok"
+        return _response(status, confirmed, dispatched, receipt)
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
         return _response("unknown", [], dispatched, receipt)
 

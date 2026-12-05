@@ -183,7 +183,7 @@ export function DataStatusPanel() {
                 </small>
                 {run.cadence && (
                   <small title={`UTC cron: ${run.cadence.cron.join("；")}`}>
-                    <span className={`data-status-badge is-${run.cadence.status === "unknown" ? "missing" : run.cadence.status}`}>
+                    <span className={`data-status-badge is-${run.cadence.status}`}>
                       {WORKFLOW_CADENCE_LABELS[run.cadence.status]}
                     </span>{" "}
                     預期間隔 {formatWorkflowInterval(run.cadence.expectedIntervalMinutes)}
@@ -191,14 +191,16 @@ export function DataStatusPanel() {
                   </small>
                 )}
                 {run.delivery && (
-                  <small>
-                    <span className={`data-status-badge is-${run.delivery.status === "unknown" ? "missing" : run.delivery.status}`}>
+                  <small className="data-status-delivery">
+                    <span className={`data-status-badge is-${run.delivery.status}`}>
                       {WORKFLOW_DELIVERY_LABELS[run.delivery.status]}
-                    </span>{" "}
-                    最近外部觸發 {taipei(run.delivery.lastDispatchAt)}
-                    {" · "}最近收據時段 {taipei(run.delivery.lastReceiptSlot)}
-                    {run.delivery.missingSlots.length > 0 &&
-                      ` · 未抵達時段 ${run.delivery.missingSlots.map(taipei).join("、")}`}
+                    </span>
+                    {(run.delivery.status !== "not_expected" || run.delivery.lastDispatchAt || run.delivery.lastReceiptSlot) && <>
+                      {" "}最近外部觸發 {taipei(run.delivery.lastDispatchAt)}
+                      {" · "}最近收據時段 {taipei(run.delivery.lastReceiptSlot)}
+                      {run.delivery.status === "missing" && run.delivery.missingSlots.length > 0 &&
+                        ` · 未抵達時段 ${run.delivery.missingSlots.map(taipei).join("、")}`}
+                    </>}
                   </small>
                 )}
                 {run.reason && <p>{run.reason}</p>}
@@ -208,7 +210,7 @@ export function DataStatusPanel() {
         )}
       </section>
       <HelpDisclosure label="狀態判定說明">
-        日更來源依交易所日曆、收盤後發布寬限及各來源正常延遲判定，週末與休市不計落後。TDCC 以每週最後營業日及已過擷取寬限的週觀測日判定，日曆天數僅供參考；籌碼整包快照時間不代表各來源更新時間。季度財報顯示擷取日期，不代表財報季度。排程以 GitHub 設定的相鄰執行間隔為準：距上次成功超過 1.5 倍為延遲，超過 3 倍為缺少。排程超過 90 分鐘，仍沒有明確加入的外部觸發，也沒有該時段的 GitHub 排程收據，才列為外部觸發未抵達。Actions 查不到時不發這類通知。這是檢查時間當下的快照；重新載入不會觸發資料收集。
+        日更來源依交易所日曆、收盤後發布寬限及各來源正常延遲判定，週末與休市不計落後。TDCC 以每週最後營業日及已過擷取寬限的週觀測日判定，日曆天數僅供參考；籌碼整包快照時間不代表各來源更新時間。季度財報顯示擷取日期，不代表財報季度。排程以 GitHub 設定的相鄰執行間隔為準：距上次成功超過 1.5 倍為延遲，超過 3 倍為缺少。已設定外部觸發的時段超過 90 分鐘，仍沒有明確加入的外部觸發，也沒有該時段的 GitHub 排程收據，才列為外部觸發未抵達。該時段排程仍在等候或執行，或 Actions 查不到時，顯示無法判定。這是檢查時間當下的快照；重新載入不會觸發資料收集。
       </HelpDisclosure>
     </section>
   );
