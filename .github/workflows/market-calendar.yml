@@ -4,6 +4,11 @@ on:
     # Taipei 08:20. This display-only producer must not affect the daily report watchdog.
     - cron: '20 0 * * *'
   workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
 permissions:
   contents: write
 env:
@@ -13,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   delivery-slot:
-    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery)) && vars.GENERATED_BRANCH_MODE == '1'
     permissions:
       contents: read
       actions: read
@@ -38,7 +43,11 @@ jobs:
       - name: Build future TW and US sessions without touching market records
         run: python scripts/build_market_calendar.py
       - name: Publish only the calendar owner
+        id: publish_calendar
         run: python scripts/generated_branch.py publish calendar
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.publish_calendar.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "calendar"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}

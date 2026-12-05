@@ -2,8 +2,18 @@ name: IPO and extended quotes
 on:
   schedule:
     # Delayed public snapshots: US premarket, after close, and completed after-hours (DST aware in source).
-    - cron: '41 12,13,21,22,1 * * 1-6'
+    # Preserve the trigger's own slot if GitHub queues it after a later window.
+    - cron: '41 1 * * 1-6'
+    - cron: '41 12 * * 1-6'
+    - cron: '41 13 * * 1-6'
+    - cron: '41 21 * * 1-6'
+    - cron: '41 22 * * 1-6'
   workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
 env:
   GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
 permissions:
@@ -13,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   delivery-slot:
-    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery)) && vars.GENERATED_BRANCH_MODE == '1'
     permissions:
       contents: read
       actions: read

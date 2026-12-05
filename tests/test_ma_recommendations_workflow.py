@@ -52,13 +52,13 @@ class MaRecommendationsWorkflowTests(unittest.TestCase):
         self.assertEqual(guard["permissions"], {"contents": "read", "actions": "read"})
         self.assertEqual(guard["with"], {
             "file": "ma-recommendations.yml",
-            "record-only": "${{ github.event_name == 'workflow_dispatch' }}",
+            "compatible-inputs": "${{ inputs.limit == '' && (inputs.ma_selector_ref || 'main') == 'main' && (inputs.shard || 'auto') == 'auto' && (inputs.max_missing || '1500') == '1500' }}",
         })
         for nonstandard in ("limit == ''", "|| 'main') == 'main'",
                             "|| 'auto') == 'auto'", "|| '1500') == '1500'"):
-            self.assertIn(nonstandard, guard["if"])
+            self.assertIn(nonstandard, guard["with"]["compatible-inputs"])
         self.assertEqual(jobs["build"]["needs"], "delivery-slot")
-        self.assertIn("github.event_name == 'workflow_dispatch' ||", jobs["build"]["if"])
+        self.assertIn("needs.delivery-slot.result == 'skipped' ||", jobs["build"]["if"])
         self.assertIn("needs.delivery-slot.result == 'success'", jobs["build"]["if"])
         self.assertIn("needs.delivery-slot.outputs.skip == 'false'", jobs["build"]["if"])
         self.assertEqual(jobs["notify-system-failure"]["needs"], ["delivery-slot", "build"])
