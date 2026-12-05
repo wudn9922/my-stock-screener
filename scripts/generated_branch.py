@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -77,6 +78,35 @@ def merge_universe(remote, local):
     latest = lambda key: max((str(d.get(key)) for d in (remote, local) if d.get(key)), default=None)
     return {**remote, "generatedAt": latest("generatedAt"), "reportDate": latest("reportDate"),
             "fields": fields, "markets": markets}
+
+
+# A producer can read an older session from a lagging upstream (e.g. Yahoo serving
+# yesterday's index on a late rerun). Never let that replace newer published data.
+DATED_FIELDS = ("asOf", "reportDate")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+MAX_DATED_BYTES = 8 * 1024 * 1024
+
+
+def data_dates(sha):
+    """Top-level ISO data dates of a JSON blob; empty when absent, large or not JSON."""
+    try:
+        if int(git("cat-file", "-s", sha)) > MAX_DATED_BYTES:
+            return {}
+        document = json.loads(git("cat-file", "blob", sha))
+    except (ValueError, subprocess.CalledProcessError):
+        return {}
+    if not isinstance(document, dict):
+        return {}
+    return {key: document[key][:10] for key in DATED_FIELDS
+            if isinstance(document.get(key), str) and DATE.fullmatch(document[key][:10])}
+
+
+def date_regression(old_sha, new_sha):
+    old, new = data_dates(old_sha), data_dates(new_sha)
+    for key in DATED_FIELDS:
+        if key in old and key in new and new[key] < old[key]:
+            return f"{key} {new[key]} is older than published {old[key]}"
+    return None
 
 
 def matches(path, patterns):
@@ -241,6 +271,15 @@ class Storage:
                 raise ValueError("Refusing to delete owner-retained K-line history: " + path)
             if matches(path, self.append_only) and (entry is None or path in original):
                 raise ValueError("Archived snapshots are append-only: " + path)
+        if branch == "generated":
+            for path in sorted(delta):
+                entry = delta[path]
+                if path == UNIVERSE or not path.endswith(".json") or entry is None or path not in original:
+                    continue
+                reason = date_regression(original[path][1], entry[1])
+                if reason:
+                    print(f"::warning::Kept published {path}: {reason}")
+                    del delta[path]
         if not delta:
             print(f"No {branch} changes")
             return False
