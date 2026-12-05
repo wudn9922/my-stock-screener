@@ -100,23 +100,16 @@ export function getWatchlistDailyBars(symbol: string): Promise<Bar[]> {
 export async function searchStocks(
   query: string,
   limit = 20,
-  { includeTaiwanFunds = false } = {},
+  { includeTaiwanFunds = false, onDirectory }: {
+    includeTaiwanFunds?: boolean;
+    onDirectory?: (entries: StockSearchEntry[]) => void;
+  } = {},
 ): Promise<StockSearchEntry[]> {
+  const mapEntry = ({ symbol, name, exchange, market }: StockSearchEntry) => ({ symbol, name, exchange, market });
   const entries = includeTaiwanFunds
-    ? await searchChartSymbols(query, limit)
+    ? await searchChartSymbols(query, limit, onDirectory && (rows => onDirectory(rows.map(mapEntry))))
     : await loadSymbolDirectory().then(() => searchSymbols(query, limit));
-  return entries.map((entry) => ({
-    symbol: entry.symbol,
-    name: entry.name,
-    exchange: entry.exchange,
-    market: entry.market,
-  }));
-}
-
-/** Warms the directory so the first keystroke has results. Failures are silent. */
-export function preloadSymbolDirectory(): void {
-  void Promise.resolve()
-    .then(() => Promise.allSettled([loadSymbolDirectory(), loadSymbolCatalog()]));
+  return entries.map(mapEntry);
 }
 
 /** Public symbol metadata only; portfolio quantities/costs never enter the provider layer. */

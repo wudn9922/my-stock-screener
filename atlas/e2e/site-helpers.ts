@@ -79,9 +79,7 @@ export async function searchSymbol(page: Page, text: string, optionName?: RegExp
       else await page.getByRole('button', { name: /^切換股票（目前/ }).click();
     }
     await input.fill(text);
-    const option = optionName
-      ? dialog.getByRole('option', { name: optionName, selected: true })
-      : page.locator('.search-results [role="option"]');
+    const option = dialog.getByRole('option', { name: optionName, selected: true });
     await expect(option.first()).toBeVisible();
     await input.press('Enter');
     return;
@@ -89,9 +87,7 @@ export async function searchSymbol(page: Page, text: string, optionName?: RegExp
   const topbar = page.locator('.site-topbar');
   const input = topbar.getByRole('combobox', { name: '搜尋股票' });
   await input.fill(text);
-  const option = optionName
-    ? topbar.getByRole('option', { name: optionName, selected: true })
-    : topbar.locator('.search-results [role="option"]');
+  const option = topbar.getByRole('option', { name: optionName, selected: true });
   await expect(option.first()).toBeVisible();
   await input.press('Enter');
 }

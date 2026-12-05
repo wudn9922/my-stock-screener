@@ -206,6 +206,8 @@ export interface SymbolDirectory {
   source: 'directory' | 'taiwan-catalog';
   generatedAt?: string;
   entries: readonly SymbolDirectoryEntry[];
+  /** In the fallback catalog, do not leak funds into stock-only selectors. */
+  stockEntries?: readonly SymbolDirectoryEntry[];
 }
 
 const DIRECTORY_EXCHANGES: readonly SymbolDirectoryExchange[] = [
@@ -301,7 +303,11 @@ export function loadSymbolDirectory(signal?: AbortSignal, options: LoadSymbolDir
         return { source: 'directory', generatedAt: (raw as { generatedAt: string }).generatedAt, entries };
       } catch {
         const catalog = await loadSymbolCatalog();
-        return { source: 'taiwan-catalog', entries: directoryEntriesFromCatalog(catalog) };
+        return {
+          source: 'taiwan-catalog',
+          entries: directoryEntriesFromCatalog(catalog),
+          stockEntries: directoryEntriesFromCatalog(catalog.filter(entry => entry.kind === 'stock')),
+        };
       }
     })()
       .then((directory) => {
@@ -332,6 +338,7 @@ export function getLoadedSymbolDirectory(): SymbolDirectory | null {
 export function clearSymbolDirectoryCache(): void {
   directoryRequest = null;
   loadedDirectory = null;
+  catalogRequest = null;
 }
 
 interface SearchRecord {
@@ -403,29 +410,45 @@ export function searchSymbolDirectory(
 
 /** Searches the directory loaded by `loadSymbolDirectory` (empty until it has loaded). */
 export function searchSymbols(query: string, limit = 20): SymbolDirectoryEntry[] {
-  return searchSymbolDirectory(query, loadedDirectory?.entries ?? [], limit);
+  return searchSymbolDirectory(query, loadedDirectory?.stockEntries ?? loadedDirectory?.entries ?? [], limit);
 }
 
-const chartSearchEntries = new WeakMap<SymbolDirectory, Promise<readonly SymbolDirectoryEntry[]>>();
+const FUND_CATALOG_COOLDOWN_MS = 30_000;
+const chartSearchEntries = new WeakMap<SymbolDirectory, {
+  entries: Promise<readonly SymbolDirectoryEntry[]>;
+  retryAt: number;
+}>();
 
 /** Search instruments for charts/warrants without changing the ordinary-shares directory. */
-export async function searchChartSymbols(query: string, limit = 20): Promise<SymbolDirectoryEntry[]> {
+export async function searchChartSymbols(
+  query: string, limit = 20, onDirectory?: (entries: SymbolDirectoryEntry[]) => void,
+): Promise<SymbolDirectoryEntry[]> {
   const directory = await loadSymbolDirectory();
-  if (directory.source === 'taiwan-catalog') return searchSymbolDirectory(query, directory.entries, limit);
-  let entries = chartSearchEntries.get(directory);
-  if (!entries) {
-    entries = loadSymbolCatalog().then((catalog) => {
+  const primary = searchSymbolDirectory(query, directory.entries, limit);
+  // Official Taiwan fund names are Chinese; can also look up a code or prefix.
+  // Ordinary US names/tickers need neither the download nor its failure delay.
+  const text = query.trim().toUpperCase();
+  if (directory.source === 'taiwan-catalog'
+    || !(CJK.test(text) || /^[0-9]{3,6}[A-Z]?(?:\.TWO?)?$/.test(text))
+    || (TW_DIRECTORY_SYMBOL.test(text) && primary.some(entry => entry.symbol === text))) return primary;
+  let cached = chartSearchEntries.get(directory);
+  if (cached && cached.retryAt > 0 && Date.now() < cached.retryAt) return primary;
+  // Display primary matches without waiting for an optional file. Concurrent
+  // keystrokes share the same request, including its bounded failure cooldown.
+  onDirectory?.(primary);
+  if (!cached || cached.retryAt > 0) {
+    const next: NonNullable<typeof cached> = { retryAt: 0, entries: loadSymbolCatalog().then((catalog) => {
       const existing = new Set(directory.entries.map((entry) => entry.symbol));
       const funds = catalog.filter((entry) => entry.kind === 'etf' && !existing.has(entry.symbol));
       return [...directory.entries, ...directoryEntriesFromCatalog(funds)];
     }).catch(() => {
-      // Keep normal name/ticker results on a missing ETF catalog. A later lookup can retry it.
-      chartSearchEntries.delete(directory);
+      next.retryAt = Date.now() + FUND_CATALOG_COOLDOWN_MS;
       return directory.entries;
-    });
-    chartSearchEntries.set(directory, entries);
+    }) };
+    chartSearchEntries.set(directory, next);
+    cached = next;
   }
-  return searchSymbolDirectory(query, await entries, limit);
+  return searchSymbolDirectory(query, await cached.entries, limit);
 }
 
 /**

@@ -142,12 +142,10 @@ test('global search waits for a verified company name before bare Enter navigate
   } finally {
     release();
   }
-  await expect(page.getByRole('option').filter({ hasText: 'NVIDIA Corporation' })).toHaveAttribute('aria-selected', 'true');
-  await input.press('Enter');
   await expect(page).toHaveURL(/page=chart&symbol=NVDA(?:&|$)/);
 });
 
-test('global search still opens a manually selected ticker while the directory is pending', async ({ page }) => {
+test('global search queues a no-match direct ticker until the directory finishes', async ({ page }) => {
   await mockSite(page, { report: 'missing' });
   const { requested, release } = await holdSymbolDirectory(page);
   await page.goto('./?page=markets&market=tw');
@@ -160,10 +158,62 @@ test('global search still opens a manually selected ticker while the directory i
     await input.press('ArrowDown');
     await expect(fallback).toHaveAttribute('aria-selected', 'true');
     await input.press('Enter');
-    await expect(page).toHaveURL(/page=chart&symbol=ZZATLAS(?:&|$)/);
+    await expect(page).toHaveURL(/page=markets/);
   } finally {
     release();
   }
+  await expect(page).toHaveURL(/page=chart&symbol=ZZATLAS(?:&|$)/);
+});
+
+test('editing a queued company search cancels Enter for the old input', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  const { requested, release } = await holdSymbolDirectory(page);
+  await page.goto('./?page=markets');
+  const input = await openSearch(page);
+  try {
+    await input.fill('NVIDIA');
+    await requested;
+    await input.press('Enter');
+    await input.fill('Apple');
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('option', { name: /AAPL.*Apple Inc/, selected: true })).toBeVisible();
+  await expect(page).toHaveURL(/page=markets/);
+  await input.press('Enter');
+  await expect(page).toHaveURL(/page=chart&symbol=AAPL(?:&|$)/);
+});
+
+test('global search displays directory matches without waiting for the optional fund catalog', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  let requests = 0;
+  let release!: () => void;
+  const response = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/symbols/taiwan.json', async route => {
+    requests++;
+    await response;
+    await route.fulfill({ status: 503 });
+  });
+  await page.goto('./?page=markets');
+  const input = await openSearch(page);
+  try {
+    await input.fill('NVIDIA');
+    await expect(page.getByRole('option', { name: /NVDA.*NVIDIA/, selected: true })).toBeVisible();
+    expect(requests).toBe(0);
+    await input.fill('台積電');
+    await expect(page.getByRole('option', { name: /2330.*台積電/, selected: true })).toBeVisible();
+    await expect.poll(() => requests).toBe(1);
+    await input.fill('台積');
+    await expect(page.getByRole('option', { name: /2330.*台積電/, selected: true })).toBeVisible();
+    expect(requests).toBe(1);
+  } finally {
+    release();
+  }
+  await input.fill('0050');
+  await expect(page.getByText('找不到「0050」相關的股票')).toBeVisible();
+  await input.fill('0056');
+  await expect(page.getByText('找不到「0056」相關的股票')).toBeVisible();
+  expect(requests).toBe(1);
 });
 
 test('global search resolves bare Taiwan ETF 0050 to its listed chart', async ({ page }) => {

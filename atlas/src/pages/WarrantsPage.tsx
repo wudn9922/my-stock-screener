@@ -53,7 +53,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
     <h1>權證查詢</h1>
     <section className="card warrants-controls" aria-label="權證篩選">
       <p>標的：<b>{symbol}</b></p>
-      <SymbolSearch mode="dropdown" inputLabel="權證標的搜尋" localSymbols={[{ symbol: '^TWII', name: '加權指數' }]} onSelect={result => {
+      <SymbolSearch mode="dropdown" includeTaiwanFunds inputLabel="權證標的搜尋" localSymbols={[{ symbol: '^TWII', name: '加權指數' }]} onSelect={result => {
         if (!underlyingPattern.test(result.symbol)) { setInputError('請選擇上市、上櫃或台灣指數標的'); return; }
         setInputError(''); setOffset(0); navigate({ page: 'warrants', symbol: result.symbol });
       }} />

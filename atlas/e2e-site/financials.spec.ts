@@ -91,6 +91,26 @@ async function openFold(section: Locator) {
   if (!(await section.evaluate((node) => (node as HTMLDetailsElement).open))) await section.locator(':scope > summary').click();
 }
 
+test('financial stock and peer controls do not supplement the directory with Taiwan funds', async ({ page }) => {
+  await mockFinancials(page);
+  let fundCatalogRequests = 0;
+  await page.route('**/symbols/taiwan.json', route => {
+    fundCatalogRequests++;
+    return route.continue();
+  });
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.getByRole('button', { name: '搜尋其他股票（目前 AAPL）', exact: true }).click();
+  const financialSearch = page.locator('.fin-search');
+  await financialSearch.getByRole('combobox').fill('0050');
+  await expect(financialSearch.getByText('找不到「0050」相關的股票')).toBeVisible();
+
+  const peers = page.locator('.fin-peers');
+  await openFold(peers);
+  await peers.getByRole('combobox').fill('0050');
+  await expect(peers.getByText('找不到「0050」相關的股票')).toBeVisible();
+  expect(fundCatalogRequests).toBe(0);
+});
+
 test('financial controls stay compact and the header scrolls away from the figures', async ({ page }) => {
   await mockFinancials(page);
   await page.goto('./?page=financials&symbol=AAPL&p=a');

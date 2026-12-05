@@ -1,7 +1,7 @@
 import { INITIAL_IPOS } from '../ipo/initial';
 import { loadIpos, matchIpos, type IpoCompany } from '../ipo/ipoWatch';
 import { IpoDetails } from './IpoDetails';
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowUpRight, Clock, Search, X } from 'lucide-react';
 import { sitePreferences, type RecentSearch } from '../app/sitePreferences';
 import { isCanonicalSymbol } from '../market-data/MarketProfile';
@@ -59,6 +59,7 @@ export function SymbolSearch({
   onClose,
   autoFocus = false,
   inputLabel = '搜尋股票',
+  includeTaiwanFunds = false,
 }: {
   mode: 'dropdown' | 'sheet';
   localSymbols: readonly LocalSymbol[];
@@ -66,6 +67,7 @@ export function SymbolSearch({
   onClose?: () => void;
   autoFocus?: boolean;
   inputLabel?: string;
+  includeTaiwanFunds?: boolean;
 }) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -73,11 +75,10 @@ export function SymbolSearch({
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(mode === 'sheet');
   const [selection, setSelection] = useState<string | null>(null);
-  const [remote, setRemote] = useState<{ query: string; results: SearchResult[]; failed: boolean }>({
-    query: '',
-    results: [],
-    failed: false,
-  });
+  const queuedEnter = useRef<string | null>(null);
+  const [remote, setRemote] = useState<{
+    query: string; results: SearchResult[]; failed: boolean; complete: boolean;
+  } | null>(null);
   const [recent, setRecent] = useState<RecentSearch[]>(() => sitePreferences.get().recent);
   useEffect(() => sitePreferences.subscribe(() => setRecent(sitePreferences.get().recent)), []);
   useEffect(() => {
@@ -95,31 +96,32 @@ export function SymbolSearch({
   useEffect(() => {
     if (!trimmed) return;
     let active = true;
+    const display = (entries: { symbol: string; name: string; exchange: string; market: 'TW' | 'US' }[], complete: boolean) => {
+      if (active) setRemote({
+        query: trimmed, failed: false, complete,
+        results: entries.map((entry) => ({
+          symbol: entry.symbol,
+          name: entry.name,
+          badge: exchangeBadge(entry.exchange, entry.market),
+          kind: 'stock' as const,
+        })),
+      });
+    };
     const timer = setTimeout(() => {
       void dataSources()
-        .then((module) => module.searchStocks(trimmed, 20, { includeTaiwanFunds: true }))
-        .then((entries) => {
-          if (active)
-            setRemote({
-              query: trimmed,
-              failed: false,
-              results: entries.map((entry) => ({
-                symbol: entry.symbol,
-                name: entry.name,
-                badge: exchangeBadge(entry.exchange, entry.market),
-                kind: 'stock' as const,
-              })),
-            });
-        })
+        .then((module) => module.searchStocks(trimmed, 20, {
+          includeTaiwanFunds, onDirectory: entries => display(entries, false),
+        }))
+        .then(entries => display(entries, true))
         .catch(() => {
-          if (active) setRemote({ query: trimmed, results: [], failed: true });
+          if (active) setRemote({ query: trimmed, results: [], failed: true, complete: true });
         });
     }, 90);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [trimmed]);
+  }, [includeTaiwanFunds, trimmed]);
   const results = useMemo<SearchResult[]>(() => {
     const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: 'IPO 申報', kind: 'ipo', ipo }));
     if (!trimmed) return [...recent.map((item) => ({ ...item, badge: '最近', kind: 'recent' as const })), ...ipoResults];
@@ -131,7 +133,7 @@ export function SymbolSearch({
     }));
     const seen = new Set<string>();
     const merged: SearchResult[] = [...ipoResults];
-    const remoteResults = remote.query === trimmed ? remote.results : [];
+    const remoteResults = remote?.query === trimmed ? remote.results : [];
     // Indices from the report first, then the full stock directory.
     for (const item of [...local.filter((r) => r.kind === 'index'), ...remoteResults, ...local])
       if (!seen.has(item.symbol)) {
@@ -143,11 +145,13 @@ export function SymbolSearch({
       merged.push({ symbol: upper, name: '直接開啟代號', badge: '代號', kind: 'direct' });
     return merged.slice(0, 20);
   }, [trimmed, recent, localSymbols, remote, ipos]);
-  const pending = !!trimmed && remote.query !== trimmed;
+  const currentRemote = remote?.query === trimmed ? remote : null;
+  const pending = !!trimmed && !currentRemote?.complete;
   const mayAutoSelect = (result: SearchResult) => !pending || !unverifiedBareTicker(result);
   const selectedIndex = selection === null ? -1 : results.findIndex((result) => resultKey(result) === selection);
   const activeIndex = selectedIndex >= 0 ? selectedIndex : results.findIndex(mayAutoSelect);
   const moveSelection = (direction: 1 | -1) => {
+    queuedEnter.current = null;
     if (!results.length) return;
     const index = activeIndex < 0
       ? (direction === 1 ? 0 : results.length - 1)
@@ -155,6 +159,8 @@ export function SymbolSearch({
     setSelection(resultKey(results[index]!));
   };
   const clearQuery = () => {
+    queuedEnter.current = null;
+    setRemote(null);
     setQuery('');
     setSelection(null);
   };
@@ -167,7 +173,10 @@ export function SymbolSearch({
   useEffect(() => {
     if (mode !== 'dropdown' || !open) return;
     const outside = (event: Event) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+      if (!rootRef.current?.contains(event.target as Node)) {
+        queuedEnter.current = null;
+        setOpen(false);
+      }
     };
     document.addEventListener('pointerdown', outside);
     // Observe the new focus target, not input blur: clear/IPO controls stay inside,
@@ -179,6 +188,7 @@ export function SymbolSearch({
     };
   }, [mode, open]);
   const choose = (result: SearchResult | undefined) => {
+    queuedEnter.current = null;
     if (!result) return;
     if (result.kind === 'ipo' && result.ipo) { setSelectedIpo(result.ipo); return; }
     if (result.kind !== 'direct') sitePreferences.addRecent({ symbol: result.symbol, name: result.name });
@@ -189,6 +199,12 @@ export function SymbolSearch({
     }
     onSelect(result);
   };
+  const showList = mode === 'sheet' || open;
+  const finishQueuedEnter = useEffectEvent(() => choose(currentRemote?.results[0] ?? results[activeIndex]));
+  useEffect(() => {
+    if (showList && queuedEnter.current === trimmed &&
+      currentRemote && (currentRemote.results.length > 0 || currentRemote.complete)) finishQueuedEnter();
+  }, [showList, trimmed, currentRemote]);
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (selectedIpo) {
       if (event.key === 'Escape') { event.preventDefault(); setSelectedIpo(null); }
@@ -205,7 +221,11 @@ export function SymbolSearch({
       // Enter that confirms a Chinese IME composition must not pick a result.
       if (event.nativeEvent.isComposing) return;
       event.preventDefault();
-      choose(results[activeIndex]);
+      if (!showList) return;
+      if (pending) {
+        if (currentRemote?.results.length) choose(currentRemote.results[0]);
+        else queuedEnter.current = trimmed;
+      } else choose(results[activeIndex]);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       if (query) clearQuery();
@@ -216,7 +236,6 @@ export function SymbolSearch({
       }
     }
   };
-  const showList = mode === 'sheet' || open;
   return (
     <div ref={rootRef} className={`symbol-search-box ${mode}`}>
       <div className="search-field">
@@ -237,12 +256,11 @@ export function SymbolSearch({
           spellCheck={false}
           enterKeyHint="search"
           value={query}
-          onFocus={() => {
-            setOpen(true);
-            void dataSources().then((module) => module.preloadSymbolDirectory());
-          }}
+          onFocus={() => setOpen(true)}
           onChange={(event) => {
+            queuedEnter.current = null;
             setSelectedIpo(null);
+            if (event.target.value.trim() !== trimmed) setRemote(null);
             setQuery(event.target.value);
             setSelection(null);
             setOpen(true);
@@ -299,7 +317,7 @@ export function SymbolSearch({
           </ul>
           {trimmed && !results.length && !pending && (
             <p className="search-empty">
-              {remote.failed ? '股票清單暫時無法載入，請輸入完整代號（例如 2330.TW、NVDA）。' : `找不到「${trimmed}」相關的股票`}
+              {currentRemote?.failed ? '股票清單暫時無法載入，請輸入完整代號（例如 2330.TW、NVDA）。' : `找不到「${trimmed}」相關的股票`}
             </p>
           )}
           {pending && !results.some(mayAutoSelect) && <p className="search-empty" role="status">搜尋中…</p>}
