@@ -2,6 +2,7 @@ import { accessEnvelope, accountPreference, installLineAccount, mockDeviceAccoun
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite, screenerFixtures } from './mocks';
+import './screener-volatility-filters.scenario';
 
 // Set SCREENSHOT_DIR to keep a picture of the sheet (used for manual visual checks, not by CI).
 const shotDir = process.env.SCREENSHOT_DIR;
