@@ -2232,6 +2232,10 @@ h3 {
   }
 }
 
+.save-watchlist > .save-query-note {
+  flex: 0 0 100%;
+  margin: 0;
+}
 /* -- Screener (phone and tablet, 1099px and below): 資料日 and the 台股｜美股 switch, one market's chips,
    search / 篩選 / 排序, a four-column list that fills the screen, and the list actions docked above the tab bar. */
 @media (max-width: 1099px) {
@@ -2663,6 +2667,9 @@ h3 {
   .screener-dock > .save-watchlist {
     flex-wrap: nowrap;
     padding: 0;
+  }
+  .screener-dock > .save-watchlist.with-query-note {
+    flex-wrap: wrap;
   }
   .screener-dock > .save-watchlist input {
     flex: 1;
