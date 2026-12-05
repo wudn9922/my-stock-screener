@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,8 +12,7 @@ from unittest.mock import patch
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import market_scan
 import screener_config
 import report_metrics as rm

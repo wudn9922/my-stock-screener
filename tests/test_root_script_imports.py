@@ -1,4 +1,4 @@
-"""Import regressions must run before any test can add scripts/ to sys.path."""
+"""Exercise production imports in fresh subprocesses without test-runner paths."""
 import os
 from pathlib import Path
 import subprocess
