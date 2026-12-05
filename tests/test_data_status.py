@@ -17,6 +17,27 @@ def now(text):
 
 
 class DataStatusTests(unittest.TestCase):
+    def test_incomplete_actions_responses_are_local_to_one_workflow(self):
+        from http.client import IncompleteRead
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                def request(path, repository, token):
+                    if "schedule.yml" not in path:
+                        return {"workflow_runs": []}
+                    if fallback and "status=success" not in path:
+                        return {"workflow_runs": [{"status": "completed", "conclusion": "failure"}]}
+                    raise IncompleteRead(b"private response")
+
+                rows = workflow_status("a/b", "", request, now("2026-12-04T10:00:00Z"))
+                by_file = {r["file"]: r for r in rows}
+                self.assertEqual(set(by_file), set(WORKFLOWS))
+                row = by_file["schedule.yml"]
+                self.assertEqual(row["cadence"]["status"], "unknown")
+                self.assertEqual(row["conclusion"], "failure" if fallback else None)
+                self.assertIn("IncompleteRead", row["reason"])
+                self.assertNotIn("private", json.dumps(rows))
+                self.assertEqual(by_file["daily-watchdog.yml"]["cadence"]["status"], "missing")
+
     def test_extended_quotes_reports_coverage_not_trade_time(self):
         source = next(s for s in SOURCES if s.id == "extended-quotes")
         now = datetime(2026, 12, 4, 15, tzinfo=UTC)
