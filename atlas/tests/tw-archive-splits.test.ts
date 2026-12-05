@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import witness from '../../tests/fixtures/kline-daily-tw-split-witness.json';
 import { KlineArchive, parseArchiveCsv } from '../src/market-data/KlineArchive';
-import { adjustTwArchiveBars } from '../src/market-data/TwArchiveSplits';
+import { adjustTwArchiveBars, loadTwArchiveSplits, TW_SPLIT_RETRY_MS } from '../src/market-data/TwArchiveSplits';
 import { archiveIndexFixture } from './fixtures/archive-index';
 
 const symbol = '6949.TW';
@@ -42,5 +42,20 @@ describe('official TW archive factors', () => {
     expect(result?.bars.some(bar => bar.close === 1490)).toBe(false);
     expect(result?.bars.some(bar => bar.close === 74.5 && bar.volume > 0)).toBe(true);
     expect(result?.bars.some(bar => bar.close === 67.1 && bar.volume > 0)).toBe(true);
+  });
+
+  it('retries a failed catalog read later the same day instead of caching the failure', async () => {
+    const body = { version: 1, symbols: { [symbol]: [factor] } };
+    let fail = true;
+    const fetcher = vi.fn(async () => fail
+      ? new Response('missing', { status: 404 })
+      : new Response(JSON.stringify(body), { status: 200 })) as unknown as typeof fetch;
+    expect(await loadTwArchiveSplits(fetcher, latest)).toEqual({});
+    fail = false;
+    expect(await loadTwArchiveSplits(fetcher, latest + 1000)).toEqual({});
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await loadTwArchiveSplits(fetcher, latest + TW_SPLIT_RETRY_MS)).toEqual(body.symbols);
+    expect(await loadTwArchiveSplits(fetcher, latest + 2 * TW_SPLIT_RETRY_MS)).toEqual(body.symbols);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
