@@ -62,6 +62,17 @@ class TaiwanSplitTests(unittest.TestCase):
         self.assertEqual((confirmed, reason), (None, "conflicting-official-ratio"))
         self.assertIsNone(scanner.decision(rows, idx, factor, [])[0])
 
+    def test_a_changed_proof_supersedes_instead_of_disabling_the_split(self):
+        proof = {"effectiveDate": "2026-09-07", "preDate": "2026-08-26", "throughDate": "2026-08-31",
+                 "priceFactor": .05, "preClose": 1490.0, "postClose": 67.1}
+        revised = {**proof, "preClose": 1495.0, "postClose": 67.3}
+        event = lambda value: {"symbol": "6949.TW", "date": value["effectiveDate"], "new": value,
+                               "status": basis.EVENT_STATUS, "reason": basis.EVENT_REASON}
+        self.assertEqual(basis.factors_of({"events": [event(proof), event(revised)]}), {"6949.TW": [revised]})
+        # Re-logging an older proof later still lets the newest event decide.
+        self.assertEqual(basis.factors_of({"events": [event(proof), event(revised), event(proof)]}),
+                         {"6949.TW": [proof]})
+
     def test_cached_finmind_only_accepts_authoritative_exact_issuer_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory) / "record.json"
