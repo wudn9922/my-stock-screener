@@ -20,7 +20,12 @@ export default defineConfig(({ mode }) => {
     ...(allowUpstream ? [yahooProxy(), secProxy()] : []),
     versionedServiceWorker(),
   ],
-  test: { include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'] },
+  test: {
+    include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
+    // Shared CI runners can stall a worker for several seconds (a pure fixture
+    // parse once took 5.27s); 5s defaults turned that into spurious failures.
+    testTimeout: 20_000,
+  },
   server: { host: '0.0.0.0', port: 5173 },
   preview: { port: 4173 },
   build: {
