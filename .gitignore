@@ -69,6 +69,7 @@ docs/report/**/*.tmp
 /docs/report/ma-selector/
 # Status-owned generated derivatives; main stores code/tests only.
 /docs/report/data-status.json
+/docs/report/data-status-history.jsonl
 /docs/report/tw-cash-dividends.json
 /docs/report/market-calendar.json
 /docs/report/industry-rotation.json
