@@ -169,7 +169,9 @@ def log_event(symbol, day, status, old=None, new=None, source_url=None,
         data["quarantined"].append(dict(symbol=symbol, date=event["date"], reason=reason))
         data["quarantined"].sort(key=lambda q: (q["symbol"], q["date"]))
     elif status == "corrected":
-        data["quarantined"] = [q for q in data["quarantined"] if (q["symbol"], q["date"]) != key]
+        # Same rule as kline_journal.merge_logs: a transient-scale release only lifts its own hold.
+        data["quarantined"] = [q for q in data["quarantined"] if (q["symbol"], q["date"]) != key
+                               or (reason == TRANSIENT_SCALE_RELEASE and q.get("reason") != TRANSIENT_SCALE_HOLD)]
     if _batch is not None:
         journal.dirty = True
         _batch[str(path)] = journal
