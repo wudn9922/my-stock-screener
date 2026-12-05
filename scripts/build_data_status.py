@@ -17,8 +17,9 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import market_holds, workflow_cadence
+    from . import data_status_history, market_holds, workflow_cadence
 else:
+    import data_status_history
     import market_holds
     import workflow_cadence
 
@@ -186,7 +187,7 @@ def select(document, field):
     raise ValueError(f"找不到日期欄位 {field}")
 
 
-def evaluate(source, document, now, *, archive_generated=None, error=None):
+def evaluate(source, document, now, *, archive_generated=None, error=None, history=None):
     result = {"id": source.id, "name": source.name, "market": source.market,
               "path": source.path, "dateField": source.date_field, "type": source.kind,
               "normalDelayTradingDays": source.normal_delay, "staleAfterTradingDays": source.stale_after,
@@ -202,6 +203,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
                       staleAfterWeeklyObservations=TDCC_STALE_AFTER_WEEKS,
                       weeklyFetchStartLocal=TDCC_FETCH_START.isoformat(timespec="minutes"),
                       weeklyFetchGraceMinutes=TDCC_FETCH_GRACE_MINUTES)
+    reason_code = "calendar-unavailable"
     try:
         if source.weekly_observation:
             due = due_weekly_observations(source, now)
@@ -209,7 +211,9 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
         else:
             result["expectedDate"] = expected_date(source, now)
         if error:
+            reason_code = "input-unavailable"
             raise ValueError(error)
+        reason_code = "invalid-input"
         if not isinstance(document, dict):
             raise ValueError("資料不是 JSON 物件")
         # Date-only fields are source session labels. Timestamp-only sources use
@@ -224,6 +228,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
         today = now.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
         result["dataDate"] = day
         if day > today:
+            reason_code = "future-data"
             if source.source_status_field:
                 result["dataDate"] = None
             raise ValueError("來源日期在未來，無法判定更新狀態")
@@ -247,14 +252,18 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
             result["lagTradingDays"] = lag
             result["status"] = "ok" if lag <= source.normal_delay else "stale" if lag >= source.stale_after else "late"
             result["reason"] = ("已達正常更新範圍" if result["status"] == "ok" else f"落後 {lag} 個交易日") + f"；正常容許 {source.normal_delay} 個交易日。"
+        history_reason = {"ok": "within-window", "late": "late-source",
+                          "stale": "stale-source"}[result["status"]]
         if source.source_status_field:
             # The producer may have retained old data after this source failed,
             # even if a different source advanced the enclosing file timestamp.
             upstream = select(document, source.source_status_field)
             if upstream == "stale":
+                history_reason = "upstream-retained"
                 result["status"] = "stale"
                 result["reason"] = "來源本次更新失敗，沿用舊資料；" + result["reason"]
             elif upstream == "unavailable":
+                history_reason = "upstream-unavailable"
                 result["status"] = "missing"
                 result["reason"] = "來源暫時無法取得；" + result["reason"]
             elif upstream != "ok":
@@ -279,18 +288,28 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}
             result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
+        reason_code = history_reason
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         result["status"], result["reason"] = "missing", f"無法判定：{exc}。"
+    if history is not None:
+        success = None
+        if reason_code in {"within-window", "late-source", "stale-source", "upstream-retained"}:
+            # The bundle may refresh without this individual source succeeding.
+            # Its validated as-of date is the only source-local evidence here.
+            success = (result["dataDate"] if source.source_status_field
+                       else result["generatedAt"] or result["dataDate"])
+        history.append({"kind": "source", "id": source.id, "status": result["status"],
+                        "reasonCode": reason_code, "lastSuccessAt": success})
     return result
 
 
-def evaluate_archive(source, document, now, generated, error, universe):
+def evaluate_archive(source, document, now, generated, error, universe, history=None):
     if __package__:
         from . import archive_block_age as block_age
     else:
         import archive_block_age as block_age
 
-    row = evaluate(source, document, now, archive_generated=generated, error=error)
+    row = evaluate(source, document, now, archive_generated=generated, error=error, history=history)
     if isinstance(universe, dict):
         age = block_age.validated(universe.get("markets"), source.market)
         if age is not None:
@@ -333,7 +352,7 @@ def valid_success_times(runs, now):
             yield value
 
 
-def workflow_status(repository, token, request=github_json, now=None):
+def workflow_status(repository, token, request=github_json, now=None, history=None):
     now = now or datetime.now(timezone.utc)
     def describe(item):
         filename, name = item
@@ -364,6 +383,7 @@ def workflow_status(repository, token, request=github_json, now=None):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             # Never serialize request URLs/headers or secrets in public reports.
             row["reason"] = f"無法取得執行紀錄（{type(exc).__name__}）"
+        success = None
         if filename in workflow_cadence.SCHEDULES:
             _, cron = workflow_cadence.SCHEDULES[filename]
             success, available = None, listed
@@ -380,12 +400,26 @@ def workflow_status(repository, token, request=github_json, now=None):
                 except (OSError, ValueError, KeyError, TypeError):
                     available = False
             row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
-        return row
+        elif history is not None and listed:
+            # For non-scheduled workflows the existing list suffices; do not
+            # add requests solely for the history. Unknown prior success stays unknown.
+            try:
+                success = max((dt for dt in valid_success_times(runs, now) if dt <= now), default=None)
+            except ValueError:
+                pass
+        reason_code = ("runs-unavailable" if not listed else
+                       "schedule-" + row["cadence"]["status"] if "cadence" in row else
+                       "run-observed" if runs else "no-runs")
+        return row, {"kind": "workflow", "id": filename, "status": row["conclusion"] or row["status"],
+                     "lastSuccessAt": success.isoformat() if success else None, "reasonCode": reason_code}
 
     # Read-only and bounded. An Actions outage must not spend this job's
     # entire budget waiting for each workflow's error serially.
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return list(pool.map(describe, WORKFLOWS.items()))
+        pairs = list(pool.map(describe, WORKFLOWS.items()))
+    if history is not None:
+        history.extend(record for _, record in pairs)
+    return [row for row, _ in pairs]
 
 
 def held_inputs(universe, report_dir, now):
@@ -413,7 +447,7 @@ def held_inputs(universe, report_dir, now):
     return diagnostics, checkpoints
 
 
-def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_error=None, workflows=()):
+def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_error=None, workflows=(), history=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -422,7 +456,7 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         if source.path == "@archive":
             error = archive_error or (None if archive else "無法讀取 kline-archive manifest.json")
             universe, _ = loaded.get("universe.json", (None, None))
-            sources.append(evaluate_archive(source, archive, now, archive_generated, error, universe))
+            sources.append(evaluate_archive(source, archive, now, archive_generated, error, universe, history))
             continue
         else:
             if source.path not in loaded:
@@ -431,7 +465,7 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
                 except (OSError, ValueError) as exc:
                     loaded[source.path] = (None, f"檔案無法讀取 {source.path}（{type(exc).__name__}）")
             doc, error = loaded[source.path]
-        sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error))
+        sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error, history=history))
     result = {"version": 1, "generatedAt": now.isoformat(), "summary": {state: sum(row["status"] == state for row in sources) for state in STATES}, "sources": sources, "workflows": list(workflows)}
     universe = loaded.get("universe.json", (None, None))[0]
     result["heldInputs"], result["heldInputLastValid"] = held_inputs(universe, Path(root) / "docs/report", now)
@@ -463,7 +497,9 @@ def main():
             generated = commits[0]["commit"]["committer"]["date"]
     except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as exc:
         error = f"無法讀取 kline-archive（{type(exc).__name__}）"
-    result = build(args.root, now, archive, generated, error, () if args.offline else workflow_status(repository, token, now=now))
+    history = []
+    workflows = () if args.offline else workflow_status(repository, token, now=now, history=history)
+    result = build(args.root, now, archive, generated, error, workflows, history)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".json.tmp")
     if args.archive_dir is not None:
@@ -476,6 +512,12 @@ def main():
     temporary.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
     temporary.replace(args.output)
     print(f"Data status: {result['summary']}; {args.output.stat().st_size:,} bytes")
+    try:
+        invalid = data_status_history.update(args.output.with_name(data_status_history.FILENAME), now, history)
+        if invalid:
+            print(f"::warning::Data status history ignored {invalid} unreadable record(s)")
+    except (OSError, ValueError, OverflowError) as exc:
+        print(f"::warning::Data status history not updated ({type(exc).__name__}); primary snapshot retained")
 
 
 if __name__ == "__main__":
