@@ -37,6 +37,21 @@ function deferred() {
   return { promise, resolve };
 }
 
+test('the warrant underlying search resolves the official bare Taiwan ETF code', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  for (const underlying of ['2330.TW', '0050.TW']) {
+    await page.route(`**/report/warrants/${underlying}.json`, route => route.fulfill({ json: file(underlying, []) }));
+  }
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  const controls = page.getByRole('region', { name: '權證篩選' });
+  const search = controls.getByRole('combobox').and(controls.locator('input[type=search]'));
+  await search.fill('0050');
+  await expect(controls.getByRole('option').filter({ hasText: '元大台灣50' })).toHaveAttribute('aria-selected', 'true');
+  await search.press('Enter');
+  await expect(page).toHaveURL(/page=warrants&symbol=0050\.TW(?:&|$)/);
+  await expect(controls).toContainText('0050.TW');
+});
+
 test('ranks every matching warrant across sequential quote batches before paging', async ({ page }, info) => {
   await site(page, CLOSE * 1_000 + 30 * 60_000);
   const rows = Array.from({ length: 24 }, (_, i) => warrant(
@@ -245,7 +260,7 @@ test('expires intraday prices, stops off-page and hidden requests, and starts af
   expect(requests).toHaveLength(2);
   await setHidden(false);
   await expect.poll(() => requests.length).toBe(3);
-  const search = page.getByRole('region', { name: '權證篩選' }).getByRole('combobox', { name: '搜尋股票' });
+  const search = page.getByRole('region', { name: '權證篩選' }).getByRole('combobox', { name: '權證標的搜尋' });
   try {
     await search.fill('6488.TWO');
     await search.press('Enter');
@@ -414,7 +429,7 @@ test('failed warrant retry can be retried again, and switching underlying cancel
     await expect.poll(() => requests.length).toBe(3);
     expect(quotes).toEqual([]);
 
-    const search = page.getByRole('region', { name: '權證篩選' }).getByRole('combobox', { name: '搜尋股票' });
+    const search = page.getByRole('region', { name: '權證篩選' }).getByRole('combobox', { name: '權證標的搜尋' });
     await search.fill('6488.TWO');
     await search.press('Enter');
     await expect(page).toHaveURL(/page=warrants&symbol=6488.TWO/);
