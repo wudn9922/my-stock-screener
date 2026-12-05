@@ -1,3 +1,4 @@
+import './screener-display-group.scenario';
 import { accessEnvelope, accountPreference, installLineAccount, mockDeviceAccount } from './account-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
