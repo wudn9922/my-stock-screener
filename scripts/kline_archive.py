@@ -1321,6 +1321,9 @@ def correct_scale_rows(root, symbol, entries):
     return len(replacements)
 
 
+TW_GAP_NO_BARS = "tw-gap-no-bars.json"
+
+
 def verify(root, base=None, summary=None, refresh_manifest=False):
     """Validate all CSVs once; baseline diffs use one batch, never per-file Git.
 
@@ -1329,7 +1332,8 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
     """
     started = time.perf_counter()
     root = Path(root)
-    allowed = {"README.md", "manifest.json", LOG, CONFLICTS, PROGRESS, INSTRUMENTS_STATE}
+    allowed = {"README.md", "manifest.json", LOG, CONFLICTS, PROGRESS, INSTRUMENTS_STATE,
+               TW_GAP_NO_BARS}
     for path in root.rglob("*"):
         relative = path.relative_to(root)
         if ".git" in relative.parts:

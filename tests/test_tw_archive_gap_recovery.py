@@ -1,13 +1,15 @@
 """Mock official gap recovery; all archive paths are temporary and local."""
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import yaml
 
-from scripts import tw_archive_gap_recovery as gap
+from scripts import official_tw_quotes as official, tw_archive_gap_recovery as gap
+from scripts import kline_archive_git
 
 DAY = '2025-08-01'
 NEIGHBORS = ['2025-07-30', '2025-07-31', '2025-08-04', '2025-08-05']
@@ -22,7 +24,7 @@ def index(root, symbol, rows, absent=False):
     target = root / f'index/{gap.archive.instrument_url_path(symbol)}.json'
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps({
-        'version': 1, 'symbol': symbol, 'years': {
+        'version': 1, 'symbol': symbol, 'kind': 'stock', 'firstDate': rows[0][0], 'years': {
             '2025': {'rows': len(rows), 'firstDate': rows[0][0], 'lastDate': rows[-1][0]},
         },
     }))
@@ -127,3 +129,206 @@ class TwGapTests(unittest.TestCase):
         self.assertIn('apply --check', steps)
         self.assertLess(steps.index('scripts/kline_archive.py verify'), steps.index('push origin'))
         self.assertNotIn('--force', steps)
+
+
+NOW = datetime(2025, 8, 6, tzinfo=timezone.utc)
+
+
+def report_payload(market, day=DAY):
+    fields = official.QUOTE_FIELDS[market]
+    if market == 'twse':
+        rows = [
+            ['1111', '10', '10', '10', '10', '55'],
+            ['1112', '10', '10', '10', '10', '55'],
+            ['7710', '--', '--', '--', '--', '0'],
+            ['7711', '100', '100', '100', '100', '55'],
+            ['7712', '--', '--', '--', '--', '55'],
+            ['7713', '10', '10', '10', '10', '--'],
+        ]
+    else:
+        rows = [['6488', '100', '100', '100', '100', '30']]
+    table = dict(fields=fields, data=rows, total=len(rows))
+    if market == 'tpex':
+        table['date'] = '114/08/01'
+    return dict(stat='OK', date=day.replace('-', ''), tables=[table])
+
+
+def remote_response(payload=None, status=200):
+    response = Mock()
+    response.status_code = status
+    raw = json.dumps(payload).encode() if payload is not None else b'{"tables":['
+    response.iter_content.return_value = [raw]
+    manager = Mock()
+    manager.__enter__ = Mock(return_value=response)
+    manager.__exit__ = Mock(return_value=False)
+    return manager
+
+
+class VerifiedNoBarTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / 'archive'
+        self.cache = Path(temp.name) / 'cache'
+        self.cache.mkdir()
+        self.path = self.root / gap.receipts.NAME
+        for symbol in ('1111.TW', '1112.TW'):
+            index(self.root, symbol, [row(d, close=10) for d in DAYS])
+        for symbol in ('7710.TW', '7711.TW', '7712.TW', '7713.TW', '7714.TW'):
+            index(self.root, symbol, [row(d) for d in NEIGHBORS])
+        for day in NEIGHBORS:
+            quotes = report_payload('twse', day)
+            quotes['tables'][0]['data'][2] = ['7710', *(['100'] * 4), '55']
+            (self.cache / f'twse-{day}.json').write_text(json.dumps(quotes))
+            tpex = dict(stat='ok', date=day.replace('-', ''), tables=[
+                dict(fields=official.QUOTE_FIELDS['tpex'], data=[])])
+            (self.cache / f'tpex-{day}.json').write_text(json.dumps(tpex))
+            (self.cache / f'twii-{day[:8]}01.json').write_text(json.dumps(dict(
+                stat='OK', date=day[:8].replace('-', '')+'01',
+                fields=['日期', '開盤指數', '最高指數', '最低指數', '收盤指數'], data=[])))
+        (self.cache / f'tpex-{DAY}.json').write_text(json.dumps(report_payload('tpex')))
+        for target in (official, gap.receipts):
+            guard = patch.object(target, 'MIN_COMPLETE_QUOTE_ROWS', 2)
+            guard.start()
+            self.addCleanup(guard.stop)
+        self.client = official.OfficialClient(self.cache)
+        self.client.neighbors = Mock(return_value=NEIGHBORS)
+        self.payload = report_payload('twse')
+        self.key = f'tw/7710.TW/{DAY}'
+
+    def plan(self, now=NOW, *, reject=None):
+        result = {}
+        responses = [remote_response(self.payload)] if reject is None else [
+            remote_response(status=reject), remote_response(status=reject)]
+        with patch('requests.get', side_effect=responses) as fetch, patch.object(official.time, 'sleep'):
+            args = dict(sessions=DAYS, now=now, receipt_update=result)
+            health, detail, operations = gap.plan(self.root, self.client, DAYS[0], DAYS[-1], **args)
+        return health, detail, operations, result, fetch.call_count
+
+    def test_only_explicit_zero_on_full_report_suppresses_one_gap(self):
+        health, detail, ops, update, calls = self.plan()
+        self.assertEqual(calls, 1)
+        self.assertEqual(health['interiorMissingRows'], 5)
+        self.assertEqual(health['confirmedNoBar'], 0)
+        self.assertEqual(set(update['receipts']), {self.key})
+        self.assertEqual([(item['symbol'], item['row'][5]) for item in ops], [('7711.TW', '55')])
+        self.assertIsNotNone(detail['days'][0]['skipped'])
+        self.assertNotIn(DAY, {r[0] for r in gap.archive.symbol_rows(self.root, '7710.TW')})
+        gap.repair.write_json(self.path, update)
+        health, _, _, update, _ = self.plan(NOW + timedelta(days=1))
+        self.assertEqual(health['interiorMissingRows'], 5)
+        self.assertEqual(health['confirmedNoBar'], 1)
+        self.assertEqual(health['unresolvedMissingRows'], 4)
+        self.assertEqual(update, {})  # Re-reading during the TTL does not extend it.
+
+    def test_declared_count_or_independent_roster_disagreement_keeps_no_bar_unknown(self):
+        for reason in ('declared-count', 'witness-roster', 'before-close'):
+            with self.subTest(reason=reason):
+                self.client.fresh.clear()
+                self.payload = report_payload('twse')
+                now = NOW
+                table = self.payload['tables'][0]
+                if reason != 'before-close':
+                    table['data'] = table['data'][1:]  # well-formed JSON, missing a known trading security
+                    if reason == 'witness-roster':
+                        table['total'] = len(table['data'])  # valid count does not prove full-market coverage
+                else:
+                    now = datetime(2025, 8, 1, 5, 29, 59, tzinfo=timezone.utc)
+                _, detail, _, update, _ = self.plan(now)
+                self.assertEqual(update, {})
+                self.assertGreater(detail['noBarReceipts']['sourceUnverified'], 0)
+
+    def test_exact_expiry_disregards_disk_cache_and_revalidates_online(self):
+        _, _, _, update, _ = self.plan()
+        gap.repair.write_json(self.path, update)
+        self.client = official.OfficialClient(self.cache)  # Fresh process; old cache would claim zero.
+        self.client.neighbors = Mock(return_value=NEIGHBORS)
+        self.payload = report_payload('twse')
+        self.payload['tables'][0]['data'][2] = ['7710', *(['100'] * 4), '55']
+        health, _, ops, update, calls = self.plan(NOW + gap.receipts.TTL)
+        self.assertEqual(calls, 1)
+        self.assertEqual(health['confirmedNoBar'], 0)
+        self.assertNotIn(self.key, update['receipts'])
+        self.assertIn('7710.TW', [item['symbol'] for item in ops])
+
+    def test_future_invalid_superseded_and_filled_receipts_are_not_reused(self):
+        _, _, _, update, _ = self.plan()
+        gap.repair.write_json(self.path, update)
+        self.assertEqual(gap.prune_receipts(self.root, update['receipts'], NOW-timedelta(seconds=1), {}), {})
+        self.assertEqual(gap.prune_receipts(self.root, update['receipts'], NOW, {DAY: {}}), {})
+        # A newly filled CSV row wins even if the prior receipt is within its 30 days.
+        file = self.root / 'tw/7710.TW/2025.csv'
+        file.write_text(gap.archive.csv_text([row(d) for d in DAYS]))
+        self.assertEqual(gap.prune_receipts(self.root, update['receipts'], NOW, {}), {})
+        for invalid in ('{', '{"version":2,"receipts":{}}'):
+            self.path.write_text(invalid, encoding='utf-8')
+            self.assertEqual(gap.receipts.read(self.root), ({}, 'invalid'))
+            with self.assertRaisesRegex(ValueError, 'Invalid TW zero-volume receipt'):
+                gap.receipts.read(self.root, strict=True)
+
+    def test_http_error_and_truncated_json_do_not_create_evidence(self):
+        with self.assertRaisesRegex(ValueError, 'No valid official JSON'):
+            self.plan(reject=403)
+        with patch('requests.get', side_effect=[remote_response(), remote_response()]), patch.object(official.time, 'sleep'):
+            with self.assertRaisesRegex(ValueError, 'No valid official JSON'):
+                self.client.get('twse', DAY, fresh=True)
+        self.assertFalse(self.path.exists())
+
+    def test_offline_cache_cannot_create_new_evidence(self):
+        _, _, _, _, _ = self.plan()
+        self.client = official.OfficialClient(self.cache, offline=True)
+        self.client.neighbors = Mock(return_value=NEIGHBORS)
+        _, _, _, update, calls = self.plan(NOW + gap.receipts.TTL)
+        self.assertEqual(calls, 0)
+        self.assertFalse(update)
+
+    def test_metadata_only_dry_run_and_exact_base_guard(self):
+        _, _, _, payload, _ = self.plan()
+        archive_root = self.root.parent / 'transaction'
+        archive_root.mkdir()
+        git = gap.repair.git
+        git(archive_root, 'init', '--initial-branch=kline-archive')
+        gap.archive.initialize(archive_root)
+        git(archive_root, 'add', '-A')
+        git(archive_root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-m', 'fixture initial archive')
+        base = git(archive_root, 'rev-parse', 'HEAD')
+        path = self.root.parent / 'report.json'
+        def plan_metadata(*args, receipt_update, **kwargs):
+            receipt_update.update(payload)
+            return {}, {'days': []}, []
+        with patch.object(gap, 'plan', side_effect=plan_metadata):
+            report = gap.run(archive_root, path, self.cache, DAY, DAY)
+            self.assertFalse(report['applied'])
+            self.assertEqual(git(archive_root, 'status', '--porcelain'), '')
+            report = gap.run(archive_root, path, self.cache, DAY, DAY, apply=True)
+            self.assertTrue(report['applied'])
+        self.assertEqual(git(archive_root, 'rev-parse', 'HEAD'), base)
+        self.assertEqual(gap.receipts.read(archive_root, strict=True)[0], payload['receipts'])
+        kline_archive_git.assert_archive(archive_root)
+        gap.archive.verify(archive_root, base)
+        with self.assertRaisesRegex(ValueError, 'clean dedicated archive'):
+            gap.run(archive_root, path, self.cache, DAY, DAY, apply=True)
+
+    def test_new_official_revision_cancels_receipt_even_before_expiry(self):
+        _, _, _, update, _ = self.plan()
+        gap.repair.write_json(self.path, update)
+        self.client = official.OfficialClient(self.cache)
+        self.client.neighbors = Mock(return_value=NEIGHBORS)
+        self.payload['tables'][0]['data'][2] = ['7710', *(['100'] * 4), '55']
+        health, _, ops, update, calls = self.plan(NOW+timedelta(days=1))
+        self.assertEqual(calls, 1)
+        self.assertEqual(health['confirmedNoBar'], 0)
+        self.assertNotIn(self.key, update['receipts'])
+        self.assertIn('7710.TW', [item['symbol'] for item in ops])
+
+    def test_tpex_proof_is_market_specific_and_requires_roc_date(self):
+        payload = report_payload('tpex')
+        table = payload['tables'][0]
+        table['data'].append(['7710', '--', '--', '--', '--', '0'])
+        table['total'] += 1
+        parsed = official.daily_quotes(payload, 'tpex', DAY)
+        self.assertEqual(official.explicit_zero_report(payload, 'tpex', DAY, parsed)['zero'], {'7710.TWO'})
+        del table['date']
+        parsed = official.daily_quotes(payload, 'tpex', DAY)
+        self.assertIsNone(official.explicit_zero_report(payload, 'tpex', DAY, parsed))

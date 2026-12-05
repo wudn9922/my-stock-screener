@@ -49,7 +49,7 @@ def assert_archive(path):
         if ".git" in rel.parts or not p.is_file():
             continue
         name = rel.as_posix()
-        if name not in ("README.md", "manifest.json", archive.LOG, archive.CONFLICTS, archive.PROGRESS, archive.INSTRUMENTS_STATE) and not name.startswith(("tw/", "us/", "global/", "index/")):
+        if name not in ("README.md", "manifest.json", archive.LOG, archive.CONFLICTS, archive.PROGRESS, archive.INSTRUMENTS_STATE, archive.TW_GAP_NO_BARS) and not name.startswith(("tw/", "us/", "global/", "index/")):
             raise ValueError("Unexpected file in permanent archive: " + name)
 
 

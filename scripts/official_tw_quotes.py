@@ -13,6 +13,14 @@ from urllib.parse import urlencode
 NO_DATA = '很抱歉，沒有符合條件的資料!'
 AUDIT_DAYS = ('2022-02-04', '2023-01-18', '2024-10-31', '2026-07-10')
 REPAIR_DAYS = ('2021-04-06', '2025-08-01')
+QUOTE_FIELDS = {
+    'twse': ['證券代號', '開盤價', '最高價', '最低價', '收盤價', '成交股數'],
+    'tpex': ['代號', '開盤', '最高', '最低', '收盤', '成交股數'],
+}
+# Both exchanges have substantially more than 500 ordinary instruments in
+# the supported archive years. A tiny but syntactically valid table is not
+# a complete market report.
+MIN_COMPLETE_QUOTE_ROWS = 500
 
 
 def roc_day(value):
@@ -83,8 +91,7 @@ def daily_quotes(doc, exchange, day):
         return {}, {}, True
     if str(doc.get('stat', '')).lower() != 'ok' or doc.get('date') != day.replace('-', ''):
         raise ValueError('Official quote status/date mismatch')
-    wanted = (['證券代號', '開盤價', '最高價', '最低價', '收盤價', '成交股數'] if exchange == 'twse'
-              else ['代號', '開盤', '最高', '最低', '收盤', '成交股數'])
+    wanted = QUOTE_FIELDS[exchange]
     tables = [t for t in doc.get('tables', []) if set(wanted) <= set(t.get('fields', []))]
     if not tables:
         raise ValueError('Official quote fields changed')
@@ -112,6 +119,33 @@ def daily_quotes(doc, exchange, day):
             else:
                 result[symbol] = parsed
     return result, skipped, not seen
+
+
+def explicit_zero_report(doc, exchange, day, parsed):
+    """Separate the explicit-zero witnesses from ordinary backfill skips."""
+    quotes, _, empty = parsed
+    tables = [table for table in doc.get('tables', [])
+              if set(QUOTE_FIELDS[exchange]) <= set(table.get('fields', []))]
+    if empty or not quotes or len(tables) != 1:
+        return None
+    table, = tables
+    # Daily report URLs are already market-wide. Check the dated report's
+    # own verifier when present, plus an independent archive roster later.
+    if exchange == 'tpex' and table.get('date') is None:
+        return None
+    count = len(table['data'])
+    if count < MIN_COMPLETE_QUOTE_ROWS:
+        return None
+    totals = (obj[key] for obj in (doc, table) for key in ('total', 'totalCount') if key in obj)
+    if any(str(total).replace(',', '') != str(count) for total in totals):
+        return None
+    code = table['fields'].index(QUOTE_FIELDS[exchange][0])
+    volume = table['fields'].index('成交股數')
+    suffix = '.TW' if exchange == 'twse' else '.TWO'
+    zero = {str(row[code]).strip() + suffix for row in table['data']
+            if type(row[volume]) in (int, str) and re.fullmatch(r'0+', str(row[volume]).strip())}
+    # A missing OHLC with nonzero/blank volume remains unknown, never zero.
+    return {'quoted': set(quotes), 'zero': zero, 'rows': count, 'date': day}
 
 
 def index_quotes(doc):
@@ -161,17 +195,20 @@ class OfficialClient:
     def __init__(self, cache, offline=False):
         self.cache, self.offline = Path(cache), offline
         self.records, self.parsed = {}, {}
+        self.fresh = set()
+        self.zero_reports = {}
         self.last_request = 0.0
 
-    def get(self, exchange, day):
+    def get(self, exchange, day, *, fresh=False):
         key = f'{exchange}-{day}'
-        if key in self.parsed:
+        if key in self.parsed and (not fresh or key in self.fresh):
             return self.parsed[key]
         path = self.cache / (key + '.json')
         metadata = path.with_suffix('.source.json')
         candidates = url_candidates(exchange, day)
         url, attempts = candidates[0], []
-        if path.exists():
+        downloaded = fresh or not path.exists()
+        if not downloaded:
             raw = path.read_bytes()
             if metadata.exists():
                 saved = json.loads(metadata.read_text())
@@ -218,7 +255,7 @@ class OfficialClient:
         if exchange == 'twii' and doc.get('date') != day.replace('-', ''):
             raise ValueError('Official index response date mismatch')
         parsed = index_quotes(doc) if exchange == 'twii' else daily_quotes(doc, exchange, day)
-        if not path.exists():
+        if downloaded:
             self.cache.mkdir(parents=True, exist_ok=True)
             temp = path.with_suffix('.tmp')
             temp.write_bytes(raw)
@@ -226,6 +263,10 @@ class OfficialClient:
             metadata.write_text(json.dumps(dict(url=url, sha256=hashlib.sha256(raw).hexdigest(), httpAttempts=attempts)))
         self.records[key] = dict(exchange=exchange, url=url, httpAttempts=attempts, bytes=len(raw),
             sha256=hashlib.sha256(raw).hexdigest(), stat=doc.get('stat'), responseDate=doc.get('date'))
+        if downloaded:
+            self.fresh.add(key)
+            if exchange in QUOTE_FIELDS:
+                self.zero_reports[key] = explicit_zero_report(doc, exchange, day, parsed)
         self.parsed[key] = parsed
         return parsed
 
