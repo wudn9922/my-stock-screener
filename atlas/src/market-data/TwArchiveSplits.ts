@@ -22,12 +22,16 @@ const factors = z.object({ version: z.literal(1), symbols: z.record(z.string().r
   z.array(proof).refine(rows => new Set(rows.map(row => row.effectiveDate)).size === rows.length)) });
 type Proof = z.infer<typeof proof>;
 type Catalog = z.infer<typeof factors>['symbols'];
-const loads = new WeakMap<typeof fetch, { day: string; request: Promise<Catalog> }>();
+type Load = { day: string; request: Promise<Catalog>; retryAt: number };
+const loads = new WeakMap<typeof fetch, Load>();
+/** A failed or timed-out read is retried after this delay instead of hiding splits for the rest of the day. */
+export const TW_SPLIT_RETRY_MS = 5 * 60_000;
 
 export function loadTwArchiveSplits(fetcher: typeof fetch, now: number): Promise<Catalog> {
   const day = new Date(now).toISOString().slice(0, 10), previous = loads.get(fetcher);
-  if (previous?.day === day) return previous.request;
-  const request = (async () => {
+  if (previous?.day === day && now < previous.retryAt) return previous.request;
+  const entry: Load = { day, request: Promise.resolve({}), retryAt: Number.POSITIVE_INFINITY };
+  entry.request = (async () => {
     try {
       const response = await fetcher(`${defaultReportBase()}tw-split-factors.json`, { signal: AbortSignal.timeout(1500) });
       if (response.ok) {
@@ -35,10 +39,11 @@ export function loadTwArchiveSplits(fetcher: typeof fetch, now: number): Promise
         if (parsed.success) return parsed.data.symbols;
       }
     } catch { /* Unavailable catalog cannot authorize adjusting any new price basis. */ }
+    entry.retryAt = now + TW_SPLIT_RETRY_MS;
     return previous?.request ?? {};
   })();
-  loads.set(fetcher, { day, request });
-  return request;
+  loads.set(fetcher, entry);
+  return entry.request;
 }
 
 export function adjustTwArchiveBars(bars: Bar[], symbol: string, factors: readonly Proof[] | undefined): Bar[] {
