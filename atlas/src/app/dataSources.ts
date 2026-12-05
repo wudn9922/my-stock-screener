@@ -4,6 +4,8 @@
  */
 import { createScreenerMarketProvider } from '../market-data/createScreenerMarketProvider';
 import { loadSymbolDirectory, loadSymbolCatalog, searchSymbols } from '../market-data/SymbolCatalog';
+import { getStorageContextKey } from '../auth/storage';
+import { DEFAULT_YAHOO_TTL_MS } from '../market-data/CachedMarketDataProvider';
 import type { Bar, BarResult, MarketDataProvider } from '../market-data/MarketDataProvider';
 import { isGlobalArchivedIndex, klineArchive } from '../market-data/KlineArchive';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -15,27 +17,69 @@ export interface StockSearchEntry {
   market: 'TW' | 'US';
 }
 
+interface DailyRequest {
+  request: Promise<BarResult>;
+  // A pending read is shared even if its network request outlives the TTL.
+  expiresAt: number;
+}
+const dailyRequests = new Map<string, DailyRequest>();
+let dailyContext: string | undefined;
+let nextSweep = 0;
+
+function dailyKey(symbol: string): string {
+  const context = getStorageContextKey();
+  const now = Date.now();
+  if (context !== dailyContext) {
+    dailyRequests.clear();
+    dailyContext = context;
+  }
+  if (now >= nextSweep) {
+    for (const [key, entry] of dailyRequests) if (entry.expiresAt <= now) dailyRequests.delete(key);
+    nextSweep = now + DEFAULT_YAHOO_TTL_MS;
+  }
+  // Validation belongs to the provider (and should still reject asynchronously). Keep exchange suffixes.
+  return symbol.trim().toUpperCase();
+}
+
+function shareDaily(key: string, request: Promise<BarResult>): Promise<BarResult> {
+  const entry = { request, expiresAt: Infinity };
+  dailyRequests.set(key, entry);
+  const forget = () => {
+    if (dailyRequests.get(key) === entry) dailyRequests.delete(key);
+  };
+  void request.then(result => {
+    if (dailyRequests.get(key) !== entry) return; // Superseded by a refresh or account switch.
+    const now = Date.now();
+    const observed = result.asOf === undefined ? now : Math.min(now, result.asOf * 1000);
+    entry.expiresAt = observed + DEFAULT_YAHOO_TTL_MS;
+    if (result.cacheStatus === 'stale' || !(entry.expiresAt > now)) forget();
+  }, forget);
+  return request;
+}
+
 let provider: MarketDataProvider | null = null;
 /** Delayed market data for any Taiwan/US stock or index (shared by pages and the chart). */
 export function marketProvider(): MarketDataProvider {
-  provider ??= createScreenerMarketProvider();
+  if (!provider) {
+    provider = createScreenerMarketProvider();
+    const refresh = provider.refreshBars?.bind(provider);
+    if (refresh) provider.refreshBars = (symbol, timeframe, signal) => {
+      const key = dailyKey(symbol);
+      dailyRequests.delete(key);
+      const request = refresh(symbol, timeframe, signal);
+      // Overview readers during a daily refresh must see the new request, not the old result.
+      return timeframe === '1D' ? shareDaily(key, request) : request;
+    };
+  }
   return provider;
 }
 
-const dailyRequests = new Map<string, Promise<BarResult>>();
-/** Share pending overview/analysis reads; the market provider owns result freshness and retries. */
+/** Share the exact result (including source metadata) while fresh, independently of IndexedDB eviction. */
 export function getDailyBarResult(symbol: string): Promise<BarResult> {
-  const pending = dailyRequests.get(symbol);
-  if (pending) return pending;
-  const request = marketProvider().getBars(symbol, '1D');
-  dailyRequests.set(symbol, request);
-  const forget = () => {
-    if (dailyRequests.get(symbol) === request) dailyRequests.delete(symbol);
-  };
-  // Discard both successes and failures here. Keeping even a successful
-  // promise would pin an offline fallback or pre-close bar beyond the provider TTL.
-  void request.then(forget, forget);
-  return request;
+  const key = dailyKey(symbol);
+  const entry = dailyRequests.get(key);
+  if (entry && entry.expiresAt > Date.now()) return entry.request;
+  return shareDaily(key, marketProvider().getBars(key, '1D'));
 }
 
 /** Daily bars for overviews, sharing the same in-flight request as analysis. */

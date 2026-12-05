@@ -107,6 +107,11 @@ def extended_quote(payload, symbol, mode, now):
 CORE_QUOTES = ('AAPL', 'NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA')
 MODES = ('pre', 'post')
 FORMER_QUOTE_RETENTION_DAYS = 30
+# A current symbol not quoted for this long gets a fresh membership receipt, so a
+# later absence is measured from its last validated roster appearance.
+ACTIVE_RECEIPT_REFRESH = timedelta(days=3)
+# A request with less time left than this is skipped by the deadline.
+MIN_REQUEST_SECONDS = 2
 QUOTE_WORKERS = 6
 SERIES_CHECK_MAX_AGE = timedelta(hours=48)
 ROSTER_MAX_AGE = timedelta(days=7)
@@ -143,6 +148,20 @@ def roster(trending, report):
     return result
 
 
+def readable_symbols(trending, report):
+    """Collection fallback: every well-formed symbol, skipping malformed rows."""
+    result = []
+    if isinstance(trending, dict) and isinstance(trending.get('symbols'), list):
+        result += [s for s in trending['symbols'] if isinstance(s, str) and s]
+    groups = report.get('groups') if isinstance(report, dict) else None
+    for group in groups if isinstance(groups, list) else []:
+        items = group.get('items') if isinstance(group, dict) else None
+        for row in items if isinstance(items, list) else []:
+            if isinstance(row, dict) and isinstance(row.get('symbol'), str) and row['symbol']:
+                result.append(row['symbol'])
+    return result
+
+
 def remove_expired_quotes(dest, current, now):
     """Only call after both recent public rosters and prior file identity are validated."""
     folder = dest / 'extended-quotes'
@@ -156,10 +175,12 @@ def remove_expired_quotes(dest, current, now):
         if not isinstance(row, dict) or row.get('version') != 1 or row.get('symbol') != path.stem:
             continue
         if path.stem in current:
-            if 'absenceObservedAt' in row:
-                # Being back on the roster resets retirement even if this run's
-                # time budget did not allow an actual quote check.
-                row.pop('absenceObservedAt')
+            recent = [stamp for field in ('lastActiveAttemptAt', 'lastObservedActiveAt')
+                      if (stamp := instant(row.get(field), now)) is not None]
+            if 'absenceObservedAt' in row or not recent or now - max(recent) > ACTIVE_RECEIPT_REFRESH:
+                # Being on a validated roster is itself a membership receipt, even if
+                # this run's time budget did not allow an actual quote check.
+                row.pop('absenceObservedAt', None)
                 row['lastObservedActiveAt'] = now.isoformat()
                 write(path, row)
             continue
@@ -326,7 +347,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     # sources authorize deletion. A getter/rate failure is not a missing listing.
     symbols = validated
     if symbols is None:
-        symbols = (roster(trending, {'groups': []}) or []) + (roster({'symbols': []}, report) or [])
+        symbols = readable_symbols(trending, report)
     current = set(CORE_QUOTES) | {symbol for symbol in symbols if SYMBOL.fullmatch(symbol)}
     roster_fresh = validated is not None and all(
         data.get("version") == 1 and (stamp := instant(data.get(field), now)) is not None and now - stamp <= ROSTER_MAX_AGE
@@ -351,8 +372,8 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
 
     def one(symbol, mode, old):
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None
+        if remaining < MIN_REQUEST_SECONDS:
+            return None  # Deadline skip, not a source failure.
         at = datetime.now(timezone.utc) if live_clock else now
         attempted_at = at.replace(microsecond=0).isoformat()
         prior = old.get(mode) if isinstance(old.get(mode), dict) else {}

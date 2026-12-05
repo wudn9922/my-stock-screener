@@ -2,7 +2,11 @@ import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { BarResult, MarketDataProvider } from '../src/market-data/MarketDataProvider';
 
+// Synthetic bars have no quarantined sessions; cache behavior must not depend on the live correction ledger.
+vi.mock('../../docs/report/kline-corrections.json', () => ({ quarantined: [] }));
+
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.doUnmock('../src/market-data/createScreenerMarketProvider');
   vi.doUnmock('../src/market-data/KlineArchive');
   vi.resetModules();
@@ -60,19 +64,23 @@ it('evicts a failed overview request so a retry can recover', async () => {
 it('lets the actual provider share its normal TTL, re-read after a new session and expose a later explicit refresh', async () => {
   const { CachedMarketDataProvider } = await import('../src/market-data/CachedMarketDataProvider');
   const dayOne = daily('2026-12-03', 105);
+  dayOne.asOf = Date.parse('2026-12-03T21:10:00Z') / 1000;
   const dayTwo = daily('2026-12-04', 108);
   const correctedClose = daily('2026-12-04', 109);
   const getBars = vi.fn().mockResolvedValueOnce(dayOne).mockResolvedValueOnce(dayTwo);
   const refreshBars = vi.fn().mockResolvedValue(correctedClose);
   const upstream: MarketDataProvider = { id: 'fixture-overview', supportedTimeframes: ['1D'], getBars, getQuote: vi.fn(), refreshBars };
   let now = Date.parse('2026-12-03T21:10:00Z');
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
   const cached = new CachedMarketDataProvider(upstream, { dbName: `overview-${crypto.randomUUID()}`, now: () => now });
   vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => cached }));
   const { getDailyBars, getDailyBarResult, marketProvider } = await import('../src/app/dataSources');
 
   try {
-    expect(await getDailyBarResult('AAPL')).toMatchObject({ bars: dayOne.bars, cacheStatus: 'fresh' });
+    const first = await getDailyBarResult('AAPL');
+    expect(first).toMatchObject({ bars: dayOne.bars, cacheStatus: 'fresh', source: dayOne.source });
     now += 10_000;
+    expect(await getDailyBarResult('AAPL')).toBe(first); // No additional “· cached” label.
     expect(await getDailyBars('AAPL')).toEqual(dayOne.bars);
     expect(getBars).toHaveBeenCalledTimes(1);
 
@@ -103,6 +111,7 @@ it('does not freeze a valid stale-offline fallback after the provider becomes re
     .mockResolvedValueOnce(available);
   const upstream: MarketDataProvider = { id: 'fixture-overview', supportedTimeframes: ['1D'], getBars, getQuote: vi.fn() };
   let now = Date.parse('2026-12-03T21:10:00Z');
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
   const cached = new CachedMarketDataProvider(upstream, { dbName: `offline-overview-${crypto.randomUUID()}`, now: () => now });
   vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => cached }));
   const { getDailyBarResult } = await import('../src/app/dataSources');
@@ -117,4 +126,42 @@ it('does not freeze a valid stale-offline fallback after the provider becomes re
   } finally {
     await cached.close();
   }
+});
+
+it('retains fresh incomplete archives across 150 other tickers only until the original observation expires', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-03T21:00:40Z'));
+  const result = { ...daily('2026-12-03', 105), archive: { lastDate: '2026-12-03', status: 'archive', incomplete: true } };
+  const getBars = vi.fn().mockResolvedValue(result);
+  vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => ({ getBars }) }));
+  const { getDailyBarResult } = await import('../src/app/dataSources');
+  const original = await getDailyBarResult('AAPL');
+  await Promise.all(Array.from({ length: 151 }, (_, i) => getDailyBarResult('ABC' + i)));
+  expect(await getDailyBarResult('aapl')).toBe(original);
+  expect(getBars).toHaveBeenCalledTimes(152);
+  clock.mockReturnValue(Date.parse('2026-12-03T21:01:00Z'));
+  await getDailyBarResult('AAPL');
+  expect(getBars).toHaveBeenCalledTimes(153);
+});
+
+it('manual refresh supersedes a pending read without evicting another exchange or letting an old result replace it', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-03T21:00:00Z'));
+  let finish!: (value: BarResult) => void, finishRefresh!: (value: BarResult) => void;
+  const old = new Promise<BarResult>(resolve => { finish = resolve; });
+  const refreshing = new Promise<BarResult>(resolve => { finishRefresh = resolve; });
+  const latest = daily('2026-12-03', 111), other = daily('2026-12-03', 44);
+  const getBars = vi.fn().mockReturnValueOnce(old).mockResolvedValue(other);
+  const refreshBars = vi.fn().mockReturnValue(refreshing);
+  vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => ({ getBars, refreshBars }) }));
+  const { getDailyBarResult, marketProvider } = await import('../src/app/dataSources');
+  const inFlight = getDailyBarResult('2330.TW');
+  await getDailyBarResult('2330.TWO');
+  const refreshed = marketProvider().refreshBars!('2330.tw', '1D');
+  expect(getDailyBarResult('2330.TW')).toBe(refreshed);
+  finish(daily('2026-12-03', 10));
+  await inFlight;
+  finishRefresh(latest);
+  expect(await refreshed).toBe(latest);
+  expect(await getDailyBarResult('2330.TW')).toBe(latest);
+  expect(await getDailyBarResult('2330.TWO')).toBe(other);
+  expect(getBars).toHaveBeenCalledTimes(2);
 });
