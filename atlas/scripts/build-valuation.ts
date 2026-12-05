@@ -130,8 +130,10 @@ async function buildTaiwanExchange(
         eps: ['https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O', 'mopsfin_t187ap14_O.json'],
       };
   const previousForExchange = Object.fromEntries(Object.entries(previous).filter(([, record]) => record.source === exchange));
+  let openApiError: unknown = null;
   let pe = await fetcher.json(urls.pe[0]!, { fixture: urls.pe[1]! }).then(parseTaiwanPe, error => {
     if (exchange !== 'TWSE') throw error;
+    openApiError = error;
     console.log(`::warning::TWSE OpenAPI daily P/E unavailable: ${error instanceof Error ? error.message : String(error)}`);
     return [];
   });
@@ -140,7 +142,10 @@ async function buildTaiwanExchange(
       twseDatedFetcher.json(twseDatedReportUrl(day), { fixture: TWSE_DATED_FIXTURE, emptyOn: [404] }))
     : null;
   if (selected?.source === 'retained') {
-    return { items: previousForExchange, stats: { pe: 0, peDate: selected.date, peFeed: selected.source } };
+    // Retaining because the feed failed is still a failed refresh: keep the alert.
+    if (openApiError) throw openApiError;
+    return { items: previousForExchange, retained: true,
+      stats: { retainedRecords: Object.keys(previousForExchange).length, peDate: selected.date, peFeed: selected.source } };
   }
   if (selected) pe = selected.pe;
   // Prices and full-year EPS are optional: without them only the exchange P/E is published.
@@ -219,7 +224,8 @@ async function main() {
           const count = Object.values(result.items).filter(record => record.epsTtm !== null || record.epsAnnual !== null || record.exchangePeTtm != null).length;
           if (count < (offline ? 1 : 500)) throw new Error(`only ${count} records`);
           const mismatches = { ttm: 0, annual: 0 };
-          Object.assign(items, await enrichTaiwanValuation(result.items, financialsDir, todayIso, mismatch => {
+          // Retained records were enriched when built; enriching again only stacks stale fields.
+          Object.assign(items, 'retained' in result ? result.items : await enrichTaiwanValuation(result.items, financialsDir, todayIso, mismatch => {
             mismatches[mismatch.period]++;
             if (loggedMismatches < 20) {
               console.log(`[${exchange} ${mismatch.period}] ${mismatch.symbol} ${mismatch.market} ${mismatch.reported} ${mismatch.restated}`);
