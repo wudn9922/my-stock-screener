@@ -3,7 +3,6 @@ import { createServer, get, request } from 'node:http';
 import { connect as tcpConnect } from 'node:net';
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 import { mockMissingTaiwanArchiveIndex, optionalTaiwanArchiveIndex } from './financials-fixture';
-import { loopbackMarketChartPath, mockMarketChartEndpoint, useLoopbackMarketChart } from './market-chart-fixture';
 
 // .invalid is reserved and cannot resolve. The proxy also never resolves it.
 const host = 'atlas-unmocked.invalid';
@@ -208,60 +207,6 @@ test('financials archive fixture stays on loopback without masking any other ext
     await expect(page.evaluate(endpoint => fetch(endpoint, { method: 'POST' }).then(() => undefined), optionalTaiwanArchiveIndex)).rejects.toThrow();
     expect(() => boundary.assertClean()).toThrow('raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/index/tw/6488.TWO.json (1)');
     expect(() => boundary.assertClean()).toThrow('raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/index/tw/2330.TW.json (1)');
-  } finally {
-    await context.close();
-    await boundary.close();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-  }
-});
-
-test('Yahoo chart fixtures preserve GETs on loopback and leave other edge requests blocked', async ({ browser }) => {
-  const server = createServer((request, response) => {
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-    if (url.pathname === '/') return response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>');
-    if (url.pathname === loopbackMarketChartPath && request.method === 'GET') {
-      return response.writeHead(200, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ query: url.search, fixtureHeader: request.headers['x-atlas-fixture'] }));
-    }
-    response.writeHead(404).end();
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Loopback fixture has no port');
-  const origin = `http://127.0.0.1:${address.port}`;
-  const boundary = await networkBoundary();
-  const context = await browser.newContext({ proxy: boundary.proxy, serviceWorkers: 'block' });
-  try {
-    await boundary.register(context);
-    const page = await context.newPage();
-    await useLoopbackMarketChart(page);
-    await page.goto(origin);
-    const results = await page.evaluate(async (endpoint) => {
-      const chart = await fetch(new Request(endpoint + '?symbol=%5ERUT&interval=1d', {
-        headers: { 'x-atlas-fixture': 'kept' },
-      }));
-      const quotes = await fetch(new URL(endpoint + '?quotes=PYPL%2C%5ERUT'));
-      const aborted = await fetch(endpoint + '?symbol=PYPL', { signal: AbortSignal.abort() })
-        .then(() => null, (error: Error) => error.name);
-      return { chart: await chart.json(), quotes: await quotes.json(), origin: new URL(chart.url).origin, aborted };
-    }, mockMarketChartEndpoint);
-    expect(results).toEqual({
-      chart: { query: '?symbol=%5ERUT&interval=1d', fixtureHeader: 'kept' },
-      quotes: { query: '?quotes=PYPL%2C%5ERUT' },
-      origin,
-      aborted: 'AbortError',
-    });
-    expect(() => boundary.assertClean()).not.toThrow();
-
-    const other = new URL('/functions/v1/another-edge-function?symbol=PYPL', mockMarketChartEndpoint).href;
-    await expect(page.evaluate(endpoint => fetch(endpoint), other)).rejects.toThrow();
-    await expect(page.evaluate(endpoint => fetch(endpoint, { method: 'POST' }), mockMarketChartEndpoint + '?symbol=PYPL')).rejects.toThrow();
-    await expect(page.evaluate(endpoint => fetch(endpoint), mockMarketChartEndpoint + '?mexcMarket=spot&mexcPair=BTC%2FUSDT')).rejects.toThrow();
-    expect(() => boundary.assertClean()).toThrow('edge.test/functions/v1/another-edge-function (1)');
-    expect(() => boundary.assertClean()).toThrow('edge.test/functions/v1/market-chart (2)');
   } finally {
     await context.close();
     await boundary.close();

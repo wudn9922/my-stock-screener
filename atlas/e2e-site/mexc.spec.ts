@@ -17,13 +17,13 @@ import {
 } from '../tests/fixtures/mexc/futures';
 const panel = (page: Page) => page.getByRole('region', { name: '持股', exact: true });
 const mexc = (page: Page) => panel(page).getByRole('region', { name: 'MEXC 自動同步' });
-async function setup(page: Page, mode: 'cloud' | 'device' | 'none' = 'cloud', loopbackMarketChart = false) {
+async function setup(page: Page, mode: 'cloud' | 'device' | 'none' = 'cloud') {
   const fixture = createMexcFixture(mode),
     request = fixture.handler();
   await page.clock.install({ time: fixture.now() });
   await installLineAccount(page, MEXC_USER);
   if (mode === 'cloud') await mockEmptyCloudDrawings(page);
-  await mockSite(page, { fundamentals: true, loopbackMarketChart });
+  await mockSite(page, { fundamentals: true });
   await page.route('**/report/research/**', (route) =>
     route.fulfill({
       contentType: 'application/json',
@@ -846,7 +846,7 @@ test('display rounds money and low prices while More and hover preserve raw futu
 });
 
 test('[mexc-chart] opens PayPal and the Russell 2000 from MEXC holdings without requesting token candles', async ({ page }) => {
-  const f = await setup(page, 'cloud', true);
+  const f = await setup(page);
   f.setBalances([
     { asset: 'BTC', free: '0.1', locked: '0' },
     { asset: 'ETH', free: '2', locked: '0' },

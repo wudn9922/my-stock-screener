@@ -87,7 +87,7 @@ test('chart star opens 加入清單: one tap per list, 建議均線 for a new gr
 });
 
 test('a manual watchlist created on the Taiwan index chart reopens under the Taiwan market', async ({ page }) => {
-  await mockSite(page, { loopbackMarketChart: true });
+  await mockSite(page);
   await mockDeviceAccount(page);
   await page.goto('./?page=chart&symbol=%5ETWII');
   const star = page.getByTestId('list-star').filter({ visible: true });

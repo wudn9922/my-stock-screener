@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
-import { mockSite, yahooChart, type MockOptions } from './mocks';
+import { mockSite, yahooChart } from './mocks';
 import { mockMissingTaiwanArchiveIndex } from './financials-fixture';
 
 /** Synthetic financials files (made-up numbers in the builder's format), keyed by file name. */
@@ -68,9 +68,8 @@ async function mockFinancials(
   page: Page,
   overrides: Record<string, 'missing' | 'garbled'> = {},
   trackedFiles: Record<string, string> = {},
-  marketOptions: Pick<MockOptions, 'loopbackMarketChart'> = {},
 ) {
-  await mockSite(page, marketOptions);
+  await mockSite(page);
   await mockMissingTaiwanArchiveIndex(page);
   await page.route('**/my-stock-screener/report/financials/*.json', (route) => {
     const key = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop()!.replace(/\.json$/, ''));
@@ -430,7 +429,7 @@ test('Taiwan statement table choices have shareable URLs and survive reloads and
 for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現金流']] as const) {
   test(`[PR419] saved table preference shares ${statement} from a legacy URL to a fresh visitor`, async ({ page, isolatedContext }) => {
     await mockDeviceAccount(page);
-    await mockFinancials(page, {}, {}, { loopbackMarketChart: true });
+    await mockFinancials(page);
     const legacyUrl = './?page=financials&symbol=2330.TW&p=q';
     await page.goto(legacyUrl);
     await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true }).click();
@@ -453,7 +452,7 @@ for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現
     const freshContext = await isolatedContext({ storageState: { cookies: [], origins: [] } });
     try {
       const freshPage = await freshContext.newPage();
-      await mockFinancials(freshPage, {}, {}, { loopbackMarketChart: true });
+      await mockFinancials(freshPage);
       await freshPage.goto(sharedUrl);
       expect(await freshPage.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBeNull();
       await expect(freshPage.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true })).toHaveAttribute('aria-pressed', 'true');

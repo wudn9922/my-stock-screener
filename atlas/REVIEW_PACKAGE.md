@@ -1,3 +1,6 @@
+## 60 季財報表格量測前先等完整出現
+只等第 61 個表頭附加完成再計數，不改產品程式；推測連線抵銷已由 #529 處理。
+
 ## 測試代理容忍瀏覽器重置連線
 被拒的預先連線若遭瀏覽器重置，不再拋出未捕捉的 ECONNRESET；仍照常記錄並報錯。
 
@@ -40,9 +43,6 @@
 
 ## 資料狀態顯示台股封存健康
 監控分割候選、壞片段、缺檔及無成交比例，未知不當成零。
-
-## WebKit chart fixtures
-Use loopback for two named test fixtures; keep external-request enforcement and all product assertions.
 
 ## 美股選股隔離指標異常
 先用現有配額查證拆股，無證據的衍生指標留空、排除排序並記數。
