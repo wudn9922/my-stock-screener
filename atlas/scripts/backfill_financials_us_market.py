@@ -38,6 +38,7 @@ for path in (REPO_ROOT, REPO_ROOT / "scripts", SCRIPT_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+from scripts import jsonio  # noqa: E402
 import universe_sources as us  # noqa: E402
 import build_financials as financials  # noqa: E402
 import seed_financials_sec as sec  # noqa: E402
@@ -110,8 +111,7 @@ def atomic_json(path: Path, payload: Any) -> None:
 
 
 def read_json(path: Path) -> Any:
-    with path.open(encoding="utf-8") as source:
-        return json.load(source)
+    return jsonio.read_json(path)
 
 
 def identified_get(url: str, timeout: int = 30) -> tuple[int, dict[str, str], bytes]:
