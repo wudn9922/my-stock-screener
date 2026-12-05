@@ -36,6 +36,8 @@ jobs:
       changed: ${{ steps.prepare.outputs.changed }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: kline-archive
@@ -92,7 +94,8 @@ jobs:
           fi
           if [ "$REPAIR_APPLY" = true ]; then
             git -C .cache/kline-archive rev-parse HEAD > .cache/repair-output/base-commit
-            git -C .cache/kline-archive diff --binary > .cache/repair-output/repair.patch
+            git -C .cache/kline-archive add -A
+            git -C .cache/kline-archive diff --cached --binary > .cache/repair-output/repair.patch
             if [ -s .cache/repair-output/repair.patch ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
           fi
       - name: Collect reports and the create-before-write removal backup
@@ -123,6 +126,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: kline-archive

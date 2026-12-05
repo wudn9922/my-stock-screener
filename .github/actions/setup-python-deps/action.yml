@@ -2,7 +2,7 @@ name: Set up Python dependencies
 description: Use the archive workflows' Python interpreter and install only the requested dependency group.
 inputs:
   group:
-    description: "Archive dependency group: archive-base, archive-http, archive-yahoo, or archive-official"
+    description: "Archive dependency group: archive-base, archive-http, archive-yahoo, archive-official, or archive-review"
     required: true
 runs:
   using: composite
@@ -16,7 +16,7 @@ runs:
         DEPENDENCY_GROUP: ${{ inputs.group }}
       run: |
         case "$DEPENDENCY_GROUP" in
-          archive-base|archive-http|archive-yahoo|archive-official) ;;
+          archive-base|archive-http|archive-yahoo|archive-official|archive-review) ;;
           *) echo "::error::Unrecognized Python dependency group"; exit 1 ;;
         esac
         pip install --quiet -r "$GITHUB_ACTION_PATH/../../../requirements/$DEPENDENCY_GROUP.txt"
