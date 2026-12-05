@@ -25,13 +25,16 @@ export const PEER_COLUMNS = [
 export function peerFigures(history: FinancialHistory, kind: PeriodKind) {
   const ctx = contextOf(history, kind);
   const index = ctx.series.end.length - 1;
+  // A missing period must stay nullable even with unchecked array indexing.
+  const date = index < 0 ? null : ctx.series.end[index] ?? null;
+  const comparisonEnd = index < 0 ? null : ctx.series.secEnd?.[index] ?? date;
   return {
     symbol: history.symbol,
     kind,
     market: history.market,
     currency: history.currency,
-    date: ctx.series.end[index] ?? null,
-    comparisonEnd: ctx.series.secEnd?.[index] ?? ctx.series.end[index] ?? null,
+    date,
+    comparisonEnd,
     figures: PEER_COLUMNS.map(({ id, growth }) => {
       if (index < 0) return { value: null, reason: `沒有${kind === 'quarterly' ? '季度' : '年度'}資料` };
       if (!growth) return METRICS[id].compute(ctx, index);

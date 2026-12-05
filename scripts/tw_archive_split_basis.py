@@ -124,7 +124,15 @@ def valid_factor(value):
 
 
 def factors_of(journal):
-    """Use the same verified proof shape for all projections; conflicting facts fail closed."""
+    """Use the same verified proof shape for all projections.
+
+    The scanner re-derives each confirmed split from the current archive and
+    appends a new event only when that proof changed, so the latest event for
+    a (symbol, effectiveDate) supersedes earlier ones. Treating the pair as a
+    permanent conflict would leave the split unadjusted forever: the journal is
+    append-only and an identical re-proof is deduplicated. apply_rows still
+    requires both witness closes to match before scaling any history.
+    """
     groups = {}
     for record in journal.get("events", ()):
         value = record.get("new")
@@ -132,11 +140,7 @@ def factors_of(journal):
         if (record.get("status") == EVENT_STATUS and record.get("reason") == EVENT_REASON
                 and isinstance(symbol, str) and SYMBOL.fullmatch(symbol) and valid_factor(value)
                 and record.get("date") == value["effectiveDate"]):
-            key = (symbol, record["date"])
-            if key in groups and groups[key] != value:
-                groups[key] = None
-            else:
-                groups[key] = value
+            groups[(symbol, record["date"])] = value
     result = {}
     for (symbol, _), factor in sorted(groups.items()):
         if factor is not None:
