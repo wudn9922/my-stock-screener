@@ -7,14 +7,14 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
  * Site routes live in the query string so the static GitHub Pages deployment needs no rewrites:
  * `?page=markets&market=tw`, `?page=world` (US Treasuries and rates, the default; aliases `?page=rates`, `?page=bonds`,
  * old `&view=rates`), `?page=world&view=indices` (world indices),
- * `?page=themes&theme=ai-chips` (`&market=tw` for the Taiwan themes; the US ones are the default; `&v=map` for the heatmap view), `?page=screener&group=tw_g1`, `?page=chart&symbol=2330.TW&tf=1D`, `?page=console&view=status` (a phone 我的 sub-view),
+ * `?page=themes&theme=ai-chips` (`&market=tw` for the Taiwan themes; the US ones are the default; `&v=map` for the heatmap view), `?page=screener&group=tw_g1`, `?page=chart&symbol=2330.TW&tf=1D`, `?page=console&view=status` (a 我的 sub-view),
  * `?page=financials&symbol=AAPL&p=q` (not in the bottom bar; opened from the chart header). Legacy report links (`?symbol=…&tf=…`) open the chart.
  * LINE LIFF wraps the original path and query in `liff.state`, which is unwrapped first.
  */
 export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
 export type Page = (typeof PAGES)[number];
 
-/** Phone/tablet 我的 sub-views (`?page=console&view=status`); the desktop page keeps its tabs and ignores this. */
+/** 我的 sub-views (`?page=console&view=status`); desktop presents the corresponding settings as tabs. */
 export const CONSOLE_VIEWS = ['parameters', 'lists', 'notifications', 'app', 'status', 'backup', 'admin'] as const;
 /** Old 我的 links: 自訂分組 is now part of 清單. */
 const CONSOLE_VIEW_ALIASES: Record<string, ConsoleView> = { groups: 'lists' };
