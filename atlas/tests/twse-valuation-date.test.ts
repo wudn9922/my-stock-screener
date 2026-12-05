@@ -56,6 +56,15 @@ describe('dated TWSE valuation', () => {
       .toMatchObject({ date: null, pe: [] }); // no request date substituted as asOf
   });
 
+  it('ignores a stray newer prior record and keeps listed rows dated before the session', async () => {
+    const fetch = vi.fn(async () => { throw new Error('not published'); });
+    const suspended = { code: '9999', pe: 12, date: '2026-11-20' };
+    const stray = { '1101.TW': record(previousDay), '2330.TW': record(previousDay), '9999.TW': record(day) };
+    const chosen = await chooseTwsePe([...open, suspended], stray, morning, 2, fetch);
+    expect(chosen).toMatchObject({ date: previousDay, source: 'TWSE OpenAPI' });
+    expect(chosen.pe.map(row => row.code)).toEqual(['1101', '2330', '9999']);
+  });
+
   it('makes no secondary request if the ordinary exchange feed is already complete and current', async () => {
     const fetch = vi.fn(async () => dated);
     const current = open.map(row => ({ ...row, date: day }));
