@@ -82,6 +82,8 @@ SOURCES = (
            kind="weekly", generated_field="", source_status_field="sources.tdcc.status", weekly_observation=True),
     Source("growth", "成長財務彙整", "無", "growth.json", "generatedAt", 1, 3),
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
+    Source("us-insider-buys", "美股內部人買進（SEC Form 4）", "US", "insider-buys-us.json", "asOf",
+           1, 3, calendar="XNYS", publish_minutes=18 * 60),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
     Source("tw-finmind", "台股財報（FinMind）", "TW", "fundamentals/tw-finmind.json", "fetch.*.0", 65, 85, "quarterly", generated_field="fetch.*.0"),
     Source("extended-quotes", "美股延長盤報價", "US", "extended-quotes-status.json", "generatedAt",

@@ -22,7 +22,7 @@
 
 ### Pages 組裝的上游
 
-Daily Stock Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Research public data、Market trading calendar、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Squash generated snapshot。
+Daily Stock Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Research public data、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Squash generated snapshot。
 
 ## 定期資料更新
 
@@ -31,6 +31,7 @@ Daily Stock Screener、Atlas Research Terminal、Financial Statement History、O
 | [`breadth-calibration.yml`](../.github/workflows/breadth-calibration.yml) | Recalibrate US breadth signals | 定期資料更新 | cron `0 8 1 1,4,7,10 *`（每季首月 1 日 16:00）；手動 | 重新校準美股市場寬度訊號並檢查樣本與成交覆蓋。 | 是 |
 | [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）、`17 7 3 * *`（3 日同時段備援）；手動 | 分批重算股票的建議均線參數。 | 是 |
 | [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（週一～週五 22:30）；手動 | 更新台股融資溫度快照。 | 是 |
+| [`insider-buys-us.yml`](../.github/workflows/insider-buys-us.yml) | US SEC insider purchases | 定期資料更新 | cron `13 8 * * 2-6`（台灣二至六 16:13）；手動 | 台灣下午在 EDGAR 已完成前一美國工作日索引後，接續讀 Form 4；僅在 90 日窗完整時發布。 | 是 |
 | [`market-calendar.yml`](../.github/workflows/market-calendar.yml) | Market trading calendar | 定期資料更新 | cron `20 0 * * *`（每日 08:20）；手動 | 產生並發布未來台美股交易日曆。 | 是 |
 | [`market-extras.yml`](../.github/workflows/market-extras.yml) | IPO and extended quotes | 定期資料更新 | cron `41 1 * * 1-6`、`41 12 * * 1-6`、`41 13 * * 1-6`、`41 21 * * 1-6`、`41 22 * * 1-6`（週一～週六 09:41、20:41、21:41，週二～週日 05:41、06:41）；手動 | 在美股交易日更新 IPO 和盤前盤後報價快照。 | 是 |
 | [`warrant-data.yml`](../.github/workflows/warrant-data.yml) | Taiwan warrant data | 定期資料更新 | 每日 20:24（台北時間）、手動、PR 驗證 | 讀取 TWSE、TPEx 與 MOPS，按標的產出權證清單。使用 generated 分支的 `warrants` owner 發布。 | 是（發布工作） |
@@ -98,7 +99,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 ### 故障通知備援的上游
 
-Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
+Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
 
 ### 每日權證清單
 

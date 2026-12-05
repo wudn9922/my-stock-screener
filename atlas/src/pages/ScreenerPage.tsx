@@ -1,3 +1,4 @@
+import { useInsiderBuys } from '../ui/useInsiderBuys';
 import { useMonthlyRevenue } from '../ui/useMonthlyRevenue';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { PageFooterNote } from '../ui/PageFooterNote';
@@ -44,6 +45,7 @@ import {
   activeChips,
   ambushLiquidityUnavailable,
   applyFilters,
+  insiderBuysUnavailable,
   filterAvailability,
   growthQualityAvailability,
   growthRecordFor,
@@ -580,8 +582,13 @@ function ScreenerView({
   const monthlyRevenue = useMonthlyRevenue(market === 'TW' && (sheetOpen || needsMonthlyRevenue(filters)), monthlyRevenueAttempt);
   // Source-wide loading/failure is not a per-stock missing value: no result can be verified yet.
   const monthlyRevenueBlocked = market === 'TW' && needsMonthlyRevenue(filters) && !monthlyRevenue;
+  const [insiderAttempt, setInsiderAttempt] = useState(0);
+  const insiderBuys = useInsiderBuys(market === 'US' && (sheetOpen || !!filters.insiderCluster), insiderAttempt);
+  const insiderSourceStatus = insiderBuysUnavailable({ market, insiderBuys });
+  const insiderBlocked = !!filters.insiderCluster && insiderSourceStatus !== null;
+
   // Sorting by EPS, opening the sheet, or displaying a growth pill alone does not apply a growth filter.
-  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
+  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, insiderBuys, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, insiderBuys, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
   // Preserve the strict group-wide reasons for saved-watchlist baseline protection.
   // The screener evaluates missing comparisons per stock once the required source fields exist.
   const sourceAvailability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
@@ -623,7 +630,7 @@ function ScreenerView({
   }, [peFigures, peRiver, availability.per]);
   const valuationStatus = valuationStatusFor(filters);
   const ambushUnavailable = ambushLiquidityUnavailable(filters, market, availability);
-  const resultsBlocked = monthlyRevenueBlocked || growthBlocked || valuationStatus !== null || ambushUnavailable !== null;
+  const resultsBlocked = insiderBlocked || monthlyRevenueBlocked || growthBlocked || valuationStatus !== null || ambushUnavailable !== null;
   useEffect(() => {
     if (resultsBlocked) setCharts(false);
   }, [resultsBlocked]);
@@ -637,10 +644,10 @@ function ScreenerView({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
+      (draft.insiderCluster && insiderSourceStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [market, monthlyRevenue, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
+    [market, monthlyRevenue, insiderSourceStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({
@@ -757,7 +764,7 @@ function ScreenerView({
   const scopedResults = fixedDailyGroup || !!universeMarket;
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
   const reportDay = report.reportDate ? formatDateTime(report.reportDate, false) : '未提供';
-  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? ambushUnavailable ??
+  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? ambushUnavailable ??
     (universeMarket && universePending ? '全市場名單尚未取得' : resultCountText(items, viewItems.length, activeView, hasUnmatched));
   const switchMarket = (next: UniverseMarketKey) => {
     if (next === market) return;
@@ -796,7 +803,7 @@ function ScreenerView({
       store.save(list); navigate({ page: 'watchlist', list: list.id });
     } catch (error) { setSaveError(error instanceof Error ? error.message : '清單儲存失敗'); }
   }}><input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required /><button type="submit" className="primary-button">儲存並追蹤清單</button></form>;
-  const changes = !isTrending && !manualList && !resultsBlocked && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
+  const changes = !isTrending && !manualList && !resultsBlocked && !filters.insiderCluster && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
   const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
@@ -947,7 +954,7 @@ function ScreenerView({
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
           <span className="active-filters-count" aria-live="polite">
-            {resultsBlocked ? (monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : ambushUnavailable ? '潛伏流動性條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
+            {resultsBlocked ? (insiderBlocked ? '內部人買進條件尚未驗證' : monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : ambushUnavailable ? '潛伏流動性條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
               ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非營收達標）</>
               : growthKeepMissing
                 ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非全數有數值達標）</>
@@ -1053,6 +1060,11 @@ function ScreenerView({
           onRetry={trending ? retryTrending : undefined} />
       ) : universePending ? (
         <UniverseStatus state={universe} market={sourceMarket!} onRetry={retryUniverse} />
+      ) : insiderBlocked ? (
+        <PageState kind={market === 'US' && insiderBuys === undefined ? 'loading' : 'error'}
+          title={insiderSourceStatus ?? ''}
+          message="內部人集體買進條件尚未驗證，不會顯示未經篩選的結果。"
+          onRetry={insiderBuys === null ? () => setInsiderAttempt(attempt => attempt + 1) : undefined} />
       ) : monthlyRevenueBlocked ? (
         <PageState
           kind={monthlyRevenue === undefined ? 'loading' : 'error'}
@@ -1168,6 +1180,7 @@ function ScreenerView({
         availability={availability}
         countFor={countFor}
         valuationStatusFor={valuationStatusFor}
+        insiderAsOf={insiderBuys?.asOf}
         retryPe={peFigures === null ? retryPe : undefined}
         retryPeRiver={peRiver === null ? retryPeRiver : undefined}
         growth={growth}

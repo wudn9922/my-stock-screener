@@ -30,6 +30,7 @@ import { VolumePanel } from '../ui/research/VolumePanel';
 import { InstitutionPanel } from '../ui/research/InstitutionPanel';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
+import { InsiderBuysCard } from '../ui/financials/InsiderBuysCard';
 import { ChipsSection } from '../ui/financials/ChipsCard';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
@@ -361,6 +362,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {body}
         {symbol && /\.(TW|TWO)$/.test(symbol) && <MonthlyRevenueCard key={symbol} symbol={symbol} />}
         {symbol && isChipsPageSymbol(symbol) && <><ChipsSection symbol={symbol} /><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
+        {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={symbol} symbol={symbol} />}
         {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
         {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
         {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
