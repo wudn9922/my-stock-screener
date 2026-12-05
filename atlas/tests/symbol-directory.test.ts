@@ -20,6 +20,7 @@ import {
   loadSymbolDirectory,
   parseSymbolDirectoryDocument,
   resolveDirectoryInput,
+  searchChartSymbols,
   searchSymbolDirectory,
   searchSymbols,
   type SymbolDirectoryEntry,
@@ -234,6 +235,37 @@ describe('directory search (client)', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(getLoadedSymbolDirectory()?.entries).toHaveLength(1);
     expect(searchSymbols('nvidia').map((entry) => entry.symbol)).toEqual(['NVDA']);
+  });
+
+  it('keeps normal chart search working if the official fund catalog is unavailable', async () => {
+    const catalogFetch = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', catalogFetch);
+    await loadSymbolDirectory(undefined, { fetcher: async () =>
+      new Response(JSON.stringify({ version: 1, generatedAt: '2026-10-08T00:00:00Z', items: [['NVDA', 'NVIDIA Corporation', 'NASDAQ']] })),
+    });
+    expect(await searchChartSymbols('NVIDIA')).toMatchObject([{ symbol: 'NVDA' }]);
+    expect(await searchChartSymbols('0050')).toEqual([]);
+  });
+
+  it('uses the official fund catalog just for chart lookup without merging distinct exchanges', async () => {
+    const catalog = readFileSync('public/symbols/taiwan.json', 'utf8');
+    const catalogFetch = vi.fn(async () => new Response(catalog));
+    vi.stubGlobal('fetch', catalogFetch);
+    // A same-code opposite-market symbol is synthetic; the listed ETF itself is the tracked official record.
+    const items = [['NVDA', 'NVIDIA Corporation', 'NASDAQ'], ['0050.TWO', 'OTC fixture', 'TPEx']];
+    await loadSymbolDirectory(undefined, { fetcher: async () =>
+      new Response(JSON.stringify({ version: 1, generatedAt: '2026-10-08T00:00:00Z', items })),
+    });
+    const [bare, exact, name] = await Promise.all([
+      searchChartSymbols('0050'), searchChartSymbols('0050.TWO'), searchChartSymbols('元大台灣50'),
+    ]);
+    expect(bare.map(entry => entry.symbol)).toEqual(['0050.TW', '0050.TWO']);
+    expect(exact.map(entry => entry.symbol)).toEqual(['0050.TWO']);
+    expect((await searchChartSymbols('0050.TW')).map(entry => entry.symbol)).toEqual(['0050.TW']);
+    expect(name[0]).toMatchObject({ symbol: '0050.TW', name: '元大台灣50', exchange: 'TWSE' });
+    expect(catalogFetch).toHaveBeenCalledTimes(1);
+    expect(searchSymbols('0050').map(entry => entry.symbol)).toEqual(['0050.TWO']);
+    expect(getLoadedSymbolDirectory()?.entries.map(entry => entry.symbol)).not.toContain('0050.TW');
   });
 
   it('falls back to the Taiwan catalog when directory.json is missing', async () => {
