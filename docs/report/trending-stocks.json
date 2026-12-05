@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "source": "Yahoo Finance US trending · LINE 財經報告",
+  "fetchedAt": "2026-12-04T09:28:33.353092+00:00",
+  "sentAt": "2026-12-04T09:28:53.856601+00:00",
+  "symbols": [
+    "NVDA",
+    "ORCL",
+    "SNDK",
+    "AMD",
+    "QXL"
+  ]
+}
