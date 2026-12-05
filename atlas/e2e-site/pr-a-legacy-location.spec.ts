@@ -12,8 +12,13 @@ test('A4 an empty device has no legacy card or empty notice on any page', async 
     await expect(page.getByText('這台裝置沒有可匯入的舊版資料。', { exact: true })).toHaveCount(0);
   }
 });
-test('A4 importable legacy data appears only in the My page footer, including after leaving My', async ({ page }, info) => {
+test('A4 importable legacy data appears only in the My page footer, including after leaving My', async ({ page, networkGuard }, info) => {
   await mockDeviceAccount(page); await mockSite(page);
+  // A navigation may cancel the fallback archive read after it was served but
+  // before requestfinished. Register this deliberate 404 with the offline guard.
+  await networkGuard.registerHttpsFixture(page, 'https://raw.githubusercontent.com',
+    url => url.pathname.startsWith('/wudn9922/my-stock-screener/kline-archive/'),
+    () => ({ status: 404 }));
   await page.addInitScript(() => localStorage.setItem('atlas-site-preferences-screener', JSON.stringify({ colors: 'us', recent: [] })));
   for (const route of routes) {
     await page.goto(`./?page=${route}`);

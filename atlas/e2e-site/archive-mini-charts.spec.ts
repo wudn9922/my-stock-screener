@@ -17,10 +17,23 @@ test('C5 chart review subscribes only visible charts, reuses quotes on return, a
   await page.clock.fastForward(61_000);
   const countFirst=()=>batches.filter(batch=>batch.includes('M0')).length;
   expect(countFirst()).toBe(1);
-  await cards.nth(10).scrollIntoViewIfNeeded();await expect(cards.nth(10).locator('.mini-chart')).toHaveAttribute('data-status','ready');
-  await cards.first().scrollIntoViewIfNeeded();await expect(cards.first().locator('.mini-chart')).toHaveAttribute('data-status','ready');
-  await page.clock.fastForward(1000);expect(countFirst()).toBe(1);
-  await page.clock.fastForward(240_000);await expect.poll(countFirst).toBe(2);
+  await cards.nth(10).scrollIntoViewIfNeeded();
+  await expect(cards.nth(10)).toBeInViewport();
+  await expect(cards.nth(10).locator('.mini-chart')).toHaveAttribute('data-status','ready');
+  await expect(cards.first()).not.toBeInViewport();
+  await cards.first().scrollIntoViewIfNeeded();
+  await expect(cards.first()).toBeInViewport();
+  await expect(cards.first().locator('.mini-chart')).toHaveAttribute('data-status','ready');
+  // History can already be ready while the viewport observer is re-subscribing.
+  // Let the immediate subscription timer run, and verify that it reused the first quote.
+  await page.clock.runFor(1_000);
+  expect(countFirst()).toBe(1);
+  // A periodic tick can land just before expiry. Assert no early fetch, then
+  // allow a full normal polling interval for the first tick after five minutes.
+  await page.clock.fastForward(230_000);
+  expect(countFirst()).toBe(1);
+  await page.clock.fastForward(61_000);
+  await expect.poll(countFirst).toBe(2);
   expect(batches.slice(chartBatchesStart).every(batch=>batch.length<8)).toBe(true); // only viewport charts, never all twelve
   expect(dailyFiveYears).toEqual([]);
   await page.screenshot({path:info.outputPath('live-chart-review.png')});
