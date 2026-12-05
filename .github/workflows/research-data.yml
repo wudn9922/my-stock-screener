@@ -7,6 +7,10 @@ on:
     - cron: '23 5 * * 2-6'
   workflow_dispatch:
     inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
       days:
         description: 'Calendar backfill days (resumable, bounded by job budget)'
         default: '95'
@@ -23,13 +27,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   delivery-slot:
-    if: github.event_name == 'schedule'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: research-data.yml
+      compatible-inputs: ${{ (inputs.days || '95') == '95' }}
   plan:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
@@ -42,7 +47,7 @@ jobs:
     steps:
       - id: plan
         env:
-          SCHEDULE: ${{ github.event.schedule }}
+          SCHEDULE: ${{ github.event.schedule || needs.delivery-slot.outputs.cron }}
         run: |
           if [ "$SCHEDULE" = '23 11 * * 1-5' ]; then
             echo 'taiwan=true' >> "$GITHUB_OUTPUT"

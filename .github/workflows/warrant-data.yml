@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '24 12 * * *' # 20:24 Asia/Taipei, after the daily exchange releases
   workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
@@ -21,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   delivery-slot:
-    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery)) && vars.GENERATED_BRANCH_MODE == '1'
     permissions:
       contents: read
       actions: read
@@ -63,7 +68,11 @@ jobs:
       - name: Build the warrant catalogue from official releases
         run: python -u scripts/build_warrants.py
       - name: Publish the warrant-owned files
+        id: publish_warrants
         run: python scripts/generated_branch.py publish warrants
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.publish_warrants.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "verify", "refresh"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}

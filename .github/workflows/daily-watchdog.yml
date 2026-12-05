@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: '23 17 * * *'
   workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: read
@@ -14,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   delivery-slot:
-    if: github.event_name == 'schedule'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
     permissions:
       contents: read
       actions: read
@@ -25,7 +30,7 @@ jobs:
     needs: delivery-slot
     if: >-
       ${{ !cancelled() &&
-          (github.event_name == 'workflow_dispatch' ||
+          (needs.delivery-slot.result == 'skipped' ||
            (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     outputs:
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}

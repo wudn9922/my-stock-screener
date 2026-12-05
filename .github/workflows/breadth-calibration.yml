@@ -2,6 +2,11 @@ name: Recalibrate US breadth signals
 
 on:
   workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
   schedule:
     - cron: '0 8 1 1,4,7,10 *'
 
@@ -18,7 +23,7 @@ concurrency:
 
 jobs:
   delivery-slot:
-    if: github.event_name == 'schedule'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
     permissions:
       contents: read
       actions: read
@@ -87,10 +92,12 @@ jobs:
           install -D .cache/breadth-calibration-output/breadth-us-history.csv docs/report/breadth-us-history.csv
 
       - name: Publish owned outputs to generated
+        id: publish_generated
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/generated_branch.py publish universe
 
       - name: Commit and push calibrated files
+        id: publish_legacy
         if: vars.GENERATED_BRANCH_MODE != '1'
         run: |
           git config --local user.name "github-actions[bot]"
@@ -110,6 +117,9 @@ jobs:
             sleep $((attempt * 15))
           done
           exit 1
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "calibrate"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}

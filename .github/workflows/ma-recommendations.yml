@@ -16,6 +16,10 @@ on:
     - cron: '17 7 3 * *'
   workflow_dispatch:
     inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
       ma_selector_ref:
         description: 'ma-selector 的分支／commit（預設 main）'
         required: false
@@ -47,25 +51,19 @@ concurrency:
 
 jobs:
   delivery-slot:
-    # Customized maintenance and trial runs never prove the monthly recipe.
-    if: >-
-      ${{ github.event_name == 'schedule' ||
-          (github.event_name == 'workflow_dispatch' && github.event.inputs.limit == '' &&
-           (github.event.inputs.ma_selector_ref || 'main') == 'main' &&
-           (github.event.inputs.shard || 'auto') == 'auto' &&
-           (github.event.inputs.max_missing || '1500') == '1500') }}
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: ma-recommendations.yml
-      record-only: ${{ github.event_name == 'workflow_dispatch' }}
+      compatible-inputs: ${{ inputs.limit == '' && (inputs.ma_selector_ref || 'main') == 'main' && (inputs.shard || 'auto') == 'auto' && (inputs.max_missing || '1500') == '1500' }}
   build:
     needs: delivery-slot
     if: >-
       ${{ !cancelled() &&
-          (github.event_name == 'workflow_dispatch' ||
+          (needs.delivery-slot.result == 'skipped' ||
            (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150

@@ -8,8 +8,12 @@ on:
     - cron: '47 8 * * 0-5'
   workflow_dispatch:
     inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
       force:
-        description: '即使今天已經跑過也強制執行'
+        description: '手動維護強制執行；不可搭配 delivery'
         type: boolean
         default: false
 
@@ -42,15 +46,24 @@ jobs:
 
       - name: Check publication for this delivery slot
         id: guard
+        if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
         run: |
           if [ "$FORCE" = "true" ]; then
-            python scripts/scheduled_workflow_guard.py schedule.yml --force
+            echo 'Use manual maintenance without delivery to force the run.'
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            python scripts/scheduled_workflow_guard.py schedule.yml --delivery
           else
             python scripts/scheduled_workflow_guard.py schedule.yml
           fi
+
+      - name: External scheduled delivery opt-in
+        if: github.event_name == 'workflow_dispatch' && inputs.delivery && steps.guard.outputs.slot != '' && steps.guard.outputs.skip == 'false'
+        run: echo 'External scheduled delivery was explicitly requested.'
 
       - name: Restore generated inputs
         id: generated_restore
@@ -145,10 +158,12 @@ jobs:
       # 上千次 Yahoo 請求放在這裡會被前面的題材／利率步驟拖累而遭限流（HTTP 429）。
 
       - name: Publish owned outputs to generated and durable records to main
+        id: publish_generated
         if: (steps.guard.outputs.skip != 'true') && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish daily
 
       - name: Commit and Push changes
+        id: publish_legacy
         if: (steps.guard.outputs.skip != 'true') && vars.GENERATED_BRANCH_MODE != '1'
         run: |
           git config --local user.name "github-actions[bot]"
@@ -176,9 +191,13 @@ jobs:
           done
           exit 1
 
+      - name: "Scheduled delivery receipt ${{ steps.guard.outputs.slot }}"
+        if: steps.guard.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
+        run: echo 'Scheduled delivery publication was verified.'
+
       - name: Check daily report output failures after publication
         id: notice_soft_04
-        if: always() && !cancelled() && steps.guard.outcome == 'success' && steps.guard.outputs.skip != 'true'
+        if: always() && !cancelled() && (steps.guard.outcome == 'success' || steps.guard.outcome == 'skipped') && steps.guard.outputs.skip != 'true'
         continue-on-error: true
         run: python scripts/report_run_status.py
 

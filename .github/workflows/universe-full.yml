@@ -19,6 +19,10 @@ on:
     - cron: '17 3 * * 1-6'
   workflow_dispatch:
     inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
       budget:
         description: '網路請求時間預算（秒）'
         default: '2400'
@@ -47,17 +51,20 @@ concurrency:
 
 jobs:
   delivery-slot:
-    if: github.event_name == 'schedule'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: universe-full.yml
+      compatible-inputs: ${{ (inputs.budget || '2400') == '2400' && (inputs.markets || 'TW,US') == 'TW,US' && (inputs.entry_success || 'auto') == 'auto' }}
   build:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
     outputs:
+      delivery_slot: ${{ needs.delivery-slot.outputs.slot }}
+      published: ${{ steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success' }}
       archive_payload: ${{ steps.archive_stage.outcome == 'success' }}
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}
       notify_summary: ${{ steps.collect_notification_outcomes.outputs.summary }}
@@ -256,10 +263,12 @@ jobs:
         run: python -u scripts/build_breakout_warning.py --archive-dir .cache/kline-archive
 
       - name: Publish owned outputs to generated and durable records to main
+        id: publish_generated
         if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish universe
 
       - name: Commit and Push changes
+        id: publish_legacy
         if: (always()) && vars.GENERATED_BRANCH_MODE != '1'
         run: |
           git config --local user.name "github-actions[bot]"
@@ -343,11 +352,16 @@ jobs:
           name: kline-daily-${{ github.run_id }}
           path: .cache/kline-payload
       - name: Verify, append and push only kline-archive
+        id: archive_publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -u scripts/kline_archive_git.py publish --archive-dir .cache/kline-archive --payload-dir .cache/kline-payload
       - name: Merge archive correction events into the existing main journal
+        id: archive_journal
         run: python scripts/kline_archive_git.py journal --archive-dir .cache/kline-archive
+      - name: "Scheduled delivery receipt ${{ needs.build.outputs.delivery_slot }}"
+        if: needs.build.outputs.delivery_slot != '' && needs.build.result == 'success' && needs.build.outputs.published == 'true' && steps.archive_publish.outcome == 'success' && steps.archive_journal.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "build", "archive"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs['build'].outputs.notify_partial == 'true') }}

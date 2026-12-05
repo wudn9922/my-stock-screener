@@ -269,10 +269,11 @@ class ExternalHeartbeatTest(unittest.TestCase):
         with (ROOT / '.github/workflows/daily-watchdog.yml').open() as source:
             workflow = yaml.load(source, Loader=yaml.BaseLoader)
         jobs = workflow['jobs']
-        self.assertEqual(jobs['delivery-slot']['if'], "github.event_name == 'schedule'")
+        self.assertIn("github.event_name == 'schedule'", jobs['delivery-slot']['if'])
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.delivery", jobs['delivery-slot']['if'])
         self.assertEqual(jobs['delivery-slot']['with']['file'], 'daily-watchdog.yml')
         self.assertEqual(jobs['check']['needs'], 'delivery-slot')
-        self.assertIn("github.event_name == 'workflow_dispatch' ||", jobs['check']['if'])
+        self.assertIn("needs.delivery-slot.result == 'skipped' ||", jobs['check']['if'])
         self.assertIn("needs.delivery-slot.outputs.skip == 'false'", jobs['check']['if'])
         receipt = jobs['check']['steps'][-1]
         self.assertEqual(receipt['name'], "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}")
