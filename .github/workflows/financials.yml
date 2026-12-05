@@ -26,11 +26,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  upstream:
+    # A delayed daily cron skipped by the delivery guard published nothing new.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/upstream-publication.yml
   build:
     # workflow_run 只有在每日報告成功時才繼續
+    needs: upstream
     if: >-
-      github.event_name != 'workflow_run'
-      || github.event.workflow_run.conclusion == 'success'
+      ${{ !cancelled() &&
+          ((github.event_name != 'workflow_run' && needs.upstream.result == 'skipped') ||
+           (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -85,7 +94,7 @@ jobs:
           done
           exit 1
   notify-system-failure:
-    needs: ["build"]
+    needs: ["upstream", "build"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
