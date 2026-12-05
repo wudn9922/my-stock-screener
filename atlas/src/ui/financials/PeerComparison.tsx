@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FinancialNote } from './FinancialNote';
 import { loadFinancials, type FinancialHistory, type FinancialsLoadResult, type PeriodKind } from '../../fundamentals/FinancialHistory';
-import { industryPeers, peerFigures, PEER_COLUMNS } from '../../fundamentals/peerComparison';
+import { industryPeers, peerFigures, PEER_COLUMNS, selectedPeerMedians } from '../../fundamentals/peerComparison';
 import { loadUniverse } from '../../report/universe';
 import type { PageProps } from '../../pages/pageProps';
 import { SymbolSearch } from '../SymbolSearch';
@@ -49,7 +49,13 @@ export function PeerComparison({
       active = false;
     };
   }, [open, symbols]);
-  const rows = [history.symbol, ...symbols];
+  const rows = open ? [history.symbol, ...symbols.filter((symbol) => symbol !== history.symbol)].map((symbol) => {
+    const result = results[symbol];
+    const data = symbol === history.symbol ? history : result?.status === 'ok' ? result.data : null;
+    return { symbol, result, data, figures: data ? peerFigures(data, kind) : null };
+  }) : [];
+  const target = rows[0]?.figures;
+  const medians = target ? selectedPeerMedians(target, rows.slice(1).flatMap(({ figures }) => figures ? [figures] : [])) : [];
   return (
     <details className="fin-peers research-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>
@@ -80,52 +86,59 @@ export function PeerComparison({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((symbol) => {
-                  const result = results[symbol];
-                  const data = symbol === history.symbol ? history : result?.status === 'ok' ? result.data : null;
-                  const figures = data ? peerFigures(data, kind) : null;
-                  return (
-                    <tr key={symbol}>
-                      <th>
+                {rows.map(({ symbol, result, data, figures }) => (
+                  <tr key={symbol}>
+                    <th>
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => navigate({ page: 'financials', symbol, p: kind === 'quarterly' ? 'q' : 'a' })}
+                      >
+                        {displayTicker(symbol)}
+                      </button>
+                      <small>
+                        {figures ? figures.comparisonEnd ?? '無期末資料' : result && result.status !== 'ok' ? result.message : '載入中…'}
+                        {data ? ` · ${data.currency}` : ''}
+                      </small>
+                    </th>
+                    {PEER_COLUMNS.map((column, index) => (
+                      <td key={column.id} title={figures?.figures[index]?.reason ?? undefined}>
+                        {formatPercent(figures?.figures[index]?.value ?? null)}
+                      </td>
+                    ))}
+                    <td>
+                      {symbol !== history.symbol && (
                         <button
                           type="button"
                           className="text-button"
-                          onClick={() => navigate({ page: 'financials', symbol, p: kind === 'quarterly' ? 'q' : 'a' })}
+                          aria-label={`移除比較 ${symbol}`}
+                          onClick={() => setSymbols((previous) => previous.filter((entry) => entry !== symbol))}
                         >
-                          {displayTicker(symbol)}
+                          移除
                         </button>
-                        <small>
-                          {figures?.date ?? (result && result.status !== 'ok' ? result.message : '載入中…')}
-                          {data ? ` · ${data.currency}` : ''}
-                        </small>
-                      </th>
-                      {PEER_COLUMNS.map((column, index) => (
-                        <td key={column.id} title={figures?.figures[index]?.reason ?? undefined}>
-                          {formatPercent(figures?.figures[index]?.value ?? null)}
-                        </td>
-                      ))}
-                      <td>
-                        {symbol !== history.symbol && (
-                          <button
-                            type="button"
-                            className="text-button"
-                            aria-label={`移除比較 ${symbol}`}
-                            onClick={() => setSymbols((previous) => previous.filter((entry) => entry !== symbol))}
-                          >
-                            移除
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                      )}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">所選同業中位數 <small>（至少 3 家）</small></th>
+                  {medians.map(({ n, value }, index) => (
+                    <td key={PEER_COLUMNS[index]!.id}>
+                      {formatPercent(value)} <small>（{n} 家）</small>
+                    </td>
+                  ))}
+                  <td />
+                </tr>
+              </tfoot>
             </table>
           </div>
           <FinancialNote label="同業比較說明"><p>
             目前比較{kind === 'quarterly' ? '季度' : '年度'}
             資料；各公司會計年度與最新期末日可能不同，請對照日期。缺值或金融業不適用欄位顯示「—」，滑過數值可查看原因。ROE
-            沿用既有財報計算口徑。
+            沿用既有財報計算口徑。中位數只計目前選定的比較對象，不含這檔股票，也不是全產業統計。
+            各欄須有至少 3 家有效資料，限同市場、實際期末相差不超過 14 天；年增率另要求相同報表幣別，不納入近似值。
           </p></FinancialNote>
         </div>
       )}
