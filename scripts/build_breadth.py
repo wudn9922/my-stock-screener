@@ -20,11 +20,9 @@ F5 市場寬度：站上 MA20 / MA60 的股票比例 → docs/report/breadth.jso
 """
 
 import argparse
-import json
 import os
 import re
 import sys
-import tempfile
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -52,6 +50,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 from kline_integrity import usable_frame, tw_adjusted_analysis
+from scripts import jsonio
 from scripts.market_sessions import UNKNOWN_VOLUME_DATES, market_prices
 DEFAULT_DATA_DIR = os.path.join(REPO_ROOT, "data")
 DEFAULT_OUT = os.path.join(REPO_ROOT, "docs", "report", "breadth.json")
@@ -231,18 +230,7 @@ def build_breadth_payload(inputs, generated_at):
 
 
 def write_json_atomic(path, payload):
-    """寫到同目錄暫存檔後 os.replace，避免網站讀到寫到一半的檔案。"""
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    file_descriptor, tmp_path = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=directory)
-    try:
-        with os.fdopen(file_descriptor, "w", encoding="utf-8") as file:
-            json.dump(payload, file, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        os.replace(tmp_path, path)
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
+    jsonio.write_json_atomic(path, payload, compact=True)
 
 
 def load_sp500(us_tickers_fn):
@@ -302,11 +290,7 @@ def main(argv=None, us_tickers_fn=None):
 
     # One source can be unavailable while the other market refreshes. Do not
     # erase its last evaluable snapshot as a side effect of that partial run.
-    try:
-        with open(args.out, encoding="utf-8") as file:
-            previous = json.load(file)
-    except (OSError, ValueError):
-        previous = {}
+    previous = jsonio.read_json(args.out, {})
     old_markets = previous.get("markets", {}) if isinstance(previous, dict) else {}
     for key in ("tw", "us"):
         old = old_markets.get(key) if isinstance(old_markets, dict) else None
