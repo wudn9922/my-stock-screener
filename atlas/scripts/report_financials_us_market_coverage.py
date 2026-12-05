@@ -18,8 +18,10 @@ from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
+sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from scripts import jsonio  # noqa: E402
 import report_financials_us_coverage as coverage  # noqa: E402
 
 DEFAULT_SNAPSHOT = REPO_ROOT / "docs/report/fundamentals/us-market-snapshot.json"
@@ -30,8 +32,7 @@ DEFAULT_FINANCIALS = REPO_ROOT / "docs/report/financials"
 
 
 def read_json(path: Path) -> Any:
-    with path.open(encoding="utf-8") as source:
-        return json.load(source)
+    return jsonio.read_json(path)
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -437,7 +438,8 @@ def main(argv: list[str] | None = None) -> int:
     snapshot = read_json(args.snapshot)
     progress = read_json(args.progress)
     report = build_report(snapshot, progress, date.fromisoformat(args.as_of), args.baseline_revision, args.financials_dir)
-    atomic_write(args.out, json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+    jsonio.write_json_atomic(args.out, report, sort_keys=True, compact=True, allow_nan=True,
+                           newline=True, mode=0o666)
     atomic_write(args.markdown_out, render_markdown(report))
     print(f"Wrote {args.out} and {args.markdown_out}")
     print(f"Frozen listing symbols: {report['scope']['listingSymbols']}; SEC-mapped issuer groups: {report['issuerScreening']['mappedIssuerGroups']}; financial files: {report['financialFileCounts']['financialFilesFound']}")
