@@ -85,7 +85,11 @@ jobs:
       - name: Build public stock digest from restored financial and research snapshots
         id: stock_digest
         if: always() && !cancelled() && steps.inputs.outcome == 'success'
-        run: python scripts/build_stock_digest.py --outcome "$RUNNER_TEMP/stock-digest-outcome.json"
+        run: |
+          if ! python scripts/build_stock_digest.py --outcome "$RUNNER_TEMP/stock-digest-outcome.json"; then
+            rm -f "$RUNNER_TEMP/stock-digest-outcome.json"
+            echo "::warning::Stock digest process failed; status publication will continue without changing the digest"
+          fi
       - name: Build read-only data inventory
         id: status
         # An archive checkout failure is reported as unavailable, not a reason
@@ -107,8 +111,13 @@ jobs:
         id: publish_status
         # The existing publisher rebases ONLY this owner's delta onto each fresh
         # generated tip and retries non-force pushes; other owners are preserved.
-        if: always() && !cancelled() && steps.inputs.outcome == 'success' && steps.stock_digest.outcome == 'success' && steps.status.outcome == 'success'
-        run: python scripts/generated_branch.py publish status
+        if: always() && !cancelled() && steps.inputs.outcome == 'success' && steps.status.outcome == 'success'
+        run: |
+          exclusions=()
+          if ! python scripts/build_stock_digest.py --can-publish "$RUNNER_TEMP/stock-digest-outcome.json"; then
+            exclusions=(--exclude-path docs/report/stock-digest.json --exclude-path .cache/stock-digest-state.json)
+          fi
+          python scripts/generated_branch.py publish status "${exclusions[@]}"
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
         if: needs.delivery-slot.outputs.slot != '' && steps.publish_status.outcome == 'success'
         run: echo 'Scheduled delivery publication was verified.'

@@ -342,7 +342,14 @@ class Storage:
             time.sleep(attempt + 1)
         raise RuntimeError(f"Push to {branch} failed after five fetch/rebase retries")
 
-    def publish(self, owner):
+    def publish(self, owner, *, exclude_paths=()):
+        patterns = self.config["owners"][owner]
+        excluded = set(exclude_paths)
+        if any(path not in patterns or any(part in path for part in "*?[") for path in excluded):
+            raise ValueError("Only literal generated paths explicitly owned by this publisher may be excluded")
+        patterns = [pattern for pattern in patterns if pattern not in excluded]
+        if any(matches(path, patterns) for path in excluded):
+            raise ValueError("An excluded generated path is still covered by another owner pattern")
         state = json.loads(self.state.read_text())  # no restore => fail closed
         # Publish durable K-line / financial records first; never put them on generated.
         records = self.config["records"].get(owner, [])
@@ -351,7 +358,7 @@ class Storage:
         # Budget reservations publish repeatedly in one restored checkout. Only
         # advance this owner's base, never the base of uncommitted report outputs.
         base = state.get("conservativePeAiBudget", state["generated"]) if owner == "conservativePeAiBudget" else state["generated"]
-        tip = self.publish_one("generated", base, self.config["owners"][owner],
+        tip = self.publish_one("generated", base, patterns,
                                f"Regenerate {owner} outputs")
         if owner == "conservativePeAiBudget" and tip:
             state[owner] = tip
@@ -426,6 +433,8 @@ def main():
     sub.add_parser("restore")
     publish = sub.add_parser("publish")
     publish.add_argument("owner")
+    publish.add_argument("--exclude-path", action="append", default=[],
+                         help="Keep a literal generated path already owned by this publisher unchanged")
     sub.add_parser("squash")
     rollback = sub.add_parser("rollback-branch")
     rollback.add_argument("--branch", required=True)
@@ -454,7 +463,7 @@ def main():
     elif args.action == "restore":
         store.restore()
     elif args.action == "publish":
-        store.publish(args.owner)
+        store.publish(args.owner, exclude_paths=args.exclude_path)
     elif args.action == "squash":
         store.squash()
     elif args.action == "rollback-branch":

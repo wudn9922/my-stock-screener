@@ -277,6 +277,7 @@ jobs:
           python -m unittest discover -s tests -p test_bond_research.py -v
           python -m unittest discover -s tests -p test_rates.py -v
           python -m unittest discover -s tests -p test_data_status.py -v
+          python -m unittest discover -s tests -p test_stock_digest.py -v
           python -m unittest discover -s tests -p test_screener_history.py -v
           python -m unittest discover -s tests -p test_industry_rotation.py -v
           python -m unittest discover -s tests -p test_research.py -v

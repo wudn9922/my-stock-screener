@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
@@ -30,6 +31,22 @@ def institutional(nets):
         {"date": day, "foreign": {"net": net}, "trust": {"net": -net}}
         for day, net in zip(SESSIONS, nets)
     ]}
+
+
+def fixture_inputs(report):
+    (report / "financials").mkdir()
+    file = report / "financials/AAPL.json"
+    file.write_text(json.dumps(financial()), encoding="utf-8")
+    (report / "market-calendar.json").write_text(json.dumps({
+        "version": 1, "markets": {"TW": {"sessions": dict.fromkeys(SESSIONS, {})}},
+    }), encoding="utf-8")
+    research = report / "research"
+    store = MarketStore(research, "institutions")
+    store.put("2330.TW", institutional([1, 2, 3, -1]))
+    (research / "institutions.json").write_text(json.dumps({
+        "version": 1, "storage": store.save(), "sources": {"TW": {"dates": SESSIONS}}
+    }), encoding="utf-8")
+    return file
 
 
 class DigestTests(unittest.TestCase):
@@ -77,18 +94,7 @@ class DigestTests(unittest.TestCase):
     def test_build_and_keep_output_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp)
-            (report / "financials").mkdir()
-            file = report / "financials/AAPL.json"
-            file.write_text(json.dumps(financial()))
-            (report / "market-calendar.json").write_text(json.dumps({
-                "version": 1, "markets": {"TW": {"sessions": dict.fromkeys(SESSIONS, {})}},
-            }))
-            research = report / "research"
-            store = MarketStore(research, "institutions")
-            store.put("2330.TW", institutional([1, 2, 3, -1]))
-            (research / "institutions.json").write_text(json.dumps({
-                "version": 1, "storage": store.save(), "sources": {"TW": {"dates": SESSIONS}}
-            }))
+            file = fixture_inputs(report)
             state_path = report / "private/state.json"
             initial = digest.run_with_outcome(report, TODAY, state_path=state_path)
             self.assertEqual(initial["status"], "updated")
@@ -136,6 +142,26 @@ class DigestTests(unittest.TestCase):
                                      ("refused", None, "invalid-input"))
                     self.assertEqual(digest.optional_bytes(output), contents.encode() if contents else None)
 
+    def test_invalid_prior_rows_do_not_block_a_fresh_independent_rebuild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            fixture_inputs(report)
+            output, state_path = report / "stock-digest.json", report / "private/state.json"
+            for field in ("before", "after"):
+                with self.subTest(field=field):
+                    row = {"kind": "gross-margin", "date": "2026-11-28", "period": "2026Q3",
+                           "before": 5, "after": 20}
+                    del row[field]
+                    malformed = {"version": 1, "generatedAt": "2026-11-28T00:00:00Z",
+                                 "stocks": {"AAPL": [row]}}
+                    output.write_bytes(digest.serialized(malformed))
+                    outcome = digest.run_with_outcome(report, TODAY, state_path=state_path)
+                    candidate = json.loads(output.read_bytes())
+                    self.assertEqual(outcome["status"], "updated")
+                    self.assertEqual(outcome["artifactGeneratedAt"], digest.validated_stamp(candidate))
+                    self.assertEqual(set(candidate["stocks"]), {"2330.TW"})
+                    self.assertEqual(json.loads(state_path.read_bytes())["latestQuarters"], {"AAPL": 2026 * 4 + 3})
+
     def test_write_failure_requires_verified_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp)
@@ -157,8 +183,15 @@ class DigestTests(unittest.TestCase):
                     raise OSError("cannot restore")
 
                 with patch.object(digest, "publish_pair", side_effect=partially_written):
-                    with self.assertRaisesRegex(RuntimeError, "rollback unverified"):
-                        digest.run_with_outcome(report, TODAY, state_path=state)
+                    refused = digest.run_with_outcome(report, TODAY, state_path=state)
+                    self.assertEqual((refused["status"], refused["artifactGeneratedAt"], refused["reason"]),
+                                     ("refused", None, "write-failed"))
+                output.write_bytes(old)
+                with patch.object(digest, "publish_pair", side_effect=OSError("write failed")), \
+                     patch.object(digest, "optional_bytes", side_effect=[old, None, PermissionError("cannot verify")]):
+                    unreadable = digest.run_with_outcome(report, TODAY, state_path=state)
+                    self.assertEqual((unreadable["status"], unreadable["artifactGeneratedAt"], unreadable["reason"]),
+                                     ("refused", None, "write-failed"))
 
     def test_outcome_receipt_is_current_allowlisted_and_excludes_arbitrary_details(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -185,11 +218,15 @@ class DigestTests(unittest.TestCase):
         steps = yaml.safe_load(path.read_text())["jobs"]["build"]["steps"]
         ids = {step["id"]: index for index, step in enumerate(steps) if "id" in step}
         self.assertLess(ids["stock_digest"], ids["status"])
-        self.assertEqual(steps[ids["stock_digest"]]["run"],
-                         'python scripts/build_stock_digest.py --outcome "$RUNNER_TEMP/stock-digest-outcome.json"')
+        self.assertIn('python scripts/build_stock_digest.py --outcome "$RUNNER_TEMP/stock-digest-outcome.json"',
+                      steps[ids["stock_digest"]]["run"])
         self.assertIn('--stock-digest-outcome "$RUNNER_TEMP/stock-digest-outcome.json"',
                       steps[ids["status"]]["run"])
-        self.assertIn("steps.stock_digest.outcome == 'success'", steps[ids["publish_status"]]["if"])
+        self.assertNotIn("steps.stock_digest", steps[ids["publish_status"]]["if"])
+        self.assertIn("steps.status.outcome == 'success'", steps[ids["publish_status"]]["if"])
+        review = digest.ROOT / ".github/workflows/atlas-review.yml"
+        self.assertIn("python -m unittest discover -s tests -p test_stock_digest.py -v",
+                      review.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp)
             receipt = report / "receipt.json"
@@ -204,6 +241,59 @@ class DigestTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(read_digest_outcome(receipt, datetime.now(timezone.utc))["status"], "refused")
             self.assertFalse((report / "stock-digest.json").exists())
+
+    def test_workflow_clears_receipt_if_digest_process_aborts_without_blocking_status(self):
+        workflow = digest.ROOT / ".github/workflows/data-status.yml"
+        steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
+        command = next(step["run"] for step in steps if step.get("id") == "stock_digest")
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "stock-digest-outcome.json"
+            now = datetime.now(timezone.utc)
+            receipt.write_bytes(digest.serialized(digest.recorded("updated", now.isoformat())))
+            proc = subprocess.run(["bash", "-e", "-c", "python() { return 7; }\n" + command],
+                                  cwd=digest.ROOT, env={**os.environ, "RUNNER_TEMP": tmp},
+                                  text=True, capture_output=True, check=True)
+            self.assertFalse(receipt.exists())
+            self.assertIn("status publication will continue", proc.stdout)
+
+    def test_workflow_publishes_status_and_excludes_both_digest_files_without_verified_receipt(self):
+        workflow = digest.ROOT / ".github/workflows/data-status.yml"
+        steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
+        command = next(step["run"] for step in steps if step.get("id") == "publish_status")
+        # Exercise the workflow's actual shell and receipt parser, but record the
+        # generated publisher arguments instead of connecting to a remote.
+        fake_publish = """
+python() {
+  if [[ "$1" == scripts/generated_branch.py ]]; then
+    shift
+    printf '%s\n' "$@"
+  else
+    "$TEST_PYTHON" "$@"
+  fi
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "stock-digest-outcome.json"
+            now = datetime.now(timezone.utc)
+            stamp = (now - timedelta(days=1)).isoformat()
+            excluded = ["--exclude-path", "docs/report/stock-digest.json",
+                        "--exclude-path", ".cache/stock-digest-state.json"]
+            cases = {
+                "missing": (None, excluded),
+                "malformed": ('{"status":"updated"}', excluded),
+                "refused": (json.dumps(digest.recorded("refused", None, "write-failed")), excluded),
+                "kept": (json.dumps(digest.recorded("kept", stamp, "write-failed")), excluded),
+                "updated": (json.dumps(digest.recorded("updated", stamp)), []),
+                "unchanged": (json.dumps(digest.recorded("unchanged", stamp)), []),
+            }
+            for name, (body, exclusions) in cases.items():
+                with self.subTest(name=name):
+                    if body is not None:
+                        receipt.write_text(body, encoding="utf-8")
+                    proc = subprocess.run(["bash", "-e", "-c", fake_publish + command], cwd=digest.ROOT,
+                                          env={**os.environ, "RUNNER_TEMP": tmp, "TEST_PYTHON": sys.executable},
+                                          text=True, capture_output=True, check=True)
+                    self.assertEqual(proc.stdout.splitlines(), ["publish", "status", *exclusions])
 
     def test_flow_five_sessions_inclusive_and_financial_thirty_days(self):
         calendar = ["2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25",

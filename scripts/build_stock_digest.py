@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
 
-from artifact_outcomes import utc_timestamp
+from artifact_outcomes import read_digest_outcome, utc_timestamp
 from research_io import semantic
 from market_sessions import read_policy, verified_closures
 import os
@@ -22,6 +22,7 @@ STATE_PATH = Path('.cache/stock-digest-state.json')
 DIGEST_MAX_AGE_DAYS = 30
 ROOT = Path(__file__).resolve().parents[1]
 SYMBOL = re.compile(r"^(?:[0-9]{4,6}[A-Z]?\.(?:TW|TWO)|[A-Z][A-Z0-9.-]{0,19})$")
+INVALID_DOCUMENT = (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError)
 
 
 def read(path):
@@ -315,9 +316,16 @@ def run_with_outcome(report, today, dry_run=False, state_path=None):
     prior_stamp = None
     try:
         old = optional_bytes(output)
-        previous = json.loads(old) if old is not None else {}
+        previous = {}
         if old is not None:
-            prior_stamp = validated_stamp(previous)
+            try:
+                candidate = json.loads(old)
+                prior_stamp = validated_stamp(candidate)
+                previous = candidate
+            except INVALID_DOCUMENT:
+                # Bad prior content is not a baseline and must not block an
+                # independent rebuild. Keep its bytes only to verify rollback.
+                print("::warning::Ignoring invalid prior stock digest; rebuilding from current inputs")
         old_state = optional_bytes(state_path)
         state = json.loads(old_state) if old_state is not None else {
             "version": 1, "latestQuarters": previous.get("latestQuarters", {}),
@@ -336,16 +344,21 @@ def run_with_outcome(report, today, dry_run=False, state_path=None):
         print("Digest bytes:", json.dumps({"stock-digest.json": len(public_bytes), "stock-digest-state.json": len(state_bytes)}))
         if not state.get("latestQuarters"):
             print("First run: baseline quarter periods, no unproven new-quarter alerts.")
-    except (OSError, ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError):
+    except (OSError, *INVALID_DOCUMENT):
         return failed(prior_stamp, "invalid-input")
     if not dry_run:
         try:
             publish_pair([(output, public_bytes), (state_path, state_bytes)])
         except OSError:
-            # No success receipt if rollback cannot be verified. The workflow
-            # must never publish a possibly mismatched output / state pair.
-            if optional_bytes(output) != old or optional_bytes(state_path) != old_state:
-                raise RuntimeError("Stock digest rollback unverified") from None
+            try:
+                restored = optional_bytes(output) == old and optional_bytes(state_path) == old_state
+            except OSError:
+                restored = False
+            if not restored:
+                # The publisher excludes both paths unless it sees a verified
+                # success receipt. The independent status can still publish.
+                print("::warning::Stock digest rollback unverified; refusing to publish either digest file")
+                return recorded("refused", None, "write-failed")
             return failed(prior_stamp, "write-failed")
     return recorded("unchanged" if public_bytes == old else "updated", stamp)
 
@@ -360,8 +373,13 @@ if __name__ == "__main__":
     parser.add_argument("--state-path", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--strict", action="store_true", help="Fail only offline verification on invalid input")
-    parser.add_argument("--outcome", type=Path, help="A local receipt, consumed by this run's data inventory")
+    receipts = parser.add_mutually_exclusive_group()
+    receipts.add_argument("--outcome", type=Path, help="A local receipt, consumed by this run's data inventory")
+    receipts.add_argument("--can-publish", type=Path, help="Check a fresh receipt without building the digest")
     args = parser.parse_args()
+    if args.can_publish is not None:
+        outcome = read_digest_outcome(args.can_publish, datetime.now(timezone.utc))
+        raise SystemExit(0 if outcome and outcome["status"] in ("updated", "unchanged") else 1)
     if args.outcome and args.dry_run:
         parser.error("--outcome requires a real local build")
     # Never re-use an earlier receipt even if a caller points at the same path.
