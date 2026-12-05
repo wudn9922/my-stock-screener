@@ -8,7 +8,7 @@ GitHub Actions 的 `schedule` 不保證準時，實測常延遲 5～8 小時。
 `schedule.yml` 內的 cron 只是備援；要準時，請用外部排程在 **台灣時間 17:00（UTC 09:00），週日～週五** 呼叫 `workflow_dispatch`。
 
 GitHub 備援與外部觸發共用 16:47 開始的交付時段，跨午夜也不會另算一次。只有 Actions 確認該時段（或更晚的交付）已成功發布才略過；排隊、失敗或沒發布的執行不算。
-手動在 Actions 頁面重跑時，勾選 `force` 可略過這個檢查。
+手動在 Actions 頁面重跑時，維持 `delivery=false`（預設），不去重，也不會讓排程略過。
 
 所有 GitHub Actions workflow 的分類與用途見 [docs/WORKFLOWS.md](docs/WORKFLOWS.md)。
 
@@ -32,20 +32,37 @@ gcloud scheduler jobs create http daily-stock-screener \
   --uri="https://api.github.com/repos/wudn9922/my-stock-screener/actions/workflows/schedule.yml/dispatches" \
   --http-method=POST \
   --headers="Authorization=Bearer <GITHUB_TOKEN>,Accept=application/vnd.github+json,X-GitHub-Api-Version=2022-11-28,Content-Type=application/json" \
-  --message-body='{"ref":"main"}'
+  --message-body='{"ref":"main","inputs":{"delivery":"true"}}'
 ```
 
 **cron-job.org（免費、不用 GCP）**
 
 - URL：`https://api.github.com/repos/wudn9922/my-stock-screener/actions/workflows/schedule.yml/dispatches`
 - 方法：POST，時區 Asia/Taipei，週日～週五 17:00
-- Headers：`Authorization: Bearer <GITHUB_TOKEN>`、`Accept: application/vnd.github+json`
-- Body：`{"ref":"main"}`
+- Headers：`Authorization: Bearer <GITHUB_TOKEN>`、`Accept: application/vnd.github+json`、`Content-Type: application/json`
+- Body：`{"ref":"main","inputs":{"delivery":"true"}}`
 - 成功時 GitHub 回傳 HTTP 204
 
 ### 3. 驗證
 
-排程跑過後，到 Actions 頁面確認 `Daily Stock Screener` 的觸發事件是 `workflow_dispatch`，且開始時間約為 17:00。
+排程跑過後，到 Actions 頁面確認 `Daily Stock Screener` 的觸發事件是 `workflow_dispatch`，且開始時間約為 17:00。正式交付須見到 `Scheduled delivery receipt <slot>`；已有成功交付時則只有 guard 說明，不會再發布。
+
+### 4. 讓其他排程加入外部觸發
+
+下列每個 workflow 都用自己的 `/actions/workflows/<檔名>/dispatches`，Body 一律是 `{"ref":"main","inputs":{"delivery":"true"}}`（HTTP 請求中的布林輸入請寫成字串 `"true"`）。
+
+| workflow | 選擇同一交付時段 |
+|---|---|
+| `schedule.yml` | 維持週日～週五台灣 17:00 觸發，共用同日 16:47 開始的時段 |
+| `fundamentals.yml` | 台灣 01:23／04:23 外部觸發各自獨立；同夜 04:23 已有成功交付收據時，延遲的 03:37 GitHub 備援會略過 |
+| `ma-recommendations.yml` | 每月 2 日與 3 日的備援共用一次月批次 |
+| `breadth-calibration.yml`、`daily-watchdog.yml`、`dependency-audit.yml`、`generated-squash.yml` | 對應各自 GitHub cron |
+| `margin-temperature.yml`、`market-calendar.yml`、`tw-chips.yml`、`universe-full.yml`、`warrant-data.yml` | 對應各自 GitHub cron |
+| `conservative-pe-ai.yml`、`data-status.yml`、`market-extras.yml`、`research-data.yml` | 每個 GitHub cron 時點各有交付；研究按時段沿用台股或美股配方 |
+
+除上表例外外，建議安排於 [該 workflow 的 GitHub cron](docs/WORKFLOWS.md) 後 5～15 分鐘觸發，最遲 45 分鐘內，避免跨入下一個時段。工作開始排隊的時間用來辨識時段，之後等待 runner 不改變歸屬。正式交付只用預設生產參數；強制重跑、日期、補抓、其他市場或試跑等維護模式請用 `delivery=false`。API 查不到執行狀態時，正式交付不發布。
+
+**首次切換：** 請在不撞排程的時段合併，等 `main` 接受新輸入後、下一個排程開始前，更新既有 Daily、兩筆 MOPS（若還用 GCP，同步更新）的請求 Body。兩個步驟間，舊的 `{"ref":"main"}` 請求仍會跑，但屬於人工模式，不會去重或留下交付收據。Actions 無法分辨舊的無輸入請求和人工操作，不要在切換期間依賴去重。
 
 ## MOPS 損益回補的外部排程（台灣時間 01:23、04:23）
 
@@ -53,7 +70,7 @@ gcloud scheduler jobs create http daily-stock-screener \
 
 - 方法／網址：`POST https://api.github.com/repos/wudn9922/my-stock-screener/actions/workflows/fundamentals.yml/dispatches`
 - Headers：`Authorization: Bearer <GITHUB_TOKEN>`、`Accept: application/vnd.github+json`、`Content-Type: application/json`、`X-GitHub-Api-Version: 2022-11-28`
-- Body：`{"ref":"main"}`，走 `fundamentals.yml` 的預設輸入。
+- Body：`{"ref":"main","inputs":{"delivery":"true"}}`，走 `fundamentals.yml` 的預設輸入。
 - Token 權限同上：fine-grained token 只選 `my-stock-screener`，僅授予 **Actions → Read and write**；不要把 token 寫進 repo 或公開的執行紀錄。見 [GitHub API 說明](https://docs.github.com/en/rest/actions/workflows?apiVersion=2022-11-28#create-a-workflow-dispatch-event)。
 
 驗證時，先看 cron-job.org 執行紀錄是否收到 HTTP 2xx，再到 [Official Fundamentals (TW / US)](https://github.com/wudn9922/my-stock-screener/actions/workflows/fundamentals.yml) 核對兩筆 `workflow_dispatch`、分支 `main` 與觸發時間。在各筆 Actions 紀錄檢查 `Backfill Taiwan income statement gaps (MOPS)` 是否實際執行或略過；收到 2xx 只代表 GitHub 接受觸發。回補仍須在台灣 **00:00–07:59** 內實際開始，且該輪台股官方抓取成功、MOPS 連線正常。既有 03:37 的 GitHub 排程保留。

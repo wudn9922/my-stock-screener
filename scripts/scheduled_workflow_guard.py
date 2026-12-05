@@ -17,6 +17,8 @@ else:
     from workflow_cadence import SCHEDULES, parse_cron
 
 UTC = timezone.utc
+RECEIPT = "Scheduled delivery receipt"
+EXTERNAL_OPT_IN = "External scheduled delivery opt-in"
 
 
 def parse_timestamp(value: str) -> datetime:
@@ -47,30 +49,52 @@ class Publication:
     # must succeed in the same attempt for multi-output owners.
     alternatives: tuple[tuple[tuple[str, str], ...], ...]
     healthy_jobs: bool = False
-    same_slot_only: bool = False
 
-    def present(self, jobs, since):
+    def present(self, jobs, since, *, receipt_slots, external=False):
         attempts = {}
+        opted_in = set()
+        receipt_jobs = {}
+        prefix = RECEIPT + " "
         for job in jobs:
             if job.get("status") != "completed" or (self.healthy_jobs and job.get("conclusion") != "success"):
                 continue
-            steps = attempts.setdefault(job.get("run_attempt", 1), set())
+            attempt = job.get("run_attempt", 1)
+            steps = attempts.setdefault(attempt, set())
+            job_name = job.get("name")
             for step in job.get("steps", ()):
+                name = step.get("name", "")
+                named_receipt = name == RECEIPT or name.startswith(prefix)
+                if named_receipt:
+                    receipt_jobs.setdefault(attempt, set()).add(job_name)
                 if step.get("status") != "completed" or step.get("conclusion") != "success":
                     continue
                 stamp = step.get("completed_at")
-                if stamp and parse_timestamp(stamp) >= since:
-                    name = step.get("name", "")
-                    prefix = "Scheduled delivery receipt "
-                    if name.startswith(prefix):
-                        # Multiple distinct deliveries in one day can be late.
-                        # Never infer the *old* slot from when the API queued it.
-                        receipt_slot = parse_timestamp(name[len(prefix):])
-                        if receipt_slot < since or (self.same_slot_only and receipt_slot != since):
+                if stamp and (completed := parse_timestamp(stamp)) >= since:
+                    if name == EXTERNAL_OPT_IN:
+                        opted_in.add(attempt)
+                    if named_receipt:
+                        # The job's final receipt is authoritative. A newer,
+                        # skipped, or slotless receipt is not proof of this slot.
+                        if not name[len(prefix):].strip():
                             continue
-                        name = prefix.rstrip()
-                    steps.add((job.get("name"), name))
-        return any(set(alternative) <= steps for steps in attempts.values() for alternative in self.alternatives)
+                        receipt_slot = parse_timestamp(name[len(prefix):])
+                        if receipt_slot not in receipt_slots or completed < receipt_slot:
+                            continue
+                        name = RECEIPT
+                    steps.add((job_name, name))
+        if external:
+            # A final receipt asserts the whole recipe. Earlier releases allowed
+            # manual MA/MOPS runs to produce a receipt with the same name; only
+            # the new explicit opt-in marker may validate a dispatch receipt.
+            return any(attempt in opted_in and (alternative[-1][0], RECEIPT) in steps
+                       for attempt, steps in attempts.items() for alternative in self.alternatives)
+        # Keep old scheduled publications as evidence only if the same final
+        # job did not have a receipt step. Otherwise never fall back to its
+        # generic publish step after a wrong-slot or skipped receipt.
+        return any(set(alternative) <= steps
+                   and (alternative[-1][0] not in receipt_jobs.get(attempt, ())
+                        or (alternative[-1][0], RECEIPT) in steps)
+                   for attempt, steps in attempts.items() for alternative in self.alternatives)
 
 
 # The backup's 08:47 UTC and cron-job.org's 09:00 UTC belong to the same
@@ -105,11 +129,9 @@ def proof(job, *steps, healthy=True):
 
 PUBLISH = "Publish owned outputs to generated and durable records to main"
 LEGACY = "Commit and Push changes"
-RECEIPT = "Scheduled delivery receipt"
 POLICIES = {
-    # Do not let broad or custom maintenance runs skip a periodic writer. These
-    # policies use only scheduled runs except for the two documented external
-    # schedulers. Fundamentals credits only a receipt from the default inputs.
+    # Old scheduled runs may still prove their publication steps. A dispatch
+    # always needs the final receipt and its explicit opt-in marker.
     "breadth-calibration.yml": proof("calibrate", "Publish owned outputs to generated", "Commit and push calibrated files"),
     "conservative-pe-ai.yml": Publication(((
         ("refresh", "Publish completed reports even after a partial failure"),
@@ -128,9 +150,10 @@ POLICIES = {
     "research-data.yml": Publication((
         (("publish", RECEIPT),),
         (("publish-recollection", RECEIPT),),
-    ), healthy_jobs=True, same_slot_only=True),
+    ), healthy_jobs=True),
     "schedule.yml": DAILY_PUBLICATION,
-    "tw-chips.yml": proof("build", PUBLISH, LEGACY),
+    # Its legacy publisher can succeed after a failed/empty chips build.
+    "tw-chips.yml": proof("build", RECEIPT),
     "universe-full.yml": Publication((
         (("build", PUBLISH), ("archive", "Verify, append and push only kline-archive"),
          ("archive", "Merge archive correction events into the existing main journal")),
@@ -142,11 +165,29 @@ POLICIES = {
 
 DISPATCH_SLOTS = {
     "schedule.yml": (),  # The external 09:00 UTC start shares the 08:47 UTC slot.
-    # Taiwan 01:23 / 04:23 are independent backfill opportunities alongside
-    # GitHub's Taiwan 03:37 backup, not duplicates of each other.
+    # Taiwan 01:23 / 04:23 external backfills are independent of each other.
     "fundamentals.yml": ("23 17,20 * * *",),
-    "ma-recommendations.yml": (),  # Only the normal full monthly recipe can emit a receipt.
 }
+
+# A one-way backup relationship, not a shared window: the Taiwan 03:37
+# Fundamentals cron may yield to that night's verified 04:23 dispatch when
+# GitHub queues it too late (run 47465171558). No other run gets this alias.
+FUNDAMENTALS_BACKUP_CRON = "37 19 * * *"
+FUNDAMENTALS_LATE_DISPATCH = time(20, 23)
+
+
+def clock_for(workflow):
+    if workflow == "schedule.yml":
+        return DAILY
+    if workflow == "ma-recommendations.yml":
+        # The 2nd and 3rd are primary/fallback for one monthly shard.
+        return CronClock(("0 0 1 * *",))
+    return CronClock(SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ()))
+
+
+def cron_for_slot(workflow, slot):
+    return next((cron for cron in SCHEDULES[workflow][1]
+                 if slot in parse_cron(cron).times_for(slot.date())), "")
 
 
 def github_request(repository, token):
@@ -190,9 +231,17 @@ def delivery_slot(fetch, clock, run_id, event_schedule=None):
     return clock.containing_slot(when)
 
 
+def allowed_receipt_slots(workflow, slot, event_schedule, prior_event):
+    if (workflow == "fundamentals.yml" and event_schedule == FUNDAMENTALS_BACKUP_CRON
+            and prior_event == "workflow_dispatch"
+            and slot in parse_cron(FUNDAMENTALS_BACKUP_CRON).times_for(slot.date())):
+        return {slot, datetime.combine(slot.date(), FUNDAMENTALS_LATE_DISPATCH, tzinfo=UTC)}
+    return {slot}
+
+
 def published_run(fetch, workflow, clock, publication, run_id, run_attempt, event_schedule=None):
     slot = delivery_slot(fetch, clock, run_id, event_schedule)
-    events = {"schedule", "workflow_dispatch"} if workflow in DISPATCH_SLOTS else {"schedule"}
+    events = {"schedule", "workflow_dispatch"}
     created_since = slot.strftime("%Y-%m-%dT%H:%M:%SZ")
     # A later contender may have acquired the workflow lock first.
     for run in paginate(fetch, f"actions/workflows/{workflow}/runs", "workflow_runs",
@@ -201,6 +250,7 @@ def published_run(fetch, workflow, clock, publication, run_id, run_attempt, even
                 or run.get("status") not in {"completed", "in_progress"}
                 or parse_timestamp(run["created_at"]) < slot):
             continue
+        receipt_slots = allowed_receipt_slots(workflow, slot, event_schedule, run["event"])
         other_id = int(run["id"])
         attempts = int(run.get("run_attempt", 1))
         if other_id == run_id:
@@ -210,7 +260,11 @@ def published_run(fetch, workflow, clock, publication, run_id, run_attempt, even
         # Never combine successful steps from different attempts.
         for attempt in range(attempts, 0, -1):
             path = f"actions/runs/{other_id}/attempts/{attempt}/jobs"
-            if publication.present(paginate(fetch, path, "jobs"), slot):
+            if publication.present(
+                paginate(fetch, path, "jobs"), slot,
+                receipt_slots=receipt_slots,
+                external=run["event"] == "workflow_dispatch",
+            ):
                 return slot, other_id
     return slot, None
 
@@ -219,39 +273,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workflow", choices=sorted(POLICIES))
     policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--delivery", action="store_true", help="Deduplicate an explicitly opted-in dispatch")
     policy.add_argument("--force", action="store_true")
-    policy.add_argument("--record-only", action="store_true",
-                        help="Assign a slot to a full manual run without ever skipping it")
+    # Existing Actions attempts can rerun older YAML with this newer checkout.
+    # Old manual commands must not mint a slot or a publication receipt.
+    policy.add_argument("--record-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     result = slot = None
-    if args.force or os.environ.get("GITHUB_REF") != "refs/heads/main":
+    event_name = os.environ.get("GITHUB_EVENT_NAME")
+    on_main = os.environ.get("GITHUB_REF") == "refs/heads/main"
+    if args.delivery and (event_name != "workflow_dispatch" or not on_main):
+        raise SystemExit("Opted-in scheduled delivery requires main and workflow_dispatch.")
+    maintenance = args.force or args.record_only or (event_name == "workflow_dispatch" and not args.delivery)
+    if maintenance or not on_main:
         print("Scheduled delivery guard is bypassed for explicit maintenance or another branch.")
     else:
         try:
             fetch = github_request(os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN"))
-            clock = DAILY if args.workflow == "schedule.yml" else CronClock(
-                SCHEDULES[args.workflow][1] + DISPATCH_SLOTS.get(args.workflow, ())
-            )
-            if args.workflow == "ma-recommendations.yml":
-                # The 2nd and 3rd are primary/fallback for one monthly shard.
-                clock = CronClock(("0 0 1 * *",))
+            clock = clock_for(args.workflow)
             event_schedule = None
-            if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("GITHUB_EVENT_PATH"):
+            if event_name == "schedule" and os.environ.get("GITHUB_EVENT_PATH"):
                 with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
                     event_schedule = json.load(event).get("schedule")
             run_id = int(os.environ["GITHUB_RUN_ID"])
-            if args.record_only:
-                slot = delivery_slot(fetch, clock, run_id, event_schedule)
-            else:
-                slot, result = published_run(fetch, args.workflow, clock, POLICIES[args.workflow],
-                                             run_id, int(os.environ["GITHUB_RUN_ATTEMPT"]),
-                                             event_schedule=event_schedule)
+            slot, result = published_run(fetch, args.workflow, clock, POLICIES[args.workflow],
+                                         run_id, int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                                         event_schedule=event_schedule)
         except Exception as error:
             # This is an operational failure, not successful publication. Do
             # not risk replacing newer output when the read API is unavailable.
-            if not args.record_only:
-                raise SystemExit(f"Cannot verify scheduled publication ({type(error).__name__}).") from None
-            print("Manual execution continues without a scheduled receipt because Actions metadata is unavailable.")
+            raise SystemExit(f"Cannot verify scheduled publication ({type(error).__name__}).") from None
         if slot is not None:
             if result is None:
                 print(f"Delivery slot {slot.isoformat()}: no earlier publication confirmed.")
@@ -261,6 +312,7 @@ def main():
         output.write(f"skip={str(result is not None).lower()}\n")
         if slot is not None:
             output.write(f"slot={slot.isoformat()}\n")
+            output.write(f"cron={cron_for_slot(args.workflow, slot)}\n")
 
 
 if __name__ == "__main__":

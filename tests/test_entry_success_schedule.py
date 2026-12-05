@@ -104,6 +104,15 @@ class EntrySuccessScheduleTests(unittest.TestCase):
         self.assertNotIn("entry_success_gate", publish)
         self.assertIn("entry_success:", workflow)
 
+    def test_opted_in_external_delivery_keeps_the_saturday_refresh(self):
+        workflow = (ROOT / ".github/workflows/universe-full.yml").read_text()
+        gate = workflow.split("run: python scripts/entry_success_schedule.py", 1)[0].rsplit("      - name:", 1)[1]
+        self.assertIn("(github.event_name == 'workflow_dispatch' && inputs.delivery) && 'schedule'", gate)
+        self.assertIn('--event "$ENTRY_SUCCESS_EVENT"', workflow)
+        # Taipei Saturday: the replacement value must reach the weekly branch.
+        self.assertTrue(self.decision("2026-11-13T16:00:00Z", "schedule").run)
+        self.assertFalse(self.decision("2026-11-13T16:00:00Z", "workflow_dispatch").run)
+
 
 if __name__ == "__main__":
     unittest.main()
