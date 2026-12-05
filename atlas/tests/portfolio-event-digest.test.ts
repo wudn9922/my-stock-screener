@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   digestEvents, ownedKeys, requireDigestTrigger, runEventDigest, type Channel,
-  type Delivery, type DigestDeps, type Result,
+  type Delivery, type DigestDeps,
 } from '../../supabase/functions/user-settings/eventDigest';
 import { sendLinePushResult } from '../../supabase/functions/user-settings/linePush';
 
@@ -43,7 +43,7 @@ function harness() {
     canSend: vi.fn(async () => true), report: vi.fn(async () => doc),
     receipts: vi.fn(async (owner, keys) => receipts.filter(r => r.owner === owner && keys.includes(r.event_key))),
     deliveries: vi.fn(async (owner, day) => [...claims.values()].filter(row => row.day === day && row.owner === owner)),
-    reserve: vi.fn(async (owner, day, channel, keys, body) => {
+    reserve: vi.fn<DigestDeps['reserve']>(async (owner, day, channel, keys, body) => {
       if ([...claims.values()].some(r => r.owner === owner && r.day === day && r.channel === channel)
           || receipts.some(r => r.owner === owner && r.channel === channel && keys.includes(r.event_key))) return null;
       const delivery = { id: String(++id), owner, day, channel, body, status: 'reserved', attempts: 0 } as const;
@@ -57,9 +57,9 @@ function harness() {
       row.status = 'sending';
       return ++row.attempts;
     }),
-    finish: vi.fn(async (owner, id, attempt, result: Result) => {
+    finish: vi.fn<DigestDeps['finish']>(async (owner, id, attempt, result) => {
       const row = claims.get(id);
-      if (row?.owner === owner && row.attempts === attempt) row.status = result;
+      if (row && row.owner === owner && row.attempts === attempt) row.status = result;
     }),
     markScanned: vi.fn(async () => undefined), send,
   };
