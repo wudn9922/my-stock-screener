@@ -1,5 +1,5 @@
 # Research refresh/recollection: HTTP, spreadsheets and HTML/XML inputs.
--c requirements.txt
+-c requirements.research-constraints.txt
 pandas
 requests
 openpyxl

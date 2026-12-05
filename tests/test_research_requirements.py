@@ -13,6 +13,7 @@ from scripts import audit_dependencies, research_publication_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/research-data.yml"
+BOUNDS = "requirements.research-constraints.txt"
 INSTALL_JOBS = {
     "institutional": "http",
     "refresh": "collect",
@@ -43,14 +44,34 @@ class ResearchRequirementsTests(unittest.TestCase):
                     installs[job] = args[-1]
         self.assertEqual(installs, {job: f"requirements.research-{profile}.txt"
                                     for job, profile in INSTALL_JOBS.items()})
-        root_lines = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
-        constrained = {match[0] for line in root_lines if (match := re.match(r"[A-Za-z0-9_.-]+", line.strip()))}
         for profile, packages in DIRECT.items():
-            self.assertTrue(set(packages) <= constrained)
             filename = f"requirements.research-{profile}.txt"
             lines = (ROOT / filename).read_text(encoding="utf-8").splitlines()
             entries = [line for line in lines if line and not line.startswith("#")]
-            self.assertEqual(entries, ["-c requirements.txt", *packages])
+            self.assertEqual(entries, [f"-c {BOUNDS}", *packages])
+
+    def test_every_selected_package_has_an_explicit_nonempty_version_range(self):
+        expected = {package for packages in DIRECT.values() for package in packages}
+        bounded = set()
+        for line in (ROOT / BOUNDS).read_text(encoding="utf-8").splitlines():
+            entry = line.partition("#")[0].strip()
+            if not entry:
+                continue
+            match = re.fullmatch(r"([a-z][a-z0-9-]*)>=([0-9]+(?:\.[0-9]+)*),<([0-9]+(?:\.[0-9]+)*)", entry)
+            self.assertIsNotNone(match, f"Expected lower and upper version bounds: {entry}")
+            name, low, high = match.groups()
+            self.assertLess(tuple(map(int, low.split("."))), tuple(map(int, high.split("."))))
+            self.assertNotIn(name, bounded)
+            bounded.add(name)
+        self.assertEqual(bounded, expected)
+
+    def test_guard_and_push_filter_watch_only_research_requirements(self):
+        workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        paths = workflow["on"]["push"]["paths"]
+        for patterns in (paths, research_publication_guard.IMPLEMENTATION):
+            for name in [BOUNDS, *(f"requirements.research-{p}.txt" for p in DIRECT)]:
+                self.assertTrue(any(fnmatchcase(name, pattern) for pattern in patterns), name)
+            self.assertFalse(any(fnmatchcase("requirements.txt", pattern) for pattern in patterns))
 
     def test_real_git_inventory_scans_each_profile_and_publication_guard_tracks_bounds(self):
         def empty(command, _cwd):
@@ -66,4 +87,4 @@ class ResearchRequirementsTests(unittest.TestCase):
             self.assertEqual(audited.count(filename), 1)
             self.assertTrue(any(fnmatchcase(filename, pattern)
                                 for pattern in research_publication_guard.IMPLEMENTATION))
-        self.assertIn("requirements.txt", research_publication_guard.IMPLEMENTATION)
+        self.assertEqual(audited.count(BOUNDS), 1)
