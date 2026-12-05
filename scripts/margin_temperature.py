@@ -71,7 +71,7 @@ def build_rows(index_rows: list[dict[str, str]], margin_rows: list[dict[str, str
                 values[j] = original[before] + (original[after] - original[before]) * (j - before) / (after - before)
             else:
                 values[j] = original[before]
-    clean = [dict(row, mrg_amt=v) for row, v in zip(rows, values) if v is not None]
+    clean = [dict(row, mrg_amt=v) for row, v in zip(rows, values, strict=True) if v is not None]
     logs = [math.log(row["mrg_amt"]) for row in clean]
     # Relative gauge: margin amount divided by the TAIEX close (rough proxy for market size).
     ratio_logs = [math.log(row["mrg_amt"] / row["close"]) for row in clean]
@@ -234,7 +234,7 @@ def parse_index(payload: dict, target: date) -> dict[str, float] | None:
             values = [numeric(row[i]) for i in range(1, 5)]
             if any(not math.isfinite(v) or v <= 0 for v in values):
                 raise ValueError("TWSE 加權指數 OHLC 無效")
-            return dict(zip(("open", "high", "low", "close"), values))
+            return dict(zip(("open", "high", "low", "close"), values, strict=True))
     return None
 
 

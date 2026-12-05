@@ -163,7 +163,7 @@ def write_bars(path, frame, keep=KEEP_BARS, refetch=None, now=None, exclude_date
     lines = ["Date,Open,High,Low,Close,Volume"]
     unknown = set(frame.attrs.get(UNKNOWN_VOLUME_DATES, ()))
 
-    for day, row in zip(frame.index, frame.itertuples(index=False)):
+    for day, row in zip(frame.index, frame.itertuples(index=False), strict=True):
         volume = "" if pd.Timestamp(day).tz_localize(None).isoformat() in unknown else str(int(round(row.Volume)))
         lines.append(
             f"{day:%Y-%m-%d},{_price(row.Open)},{_price(row.High)},{_price(row.Low)},"

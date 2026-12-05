@@ -237,7 +237,7 @@ class BatchTest(unittest.TestCase):
                  patch.object(tw, "DEFAULT_BUDGET_SECONDS", 200):
                 logs = []
                 backfill.run(root, 20, date(2026, 11, 30), Http(), sleep, logs.append, clock=lambda: elapsed, now=RUN_NOW)
-            self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 5))))
+            self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 5), strict=True)))
             self.assertIn("13 companies, expected at least 20", logs[0])
             self.assertFalse((root / backfill.STATE_FILE).exists())
 
@@ -280,10 +280,10 @@ class BatchTest(unittest.TestCase):
                 root = Path(directory)
                 self.prepare(root)
                 answers = iter([blocked, page, page])
-                client, sleeps, logs = FakeHttp({"*": lambda: next(answers)}), [], []
+                client, sleeps, logs = FakeHttp({"*": lambda answers=answers: next(answers)}), [], []
                 self.assertEqual(backfill.run(root, 20, date(2026, 11, 30), client, sleeps.append, logs.append,
                                               now=RUN_NOW, official_mops_requests=official,
-                                              clock=lambda: sum(sleeps)), 0)
+                                              clock=lambda sleeps=sleeps: sum(sleeps)), 0)
                 self.assertEqual(sleeps, expected)
                 self.assertEqual(len(client.calls), 3)
                 self.assertEqual(client.calls[0], client.calls[1])
@@ -352,7 +352,7 @@ class BatchTest(unittest.TestCase):
         for jitter, delay in ((0, 15), (0.999, 19.995)):
             with self.subTest(jitter=jitter), patch.object(backfill.random, "random", return_value=jitter):
                 http, sleeps = Http(), []
-                paced = backfill.PacedRequests(http, 3, 25, sleeps.append, lambda: sum(sleeps))
+                paced = backfill.PacedRequests(http, 3, 25, sleeps.append, lambda sleeps=sleeps: sum(sleeps))
                 paced.post("first", {}, {}, 180)
                 paced.post("alternate", {}, {}, 180)
                 self.assertAlmostEqual(sleeps[0], delay)

@@ -126,7 +126,8 @@ def japan_payload(points, previous, today, now, missing):
     # Retain prior official observations when one MOF download is unavailable; never regress a date.
     for block in ('weekly', 'daily'):
         part = (previous or {}).get(block) or {}
-        for day, value in zip(part.get('dates', []), (part.get('series') or {}).get('JGB10', [])):
+        # Legacy receipt dates/values need not have the same length; retain known pairs.
+        for day, value in zip(part.get('dates', []), (part.get('series') or {}).get('JGB10', []), strict=False):
             if finite(value):
                 points.setdefault(day, value)
     valid = sorted((d, v) for d, v in points.items() if d <= today.isoformat() and policy_on(d))

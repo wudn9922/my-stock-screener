@@ -110,7 +110,8 @@ class TransientSegmentsTests(_ArchiveCase):
 
     def test_unresolved_touching_hypothesis_blocks_both_neighbors(self):
         cal = sorted(d for d in sessions.exchange_sessions("tw", "2025-01-01", "2025-02-28") if d >= "2025-01-06")
-        rows = [row(d, c) for d, c in zip(cal, [10, 10, 10, 100, 10, 100, 10, 10, 10, 10, 10])]
+        # The fixture covers only the first eleven dates of the longer calendar.
+        rows = [row(d, c) for d, c in zip(cal, [10, 10, 10, 100, 10, 100, 10, 10, 10, 10, 10], strict=False)]
 
         class Source:
             records = {}

@@ -30,7 +30,7 @@ class MissingPriceTest(unittest.TestCase):
         other = [100 * 1.02**index for index in range(6)]
         daily = build_themes.equal_weight_daily_returns([values, other], 6, [observed, [True] * 6])
         self.assertEqual([count for _, count in daily], [2, 1, 1, 1, 2])
-        for (actual, _), expected in zip(daily, [.06, .02, .02, .02, .06]):
+        for (actual, _), expected in zip(daily, [.06, .02, .02, .02, .06], strict=True):
             self.assertAlmostEqual(actual, expected)
         series = build_themes.equal_weight_series([values, other], 6, [observed, [True] * 6])
         self.assertAlmostEqual(series[-1], 100 * 1.06**2 * 1.02**3)

@@ -14,11 +14,20 @@ import audit_tw_financials as audit
 def block(years, quarters=None, **values):
     n = len(years)
     ends = [f"{y}-{('03-31', '06-30', '09-30', '12-31')[q - 1]}"
-            for y, q in zip(years, quarters or [4] * n)]
+            for y, q in zip(years, quarters or [4] * n, strict=True)]
     result = {"end": ends, "fy": years, "src": ["finmind"] * n, "values": values}
     if quarters is not None:
         result["fq"] = quarters
     return result
+
+
+class OfficialRowsTest(unittest.TestCase):
+    def test_short_issuer_row_keeps_its_original_season(self):
+        receipt = {"version": 1, "seasons": ["2020Q4", "2021Q4"], "data": {"2317": [[123, 0, 0]]}}
+        self.assertEqual(audit.official_rows(receipt), {"2317": {"2020Q4": [123, 0, 0]}})
+        receipt["data"]["2317"].extend([[456, 0, 0], [789, 0, 0]])
+        with self.assertRaisesRegex(ValueError, "misaligned official entries"):
+            audit.official_rows(receipt)
 
 
 class AuditTests(unittest.TestCase):

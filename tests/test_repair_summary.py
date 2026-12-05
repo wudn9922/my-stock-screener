@@ -23,7 +23,13 @@ def section(sections, prefix):
 
 def table(sections, prefix):
     headers, rows = section(sections, prefix)
-    return {r[0]: dict(zip(headers[1:], r[1:])) for r in rows}
+    return {r[0]: dict(zip(headers[1:], r[1:], strict=True)) for r in rows}
+
+
+class SummaryFormattingTest(unittest.TestCase):
+    def test_ragged_summary_rows_keep_only_common_columns(self):
+        sections = [("test", ["A", "B", "C"], [["left", "12"], ["right", "3", "unused"]])]
+        self.assertEqual(repair.render_text(sections), "== test ==\nA      B\n-----  --\nleft   12\nright  3\n")
 
 
 class BackfillSummaryTest(unittest.TestCase):

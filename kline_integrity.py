@@ -295,9 +295,10 @@ def official_bar(symbol, day):
         if not all(k in fields for k in names):
             continue
         for values in table.get("data", []):
-            row = dict(zip(fields, values))
+            # Provider rows can omit unrelated trailing columns or add metadata.
+            row = dict(zip(fields, values, strict=False))
             if str(row[names[0]]).strip() == symbol.split(".")[0]:
-                bar = {f: float(str(row[name]).replace(",", "")) for f, name in zip(FIELDS, names[1:])}
+                bar = {f: float(str(row[name]).replace(",", "")) for f, name in zip(FIELDS, names[1:], strict=True)}
                 if violation(bar):
                     raise ValueError("Official quote also has invalid OHLC")
                 return bar, url, fetched
@@ -464,7 +465,8 @@ def _write_preserving_lines(path, updates):
         old = records.get(day)
         if old is not None:
             values = next(csv.reader([old]))
-            if bar_values(dict(zip(FIELDS, map(lambda v: float(v) if v else None, values[1:])))) == bar_values(row):
+            # An older CSV can lack a trailing volume field; preserve the existing comparison.
+            if bar_values(dict(zip(FIELDS, map(lambda v: float(v) if v else None, values[1:]), strict=False))) == bar_values(row):
                 continue
         buffer = io.StringIO(newline="")
         csv.writer(buffer, lineterminator="\n").writerow([day] + [bar_values(row)[f] for f in FIELDS])
@@ -586,7 +588,8 @@ def validate_scale_run_groups(dates, entries, *, max_rows=3):
             raise ValueError("Incomplete or noncontiguous scale correction run")
         runs.append((start, end, group))
     runs.sort(key=lambda run: (run[0], run[1]))
-    if any(right[0] <= left[1] + 1 for left, right in zip(runs, runs[1:])):
+    # Compare consecutive correction runs; the last run has no successor.
+    if any(right[0] <= left[1] + 1 for left, right in zip(runs, runs[1:], strict=False)):
         raise ValueError("Adjacent or overlapping scale correction runs")
     return runs
 

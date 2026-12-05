@@ -660,7 +660,7 @@ class UniverseTest(unittest.TestCase):
         self.assertEqual(payload["markets"]["US"]["benchmark"], "SPY")
         for row in tw["rows"]:
             self.assertEqual(len(row), len(UNIVERSE_FIELDS))
-        row = dict(zip(UNIVERSE_FIELDS, tw["rows"][0]))
+        row = dict(zip(UNIVERSE_FIELDS, tw["rows"][0], strict=True))
         self.assertEqual(row["symbol"], "1101.TW")
         self.assertEqual(row["hiBars"], 252)
         self.assertEqual(row["volumeAvg20"], 2000000)

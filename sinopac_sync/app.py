@@ -38,7 +38,7 @@ def quiet_sdk():
             with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 yield
         finally:
-            for target, descriptor in zip((1, 2), saved):
+            for target, descriptor in zip((1, 2), saved, strict=True):
                 os.dup2(descriptor, target)
                 os.close(descriptor)
 

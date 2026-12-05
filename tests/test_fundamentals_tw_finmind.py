@@ -518,7 +518,7 @@ class CombineTest(unittest.TestCase):
             summary = growth.run(fin, out, NOW, fundamentals, universe)
             with open(out, encoding="utf-8") as file:
                 data = json.load(file)
-        rows = {row[0]: dict(zip(data["fields"], row)) for row in data["rows"]}
+        rows = {row[0]: dict(zip(data["fields"], row, strict=True)) for row in data["rows"]}
         self.assertEqual((rows["2330.TW"]["src"], rows["2330.TW"]["srcY"]), ("finmind", "finmind"))
         self.assertIsNone(rows["2330.TW"]["lv"])                # the Yahoo file's level only when its block is used
         self.assertEqual(len(rows["2330.TW"]["epsQ"]), growth.QUARTER_SLOTS)  # 25 FinMind quarters fill the 12-quarter horizon

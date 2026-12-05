@@ -287,7 +287,7 @@ class PriceVolume(unittest.TestCase):
 
     def test_directional_ratios_use_prior_day_not_rvol(self):
         rows = bars(5)
-        for row, volume in zip(rows, [100, 80, 120, 60, 90]):
+        for row, volume in zip(rows, [100, 80, 120, 60, 90], strict=True):
             row["volume"] = volume
         f = volume_features(rows)
         self.assertTrue(all(row["rvol"] is None for row in f))

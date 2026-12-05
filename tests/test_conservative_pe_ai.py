@@ -464,8 +464,8 @@ class ScenarioTests(unittest.TestCase):
                 # Spend nearly the whole window on the first request and the
                 # remaining time cannot fit a second request plus the buffer.
                 tick = [0.]
-                provider.clock = lambda: tick[0]
-                def slow(*args, **kwargs):
+                provider.clock = lambda tick=tick: tick[0]
+                def slow(*args, provider=provider, tick=tick, **kwargs):
                     tick[0] = provider.deadline - m.REQUEST_CLEANUP_SECONDS
                     return response(503)
                 session.post.side_effect = slow
@@ -481,7 +481,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_timeout_config_and_reasoning_output(self):
         config = m.load_providers()
-        for row, timeout in zip(config, (180, 60, 180, 180)):
+        for row, timeout in zip(config, (180, 60, 180, 180), strict=True):
             session = Mock()
             raw = json.dumps(ANSWER)
             if row["type"] == "gemini":
