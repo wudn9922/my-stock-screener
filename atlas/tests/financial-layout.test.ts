@@ -10,6 +10,7 @@ import {
   quarterStrip,
   summaryChipsLine,
 } from '../src/ui/financials/financialsView';
+import { QuarterStrip as QuarterStripCard } from '../src/ui/financials/QuarterStrip';
 import { StatementTable } from '../src/ui/financials/StatementTable';
 
 type Row = { end: string; [key: string]: string | number | null | undefined };
@@ -85,6 +86,32 @@ describe('当季财报 strip', () => {
     expect(eps.unit).toBe('');
     expect(eps.reason).toEqual(expect.any(String));
     expect(eps.change.text).toBe('年增 —');
+  });
+
+  it('counts fields from the latest recorded quarter only, including a genuine zero EPS', () => {
+    const prior = quarters();
+    for (const [row, count, missing] of [
+      [{ end: '2023-03-31', epsDiluted: 0 }, '1/4', '營收、毛利率、淨利率'],
+      [{ end: '2023-03-31', equity: 50 }, '0/4', 'EPS、營收、毛利率、淨利率'],
+      [prior.at(-1)!, '4/4', null],
+    ] as const) {
+      const data = history([], [...prior.slice(0, -1), row]);
+      const quarterly = buildView(data, 'quarterly');
+      const strip = quarterStrip(quarterly, data.currency);
+      expect(strip.index).toBe(quarterly.labels.length - 1);
+      expect(strip.period).toBe(quarterly.labels.at(-1)!.long);
+      const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly }));
+      expect(html).toContain(`本季主要欄位可用 ${count}`);
+      if (missing) expect(html).toContain(`目前缺：${missing}`);
+      else expect(html).not.toContain('目前缺');
+    }
+  });
+
+  it('does not count a bank’s inapplicable gross margin as missing', () => {
+    const data = history([], quarters().map((row) => ({ ...row, grossProfit: null })));
+    data.quality.issues.push('financial-sector-format');
+    const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly: buildView(data, 'quarterly') }));
+    expect(html).toContain('本季主要欄位可用 3/3；金融業毛利率不適用');
   });
 
   it('without quarterly data the strip is empty and says so', () => {
