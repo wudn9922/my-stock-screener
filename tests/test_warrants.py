@@ -286,6 +286,12 @@ class WarrantTests(unittest.TestCase):
             (target / "0056.TW.json").write_text(json.dumps(broken))
             with self.assertRaises(OutputRejected):
                 w.publish_documents(target, active, AS_OF, SESSION, listed)
+            with self.assertRaisesRegex(ValueError, "Invalid previous warrant file"):
+                w.read_previous(target, AS_OF)
+            broken["asOf"], broken["warrants"][0]["expiryDate"] = AS_OF, "2027-13-01"
+            (target / "0056.TW.json").write_text(json.dumps(broken))
+            with self.assertRaises(OutputRejected):
+                w.publish_documents(target, active, AS_OF, SESSION, listed)
 
     def test_unmapped_counts_warrants_not_names(self):
         from dataclasses import replace

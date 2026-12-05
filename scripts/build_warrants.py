@@ -309,13 +309,19 @@ def read_previous(output, as_of):
         if not SYMBOL.fullmatch(path.stem) or not path.is_file() or path.is_symlink():
             continue
         previous = json.loads(path.read_text())
-        if previous["version"] != 1 or previous["underlying"] != path.stem or not SYMBOL.fullmatch(path.stem):
+        receipt = previous.get("asOf") if isinstance(previous, dict) else None
+        rows = previous.get("warrants") if isinstance(previous, dict) else None
+        if (not isinstance(previous, dict) or previous.get("version") != 1 or previous.get("underlying") != path.stem
+                or not isinstance(receipt, dict) or not all(isinstance(receipt.get(m), str) for m in as_of)
+                or not isinstance(rows, list)
+                or not all(isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("market", "code", "name"))
+                           for r in rows)):
             raise ValueError(f"Invalid previous warrant file: {path.name}")
         for market, source_date in as_of.items():
-            if previous["asOf"][market] > source_date:
+            if receipt[market] > source_date:
                 raise ValueError(f"{market} release would move backwards")
-        for row in previous["warrants"]:
-            identities[row["market"], row["code"], row["name"]] = (path.stem, row["issuer"])
+        for row in rows:
+            identities[row["market"], row["code"], row["name"]] = (path.stem, row.get("issuer"))
     return identities
 
 
@@ -381,6 +387,13 @@ def write_documents(output, contents, retired=()):
             path.unlink()
 
 
+def iso_day(value):
+    try:
+        return isinstance(value, str) and date.fromisoformat(value) is not None
+    except ValueError:
+        return False
+
+
 def validate_catalogue(output, contents, as_of, through, listed=None):
     # Compare active prior warrant codes by listing venue, not by underlying suffix.
     if output.is_symlink():
@@ -406,7 +419,7 @@ def validate_catalogue(output, contents, as_of, through, listed=None):
                         for market, source in as_of.items()),
                 f"warrants {through}", f"stale source receipt for {path.name}")
         require(all(isinstance(row, dict) and row.get("market") in MASTERS and isinstance(row.get("code"), str)
-                    and isinstance(row.get("expiryDate"), str) for row in doc["warrants"]),
+                    and iso_day(row.get("expiryDate")) for row in doc["warrants"]),
                 f"warrants {through}", f"invalid earlier warrant row: {path.name}")
         live = set()
         for row in doc["warrants"]:
@@ -436,7 +449,7 @@ def validate_catalogue(output, contents, as_of, through, listed=None):
             unmapped &= listed
         if not unmapped:
             retired.add(symbol)
-        elif unmapped != live or listed is not None and len(unmapped) != len(old["warrants"]):
+        elif unmapped != live or listed is not None and unmapped != {(r["market"], r["code"]) for r in old["warrants"]}:
             # One part was remapped. Keep only the other, still-live terms
             # under their previous receipt, so the next run sees no duplicates.
             preserved[symbol] = {**old, "warrants": [
