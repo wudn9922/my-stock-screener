@@ -1,5 +1,6 @@
 """Reproduce real dated archive swings; all refetch payloads below are explicit mocks."""
 from collections import defaultdict
+from copy import deepcopy
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
@@ -8,6 +9,8 @@ from unittest.mock import patch
 
 import kline_integrity as ki
 from scripts import market_sessions as sessions, repair_tw_archive_segments as repair
+from scripts import tw_archive_segment_limits as limits
+from scripts.official_tw_quotes import OfficialClient, ordinary_tpex_limit_rows, url_candidates
 from test_kline_archive import _ArchiveCase, ka, row
 
 FIXTURE = Path(__file__).parent / "fixtures/kline-daily-tw-transient-witness.json"
@@ -56,18 +59,35 @@ class TransientSegmentsTests(_ArchiveCase):
         return repair.run(self.archive, self.start, self.end, source, now=self.as_of,
                           log=lambda _: None, **kwargs)
 
-    def test_actual_three_patterns_and_mock_official_refetch(self):
+    def legacy_item(self, source, symbol, first, last, scale):
+        rows = []
+        for old in ka.symbol_rows(self.archive, symbol):
+            day = old[0]
+            if first <= day <= last:
+                values, _, _ = source.get("twse", day)
+                raw = values[symbol]
+                new = ka.normalize([day, *(v * scale for v in raw[1:5]), raw[5] / scale])
+                rows.append(dict(
+                    date=day, old=list(old), new=list(new), segmentVersion=1, runStart=first, runEnd=last,
+                    sourceUrl=source.records[f"twse-{day}"]["url"], fetchedAt=self.as_of.isoformat(),
+                ))
+        return dict(symbol=symbol, rows=rows, status="corrected")
+
+    def test_known_patterns_stay_pending_without_bounds_but_v1_receipts_still_verify(self):
         base = self.checkpoint()
         source = FixtureSource(self.fixture)
         summary, plans = self.run_case(source, write=True)
-        repaired = {(x["symbol"], x["runStart"], x["runEnd"]): x for x in plans if x["status"] == "corrected"}
-        self.assertEqual(summary["repairedSegments"], 3)
-        self.assertIn(("1752.TW", "2025-01-10", "2025-01-10"), repaired)
-        self.assertEqual(repaired["7780.TW", "2026-01-02", "2026-01-07"]["factor"], "0.1")
-        self.assertIn(("00673R.TW", "2025-10-13", "2025-10-14"), repaired)
-        pending = [x for x in plans if x["symbol"] == "00673R.TW" and x["status"] == "pending"]
-        self.assertTrue(any(item["reason"] == "nontrading-row-in-excursion" for item in pending))
-        self.assertEqual(len(source.requests), len(set(source.requests)))
+        self.assertEqual(summary["repairedSegments"], 0)
+        self.assertEqual(summary["quarantinedSegments"], 0)
+        self.assertTrue(any(item["reason"] == "unproven-ordinary-price-limits" for item in plans))
+        self.assertTrue(any(item["reason"] == "nontrading-row-in-excursion" for item in plans))
+        self.assertEqual(source.requests, [])  # No need to spend dated-report budget on unproven instruments.
+        existing = [
+            self.legacy_item(source, "1752.TW", "2025-01-10", "2025-01-10", Decimal(1)),
+            self.legacy_item(source, "7780.TW", "2026-01-02", "2026-01-07", Decimal(".1")),
+            self.legacy_item(source, "00673R.TW", "2025-10-13", "2025-10-14", Decimal(1)),
+        ]
+        repair.apply(self.archive, existing, self.as_of)
         reports = {sym: {x[0]: x[4] for x in ka.symbol_rows(self.archive, sym)} for sym in self.fixture}
         self.assertEqual(reports["1752.TW"]["2025-01-10"], "42.1500")
         self.assertEqual(reports["7780.TW"]["2026-01-06"], "18.1500")
@@ -77,26 +97,27 @@ class TransientSegmentsTests(_ArchiveCase):
         self.assertEqual(self.run_case(source, write=True)[0]["repairedSegments"], 0)
         ka.verify(self.archive, base)
 
-    def test_preserves_raw_on_persistent_bad_refetch_then_restores_quarantine(self):
-        baseline = ka.symbol_rows(self.archive, "1752.TW")
+    def test_unknown_official_path_never_quarantines_and_v1_hold_release_replays(self):
+        symbol = "1752.TW"
+        baseline = ka.symbol_rows(self.archive, symbol)
         self.start, self.end = date(2025, 1, 2), date(2025, 2, 11)
-        unavailable = self.run_case(FixtureSource(self.fixture, offline=True), write=True)[0]
+        for source in [FixtureSource(self.fixture, offline=True), FixtureSource(self.fixture, persists=True)]:
+            summary, _ = self.run_case(source, write=True)
+            self.assertEqual(summary["quarantinedSegments"], 0)
+            self.assertEqual(ka.symbol_rows(self.archive, symbol), baseline)
+        legacy = self.legacy_item(FixtureSource(self.fixture), symbol, "2025-01-10", "2025-01-10", Decimal(1))
         journal = self.archive / ka.LOG
-        self.assertEqual(unavailable["quarantinedSegments"], 0)
-        self.assertEqual(ki.quarantined_dates("1752.TW", journal), set())
-        self.assertEqual(self.run_case(FixtureSource(self.fixture, persists=True), write=True)[0]["quarantinedSegments"], 1)
-        self.assertEqual(ki.quarantined_dates("1752.TW", journal), {"2025-01-10"})
-        self.assertEqual(ka.symbol_rows(self.archive, "1752.TW"), baseline)
+        event = dict(symbol=symbol, date="2025-01-10", status="quarantined", reason=ki.TRANSIENT_SCALE_HOLD,
+                     sourceUrl=legacy["rows"][0]["sourceUrl"], fetchedAt=self.as_of.isoformat(), id="e" * 64,
+                     loggedAt=self.as_of.isoformat(), old={}, new={})
+        ka.add_events(self.archive, [event])
         shared = self.root / "shared-corrections.json"
         ka.merge_main_log(self.archive, shared)
-        self.assertEqual(ki.quarantined_dates("1752.TW", shared), {"2025-01-10"})
-        # Log sorting cannot confuse successive approval times.
-        expected = datetime(2026, 12, 5, tzinfo=timezone.utc)
-        repair.run(self.archive, self.start, self.end, FixtureSource(self.fixture), write=True, now=expected,
-                   log=lambda _: None)
+        self.assertEqual(ki.quarantined_dates(symbol, shared), {"2025-01-10"})
+        repair.apply(self.archive, [legacy], datetime(2026, 12, 5, tzinfo=timezone.utc))
         ka.merge_main_log(self.archive, shared)
-        self.assertEqual(ki.quarantined_dates("1752.TW", journal), set())
-        self.assertEqual(ki.quarantined_dates("1752.TW", shared), set())
+        self.assertEqual(ki.quarantined_dates(symbol, journal), set())
+        self.assertEqual(ki.quarantined_dates(symbol, shared), set())
 
     def test_sparse_recorded_rows_do_not_turn_a_long_excursion_into_ten_sessions(self):
         rows = [row("2025-01-02", 17), row("2025-01-03", 66), row("2025-03-10", 18)]
@@ -112,16 +133,10 @@ class TransientSegmentsTests(_ArchiveCase):
         cal = sorted(d for d in sessions.exchange_sessions("tw", "2025-01-01", "2025-02-28") if d >= "2025-01-06")
         rows = [row(d, c) for d, c in zip(cal, [10, 10, 10, 100, 10, 100, 10, 10, 10, 10, 10])]
 
-        class Source:
-            records = {}
-
-            def get(self, market, day):
-                self.records[f"{market}-{day}"] = {"url": f"https://www.twse.com.tw/exchangeReport/MI_INDEX?date={day.replace('-', '')}"}
-                return {"1752.TW": (day, *(Decimal(v) for v in row(day, 1000)[1:6]))}, {}, False
-
+        source = TpexSource(cal[:len(rows)], [1000] * len(rows), symbol="5234.TWO")
         scales = iter([Decimal(".01"), None, Decimal(".01")])
         with patch.object(repair, "factor", side_effect=lambda *_: next(scales)):
-            plans = repair.plan_symbol("1752.TW", rows, set(cal), repair.Official(Source(), 40), {},
+            plans = repair.plan_symbol("5234.TWO", rows, set(cal), repair.Official(source, 40), {},
                                        date(2025, 1, 1), date(2025, 2, 28))
         self.assertEqual([(p["status"], p["reason"]) for p in plans], [
             ("pending", "ambiguous-transient-segments"), ("pending", "unproven-neighbor-basis"),
@@ -148,7 +163,7 @@ class TransientSegmentsTests(_ArchiveCase):
                "id": "a" * 64, "loggedAt": "2025-01-01T00:00:00+00:00"}
         ka.add_events(self.archive, [old])
         self.start, self.end = date(2025, 1, 2), date(2025, 2, 11)
-        self.assertEqual(self.run_case(FixtureSource(self.fixture, persists=True), write=True)[0]["quarantinedSegments"], 1)
+        self.assertEqual(self.run_case(FixtureSource(self.fixture, persists=True), write=True)[0]["quarantinedSegments"], 0)
         self.assertIn(old["id"], {e["id"] for e in ki.read_log(self.archive / ka.LOG)["events"]})
         loaded = []
         original = repair.archive.symbol_rows
@@ -163,3 +178,143 @@ class TransientSegmentsTests(_ArchiveCase):
         self.assertEqual(ki.quarantined_dates("1752.TW", path), {"2025-01-10"})
         replay = ki.merge_logs({"version": 1, "quarantined": [], "events": []}, ki.read_log(path))
         self.assertEqual([q["date"] for q in replay["quarantined"]], ["2025-01-10"])
+
+
+class TpexSource:
+    def __init__(self, days, closes, symbol="6488.TWO"):
+        self.data = {}
+        self.records = {}
+        self.ordinary_rules = {}
+        self.requests = []
+        for i, (day, close) in enumerate(zip(days, map(Decimal, closes))):
+            self.data[day] = {symbol: (day, close, close, close, close, Decimal(1000))}
+            prior = Decimal(closes[i - 1]) if i else close
+            self.ordinary_rules[day] = {symbol: (str(close - prior),
+                [str(close), str(close * Decimal("1.10")), str(close * Decimal(".90"))])}
+
+    def get(self, market, day):
+        url = url_candidates(market, day)[0]
+        self.requests.append((market, day))
+        self.records[f"{market}-{day}"] = {"url": url, "sha256": "a" * 64}
+        return self.data.get(day, {}), {}, False
+
+
+class OrdinarySegmentEnvelopeTests(_ArchiveCase):
+    def setUp(self):
+        super().setUp()
+        self.days = ["2025-02-03", "2025-02-04", "2025-02-05", "2025-02-06", "2025-02-07", "2025-02-10", "2025-02-11"]
+        self.prices = [100, 110, 121, 130, 117, 106, 100]
+        self.symbol = "6488.TWO"
+        self.calendar = (sessions.exchange_sessions("tw", "2025-01-24", "2025-02-11") -
+                         sessions.verified_closures("tw").keys())
+        self.rows = [row(day, price) for day, price in zip(self.days, [100, 400, 490, 500, 490, 400, 100])
+                     if day != "2025-02-05"]  # archive hole; an official observation still proves the link
+        self.source = TpexSource(self.days, self.prices)
+        self.now = datetime(2026, 12, 5, tzinfo=timezone.utc)
+
+    def plans(self, source=None, calendar=None):
+        return repair.plan_symbol(self.symbol, self.rows, self.calendar if calendar is None else calendar,
+                                  repair.Official(source or self.source, 40), {},
+                                  date(2025, 1, 24), date(2025, 2, 11))
+
+    def test_single_step_boundary_and_inverted_right_side(self):
+        self.assertIsNone(limits.interval_reason(Decimal(100), Decimal(110), Decimal(110), 1, 1))
+        self.assertEqual(limits.interval_reason(Decimal(100), Decimal(111), Decimal(110), 1, 1),
+                         "outside-compounded-price-envelope")
+        # R / .90 = 111.111..., not R × 1.10 = 110.
+        self.assertIsNone(limits.interval_reason(Decimal(100), Decimal(111), Decimal(100), 2, 1))
+        self.assertIsNotNone(limits.interval_reason(Decimal(100), Decimal(112), Decimal(100), 2, 1))
+        self.assertIsNotNone(limits.interval_reason(Decimal(100), Decimal(90), Decimal(100), 2, 1))
+        self.assertIsNone(limits.interval_reason(Decimal(100), Decimal(130), Decimal(100), 3, 3))
+
+    def test_calendar_counts_sessions_not_holidays_or_archive_rows(self):
+        cal = sessions.exchange_sessions("tw", "2025-01-21", "2025-02-05")
+        self.assertEqual(limits.session_window(cal, "2025-01-21", "2025-02-05"),
+                         ["2025-01-21", "2025-01-22", "2025-02-03", "2025-02-04", "2025-02-05"])
+
+    def test_exact_chain_crosses_weekend_and_hole_and_archive_verify_replays(self):
+        self.assertNotIn("2025-01-28", self.calendar)  # Lunar New Year closure
+        self.assertNotIn("2025-02-08", self.calendar)
+        plans = self.plans()
+        self.assertEqual([p["status"] for p in plans], ["corrected"])
+        self.assertEqual(len(set(self.source.requests)), len(self.source.requests))
+        receipt = plans[0]["rows"][0]["ordinaryProof"]
+        self.assertEqual([r["native"][0] for r in receipt["rows"]], self.days)
+        self.assertNotIn("2025-02-05", [r["date"] for r in plans[0]["rows"]])
+        self.assertIn("2025-02-06", [r["date"] for r in plans[0]["rows"] if r["new"][4] == "130.0000"])
+        self.seed(self.symbol, self.rows)
+        base = self.checkpoint()
+        repair.apply(self.archive, plans, self.now)
+        ka.verify(self.archive, base)
+        archived = {r[0]: r[4] for r in ka.symbol_rows(self.archive, self.symbol)}
+        self.assertEqual(archived["2025-02-06"], "130.0000")
+        self.assertNotIn("2025-02-05", archived)
+
+    def test_exceptional_missing_and_unproven_sessions_remain_pending(self):
+        for bad in ("ex-right", "reference", "no-limit", "new-listing", "no-trade", "no-meta", "missing-session",
+                    "right-reference", "missing-calendar", "anchor-unproven"):
+            with self.subTest(bad=bad):
+                source, calendar = TpexSource(self.days, self.prices), self.calendar
+                day = self.days[2]
+                rules = source.ordinary_rules[day][self.symbol]
+                if bad == "ex-right":
+                    source.ordinary_rules[day][self.symbol] = ("X+11", rules[1])
+                elif bad == "reference":
+                    source.ordinary_rules[day][self.symbol] = ("11", ["119", "130.90", "107.10"])
+                elif bad in ("no-limit", "new-listing"):
+                    target = self.days[0] if bad == "new-listing" else day
+                    source.ordinary_rules[target][self.symbol] = ("0", ["--"] * 3)
+                elif bad == "no-trade":
+                    source.data[day][self.symbol] = (day, *([Decimal("121")] * 4), Decimal(0))
+                elif bad == "no-meta":
+                    source.ordinary_rules[day].clear()
+                elif bad == "missing-session":
+                    source.data[day].clear()
+                elif bad == "right-reference":
+                    source.ordinary_rules[self.days[-1]][self.symbol] = ("-8", rules[1])
+                elif bad == "missing-calendar":
+                    calendar = calendar - {day}
+                else:
+                    target = self.days[-1]
+                    source.data[target][self.symbol] = (target, *([Decimal("99.9")] * 4), Decimal(1000))
+                self.assertEqual([item["status"] for item in self.plans(source, calendar)], ["pending"])
+
+    def test_apply_rejects_tampered_basis_bar_date_and_old_25_percent_stays(self):
+        entries = [{**item, "fetchedAt": self.now.isoformat()} for item in self.plans()[0]["rows"]]
+        for key in ("factor", "session-omitted", "source", "new", "fetchedAt"):
+            with self.subTest(key=key):
+                edited = deepcopy(entries)
+                if key == "factor":
+                    edited[0]["ordinaryProof"]["factor"] = "1.001"
+                elif key == "session-omitted":
+                    del edited[0]["ordinaryProof"]["rows"][2]
+                elif key == "source":
+                    edited[0]["sourceUrl"] = url_candidates("tpex", self.days[-1])[0]
+                elif key == "new":
+                    edited[0]["new"] = list(row(edited[0]["date"], 110))
+                else:
+                    edited[0]["fetchedAt"] = "2024-01-01T00:00:00+00:00"
+                with self.assertRaises(ValueError):
+                    ka._validate_scale_changes(self.symbol, self.rows, edited)
+        legacy = [{**item, "segmentVersion": 1} for item in entries]
+        with self.assertRaisesRegex(ValueError, "25pct"):
+            ka._validate_scale_changes(self.symbol, self.rows, legacy)
+
+    def test_reused_tpex_payload_proves_bands_and_preserves_special_markers(self):
+        doc = json.loads((FIXTURE.parent / "research/tpex_amount.json").read_text())
+        self.assertEqual(ordinary_tpex_limit_rows(doc)["6488.TWO"], ("+36.00", ["880.00", "968.00", "792.00"]))
+        doc["tables"][0]["data"][0][3] = "X-36.00"
+        self.assertIsNone(ordinary_tpex_limit_rows(doc)["6488.TWO"][0])
+
+
+    def test_official_client_reuses_cached_dated_tpex_payload_for_rule_evidence(self):
+        cache = self.root / "offline-tpex"
+        cache.mkdir()
+        sample = FIXTURE.parent / "research/tpex_amount.json"
+        (cache / "tpex-2026-10-21.json").write_bytes(sample.read_bytes())
+        client = OfficialClient(cache, offline=True)
+        observed, _, _ = client.get("tpex", "2026-10-21")
+        self.assertEqual(observed[self.symbol][0], "2026-10-21")
+        self.assertEqual(client.ordinary_rules["2026-10-21"][self.symbol][0], "+36.00")
+        self.assertRegex(client.records["tpex-2026-10-21"]["sha256"], "^[a-f0-9]{64}$")
+        self.assertIsNotNone(client.get("tpex", "2026-10-21"))

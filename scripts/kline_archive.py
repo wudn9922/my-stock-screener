@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import kline_integrity as ki
 import universe_cache as uc
 import market_sessions as sessions
+import tw_archive_segment_limits as segment_limits
 
 BRANCH = "kline-archive"
 OFFICIAL_TWII_VOLUME_REASON = "kline-archive/official-twii-volume"
@@ -1266,8 +1267,9 @@ def _valid_tw_source(source):
 
 
 def _validate_scale_changes(symbol, baseline_rows, entries):
-    transient = any(item.get("segmentVersion") == 1 for item in entries)
-    if transient and (market_of(symbol) != "tw" or not all(item.get("segmentVersion") == 1 for item in entries)):
+    versions = [item.get("segmentVersion") for item in entries]
+    transient = any(version is not None for version in versions)
+    if transient and (market_of(symbol) != "tw" or any(type(v) is not int or v not in (1, 2) for v in versions)):
         raise ValueError("Mixed or out-of-market transient scale evidence")
     groups = ki.validate_scale_run_groups([row[0] for row in baseline_rows], entries,
                                           max_rows=ki.TRANSIENT_SCALE_SESSIONS if transient else 3)
@@ -1279,6 +1281,15 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
         failure = ki.scale_run_original_reason(a, [values(row) for row in currents], b, transient=transient)
         if failure:
             raise ValueError("Scale correction rejected: " + failure)
+        version = group[0].get("segmentVersion")
+        if any(item.get("segmentVersion") != version for item in group):
+            raise ValueError("Mixed transient scale evidence in one run")
+        if version == 2:
+            if any("ordinaryProof" in item for item in group[1:]):
+                raise ValueError("Duplicate ordinary segment proof")
+            trading = sessions.exchange_sessions("tw", previous[0], following[0]) - sessions.verified_closures("tw").keys()
+            days, observations = segment_limits.checked_observations(
+                symbol, previous, following, trading, group[0].get("ordinaryProof"), normalize)
         for current, item in zip(currents, group):
             day = item["date"]
             if tuple(item["old"]) != current:
@@ -1286,7 +1297,12 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
             new = normalize(item["new"])
             if new[0] != day or new == current:
                 raise ValueError("Invalid scale correction replacement")
-            failure = ki.scale_source_reason(a, b, values(new))
+            if version == 2:
+                if not segment_limits.valid_fetched_at(item.get("fetchedAt"), day):
+                    raise ValueError("Invalid v2 scale correction collection date")
+                failure = segment_limits.check_candidate(previous, following, days, observations, new, item["sourceUrl"])
+            else:
+                failure = ki.scale_source_reason(a, b, values(new))
             if failure:
                 raise ValueError("Scale correction rejected: " + failure)
             host = urlparse(item["sourceUrl"]).hostname

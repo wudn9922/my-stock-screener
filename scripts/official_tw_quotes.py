@@ -114,6 +114,24 @@ def daily_quotes(doc, exchange, day):
     return result, skipped, not seen
 
 
+def ordinary_tpex_limit_rows(doc):
+    """Additional exact TPEx fields for narrow repair; unknown evidence is not an OHLC error."""
+    result = {}
+    keys = ("代號", "漲跌", "次日 參考價", "次日 漲停價", "次日 跌停價")
+    required = {*keys, "開盤", "最高", "最低", "收盤", "成交股數"}
+    for table in doc.get("tables", []):
+        fields = table.get("fields", [])
+        if table.get("title") != "上櫃股票行情" or not required.issubset(fields):
+            continue
+        for row in table["data"]:
+            symbol, raw_change, *raw_limits = (str(row[fields.index(key)]).strip().replace(",", "") for key in keys)
+            # A pure signed number is necessary: X/除權息/resumption markers
+            # cannot be stripped and interpreted as an ordinary session.
+            change = raw_change if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", raw_change) else None
+            result[symbol + ".TWO"] = (change, raw_limits)
+    return result
+
+
 def index_quotes(doc):
     fields = ['日期', '開盤指數', '最高指數', '最低指數', '收盤指數']
     if doc.get('stat') != 'OK' or doc.get('fields') != fields or not isinstance(doc.get('data'), list):
@@ -160,7 +178,7 @@ def valid_closure_proof(row):
 class OfficialClient:
     def __init__(self, cache, offline=False):
         self.cache, self.offline = Path(cache), offline
-        self.records, self.parsed = {}, {}
+        self.records, self.parsed, self.ordinary_rules = {}, {}, {}
         self.last_request = 0.0
 
     def get(self, exchange, day):
@@ -227,6 +245,8 @@ class OfficialClient:
         self.records[key] = dict(exchange=exchange, url=url, httpAttempts=attempts, bytes=len(raw),
             sha256=hashlib.sha256(raw).hexdigest(), stat=doc.get('stat'), responseDate=doc.get('date'))
         self.parsed[key] = parsed
+        if exchange == 'tpex':
+            self.ordinary_rules[day] = ordinary_tpex_limit_rows(doc)
         return parsed
 
     def observations(self, day):

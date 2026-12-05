@@ -1,4 +1,4 @@
-"""Re-fetch transient Taiwan archive segments and narrowly repair or quarantine."""
+"""Re-fetch transient Taiwan archive segments and repair only verified ordinary TPEx paths."""
 from __future__ import annotations
 
 import argparse
@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 import kline_integrity as ki  # noqa: E402
 from scripts import kline_archive as archive, market_sessions as sessions  # noqa: E402
+from scripts import tw_archive_segment_limits as limits  # noqa: E402
 from scripts.official_tw_quotes import OfficialClient  # noqa: E402
 
 SYMBOL = re.compile(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?")
@@ -58,8 +59,25 @@ class Official:
         return values.get(symbol), url
 
 
+    def ordinary_receipt(self, symbol, days, scale):
+        if days is None or not limits.STOCK.fullmatch(symbol):
+            return None
+        receipts = []
+        for day in days:
+            native, url = self.row(symbol, day)
+            rule = getattr(self.client, "ordinary_rules", {}).get(day, {}).get(symbol)
+            if native is None or native[0] != day or rule is None:
+                return None
+            change, next_limits = rule
+            receipts.append({"native": [str(v) for v in native], "sourceUrl": url,
+                             "sha256": self.client.records[f"tpex-{day}"].get("sha256"),
+                             "change": change, "nextLimits": next_limits})
+        return {"symbol": symbol, "factor": str(scale), "rows": receipts}
+
+
 UNRESOLVED = frozenset({"unproven-neighbor-basis", "official-session-observation-missing",
-                        "source-unavailable-or-budget-exhausted", "unresolved-transient-segment"})
+                        "source-unavailable-or-budget-exhausted", "unresolved-transient-segment",
+                        "unproven-ordinary-price-limits", "outside-compounded-price-envelope"})
 
 
 def near(x, y):
@@ -140,30 +158,39 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
         if not all(map(traded, affected)):
             item["reason"] = "nontrading-row-in-excursion"
             continue
+        if not limits.STOCK.fullmatch(symbol):
+            item["reason"] = "unproven-ordinary-price-limits"
+            continue
         try:
             scale = factor(official, symbol, rows[max(0, begin - 8):begin][::-1], rows[finish + 1:finish + 9])
             if scale is None:
                 item["reason"] = "unproven-neighbor-basis"
                 continue
-            originals = []
-            for old in affected:
-                raw, url = official.row(symbol, old[0])
-                if raw is None or raw[0] != old[0] or not archive._valid_tw_source(url):
-                    break
-                new = archive.normalize([old[0], *(Decimal(v) * scale for v in raw[1:5]), Decimal(raw[5]) / scale])
-                originals.append({"date": old[0], "old": list(old), "new": list(new),
-                                  "sourceUrl": url, "runStart": first, "runEnd": last, "segmentVersion": 1})
-            if len(originals) != len(affected):
-                item["reason"] = "official-session-observation-missing"
-                continue
+            receipt = official.ordinary_receipt(symbol, limits.session_window(calendar, before[0], after[0]), scale)
         except (OSError, ValueError, RuntimeError, ArithmeticError):
             item["reason"] = "source-unavailable-or-budget-exhausted"
             continue
+        try:
+            days, observations = limits.checked_observations(symbol, before, after, calendar, receipt, archive.normalize)
+            originals = []
+            for old in affected:
+                if old[0] not in observations:
+                    raise ValueError("Replacement is not a verified trading session")
+                new, url = observations[old[0]]
+                failure = limits.check_candidate(before, after, days, observations, new, url)
+                if failure:
+                    item["reason"] = failure
+                    break
+                originals.append({"date": old[0], "old": list(old), "new": list(new),
+                                  "sourceUrl": url, "runStart": first, "runEnd": last, "segmentVersion": 2})
+            if len(originals) != len(affected):
+                continue
+        except (ValueError, ArithmeticError):
+            item["reason"] = "unproven-ordinary-price-limits"
+            continue
+        originals[0]["ordinaryProof"] = receipt
         item["rows"] = originals
-        if any(ki.scale_source_reason(archive.values(before), archive.values(after), archive.values(row["new"]))
-               for row in originals):
-            item.update(status="quarantined", reason="refetched-segment-still-off-basis")
-        elif any(row["new"] == row["old"] for row in originals):
+        if any(row["new"] == row["old"] for row in originals):
             item.update(reason="unresolved-transient-segment")
         else:
             item.update(status="corrected", factor=str(scale))
@@ -228,7 +255,7 @@ def apply(archive_dir, plans, now):
 
 def run(archive_dir, start, end, client, *, write=False, now=None, limit=REQUEST_LIMIT, log=print):
     closed = sessions.verified_closures("tw")
-    calendar = sessions.exchange_sessions("tw", start.isoformat(), (end + timedelta(days=30)).isoformat()) - closed.keys()
+    calendar = sessions.exchange_sessions("tw", (start - timedelta(days=30)).isoformat(), (end + timedelta(days=30)).isoformat()) - closed.keys()
     official = Official(client, limit)
     plans = []
     blocked = defaultdict(dict)
@@ -247,8 +274,8 @@ def run(archive_dir, start, end, client, *, write=False, now=None, limit=REQUEST
     for item in plans[:25]:
         log(f'{item["symbol"]} {item["runStart"]}..{item["runEnd"]}: {item["status"]} {item["reason"] or ""}'.rstrip())
     if summary["unverifiedSegments"] or summary["quarantinedSegments"]:
-        log(f"::warning::TW archive scale diagnostics: {summary['unverifiedSegments']} unverified; "
-            f"{summary['quarantinedSegments']} confirmed unusable after re-fetch")
+        log(f"::warning::TW archive scale diagnostics: {summary['unverifiedSegments']} pending proof; "
+            f"{summary['quarantinedSegments']} quarantined")
     if write:
         apply(archive_dir, plans, now or datetime.now(timezone.utc))
     return summary, plans
