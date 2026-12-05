@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/*kline_archive*.py'
+      - 'scripts/ci_input_snapshot.py'
       - 'scripts/kline_instruments.py'
       - 'scripts/archive_tpex_index.py'
       - 'scripts/official_tw_quotes.py'
@@ -39,6 +40,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Pin the archive SHA at the start of verification
+        id: remote
+        run: |
+          set -euo pipefail
+          archive_sha="$(python scripts/ci_input_snapshot.py archive-ref)"
+          if [ -n "$archive_sha" ]; then
+            echo "sha=$archive_sha" >> "$GITHUB_OUTPUT"
+            printf 'Pinned permanent archive: `%s`\n' "$archive_sha" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'kline-archive not initialized. Offline contracts will run; owner must initialize after merge.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
@@ -63,23 +75,19 @@ jobs:
           if result['status'] != 'verified':
               raise SystemExit('Yahoo unavailable; upstream failure not established')
           PY
-      - name: Detect initialized archive ref
-        id: remote
-        run: |
-          if [ -n "$(git ls-remote --heads origin refs/heads/kline-archive)" ]; then
-            echo 'exists=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'kline-archive not initialized; live archive size is 0 bytes. Offline contracts above are verified. Owner must initialize after merge.' >> "$GITHUB_STEP_SUMMARY"
-          fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        if: steps.remote.outputs.exists == 'true'
+        if: steps.remote.outputs.sha != ''
         with:
-          ref: kline-archive
+          ref: ${{ steps.remote.outputs.sha }}
           path: .cache/kline-archive
           fetch-depth: 3
       - name: Validate every live archive CSV and the latest commit transition
-        if: steps.remote.outputs.exists == 'true'
+        if: steps.remote.outputs.sha != ''
+        env:
+          ARCHIVE_SHA: ${{ steps.remote.outputs.sha }}
         run: |
+          set -euo pipefail
+          test "$(git -C .cache/kline-archive rev-parse HEAD)" = "$ARCHIVE_SHA"
           base=()
           if git -C .cache/kline-archive rev-parse --verify HEAD^ >/dev/null 2>&1; then
             base=(--base HEAD^)

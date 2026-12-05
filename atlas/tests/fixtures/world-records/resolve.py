@@ -12,7 +12,7 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def resolve(checkout, index, destination):
+def resolve(checkout, index, destination, main_sha=None):
     # Only use paths from the retained checkout, never a filename or command from the JSON.
     paths = sorted(p for p in checkout.glob("*.csv") if re.fullmatch(r"(?:CMD|FX)-[A-Z0-9]+", p.stem))
     if not paths or index["version"] != 1:
@@ -25,10 +25,14 @@ def resolve(checkout, index, destination):
         hashes[path.name] = entries[0]["csvSha256"]
 
     if all(hashlib.sha256(p.read_bytes()).hexdigest() == hashes[p.name] for p in paths):
-        return  # Normal case: the tests already read the matching checkout.
+        return git("rev-parse", "HEAD").decode().strip()  # Tests read the matching checkout.
 
-    git("fetch", "--no-tags", "--depth=1", "origin", "main")
+    if main_sha is not None and not re.fullmatch(r"[0-9a-f]{40}", main_sha):
+        raise ValueError("Expected a pinned main SHA")
+    git("fetch", "--no-tags", "--depth=1", "origin", main_sha or "main")
     pin = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+    if main_sha is not None and pin != main_sha:
+        raise ValueError("Fetched main does not match the pinned SHA")
 
     def try_commit(commit):
         records = {}
@@ -45,13 +49,13 @@ def resolve(checkout, index, destination):
         return True
 
     if try_commit(pin):
-        return
+        return pin
     # A newer collection may have advanced main again. Never switch to an unpinned tip
     # or mix revisions. Bound history and fail closed if the index cannot be proven.
     git("fetch", "--no-tags", "--depth=64", "origin", pin)
     for commit in git("log", "--format=%H", "-n", "8", pin, "--", "data/world").decode().splitlines():
         if commit != pin and try_commit(commit):
-            return
+            return commit
     raise ValueError(f"No retained world record bundle matching world-assets.json at or before {pin}")
 
 
