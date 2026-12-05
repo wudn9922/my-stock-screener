@@ -59,3 +59,50 @@ describe('official TW archive factors', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('cross-year proof-only reads', () => {
+  const header = 'Date,Open,High,Low,Close,Volume\n';
+  const old = header + '2025-12-30,100,100,100,100,1000\n';
+  const fresh = header + '2026-01-02,100,100,100,100,0\n2026-01-05,50,50,50,50,1000\n';
+  const split = { preDate: '2025-12-30', throughDate: '2026-01-02', effectiveDate: '2026-01-05',
+    priceFactor: .5, preClose: 100, postClose: 50 };
+  function reader(which = symbol, mode = 'ok') {
+    const index = archiveIndexFixture(which, { 2025: old, 2026: fresh });
+    const fetcher = vi.fn(async (url: RequestInfo | URL) => {
+      const path = String(url).split('?')[0]!;
+      if (path.includes('/index/')) return Response.json(index);
+      if (path.endsWith('2025.csv')) {
+        if (mode === 'missing') return new Response(null, { status: 404 });
+        return new Response(mode === 'bad-hash' ? old.replace('1000', '9999') : old);
+      }
+      if (path.endsWith('2026.csv')) return new Response(fresh);
+      if (path.endsWith('tw-split-factors.json')) return Response.json({ version: 1,
+        symbols: { [symbol]: [{ ...split, preClose: mode === 'wrong-price' ? 101 : 100 }] } });
+      return new Response(null, { status: 404 });
+    });
+    return { archive: new KlineArchive({ fetcher, cache: false, now: () => latest }), fetcher };
+  }
+  const january = { from: Date.UTC(2026, 0, 1) / 1000, to: Date.UTC(2026, 0, 6) / 1000 };
+  it('projects a Jan 1 window using December without returning it, and vice versa', async () => {
+    const { archive, fetcher } = reader();
+    const result = await archive.getDaily(symbol, january);
+    expect(result?.bars.map(b => [b.close, b.volume])).toEqual([[50, 0], [50, 1000]]);
+    expect(result?.archive?.incomplete).toBe(false);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).includes('2025.csv'))).toHaveLength(1);
+    const december = await reader().archive.getDaily(symbol, { to: january.from - 1 });
+    expect(december?.bars.map(b => [b.close, b.volume])).toEqual([[50, 2000]]);
+  });
+  it.each(['bad-hash', 'missing', 'wrong-price'])('preserves raw output without a valid witness: %s', async mode => {
+    const { archive, fetcher } = reader(symbol, mode);
+    const result = await archive.getDaily(symbol, january);
+    expect(result?.bars.map(b => b.close)).toEqual([100, 50]);
+    if (mode !== 'wrong-price') expect(result?.archive?.incomplete).toBe(true);
+    if (mode === 'bad-hash') expect(fetcher.mock.calls.some(([url]) => String(url).includes('2025.csv?archive-reload='))).toBe(true);
+  });
+  it.each([symbol, 'OTHER', '0050.TW'])('does not fetch an unrelated witness year for %s', async which => {
+    const { archive, fetcher } = reader(which);
+    const range = which === symbol ? { from: Date.UTC(2026, 0, 5) / 1000 } : january;
+    await archive.getDaily(which, range);
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('2025.csv'))).toBe(false);
+  });
+});

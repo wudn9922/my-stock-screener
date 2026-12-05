@@ -148,7 +148,7 @@ def factors_of(journal):
     return result
 
 
-def apply_rows(rows, factors):
+def apply_rows(rows, factors, *, analysis_placeholders=False):
     """Scale only a proven raw history. Missing witness / already-adjusted input is unchanged."""
     if not factors:
         return rows
@@ -164,7 +164,11 @@ def apply_rows(rows, factors):
         return rows
     result = []
     for row in rows:
-        scale = math.prod(f["priceFactor"] for f in chosen if row[0] <= f["throughDate"])
+        scale = math.prod(f["priceFactor"] for f in chosen if row[0] <= f["throughDate"] or (
+            analysis_placeholders and f["throughDate"] < row[0] < f["effectiveDate"]
+            and flat_placeholder(row) and near(row[4], f["preClose"], WITNESS_TOLERANCE)
+            and not near(row[4], f["preClose"] * f["priceFactor"], WITNESS_TOLERANCE)
+        ))
         if scale == 1:
             result.append(row)
             continue

@@ -194,11 +194,32 @@ export class KlineArchive {
     // The published closure policy only covers US/TW, not overseas venues.
     const policyRequest = entry.market === 'global' ? null : loadMarketClosures(this.fetcher,this.now());
     const splitRequest = entry.market === 'tw' ? loadTwArchiveSplits(this.fetcher, this.now()) : null;
+    const inRange = (bar: Bar) => (range?.from === undefined || bar.time >= range.from) && (range?.to === undefined || bar.time <= range.to);
     const loadYears = async (snapshot: ArchiveEntry, reload = false) => {
       const first = range?.from === undefined ? 0 : new Date(range.from * 1000).getUTCFullYear();
       const last = range?.to === undefined ? 9999 : new Date(range.to * 1000).getUTCFullYear();
       const years = Object.keys(snapshot.years).map(Number).filter(year => year >= first && year <= last).sort((a, b) => a - b);
-      const results = await Promise.allSettled(years.map(year => this.loadYear(symbol, year, snapshot, reload)));
+      const [requested, splits] = await Promise.all([
+        Promise.allSettled(years.map(year => this.loadYear(symbol, year, snapshot, reload))), splitRequest,
+      ]);
+      const proofs = splits?.[symbol] ?? [];
+      const firstBar = proofs.length && requested.flatMap(year => year.status === 'fulfilled' ? year.value.bars : []).find(inRange);
+      const extra = new Set<number>();
+      if (firstBar) {
+        const firstDay = calendarDate(firstBar.time, getMarketProfile(symbol));
+        for (const proof of proofs) {
+          if (firstDay > proof.throughDate) continue;
+          for (const stamp of [proof.preDate, proof.effectiveDate]) {
+            const year = Number(stamp.slice(0, 4));
+            if (!years.includes(year)) extra.add(year);
+          }
+        }
+      }
+      const witnesses = await Promise.allSettled([...extra].map(async year => {
+        if (!snapshot.years[year]) throw new Error('封存缺少分割見證年度');
+        return this.loadYear(symbol, year, snapshot, reload);
+      }));
+      const results = [...requested, ...witnesses];
       signal?.throwIfAborted();
       const aborted = results.find(result => result.status === 'rejected' && result.reason?.name === 'AbortError');
       if (aborted?.status === 'rejected') throw aborted.reason;
@@ -222,7 +243,7 @@ export class KlineArchive {
     const closed = policy ? closedMarketDates(symbol, policy) : new Set<string>();
     const all = valid.flatMap(result => result.bars);
     const projected = adjustTwArchiveBars(withoutClosedDates(all,symbol,closed), symbol, splits?.[symbol]);
-    const bars = projected.filter(bar => (range?.from === undefined || bar.time >= range.from) && (range?.to === undefined || bar.time <= range.to));
+    const bars = projected.filter(inRange);
     if (!bars.length) throw new Error('此區間沒有有效封存資料');
     const missing = valid.flatMap(result => result.missingVolumeAt ?? []).filter(time => bars.some(bar => bar.time === time));
     const incomplete = results.some(result => result.status === 'rejected');
