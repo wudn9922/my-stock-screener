@@ -2,6 +2,7 @@ import { useMonthlyRevenue } from '../ui/useMonthlyRevenue';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { screenerCsv, screenerCsvName } from './screenerCsv';
+import { SCREENER_DISPLAY_GROUPS, ScreenerDisplayMetrics, ScreenerDisplaySelector, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type UIEvent } from 'react';
 import { ArrowDownUp, ChevronRight, Globe2, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { PageProps } from './pageProps';
@@ -226,6 +227,7 @@ function Row({
   marketDate,
   compact = false,
   barScale,
+  displayMode,
 }: {
   item: GroupItem;
   pe: PeFigures | undefined;
@@ -240,12 +242,13 @@ function Row({
   /** Phone and tablet grid: distance bar, P/E column, ▲/▼ change; the MA list and the note move into the title. */
   compact?: boolean;
   barScale?: number;
+  displayMode: ScreenerDisplayMode;
 }) {
   const [growthDetail, setGrowthDetail] = useState<PillContent['growth']>();
   const tone = toneClass(item.changePct);
   const status = itemStatusOf(item);
   const ticker = <b>{displayTicker(item.symbol)}</b>;
-  const metricPills = pills.flatMap((key) => {
+  const metricPills = (displayMode === 'default' ? pills : []).flatMap((key) => {
     const pill = metricPill(item, key, growth, filters.turn, gateForPill(filters, key), fixedMAs);
     return pill ? [{ key, pill }] : [];
   });
@@ -301,8 +304,7 @@ function Row({
       )}
     </span>
   );
-  const cells = (
-    <>
+  const defaultMetricCell = displayMode === 'default' && (
       <span className={shownPills.length ? 'row-mas has-metrics' : 'row-mas'}>
         {shownPills.map(({ key, pill }) => pill.growth ? (
           <button
@@ -334,6 +336,10 @@ function Row({
         {/* Repeats the close and MA pills, so it is hidden; search still reads the note. */}
         {note && <span className="row-note">{note}</span>}
       </span>
+  );
+  const cells = (
+    <>
+      {displayMode === 'default' ? defaultMetricCell : <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} />}
       <span className="row-pe" title={pe?.reason ?? (pe ? `本益比 ${formatRatio(pe.pe)} · TTM ${formatRatio(pe.peTtm)}` : '')}>
         {hasPe && pe ? (
           <>
@@ -534,6 +540,7 @@ function ScreenerView({
   const [query, setQuery] = useState('');
   const [view, setView] = useState<StatusView>('all');
   const [sort, setSort] = useState<SortMode>('default');
+  const [displayMode, setDisplayMode] = useState<ScreenerDisplayMode>('default');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [charts, setCharts] = useState(false);
   const chartParameters = useStockParameters(charts);
@@ -1029,20 +1036,21 @@ function ScreenerView({
         aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
         {charts ? '返回篩選結果' : `連續看全部股票圖表（${items.length} 檔）`}
       </button>}
-      {!charts && growth && pills.some(isGrowthPill) && (
+      {!charts && <ScreenerDisplaySelector mode={displayMode} onSelect={setDisplayMode} />}
+      {!charts && displayMode === 'default' && growth && pills.some(isGrowthPill) && (
         <p className="screener-growth-legend">推＝含推算第 4 季，低＝低信心 EPS 排除，{LEVEL_TEXT.partial}／{LEVEL_TEXT.limited}＝財報品質。點成長率查看來源。</p>
       )}
       {!charts && (compact ? (
         <div className="screener-head" aria-hidden="true">
           <span>代號／名稱</span>
-          <span className="head-ma">{pills.length ? '指標' : firstMa ? `距 MA${firstMa}` : '均線乖離'}</span>
+          <span className="head-ma">{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標' : firstMa ? `距 MA${firstMa}` : '均線乖離'}</span>
           <span className="num">本益比</span>
           <span className="num">收盤／漲跌</span>
         </div>
       ) : (
         <div className="screener-head" aria-hidden="true">
           <span>代號／名稱</span>
-          <span>{pills.length ? '指標・均線乖離' : '均線乖離・備註'}</span>
+          <span>{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標・均線乖離' : '均線乖離・備註'}</span>
           <span className="num">本益比 TTM</span>
           <span className="num">收盤／漲跌</span>
           <span />
@@ -1107,6 +1115,7 @@ function ScreenerView({
                     top={(start + offset) * ROW_HEIGHT}
                     compact={compact}
                     barScale={barScale}
+                    displayMode={displayMode}
                     onOpen={() => openChart({ symbol: item.symbol, name: item.name, tf: '1D', maList: item.maList, list: chartListContext })}
                   />
                 </div>
