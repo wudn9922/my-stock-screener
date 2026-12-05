@@ -16,6 +16,13 @@ import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
+try:
+    from scripts import jsonio
+except ModuleNotFoundError as error:  # Direct invocation: python scripts/<name>.py
+    if error.name != "scripts":
+        raise
+    import jsonio
+
 
 DATASETS = {
     'archive': ('kline-archive', 'manifest.json', ('TW', 'US')),
@@ -190,10 +197,7 @@ def plan(previous, issues, checked, now):
 
 
 def read_json(path, fallback=None):
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return fallback
+    return jsonio.read_json(path, fallback)
 
 
 def github_json(repo, ref, path, token, opener=urllib.request.urlopen):
@@ -239,11 +243,7 @@ def github_daily_runs(repo, token, now, opener=urllib.request.urlopen):
 
 
 def write_json(path, payload):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix('.tmp')
-    temp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + '\n')
-    temp.replace(path)
+    jsonio.write_json_atomic(path, payload, sort_keys=True, newline=True, allow_nan=True, mode=0o666)
 
 
 def main(argv=None):
