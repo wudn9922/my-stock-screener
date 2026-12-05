@@ -30,6 +30,23 @@ class JsonIoTests(unittest.TestCase):
             self.path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(jsonio.read_json(self.path, fallback), value)
 
+    def test_inflight_file_is_not_picked_up_by_report_globs(self):
+        self.path.write_text("null", encoding="utf-8")
+        replace = os.replace
+
+        def observe_then_publish(source, target):
+            self.assertEqual(source.parent, target.parent)
+            self.assertRegex(source.name, r"^output\.json\.tmp-[0-9a-f]{32}$")
+            self.assertEqual(list(self.folder.glob("*.json")), [self.path])
+            self.assertIsNone(jsonio.read_json(self.path))
+            return replace(source, target)
+
+        with patch.object(jsonio.os, "replace", side_effect=observe_then_publish) as publish:
+            jsonio.write_json_atomic(self.path, {"ready": True})
+        publish.assert_called_once()
+        self.assertEqual(jsonio.read_json(self.path), {"ready": True})
+        self.assertEqual(list(self.folder.iterdir()), [self.path])
+
     def test_atomic_failure_does_not_publish_partial_output_or_leave_temp(self):
         self.path.write_bytes(b"prior")
         with self.assertRaises(ValueError):

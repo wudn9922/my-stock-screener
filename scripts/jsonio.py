@@ -31,7 +31,7 @@ def write_json_atomic(path, data, *, compact=False, indent=None, ensure_ascii=Fa
     target = Path(path)
     if create_dirs:
         target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(f".tmp-{uuid4().hex}.json")
+    temp = target.with_name(f"{target.name}.tmp-{uuid4().hex}")
     fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as output:
