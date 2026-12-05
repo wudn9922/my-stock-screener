@@ -293,6 +293,28 @@ class MarketExtrasTests(unittest.TestCase):
             run(returned + timedelta(days=32))
             self.assertFalse(path.exists())
 
+    def test_validated_membership_renews_unquoted_symbols_and_bad_rows_do_not_hide_the_roster(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); dest = root / 'docs/report'; folder = dest / 'extended-quotes'
+            folder.mkdir(parents=True)
+            path = folder / 'LIVE.json'
+            path.write_text(json.dumps({'version': 1, 'symbol': 'LIVE', 'checkedAt': NOW.isoformat(),
+                                        'lastActiveAttemptAt': (NOW - timedelta(days=25)).isoformat()}))
+            def run(when, items):
+                (dest / 'latest.json').write_text(json.dumps({
+                    'version': 1, 'groups': [{'items': items}], 'generatedAt': when.isoformat()}))
+                (dest / 'trending-stocks.json').write_text(json.dumps({
+                    'version': 1, 'fetchedAt': when.isoformat(), 'symbols': []}))
+                collect(root, lambda _: calendar(), when, limit=1, budget=0)
+                return json.loads((dest / 'extended-quotes-status.json').read_text())
+            run(NOW, [{'symbol': 'LIVE'}])
+            self.assertEqual(json.loads(path.read_text())['lastObservedActiveAt'], NOW.isoformat())
+            self.assertTrue(run(NOW + timedelta(days=6), [])['rosterValidated'])
+            self.assertTrue(path.exists())  # left the roster 6 days ago, not 31
+            status = run(NOW + timedelta(days=7), [{'symbol': ''}, {'symbol': 'LIVE'}])
+            self.assertFalse(status['rosterValidated'])
+            self.assertEqual(status['activeSymbols'], 8)  # 7 core + LIVE despite one malformed row
+
     def test_actual_calendar_shape_includes_new_priced_issuers(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/market-extras/nasdaq-calendar-shape.json').read_text())
         companies = ipo_companies(fixture, NOW.isoformat())

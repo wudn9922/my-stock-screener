@@ -18,6 +18,20 @@ class RootScriptImportsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
+    def test_unittest_loads_single_file_by_name_and_path(self):
+        # entry_success_schedule uses the legacy bare _test_paths import. A fresh
+        # process must find it without pytest, discovery, or a caller's PYTHONPATH.
+        for target in ('tests/test_entry_success_schedule.py', 'tests.test_entry_success_schedule'):
+            with self.subTest(target=target):
+                result = self.run_python('-m', 'unittest', target)
+                self.assertRegex(result.stderr, r'Ran [1-9]\d* tests?')
+
+    def test_breakout_alert_is_only_on_the_path_as_a_package(self):
+        self.run_python('-c', 'import tests, sys; from pathlib import Path; '
+                        'from breakout_alert import atlas_links; '
+                        'assert Path("breakout_alert").resolve() not in '
+                        '{Path(p).resolve() for p in sys.path}')
+
     def test_daily_report_imports_from_repository_root(self):
         self.run_python('-c', 'import report_metrics; assert callable(report_metrics.compute_stock_metrics)')
 

@@ -5,7 +5,6 @@ pythonpath = [
     ".",
     "scripts",
     "atlas/scripts",
-    "breakout_alert",
     "tests",
     # Standalone GitHub Action and frozen research programs exercised by tests.
     ".github/actions/notify-failure",

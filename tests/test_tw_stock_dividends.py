@@ -108,9 +108,11 @@ class Builder(unittest.TestCase):
             self.assertEqual(block["source"], div.SOURCE)
             self.assertEqual(block["checked"], "2026-11-20")
             self.assertEqual([e["perShare"] for e in block["events"]], [1.0, 2.0])
-            # The source was missing cash columns; stock events remain usable, and cash is still due.
+            # The source was missing cash columns; stock events remain usable, and cash waits for
+            # the routine refresh instead of spending a request every day.
             self.assertNotIn("cashEvents", block)
-            self.assertTrue(builder.due(written, date(2026, 11, 21)))
+            self.assertEqual(block["cashChecked"], "2026-11-20")
+            self.assertFalse(builder.due(written, date(2026, 11, 21)))
             self.assertTrue(builder.due(written, date(2026, 12, 31)))
 
     def test_cash_coverage_is_due_only_when_missing_or_aged(self):
@@ -186,6 +188,31 @@ class Builder(unittest.TestCase):
                 run(None)
                 self.assertEqual(requested, ["2005", "2001", "2002", "2003", "2006"])
                 self.assertNotIn("cashEvents", read("2001")["stockDividends"])  # no same-day refetch
+
+    def test_empty_answer_keeps_known_history_and_bad_row_keeps_valid_cash(self):
+        today = date(2026, 12, 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "financials"
+            out.mkdir()
+            known = {**div.block([], "2026-10-01"), "cashEvents": [{"exDate": "2026-07-10", "perShare": 3.5, "year": "114"}]}
+            today_block = div.block([], today.isoformat())
+            for code, block in (("2330", known), ("2454", div.block([], "2026-10-01"))):
+                (out / f"{code}.TW.json").write_text(json.dumps({
+                    **document(), "symbol": f"{code}.TW", "stockDividends": block,
+                    "capitalReductions": today_block, "twSplits": today_block}))
+            valid = {"year": "115", "CashExDividendTradingDate": "2026-12-15",
+                     "CashEarningsDistribution": 2.5, "CashStatutorySurplus": 1}
+
+            class Http:
+                def get(self, url, headers):
+                    code = parse_qs(urlparse(url).query)["data_id"][0]
+                    rows = [] if code == "2330" else [valid, {"year": "100"}, "noise"]
+                    return 200, json.dumps({"msg": "success", "status": 200, "data": rows}).encode()
+            args = SimpleNamespace(report_dir=tmp, out_dir=out, budget=600, limit=None, tickers=None)
+            self.assertEqual(builder.run(args, http=Http(), sleep=lambda *_: None, log=lambda *_: None, today=today), 0)
+            stored = lambda code: json.loads((out / f"{code}.TW.json").read_text())["stockDividends"]
+            self.assertEqual(stored("2330"), known)
+            self.assertEqual(stored("2454")["cashEvents"], [{"exDate": "2026-12-15", "perShare": 3.5, "year": "115"}])
 
     def test_growth_compares_restated_eps(self):
         doc = document()
