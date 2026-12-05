@@ -19,6 +19,7 @@ import os
 import sys
 import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -270,8 +271,8 @@ def main(argv=None, bars_loader=fetch_bars):
                     help="長歷史與網站重疊日期的寬度差超過這個值（百分點）就失敗，提示需要重新校準")
     a = ap.parse_args(argv)
     try:
-        cal = json.load(open(a.calibration, encoding="utf-8"))
-        breadth = json.load(open(a.breadth, encoding="utf-8"))
+        cal = json.loads(Path(a.calibration).read_text(encoding="utf-8"))
+        breadth = json.loads(Path(a.breadth).read_text(encoding="utf-8"))
         hist, check = merge_history(load_history(a.history), site_us_breadth(breadth))
         worst = max([v for v in (check["maxAbsDiffMa20"], check["maxAbsDiffMa60"]) if v is not None], default=0)
         if worst > a.max_overlap_diff:
