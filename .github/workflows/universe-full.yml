@@ -152,6 +152,7 @@ jobs:
         run: python scripts/kline_archive.py stage --archive-dir .cache/kline-archive --cache-dir .cache/universe-full --payload-dir .cache/kline-baseline
 
       - name: Confirm Taiwan splits against published exchange actions
+        id: archive_split_scan
         if: steps.archive_checkout.outcome == 'success'
         # One malformed archive file must not skip the universe build below;
         # the previous split catalog stays published when this step fails.
@@ -320,7 +321,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "notice_soft_05": "Build breadth trading signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning"}'
+          NOTIFY_STEP_NAMES: '{"archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "notice_soft_05": "Build breadth trading signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning"}'
         run: |
           python - <<'PY'
           import json, os
