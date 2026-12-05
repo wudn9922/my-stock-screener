@@ -1,0 +1,40 @@
+name: Pin public PR fixtures
+description: Retain bounded generated data shared by the PR verification jobs
+inputs:
+  base:
+    description: Immutable pull request base SHA
+    required: true
+  prefix:
+    description: Artifact name prefix for this workflow
+    required: true
+outputs:
+  artifact:
+    description: Attempt-specific prefix of the two immutable input artifacts
+    value: ${{ steps.pin.outputs.artifact }}
+runs:
+  using: composite
+  steps:
+    - name: Pin source commits and stage bounded public fixtures
+      shell: bash
+      id: pin
+      env:
+        PR_BASE_SHA: ${{ inputs.base }}
+        ARTIFACT_PREFIX: ${{ inputs.prefix }}
+      run: |
+        set -euo pipefail
+        python scripts/ci_input_snapshot.py capture --base "$PR_BASE_SHA" "$RUNNER_TEMP/ci-inputs"
+        echo "artifact=$ARTIFACT_PREFIX-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      with:
+        name: ${{ steps.pin.outputs.artifact }}-shared
+        path: ${{ runner.temp }}/ci-inputs/shared.zip
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      with:
+        name: ${{ steps.pin.outputs.artifact }}-world
+        path: ${{ runner.temp }}/ci-inputs/world.zip
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
