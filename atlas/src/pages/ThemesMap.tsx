@@ -121,7 +121,7 @@ function Toolbar({
         ))}
       </div>
       {agg && (
-        <div className="segmented compact" role="group" aria-label="加權方式">
+        <div className="segmented compact" role="group" aria-label="報酬統計方式">
           <button
             type="button"
             className={agg.value === 'weighted' && agg.weightedEnabled ? 'active' : ''}
@@ -136,10 +136,10 @@ function Toolbar({
             type="button"
             className={agg.value === 'median' || !agg.weightedEnabled ? 'active' : ''}
             aria-pressed={agg.value === 'median' || !agg.weightedEnabled}
-            title="每檔一票，取中位數，不受單一股票影響"
+            title="取有報酬值的成分股中位數，不是等權平均"
             onClick={() => agg.onChange('median')}
           >
-            等權（中位數）
+            成分股報酬中位數
           </button>
         </div>
       )}
@@ -174,7 +174,7 @@ function IndustryTip({ label, groupLabel, summary, model, period, agg, fellBack,
       <span>
         {PERIOD_LABELS[period]}報酬 {model.basis === 'none' ? null : `${weightName} `}
         {model.basis !== 'none' && <b className={`num ${toneClass(summary.weighted)}`}>{formatPercent(summary.weighted, 2)}</b>}
-        {model.basis !== 'none' && ' · '}等權中位數 <b className={`num ${toneClass(summary.median)}`}>{formatPercent(summary.median, 2)}</b>
+        {model.basis !== 'none' && ' · '}成分股報酬中位數 <b className={`num ${toneClass(summary.median)}`}>{formatPercent(summary.median, 2)}</b>
       </span>
       {fellBack && agg === 'weighted' && <span className="muted">無權重資料，顏色改用中位數</span>}
       <span>
@@ -263,7 +263,7 @@ function IndustryMap({
 
   const open = openId ? cellById.get(openId) : undefined;
   const { coverage } = model;
-  const weightText = agg === 'median' ? '等權中位數（每檔一票）' : model.basis === 'turnover' ? '成交值加權平均' : '市值加權平均';
+  const weightText = agg === 'median' ? '成分股報酬中位數' : model.basis === 'turnover' ? '成交值加權平均' : '市值加權平均';
   const sizeText = model.basis === 'none' || mapModel.mode === 'equal' ? mapModel.mode === 'equal' && model.basis !== 'none' ? '每個方塊一樣大（等大小）' : '每個方塊一樣大（沒有市值或成交值資料）' : `產業${sizeLabel}合計（${model.market === 'TW' ? '新台幣' : '美元'}）`;
   const modeText =
     mapModel.mode === 'equal'

@@ -12,16 +12,15 @@ Atlas 選股篩選器指標（F2）：由 data/*.csv 日 K 計算報酬、均線
 - 百分比單位為 %，四捨五入到小數 2 位。
 """
 import bisect
-import json
 import math
 import os
-import tempfile
 from collections import Counter
 from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
 from kline_integrity import usable_frame, read_csv as read_kline_csv, tw_adjusted_analysis
+from scripts import jsonio
 from scripts.market_sessions import analysis_prices, market_prices
 
 UNIVERSE_VERSION = 1
@@ -844,28 +843,7 @@ def write_universe_json(payload, report_dir):
     """原子寫入 <report_dir>/universe.json（嚴格 JSON：NaN / inf 轉為 null）。"""
     os.makedirs(report_dir, exist_ok=True)
     path = os.path.join(report_dir, UNIVERSE_FILE)
-    file_descriptor, tmp_path = tempfile.mkstemp(
-        prefix=".tmp-",
-        suffix=".json",
-        dir=report_dir
-    )
-
-    try:
-        with os.fdopen(file_descriptor, "w", encoding="utf-8") as file:
-            json.dump(
-                _clean_json(payload),
-                file,
-                ensure_ascii=False,
-                allow_nan=False,
-                separators=(",", ":")
-            )
-
-        os.replace(tmp_path, path)
-
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
+    jsonio.write_json_atomic(path, _clean_json(payload), compact=True, create_dirs=False)
 
     print(
         f"✅ 全市場 universe JSON 已產生：{path}"
@@ -882,12 +860,7 @@ def read_universe_json(report_dir):
     """讀既有 <report_dir>/universe.json；不存在或格式不對回傳 None（絕不丟例外）。"""
     path = os.path.join(report_dir, UNIVERSE_FILE)
 
-    try:
-        with open(path, encoding="utf-8") as file:
-            document = json.load(file)
-    except (OSError, ValueError):
-        return None
-
+    document = jsonio.read_json(path, None)
     return document if isinstance(document, dict) else None
 
 
