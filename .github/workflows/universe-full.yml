@@ -90,7 +90,10 @@ jobs:
         if: always() && !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success')
         env:
           ENTRY_SUCCESS_MODE: ${{ inputs.entry_success || 'auto' }}
-        run: python scripts/entry_success_schedule.py
+          # An opted-in external delivery replaces the delayed cron, including
+          # its Taipei-Saturday weekly entry-success refresh.
+          ENTRY_SUCCESS_EVENT: ${{ (github.event_name == 'workflow_dispatch' && inputs.delivery) && 'schedule' || github.event_name }}
+        run: python scripts/entry_success_schedule.py --event "$ENTRY_SUCCESS_EVENT"
 
       # These derived calibration inputs are checked in beside their code as a read-only
       # seed. Restore the durable generated copy when it exists; initialize it once
