@@ -90,6 +90,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
 | [`scheduled-slot-guard.yml`](../.github/workflows/scheduled-slot-guard.yml) | Scheduled delivery guard | 共用 helper | `workflow_call` | 以 Actions 唯讀紀錄確認該交付時段已發布；不執行發佈。 | 否（呼叫者處理） |
+| [`upstream-publication.yml`](../.github/workflows/upstream-publication.yml) | Upstream publication check | 共用 helper | `workflow_call` | 以 Actions 唯讀紀錄確認上游每日報告該次確實發布；被時段防重複略過的延遲排程不再觸發下游重建。 | 否（呼叫者處理） |
 | [`notify-failure.yml`](../.github/workflows/notify-failure.yml) | System failure notification helper | 共用 helper | `workflow_call` | 呼叫共用 action 發送 Discord 故障通知，必要時改送 LINE，並保存送達紀錄。 | 否（本身提供通知功能） |
 | [`failure-notice-fallback.yml`](../.github/workflows/failure-notice-fallback.yml) | System failure notification fallback | 共用 helper | `workflow_run`：[下列上游完成](#故障通知備援的上游) | 上游失敗、取消或逾時且無送達紀錄時，直接呼叫共用通知 action 補送。 | 否（直接呼叫 action） |
 

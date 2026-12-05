@@ -59,9 +59,16 @@ jobs:
     with:
       file: universe-full.yml
       compatible-inputs: ${{ (inputs.budget || '2400') == '2400' && (inputs.markets || 'TW,US') == 'TW,US' && (inputs.entry_success || 'auto') == 'auto' }}
+  upstream:
+    # A delayed daily cron skipped by the delivery guard published nothing new.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/upstream-publication.yml
   build:
-    needs: delivery-slot
-    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    needs: [delivery-slot, upstream]
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'workflow_run' || (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
     outputs:
       delivery_slot: ${{ needs.delivery-slot.outputs.slot }}
       published: ${{ steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success' }}
@@ -371,7 +378,7 @@ jobs:
         if: needs.build.outputs.delivery_slot != '' && needs.build.result == 'success' && needs.build.outputs.published == 'true' && steps.archive_publish.outcome == 'success' && steps.archive_journal.outcome == 'success'
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
-    needs: ["delivery-slot", "build", "archive"]
+    needs: ["delivery-slot", "upstream", "build", "archive"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs['build'].outputs.notify_partial == 'true') }}
     permissions:
       contents: read
