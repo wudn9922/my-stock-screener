@@ -1,6 +1,8 @@
 """Real git integration tests: isolated bare origin, no network or production writes."""
 import importlib.util
 import ast
+from contextlib import redirect_stdout
+import io
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -193,6 +195,29 @@ class GeneratedStorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.store.assemble(self.base, tip, Path(directory) / "site")
             self.assertEqual((Path(directory) / "site/report/trending-stocks.json").read_bytes(), b'{"symbols":["NVDA","AAPL"]}')
+
+    def test_older_data_date_never_replaces_newer_published_output(self):
+        self.write("docs/report/themes-tw.json", b'{"asOf":"2026-12-04","themes":["new"]}')
+        self.store.publish("themes")
+        newer = self.remote("generated")
+        self.assertEqual(self.body(newer, "docs/report/themes-tw.json"), b'{"asOf":"2026-12-04","themes":["new"]}')
+        self.store.state.write_text(json.dumps({"generated": newer, "main": self.base}))
+        # A later rerun read yesterday's session from a lagging upstream.
+        self.write("docs/report/themes-tw.json", b'{"asOf":"2026-12-03","themes":["old"]}')
+        self.write("docs/report/latest.json", b'{"reportDate":"2026-12-05"}')
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(self.store.publish_one("generated", newer, ["docs/report/themes-tw.json"], "rerun"))
+        self.assertIn("::warning::Kept published docs/report/themes-tw.json: asOf 2026-12-03 is older", output.getvalue())
+        self.assertEqual(self.body(self.remote("generated"), "docs/report/themes-tw.json"),
+                         b'{"asOf":"2026-12-04","themes":["new"]}')
+        # Same-day refreshes and newer sessions still publish; undated files are unaffected.
+        self.write("docs/report/themes-tw.json", b'{"asOf":"2026-12-04","themes":["refreshed"]}')
+        self.store.publish_one("generated", newer, ["docs/report/themes-tw.json"], "same day")
+        self.assertEqual(self.body(self.remote("generated"), "docs/report/themes-tw.json"),
+                         b'{"asOf":"2026-12-04","themes":["refreshed"]}')
+        undated = self.store.entries(newer)["docs/report/rates.json"][1]
+        self.assertIsNone(gb.date_regression(undated, undated))
 
     def test_status_owner_preserves_concurrent_daily_and_all_permanent_records(self):
         # Status began at the seed; daily publishes after its read snapshot.
