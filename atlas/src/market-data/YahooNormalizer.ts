@@ -13,7 +13,7 @@ import {
   isSessionCloseObservation,
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketDataProvider';
-import { calendarDate, type MarketProfile } from './MarketProfile';
+import { calendarDate, sessionDate, type MarketProfile } from './MarketProfile';
 import { isQuarantinedBar, validKline } from './KlineIntegrity';
 // Keep malformed cells distinct from missing ones so normalization can reject
 // their row without treating an invalid close or volume as a Yahoo null.
@@ -282,11 +282,18 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     && useMeta && sameDay && calendarDate(quoteTime, market) === calendarDate(asOf, market);
   const dataState = mis ? 'live' as const : 'delayed' as const;
   const previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
+  // Do not treat the fallback daily bucket timestamp or a close healed from
+  // this same metadata as independent proof of the regular-session price.
+  const regularSessionPrint = useMeta && market.market === 'US' && meta?.currency === 'USD'
+    && meta.exchangeTimezoneName === market.timezone && metaTime <= asOf && !healedDailyClose
+    && sessionDate(metaTime, market) === sessionDate(latest.time, market)
+    && Math.abs(latest.close - metaPrice) < 0.005 ? { price: metaPrice, asOf: metaTime } : undefined;
   const quote = meta && timeframe === '1D' && previous && previous > 0 ? {
     symbol: canonicalSymbol ?? normalizeSymbol(meta.symbol), price: quotePrice, change: quotePrice - previous,
     changePercent: (quotePrice / previous - 1) * 100, asOf: quoteTime,
     source: mis ? TWSE_MIS_SOURCE : YAHOO_SOURCE, dataState, retrievedAt: asOf, cacheStatus: 'fresh' as const,
     market,
+    ...(regularSessionPrint ? { regularSessionPrint } : {}),
     ...(market.market === 'US' ? { extended: Object.fromEntries((['pre', 'post'] as const).flatMap(mode => {
       const price = mode === 'pre' ? meta.preMarketPrice : meta.postMarketPrice;
       const time = mode === 'pre' ? meta.preMarketTime : meta.postMarketTime;
