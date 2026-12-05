@@ -1,7 +1,5 @@
-import json
 import os
 import re
-import tempfile
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -13,6 +11,7 @@ from index_trend import analyze_index_trend
 from screener_common import clean_json_value, get_tw_stock_name, safe_float, safe_int
 from screener_config import REPORT_DIR, REPORT_JSON_VERSION
 from sector_weekly import SECTOR_WEEKLY_MA_LIST
+from scripts import jsonio
 from scripts.output_guard import finite, require, retain_count, unique_keys
 
 
@@ -1050,39 +1049,7 @@ def _json_default(value):
 
 
 def write_json_atomic(path, payload):
-    """寫到同目錄暫存檔後 os.replace，避免網站讀到寫到一半的檔案。"""
-    directory = os.path.dirname(path) or "."
-
-    os.makedirs(directory, exist_ok=True)
-
-    file_descriptor, tmp_path = tempfile.mkstemp(
-        prefix=".tmp-",
-        suffix=".json",
-        dir=directory
-    )
-
-    try:
-        with os.fdopen(
-            file_descriptor,
-            "w",
-            encoding="utf-8"
-        ) as file:
-            json.dump(
-                clean_json_value(payload),
-                file,
-                ensure_ascii=False,
-                allow_nan=False,
-                separators=(",", ":"),
-                default=_json_default
-            )
-
-        os.replace(tmp_path, path)
-
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-
+    jsonio.write_json_atomic(path, clean_json_value(payload), compact=True, default=_json_default)
     return path
 
 
@@ -1180,8 +1147,7 @@ def write_report_json(
 
     previous = None
     if os.path.exists(path):
-        with open(path, encoding="utf-8") as file:
-            previous = json.load(file)
+        previous = jsonio.read_json(path)
     validate_report(payload, previous)
     write_json_atomic(path, payload)
 
