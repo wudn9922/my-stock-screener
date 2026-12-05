@@ -22,6 +22,7 @@ import sys
 import time
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -189,7 +190,7 @@ def main(argv=None):
         p = pd.read_pickle(a.prices)
         close, volume = p["close"], p["volume"]
     else:
-        syms = json.load(open(a.universe_file)) if a.universe_file else site_universe()
+        syms = json.loads(Path(a.universe_file).read_text(encoding="utf-8")) if a.universe_file else site_universe()
         print(f"股票 {len(syms)} 檔，下載中⋯", flush=True)
         close, volume = download(syms)
         if a.save_prices:
