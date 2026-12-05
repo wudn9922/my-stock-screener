@@ -28,14 +28,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  upstream:
+    # A delayed daily cron skipped by the delivery guard published nothing new.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/upstream-publication.yml
   build-and-deploy:
     # workflow_run 只有在每日報告成功時才繼續
     outputs:
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}
       notify_summary: ${{ steps.collect_notification_outcomes.outputs.summary }}
+    needs: upstream
     if: >-
-      github.event_name != 'workflow_run'
-      || github.event.workflow_run.conclusion == 'success'
+      ${{ !cancelled() &&
+          ((github.event_name != 'workflow_run' && needs.upstream.result == 'skipped') ||
+           (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
     runs-on: ubuntu-latest
     # Yahoo budgets can add up to ~38 min (valuation 300 + 900, growth 600, TW annual 480 s) plus build and
     # deploy steps; 45 min could cancel the job before docs/atlas is replaced. The archive checkout and P/E river
@@ -314,7 +323,7 @@ jobs:
               stream.write('summary=' + json.dumps(failed, ensure_ascii=False) + '\n')
           PY
   notify-system-failure:
-    needs: ["build-and-deploy"]
+    needs: ["upstream", "build-and-deploy"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs['build-and-deploy'].outputs.notify_partial == 'true') }}
     permissions:
       contents: read
