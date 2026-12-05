@@ -54,6 +54,7 @@ import { useDialogFocus } from '../ui/useDialogFocus';
 import { useChartFocus } from '../ui/useChartFocus';
 import { IconButton } from '../ui/IconButton';
 import { TimeframePicker } from '../ui/TimeframePicker';
+import { ChartDateJump } from '../ui/ChartDateJump';
 import { StockTabs, type StockView } from '../ui/StockTabs';
 import { StockVolatility } from '../ui/StockVolatility';
 import { MaRecommendation } from '../ui/MaRecommendation';
@@ -1620,6 +1621,8 @@ export function App({
         <TimeframePicker value={tf} available={availableTimeframes}
           supported={providers[providerId].supportedTimeframes} onChange={selectTimeframe} />
         <span className="toolbar-divider" aria-hidden="true" />
+        <ChartDateJump key={chartContext} enabled={!!currentSeries && !loading && !dataError}
+          onJump={date => engine.current?.jumpToDate(date) ?? { status: 'unavailable' }} />
         <button
           type="button"
           className="toolbar-button"

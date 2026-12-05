@@ -87,3 +87,38 @@ test('an unconfigured market chart has volume and the display-only default MA20,
   await expect(missing.getByText('暫無圖表資料')).toBeVisible();
   await expect(missing.getByRole('button', { name: '放大圖表', exact: true })).toBeDisabled();
 });
+
+test('stock chart jumps within loaded K lines, explains weekends and bounds, and does not fetch a new interval', async ({ page }) => {
+  // A Sunday prevents normal market polling while the date action is tested.
+  await page.clock.install({ time: new Date('2026-10-11T18:00:00Z') });
+  await mockSite(page);
+  const initialQuote = page.waitForResponse(response => new URL(response.url()).searchParams.get('quotes') === 'AAPL');
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await initialQuote;
+  const trigger = page.getByRole('button', { name: '跳到日期', exact: true });
+  await expect(trigger).toBeEnabled();
+  await expect(trigger).toBeInViewport();
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '跳到日期' });
+  const date = dialog.getByLabel('圖表日期');
+  await expect(date).toBeVisible();
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (/\/market-chart(?:\?|$)|\/kline-archive\//.test(request.url())) requests.push(request.url());
+  });
+  const go = dialog.getByRole('button', { name: '前往日期' });
+  await date.fill('2026-10-01');
+  await go.click();
+  await expect(dialog.getByRole('status')).toContainText('已定位至 2026-10-01');
+  await date.fill('2026-10-03');
+  await go.click();
+  await expect(dialog.getByRole('status')).toHaveText('2026-10-03 沒有已載入的 K 線，已定位至前一個可用日期 2026-10-02');
+  await date.fill('2099-01-01');
+  await go.click();
+  await expect(dialog.getByRole('status')).toContainText('日期超出已載入的 K 線範圍');
+  await dialog.getByRole('button', { name: '回圖表' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '週期 1D' })).toHaveAttribute('aria-pressed', 'true');
+  expect(requests).toEqual([]);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+});
