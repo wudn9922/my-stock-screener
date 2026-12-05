@@ -1,0 +1,215 @@
+/** Scope an account opt-in to a bounded, three-calendar-day digest of public events. */
+import { ACCOUNT_KEY_PATTERN } from '../_shared/accountKeys.ts';
+import { ATLAS_ORIGIN, ATLAS_PATH, WebPushError, type PushMessage } from './webPush.ts';
+
+const FILE = `${ATLAS_ORIGIN}/my-stock-screener/report/upcoming-events.json`;
+const MAX_REPORT_BYTES = 2_000_000;
+const DAY = 86_400_000;
+export const DIGEST_BATCH = 40;
+const MAX_EVENTS_PER_OWNER = 6000;
+const TAIWAN = /^\d{4,6}[A-Z]?\.TW(?:O)?$/;
+const US_EQUITY = /^[A-Z][A-Z0-9.-]{0,19}$/;
+const NON_EQUITY_PAIR = /-(?:USD|USDT|USDC|EUR|JPY|TWD|BTC|ETH)$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const LABELS = {
+  earnings: '財報', 'stock-dividend': '除權', 'cash-dividend': '除息',
+  notice: '注意股', 'disposal-start': '處置開始',
+} as const;
+type Kind = keyof typeof LABELS;
+type Market = 'TW' | 'US';
+export type Channel = 'web' | 'line';
+export type Result = 'accepted' | 'partial' | 'no-target' | 'unknown' | 'failed' | 'retryable' | 'cancelled';
+type DeliveryStatus = Result | 'reserved' | 'sending';
+type Row = Record<string, unknown>;
+export type DigestEvent = { market: Market; symbol: string; kind: Kind; date: string; key: string };
+export type Delivery = { id: string; channel: Channel; body: string; status: DeliveryStatus; attempts: number };
+export type DigestDeps = {
+  now: () => number;
+  due: (day: string) => Promise<string[]>;
+  expire: () => Promise<void>;
+  allowed: (owner: string) => Promise<boolean>;
+  owned: (owner: string) => Promise<{ holdings: unknown[]; watchlists: unknown[] }>;
+  canSend: (owner: string, channel: Channel) => Promise<boolean>;
+  receipts: (owner: string, events: string[]) => Promise<{ channel: Channel; event_key: string }[]>;
+  deliveries: (owner: string, day: string) => Promise<Delivery[]>;
+  reserve: (owner: string, day: string, channel: Channel, keys: string[], body: string) => Promise<string | null>;
+  claim: (owner: string, id: string) => Promise<number | null>;
+  finish: (owner: string, id: string, attempt: number, status: Result, at: number) => Promise<void>;
+  markScanned: (owner: string, day: string) => Promise<void>;
+  report: () => Promise<unknown>;
+  send: (owner: string, channel: Channel, id: string, message: PushMessage) => Promise<Result>;
+};
+
+const taipei = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const obj = (value: unknown): Row | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Row : null;
+const signedDate = (s: unknown): s is string => {
+  if (typeof s !== 'string' || !DATE.test(s)) return false;
+  const t = Date.parse(s);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === s;
+};
+const marketDatePlus = (iso: string, days: number) => new Date(Date.parse(iso) + days * DAY).toISOString().slice(0, 10);
+const marketOf = (s: unknown): Market | null => {
+  if (typeof s !== 'string') return null;
+  if (TAIWAN.test(s)) return 'TW';
+  return US_EQUITY.test(s) && !/\.TW(?:O)?$/.test(s) && !NON_EQUITY_PAIR.test(s) ? 'US' : null;
+};
+const symbolKey = (s: string, market: Market) => `${market}/${s}`;
+
+export async function requireDigestTrigger(presented: string | null, secret: string | undefined) {
+  if (!secret || secret.length < 32 || !presented || presented.length > 512)
+    throw new WebPushError(401, 'Unauthorized', 'unauthorized');
+  const encoder = new TextEncoder();
+  const [a, b] = await Promise.all([presented, secret].map(value => crypto.subtle.digest('SHA-256', encoder.encode(value))));
+  const lhs = new Uint8Array(a), rhs = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < lhs.length; i++) diff |= lhs[i] ^ rhs[i];
+  if (diff) throw new WebPushError(401, 'Unauthorized', 'unauthorized');
+}
+
+export async function fetchDigestReport(fetcher: typeof fetch) {
+  const response = await fetcher(FILE, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12000) });
+  if (!response.ok || !response.body) throw new WebPushError(503, '事件資料暫無法讀取。', 'event_source');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '', size = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.length;
+      if (size > MAX_REPORT_BYTES) throw new Error('size');
+      text += decoder.decode(part.value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode());
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    throw new WebPushError(503, '事件資料格式不一致。', 'event_source');
+  } finally { reader.releaseLock(); }
+}
+
+export function digestEvents(raw: unknown, start: string, now: number): DigestEvent[] {
+  const doc = obj(raw), rows = doc?.events;
+  const generated = typeof doc?.generatedAt === 'string' ? Date.parse(doc.generatedAt) : NaN;
+  if (doc?.version !== 1 || !Array.isArray(rows) || rows.length > 30_000
+      || !Number.isFinite(generated) || now - generated > 4 * DAY || generated - now > 300_000)
+    throw new WebPushError(503, '事件資料尚未更新。', 'event_source');
+  const end = marketDatePlus(start, 2), found = new Map<string, DigestEvent>();
+  for (const value of rows) {
+    const row = obj(value);
+    if (!row || typeof row.kind !== 'string' || !Object.hasOwn(LABELS, row.kind)) continue;
+    const { market, symbol, date } = row;
+    if ((market !== 'TW' && market !== 'US') || typeof symbol !== 'string' || marketOf(symbol) !== market
+        || !signedDate(date) || date < start || date > end) continue;
+    const kind = row.kind as Kind;
+    const key = `${symbolKey(symbol, market)}/${kind}/${date}`;
+    found.set(key, { market, symbol, kind, date, key });
+  }
+  return [...found.values()].sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key));
+}
+
+export function ownedKeys(owner: string, holdings: unknown[], watchlists: unknown[], today: string) {
+  const keys = new Set<string>();
+  const include = (market: unknown, value: unknown) => {
+    if ((market === 'TW' || market === 'US') && typeof value === 'string' && marketOf(value) === market)
+      keys.add(symbolKey(value, market));
+  };
+  for (const value of holdings) {
+    const row = obj(value);
+    if (row?.line_user_id === owner && (typeof row.quantity === 'number' || typeof row.quantity === 'string')
+        && Number.isFinite(Number(row.quantity)) && Number(row.quantity) > 0) include(row.market, row.symbol);
+  }
+  for (const value of watchlists) {
+    const row = obj(value), list = obj(row?.definition), cloud = obj(list?.cloud);
+    if (row?.line_user_id !== owner || !list || (cloud && cloud.userId !== owner)) continue;
+    if (list.kind === 'manual' && Array.isArray(list.symbols) && list.symbols.length <= 500) {
+      for (const symbol of list.symbols) include(list.market, symbol);
+    } else if (list.kind === 'rules') {
+      const history = Array.isArray(list.history) && list.history.length <= 90 ? list.history : [];
+      const snapshots = [...history, list.lastViewed].map(obj).filter(snapshot =>
+        signedDate(snapshot?.date) && snapshot.date <= today && Array.isArray(snapshot.members) && snapshot.members.length <= 15_000);
+      const latest = snapshots.sort((a, b) => String(b!.date).localeCompare(String(a!.date)))[0];
+      if (latest) for (const member of latest.members as unknown[]) include(list.market, obj(member)?.symbol);
+    }
+  }
+  return keys;
+}
+
+export function digestBody(events: DigestEvent[]) {
+  let body = '';
+  for (const [i, event] of events.entries()) {
+    const item = `${event.date.slice(5)} ${event.symbol} ${LABELS[event.kind]}`;
+    const line = body ? body + '\n' + item : item;
+    const rest = `\n另有 ${events.length - i} 則，請開啟 Atlas 查看。`;
+    if (line.length > 364) return body + rest;
+    body = line;
+  }
+  return body;
+}
+const channels: Channel[] = ['web', 'line'];
+const title = 'Atlas 持股／觀察清單事件';
+const url = `${ATLAS_ORIGIN}${ATLAS_PATH}?page=watchlist`;
+
+export async function runEventDigest(deps: DigestDeps) {
+  const now = deps.now();
+  const clock = Object.fromEntries(taipei.formatToParts(now).map(p => [p.type, p.value]));
+  const day = `${clock.year}-${clock.month}-${clock.day}`;
+  const result = { scanned: 0, accepted: 0, partial: 0, unavailable: 0, deferred: 0 };
+  if (clock.hour !== '20' || Number(clock.minute) < 5) return result;
+  const owners = await deps.due(day);
+  if (owners.length > DIGEST_BATCH || owners.some(owner => !ACCOUNT_KEY_PATTERN.test(owner))
+      || new Set(owners).size !== owners.length) throw new WebPushError(503, '事件通知服務暫時無法使用。', 'event_state');
+  if (clock.minute === '05') await deps.expire();
+  if (!owners.length) return result;
+  const events = digestEvents(await deps.report(), day, now);
+  const deliver = async (owner: string, delivery: Delivery) => {
+    const attempt = await deps.claim(owner, delivery.id);
+    if (attempt === null) return;
+    let status: Result = 'unknown';
+    try {
+      if (!(await deps.allowed(owner))) status = 'cancelled';
+      else status = await deps.send(owner, delivery.channel, delivery.id, { title, body: delivery.body, url, tag: `atlas-events-${day}` });
+    } catch { if (delivery.channel === 'line') status = 'retryable'; }
+    if (status === 'retryable' && (delivery.channel !== 'line' || attempt >= 2)) status = 'unknown';
+    await deps.finish(owner, delivery.id, attempt, status, deps.now());
+    if (status === 'accepted') result.accepted++;
+    else if (status === 'partial') result.partial++;
+    else if (status === 'retryable') result.deferred++;
+    else if (status !== 'cancelled' && status !== 'no-target') result.unavailable++;
+  };
+  const runOwner = async (owner: string) => {
+    try {
+      if (await deps.allowed(owner)) {
+        const existing = await deps.deliveries(owner, day);
+        let candidates: DigestEvent[] = [];
+        if (events.length && channels.some(channel => !existing.some(row => row.channel === channel))) {
+          const mine = await deps.owned(owner);
+          const keys = ownedKeys(owner, mine.holdings, mine.watchlists, day);
+          candidates = events.filter(event => keys.has(symbolKey(event.symbol, event.market)));
+        }
+        const receipts = candidates.length ? await deps.receipts(owner, candidates.map(event => event.key)) : [];
+        const results = await Promise.allSettled(channels.map(async channel => {
+          const prior = existing.find(row => row.channel === channel);
+          if (prior) {
+            if (['reserved', 'retryable', 'sending'].includes(prior.status)) await deliver(owner, prior);
+            return;
+          }
+          const used = new Set(receipts.filter(r => r.channel === channel).map(r => r.event_key));
+          const unseen = candidates.filter(event => !used.has(event.key));
+          if (!unseen.length || !(await deps.canSend(owner, channel))) return;
+          const body = digestBody(unseen);
+          // Message points at the entire event card even when the transport truncation budget summarizes the tail.
+          if (unseen.length > MAX_EVENTS_PER_OWNER) throw new Error('event limit');
+          const keys = unseen.map(event => event.key);
+          const id = await deps.reserve(owner, day, channel, keys, body);
+          if (id) await deliver(owner, { id, channel, body, attempts: 0, status: 'reserved' });
+        }));
+        result.unavailable += results.filter(item => item.status === 'rejected').length;
+      }
+      await deps.markScanned(owner, day);
+      result.scanned++;
+    } catch { result.unavailable++; }
+  };
+  for (let i = 0; i < owners.length; i += 8) await Promise.all(owners.slice(i, i + 8).map(runOwner));
+  return result;
+}
