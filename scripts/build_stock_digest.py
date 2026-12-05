@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
 
+from artifact_outcomes import utc_timestamp
 from research_io import semantic
 from market_sessions import read_policy, verified_closures
 import os
@@ -262,19 +263,72 @@ def publish_pair(outputs):
             temp.unlink(missing_ok=True)
 
 
-def run(report, today, dry_run=False, state_path=None):
+def validated_stamp(digest):
+    """Keep a prior artifact only if its public stock-digest shape is readable."""
+    if type(digest["version"]) is not int or digest["version"] != 1:
+        raise ValueError("Unsupported digest")
+    stamp = digest["generatedAt"]
+    if utc_timestamp(stamp) > datetime.now(timezone.utc):
+        raise ValueError("Invalid digest timestamp")
+    for symbol, rows in digest["stocks"].items():
+        if not SYMBOL.fullmatch(symbol) or not isinstance(rows, list):
+            raise ValueError("Invalid digest rows")
+        for row in rows:
+            kind = row["kind"]
+            if not day(row["date"]):
+                raise ValueError("Invalid digest date")
+            if kind == "sec-restatement":
+                valid = day(row["period"]) is not None
+            elif kind in ("gross-margin", "operating-margin"):
+                valid = (re.fullmatch(r"\d{4}Q[1-4]", row["period"])
+                         and number(row["before"]) is not None and number(row["after"]) is not None)
+            else:
+                valid = kind in ("foreign-reversal", "trust-reversal") and row["direction"] in ("buy", "sell")
+            if not valid:
+                raise ValueError("Invalid digest observation")
+    return stamp
+
+
+def recorded(status, stamp, reason=None):
+    return dict(version=1, status=status, checkedAt=datetime.now(timezone.utc).isoformat(),
+                artifactGeneratedAt=stamp, reason=reason)
+
+
+def failed(stamp, reason):
+    if stamp is not None:
+        print("::warning::Stock digest rebuild failed; last valid digest retained")
+        return recorded("kept", stamp, reason)
+    print("::warning::Stock digest rebuild refused; no verified prior digest")
+    return recorded("refused", None, reason)
+
+
+def optional_bytes(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def run_with_outcome(report, today, dry_run=False, state_path=None):
     output = report / "stock-digest.json"
     state_path = state_path or report.parent.parent / STATE_PATH
+    prior_stamp = None
     try:
-        previous = read(output) if output.exists() else {}
-        state = read(state_path) if state_path.exists() else {
+        old = optional_bytes(output)
+        previous = json.loads(old) if old is not None else {}
+        if old is not None:
+            prior_stamp = validated_stamp(previous)
+        old_state = optional_bytes(state_path)
+        state = json.loads(old_state) if old_state is not None else {
             "version": 1, "latestQuarters": previous.get("latestQuarters", {}),
             "undatedRestatements": previous.get("undatedRestatements", {}),
         }
         result, new_state = build(report, today, previous, state)
-        if set(previous) == set(result) and semantic(previous) == semantic(result):
+        unchanged = set(previous) == set(result) and semantic(previous) == semantic(result)
+        if unchanged:
             result["generatedAt"] = previous["generatedAt"]
-        public_bytes, state_bytes = serialized(result), serialized(new_state)
+        stamp = validated_stamp(result)
+        public_bytes, state_bytes = old if unchanged else serialized(result), serialized(new_state)
         counts = Counter(kind for rows in result["stocks"].values() for kind in {r["kind"] for r in rows})
         for kind in ("sec-restatement", "gross-margin", "operating-margin", "foreign-reversal", "trust-reversal"):
             counts.setdefault(kind, 0)
@@ -282,12 +336,22 @@ def run(report, today, dry_run=False, state_path=None):
         print("Digest bytes:", json.dumps({"stock-digest.json": len(public_bytes), "stock-digest-state.json": len(state_bytes)}))
         if not state.get("latestQuarters"):
             print("First run: baseline quarter periods, no unproven new-quarter alerts.")
-        if not dry_run:
-            publish_pair([(output, public_bytes), (state_path, state_bytes)])
-        return True
     except (OSError, ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError):
-        print("::warning::Stock digest unavailable; previous output retained")
-        return False
+        return failed(prior_stamp, "invalid-input")
+    if not dry_run:
+        try:
+            publish_pair([(output, public_bytes), (state_path, state_bytes)])
+        except OSError:
+            # No success receipt if rollback cannot be verified. The workflow
+            # must never publish a possibly mismatched output / state pair.
+            if optional_bytes(output) != old or optional_bytes(state_path) != old_state:
+                raise RuntimeError("Stock digest rollback unverified") from None
+            return failed(prior_stamp, "write-failed")
+    return recorded("unchanged" if public_bytes == old else "updated", stamp)
+
+
+def run(report, today, dry_run=False, state_path=None):
+    return run_with_outcome(report, today, dry_run, state_path)["status"] in ("updated", "unchanged")
 
 
 if __name__ == "__main__":
@@ -296,7 +360,15 @@ if __name__ == "__main__":
     parser.add_argument("--state-path", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--strict", action="store_true", help="Fail only offline verification on invalid input")
+    parser.add_argument("--outcome", type=Path, help="A local receipt, consumed by this run's data inventory")
     args = parser.parse_args()
-    ok = run(args.report_dir, datetime.now(ZoneInfo("Asia/Taipei")).date(), args.dry_run, args.state_path)
-    if args.strict and not ok:
+    if args.outcome and args.dry_run:
+        parser.error("--outcome requires a real local build")
+    # Never re-use an earlier receipt even if a caller points at the same path.
+    if args.outcome:
+        args.outcome.unlink(missing_ok=True)
+    outcome = run_with_outcome(args.report_dir, datetime.now(ZoneInfo("Asia/Taipei")).date(), args.dry_run, args.state_path)
+    if args.outcome:
+        publish_pair([(args.outcome, serialized(outcome))])
+    if args.strict and outcome["status"] not in ("updated", "unchanged"):
         raise SystemExit(1)

@@ -1,12 +1,17 @@
 import json
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build_stock_digest as digest
+from artifact_outcomes import read_digest_outcome
 from research_store import MarketStore
 
 TODAY = date(2026, 11, 28)
@@ -85,7 +90,8 @@ class DigestTests(unittest.TestCase):
                 "version": 1, "storage": store.save(), "sources": {"TW": {"dates": SESSIONS}}
             }))
             state_path = report / "private/state.json"
-            self.assertTrue(digest.run(report, TODAY, state_path=state_path))
+            initial = digest.run_with_outcome(report, TODAY, state_path=state_path)
+            self.assertEqual(initial["status"], "updated")
             output = report / "stock-digest.json"
             old = output.read_bytes()
             doc = json.loads(old)
@@ -99,10 +105,105 @@ class DigestTests(unittest.TestCase):
             self.assertTrue(digest.run(report, TODAY, dry_run=True, state_path=state_path))
             self.assertEqual(output.read_bytes(), old)
             self.assertEqual(state_path.read_bytes(), state_before)
+            # Formatting-only changes do not regenerate the public artifact.
+            old = json.dumps(doc, indent=2).encode()
+            output.write_bytes(old)
+            unchanged = digest.run_with_outcome(report, TODAY, state_path=state_path)
+            self.assertEqual(output.read_bytes(), old)
+            self.assertEqual(unchanged["status"], "unchanged")
+            self.assertEqual(unchanged["artifactGeneratedAt"], doc["generatedAt"])
             file.write_text("{")
-            self.assertFalse(digest.run(report, TODAY, state_path=state_path))
+            kept = digest.run_with_outcome(report, TODAY, state_path=state_path)
+            self.assertEqual((kept["status"], kept["artifactGeneratedAt"], kept["reason"]),
+                             ("kept", doc["generatedAt"], "invalid-input"))
             self.assertEqual(output.read_bytes(), old)
             self.assertEqual(state_path.read_bytes(), state_before)
+
+    def test_invalid_previous_file_is_not_reported_as_last_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            output = report / "stock-digest.json"
+            for contents in [None, "{", json.dumps({
+                "version": 1, "generatedAt": "2026-11-28T00:00:00Z", "stocks": {"AAPL": [
+                    {"kind": "gross-margin", "date": "2026-11-28", "period": "2026Q3"},
+                ]},
+            })]:
+                with self.subTest(contents=contents):
+                    if contents is not None:
+                        output.write_text(contents)
+                    outcome = digest.run_with_outcome(report, TODAY, state_path=report / "state.json")
+                    self.assertEqual((outcome["status"], outcome["artifactGeneratedAt"], outcome["reason"]),
+                                     ("refused", None, "invalid-input"))
+                    self.assertEqual(digest.optional_bytes(output), contents.encode() if contents else None)
+
+    def test_write_failure_requires_verified_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            output = report / "stock-digest.json"
+            state = report / "private.json"
+            stamp = "2026-11-28T00:00:00Z"
+            old = digest.serialized({"version": 1, "generatedAt": stamp, "stocks": {}})
+            output.write_bytes(old)
+            candidate = {"version": 1, "generatedAt": stamp,
+                         "stocks": {"AAPL": [{"kind": "sec-restatement", "date": "2026-11-28", "period": "2025-12-31"}]}}
+            with patch.object(digest, "build", return_value=(candidate, {"version": 1})):
+                with patch.object(digest, "publish_pair", side_effect=OSError("no files changed")):
+                    kept = digest.run_with_outcome(report, TODAY, state_path=state)
+                    self.assertEqual((kept["status"], kept["reason"]), ("kept", "write-failed"))
+                    self.assertEqual(output.read_bytes(), old)
+
+                def partially_written(_outputs):
+                    output.write_bytes(b"partial")
+                    raise OSError("cannot restore")
+
+                with patch.object(digest, "publish_pair", side_effect=partially_written):
+                    with self.assertRaisesRegex(RuntimeError, "rollback unverified"):
+                        digest.run_with_outcome(report, TODAY, state_path=state)
+
+    def test_outcome_receipt_is_current_allowlisted_and_excludes_arbitrary_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "outcome.json"
+            now = datetime(2026, 12, 5, 1, 0, tzinfo=timezone.utc)
+            self.assertIsNone(read_digest_outcome(path, now))
+            path.write_text("malformed")
+            self.assertIsNone(read_digest_outcome(path, now))
+            receipt = {"version": 1, "status": "kept", "checkedAt": now.isoformat(),
+                       "artifactGeneratedAt": "2026-11-28T00:00:00Z", "reason": "invalid-input"}
+            path.write_text(json.dumps({**receipt, "raw": "arbitrary internal detail"}))
+            self.assertEqual(read_digest_outcome(path, now), {k: v for k, v in receipt.items() if k != "version"})
+            self.assertIsNone(read_digest_outcome(path, now + timedelta(minutes=16)))
+            for override in [
+                {"reason": "arbitrary"}, {"status": "unknown"}, {"artifactGeneratedAt": None},
+                {"status": "refused"}, {"status": "updated"}, {"version": True},
+                {"checkedAt": "2026-12-05T02:00:00+00:00"},
+            ]:
+                path.write_text(json.dumps({**receipt, **override}))
+                self.assertIsNone(read_digest_outcome(path, now), override)
+
+    def test_workflow_reads_current_receipt_after_build_and_guards_publication(self):
+        path = digest.ROOT / ".github/workflows/data-status.yml"
+        steps = yaml.safe_load(path.read_text())["jobs"]["build"]["steps"]
+        ids = {step["id"]: index for index, step in enumerate(steps) if "id" in step}
+        self.assertLess(ids["stock_digest"], ids["status"])
+        self.assertEqual(steps[ids["stock_digest"]]["run"],
+                         'python scripts/build_stock_digest.py --outcome "$RUNNER_TEMP/stock-digest-outcome.json"')
+        self.assertIn('--stock-digest-outcome "$RUNNER_TEMP/stock-digest-outcome.json"',
+                      steps[ids["status"]]["run"])
+        self.assertIn("steps.stock_digest.outcome == 'success'", steps[ids["publish_status"]]["if"])
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            receipt = report / "receipt.json"
+            receipt.write_text('{"status":"updated"}')  # An old result cannot pass through.
+            args = [sys.executable, str(digest.ROOT / "scripts/build_stock_digest.py"),
+                    "--report-dir", str(report), "--state-path", str(report / "state.json"),
+                    "--outcome", str(receipt)]
+            dry_run = subprocess.run([*args, "--dry-run"], capture_output=True, text=True)
+            self.assertNotEqual(dry_run.returncode, 0)
+            self.assertEqual(json.loads(receipt.read_text()), {"status": "updated"})
+            result = subprocess.run(args, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(read_digest_outcome(receipt, datetime.now(timezone.utc))["status"], "refused")
+            self.assertFalse((report / "stock-digest.json").exists())
 
     def test_flow_five_sessions_inclusive_and_financial_thirty_days(self):
         calendar = ["2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25",

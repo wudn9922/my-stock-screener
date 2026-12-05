@@ -82,6 +82,10 @@ jobs:
           path: .cache/kline-archive
           fetch-depth: 1
           persist-credentials: false
+      - name: Build public stock digest from restored financial and research snapshots
+        id: stock_digest
+        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        run: python scripts/build_stock_digest.py --outcome "$RUNNER_TEMP/stock-digest-outcome.json"
       - name: Build read-only data inventory
         id: status
         # An archive checkout failure is reported as unavailable, not a reason
@@ -89,7 +93,7 @@ jobs:
         if: always() && !cancelled() && steps.inputs.outcome == 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -u scripts/build_data_status.py --archive-dir .cache/kline-archive
+        run: python -u scripts/build_data_status.py --archive-dir .cache/kline-archive --stock-digest-outcome "$RUNNER_TEMP/stock-digest-outcome.json"
       - name: Calculate public signal outcomes
         if: always() && !cancelled() && steps.signal_capture.outcome == 'success' && steps.signal_archive.outcome == 'success'
         run: python scripts/build_signal_outcomes.py --outcomes-only
@@ -99,14 +103,11 @@ jobs:
       - name: Build public upcoming events and earnings moves (offline)
         if: always() && !cancelled() && steps.signal_archive.outcome == 'success'
         run: python scripts/build_upcoming_events.py
-      - name: Build public stock digest from restored financial and research snapshots
-        if: always() && !cancelled() && steps.inputs.outcome == 'success'
-        run: python scripts/build_stock_digest.py || echo '::warning::Stock digest process failed; previous output retained'
       - name: Publish only status-owned outputs
         id: publish_status
         # The existing publisher rebases ONLY this owner's delta onto each fresh
         # generated tip and retries non-force pushes; other owners are preserved.
-        if: always() && !cancelled() && steps.inputs.outcome == 'success' && steps.status.outcome == 'success'
+        if: always() && !cancelled() && steps.inputs.outcome == 'success' && steps.stock_digest.outcome == 'success' && steps.status.outcome == 'success'
         run: python scripts/generated_branch.py publish status
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
         if: needs.delivery-slot.outputs.slot != '' && steps.publish_status.outcome == 'success'

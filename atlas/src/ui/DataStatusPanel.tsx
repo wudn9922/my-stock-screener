@@ -68,6 +68,26 @@ function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
   );
 }
 
+const digestOutcomeLabels = {
+  updated: "已更新",
+  unchanged: "驗證通過，內容未變",
+  kept: "本次更新失敗，保留上次有效資料",
+  refused: "本次拒絕發布，未確認有可用的舊資料",
+} as const;
+
+function DigestOutcome({ outcome }: { outcome: NonNullable<DataStatus["artifactOutcomes"]>["stockDigest"] }) {
+  return (
+    <section className="console-card" aria-label="個股摘要產出結果">
+      <h3>個股摘要產出結果</h3>
+      {!outcome ? <p>無法確認本次產出結果。</p> : <>
+        <p><b>{digestOutcomeLabels[outcome.status]}</b> · 本次檢查 {taipei(outcome.checkedAt)}（台灣時間）</p>
+        {outcome.artifactGeneratedAt && <p>可用資料產出於 {taipei(outcome.artifactGeneratedAt)}（台灣時間）</p>}
+        {outcome.reason && <p>原因：{outcome.reason === "invalid-input" ? "資料或上游輸入未通過檢查" : "寫入失敗"}</p>}
+      </>}
+    </section>
+  );
+}
+
 export function DataStatusPanel() {
   const [state, setState] = useState<DataStatusResult>();
   const [attempt, setAttempt] = useState(0);
@@ -92,13 +112,14 @@ export function DataStatusPanel() {
   const { data } = state;
   const counts = statusSummary(data.sources);
   const allOk = counts.ok === data.sources.length;
+  const digestWarning = data.artifactOutcomes && !["updated", "unchanged"].includes(data.artifactOutcomes.stockDigest?.status ?? "");
   const archiveWarning = Object.values(data.archiveHealth?.metrics ?? {}).some(metric => metric.state === "warning");
   return (
     <section className="data-status-panel" aria-label="資料狀態">
       <div className="console-card data-status-summary" role="status">
         <h2>
           {allOk
-            ? (archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
+            ? (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
               ? "新鮮度全部正常" : "全部正常")
             : `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </h2>
@@ -116,6 +137,7 @@ export function DataStatusPanel() {
       </div>
       {data.archiveHealth && <ArchiveHealthSection snapshot={data.archiveHealth} />}
       <HeldInputs holds={data.heldInputs} />
+      {data.artifactOutcomes && <DigestOutcome outcome={data.artifactOutcomes.stockDigest} />}
       {groupDataStatus(data.sources)
         .filter((group) => group.sources.length)
         .map((group) => (

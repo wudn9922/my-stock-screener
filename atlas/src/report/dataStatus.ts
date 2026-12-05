@@ -91,10 +91,23 @@ export function formatWorkflowInterval(minutes: number) {
     .filter(Boolean).join(" ");
 }
 
+const digestOutcome = z.object({
+  status: z.enum(["updated", "unchanged", "kept", "refused"]),
+  checkedAt: timestamp,
+  artifactGeneratedAt: timestamp.nullable(),
+  reason: z.enum(["invalid-input", "write-failed"]).nullable(),
+}).refine(({ status, checkedAt, artifactGeneratedAt, reason }) =>
+  (status === "refused"
+    ? artifactGeneratedAt === null
+    : artifactGeneratedAt !== null && Date.parse(artifactGeneratedAt) <= Date.parse(checkedAt)) &&
+  ((status === "kept" || status === "refused") === (reason !== null)),
+);
+
 const schema = z.object({
   version: z.literal(1),
   generatedAt: timestamp,
   archiveHealth: archiveHealthSchema.optional().catch(undefined),
+  artifactOutcomes: z.object({ stockDigest: digestOutcome.nullable().catch(null) }).optional().catch(undefined),
   sources: z
     .array(
       z.object({
