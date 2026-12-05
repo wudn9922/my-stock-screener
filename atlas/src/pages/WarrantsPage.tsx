@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { usePageActive } from '../app/pageActivity';
 import type { PageProps } from './pageProps';
 import { SymbolSearch } from '../ui/SymbolSearch';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, underlyingPattern, warrantDate, WARRANT_BATCH, type WarrantQuote } from '../report/warrants';
+import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, underlyingPattern, warrantDate, warrantExpiryText, WARRANT_BATCH, type WarrantQuote } from '../report/warrants';
 import { useWarrantQuotes, WARRANT_AUTO_REFRESH_MAX } from './useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt, type WarrantListResult } from './warrantListState';
 import './warrants.css';
@@ -102,6 +102,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
           const q = quotes[row.symbol];
           const book = q?.status === 'available' ? q : undefined;
           const spread = spreadPercent(q);
+          const expiry = warrantExpiryText(row.expiryDate, today);
           return <article className="card warrant-row" key={row.symbol} aria-label={row.symbol}>
             <header><b>{row.code} {row.name}</b><span>{row.type === 'call' ? '認購' : '認售'} · {row.market === 'TWSE' ? '上市' : '上櫃'}</span></header>
             {!guest && <dl className="warrant-book">
@@ -110,7 +111,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
             </dl>}
             <dl className="warrant-details">
               <div><dt>履約價</dt><dd>{amount(row.strikePrice)}</dd></div><div><dt>行使比例</dt><dd>{amount(row.exerciseRatio)}</dd></div>
-              <div><dt>到期日</dt><dd>{row.expiryDate}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}</dd></div>
+              <div><dt>到期日</dt><dd>{row.expiryDate}{expiry && <span className="muted"> · {expiry}</span>}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}</dd></div>
               <div><dt>發行商</dt><dd>{row.issuer ?? '—'}</dd></div>{!guest && <div><dt>買量／賣量</dt><dd>{amount(book?.bidSize)}／{amount(book?.askSize)}</dd></div>}
             </dl>
             <p className="muted">{guest ? '買賣報價需登入' : q ? <>{statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : '尚未取得報價'}</p>

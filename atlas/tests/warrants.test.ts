@@ -1,8 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, warrantDate, warrantExpiryText, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
 const quote = (bid: number | null, ask: number | null, status: WarrantQuote['status'] = 'available'): WarrantQuote => ({ status, bid, ask, quoteTime: 1, bidSize: 1, askSize: 1 });
+describe('warrant expiry labels', () => {
+  it('uses Taipei midnight rather than the UTC calendar or elapsed hours', () => {
+    const expiry = '2027-01-01';
+    expect(warrantExpiryText(expiry, warrantDate(Date.parse('2026-12-31T15:59:59.999Z')))).toBe('剩 1 天');
+    expect(warrantExpiryText(expiry, warrantDate(Date.parse('2026-12-31T16:00:00.000Z')))).toBe('今日到期');
+    expect(warrantExpiryText(expiry, warrantDate(Date.parse('2027-01-01T15:59:59.999Z')))).toBe('今日到期');
+    expect(warrantExpiryText(expiry, warrantDate(Date.parse('2027-01-01T16:00:00.000Z')))).toBeNull();
+  });
+  it('counts calendar dates across a leap day and ignores invalid input', () => {
+    expect(warrantExpiryText('2028-03-01', '2028-02-28')).toBe('剩 2 天');
+    expect(warrantExpiryText('2026-02-29', '2026-02-28')).toBeNull();
+    expect(warrantExpiryText('2026-3-01', '2026-02-28')).toBeNull();
+    expect(warrantExpiryText('2026-03-01', '')).toBeNull();
+  });
+});
+
 describe('warrant report and spread', () => {
   it('validates official per-underlying files and preserves leading zeros', () => {
     const file = { version: 1, underlying: '2330.TW', asOf: { TWSE: '2026-11-26', TPEx: '2026-11-26' }, warrants: [row('066186')] };
