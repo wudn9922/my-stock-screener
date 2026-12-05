@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -271,10 +272,12 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
         if source.counts_field:
             counts = select(document, source.counts_field)
             if source.id == "extended-quotes":
+                hours = document.get("maxUnattemptedHours", 48)  # documents before the field: 48 h
                 if (document.get("version") != 1 or not isinstance(counts, dict)
-                        or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))):
+                        or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))
+                        or type(hours) not in (int, float) or not 0 < hours <= 24 * 30):
                     raise ValueError("延長盤快照涵蓋率無效")
-                result["reason"] += "落後指關注名單股票任一延長時段逾 48 小時未嘗試擷取，不是最後成交的時間。"
+                result["reason"] += f"落後指關注名單股票任一延長時段逾 {hours:g} 小時未嘗試擷取，不是最後成交的時間。"
                 if document.get("rosterValidated") is not True:
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}
@@ -329,7 +332,8 @@ def valid_success_times(runs, now):
         if run.get("status") == "completed" and run.get("conclusion") == "success":
             value = datetime.fromisoformat(public_run_time(run.get("updated_at")) or "")
             if value > now:
-                raise ValueError("Actions success timestamp is in the future")
+                # The run finished after the report cutoff (including --now replays).
+                continue
             yield value
 
 
@@ -361,7 +365,7 @@ def workflow_status(repository, token, request=github_json, now=None):
             else:
                 row["reason"] = "沒有執行紀錄"
             listed = True
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
             # Never serialize request URLs/headers or secrets in public reports.
             row["reason"] = f"無法取得執行紀錄（{type(exc).__name__}）"
         if filename in workflow_cadence.SCHEDULES:
@@ -377,6 +381,9 @@ def workflow_status(repository, token, request=github_json, now=None):
                         success = max(valid_success_times(successes, now), default=None)
                         if successes and success is None:
                             raise ValueError("Missing successful run metadata")
+                except HTTPException as exc:
+                    row["reason"] = f"無法取得最近成功紀錄（{type(exc).__name__}）"
+                    available = False
                 except (OSError, ValueError, KeyError, TypeError):
                     available = False
             try:
