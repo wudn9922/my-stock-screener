@@ -402,6 +402,15 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual([e["symbol"] for e in rates_config.ETFS], ["TLT", "EDV", "GOVZ", "ZROZ", "TMF"])
         self.assertEqual({e["symbol"]: e["leverage"] for e in rates_config.ETFS}["TMF"], 3)
 
+    def test_expense_review_separately_verifies_fee_only(self):
+        funds = {etf["symbol"]: etf for etf in rates_config.ETFS}
+        self.assertEqual(funds["EDV"]["expenseRatio"], 0.05)
+        self.assertEqual(funds["TMF"]["expenseReview"]["netRatio"], 0.90)
+        self.assertTrue(all(not etf["verified"] for etf in funds.values()))
+        self.assertEqual(len({etf["expenseReview"]["source"] for etf in funds.values()}), 5)
+        bad = dict(funds["TMF"], expenseReview=dict(funds["TMF"]["expenseReview"], netRatio=9))
+        self.assertTrue(any("netRatio" in problem for problem in rates_config.validate_config([bad])))
+
     def test_validator_catches_problems(self):
         bad = dict(rates_config.ETFS[0], expenseRatio=2.5, effectiveDuration=70, staticAsOf="2026-13-01",
                    staticSource="http://example.com", verified=True, modelProxy="nope")
@@ -416,7 +425,7 @@ class ConfigTest(unittest.TestCase):
 
 RATES_KEYS = {"version", "generatedAt", "asOf", "sources", "missing", "tenors", "tenorYears", "curves", "policy",
               "spreads", "etfs", "notes"}
-ETF_KEYS = {"symbol", "name", "issuer", "index", "inception", "leverage", "expenseRatio", "expenseNote",
+ETF_KEYS = {"symbol", "name", "issuer", "index", "inception", "leverage", "expenseRatio", "expenseNote", "expenseReview",
             "effectiveDuration", "maturityRange", "holdings", "staticAsOf", "staticSource", "verified", "model"}
 SPREAD_KEYS = {"key", "long", "short", "valueBp", "chg1mBp", "inverted", "invertedDays", "lastInversion", "pct5y"}
 CORE = ["DGS3MO", "DGS10", "DGS20", "DGS30"]
