@@ -54,9 +54,16 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: universe-full.yml
+  upstream:
+    # A delayed daily cron skipped by the delivery guard published nothing new.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/upstream-publication.yml
   build:
-    needs: delivery-slot
-    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    needs: [delivery-slot, upstream]
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'workflow_run' || (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
     outputs:
       archive_payload: ${{ steps.archive_stage.outcome == 'success' }}
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}
@@ -349,7 +356,7 @@ jobs:
       - name: Merge archive correction events into the existing main journal
         run: python scripts/kline_archive_git.py journal --archive-dir .cache/kline-archive
   notify-system-failure:
-    needs: ["delivery-slot", "build", "archive"]
+    needs: ["delivery-slot", "upstream", "build", "archive"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs['build'].outputs.notify_partial == 'true') }}
     permissions:
       contents: read
