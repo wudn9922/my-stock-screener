@@ -77,6 +77,7 @@ export function MiniChart({
   showVolume = false,
   wheelZoom = true,
   initialMonths,
+  displayMonths,
   live = false,
 }: {
   symbol: string;
@@ -88,6 +89,8 @@ export function MiniChart({
   /** Long review lists let the mouse wheel scroll the page; buttons/pinch still zoom. */
   wheelZoom?: boolean;
   initialMonths?: number;
+  /** Viewport-only period: never changes the history source or reloads bars. */
+  displayMonths?: number;
   /** Keep the latest daily bar moving with the site's once-a-minute live refresh (market cards). */
   live?: boolean;
 }) {
@@ -278,6 +281,11 @@ export function MiniChart({
       chart.remove();
     };
   }, [bars, colors, maKey, interactive, drawVolume, wheelZoom, initialMonths]);
+  useEffect(() => {
+    if (displayMonths === undefined || !bars?.length) return;
+    const current = barsRef.current ?? bars;
+    chartRef.current?.timeScale().setVisibleLogicalRange({ from: miniChartStart(current, displayMonths), to: current.length - 1 });
+  }, [bars, displayMonths, symbol]);
   const zoom = (factor: number) => {
     const scale = chartRef.current?.timeScale();
     const range = scale?.getVisibleLogicalRange();
@@ -295,7 +303,7 @@ export function MiniChart({
         <button type="button" aria-label="放大圖表" title="放大（顯示較少 K 線）" disabled={status !== 'ready'} onClick={() => zoom(2 / 3)}>＋</button>
         <button type="button" disabled={status !== 'ready'} onClick={() => {
           const current = barsRef.current;
-          if (current?.length) chartRef.current?.timeScale().setVisibleLogicalRange({ from: miniChartStart(current, initialMonths), to: current.length - 1 });
+          if (current?.length) chartRef.current?.timeScale().setVisibleLogicalRange({ from: miniChartStart(current, displayMonths ?? initialMonths), to: current.length - 1 });
         }}>重設</button>
         <output ref={countRef} aria-label="顯示 K 線根數">—</output><span>根</span>
       </div>}
