@@ -68,6 +68,13 @@ class ResearchRecollectionTests(unittest.TestCase):
             for mode, steps in (("1", ["overlay", "publish"]), ("0", ["overlay"])):
                 self.assertEqual(publish(base, "true", mode), (0, "", steps))
                 self.assertNotEqual(publish("bad-sha", "true", mode)[0], 0)
+            (repo / "requirements.research-collect.txt").write_text("-c requirements.txt\npandas\n")
+            git("add", "."); git("commit", "-qm", "selector changed"); git("push", "-q", "origin", "HEAD:main")
+            self.assertEqual(publish(base, "true", "1"), (0, "recollect=true\n", []))
+            before_constraint_change = git("rev-parse", "HEAD")
+            (repo / "requirements.txt").write_text("pandas<4\n")
+            git("add", "."); git("commit", "-qm", "bounds changed"); git("push", "-q", "origin", "HEAD:main")
+            self.assertEqual(publish(before_constraint_change, "true", "1"), (0, "recollect=true\n", []))
             (repo / "scripts/build_research.py").touch()
             git("add", "."); git("commit", "-qm", "implementation"); git("push", "-q", "origin", "HEAD:main")
             latest = git("rev-parse", "HEAD")
