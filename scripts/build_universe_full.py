@@ -38,6 +38,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+import us_dividend_archive as dividend
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
 import universe_cache as uc  # noqa: E402
@@ -178,7 +179,7 @@ class Network:
         self.crumb = crumb
 
     def chart(self, symbol, range_):
-        params = {"range": range_, "interval": "1d", "events": "splits", "includePrePost": "false"}
+        params = {"range": range_, "interval": "1d", "events": "div,splits" if market_of(symbol) == "US" else "splits", "includePrePost": "false"}
 
         if self.crumb:
             params["crumb"] = self.crumb
@@ -188,7 +189,7 @@ class Network:
     def chart_period(self, symbol, start, end):
         """Same Yahoo OHLC basis, exact bounded history for permanent-archive backfill."""
         params = {"period1": int(start.timestamp()), "period2": int(end.timestamp()),
-                  "interval": "1d", "events": "splits", "includePrePost": "false"}
+                  "interval": "1d", "events": "div,splits" if market_of(symbol) == "US" else "splits", "includePrePost": "false"}
         if self.crumb:
             params["crumb"] = self.crumb
         return self.get_json(YAHOO_CHART_URL.format(symbol=symbol), params, timeout=30)
@@ -873,6 +874,9 @@ class Run:
         else:
             payload = self.net.chart(symbol, range_)
         rows, events, meta = src.parse_yahoo_chart(payload, symbol)
+        result = ((payload.get("chart") or {}).get("result") or [{}])[0]
+        # Keep only action metadata of this response; never retain a universe of OHLC arrays.
+        self.us_action_source = (symbol, {k: result.get(k) for k in ("meta", "events")})
         if meta.get("dataGranularity") not in (None, "1d") or (
             isinstance(range_, tuple) and meta.get("dataGranularity") != "1d"
         ):
@@ -885,6 +889,7 @@ class Run:
                     or meta.get('exchangeTimezoneName') != profile['timezone']
                     or meta.get('currency') != profile['currency']):
                 raise src.SourceFormatError(f'Yahoo chart {symbol}: index identity or venue mismatch')
+        self.us_split_days = (symbol, [e[0] for e in events])
         if market_of(symbol) == "US" and events:
             # Only the named stock can supply split evidence. Chart close is
             # already adjusted in the normal case; ambiguous inputs stay as-is.
@@ -1012,6 +1017,41 @@ class Run:
         # close from permanent history and the replacement from the actual transport.
         day = max(archived, key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
         old, new = float(archived[day][4]), float(fresh[day][4])
+        tail = sorted(d for d in fresh if d > max(archived))
+        action_symbol, action_source = getattr(self, "us_action_source", (None, None))
+        if (tail and market_of(symbol) == "US"
+                and any(fresh[d] != row for d, row in archived.items())):
+            first_missing = (datetime.fromisoformat(max(archived)) + timedelta(days=1)).date().isoformat()
+            actions = dividend.events_for_tail(action_source if action_symbol == symbol else {}, symbol, first_missing, tail[-1])
+            if not actions and dividend.looks_like_cash_rebase(list(archived.values()), fresh):
+                # A split witness can still use the existing split path; a price pattern alone cannot.
+                split_events = getattr(self, "us_split_days", (None, ()))
+                if not (split_events[0] == symbol and any(tail[0] <= d <= tail[-1] for d in split_events[1])):
+                    raise AdjustmentHold("dividend-unverified", "Cash-like price basis change without verified event")
+            if actions:
+                # A dividend is not a split correction, regardless of the old 0.5% threshold.
+                # Do not make an unlimited historical request or use another price basis.
+                safe = None
+                last = max(archived)
+                if (len(actions) == 1 and actions[0] is not None and 0 < len(tail) <= 10
+                        and self.time_left() > 30 and (self.now.date() - datetime.fromisoformat(last).date()).days <= 21):
+                    import alpaca_bars as alpaca
+                    expected = dividend.completed_sessions(datetime.fromisoformat(last).date(), self.now)
+                    independent = {}
+                    if (expected == tail and alpaca.enabled()
+                            and alpaca.prefetch([symbol], last, tail[-1], adjustment="split")):
+                        for d in [last, *tail]:
+                            item = alpaca.alpaca_bar(symbol, d, adjustment="split")
+                            if item:
+                                witness = dividend.normalized_witness(d, item[0], archive.normalize)
+                                if witness is not None:
+                                    independent[d] = witness
+                    safe = dividend.verified_append(symbol, list(archived.values()), list(fresh.values()),
+                                                    actions[0], independent, expected)
+                if safe is None:
+                    raise AdjustmentHold("dividend-unverified", "Cash event does not prove split-only OHLCV; archive retained")
+                self.log(f"{symbol}: verified cash dividend {actions[0].ex_date}; append {len(safe)}, rewrite 0")
+                return uc.frame_from_rows([*archived.values(), *safe]), None
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
             return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
         if any(fresh[d] != row for d, row in archived.items()):
@@ -1019,6 +1059,14 @@ class Run:
         return frame, None  # stale receipt or corrupt rolling cache; source already matches archive
 
     def execute(self, queue):
+        if getattr(self.args, "archive_dir", None) and self.listing.get("US"):
+            import us_archive_staleness as stale
+            try:
+                self.stats["archive.staleUS"] = stale.report(
+                    self.args.archive_dir, self.listing["US"], self.state["symbols"],
+                    kline.read_log(), self.now, self.log, self.args.report_dir)
+            except (OSError, ValueError, ImportError) as exc:
+                self.warnings.append(f"US archive freshness unavailable ({type(exc).__name__})")
         errors_in_row = 0
         done = 0
 

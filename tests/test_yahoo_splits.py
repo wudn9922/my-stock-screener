@@ -94,7 +94,7 @@ class YahooSplitsTest(unittest.TestCase):
             net.chart("FCHL", "2y")
             net.chart_period("FCHL", datetime(2026, 12, 2, tzinfo=timezone.utc),
                              datetime(2026, 12, 4, tzinfo=timezone.utc))
-            self.assertEqual([c.args[1]["events"] for c in net.get_json.call_args_list], ["splits", "splits"])
+            self.assertEqual([c.args[1]["events"] for c in net.get_json.call_args_list], ["div,splits", "div,splits"])
 
 
 if __name__ == "__main__":

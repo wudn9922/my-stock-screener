@@ -820,6 +820,40 @@ class CollectorAdjustmentTests(_ArchiveCase):
         job.listing = {"US": {"AAPL": {}}}
         return job
 
+    def test_verified_cash_dividend_appends_only_including_stale_receipt_case(self):
+        import alpaca_bars as alpaca
+        days = ["2026-10-21", "2026-10-22", "2026-10-23"]
+        retained = [row(d, 100) for d in days[:2]]
+        rebased = [ka.normalize((r[0], *(float(x)*.99 for x in r[1:5]), r[5])) for r in retained]
+        appended = row(days[-1], 103)
+        source = rebased + [appended]
+        self.seed(rows=retained)
+        self.cache_rows("AAPL", retained)
+        ka.stage_adjustment(self.cache, "AAPL", frame(source),
+                            dict(date=days[0], oldClose=100, newClose=99), NOW)
+        baseline = self.root / "baseline"
+        ka.stage_cache(self.cache, self.archive, baseline, NOW)
+        job = self.adjustment_job()
+        with patch.object(job, "fetch_chart", return_value=frame(source)):
+            job.execute([("AAPL", "full", "adjusted")])
+        self.assertEqual(job.entry("AAPL")["archiveAdjustmentBlockReason"], "dividend-unverified")
+        meta = dict(symbol="AAPL", currency="USD", exchangeTimezoneName="America/New_York", dataGranularity="1d")
+        job.us_action_source = ("AAPL", dict(meta=meta, events={"dividends": {"d": {
+            "date": int(pd.Timestamp(days[-1], tz="America/New_York").timestamp()),
+            "amount": 1.0, "currency":"USD"}}}))
+        proof = {r[0]: (dict(zip(uc.PRICE_COLUMNS, r[1:], strict=True)), "synthetic", None)
+                 for r in [retained[-1], appended]}
+        with (patch.object(job, "fetch_chart", return_value=frame(source)), patch.object(alpaca, "enabled", return_value=True),
+              patch.object(alpaca, "prefetch", return_value=True),
+              patch.object(alpaca, "alpaca_bar", side_effect=lambda sym, day, adjustment: proof[day])):
+            job.execute([("AAPL", "full", "adjusted")])
+        self.assertNotIn("archiveAdjustmentBlocked", job.entry("AAPL"))
+        self.assertFalse((self.cache / "archive-adjustments/AAPL.json").exists())
+        ka.stage_cache(self.cache, self.archive, self.payload, NOW, previous=baseline)
+        result = ka.apply_operations(self.archive, self.payload, now=NOW)
+        self.assertEqual((result["corrected"], result["added"]), (0, 1))
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), retained + [appended])
+
     def test_final_source_replaces_missing_rolling_witness_with_observed_archive_values(self):
         days = ["2020-01-02", "2026-10-22"]
         self.seed(rows=[row(d, 80) for d in days])
