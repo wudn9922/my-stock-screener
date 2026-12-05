@@ -64,19 +64,19 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
             ):
                 continue
             o, h, l, c = map(float, values)
-            if kline.violation(dict(zip(FIELDS[1:5], (o, h, l, c)))):
+            if kline.violation(dict(zip(FIELDS[1:5], (o, h, l, c), strict=True))):
                 if completed and i == completed[-1] and refetch is not None:
                     # A single raw source retry, never a fabricated/clamped candle.
                     retried, metadata = parse_ohlc(refetch(), symbol, now=clock, log_path=log_path)
                     repaired = next((r for r in retried if r[0] == day.isoformat()), None)
                     if repaired is not None:
                         kline.log_event(identity, day.isoformat(), 'corrected',
-                            old=dict(zip(FIELDS[1:5], (o,h,l,c))), new=dict(zip(FIELDS[1:], repaired[1:])),
+                            old=dict(zip(FIELDS[1:5], (o,h,l,c), strict=True)), new=dict(zip(FIELDS[1:], repaired[1:], strict=True)),
                             source_url=source_url, fetched_at=stamp(), reason='world-invalid-source-bar-refetched', log_path=log_path)
                     return retried, metadata
                 excluded += 1
                 kline.log_event(identity, day.isoformat(), "rejected",
-                                old=dict(zip(FIELDS[1:5], (o, h, l, c))),
+                                old=dict(zip(FIELDS[1:5], (o, h, l, c), strict=True)),
                                 source_url=source_url, fetched_at=clock.isoformat(),
                                 reason="invalid-world-OHLC", log_path=log_path)
                 continue  # vendor FX close/range inconsistencies must never be repaired into fake candles
@@ -124,7 +124,8 @@ def save_csv(path, rows, now=None, zone="America/New_York", source_url=None):
     old = {r[0]: r for r in read_csv(path)}
     accepted = []
     for row in rows:
-        values = dict(zip(FIELDS[1:], row[1:]))
+        # Keep the prior validator in charge of incoming rows with optional volume.
+        values = dict(zip(FIELDS[1:], row[1:], strict=False))
         if not kline.session_complete(row[0], path.stem, now=now, zone=zone) and row != old.get(row[0]):
             kline.log_event(path.stem, row[0], 'deferred', old=values,
                             reason='unfinished-world-session', fetched_at=stamp())
@@ -136,7 +137,7 @@ def save_csv(path, rows, now=None, zone="America/New_York", source_url=None):
             raise ValueError("Refusing invalid world OHLC write")
         if row[0] in old and row != old[row[0]]:
             kline.log_event(path.stem, row[0], "corrected",
-                            old=dict(zip(FIELDS[1:], old[row[0]][1:])), new=values,
+                            old=dict(zip(FIELDS[1:], old[row[0]][1:], strict=True)), new=values,
                             source_url=source_url or "https://query1.finance.yahoo.com/v8/finance/chart/" + next((a[1] for a in ASSETS.values() if a[2] == path.stem), path.stem),
                             fetched_at=stamp(), reason="world-source-refresh")
         accepted.append(row)
@@ -171,7 +172,7 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
         try:
             if blocked is not None:
                 raise blocked
-            fresh, info = parse_ohlc(http.json(url), ticker, now=clock, refetch=lambda: http.json(url))
+            fresh, info = parse_ohlc(http.json(url), ticker, now=clock, refetch=lambda url=url: http.json(url))
             kind = "forex" if identity.startswith("FX-") else "futures"
             if info.get("instrumentType") != (
                 "CURRENCY" if kind == "forex" else "FUTURE"
@@ -190,7 +191,7 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
             relative = f"candles/{key}.json"
             excluded_dates = kline.quarantined_dates(identity)
             usable = [r for r in rows if r[0] not in excluded_dates
-                      and not kline.violation(dict(zip(FIELDS[1:], r[1:])))
+                      and not kline.violation(dict(zip(FIELDS[1:], r[1:], strict=True)))
                       and kline.session_complete(r[0], identity, now=clock, zone=info["exchangeTimezoneName"])]
             if not usable:
                 raise SourceError("No usable, completed world candles")

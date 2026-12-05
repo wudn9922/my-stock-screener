@@ -308,7 +308,8 @@ def load_store(document):
         if not isinstance(values, list) or len(values) > len(seasons):
             raise StoreError(f"bad row for {code!r}")
         row = {}
-        for key, entry in zip(seasons, values):
+        # Persisted issuer rows may end before the shared seasons axis.
+        for key, entry in zip(seasons, values, strict=False):
             if entry is None:
                 continue
             if not isinstance(entry, list) or len(entry) not in (3, 4):
@@ -963,7 +964,7 @@ def yahoo_annual_check(store, modes, financials_dir):
             continue
         revenue = growth.column(annual.get("values"), "revenue", len(annual["end"]))
         mine = {period["fy"]: period["rev"] for period in company_periods(row, modes)[1] if period["rev"]}
-        for end, value in zip(annual["end"], revenue):
+        for end, value in zip(annual["end"], revenue, strict=True):
             day = growth.parse_day(end)
             if day and day.month == 12 and value and day.year in mine:
                 ratios.append(mine[day.year] / value)

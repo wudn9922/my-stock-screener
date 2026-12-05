@@ -237,7 +237,8 @@ def equal_weight_series(members, point_count, observed_members=None):
 def series_data_quality(members, observed_members, dates):
     """Optional gap diagnostics; pre-listing history is not counted as a carried or expired quote."""
     carried, expired = 0, 0
-    for values, observed in zip(members, observed_members):
+    # Only matching members and masks contribute to this diagnostic.
+    for values, observed in zip(members, observed_members, strict=False):
         started = False
         first_index = len(values) - len(dates)
         for index, real in enumerate(observed):
@@ -256,7 +257,7 @@ def series_data_quality(members, observed_members, dates):
         "expiredObservations": expired,
         # One count per interval; item zero ends at payload.dates[1].
         "seriesReturnContributors": contributors,
-        "seriesUnavailableDates": [day for day, count in zip(dates[1:], contributors) if count == 0],
+        "seriesUnavailableDates": [day for day, count in zip(dates[1:], contributors, strict=True) if count == 0],
     }}
 
 

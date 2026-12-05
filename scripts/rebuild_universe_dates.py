@@ -39,7 +39,8 @@ def rebuild(report=ROOT / 'docs/report', data=ROOT / 'data'):
     for market, section in old['markets'].items():
         records, rows = [], []
         for packed in section['rows']:
-            previous = dict(zip(old_fields, packed))
+            # Legacy packed rows can omit newer trailing fields.
+            previous = dict(zip(old_fields, packed, strict=False))
             symbol = previous['symbol']
             row = dict(previous)
             if market == 'TW':
@@ -60,7 +61,7 @@ def rebuild(report=ROOT / 'docs/report', data=ROOT / 'data'):
                 record = metrics.build_stock_record(symbol, history, {'symbol':'^TWII', 'close': closes}, market,
                                                     previous.get('name','')) if not history.empty else None
                 if record:
-                    values = dict(zip(metrics.UNIVERSE_FIELDS, metrics.record_to_row(record)))
+                    values = dict(zip(metrics.UNIVERSE_FIELDS, metrics.record_to_row(record), strict=True))
                     row.update(values)
                     records.append(record)
                     if previous.get('marketCap') and previous.get('close'):

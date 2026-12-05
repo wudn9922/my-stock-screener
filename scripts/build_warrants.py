@@ -402,7 +402,7 @@ def validate_catalogue(output, contents, as_of, through, listed=None):
             f"warrants {through}", "complete receipts from TWSE and TPEx are required")
     current, prior = defaultdict(list), defaultdict(list)
     retained_by_file = {}
-    for symbol, doc in contents.items():
+    for _symbol, doc in contents.items():
         for row in doc["warrants"]:
             current[row["market"]].append(row["code"])
     for path in output.glob("*.json"):

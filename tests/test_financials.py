@@ -40,7 +40,8 @@ def at(day, hour=9):
 
 
 def values(section, field):
-    return dict(zip(section["end"], section["values"].get(field) or [None] * len(section["end"])))
+    # The fixture helper accepts stored columns that end before the date axis.
+    return dict(zip(section["end"], section["values"].get(field) or [None] * len(section["end"]), strict=False))
 
 
 def build(payload, key, previous=None, now=NOW, fetch_splits=None):

@@ -429,11 +429,11 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(ftw.write_stock(self.out, "2330.TW", annual, quarterly, flags, NOW, TODAY), "written")
         document = self.read()
         self.assertEqual(document["source"], fin.SOURCE_FINMIND_MIXED)
-        revenue = dict(zip(document["annual"]["end"], document["annual"]["values"]["revenue"]))
+        revenue = dict(zip(document["annual"]["end"], document["annual"]["values"]["revenue"], strict=True))
         truth = tsynth.truth(13, years=range(2015, 2026), extra=())
         self.assertEqual(revenue["2025-12-31"], sum(truth[(2025, q)]["rev"] for q in (1, 2, 3, 4)))
         self.assertNotEqual(revenue["2025-12-31"], 3600 * synth.BN)                 # Yahoo's FY2025 value
-        src = dict(zip(document["quarterly"]["end"], document["quarterly"]["src"]))
+        src = dict(zip(document["quarterly"]["end"], document["quarterly"]["src"], strict=True))
         self.assertEqual(src["2025-12-31"], "finmind")
         self.assertEqual(src["2026-03-31"], "yahoo")                              # newer than the official periods
         # split events kept; the Yahoo-era "adjusted" flag is not carried over: FinMind EPS are never split-adjusted
@@ -480,8 +480,8 @@ class MergeTest(unittest.TestCase):
                 for item in entry["annualTotalRevenue"]:
                     item["reportedValue"]["raw"] = item["reportedValue"]["raw"] * 2
         document, _ = fin.update_document(stored, changed, "2330.TW", NOW)
-        before = dict(zip(stored["annual"]["end"], stored["annual"]["values"]["revenue"]))
-        after = dict(zip(document["annual"]["end"], document["annual"]["values"]["revenue"]))
+        before = dict(zip(stored["annual"]["end"], stored["annual"]["values"]["revenue"], strict=True))
+        after = dict(zip(document["annual"]["end"], document["annual"]["values"]["revenue"], strict=True))
         self.assertEqual(after["2025-12-31"], before["2025-12-31"])
         self.assertEqual(document["source"], fin.SOURCE_FINMIND_MIXED)
         self.assertIn("eps-annual-summed", document["quality"]["issues"])          # carried across the Yahoo rewrite
@@ -900,11 +900,11 @@ class GrowthTieTest(unittest.TestCase):
         growth_history = (None, {"eps": [9.0], "rev": [], "mask": 0, "end": "2026-06-30", "src": "finmind",
                                  "derived": 0}, None)
         result = growth.build_document([("2330.TW", document)], NOW, {"2330.TW": [growth_history]})
-        row = dict(zip(growth.FIELDS, result["rows"][0]))
+        row = dict(zip(growth.FIELDS, result["rows"][0], strict=True))
         self.assertEqual(row["src"], "finmind")
         self.assertEqual(row["epsQ"], [9.0])                                     # not the statement file's YoY
         without = growth.build_document([("2330.TW", document)], NOW, {})
-        self.assertNotEqual(dict(zip(growth.FIELDS, without["rows"][0]))["epsQ"], [9.0])
+        self.assertNotEqual(dict(zip(growth.FIELDS, without["rows"][0], strict=True))["epsQ"], [9.0])
 
 
 if __name__ == "__main__":

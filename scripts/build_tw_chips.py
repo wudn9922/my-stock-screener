@@ -556,7 +556,7 @@ def history_from_payload(axis, stocks, section, symbol_ok):
         series = (entry.get(section) or {}).get("series") if isinstance(entry.get(section), dict) else None
         if not isinstance(series, list) or len(series) != len(axis):
             continue
-        for day, value in zip(axis, series):
+        for day, value in zip(axis, series, strict=True):
             number = to_number(value)
             if number is not None:
                 history.values.setdefault(match.group(1), {})[day] = number
@@ -569,7 +569,8 @@ def _round_change(value, digits):
 
 def _latest_and_changes(dates, series, *, digits, m1=False, gap_limit=None):
     """最新值與變化。回傳 dict 或 None（序列全空）。"""
-    present = [(day, value) for day, value in zip(dates, series) if value is not None]
+    # Only observations with both a date and a value can be used.
+    present = [(day, value) for day, value in zip(dates, series, strict=False) if value is not None]
     if not present:
         return None
     day, value = present[-1]

@@ -349,7 +349,7 @@ class WorkflowGuardTests(unittest.TestCase):
         for workflow, when, cron in cases:
             with self.subTest(workflow=workflow, cron=cron), TemporaryDirectory() as directory:
                 output = Path(directory) / "out"
-                def api(path):
+                def api(path, *, when=when):
                     return {"created_at": when} if path == "actions/runs/10" else {"workflow_runs": []}
                 environment = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
                                "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "example/repo",

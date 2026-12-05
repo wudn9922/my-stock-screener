@@ -713,7 +713,7 @@ class CompactOutputTests(unittest.TestCase):
         self.assertEqual(document["rowCount"], 4)
         self.assertEqual(sum(document["classCounts"].values()), document["rowCount"])
         self.assertEqual(set(document["classes"]), set(bq.S1_CLASS_NAMES))
-        for cls, entry in document["classes"].items():
+        for _cls, entry in document["classes"].items():
             self.assertEqual(set(entry), {"name", "count", "examples", "disposition"})
         self.assertEqual(document["classes"]["L9"]["disposition"], "needs Opus")
         self.assertEqual(document["classes"]["L8"]["disposition"], "out of scope")

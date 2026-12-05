@@ -48,7 +48,7 @@ def write_csv(directory, name, closes, last="2026-10-09", volumes=None):
     path = os.path.join(directory, name)
     with open(path, "w", encoding="utf-8") as file:
         file.write("Date,Open,High,Low,Close,Volume\n")
-        for day, close, volume in zip(dates, closes, volumes):
+        for day, close, volume in zip(dates, closes, volumes, strict=True):
             file.write(f"{day.isoformat()},{close},{close},{close},{close},{volume}\n")
     return path
 
@@ -261,7 +261,7 @@ class HistoryTest(unittest.TestCase):
             above, total = history[f"ma{period}Above"], history[f"ma{period}Total"]
             self.assertEqual(len(above), len(history["dates"]))
             self.assertEqual(len(total), len(history["dates"]))
-            self.assertEqual(history[f"ma{period}Pct"], [round(a / t * 100, 1) if t else None for a, t in zip(above, total)])
+            self.assertEqual(history[f"ma{period}Pct"], [round(a / t * 100, 1) if t else None for a, t in zip(above, total, strict=True)])
             self.assertEqual(above[-1], market["segments"]["all"][f"ma{period}"]["above"])
             self.assertEqual(total[-1], market["segments"]["all"][f"ma{period}"]["total"])
         self.assertEqual(history["ma20Total"][-1], 2)
