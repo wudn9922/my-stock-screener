@@ -87,6 +87,10 @@
 .data-status-badge.is-stale {
   color: var(--negative, #ee6c76);
 }
+.data-status-badge.is-unknown {
+  color: var(--text-3);
+  border-style: dashed;
+}
 .data-status-badge.is-missing {
   color: var(--text-3);
 }
