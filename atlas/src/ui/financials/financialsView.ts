@@ -247,7 +247,7 @@ export interface StripCell {
 }
 
 export interface QuarterStrip {
-  /** Newest quarter with a value for any strip metric; null when the file has none. */
+  /** Latest recorded quarter, even if none of the four headline metrics is available. */
   index: number | null;
   period: string | null;
   cells: StripCell[];
@@ -255,11 +255,7 @@ export interface QuarterStrip {
 
 /** The newest quarter the strip shows, with EPS, revenue and both margins at that quarter (or a dash each). */
 export function quarterStrip(view: FinancialsView, currency: string): QuarterStrip {
-  let index: number | null = null;
-  for (const id of STRIP_METRIC_IDS) {
-    const latest = view.metrics[id].latestIndex;
-    if (latest !== null && (index === null || latest > index)) index = latest;
-  }
+  const index = view.labels.length ? view.labels.length - 1 : null;
   const cells = STRIP_METRIC_IDS.map((id): StripCell => {
     const data = view.metrics[id];
     const value = index === null ? null : (data.values[index] ?? null);

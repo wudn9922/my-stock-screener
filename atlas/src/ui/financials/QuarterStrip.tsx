@@ -11,7 +11,9 @@ import { FinancialNote } from './FinancialNote';
  */
 export function QuarterStrip({ history, quarterly }: { history: FinancialHistory; quarterly: FinancialsView }) {
   const strip = quarterStrip(quarterly, history.currency);
-  const hasQuarters = history.quarterly.end.length > 0;
+  const bank = history.quality.issues.includes('financial-sector-format');
+  const applicable = strip.cells.filter((cell) => !(bank && cell.id === 'grossMargin' && cell.value === '—'));
+  const missing = applicable.filter((cell) => cell.value === '—');
   return (
     <section className="fin-quarter" aria-labelledby="fin-quarter-title">
       <div className="fin-quarter-head">
@@ -19,7 +21,7 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
         {strip.period && <span className="fin-quarter-period">{strip.period}</span>}
       </div>
       {strip.index === null ? (
-        <p className="fin-empty">{hasQuarters ? '最新季度沒有可用的數字。' : '這檔股票沒有季度財報。'}</p>
+        <p className="fin-empty">這檔股票沒有季度財報。</p>
       ) : (
         <ul className="fin-quarter-cells">
           {strip.cells.map((cell) => {
@@ -38,7 +40,14 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
           })}
         </ul>
       )}
-      {hasQuarters && (
+      {strip.index !== null && (
+        <p className="fin-quarter-caption">
+          本季主要欄位可用 {applicable.length - missing.length}/{applicable.length}
+          {missing.length > 0 && `；目前缺：${missing.map((cell) => cell.label).join('、')}`}
+          {applicable.length < strip.cells.length && '；金融業毛利率不適用'}
+        </p>
+      )}
+      {strip.index !== null && (
         <FinancialNote className="fin-quarter-caption" label="當季資料來源"><p>
           資料日 {history.checkedAt ? formatDateTime(history.checkedAt, false) : '—'} · {provenanceText(history, 'quarterly')}
         </p></FinancialNote>
