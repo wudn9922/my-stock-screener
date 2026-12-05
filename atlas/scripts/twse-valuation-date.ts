@@ -46,13 +46,20 @@ function newest(dates: readonly (string | null)[], today: string): string | null
   return dates.filter((date): date is string => !!date && date <= today).sort().at(-1) ?? null;
 }
 
+/** Newest session carried by at least `minimum` records; a stray row cannot define the file's day. */
+function newestCovered(dates: readonly (string | null)[], today: string, minimum: number): string | null {
+  const counts = new Map<string, number>();
+  for (const date of dates) if (date && date <= today) counts.set(date, (counts.get(date) ?? 0) + 1);
+  return [...counts].filter(([, count]) => count >= minimum).map(([date]) => date).sort().at(-1) ?? null;
+}
+
 export async function chooseTwsePe(
   openApi: readonly TaiwanPeRow[], previous: Readonly<Record<string, ValuationRecord>>,
   now: number, minimum: number, fetchDated: (day: string) => Promise<unknown>,
 ) {
   const today = taipeiBuildDate(now);
   const openDay = newest(openApi.map(row => row.date), today);
-  const previousDay = newest(Object.values(previous).map(record => record.asOf), today);
+  const previousDay = newestCovered(Object.values(previous).map(record => record.asOf), today, minimum);
   const latestOpenRows = openApi.filter(row => row.date === openDay && !!openDay);
   const previousRows = Object.values(previous).filter(record => record.asOf === previousDay && !!previousDay);
   const positiveRows = (rows: readonly TaiwanPeRow[]) => rows.filter(row => row.pe !== null).length;
@@ -77,5 +84,7 @@ export async function chooseTwsePe(
   if (previousDay && (!openDay || previousDay > openDay || latestOpenRows.length < required)) {
     return { pe: [], date: previousDay, source: 'retained' as const };
   }
-  return { pe: latestOpenRows, date: openDay, source: 'TWSE OpenAPI' as const };
+  // Keep listed rows dated before the session (e.g. a suspended stock) under their own date.
+  const earlierRows = openApi.filter(row => !!row.date && !!openDay && row.date < openDay);
+  return { pe: [...latestOpenRows, ...earlierRows], date: openDay, source: 'TWSE OpenAPI' as const };
 }
