@@ -42,7 +42,7 @@ export function FinancialsHeader({
   const searchLabel = ticker ? `搜尋其他股票（目前 ${ticker}）` : '搜尋其他股票';
   const level = history?.quality.level ?? null;
   // The provider rates historical coverage and quality, not the completeness of the most recent quarter.
-  const historyLabel = level === 'good' ? '歷史品質佳' : level ? LEVEL_TEXT[level] : '未評定';
+  const historyLabel = level ? LEVEL_TEXT[level] : '未評定';
   const issues = history?.quality.issues ?? [];
   const visibleIssues = issues;
   const visibleRevisions = history?.quality.revisions ?? [];

@@ -83,7 +83,9 @@ def coverage(root, sessions, start, end):
                     unknown_volumes += int(row[5] == '')
         # Interior gaps only: no historical listing or delisting assumption. Do
         # not count an inaccessible indexed file as known missing sessions.
-        if len(observed) >= 2 and not absent:
+        # Index series (^TWII/^TWOII) follow a different publication path;
+        # only stock rows can become repair candidates.
+        if len(observed) >= 2 and not absent and STOCK.fullmatch(symbol):
             first, last = min(observed), max(observed)
             for day in set(sessions[bisect_left(sessions, first):bisect_right(sessions, last)]) - observed:
                 gaps[day].add(symbol)
@@ -98,7 +100,8 @@ def coverage(root, sessions, start, end):
     missing_indexes = len(expected - indexed) if expected is not None else None
     counts = {
         'status': 'unavailable' if not indexed or not sessions else
-                  'partial' if missing_files or missing_indexes != 0 else 'ok',
+                  'partial' if missing_files or missing_indexes else
+                  'unknown' if missing_indexes is None else 'ok',
         'start': start, 'through': end, 'indexedSymbols': len(indexed),
         'indexesMissingFromManifestRoster': missing_indexes,
         'expectedSymbolsFromManifest': len(expected) if expected is not None else None,

@@ -88,11 +88,10 @@ describe('当季财报 strip', () => {
     expect(eps.change.text).toBe('年增 —');
   });
 
-  it('counts fields from the latest recorded quarter only, including a genuine zero EPS', () => {
+  it('counts fields from the latest usable quarter without mixing periods, including a genuine zero EPS', () => {
     const prior = quarters();
     for (const [row, count, missing] of [
       [{ end: '2023-03-31', epsDiluted: 0 }, '1/4', '營收、毛利率、淨利率'],
-      [{ end: '2023-03-31', equity: 50 }, '0/4', 'EPS、營收、毛利率、淨利率'],
       [prior.at(-1)!, '4/4', null],
     ] as const) {
       const data = history([], [...prior.slice(0, -1), row]);
@@ -107,11 +106,55 @@ describe('当季财报 strip', () => {
     }
   });
 
+  it('uses the previous complete quarter when the latest only has equity', () => {
+    const data = history([], [...quarters(), { end: '2023-03-31', equity: 50 }]);
+    const quarterly = buildView(data, 'quarterly');
+    const strip = quarterStrip(quarterly, data.currency);
+    expect(strip.index).toBe(quarterly.labels.length - 2);
+    expect(strip.period).toBe(quarterly.labels.at(-2)!.long);
+    const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly }));
+    expect(html).toContain('最新期無主要欄位，顯示最近可用季度；');
+    expect(html).toContain('本季主要欄位可用 4/4');
+  });
+
+  it('reports no usable headline data if none of the registered quarters has it', () => {
+    const data = history([], [{ end: '2023-03-31', equity: 50 }]);
+    const quarterly = buildView(data, 'quarterly');
+    const strip = quarterStrip(quarterly, data.currency);
+    expect(strip.index).toBeNull();
+    expect(strip.period).toBeNull();
+    const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly }));
+    expect(html).toContain('這檔股票沒有可用的季度主要數字');
+    expect(html).not.toContain('本季主要欄位可用');
+  });
+
   it('does not count a bank’s inapplicable gross margin as missing', () => {
     const data = history([], quarters().map((row) => ({ ...row, grossProfit: null })));
     data.quality.issues.push('financial-sector-format');
     const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly: buildView(data, 'quarterly') }));
     expect(html).toContain('本季主要欄位可用 3/3；金融業毛利率不適用');
+  });
+
+  it('recognizes gross margin as not applicable when all quarters lack gross profit, even without a sector flag', () => {
+    const data = history([], quarters().map(row => ({ ...row, grossProfit: null })));
+    const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly: buildView(data, 'quarterly') }));
+    expect(html).toContain('本季主要欄位可用 3/3；毛利率不適用');
+    expect(html).not.toContain('目前缺');
+  });
+
+  it('keeps a missing latest margin in the count when an earlier quarter had one', () => {
+    for (const priorGrossFields of [{ grossProfit: 400 }, { grossProfit: null, costOfRevenue: 500 }]) {
+      const data = history([], [
+        { end: '2023-03-31', revenue: 1000, netIncome: 50, epsDiluted: 1, ...priorGrossFields },
+        { end: '2023-06-30', revenue: 1100, netIncome: 70, epsDiluted: 2 },
+      ]);
+      for (const sector of [[], ['financial-sector-format']]) {
+        data.quality.issues = sector;
+        const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly: buildView(data, 'quarterly') }));
+        expect(html).toContain('本季主要欄位可用 3/4；目前缺：毛利率');
+        expect(html).not.toContain('毛利率不適用');
+      }
+    }
   });
 
   it('without quarterly data the strip is empty and says so', () => {

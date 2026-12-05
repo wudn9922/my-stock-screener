@@ -105,6 +105,21 @@ test('a long financial history does not badge an EPS-only latest quarter as comp
   await expect(page.locator('.fin-quality-panel')).toContainText('這項評級不代表當季欄位齊全');
 });
 
+test('when the latest fiscal quarter contains only equity the strip shows the previous usable quarter', async ({ page }) => {
+  const file = JSON.parse(fixtures.AAPL!);
+  const last = file.quarterly.end.length - 1;
+  const equity = file.quarterly.values.equity[last];
+  for (const values of Object.values(file.quarterly.values) as (number | null)[][]) values[last] = null;
+  file.quarterly.values.equity[last] = equity;
+  await mockFinancials(page, {}, { AAPL: JSON.stringify(file) });
+  await page.goto('./?page=financials&symbol=AAPL');
+  const strip = page.getByRole('region', { name: '當季財報' });
+  await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
+  await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
+  await expect(strip).toContainText('最新期無主要欄位，顯示最近可用季度；');
+  await expect(strip).toContainText('本季主要欄位可用 4/4');
+});
+
 test('financial controls stay compact and the header scrolls away from the figures', async ({ page }) => {
   await mockFinancials(page);
   await page.goto('./?page=financials&symbol=AAPL&p=a');

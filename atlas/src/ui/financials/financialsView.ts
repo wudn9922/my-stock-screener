@@ -173,12 +173,17 @@ export interface KeySummary {
 }
 
 /** All tiles show the same period so the headline row never mixes quarters: the newest period with data. */
-export function keySummary(view: FinancialsView): KeySummary {
+function latestMetricIndex(view: FinancialsView, ids: readonly MetricId[]): number | null {
   let index: number | null = null;
-  for (const id of KEY_METRIC_IDS) {
+  for (const id of ids) {
     const latest = view.metrics[id].latestIndex;
     if (latest !== null && (index === null || latest > index)) index = latest;
   }
+  return index;
+}
+
+export function keySummary(view: FinancialsView): KeySummary {
+  const index = latestMetricIndex(view, KEY_METRIC_IDS);
   const tiles = KEY_METRIC_IDS.map((id): KeyTile => {
     const data = view.metrics[id];
     if (index === null)
@@ -247,7 +252,7 @@ export interface StripCell {
 }
 
 export interface QuarterStrip {
-  /** Latest recorded quarter, even if none of the four headline metrics is available. */
+  /** Newest quarter with a value for any displayed metric; null when none is available. */
   index: number | null;
   period: string | null;
   cells: StripCell[];
@@ -255,7 +260,7 @@ export interface QuarterStrip {
 
 /** The newest quarter the strip shows, with EPS, revenue and both margins at that quarter (or a dash each). */
 export function quarterStrip(view: FinancialsView, currency: string): QuarterStrip {
-  const index = view.labels.length ? view.labels.length - 1 : null;
+  const index = latestMetricIndex(view, STRIP_METRIC_IDS);
   const cells = STRIP_METRIC_IDS.map((id): StripCell => {
     const data = view.metrics[id];
     const value = index === null ? null : (data.values[index] ?? null);
@@ -266,7 +271,7 @@ export function quarterStrip(view: FinancialsView, currency: string): QuarterStr
       value: value === null ? '—' : formatValue(value, data.unit, scale),
       unit: value === null ? '' : unitText(data.unit, currency, scale),
       change: index === null ? { text: '年增 —', tone: 'flat' } : stripChangeText(data.changes[index] ?? null),
-      reason: value === null ? (index === null ? '這檔股票沒有季度資料' : (data.results[index]?.reason ?? '沒有資料')) : null,
+      reason: value === null ? (index === null ? (view.labels.length ? '這檔股票沒有可用的季度主要數字' : '這檔股票沒有季度資料') : (data.results[index]?.reason ?? '沒有資料')) : null,
     };
   });
   return { index, period: index === null ? null : (view.labels[index]?.long ?? null), cells };

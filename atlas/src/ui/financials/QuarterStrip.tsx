@@ -4,7 +4,7 @@ import { provenanceText, quarterStrip, type FinancialsView } from './financialsV
 import { FinancialNote } from './FinancialNote';
 
 /**
- * 「當季財報」: the newest quarter as one compact row of small cells (period in the head; EPS, revenue, gross
+ * 「當季財報」: the most recent quarter with headline metrics, as one compact row of small cells (period in the head; EPS, revenue, gross
  * margin, net margin), each with its change against the same quarter a year earlier. Actual reported or derived
  * values only: no expectations or estimates, and a missing value stays a dash with its reason on hover.
  * `quarterly` is the quarterly view, whatever period type the rest of the page shows.
@@ -12,8 +12,14 @@ import { FinancialNote } from './FinancialNote';
 export function QuarterStrip({ history, quarterly }: { history: FinancialHistory; quarterly: FinancialsView }) {
   const strip = quarterStrip(quarterly, history.currency);
   const bank = history.quality.issues.includes('financial-sector-format');
-  const applicable = strip.cells.filter((cell) => !(bank && cell.id === 'grossMargin' && cell.value === '—'));
-  const missing = applicable.filter((cell) => cell.value === '—');
+  // A missing field in one quarter is not structural. Still count a usable margin
+  // when it was derived from revenue and cost of revenue rather than a gross-profit row.
+  const noGrossProfit = history.quarterly.values.grossProfit.every(value => value === null);
+  const grossMarginUnavailable = quarterly.metrics.grossMargin.latestIndex === null && (bank || noGrossProfit);
+  const notApplicable = (cell: (typeof strip.cells)[number]) =>
+    grossMarginUnavailable && cell.id === 'grossMargin' && cell.value === '—';
+  const applicable = strip.cells.filter(cell => !notApplicable(cell));
+  const missing = applicable.filter(cell => cell.value === '—');
   return (
     <section className="fin-quarter" aria-labelledby="fin-quarter-title">
       <div className="fin-quarter-head">
@@ -21,14 +27,14 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
         {strip.period && <span className="fin-quarter-period">{strip.period}</span>}
       </div>
       {strip.index === null ? (
-        <p className="fin-empty">這檔股票沒有季度財報。</p>
+        <p className="fin-empty">{history.quarterly.end.length ? '這檔股票沒有可用的季度主要數字。' : '這檔股票沒有季度財報。'}</p>
       ) : (
         <ul className="fin-quarter-cells">
           {strip.cells.map((cell) => {
             const missing = cell.value === '—';
             const label = cell.unit && cell.unit !== '%' ? `${cell.label}·${cell.unit}` : cell.label;
             return (
-              <li key={cell.id} className="fin-quarter-cell" title={cell.reason ?? undefined}>
+              <li key={cell.id} className="fin-quarter-cell" title={notApplicable(cell) ? '毛利率不適用' : cell.reason ?? undefined}>
                 <span className="fin-quarter-label">{label}</span>
                 <b className={`fin-quarter-value${missing ? ' null' : ''}`}>
                   {cell.value}
@@ -42,9 +48,10 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
       )}
       {strip.index !== null && (
         <p className="fin-quarter-caption">
+          {strip.index < quarterly.labels.length - 1 ? '最新期無主要欄位，顯示最近可用季度；' : ''}
           本季主要欄位可用 {applicable.length - missing.length}/{applicable.length}
           {missing.length > 0 && `；目前缺：${missing.map((cell) => cell.label).join('、')}`}
-          {applicable.length < strip.cells.length && '；金融業毛利率不適用'}
+          {applicable.length < strip.cells.length && (bank ? '；金融業毛利率不適用' : '；毛利率不適用')}
         </p>
       )}
       {strip.index !== null && (
