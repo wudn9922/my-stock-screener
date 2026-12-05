@@ -17,7 +17,6 @@
   （Yahoo 有時晚一兩天才調整歷史）。
 - 逐檔補抓近期時比對重疊區間的收盤，不符也整檔重抓。另外每天輪流用近期資料驗證最久沒驗證的股票。
 """
-import json
 import math
 import os
 import tempfile
@@ -25,6 +24,7 @@ from datetime import date, datetime, time as dtime, timedelta
 
 import pandas as pd
 from kline_integrity import accept_frame, usable_frame
+from scripts import jsonio
 from scripts.kline_instruments import shanghai_session_done
 
 KEEP_BARS = 320
@@ -67,15 +67,11 @@ def write_atomic(path, text):
 
 
 def read_json(path, default=None):
-    try:
-        with open(path, encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, ValueError):
-        return default
+    return jsonio.read_json(path, default)
 
 
 def write_json(path, value):
-    write_atomic(path, json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+    jsonio.write_json_atomic(path, value, compact=True)
 
 
 def bars_dir(cache_dir):
