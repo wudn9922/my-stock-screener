@@ -12,6 +12,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import ci_input_snapshot as snapshot
@@ -57,6 +59,12 @@ class InputSnapshotTest(unittest.TestCase):
         write(self.pr, "docs/report/latest.json", b"precutover stale\n")
         write(self.pr, "docs/report/market-closures.json", b"deleted on generated\n")
         write(self.pr, "docs/report/fundamentals/tw.json", b"durable baseline\n")
+        for name in ("docs/report/series/stale.json", "docs/report/screener-history/stale.json",
+                     "docs/report/conservative-pe/stale.json", "docs/report/warrants/stale.json",
+                     "docs/report/extended-quotes/stale.json", "docs/report/ma-selector/stale.json",
+                     "docs/atlas/stale.js", "docs/report/research/stale.txt"):
+            write(self.pr, name, b"stale generated entry\n")
+        write(self.pr, "docs/report/financials/untouched.json", b"durable main records\n")
         git(self.pr, "add", ".")
         git(self.pr, "commit", "-m", "immutable PR base")
         self.base = git(self.pr, "rev-parse", "HEAD")
@@ -93,13 +101,27 @@ class InputSnapshotTest(unittest.TestCase):
             "docs/report/conservative-pe-budget.json": b"excluded budget totals\n",
             "docs/atlas/index.html": b"excluded production code\n",
             "docs/news/example.jpg": b"excluded screenshot\n",
-            "docs/report/research/unrelated.py": b"excluded non-data\n",
+            "docs/report/research/format.txt": b"old reader restores even non-JSON sources\n",
+            "docs/report/research/candles/GC=F.json": b"commodity fixture filename with equal sign\n",
+            "docs/report/series/actual.json": b"series\n",
+            "docs/report/screener-history/actual.json": b"screener history\n",
+            "docs/report/conservative-pe/actual.json": b"conservative PE\n",
+            "docs/report/warrants/actual.json": b"warrants\n",
+            "docs/report/extended-quotes/actual.json": b"extended quotes\n",
+            "docs/report/ma-selector/actual.json": b"MA selector\n",
+            "docs/atlas/startup.js": b"deployed executable byte test\n",
+            "docs/index.html": b"generated public index\n",
+            "docs/news/state.json": b"news state\n",
+            ".cache/stock-digest-state.json": b"state\n",
         }
         if archive:
             files["docs/report/signal-ledger/US-2026-12-04-daily-scan-v1.json"] = b"stable\n"
+            files["docs/report/signal-ledger/US-2026-12-03-daily-scan-v1.json"] = b"growing ledger " * 8192
+            files["docs/report/breakouts-archive/2026-12-04.json"] = b"growing archive " * 8192
         with in_directory(self.pr):
             store = Storage()
-            entries = {path: ("100644", snapshot.git("hash-object", "-w", "--stdin", data=raw).decode().strip())
+            entries = {path: ("100755" if path.endswith("startup.js") else "100644",
+                              snapshot.git("hash-object", "-w", "--stdin", data=raw).decode().strip())
                        for path, raw in files.items()}
             sha = store.commit(store.tree(entries), "public test data")
         git(self.pr, "push", "--force", "origin", f"{sha}:refs/heads/generated")
@@ -111,20 +133,21 @@ class InputSnapshotTest(unittest.TestCase):
             snapshot.capture(self.base, artifacts)
         return artifacts
 
-    def restore(self, artifacts, world=True, research=False, work=None):
+    def restore(self, artifacts, world=True, fixtures_only=False, work=None, overlay=True):
         work = work or self.pr
         with in_directory(work):
             parts = ["shared", "world"] if world else ["shared"]
             snap, world = [artifacts / f"{name}.zip" for name in parts], work / ".local-world"
-            snapshot.restore(self.base, snap, world if len(parts) == 2 else None, include_research=research)
-            snapshot.overlay(self.base)
+            snapshot.restore(self.base, snap, world if len(parts) == 2 else None, fixtures_only=fixtures_only)
+            if overlay and not fixtures_only:
+                snapshot.overlay(self.base)
 
     def test_one_envelope_replays_after_forced_squash_without_generated_objects(self):
         self.change_pr()
         world_main = self.public_main_after_base()
         pinned = self.generated(world=b"later paired main\n")
         artifacts = self.capture()
-        self.restore(artifacts, research=True)
+        self.restore(artifacts)
         self.assertEqual((self.pr / "docs/report/research/volume/tw.jsonl").read_bytes(), b"keep complete research bytes\n")
         self.generated(latest=b"moved generated after snapshot\n", world=b"later paired main\n")
         git(self.remote, "reflog", "expire", "--expire=now", "--all")
@@ -139,15 +162,16 @@ class InputSnapshotTest(unittest.TestCase):
         git(replay, "remote", "remove", "origin")
         with self.assertRaises(subprocess.CalledProcessError):
             git(replay, "cat-file", "-t", pinned)
-        self.restore(artifacts, work=replay)
+        self.restore(artifacts, fixtures_only=True, work=replay)
         self.assertEqual((replay / "docs/report/latest.json").read_bytes(), b"exact generated\n")
         self.assertEqual((replay / "docs/report/fundamentals/tw.json").read_bytes(), b"PR financial overlay\n")
         self.assertTrue((replay / snapshot.WORLD_INDEX).is_file())
         self.assertFalse((replay / "docs/report/research/volume/tw.jsonl").exists())
         with self.assertRaisesRegex(ValueError, "Pinned generated commit .* unavailable"):
-            self.restore(artifacts, research=True, work=replay)
+            self.restore(artifacts, world=False, work=replay)
         self.assertEqual((replay / ".local-world/CMD-WTI.csv").read_bytes(), b"later paired main\n")
-        self.assertFalse((replay / "docs/report/market-closures.json").exists())
+        # Offline replay intentionally cannot claim stale-file or full restore parity.
+        self.assertTrue((replay / "docs/report/market-closures.json").exists())
         with zipfile.ZipFile(artifacts / "shared.zip") as shared, zipfile.ZipFile(artifacts / "world.zip") as full:
             shared_record, full_record = [json.loads(z.read(snapshot.MANIFEST))["provenance"] for z in (shared, full)]
             self.assertEqual(shared_record, full_record)
@@ -158,18 +182,88 @@ class InputSnapshotTest(unittest.TestCase):
             self.assertNotIn("docs/report/conservative-pe-budget.json", combined)
             self.assertNotIn("docs/atlas/index.html", combined)
             self.assertNotIn("docs/news/example.jpg", combined)
-            self.assertNotIn("docs/report/research/unrelated.py", combined)
+            self.assertNotIn("docs/report/research/format.txt", combined)
+            self.assertIn("docs/report/research/candles/GC=F.json", combined)
             self.assertNotIn("docs/report/research/volume/tw.jsonl", shared.namelist())
 
-    def test_compact_projection_and_intentional_world_pr_do_not_use_public_replacement(self):
+    def test_shared_only_consumer_restores_full_tree_but_keeps_intentional_world_pr(self):
         self.change_pr(world=True)
         self.generated(world=b"would not match needlessly\n")
         artifacts = self.capture()
         self.restore(artifacts, world=False)
         self.assertEqual((self.pr / "docs/report/latest.json").read_bytes(), b"exact generated\n")
-        self.assertFalse((self.pr / "docs/report/research/volume/tw.jsonl").exists())
+        self.assertEqual((self.pr / "docs/report/research/volume/tw.jsonl").read_bytes(), b"keep complete research bytes\n")
         self.assertFalse((self.pr / ".local-world").exists())
         self.assertEqual((self.pr / "data/world/CMD-WTI.csv").read_bytes(), b"PR intentionally modified records\n")
+
+    def test_full_restore_matches_legacy_modes_deletes_and_unbounded_histories(self):
+        pinned = self.generated(archive=True)
+        with patch.dict(snapshot.LIMITS, shared=1024):
+            artifacts = self.capture()
+        baseline = self.root / "legacy"
+        git(self.root, "clone", "-b", "main", "--single-branch", str(self.pr), str(baseline))
+        git(baseline, "remote", "set-url", "origin", str(self.remote))
+        git(baseline, "fetch", "origin", pinned)
+        with in_directory(baseline):
+            legacy = Storage()
+            legacy.restore(pinned)
+            expected_state = legacy.state.read_bytes()
+        self.restore(artifacts, world=False, overlay=False)
+        def output_tree(root):
+            return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mode & 0o777)
+                    for directory in ("docs", ".cache") for p in (root / directory).rglob("*") if p.is_file()}
+        actual_tree = output_tree(self.pr)
+        self.assertEqual(actual_tree, output_tree(baseline))
+        self.assertEqual((self.pr / ".git/generated-state.json").read_bytes(), expected_state)
+        self.assertFalse(any(name.endswith(("stale.json", "stale.js", "stale.txt")) for name in actual_tree))
+        self.assertEqual(actual_tree["docs/atlas/startup.js"][1], 0o755)
+        self.assertIn("docs/report/financials/untouched.json", actual_tree)
+        with zipfile.ZipFile(artifacts / "shared.zip") as shared, zipfile.ZipFile(artifacts / "world.zip") as world:
+            self.assertFalse(any("signal-ledger/" in name or "breakouts-archive/" in name
+                                 for name in shared.namelist() + world.namelist()))
+
+    def test_world_provenance_uses_main_history_even_when_pr_checkout_already_matches(self):
+        self.change_pr()
+        pr_head = git(self.pr, "rev-parse", "HEAD")
+        newer_main = self.public_main_after_base()
+        self.generated()
+        artifacts = self.capture()
+        with zipfile.ZipFile(artifacts / "world.zip") as bundle:
+            record = json.loads(bundle.read(snapshot.MANIFEST))["provenance"]
+            self.assertEqual(record["main"], newer_main)
+            self.assertEqual(record["worldRecords"], self.base)
+            self.assertNotEqual(record["worldRecords"], pr_head)
+            self.assertNotIn("world-records/CMD-WTI.csv", bundle.namelist())
+
+    def test_paths_and_missing_artifact_are_explicit(self):
+        self.assertTrue(snapshot.safe_path("docs/report/research/candles/GC=F.json"))
+        for name in ("../../outside", "/absolute", "C:/absolute", "data\\old", "file\x00.json", "data/fi\tle"):
+            self.assertFalse(snapshot.safe_path(name), name)
+        with in_directory(self.pr), self.assertRaisesRegex(ValueError, "Re-run all jobs"):
+            snapshot.restore(self.base, [self.root / "expired.zip"], None)
+        self.assertEqual((self.pr / "docs/report/latest.json").read_bytes(), b"precutover stale\n")
+
+    def test_workflow_blocks_keep_records_only_independent_and_explain_expiry(self):
+        workflows = ROOT / ".github/workflows"
+        research = yaml.load((workflows / "research-review.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+        records = research["python-records-only"]
+        self.assertNotIn("needs", records)
+        self.assertEqual(records["name"], "python (records-only)")
+        self.assertTrue(any("unittest discover" in step.get("run", "") for step in records["steps"]))
+        self.assertEqual(research["python"]["needs"], "input-snapshot")
+        atlas = yaml.load((workflows / "atlas-review.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+        for job in (research["python"], atlas["verify-core"], atlas["site-regressions"], atlas["full-market-report"]):
+            self.assertEqual(job["needs"], "input-snapshot")
+            steps = job["steps"]
+            self.assertTrue(any("Re-run all jobs" in step.get("run", "") and "failure()" in step.get("if", "") for step in steps))
+            self.assertTrue(any("ci_input_snapshot.py restore" in step.get("run", "") and
+                                "--fixtures-only" not in step.get("run", "") for step in steps))
+        archive = yaml.load((workflows / "kline-archive-review.yml").read_bytes(), Loader=yaml.BaseLoader)
+        self.assertTrue({"scripts/generated_branch.py", ".github/generated-paths.json"} <=
+                        set(archive["on"]["pull_request"]["paths"]))
+        action = yaml.load((ROOT / ".github/actions/ci-input-snapshot/action.yml").read_bytes(), Loader=yaml.BaseLoader)
+        self.assertEqual([int(step["with"]["retention-days"]) for step in action["runs"]["steps"]
+                          if "upload-artifact@" in step.get("uses", "")], [7, 7])
 
     @staticmethod
     def mutate(artifact, transform):

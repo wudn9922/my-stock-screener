@@ -24,13 +24,17 @@ def resolve(checkout, index, destination, main_sha=None):
             raise ValueError(f"Missing or ambiguous world record digest for {path.stem}")
         hashes[path.name] = entries[0]["csvSha256"]
 
-    if all(hashlib.sha256(p.read_bytes()).hexdigest() == hashes[p.name] for p in paths):
-        return git("rev-parse", "HEAD").decode().strip()  # Tests read the matching checkout.
-
     if main_sha is not None and not re.fullmatch(r"[0-9a-f]{40}", main_sha):
         raise ValueError("Expected a pinned main SHA")
-    git("fetch", "--no-tags", "--depth=1", "origin", main_sha or "main")
-    pin = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+    # Capture normally fetched the PR base already. Reuse that exact object
+    # when it is the pinned main tip instead of fetching the same data twice.
+    if main_sha is not None and subprocess.run(
+        ["git", "cat-file", "-e", main_sha + "^{commit}"], stderr=subprocess.DEVNULL,
+    ).returncode == 0:
+        pin = git("rev-parse", "--verify", main_sha + "^{commit}").decode().strip()
+    else:
+        git("fetch", "--no-tags", "--depth=1", "origin", main_sha or "main")
+        pin = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
     if main_sha is not None and pin != main_sha:
         raise ValueError("Fetched main does not match the pinned SHA")
 
@@ -42,9 +46,12 @@ def resolve(checkout, index, destination, main_sha=None):
             if result.returncode or hashlib.sha256(result.stdout).hexdigest() != hashes[path.name]:
                 return False
             records[path.name] = result.stdout
-        destination.mkdir(parents=True, exist_ok=False)
-        for name, body in records.items():
-            (destination / name).write_bytes(body)
+        # A PR checkout with identical inputs is useful to the test, but its
+        # synthetic merge commit is not a public main provenance source.
+        if any(path.read_bytes() != records[path.name] for path in paths):
+            destination.mkdir(parents=True, exist_ok=False)
+            for name, body in records.items():
+                (destination / name).write_bytes(body)
         print(f"Matched restored world index to retained records at {commit}")
         return True
 
@@ -53,7 +60,7 @@ def resolve(checkout, index, destination, main_sha=None):
     # A newer collection may have advanced main again. Never switch to an unpinned tip
     # or mix revisions. Bound history and fail closed if the index cannot be proven.
     git("fetch", "--no-tags", "--depth=64", "origin", pin)
-    for commit in git("log", "--format=%H", "-n", "8", pin, "--", "data/world").decode().splitlines():
+    for commit in git("log", "--first-parent", "--format=%H", "-n", "8", pin, "--", "data/world").decode().splitlines():
         if commit != pin and try_commit(commit):
             return commit
     raise ValueError(f"No retained world record bundle matching world-assets.json at or before {pin}")

@@ -30,11 +30,11 @@ runs:
         path: ${{ runner.temp }}/ci-inputs/shared.zip
         if-no-files-found: error
         compression-level: 0
-        retention-days: 1
+        retention-days: 7
     - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
       with:
         name: ${{ steps.pin.outputs.artifact }}-world
         path: ${{ runner.temp }}/ci-inputs/world.zip
         if-no-files-found: error
         compression-level: 0
-        retention-days: 1
+        retention-days: 7

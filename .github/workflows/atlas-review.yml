@@ -85,6 +85,8 @@ on:
       - '.github/actions/ci-input-snapshot/**'
       - '.github/scripts/install-playwright.sh'
       - 'scripts/ci_input_snapshot.py'
+      - 'scripts/generated_branch.py'
+      - '.github/generated-paths.json'
       - 'tests/test_ci_input_snapshot.py'
 permissions:
   contents: read
@@ -177,15 +179,21 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-shared
         if: vars.GENERATED_BRANCH_MODE == '1'
         with:
           name: ${{ needs.input-snapshot.outputs.artifact }}-shared
           path: ${{ runner.temp }}/ci-inputs
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-world
         if: vars.GENERATED_BRANCH_MODE == '1'
         with:
           name: ${{ needs.input-snapshot.outputs.artifact }}-world
           path: ${{ runner.temp }}/ci-inputs
+      - name: Explain an unavailable pinned input artifact
+        if: failure() && (steps.snapshot-shared.outcome == 'failure' || steps.snapshot-world.outcome == 'failure')
+        run: |
+          echo '::error::Pinned CI input artifact is unavailable. Use Re-run all jobs to capture a new snapshot (not Re-run failed jobs).'
       - name: Replay the pinned public inputs, then overlay PR-specific records
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
@@ -193,7 +201,7 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/ci_input_snapshot.py restore --base "$PR_BASE_SHA" \
-            --include-research --world-destination "$RUNNER_TEMP/ci-world-records" \
+            --world-destination "$RUNNER_TEMP/ci-world-records" \
             "$RUNNER_TEMP/ci-inputs/shared.zip" "$RUNNER_TEMP/ci-inputs/world.zip"
           if [[ -d "$RUNNER_TEMP/ci-world-records" ]]; then
             echo "ATLAS_WORLD_RECORDS_DIR=$RUNNER_TEMP/ci-world-records" >> "$GITHUB_ENV"
@@ -321,10 +329,15 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-shared
         if: vars.GENERATED_BRANCH_MODE == '1'
         with:
           name: ${{ needs.input-snapshot.outputs.artifact }}-shared
           path: ${{ runner.temp }}/ci-inputs
+      - name: Explain an unavailable pinned input artifact
+        if: failure() && (steps.snapshot-shared.outcome == 'failure')
+        run: |
+          echo '::error::Pinned CI input artifact is unavailable. Use Re-run all jobs to capture a new snapshot (not Re-run failed jobs).'
       - name: Replay the pinned public inputs, then overlay PR-specific records
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
@@ -454,6 +467,7 @@ jobs:
             atlas/test-results/browser
           retention-days: 7
   full-market-report:
+    needs: input-snapshot
     # Read the default branch's existing cache; no data downloads, credentials or cache writes.
     runs-on: ubuntu-latest
     # Six historical recalculations plus the latest report took 13m31s on the
@@ -461,11 +475,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - name: Restore generated inputs for full-market readers
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-shared
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        with:
+          name: ${{ needs.input-snapshot.outputs.artifact }}-shared
+          path: ${{ runner.temp }}/ci-inputs
+      - name: Explain an unavailable pinned input artifact
+        if: failure() && (steps.snapshot-shared.outcome == 'failure')
+        run: |
+          echo '::error::Pinned CI input artifact is unavailable. Use Re-run all jobs to capture a new snapshot (not Re-run failed jobs).'
+      - name: Restore all generated inputs at the pinned commit
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
-          GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
-        run: python scripts/generated_branch.py restore
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python scripts/ci_input_snapshot.py restore --base "$PR_BASE_SHA" --without-overlay \
+            "$RUNNER_TEMP/ci-inputs/shared.zip"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'

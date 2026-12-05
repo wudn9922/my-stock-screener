@@ -5,6 +5,7 @@ on:
     paths:
       - 'scripts/*kline_archive*.py'
       - 'scripts/ci_input_snapshot.py'
+      - 'scripts/generated_branch.py'
       - 'scripts/kline_instruments.py'
       - 'scripts/archive_tpex_index.py'
       - 'scripts/official_tw_quotes.py'

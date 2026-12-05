@@ -11,19 +11,17 @@ import subprocess
 import tempfile
 import zipfile
 
-from generated_branch import Storage, git, matches
+from generated_branch import Storage, git
 
 MIB = 1024 * 1024
-# Core and Research exercise the complete research files (including HTTP Range).
-# The Playwright site shards mock those requests and need only compact reports.
-LIMITS = {"shared": 32 * MIB, "world": 8 * MIB, "research": 192 * MIB}
-PACKED_LIMITS = {"shared": 5 * MIB, "world": 1 * MIB}
-RETENTION_DAYS = 1
+# Retain compact evidence only; normal CI restores the full generated tree
+# from its exact SHA. Never size-cap growing append-only public histories.
+LIMITS = {"shared": 2 * MIB, "world": 8 * MIB}
+PACKED_LIMITS = {"shared": 1 * MIB, "world": 1 * MIB}
+RETENTION_DAYS = 7
 MANIFEST = "snapshot.json"
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
-ROOT_REPORT = re.compile(r"docs/report/[a-zA-Z0-9_-]+\.(?:json|csv)")
-PLAIN_PATH = re.compile(r"[a-zA-Z0-9_./^-]+")
 WORLD_RECORDS = "world-records/"
 WORLD_RESOLVER = Path(__file__).resolve().parents[1] / "atlas/tests/fixtures/world-records/resolve.py"
 OVERLAYS = ("docs/report/research", "docs/report/financials", "docs/report/fundamentals",
@@ -56,17 +54,13 @@ def resolve_commit(sha):
 
 
 def profile_for(path, storage):
-    if not storage.moved(path) or path == "docs/report/conservative-pe-budget.json":
+    # No unbounded history, provider usage budgets, or deployed code in artifacts.
+    if not storage.moved(path):
         return None
-    if ROOT_REPORT.fullmatch(path) or matches(path, storage.append_only):
+    if path == "docs/report/latest.json":
         return "shared"
     if path == WORLD_INDEX or (path.startswith("docs/report/research/candles/") and path.endswith(".json")):
         return "world"
-    if path.startswith(("docs/report/research/", "docs/report/fundamentals/")) and path.endswith((".json", ".jsonl", ".csv")):
-        return "research"
-    # The strict public digest dry-run reads previous quarters; no raw caches.
-    if path == ".cache/stock-digest-state.json":
-        return "research"
     return None
 
 
@@ -145,7 +139,7 @@ def capture(base, destination):
     entries = storage.entries(refs["generated"])
     storage.validate(entries)
     selected = {name: entry for name, entry in entries.items() if profile_for(name, storage) in PACKED_LIMITS}
-    if not selected or WORLD_INDEX not in selected:
+    if "docs/report/latest.json" not in selected or WORLD_INDEX not in selected:
         raise ValueError("Generated snapshot lacks CI report inputs")
     check_public_bytes(selected, storage)
     destination.mkdir(parents=True, exist_ok=False)
@@ -175,16 +169,19 @@ def capture(base, destination):
             out.write("### Pinned public CI inputs\n\n")
             for key, sha in record.items():
                 out.write(f"- {key}: `{sha or 'not used / unavailable'}`\n")
-            out.write(f"\nCompact public fixtures are kept for {RETENTION_DAYS} day; full research reads the exact generated commit.\n")
+            out.write(f"\nCompact public fixtures are kept for {RETENTION_DAYS} days. CI restores the entire pinned generated tree.\n")
             out.write("The archive SHA is provenance only; full archive bytes are not retained.\n")
 
 
 def safe_path(name):
-    return (isinstance(name, str) and PLAIN_PATH.fullmatch(name)
+    return (isinstance(name, str) and name.isprintable() and "\\" not in name
+            and not re.match(r"^[A-Za-z]:", name)
             and all(part not in ("", ".", "..") for part in name.split("/")))
 
 
 def unpack(path, stage, storage, head, base):
+    if not path.is_file():
+        raise ValueError(f"Missing CI snapshot fixture {path.name}; use Re-run all jobs to capture fresh inputs")
     with zipfile.ZipFile(path) as bundle:
         infos = bundle.infolist()
         names = {member.filename for member in infos}
@@ -226,29 +223,20 @@ def target_for(name):
     return target
 
 
-def materialize_research(provenance, storage, stage):
-    # Full public Range/coverage checks still read complete files. Keep those
-    # larger files in Git, not in per-run artifacts, and never retry today's tip.
+def pinned_generated(provenance):
     sha = provenance["generated"]
     if subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"],
                       stderr=subprocess.DEVNULL).returncode != 0:
         try:
             git("fetch", "--no-tags", "--depth=1", "origin", sha)
         except subprocess.CalledProcessError:
-            raise ValueError(f"Pinned generated commit {sha} is unavailable; rerun the whole workflow for a new snapshot") from None
+            raise ValueError(f"Pinned generated commit {sha} is unavailable; use Re-run all jobs for a new snapshot") from None
     if resolve_commit(sha) != sha:
-        raise ValueError("Research snapshot did not resolve to the exact generated commit")
-    entries = storage.entries(sha)
-    storage.validate(entries)
-    selected = {name: entry for name, entry in entries.items() if profile_for(name, storage) == "research"}
-    if not selected:
-        raise ValueError("Pinned generated snapshot lacks full research inputs")
-    check_public_bytes(selected, storage)
-    storage.write_blobs(selected, stage)
-    return selected.keys()
+        raise ValueError("Snapshot did not resolve to the exact generated commit")
+    return sha
 
 
-def restore(base, bundles, world_destination, *, include_research=False):
+def restore(base, bundles, world_destination, *, fixtures_only=False):
     storage = Storage()
     head = text("rev-parse", "HEAD")
     with tempfile.TemporaryDirectory(prefix="ci-input-restore-") as tmp:
@@ -261,37 +249,40 @@ def restore(base, bundles, world_destination, *, include_research=False):
             provenance = record
             files.update(members)
         if "shared" not in profiles:
-            raise ValueError("Missing shared CI input snapshot")
-        if include_research:
-            if "world" not in profiles:
-                raise ValueError("Missing compact world/rate fixture snapshot")
-            files.update(materialize_research(provenance, storage, stage))
-            profiles.add("research")
+            raise ValueError("Missing shared CI input snapshot; use Re-run all jobs")
         world = {name for name in files if allowed_world(name)}
         if world and not world_destination:
             raise ValueError("Snapshot consumer needs an isolated world-records destination")
         if world_destination and world_destination.exists():
             raise ValueError("World-records destination already exists")
         files -= world
-        tracked = set(git("ls-files", "-z", "--", "docs", ".cache").decode().split("\0"))
-        for folder in (Path("docs/report"), Path(".cache")):
-            tracked.update(p.as_posix() for p in folder.rglob("*") if p.is_file() or p.is_symlink())
-        relevant = {name: target_for(name) for name in tracked | files if profile_for(name, storage) in profiles}
-        for name, target in relevant.items():
-            if matches(name, storage.append_only) and target.exists():
-                if name not in files or sha256(target) != sha256(stage / name):
-                    raise ValueError(f"Refusing to delete or rewrite an archived snapshot: {name}")
-        for name, target in relevant.items():
-            if name in files:
+        if fixtures_only:
+            # Explicitly offline diagnostics, never the CI parity/full output lane.
+            for name in files:
+                target = target_for(name)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(stage / name, target)
-            else:
-                target.unlink(missing_ok=True)
+        else:
+            sha = pinned_generated(provenance)
+            entries = storage.entries(sha)
+            storage.validate(entries)
+            for name in entries:
+                if not safe_path(name):
+                    raise ValueError(f"Unsafe generated CI snapshot path: {name!r}")
+                if storage.moved(name):
+                    target_for(name)
+            for name in files:
+                if text("hash-object", "--", str(stage / name)) != entries.get(name, (None, None))[1]:
+                    raise ValueError(f"Compact fixture differs from pinned generated tree: {name}")
+            # Reuse the previous restore implementation, including modes, every
+            # generated output, same stale-file cleanup and append-only guard.
+            storage.restore(sha)
         if world:
             world_destination.mkdir(parents=True, exist_ok=False)
             for name in world:
                 shutil.copyfile(stage / name, world_destination / Path(name).name)
-    print("Restored pinned CI inputs:", json.dumps(provenance, sort_keys=True))
+    label = "Restored compact fixtures only (not full generated output)" if fixtures_only else "Restored full pinned CI inputs"
+    print(label + ":", json.dumps(provenance, sort_keys=True))
 
 
 def overlay(base):
@@ -320,15 +311,17 @@ def main():
     replay = commands.add_parser("restore")
     replay.add_argument("--base", required=True)
     replay.add_argument("--world-destination", type=Path)
-    replay.add_argument("--include-research", action="store_true")
+    replay.add_argument("--without-overlay", action="store_true", help="preserve pre-existing no-overlay reader behavior")
+    replay.add_argument("--fixtures-only", action="store_true", help="offline compact replay; does not restore the complete tree")
     replay.add_argument("bundles", type=Path, nargs="+")
     commands.add_parser("archive-ref")
     args = parser.parse_args()
     if args.command == "capture":
         capture(args.base, args.destination)
     elif args.command == "restore":
-        restore(args.base, args.bundles, args.world_destination, include_research=args.include_research)
-        overlay(args.base)
+        restore(args.base, args.bundles, args.world_destination, fixtures_only=args.fixtures_only)
+        if not args.fixtures_only and not args.without_overlay:
+            overlay(args.base)
     else:
         print(select_refs(("archive",))["archive"] or "")
 
