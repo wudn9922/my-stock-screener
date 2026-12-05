@@ -46,6 +46,8 @@ export interface Quote {
   retrievedAt?: number;
   cacheStatus?: CacheStatus;
   market?: MarketProfile;
+  /** Source-reported regular trade time, corroborated by the same day's daily close. */
+  regularSessionPrint?: { price: number; asOf: number };
   extended?: Partial<Record<'pre' | 'post', { price: number; asOf: number }>>;
 }
 export interface BarNormalization {
