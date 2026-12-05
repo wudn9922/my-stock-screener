@@ -16,6 +16,12 @@ import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
+if __package__:
+    from . import scheduled_workflow_guard, workflow_delivery_status
+else:
+    import scheduled_workflow_guard
+    import workflow_delivery_status
+
 
 DATASETS = {
     'archive': ('kline-archive', 'manifest.json', ('TW', 'US')),
@@ -161,6 +167,21 @@ def daily_report_issue(runs, now):
     return {key: f'{target} 每日報告：{detail}'}, {key}
 
 
+DELIVERY_ISSUE = 'external-delivery'
+
+
+def external_delivery_issue(observations):
+    missing = []
+    for filename, result in observations.items():
+        if filename not in workflow_delivery_status.EXTERNALLY_EXPECTED or result.get('status') != 'missing':
+            continue
+        label = scheduled_workflow_guard.SCHEDULES[filename][0]
+        slots = [scheduled_workflow_guard.parse_timestamp(slot).astimezone(ZoneInfo('Asia/Taipei'))
+                 .strftime('%m/%d %H:%M') for slot in result['missingSlots']]
+        missing.append(f'{label}（{"、".join(slots)}）')
+    return f'外部觸發未抵達：{"、".join(missing)}' if missing else None
+
+
 def plan(previous, issues, checked, now):
     """Prepare only; commit this state after a channel accepted the notice."""
     today = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
@@ -182,7 +203,7 @@ def plan(previous, issues, checked, now):
     for key in checked - set(issues):
         row = problems.get(key)
         if row and row.get('active'):
-            if row.get('recoveryDate') != today:
+            if key != DELIVERY_ISSUE and row.get('recoveryDate') != today:
                 events.append({'kind': 'recovered', 'key': key, 'summary': f'已恢復：{row.get("summary", key)}'})
                 row['recoveryDate'] = today
             row['active'] = False
@@ -280,13 +301,31 @@ def main(argv=None):
     issues.update(report_issues)
     checked.update(report_checked)
     previous = read_json(args.state_dir / 'state.json')
+    today = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
+    fetch = scheduled_workflow_guard.github_request(repo, token)
+    observations = workflow_delivery_status.observe_expected(fetch, now)
+    delivery_issue = external_delivery_issue(observations)
+    if delivery_issue:
+        problems = previous.get('problems') if isinstance(previous, dict) else None
+        cached = problems.get(DELIVERY_ISSUE) if isinstance(problems, dict) else None
+        if isinstance(cached, dict) and cached.get('failureDate') == today:
+            issues[DELIVERY_ISSUE] = delivery_issue
+        else:
+            sent = workflow_delivery_status.notice_already_accepted(
+                fetch, today, run_id=int(os.environ.get('GITHUB_RUN_ID', '0')),
+                run_attempt=int(os.environ.get('GITHUB_RUN_ATTEMPT', '1')))
+            if sent is False:
+                issues[DELIVERY_ISSUE] = delivery_issue
+    elif all(result.get('status') == 'ok' for result in observations.values()):
+        checked.add(DELIVERY_ISSUE)
     proposed, events = plan(previous, issues, checked, now)
     write_json(args.state_dir / 'proposed.json', proposed)
     write_json(args.state_dir / 'events.json', events)
     summaries = '\n'.join(('⚠️ ' if e['kind'] == 'failure' else '✅ ') + e['summary'] for e in events)
     title = 'Atlas 資料未更新／已恢復' if any(e['kind'] == 'failure' for e in events) else 'Atlas 資料已恢復'
     outputs = {'has_events': str(bool(events)).lower(), 'state_changed': str(proposed != previous).lower(),
-               'title': title, 'summary': summaries}
+               'title': title, 'summary': summaries,
+               'delivery_notice_day': today if any(e['key'] == DELIVERY_ISSUE for e in events) else ''}
     if os.environ.get('GITHUB_OUTPUT'):
         with Path(os.environ['GITHUB_OUTPUT']).open('a') as stream:
             for key, value in outputs.items():

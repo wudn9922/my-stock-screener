@@ -17,10 +17,11 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import market_holds, workflow_cadence
+    from . import market_holds, workflow_cadence, workflow_delivery_status
 else:
     import market_holds
     import workflow_cadence
+    import workflow_delivery_status
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "late", "stale", "missing")
@@ -333,8 +334,11 @@ def valid_success_times(runs, now):
             yield value
 
 
-def workflow_status(repository, token, request=github_json, now=None):
+def workflow_status(repository, token, request=github_json, now=None, previous=None):
     now = now or datetime.now(timezone.utc)
+    cached_rows = previous.get("workflows", ()) if isinstance(previous, dict) and previous.get("version") == 1 else ()
+    cached = {row.get("file"): row.get("delivery") for row in cached_rows if isinstance(row, dict)} if isinstance(
+        cached_rows, list) else {}
     def describe(item):
         filename, name = item
         row = {"file": filename, "name": name, "status": "unknown", "conclusion": None,
@@ -380,6 +384,8 @@ def workflow_status(repository, token, request=github_json, now=None):
                 except (OSError, ValueError, KeyError, TypeError):
                     available = False
             row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+            row["delivery"] = workflow_delivery_status.observe(
+                lambda path: request(path, repository, token), filename, now, cached.get(filename))
         return row
 
     # Read-only and bounded. An Actions outage must not spend this job's
@@ -463,7 +469,12 @@ def main():
             generated = commits[0]["commit"]["committer"]["date"]
     except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as exc:
         error = f"無法讀取 kline-archive（{type(exc).__name__}）"
-    result = build(args.root, now, archive, generated, error, () if args.offline else workflow_status(repository, token, now=now))
+    try:
+        previous = json.loads(args.output.read_text())
+    except (OSError, ValueError):
+        previous = None
+    workflows = () if args.offline else workflow_status(repository, token, now=now, previous=previous)
+    result = build(args.root, now, archive, generated, error, workflows)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".json.tmp")
     if args.archive_dir is not None:

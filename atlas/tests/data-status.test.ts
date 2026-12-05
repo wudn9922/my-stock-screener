@@ -3,6 +3,7 @@ import {
   fetchDataStatus,
   formatWorkflowInterval,
   WORKFLOW_CADENCE_LABELS,
+  WORKFLOW_DELIVERY_LABELS,
   groupDataStatus,
   parseDataStatus,
   statusSummary,
@@ -43,6 +44,31 @@ export const statusFixture = {
   ],
 };
 describe("data status contract", () => {
+  it("accepts old status JSON and keeps missing and unknown delivery evidence distinct", () => {
+    const old = parseDataStatus(statusFixture);
+    expect(old.status).toBe("ok");
+    if (old.status === "ok") expect(old.data.workflows[0].delivery).toBeUndefined();
+    const delivery = {
+      status: "missing",
+      lastDispatchAt: "2026-10-26T17:15:00Z",
+      lastReceiptSlot: "2026-10-26T16:47:00Z",
+      missingSlots: ["2026-10-27T08:47:00Z"],
+    };
+    for (const status of ["missing", "unknown"] as const) {
+      const value = { ...delivery, status, missingSlots: status === "missing" ? delivery.missingSlots : [] };
+      const parsed = parseDataStatus({
+        ...statusFixture, workflows: [{ ...statusFixture.workflows[0], delivery: value }],
+      });
+      expect(parsed.status).toBe("ok");
+      if (parsed.status === "ok") {
+        expect(parsed.data.workflows[0].delivery).toEqual(value);
+        expect(WORKFLOW_DELIVERY_LABELS[parsed.data.workflows[0].delivery!.status]).toBe(
+          status === "missing" ? "外部觸發未抵達" : "無法判定",
+        );
+      }
+    }
+  });
+
   it("distinguishes the last successful schedule from the latest run", () => {
     const cadence = {
       cron: ["47 8 * * 0-5"], expectedIntervalMinutes: 2_880,

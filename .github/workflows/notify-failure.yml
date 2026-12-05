@@ -25,7 +25,7 @@ jobs:
   notify:
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Read trusted notification source without changing producer checkouts
         id: source
