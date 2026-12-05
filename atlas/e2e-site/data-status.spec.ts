@@ -47,6 +47,10 @@ const payload = {
       startedAt: "2026-10-28T00:00:00Z",
       updatedAt: "2026-10-28T01:00:00Z",
       url: "https://github.com/wudn9922/my-stock-screener/actions/runs/124",
+      cadence: {
+        cron: ["17 3 * * 1-6"], expectedIntervalMinutes: 1440,
+        lastSuccessAt: null, status: "unknown",
+      },
     },
   ],
 };
@@ -99,7 +103,10 @@ test("status tab groups all states, Taiwan time, explanations and Actions links 
   await expect(panel).toContainText("失敗");
   await expect(panel).toContainText("成功");
   const workflow = panel.getByRole("listitem").filter({ has: page.getByRole("link", { name: "每日報告 ↗" }) });
-  await expect(workflow).toContainText("缺少成功執行");
+  await expect(workflow.getByText("缺少成功執行")).toHaveClass(/\bis-missing\b/);
+  const unknown = panel.getByText("無法確認排程", { exact: true });
+  await expect(unknown).toHaveClass(/\bis-unknown\b/);
+  await expect(unknown).toHaveCSS("border-top-style", "dashed");
   await expect(workflow).toContainText("預期間隔 1 天");
   await expect(workflow).toContainText("最近成功 2026/10/25 17:15");
   expect(

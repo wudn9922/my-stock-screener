@@ -182,7 +182,7 @@ export function DataStatusPanel() {
                 </small>
                 {run.cadence && (
                   <small title={`UTC cron: ${run.cadence.cron.join("；")}`}>
-                    <span className={`data-status-badge is-${run.cadence.status === "unknown" ? "missing" : run.cadence.status}`}>
+                    <span className={`data-status-badge is-${run.cadence.status}`}>
                       {WORKFLOW_CADENCE_LABELS[run.cadence.status]}
                     </span>{" "}
                     預期間隔 {formatWorkflowInterval(run.cadence.expectedIntervalMinutes)}
