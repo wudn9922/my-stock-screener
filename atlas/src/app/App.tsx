@@ -1,5 +1,6 @@
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
+import { useChartHeaderQuote } from './useChartHeaderQuote';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
@@ -89,7 +90,7 @@ import { sameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
 import { SameTimeVolumeChip } from '../ui/SameTimeVolumeChip';
-import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from '../market-data/EdgeYahooProvider';
+import { EDGE_YAHOO_SOURCE } from '../market-data/EdgeYahooProvider';
 import { archiveUnavailableSource, mergeArchivedLive } from '../market-data/ArchiveFirstProvider';
 import { subscribeWatchlistQuotes } from '../market-data/watchlistQuotes';
 import { getWatchlistDailyResult } from './dataSources';
@@ -114,7 +115,7 @@ import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
 import '../ui/foreignFlow.css';
-import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
+import { isMarketLoginRequired } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
 import { ListPicker } from '../ui/ListPicker';
 import { symbolInAnyList } from '../lists/unifiedLists';
@@ -265,7 +266,6 @@ export function App({
     // The data a backtest runs on: set by loads and manual refreshes, not by the live minute refresh
     // (which would otherwise clear a finished backtest every minute).
     [loadedSeries, setLoadedSeries] = useState<{ context: string; result: BarResult } | null>(null),
-    [quote, setQuote] = useState<{ symbol: string; provider: string; quote: Quote } | null>(null),
     [pe, setPe] = useState<{ symbol: string; figures: PeFigures } | null>(null),
     [quotes, setQuotes] = useState<Record<string, Quote>>({}),
     [eventsStatus, setEventsStatus] = useState('公司事件：模擬資料不提供'),
@@ -315,7 +315,7 @@ export function App({
       setResult(refreshed);
       setLoadedSeries({ context: chartContext, result: refreshed });
       setDataError('');
-      if (refreshed.quote) setQuote({ symbol, provider: providerId, quote: refreshed.quote });
+      if (refreshed.quote) receiveHeaderQuote(refreshed.quote, refreshed.asOf ? refreshed.asOf * 1000 : undefined);
       setNotice(`已更新 ${symbol} 的 ${tf} K 線；${refreshed.source}。`);
       if (provider.getCorporateEvents) {
         const events = await provider.getCorporateEvents(symbol, undefined, abort.signal).catch(() => null);
@@ -574,35 +574,10 @@ export function App({
       chart.flushView();
     };
   }, [state.ready, symbol, tf, providerId, reloadToken, loadHistory, chartContext]);
-  // Header quote (daily change, independent of the chart interval) and P/E.
-  useEffect(() => {
-    if (!state.ready) return;
-    const abort = new AbortController();
-    void providers[providerId]
-      .getQuote(symbol, abort.signal)
-      .then((value) => {
-        if (!abort.signal.aborted) setQuote({ symbol, provider: providerId, quote: value });
-      })
-      .catch(() => undefined);
-    return () => abort.abort();
-  }, [state.ready, symbol, providerId, reloadToken]);
-  // Live refresh of the open chart: a fresh price right away, then once a minute during the session.
-  // Taiwan's quote can arrive before archive history, and is independent of the selected bar interval.
-  const quoteAccess = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
-  const useTaiwanQuoteFeed = active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
-    && getMarketProfile(symbol).market === 'TW' && isLiveSymbol(symbol);
-  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote } | null>(null);
-  useEffect(() => {
-    if (!useTaiwanQuoteFeed || quoteAccess.status !== 'ready') return;
-    setTaiwanQuote(null);
-    return liveQuotes().subscribe(symbol, ({ quote }) => setTaiwanQuote({ symbol, quote }), {
-      freshOnSubscribe: true,
-      onError: () => setTaiwanQuote({ symbol }),
-    });
-  }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
-  // When the open chart last received live data (shown next to the header price).
-  const [liveAt, setLiveAt] = useState<{ key: string; at: number } | null>(null);
-  const liveKey = `${symbol}:${tf}:${providerId}`;
+  const { headerQuote, headerQuoteReceivedAt, hasFastQuote, loadingTaiwanQuote, receiveHeaderQuote } = useChartHeaderQuote({
+    symbol, providerId, provider: providers[providerId], ready: state.ready, active, reloadToken,
+    history: currentSeries && result?.quote ? { quote: result.quote, receivedAt: result.asOf ? result.asOf * 1000 : undefined } : undefined,
+  });
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
@@ -652,8 +627,7 @@ export function App({
       const unsubscribe = liveQuotes().subscribe(symbol, (value) => {
         const current = liveState.current.result;
         if (!live || !current) return;
-        setLiveAt({ key: `${symbol}:${tf}:${providerId}`, at: value.retrievedAt * 1000 });
-        if (value.quote) setQuote({ symbol, provider: providerId, quote: value.quote });
+        if (value.quote) receiveHeaderQuote(value.quote, value.retrievedAt * 1000);
         if (current.archive) {
           void mergeArchivedLive(current, value, tf).then(next => {
             if (!live) return;
@@ -695,9 +669,8 @@ export function App({
           if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
           const next = await provider.refreshBars!(symbol, tf, abort.signal);
           if (live) {
-            setLiveAt({ key: `${symbol}:${tf}:${providerId}`, at: Date.now() });
             apply(next);
-            if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });
+            if (next.quote) receiveHeaderQuote(next.quote, Date.now());
           }
         })
         .catch(() => undefined)
@@ -710,7 +683,7 @@ export function App({
       abort.abort();
       clearInterval(timer);
     };
-  }, [liveChart, symbol, tf, providerId]);
+  }, [liveChart, symbol, tf, providerId, receiveHeaderQuote]);
   // A verified intraday index volume reaches the loaded daily bar too (live updates patch it in apply).
   useEffect(() => {
     const current = liveState.current.result, chart = engine.current;
@@ -720,18 +693,6 @@ export function App({
     liveState.current.result = next;
     setResult(next);
   }, [indexVolume, symbol, tf]);
-  const fallbackQuote =
-    quote && quote.symbol === symbol && quote.provider === providerId
-      ? quote.quote
-      : result?.quote && result.quote.symbol === symbol
-        ? result.quote
-        : null;
-  const entryQuote = useTaiwanQuoteFeed && quoteAccess.status === 'ready' && taiwanQuote?.symbol === symbol ? taiwanQuote : null;
-  const loadingTaiwanQuote = useTaiwanQuoteFeed && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
-    && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
-  const headerQuote = loadingTaiwanQuote ? null : entryQuote?.quote ?? fallbackQuote;
-  const headerQuoteReceivedAt = entryQuote?.quote?.retrievedAt ? entryQuote.quote.retrievedAt * 1000
-    : liveAt?.key === liveKey ? liveAt.at : result?.asOf ? result.asOf * 1000 : undefined;
   const headerPrice = headerQuote?.price ?? null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
@@ -1273,7 +1234,7 @@ export function App({
   const compactTicker = ticker.startsWith(displayTicker(symbol)) ? displayTicker(symbol) : ticker;
   const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
-  const compactQuoteState = headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
+  const compactQuoteState = headerQuote?.dataState === 'live' ? '即時' : hasFastQuote ? '延遲' : dataStateLabel;
   const compactQuoteBadge = loadingTaiwanQuote ? '報價載入中…'
     : <><span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{compactQuoteState}</span>報價</>;
   const chartStatus = (idle: boolean) => (
