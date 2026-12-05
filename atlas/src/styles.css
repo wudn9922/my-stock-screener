@@ -2582,7 +2582,8 @@ h3 {
     color: var(--text-2);
   }
   .screener-page .row-pe small {
-    display: none;
+    display: block;
+    line-height: 1.2;
   }
   .screener-page .row-pe .pe-loss {
     color: inherit;
