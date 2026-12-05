@@ -10,11 +10,9 @@ test('C4 visible sidebar TW/US rows share one batch and update once a minute', a
   await mockDeviceAccount(page);
   await mockSite(page);
 
-  // On a 375px sheet the default eight-row list can place the US rows outside
-  // the initial viewport; a chart bootstrap batch can then race the observer.
-  // Give this journey exactly one row per market, both visible on every project,
-  // and keep the active chart separate so it cannot satisfy a sidebar assertion.
-  const favorites = ['2330.TW', 'MSFT'];
+  // Start both markets at the top, with more rows than even the desktop dock can show.
+  // AAPL stays on the chart and cannot satisfy any sidebar assertion.
+  const favorites = ['2330.TW', 'MSFT', ...Array.from({ length: 30 }, (_, i) => `S${i}`)];
   await page.route('**/__c4-favorites-fixture', route => route.fulfill({
     contentType: 'text/html',
     body: '<!doctype html><title>C4 favorites fixture</title>',
@@ -48,7 +46,19 @@ test('C4 visible sidebar TW/US rows share one batch and update once a minute', a
   const us = page.locator('[data-watch-symbol="MSFT"]');
   await expect(tw).toBeInViewport();
   await expect(us).toBeInViewport();
-  await expect.poll(() => batches.slice(before).map(batch => [...batch].sort())).toEqual([favorites]);
+  const tail = page.locator('[data-watch-symbol="S29"]');
+  await expect(tail).not.toBeInViewport();
+  await expect.poll(() => batches[before]).toEqual(expect.arrayContaining(['2330.TW', 'MSFT']));
+  // Rows strictly outside the viewport cannot contribute to the initial quote batch.
+  const offscreen = await page.locator('[data-watch-symbol]').evaluateAll(rows => new Promise<string[]>(resolve => {
+    const observer = new IntersectionObserver(entries => {
+      observer.disconnect();
+      resolve(entries.filter(entry => !entry.isIntersecting).map(entry => (entry.target as HTMLElement).dataset.watchSymbol!));
+    });
+    rows.forEach(row => observer.observe(row));
+  }));
+  expect(offscreen).toContain('S29');
+  expect(batches.slice(before).flat().filter(symbol => offscreen.includes(symbol))).toEqual([]);
   const quote = us.locator('.watch-quote');
   await expect(quote).toBeVisible();
   const old = await quote.textContent();
@@ -57,6 +67,11 @@ test('C4 visible sidebar TW/US rows share one batch and update once a minute', a
   await page.clock.fastForward(61_000);
   await expect.poll(() => batches.slice(beforeMinute).map(batch => batch.includes('MSFT'))).toEqual([true]);
   await expect(quote).not.toHaveText(old!);
+  expect(batches.slice(before).flat().filter(symbol => offscreen.includes(symbol))).toEqual([]);
+  await tail.scrollIntoViewIfNeeded();
+  await expect(tail).toBeInViewport();
+  await expect.poll(() => batches.slice(before).flat()).toContain('S29');
+  await expect(tail.locator('.watch-quote')).toBeVisible();
   expect(dailyFiveYears).toEqual([]);
   await page.screenshot({ path: info.outputPath('batched-sidebar.png') });
 });

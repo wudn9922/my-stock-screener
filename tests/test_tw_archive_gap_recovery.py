@@ -55,6 +55,23 @@ class TwGapTests(unittest.TestCase):
             self.assertEqual(coverage['interiorMissingRows'], 1)
             self.assertEqual(gap.coverage(root, [DAY], DAY, DAY)[1], {DAY: {'7710.TW'}})
 
+    def test_index_series_and_unknown_roster_are_not_repair_targets(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            index(root, '^TWII', [row(d) for d in NEIGHBORS])
+            index(root, '7710.TW', [row(d) for d in DAYS])
+            coverage, candidates = gap.coverage(root, DAYS, DAYS[0], DAYS[-1])
+            self.assertEqual(candidates, {})  # A missing index bar is not a stock repair target.
+            self.assertIsNone(coverage['indexesMissingFromManifestRoster'])
+            self.assertEqual(coverage['status'], 'unknown')
+
+    def test_repair_patches_include_newly_created_files(self):
+        for name in ('kline-archive-tw-gaps.yml', 'kline-archive-official-repair.yml'):
+            text = (Path(__file__).resolve().parents[1] / '.github/workflows' / name).read_text()
+            self.assertIn('git -C .cache/kline-archive add -A\n', text, name)
+            self.assertIn('diff --cached --binary', text, name)
+            self.assertNotIn('kline-archive diff --binary', text, name)
+
     def test_official_required_and_no_observation_never_invents_bar(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
