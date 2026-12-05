@@ -532,6 +532,24 @@ describe('volatility conditions: ATR% and 20-day range width', () => {
     expect(applyFilters(TW, state('atr:3;rng:10'), tw)).toEqual(TW);
   });
 
+  it.each([
+    { key: 'atr', opposite: 'rng', field: 'atrPct', otherField: 'range20' },
+    { key: 'rng', opposite: 'atr', field: 'range20', otherField: 'atrPct' },
+  ] as const)('keeps $key boundaries and missingness independent from $opposite', ({ key, opposite, field, otherField }) => {
+    const zeroRows = [item('ZERO', { [field]: 0 }), item('MISSING', { [otherField]: 0 })];
+    const availability = filterAvailability(zeroRows, tw);
+    expect(availability[key]).toBeNull(); // a measured zero is not missing
+    expect(symbols(`${key}:0.001`, zeroRows)).toEqual(['ZERO']); // URL accepts the original wide range
+    expect(symbols(`${key}:1;nd:keep`, zeroRows)).toEqual(['ZERO']); // missingness rule is not fundamental
+    expect(serializeFilters(state(`${key}:2000;${key}:0;${key}:1:2`))).toBe(`${key}:2000`);
+    expect(serializeFilters(state(`${key}:1;${opposite}:2`))).toBe(key === 'atr' ? 'atr:1;rng:2' : 'atr:2;rng:1');
+    expect(filterAvailability([item('ONLY', { [field]: 0 })], tw)[opposite]).toBe(NO_METRICS_REASON);
+    expect(symbols(`${opposite}:1`, [item('ONLY', { [field]: 0 })])).toEqual(['ONLY']);
+    const savedZero = { ...EMPTY_FILTERS, [key]: 0, [opposite]: null };
+    expect(serializeFilters(savedZero)).toBe(`${key}:0`); // don't reinterpret existing typed state
+    expect(applyFilters(zeroRows, savedZero, tw).map(row => row.symbol)).toEqual(['ZERO']);
+  });
+
   it('labels, counts and clears each condition on its own', () => {
     const s = state('hi:10;atr:2.5;rng:15');
     expect(activeChips(s).map((chip) => [chip.id, chip.label])).toEqual([
