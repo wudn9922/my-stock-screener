@@ -1681,7 +1681,7 @@ export function App({
         </div>
       </div>
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
-        <main className="main-workspace">
+        <div className="main-workspace">
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
           {result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
@@ -1825,7 +1825,7 @@ export function App({
             </div>
           </div>
           {!mobile && chartStatus(true)}
-        </main>
+        </div>
         {right && !mobile && (
           <aside className="details-panel" aria-label={panelNames[rightTab]}>
             <div className="panel-heading">

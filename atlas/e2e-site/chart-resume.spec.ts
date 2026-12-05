@@ -9,6 +9,37 @@ import { buildReport, mockSite } from './mocks';
 
 test.use({ screenshot: 'off' });
 
+test('[chart-resume] guests have one main landmark even after leaving the mounted chart', async ({ page }) => {
+  await mockSite(page);
+  const expectSingleMain = async () => {
+    await expect(page.locator('main')).toHaveCount(1);
+    await expect(page.getByRole('main')).toHaveAttribute('id', 'main');
+  };
+
+  await page.goto('./?page=world&view=indices');
+  await expect(page.getByRole('group', { name: '世界頁面' })).toBeVisible();
+  await expectSingleMain();
+
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+  const workspace = page.locator('.main-workspace');
+  await expect(workspace).toBeVisible();
+  await expectSingleMain();
+
+  await page.getByRole('navigation', { name: '主要頁面' }).getByRole('button', { name: '市場', exact: true }).click();
+  const sections = page.getByRole('navigation', { name: '市場分頁' });
+  await sections.getByRole('link', { name: '全球', exact: true }).click();
+  await page.getByRole('group', { name: '世界頁面' }).getByRole('button', { name: '指數', exact: true }).click();
+  await expect(page).toHaveURL(/page=world&view=indices/);
+  await expect(workspace).toHaveCount(1);
+  await expect(workspace).toBeHidden();
+  await expectSingleMain();
+
+  await sections.getByRole('link', { name: '權證', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '權證查詢', exact: true })).toBeVisible();
+  await expectSingleMain();
+});
+
 async function returnToPage(page: Page) {
   await page.evaluate(() => {
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
