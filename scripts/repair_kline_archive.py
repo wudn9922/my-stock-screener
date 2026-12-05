@@ -19,9 +19,10 @@ import sys
 import tempfile
 
 if __package__:
-    from . import kline_archive as archive
+    from . import jsonio, kline_archive as archive
     from .official_tw_quotes import OfficialClient, REPAIR_DAYS
 else:  # python scripts/repair_kline_archive.py
+    import jsonio
     import kline_archive as archive
     from official_tw_quotes import OfficialClient, REPAIR_DAYS
 
@@ -49,9 +50,12 @@ def outside(root, path):
 
 
 def write_json(path, doc, exclusive=False):
+    if not exclusive:
+        jsonio.write_json_atomic(path, doc, indent=2, newline=True, sync=True)
+        return
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if exclusive and path.exists():
+    if path.exists():
         raise ValueError('Backup already exists; refusing to overwrite it')
     body = (json.dumps(doc, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode()
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
@@ -59,13 +63,10 @@ def write_json(path, doc, exclusive=False):
         stream.write(body)
         stream.flush()
         os.fsync(stream.fileno())
-    if exclusive:
-        try:
-            os.link(temp, path)  # Atomic create-only: preserve the first recovery witness.
-        finally:
-            temp.unlink(missing_ok=True)
-    else:
-        temp.replace(path)
+    try:
+        os.link(temp, path)  # Atomic create-only: preserve the first recovery witness.
+    finally:
+        temp.unlink(missing_ok=True)
     if os.name == 'posix':
         directory = os.open(path.parent, os.O_RDONLY)
         try:

@@ -158,7 +158,7 @@ test('market section inventory and remembered selectors, screener filters, chart
   await page.keyboard.press('Escape');
   await page.getByRole('tablist', { name: '市場' }).getByRole('tab', { name: /台股/ }).click();
   await expect(page.locator('.theme-tile')).toHaveCount(8);
-  await page.getByRole('group', { name: '檢視' }).getByRole('button', { name: '熱力圖', exact: true }).click();
+  await page.getByRole('group', { name: '檢視' }).getByRole('button', { name: '產業熱力圖', exact: true }).click();
   await expect(page.locator('.themes-map')).toBeVisible();
   await sections(page).getByRole('link', { name: '大盤', exact: true }).click();
   await page.getByRole('tab', { name: /美國/ }).click();

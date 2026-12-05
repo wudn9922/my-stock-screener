@@ -17,6 +17,21 @@ def now(text):
 
 
 class DataStatusTests(unittest.TestCase):
+    def test_success_after_as_of_does_not_hide_prior_success(self):
+        def completed(when):
+            return {"status": "completed", "conclusion": "success", "updated_at": when}
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                def request(path, repository, token):
+                    if fallback and "status=success" not in path:
+                        return {"workflow_runs": [{"status": "in_progress"}]}
+                    return {"workflow_runs": [completed("2026-12-04T10:00:01Z"),
+                                              completed("2026-12-04T10:00:00Z")]}
+
+                row = workflow_status("a/b", "", request, now("2026-12-04T10:00:00Z"))[0]
+                self.assertEqual(row["cadence"]["lastSuccessAt"], "2026-12-04T10:00:00+00:00")
+                self.assertEqual(row["cadence"]["status"], "ok")
+
     def test_extended_quotes_reports_coverage_not_trade_time(self):
         source = next(s for s in SOURCES if s.id == "extended-quotes")
         now = datetime(2026, 12, 4, 15, tzinfo=UTC)
@@ -25,6 +40,8 @@ class DataStatusTests(unittest.TestCase):
         status = evaluate(source, doc, now)
         self.assertEqual(status["counts"], {"stale": 268, "missing": 2})
         self.assertIn("48 小時", status["reason"])
+        self.assertIn("24 小時", evaluate(source, {**doc, "maxUnattemptedHours": 24.0}, now)["reason"])
+        self.assertEqual(evaluate(source, {**doc, "maxUnattemptedHours": "48"}, now)["status"], "missing")
         self.assertEqual(evaluate(source, {**doc, "counts": {"stale": -1}}, now)["status"], "missing")
 
     def test_large_archive_manifest_uses_authenticated_raw_media_without_a_base64_envelope(self):
