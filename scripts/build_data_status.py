@@ -272,10 +272,12 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
         if source.counts_field:
             counts = select(document, source.counts_field)
             if source.id == "extended-quotes":
+                hours = document.get("maxUnattemptedHours", 48)  # documents before the field: 48 h
                 if (document.get("version") != 1 or not isinstance(counts, dict)
-                        or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))):
+                        or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))
+                        or type(hours) not in (int, float) or not 0 < hours <= 24 * 30):
                     raise ValueError("延長盤快照涵蓋率無效")
-                result["reason"] += "落後指關注名單股票任一延長時段逾 48 小時未嘗試擷取，不是最後成交的時間。"
+                result["reason"] += f"落後指關注名單股票任一延長時段逾 {hours:g} 小時未嘗試擷取，不是最後成交的時間。"
                 if document.get("rosterValidated") is not True:
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}

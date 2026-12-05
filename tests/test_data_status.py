@@ -25,6 +25,8 @@ class DataStatusTests(unittest.TestCase):
         status = evaluate(source, doc, now)
         self.assertEqual(status["counts"], {"stale": 268, "missing": 2})
         self.assertIn("48 小時", status["reason"])
+        self.assertIn("24 小時", evaluate(source, {**doc, "maxUnattemptedHours": 24.0}, now)["reason"])
+        self.assertEqual(evaluate(source, {**doc, "maxUnattemptedHours": "48"}, now)["status"], "missing")
         self.assertEqual(evaluate(source, {**doc, "counts": {"stale": -1}}, now)["status"], "missing")
 
     def test_large_archive_manifest_uses_authenticated_raw_media_without_a_base64_envelope(self):
