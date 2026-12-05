@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -45,10 +46,20 @@ class Official:
             if self.left <= 0:
                 raise RuntimeError("official-report-budget-exhausted")
             self.left -= 1
-            values, _, _ = self.client.get(market, day)
-            self.fetched[key] = (values, self.client.records[f"{market}-{day}"]["url"])
+            try:
+                values, _, _ = self.client.get(market, day)
+                self.fetched[key] = (values, self.client.records[f"{market}-{day}"]["url"])
+            except (OSError, ValueError, KeyError) as exc:
+                # One failed report costs one request; later candidates reuse the failure.
+                self.fetched[key] = exc
+        if isinstance(self.fetched[key], Exception):
+            raise ValueError("official-report-unavailable") from self.fetched[key]
         values, url = self.fetched[key]
         return values.get(symbol), url
+
+
+UNRESOLVED = frozenset({"unproven-neighbor-basis", "official-session-observation-missing",
+                        "source-unavailable-or-budget-exhausted", "unresolved-transient-segment"})
 
 
 def near(x, y):
@@ -157,15 +168,19 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
         else:
             item.update(status="corrected", factor=str(scale))
     # If two real hypotheses would touch or overlap, never select arbitrarily.
-    actionable = [item for item in plans if item["status"] != "pending"]
+    # A neighbor left unresolved by budget, source or basis proof is still a competing
+    # hypothesis; halt placeholders and unusable boundaries are not scale hypotheses.
+    competing = [item for item in plans if item["status"] != "pending" or item["reason"] in UNRESOLVED]
     conflicted = set()
     positions = {row[0]: i for i, row in enumerate(rows)}
-    for i, left in enumerate(actionable):
-        for j, right in enumerate(actionable[i + 1:], i + 1):
-            if positions[right["runStart"]] <= positions[left["runEnd"]] + 1:
+    for i, left in enumerate(competing):
+        for j, right in enumerate(competing[i + 1:], i + 1):
+            a, b = sorted((left, right), key=lambda item: positions[item["runStart"]])
+            if positions[b["runStart"]] <= positions[a["runEnd"]] + 1:
                 conflicted.update((i, j))
     for i in conflicted:
-        actionable[i].update(status="pending", reason="ambiguous-transient-segments")
+        if competing[i]["status"] != "pending":
+            competing[i].update(status="pending", reason="ambiguous-transient-segments")
     return plans
 
 
@@ -190,17 +205,23 @@ def apply(archive_dir, plans, now):
         archive._validate_scale_changes(symbol, archive.symbol_rows(archive_dir, symbol), entries)
     for symbol, entries in grouped.items():
         archive.correct_scale_rows(archive_dir, symbol, entries)
-    with ki.batched_journal():
-        for item in terminal:
-            symbol = item["symbol"]
-            quarantine = item["status"] == "quarantined"
-            for row in item["rows"]:
-                prior = saved[symbol].get(row["date"])
-                if (quarantine and prior is not None) or (not quarantine and prior != ki.TRANSIENT_SCALE_HOLD):
-                    continue
-                ki.log_event(symbol, row["date"], item["status"], old=archive.values(row["old"]),
-                             new=archive.values(row["new"]), source_url=row["sourceUrl"], fetched_at=checked,
-                             reason=ki.TRANSIENT_SCALE_HOLD if quarantine else ki.TRANSIENT_SCALE_RELEASE, log_path=path)
+    # The archive journal is permanent: write through the same union as other
+    # archive audits, never through the main journal's retention/pruning.
+    events = []
+    for item in terminal:
+        symbol = item["symbol"]
+        quarantine = item["status"] == "quarantined"
+        for row in item["rows"]:
+            prior = saved[symbol].get(row["date"])
+            if (quarantine and prior is not None) or (not quarantine and prior != ki.TRANSIENT_SCALE_HOLD):
+                continue
+            event = dict(symbol=symbol, date=row["date"], status=item["status"], old=archive.values(row["old"]),
+                         new=archive.values(row["new"]), sourceUrl=row["sourceUrl"], fetchedAt=checked,
+                         reason=ki.TRANSIENT_SCALE_HOLD if quarantine else ki.TRANSIENT_SCALE_RELEASE)
+            event.update(id=hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest(),
+                         loggedAt=ki.utcnow())
+            events.append(event)
+    archive.add_events(archive_dir, events)
     if grouped:
         archive.update_manifest(archive_dir)
 
@@ -213,7 +234,7 @@ def run(archive_dir, start, end, client, *, write=False, now=None, limit=REQUEST
     blocked = defaultdict(dict)
     for row in ki.read_log(archive_dir / archive.LOG)["quarantined"]:
         blocked[row["symbol"]][row["date"]] = row["reason"]
-    years = {str(y) for y in range(start.year - 1, end.year + 1)}
+    years = {str(y) for y in range(start.year - 1, (end + timedelta(days=30)).year + 1)}
     for folder in sorted((archive_dir / "tw").iterdir()):
         if folder.is_dir() and SYMBOL.fullmatch(folder.name):
             rows = archive.symbol_rows(archive_dir, folder.name, years)
