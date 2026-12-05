@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-04T17:32:31.992480+00:00",
+  "generatedAt": "2026-12-05T08:45:12.787560+00:00",
   "threshold": 0.95,
   "method": "calendar-session-guard-v3",
   "markets": {
@@ -3421,7 +3421,7 @@
       "dataGaps": {
         "status": "ok",
         "startDate": "2021-01-01",
-        "through": "2026-12-03",
+        "through": "2026-12-04",
         "calendar": "XNYS",
         "missingStockThreshold": 0.5,
         "comparison": "strictly-greater",
@@ -3429,19 +3429,37 @@
         "primaryFirstDate": "2021-01-04",
         "primaryLastDate": "2026-12-03",
         "reason": null,
-        "sessions": []
+        "sessions": [
+          {
+            "date": "2026-12-04",
+            "reason": "missing-session-data",
+            "reasons": [
+              "primary-index-missing",
+              "majority-stock-rows-missing"
+            ],
+            "calendar": "XNYS",
+            "calendarSession": true,
+            "primaryIndexMissing": true,
+            "eligibleSymbols": 5505,
+            "observedSymbols": 0,
+            "missingSymbols": 5505,
+            "missingShare": 1.0,
+            "coveragePosition": "after-primary-coverage",
+            "officialSources": []
+          }
+        ]
       }
     }
   },
   "scan": {
-    "archiveCommit": "475712f9b4a0c7b9454353e3e641edba3980879e",
+    "archiveCommit": "0b4a404dd0dfde686f81d43b3d4c5723aa1cb410",
     "symbols": 7824,
-    "rows": 9961037,
+    "rows": 9962730,
     "yearFiles": 41746,
     "invalidRows": 0,
     "errors": [],
     "suspectedDatesWithRows": 0,
     "suspectedRows": 0,
-    "seconds": 43.527
+    "seconds": 43.853
   }
 }
