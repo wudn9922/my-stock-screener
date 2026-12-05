@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from scripts.output_guard import require, finite, unique_keys
 from scripts.market_sessions import exchange_sessions as calendar_sessions, verified_closures, read_policy
 from scripts.kline_archive import symbol_rows, market_of, LOG
+from scripts import tw_archive_split_basis as tw_split_basis
 import kline_integrity as ki
 from scripts.build_screener_history import write
 
@@ -242,7 +243,7 @@ def read_ledger(folder, prior):
     return cohorts, sorted(names)
 
 
-def archive_reader(archive, start, end):
+def archive_reader(archive, start, end, *, factors_journal=None):
     """One coherent archive revision for all dates, including the trigger close."""
     journal = archive / LOG
     require(journal.is_file(), LABEL, "archive quarantine journal missing")
@@ -250,19 +251,21 @@ def archive_reader(archive, start, end):
     for row in ki.read_log(journal)["quarantined"]:
         blocked[row["symbol"]].add(row["date"])
     years = {str(y) for y in range(start.year, end.year + 1)}
+    factors = ki.tw_price_factors(factors_journal) if factors_journal is not None else {}
     cache = {}
 
     def bars(symbol):
         if symbol not in cache:
-            rows = symbol_rows(archive, symbol, years=years)
+            raw = [row for row in symbol_rows(archive, symbol, years=years) if row[0] not in blocked[symbol]]
+            rows = tw_split_basis.apply_rows(raw, factors.get(symbol))
             # The archive preserves source-null volume as a blank, not a 0. An OHLC
             # bar alone is insufficient to establish trading in a stock. The market
             # benchmarks only supply a reference price, so their volume is immaterial.
             is_benchmark = symbol in MARKETS.values()
             cache[symbol] = {
-                row[0]: ZERO_VOLUME if row[5] == "0" and not is_benchmark
+                row[0]: ZERO_VOLUME if tw_split_basis.number(row[5]) == 0 and not is_benchmark
                 else tuple(float(v) for v in row[1:5])
-                for row in rows if row[0] not in blocked[symbol] and (is_benchmark or row[5] != "")
+                for row in rows if is_benchmark or row[5] != ""
             }
         return cache[symbol]
     return bars
@@ -380,7 +383,7 @@ def build(root, archive):
     # Limit archive reads to the rolling six-month report plus future horizon.
     earliest = max(start, months_before(latest, 6) - timedelta(days=14))
     end = datetime.now(timezone.utc).date() + timedelta(days=40)
-    bars = archive_reader(archive, earliest, end)
+    bars = archive_reader(archive, earliest, end, factors_journal=root / LOG)
     policy = read_policy(report / "market-closures.json")
     markets = {}
     for market, benchmark in MARKETS.items():

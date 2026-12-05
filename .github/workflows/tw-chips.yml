@@ -28,7 +28,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: tw-chips.yml
   build:
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -80,7 +90,11 @@ jobs:
           # 沒有產生檔案（從未成功過）時沒有東西可提交
           if [ ! -f docs/report/tw-chips.json ]; then echo "No tw-chips.json to commit"; exit 0; fi
           git add -A docs/report/tw-chips.json
-          git commit -m "Auto-update Taiwan chips" || { echo "No changes to commit"; exit 0; }
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Auto-update Taiwan chips"
           # 每日報告與其他 workflow 也會推送到 main，失敗時重新 rebase 後重試
           for attempt in 1 2 3; do
             git pull --rebase
@@ -92,7 +106,7 @@ jobs:
           done
           exit 1
   notify-system-failure:
-    needs: ["build"]
+    needs: ["delivery-slot", "build"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

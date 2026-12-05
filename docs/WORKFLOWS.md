@@ -12,9 +12,13 @@
 | [`financials.yml`](../.github/workflows/financials.yml) | Financial Statement History | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；手動 | 更新財報歷史與選股用 EPS、營收年增率。 | 是 |
 | [`fundamentals.yml`](../.github/workflows/fundamentals.yml) | Official Fundamentals (TW / US) | 核心每日管線 | `workflow_run`：Financial Statement History 完成；cron `37 19 * * *`（每日 03:37，UTC 隔日）；手動；外部 `workflow_dispatch`（台灣 01:23、04:23） | 補齊台美股官方基本面資料並更新選股成長指標；MOPS 歷史損益回補僅台灣 00:00–07:59，官方有 POST 才先冷卻 120–180 秒、後續 POST 間隔 15–20 秒，被拒等待 90 秒重試一次（600 秒／20 次 POST 上限）。 | 是 |
 | [`themes-tw.yml`](../.github/workflows/themes-tw.yml) | Taiwan Theme Rotation | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；手動 | 更新台股題材輪動資料。 | 是 |
-| [`data-status.yml`](../.github/workflows/data-status.yml) | Data status | 核心每日管線 | `workflow_run`：`main` 的 Daily Stock Screener、Full-Market Universe 完成；cron `35 0,10,15 * * *`（每日 08:35、18:35、23:35）；手動 | 發布資料健康清單、產業輪動比較與選股歷史快照。 | 是 |
+| [`data-status.yml`](../.github/workflows/data-status.yml) | Data status | 核心每日管線 | `workflow_run`：`main` 的 Daily Stock Screener、Full-Market Universe 完成；cron `35 0,10,15 * * *`（每日 08:35、18:35、23:35）；手動 | 發布資料健康清單（含 GitHub 排程間隔與最近成功時間）、產業輪動比較與選股歷史快照。 | 是 |
 | [`generated-pages.yml`](../.github/workflows/generated-pages.yml) | Deploy assembled Pages | 核心每日管線 | push `main` 或 `generated`（無路徑篩選）；手動；`workflow_call`；`workflow_run`：[下列上游完成](#pages-組裝的上游) | 組裝 `main` 與 `generated` 的內容並部署 GitHub Pages。 | 是 |
 | [`daily-watchdog.yml`](../.github/workflows/daily-watchdog.yml) | Daily Report Watchdog | 核心每日管線 | cron `23 17 * * *`（每日 01:23，UTC 隔日）；手動 | 檢查上一期每日報告與已收盤市場資料的日期，發送未更新或恢復通知。 | 是 |
+
+### 排程新鮮度
+
+資料狀態列出每個 GitHub cron 工作流程最近一次成功完成的時間。預期間隔使用最近成功時間前後兩個 GitHub 排程時點的間距，所以不把預定的週末或跨月份間隔誤報。距成功時間超過 1.5 倍間隔標為延遲、超過 3 倍標為缺少；Actions API 無回應則標為無法確認。手動或外部成功觸發仍可刷新「最近成功」時間，但不另作 GitHub cron 時點。執行成功不等於所有來源都更新，仍應另看資料來源狀態。
 
 ### Pages 組裝的上游
 
@@ -25,7 +29,7 @@ Daily Stock Screener、Atlas Research Terminal、Financial Statement History、O
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
 | [`breadth-calibration.yml`](../.github/workflows/breadth-calibration.yml) | Recalibrate US breadth signals | 定期資料更新 | cron `0 8 1 1,4,7,10 *`（每季首月 1 日 16:00）；手動 | 重新校準美股市場寬度訊號並檢查樣本與成交覆蓋。 | 是 |
-| [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）；手動 | 分批重算股票的建議均線參數。 | 是 |
+| [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）、`17 7 3 * *`（3 日同時段備援）；手動 | 分批重算股票的建議均線參數。 | 是 |
 | [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（週一～週五 22:30）；手動 | 更新台股融資溫度快照。 | 是 |
 | [`market-calendar.yml`](../.github/workflows/market-calendar.yml) | Market trading calendar | 定期資料更新 | cron `20 0 * * *`（每日 08:20）；手動 | 產生並發布未來台美股交易日曆。 | 是 |
 | [`market-extras.yml`](../.github/workflows/market-extras.yml) | IPO and extended quotes | 定期資料更新 | cron `41 12,13,21,22,1 * * 1-6`（週一～週六 09:41、20:41、21:41，週二～週日 05:41、06:41）；手動 | 在美股交易日更新 IPO 和盤前盤後報價快照。 | 是 |
@@ -77,6 +81,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 | [`kline-archive-backfill.yml`](../.github/workflows/kline-archive-backfill.yml) | Permanent K-line Backfill | 一次性／手動回補 | 手動 | 從 Yahoo 分批補齊永久日 K 封存缺漏，並保留來源衝突紀錄。 | 是 |
 | [`kline-archive-five-years.yml`](../.github/workflows/kline-archive-five-years.yml) | Permanent K-line five-year expansion | 一次性／手動回補 | 手動 | 將永久日 K 封存補至五個完整年度加上當年。 | 是 |
 | [`kline-archive-official-repair.yml`](../.github/workflows/kline-archive-official-repair.yml) | Official TW archive repair | 一次性／手動回補 | 手動 | 預檢並選擇是否套用台股官方日 K 補檔、還原或加權指數成交量修正。 | 是 |
+| [`kline-archive-tw-gaps.yml`](../.github/workflows/kline-archive-tw-gaps.yml) | Taiwan archive gap recovery | 一次性／手動回補 | 手動（預設僅預檢） | 指定日期區間盤點台股缺漏；每次最多查核四個缺口日期，只補獨立確認有成交且價量基準可比的列。 | 是 |
 | [`q4-8k-backfill.yml`](../.github/workflows/q4-8k-backfill.yml) | Q4 EPS from 8-K (manual) | 一次性／手動回補 | 手動 | 診斷或回測 SEC 8-K 盈餘解析，或補齊缺漏的美股第四季 EPS。 | 是 |
 | [`tw-stock-dividends.yml`](../.github/workflows/tw-stock-dividends.yml) | Taiwan stock dividends backfill | 一次性／手動回補 | 手動 | 從 FinMind 分批補齊台股股票股利及減資資料。 | 是 |
 
@@ -84,12 +89,15 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
+| [`scheduled-slot-guard.yml`](../.github/workflows/scheduled-slot-guard.yml) | Scheduled delivery guard | 共用 helper | `workflow_call` | 以 Actions 唯讀紀錄確認該交付時段已發布；不執行發佈。 | 否（呼叫者處理） |
 | [`notify-failure.yml`](../.github/workflows/notify-failure.yml) | System failure notification helper | 共用 helper | `workflow_call` | 呼叫共用 action 發送 Discord 故障通知，必要時改送 LINE，並保存送達紀錄。 | 否（本身提供通知功能） |
 | [`failure-notice-fallback.yml`](../.github/workflows/failure-notice-fallback.yml) | System failure notification fallback | 共用 helper | `workflow_run`：[下列上游完成](#故障通知備援的上游) | 上游失敗、取消或逾時且無送達紀錄時，直接呼叫共用通知 action 補送。 | 否（直接呼叫 action） |
 
+排程工作在原有的寫入鎖內檢查同一交付時段。排隊、失敗、無產出與不同種類的交付不算成功；只有 Actions 記錄確認產出步驟成功，才略過重複執行。手動維護照常；兩個外部 MOPS 時段及 GitHub 凌晨備援各自計算，需在同時段重跑可改用 `force`。
+
 ### 故障通知備援的上游
 
-Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
+Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
 
 ### 每日權證清單
 

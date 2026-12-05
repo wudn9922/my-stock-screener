@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
@@ -16,9 +17,10 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import market_holds
+    from . import market_holds, workflow_cadence
 else:
     import market_holds
+    import workflow_cadence
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "late", "stale", "missing")
@@ -82,6 +84,8 @@ SOURCES = (
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
     Source("tw-finmind", "台股財報（FinMind）", "TW", "fundamentals/tw-finmind.json", "fetch.*.0", 65, 85, "quarterly", generated_field="fetch.*.0"),
+    Source("extended-quotes", "美股延長盤報價", "US", "extended-quotes-status.json", "generatedAt",
+           1, 3, calendar="XNYS", publish_minutes=360, counts_field="counts"),
     Source("trending", "熱門股", "US", "trending-stocks.json", "fetchedAt", calendar="XNYS", publish_minutes=360, generated_field="fetchedAt"),
     Source("archive-tw", "台股 K 線封存（市場最新）", "TW", "@archive", "markets.tw.lastDate", publish_minutes=TW_PIPELINE_MINUTES),
     Source("archive-us", "美股 K 線封存（市場最新）", "US", "@archive", "markets.us.lastDate", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
@@ -91,6 +95,7 @@ WORKFLOWS = {
     "financials.yml": "財報歷史", "fundamentals.yml": "官方財報",
     "tw-chips.yml": "台股籌碼", "themes-tw.yml": "台股題材",
     "research-data.yml": "研究資料", "refresh-us-rates.yml": "美國利率",
+    **{filename: label for filename, (label, _) in workflow_cadence.SCHEDULES.items()},
 }
 
 
@@ -265,6 +270,13 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
             result["reason"] += "只檢查市場最新 K 線日期，不代表每檔均已補齊。"
         if source.counts_field:
             counts = select(document, source.counts_field)
+            if source.id == "extended-quotes":
+                if (document.get("version") != 1 or not isinstance(counts, dict)
+                        or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))):
+                    raise ValueError("延長盤快照涵蓋率無效")
+                result["reason"] += "落後指關注名單股票任一延長時段逾 48 小時未嘗試擷取，不是最後成交的時間。"
+                if document.get("rosterValidated") is not True:
+                    result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}
             result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
@@ -296,22 +308,84 @@ def github_json(path, repository, token, accept="application/vnd.github+json"):
         return json.load(response)
 
 
-def workflow_status(repository, token, request=github_json):
-    rows = []
-    for filename, name in WORKFLOWS.items():
+RUN_STATUSES = frozenset({"completed", "queued", "in_progress", "requested", "waiting", "pending"})
+RUN_CONCLUSIONS = frozenset({"success", "failure", "cancelled", "skipped", "timed_out",
+                             "action_required", "neutral", "startup_failure", "stale"})
+
+
+def public_run_time(value):
+    try:
+        if not isinstance(value, str) or "T" not in value:
+            return None
+        return parsed_time(value).astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return None
+
+
+def valid_success_times(runs, now):
+    for run in runs:
+        if not isinstance(run, dict):
+            raise ValueError("Invalid Actions run")
+        if run.get("status") == "completed" and run.get("conclusion") == "success":
+            value = datetime.fromisoformat(public_run_time(run.get("updated_at")) or "")
+            if value > now:
+                raise ValueError("Actions success timestamp is in the future")
+            yield value
+
+
+def workflow_status(repository, token, request=github_json, now=None):
+    now = now or datetime.now(timezone.utc)
+    def describe(item):
+        filename, name = item
         row = {"file": filename, "name": name, "status": "unknown", "conclusion": None,
                "startedAt": None, "updatedAt": None, "url": f"https://github.com/{repository}/actions/workflows/{filename}"}
+        endpoint = f"actions/workflows/{filename}/runs?branch=main"
+        listed, runs = False, []
         try:
-            runs = request(f"actions/workflows/{filename}/runs?branch=main&per_page=1", repository, token)["workflow_runs"]
-            if not runs:
-                raise ValueError("沒有執行紀錄")
-            run = runs[0]
-            row.update(status=run["status"], conclusion=run.get("conclusion"), startedAt=run.get("run_started_at"), updatedAt=run.get("updated_at"), url=run["html_url"])
+            runs = request(f"{endpoint}&per_page=10", repository, token)["workflow_runs"]
+            if not isinstance(runs, list):
+                raise ValueError("Invalid Actions runs")
+            if runs:
+                run = runs[0]
+                if not isinstance(run, dict):
+                    raise ValueError("Invalid latest Actions run")
+                status, conclusion = run.get("status"), run.get("conclusion")
+                row.update(status=status if isinstance(status, str) and status in RUN_STATUSES else "unknown",
+                           conclusion=conclusion if isinstance(conclusion, str) and conclusion in RUN_CONCLUSIONS else None,
+                           startedAt=public_run_time(run.get("run_started_at")),
+                           updatedAt=public_run_time(run.get("updated_at")))
+                # Build a public link from a numeric id instead of publishing
+                # arbitrary upstream URLs or actor/trigger metadata.
+                if isinstance(run.get("id"), int) and run["id"] > 0:
+                    row["url"] = f"https://github.com/{repository}/actions/runs/{run['id']}"
+            else:
+                row["reason"] = "沒有執行紀錄"
+            listed = True
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            # Never serialize request headers or the token in public reports.
+            # Never serialize request URLs/headers or secrets in public reports.
             row["reason"] = f"無法取得執行紀錄（{type(exc).__name__}）"
-        rows.append(row)
-    return rows
+        if filename in workflow_cadence.SCHEDULES:
+            _, cron = workflow_cadence.SCHEDULES[filename]
+            success, available = None, listed
+            if listed:
+                try:
+                    success = max(valid_success_times(runs, now), default=None)
+                    if success is None and runs:
+                        successes = request(f"{endpoint}&status=success&per_page=10", repository, token)["workflow_runs"]
+                        if not isinstance(successes, list):
+                            raise ValueError("Invalid Actions successes")
+                        success = max(valid_success_times(successes, now), default=None)
+                        if successes and success is None:
+                            raise ValueError("Missing successful run metadata")
+                except (OSError, ValueError, KeyError, TypeError):
+                    available = False
+            row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+        return row
+
+    # Read-only and bounded. An Actions outage must not spend this job's
+    # entire budget waiting for each workflow's error serially.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(describe, WORKFLOWS.items()))
 
 
 def held_inputs(universe, report_dir, now):
@@ -389,7 +463,7 @@ def main():
             generated = commits[0]["commit"]["committer"]["date"]
     except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as exc:
         error = f"無法讀取 kline-archive（{type(exc).__name__}）"
-    result = build(args.root, now, archive, generated, error, () if args.offline else workflow_status(repository, token))
+    result = build(args.root, now, archive, generated, error, () if args.offline else workflow_status(repository, token, now=now))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".json.tmp")
     if args.archive_dir is not None:

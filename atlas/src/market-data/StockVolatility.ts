@@ -9,7 +9,8 @@ export interface StockVolatility {
 }
 
 /** Completed daily bars only. Wilder ATR starts with 20 TRs, each with a known previous close. */
-export function stockVolatility(bars: readonly Bar[]): StockVolatility | null {
+export function stockVolatility(input: readonly Bar[]): StockVolatility | null {
+  const bars = input.filter(bar => !bar.noTrade);
   const period = 20;
   if (bars.length < period + 1) return null;
   for (let i = 0; i < bars.length; i++) {

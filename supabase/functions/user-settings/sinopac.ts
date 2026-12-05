@@ -3,6 +3,27 @@ import { HoldingsError } from './holdings.ts';
 /** Dashboard-pasted secrets often carry a trailing newline or space; never let that break a header or URL. */
 const env = (name: string) => Deno.env.get(name)?.trim();
 const fail = () => new HoldingsError(503, '永豐同步服務尚未就緒，請聯絡維護者。');
+const invalidMessage = '永豐資料無法完整辨識，未更新持股';
+const invalidReasonCodes = new Set(['invalid:cond', 'invalid:exchange', 'invalid:code', 'invalid:quantity']);
+const messages: Record<string, string> = {
+  ok: '正常',
+  closed: '休市未同步',
+  rate: '60 秒內僅能同步一次',
+  login: '永豐登入失敗',
+  permission: '永豐帳務權限不足',
+  quota: '永豐流量超限，請稍後再試',
+  timeout: '永豐同步逾時，請稍後再試',
+  conflict: '持股已更新，請重新同步',
+  calendar: '交易日曆尚未就緒',
+  invalid: invalidMessage,
+  service: '永豐同步暫時無法使用',
+};
+const safeCode = (value: unknown) => typeof value === 'string'
+  && (Object.hasOwn(messages, value) || invalidReasonCodes.has(value)) ? value : 'service';
+const syncErrorMessage = (value: unknown) => {
+  const code = safeCode(value);
+  return invalidReasonCodes.has(code) ? invalidMessage : messages[code];
+};
 const base64url = (value: Uint8Array) =>
   btoa(String.fromCharCode(...value))
     .replace(/=/g, '')
@@ -99,20 +120,10 @@ export async function handleSinopac(
         redirect: 'error',
       });
       const result = await response.json();
-      const messages: Record<string, string> = {
-        rate: '60 秒內僅能同步一次',
-        login: '永豐登入失敗',
-        permission: '永豐帳務權限不足',
-        quota: '永豐流量超限，請稍後再試',
-        timeout: '永豐同步逾時，請稍後再試',
-        conflict: '持股已更新，請重新同步',
-        calendar: '交易日曆尚未就緒',
-        invalid: '永豐資料無法完整辨識，未更新持股',
-      };
       if (!response.ok)
         throw new HoldingsError(
           response.status === 429 ? 429 : 503,
-          messages[result.code] ?? '永豐同步暫時無法使用',
+          syncErrorMessage(result.code),
         );
     } catch (error) {
       if (error instanceof HoldingsError) throw error;
@@ -130,7 +141,8 @@ export async function handleSinopac(
     accountId,
     lastSyncAt: data?.last_sync_at ?? null,
     lastSuccessAt: data?.last_success_at ?? null,
-    code: data?.last_error_code ?? null,
+    code: data?.last_error_code == null ? null : safeCode(data.last_error_code),
+    // Backwards-compatible RPC/column name, also counts valid sold-off rows.
     skippedShorts: data?.skipped_shorts ?? 0,
   };
 }

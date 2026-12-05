@@ -17,7 +17,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: breadth-calibration.yml
   calibrate:
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -86,7 +96,11 @@ jobs:
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git add -f -- docs/report/breadth-us-calibration.json docs/report/breadth-us-history.csv
-          git commit -m "Recalibrate US breadth signals" || { echo "No changes to commit"; exit 0; }
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Recalibrate US breadth signals"
           for attempt in 1 2 3; do
             git pull --rebase
             if git push; then
@@ -97,7 +111,7 @@ jobs:
           done
           exit 1
   notify-system-failure:
-    needs: ["calibrate"]
+    needs: ["delivery-slot", "calibrate"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

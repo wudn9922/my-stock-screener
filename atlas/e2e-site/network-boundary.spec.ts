@@ -1,5 +1,6 @@
 import { test, expect } from '../e2e-support/test';
 import { createServer, get, request } from 'node:http';
+import { connect as tcpConnect } from 'node:net';
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 import { mockMissingTaiwanArchiveIndex, optionalTaiwanArchiveIndex } from './financials-fixture';
 import { loopbackMarketChartPath, mockMarketChartEndpoint, useLoopbackMarketChart } from './market-chart-fixture';
@@ -109,6 +110,63 @@ test('refused TLS speculation is attributed only to fulfilled, exact HTTPS fixtu
     expect(() => boundary.assertClean()).toThrow(/\(TLS tunnel blocked before any path was sent\) \(2\)/);
   } finally {
     await context.close();
+    await boundary.close();
+  }
+});
+
+
+test('a plain page.route mock that served a request explains one refused TLS speculation', async ({ browser }) => {
+  const mockHost = 'atlas-plain-route.invalid';
+  const origin = `https://${mockHost}`;
+  const boundary = await networkBoundary();
+  const context = await browser.newContext({ proxy: boundary.proxy, serviceWorkers: 'block' });
+  const connect = () => new Promise<void>((resolve, reject) => {
+    request(boundary.proxy.server, { method: 'CONNECT', path: `${mockHost}:443` })
+      .once('error', reject)
+      .once('connect', (response, socket) => {
+        socket.destroy();
+        if (response.statusCode !== 403) reject(new Error('TLS proxy must refuse mocked authorities as well'));
+        else resolve();
+      }).end();
+  });
+  try {
+    await boundary.register(context);
+    const page = await context.newPage();
+    await page.route(`${origin}/served`, route => route.fulfill({ body: 'ok', headers: { 'access-control-allow-origin': '*' } }));
+    await page.route(`${origin}/aborted`, route => route.abort());
+    await page.goto('data:text/html,<title>Plain route test</title>');
+    await connect();
+    expect(() => boundary.assertClean()).toThrow(/TLS tunnel blocked/);
+    expect(await page.evaluate(url => fetch(url).then(r => r.text()), origin + '/served')).toBe('ok');
+    expect(() => boundary.assertClean()).not.toThrow();
+    // An aborted mock serves nothing, so it explains nothing.
+    await expect(page.evaluate(url => fetch(url).then(() => undefined), origin + '/aborted')).rejects.toThrow();
+    await connect();
+    expect(() => boundary.assertClean()).toThrow(`${mockHost} (TLS tunnel blocked before any path was sent) (1)`);
+  } finally {
+    await context.close();
+    await boundary.close();
+  }
+});
+
+
+test('a browser resetting its refused TLS tunnel neither crashes the run nor goes unreported', async () => {
+  const boundary = await networkBoundary();
+  const port = Number(new URL(boundary.proxy.server).port);
+  try {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await new Promise<void>((resolve) => {
+        const socket = tcpConnect(port, '127.0.0.1', () => {
+          socket.write('CONNECT atlas-reset.invalid:443 HTTP/1.1\r\nHost: atlas-reset.invalid:443\r\n\r\n');
+          socket.resetAndDestroy();
+          setTimeout(resolve, 20);
+        });
+        socket.on('error', () => {});
+      });
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(() => boundary.assertClean()).toThrow(/atlas-reset\.invalid \(TLS tunnel blocked before any path was sent\)/);
+  } finally {
     await boundary.close();
   }
 });

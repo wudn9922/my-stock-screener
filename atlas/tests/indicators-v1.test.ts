@@ -52,6 +52,18 @@ it('colors volume by candle direction and starts its rolling mean after a full w
   expect(() => volumeSma(bars, 1.5)).toThrow('positive integer');
 });
 
+it('omits explicit no-trade rows but requires known share volumes for the full rolling window', () => {
+  const withMissing = [
+    bars[0], { ...bars[1], volume: 0, noTrade: true as const },
+    { ...bars[2], volume: 0, volumeUnknown: true as const }, bars[3], bars[4],
+  ];
+  expect(volumeSma(withMissing, 2)).toEqual([{ time: 50, value: 450 }]);
+  const withObservedZero = withMissing.map(({ volumeUnknown: _unknown, ...bar }) => bar);
+  expect(volumeSma(withObservedZero, 2)).toEqual([
+    { time: 30, value: 50 }, { time: 40, value: 200 }, { time: 50, value: 450 },
+  ]);
+});
+
 function instance(type: IndicatorType, id: string): IndicatorInstance {
   return {
     id,

@@ -1,0 +1,57 @@
+from datetime import datetime, timedelta
+from pathlib import Path
+import unittest
+
+import yaml
+
+from scripts import workflow_cadence
+
+
+def at(value):
+    return datetime.fromisoformat(value)
+
+
+class WorkflowCadenceTests(unittest.TestCase):
+    def test_catalog_has_every_scheduled_workflow_and_matches_its_cron(self):
+        folder = Path(__file__).resolve().parents[1] / ".github/workflows"
+        triggers = {}
+        for path in folder.iterdir():
+            if path.suffix not in {".yaml", ".yml"}:
+                continue
+            trigger = yaml.safe_load(path.read_text())[True]
+            if isinstance(trigger, dict) and trigger.get("schedule"):
+                triggers[path.name] = tuple(s["cron"] for s in trigger["schedule"])
+        self.assertEqual(
+            {name: schedule for name, (_, schedule) in workflow_cadence.SCHEDULES.items()},
+            triggers,
+        )
+
+    def test_exact_thresholds_and_missing_vs_unknown(self):
+        start = at("2026-12-03T09:00:00+00:00")
+        cron = ("0 9 * * *",)
+        for elapsed, status in ((36, "ok"), (36.01, "late"), (72, "late"), (72.01, "missing")):
+            with self.subTest(elapsed=elapsed):
+                row = workflow_cadence.cadence(cron, start + timedelta(hours=elapsed), start, True)
+                self.assertEqual((row["expectedIntervalMinutes"], row["status"]), (1440, status))
+        self.assertEqual(workflow_cadence.cadence(cron, start, None, True)["status"], "missing")
+        self.assertEqual(workflow_cadence.cadence(cron, start, None, False)["status"], "unknown")
+
+    def test_long_scheduled_gaps_do_not_cause_weekend_or_quarterly_false_alarms(self):
+        start = at("2026-12-04T11:50:00+00:00")  # Friday.
+        row = workflow_cadence.cadence(("41 11 * * 1-5",), start + timedelta(hours=48), start, True)
+        self.assertEqual((row["expectedIntervalMinutes"], row["status"]), (3 * 1440, "ok"))
+        start = at("2026-10-01T09:00:00+00:00")
+        row = workflow_cadence.cadence(("0 8 1 1,4,7,10 *",), start + timedelta(days=80), start, True)
+        self.assertEqual((row["expectedIntervalMinutes"], row["status"]), (92 * 1440, "ok"))
+
+    def test_combines_irregular_multiday_schedule_expressions(self):
+        cron = ("23 11 * * 1-5", "23 5 * * 2-6")
+        for stamp, gap in (("2026-12-04T11:34:00+00:00", 18),
+                           ("2026-12-05T05:34:00+00:00", 54),
+                           ("2026-12-08T06:00:00+00:00", 6)):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(workflow_cadence.expected_interval_minutes(cron, at(stamp)), gap * 60)
+
+
+if __name__ == "__main__":
+    unittest.main()

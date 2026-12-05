@@ -23,6 +23,10 @@ on:
     - cron: '37 19 * * *'
   workflow_dispatch:
     inputs:
+      force:
+        description: '即使這個離峰時段已發布也重新執行'
+        type: boolean
+        default: false
       budget:
         description: '公開資訊觀測站請求時間預算（秒）'
         default: '900'
@@ -45,7 +49,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  delivery-slot:
+    if: ((github.event_name == 'schedule') || (github.event_name == 'workflow_dispatch' && !inputs.force && inputs.seasons == '' && inputs.budget == '900' && inputs.markets == 'TW,US')) && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: fundamentals.yml
   build:
+    needs: delivery-slot
+    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     outputs:
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}
       notify_summary: ${{ steps.collect_notification_outcomes.outputs.summary }}
@@ -150,10 +164,12 @@ jobs:
         run: python -u scripts/build_tw_monthly_revenue.py
 
       - name: Publish owned outputs to generated and durable records to main
+        id: publish_generated
         if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success' && steps.mops_transaction.outcome == 'success'
         run: python scripts/generated_branch.py publish fundamentals
 
       - name: Commit and Push changes
+        id: publish_legacy
         if: (always()) && vars.GENERATED_BRANCH_MODE != '1' && steps.mops_transaction.outcome == 'success'
         run: |
           git config --local user.name "github-actions[bot]"
@@ -163,7 +179,11 @@ jobs:
           [ -f docs/report/growth.json ] && git add docs/report/growth.json
           if [ -f docs/report/tw-monthly-revenue.json ]; then git add -f docs/report/tw-monthly-revenue.json; fi
           if [ -f docs/report/fundamentals/tw-mops-backfill.json ]; then git add -f docs/report/fundamentals/tw-mops-backfill.json; fi
-          git commit -m "Auto-update official fundamentals" || { echo "No changes to commit"; exit 0; }
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Auto-update official fundamentals"
           # 每日報告與 Atlas workflow 也會推送到 main，失敗時重新 rebase 後重試
           for attempt in 1 2 3; do
             git pull --rebase
@@ -191,8 +211,11 @@ jobs:
               stream.write('has_partial=' + str(bool(failed)).lower() + '\n')
               stream.write('summary=' + json.dumps(failed, ensure_ascii=False) + '\n')
           PY
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') && steps.notice_soft_01.outputs.mops_transport_ok == 'true' && steps.notice_soft_06.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
-    needs: ["build"]
+    needs: ["delivery-slot", "build"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs['build'].outputs.notify_partial == 'true') }}
     permissions:
       contents: read

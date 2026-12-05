@@ -21,9 +21,11 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 import alpaca_bars
+from scripts import kline_journal
 
 from scripts.kline_instruments import SHANGHAI_INDEX, shanghai_session_done
 from scripts.kline_journal import dump_journal, fact, prune_main_journal
+from scripts import tw_archive_split_basis as tw_split_basis
 from scripts.kline_journal import merge_logs  # noqa: F401 - documented public compatibility export
 
 ROOT = Path(__file__).resolve().parent
@@ -104,6 +106,7 @@ def write_log(path, data):
     """Every main-journal writer: retention/dedup (kline_journal) and the line-per-event format."""
     _atomic(path, dump_journal(prune_main_journal(data)))
     _load_log.cache_clear()
+    _tw_price_factors.cache_clear()
 
 
 @contextmanager
@@ -203,6 +206,33 @@ def usable_frame(frame, symbol=None, log_path=None):
         mask &= ~pd.Index(frame.index).map(lambda d: str(d)[:10]).isin(excluded)
         frame.attrs["symbol"] = symbol
     return frame.loc[mask]
+
+
+@lru_cache(maxsize=8)
+def _tw_price_factors(path, mtime):
+    return tw_split_basis.factors_of(_load_log(path, mtime))
+
+
+def tw_price_factors(path=None):
+    path = Path(path or LOG_PATH)
+    return _tw_price_factors(str(path), path.stat().st_mtime_ns if path.exists() else None)
+
+
+def tw_adjusted_analysis(frame, symbol, path=None):
+    """Analysis-only OHLCV view; raw overlap checks and archive writers never call it."""
+    if (not tw_split_basis.SYMBOL.fullmatch(symbol) or frame is None or frame.empty
+            or not set(FIELDS).issubset(frame.columns)):
+        return frame
+    factors = tw_price_factors(path).get(symbol)
+    if not factors:
+        return frame
+    raw = [(str(day)[:10], *values) for day, *values in frame[FIELDS].itertuples(name=None)]
+    adjusted = tw_split_basis.apply_rows(raw, factors)
+    if adjusted is raw:
+        return frame
+    result = frame.copy()
+    result[FIELDS] = [list(row[1:]) for row in adjusted]
+    return result
 
 
 def read_csv(path, **kwargs):
@@ -492,7 +522,43 @@ def scale_run_bounds(closes):
             if start != end or start not in inverse_edges]
 
 
-def validate_scale_run_groups(dates, entries):
+TRANSIENT_SCALE_SESSIONS = 10
+TRANSIENT_SCALE_HOLD = kline_journal.TRANSIENT_SCALE_HOLD
+TRANSIENT_SCALE_RELEASE = kline_journal.TRANSIENT_SCALE_RELEASE
+
+
+def transient_scale_run(previous, currents, following):
+    """True range violation, not merely a close resembling an integer multiple."""
+    if not 1 <= len(currents) <= TRANSIENT_SCALE_SESSIONS:
+        return False
+    try:
+        a, *middle, b = map(float, (previous, *currents, following))
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(v) and v > 0 for v in (a, *middle, b)):
+        return False
+    if max(a, b) / min(a, b) > 1.08:
+        return False
+    return all(x >= 3 * a for x in middle) or all(x * 3 <= a for x in middle)
+
+
+def transient_scale_bounds(closes):
+    """Max ten recorded rows on an excursion; caller must also check exchange session distance."""
+    for start in range(1, len(closes) - 1):
+        try:
+            before, value = float(closes[start - 1]), float(closes[start])
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(before) and math.isfinite(value) and min(before, value) > 0
+                and max(before, value) >= 3 * min(before, value)):
+            continue
+        for end in range(start, min(start + TRANSIENT_SCALE_SESSIONS, len(closes) - 1)):
+            if transient_scale_run(before, closes[start:end + 1], closes[end + 1]):
+                yield start, end
+                break
+
+
+def validate_scale_run_groups(dates, entries, *, max_rows=3):
     """Require complete contiguous runs and unchanged independent boundaries.
 
     Legacy archive entries without run metadata are singletons. New runs
@@ -511,7 +577,7 @@ def validate_scale_run_groups(dates, entries):
     runs = []
     for (first, last), group in grouped.items():
         start, end = positions.get(first, -1), positions.get(last, -1)
-        if not (0 < start <= end < len(dates)-1 and end-start < 3):
+        if not (0 < start <= end < len(dates)-1 and end-start < max_rows):
             raise ValueError("Invalid scale correction run bounds")
         group = sorted(group, key=lambda item: item["date"])
         if [item["date"] for item in group] != list(dates[start:end+1]):
@@ -523,10 +589,11 @@ def validate_scale_run_groups(dates, entries):
     return runs
 
 
-def scale_run_original_reason(previous, currents, following):
+def scale_run_original_reason(previous, currents, following, *, transient=False):
     if any(violation(row) for row in (previous, *currents, following)):
         return "invalid-original-or-neighbor"
-    if not scale_run(previous["Close"], [row["Close"] for row in currents], following["Close"]):
+    predicate = transient_scale_run if transient else scale_run
+    if not predicate(previous["Close"], [row["Close"] for row in currents], following["Close"]):
         return "not-isolated-scale"
     return None
 

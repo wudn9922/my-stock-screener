@@ -6,6 +6,8 @@ TaiwanStockParValueChange, one all-market request each) → the "twSplits" block
 the P/E river and build_growth.py derive the retroactively restated EPS from the reported EPS and these events
 (tw_stock_dividends.py / tw_capital_reductions.py / tw_splits.py have the rules). Stocks without a financials file are skipped; a
 stock is fetched again after RECHECK_DAYS (a new resolution can appear any time).
+Existing stock dividend blocks that predate the cashEvents field may be refreshed before that date, in a
+bounded supplemental batch. FinMind returns the cash amounts and ex-dates with the same per-stock request.
 
 Capital reductions: FinMind serves that dataset without data_id ("Free" tier), so one request fetches every stock
 (start_date START_DATE) when any file is due; an answer that is empty or spans fewer than MIN_ALL_DATES days is not
@@ -33,15 +35,22 @@ from finmind_client import (AuthError, FinMindError, Http, LimitReached, RateLim
 
 START_DATE = "2010-01-01"
 RECHECK_DAYS = 30
+# Also cap the supplement by the run's time/rate budget. The 900s routine run can
+# use at most 71/142 extra slots; the existing 4,800s manual run can use more.
+MAX_CASH_BACKFILL_PER_RUN = 750
 # An all-market capital reduction answer must span at least this many distinct days to count as the whole history
 MIN_ALL_DATES = 5
 
 
-def due(document, today, name="stockDividends"):
-    """True when this stock's block (stockDividends / capitalReductions / twSplits) is missing or older than RECHECK_DAYS."""
-    stored = document.get(name)
+def routine_due(stored, today):
     checked = div.day_of(stored.get("checked")) if isinstance(stored, dict) else None
     return checked is None or (today - checked).days >= RECHECK_DAYS
+
+
+def due(document, today, name="stockDividends"):
+    """Missing or stale block, or stock dividends without a known cash-event list."""
+    stored = document.get(name)
+    return routine_due(stored, today) or (name == "stockDividends" and not isinstance(stored.get("cashEvents"), list))
 
 
 def apply_block(path, document, name, new, source):
@@ -96,8 +105,9 @@ def run(args, http=None, sleep=time.sleep, clock=time.monotonic, log=print, toda
     today = today or datetime.now(timezone.utc).date()
     out_dir = args.out_dir or os.path.join(args.report_dir, "financials")
     token = (os.environ.get("FINMIND_TOKEN") or "").strip() or None
+    interval = request_interval(token)
     wanted = set(args.tickers or ())
-    work, reduction_work = [], []
+    work, cash_backfill_work, reduction_work = [], [], []
     for name in sorted(os.listdir(out_dir)) if os.path.isdir(out_dir) else []:
         stem = name[:-5] if name.endswith(".json") else None
         if not stem or not stem.upper().endswith((".TW", ".TWO")):
@@ -112,18 +122,30 @@ def run(args, http=None, sleep=time.sleep, clock=time.monotonic, log=print, toda
         for name in ("stockDividends", "twSplits"):
             if wanted or due(document, today, name):
                 stored = document.get(name)
-                work.append((str(stored.get("checked")) if isinstance(stored, dict) else "", code, name, path))
+                item = (str(stored.get("checked")) if isinstance(stored, dict) else "", code, name, path)
+                if wanted or routine_due(stored, today):
+                    work.append(item)
+                elif div.day_of(stored.get("checked")) != today:
+                    # Successful but incomplete responses set checked. Don't poll the
+                    # same source again on duplicate scheduled runs that check day.
+                    cash_backfill_work.append(item)
         if wanted or due(document, today, "capitalReductions"):
             stored = document.get("capitalReductions")
             reduction_work.append((str(stored.get("checked")) if isinstance(stored, dict) else "", code, path))
     work.sort(key=lambda item: (item[0], item[1], item[2]))
+    cash_backfill_work.sort()
+    cash_slots = min(MAX_CASH_BACKFILL_PER_RUN, int(max(0, args.budget) / interval))
+    cash_batch = cash_backfill_work[:cash_slots]
+    work.extend(cash_batch)
     reduction_work.sort(key=lambda item: (item[0], item[1]))
     log(f"stock dividends / splits: {len(work)} blocks to fetch, capital reductions: {len(reduction_work)} due, "
         f"{'with' if token else 'without'} token, one request every {request_interval(token):.1f}s, budget {args.budget:.0f}s")
+    if cash_backfill_work:
+        log(f"cash-dividend coverage: {len(cash_batch)}/{len(cash_backfill_work)} supplemental stocks queued "
+            "after routine refreshes")
     http = http or Http()
     counter = {"requests": 0, "limit": args.limit}
     deadline = clock() + args.budget
-    interval = request_interval(token)
     written = {"stockDividends": 0, "capitalReductions": 0, "twSplits": 0}
 
     def pace():
@@ -177,7 +199,7 @@ def run(args, http=None, sleep=time.sleep, clock=time.monotonic, log=print, toda
             else:
                 paused = True
         # 3. stock dividends (one request per stock) and twSplits (offline from the all-market answers, else one split
-        #    request per stock), the oldest check first
+        #    request per stock), routine refreshes first, then the bounded cash coverage batch
         for _, code, name, path in [] if paused else work:
             if name == "twSplits" and split_rows is not None:
                 events = splits.parse_events(split_rows.get(code.upper(), []), par_rows.get(code.upper(), []), code, log)
@@ -201,7 +223,8 @@ def run(args, http=None, sleep=time.sleep, clock=time.monotonic, log=print, toda
             if name == "stockDividends":
                 block = div.block(div.parse_events(answers[0]), today.isoformat())
                 cash_fields = {"CashExDividendTradingDate", "CashEarningsDistribution", "CashStatutorySurplus"}
-                if answers[0] and all(cash_fields <= set(row) for row in answers[0]):
+                # A successful empty dataset has no distributions. Partial schemas are unknown, not empty.
+                if all(isinstance(row, dict) and cash_fields <= row.keys() for row in answers[0]):
                     block["cashEvents"] = div.parse_cash_events(answers[0])
                 store(path, name, block, div.SOURCE)
             else:
