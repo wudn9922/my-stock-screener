@@ -20,6 +20,7 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import build_breakouts as bo  # noqa: E402
+import breakout_regimes as regimes  # noqa: E402
 import universe_cache as uc  # noqa: E402
 from build_breadth import load_daily_bars, write_json_atomic  # noqa: E402
 from market_sessions import archive_primary, archive_official_days, market_prices, read_policy, POLICY_FILE  # noqa: E402
@@ -93,6 +94,23 @@ def load_inputs(cache_dir, today):
 
 
 
+def attach_regime_histories(inputs, report_dir, archive):
+    if "us" in inputs:
+        inputs["us"]["regimeBreadth"] = regimes.us_history(report_dir / "breadth-us-history.csv")
+    if "tw" in inputs:
+        spec = inputs["tw"]
+        published = regimes.tw_history(report_dir / "breadth.json")
+        if spec["frames"]:
+            # Seven monthly cohorts need six months plus the oldest 21-session window.
+            as_of = bo.as_of_date(spec["frames"])
+            start = as_of - pd.DateOffset(months=8)
+            sessions = {d for bars in spec["frames"].values() for d in bars.index if start <= d <= as_of}
+            needed = {d.date().isoformat() for d in sessions if d.weekday() < 5} - set(published) - set(spec["closedSessions"])
+            published.update(regimes.archive_breadth(archive, spec["frames"], spec["listed"], needed,
+                                                     set(spec["closedSessions"]), MIN_COVERAGE))
+        spec["regimeBreadth"] = published
+
+
 def monthly_history(spec, market_key, latest, months=MONTHLY_HISTORY_MONTHS):
     """Recalculate each month as it could be measured on that date.
 
@@ -120,7 +138,7 @@ def monthly_history(spec, market_key, latest, months=MONTHLY_HISTORY_MONTHS):
             clipped = {symbol: bars.loc[bars.index <= as_of] for symbol, bars in frames.items()}
             clipped = {symbol: bars for symbol, bars in clipped.items() if not bars.empty}
             measured = latest if offset == 0 else bo.build_market(clipped, spec["universe"], market_key, as_of=as_of,
-                strategy_specs=MONTHLY_STRATEGIES, window_specs=(("1m", 21, "近1月"),))
+                strategy_specs=MONTHLY_STRATEGIES, window_specs=(("1m", 21, "近1月"),), breadth=spec.get("regimeBreadth"))
             if measured:
                 point.update(asOf=as_of.strftime("%Y-%m-%d"), evaluated=measured["evaluated"])
                 sufficient = spec["listed"] > 0 and measured["evaluated"] / spec["listed"] >= MIN_COVERAGE
@@ -226,10 +244,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dir", default=os.environ.get("UNIVERSE_CACHE_DIR") or DEFAULT_CACHE)
     parser.add_argument("--out", default=bo.DEFAULT_OUT)
+    parser.add_argument("--breadth-dir", type=Path, default=Path(bo.DEFAULT_OUT).parent,
+                        help="Published breadth.json and breadth-us-history.csv (independent of output path)")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     try:
         inputs = load_inputs(args.cache_dir, now.date().isoformat())
+        attach_regime_histories(inputs, args.breadth_dir, Path(args.cache_dir).parent / "kline-archive")
         payload = build_payload(inputs, now.isoformat())
         problems = insufficient_markets(payload)
         if problems:

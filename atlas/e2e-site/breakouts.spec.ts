@@ -291,3 +291,23 @@ test('first-hit ambiguity reports a conservative failure share of all complete s
   await expect(row(page).locator('.bo-ratio')).toContainText('121／220');
   await noOverflow(page);
 });
+
+test('regime breakdown follows the selected rule and never shows a percentage for a small group', async ({ page }) => {
+  const report = JSON.parse(body);
+  const market = report.markets.tw;
+  market.currentRegime = 'weak';
+  const stats = market.windows['1m'].strategies.box20;
+  const empty = { comparison: { ...stats.comparison, n: 0, completeN: 0, pendingN: 0, missingN: 0, commonFailedN: 0, sameBarFailedN: 0,
+    rules: Object.fromEntries(Object.keys(stats.comparison.rules).map(k => [k, { wins: 0, failures: 0, evaluatedN: 0, winRate: null }])) },
+    returnN: 0, medianReturn: null };
+  stats.byRegime = { weak: { comparison: stats.comparison, returnN: stats.maturedN, medianReturn: stats.medianReturn },
+    medium: empty, strong: empty, unclassifiedN: 0 };
+  await mockBreakouts(page, report);
+  await page.goto('./?page=markets&market=tw');
+  const method = row(page, 'box20');
+  await expect(method).toContainText('目前市場：弱勢');
+  await expect(method).toContainText('強勢：樣本不足');
+  await expect(method).toContainText(`弱勢：5 日觀察成功率 ${stats.comparison.rules.hold5.winRate.toFixed(1)}%`);
+  await picker(page).getByRole('button', { name: /隔日再創高/ }).click();
+  await expect(method).toContainText(`弱勢：5 日觀察成功率 ${stats.comparison.rules.nextHigh.winRate.toFixed(1)}%`);
+});

@@ -5,6 +5,7 @@ import {
   type BreakoutMarket, type BreakoutMarketKey, type BreakoutMonthlyPoint,
   type BreakoutParams, type BreakoutStats, type BreakoutWindow, type BreakoutsLoadResult, type BreakoutsHistoryResult, type OutcomeKey,
 } from '../report/breakouts';
+import { RegimeSummary } from './BreakoutRegimeSummary';
 import { formatDateTime } from './format';
 import { BreakoutHistoryPlot } from './BreakoutHistoryPlot';
 import './breakouts.css';
@@ -33,8 +34,8 @@ function OutcomeSelector({ selected, onSelect }: { selected: OutcomeKey; onSelec
   </div>;
 }
 
-function StrategyRow({ method, stats, rule, params, index, points, months, asOf }: {
-  method: typeof METHODS[number]; stats: BreakoutStats | undefined; rule: OutcomeKey; params: BreakoutParams; index: number; points: BreakoutMonthlyPoint[]; months: number; asOf: string | null;
+function StrategyRow({ method, stats, rule, params, index, points, months, asOf, currentRegime }: {
+  method: typeof METHODS[number]; stats: BreakoutStats | undefined; rule: OutcomeKey; params: BreakoutParams; currentRegime: BreakoutMarket['currentRegime']; index: number; points: BreakoutMonthlyPoint[]; months: number; asOf: string | null;
 }) {
   const swing = method.key === 'swingHigh' && !!params.swingCountingModel;
   const comparison = swing && stats?.swingCounting?.countingModel !== params.swingCountingModel ? undefined : stats?.comparison;
@@ -52,6 +53,8 @@ function StrategyRow({ method, stats, rule, params, index, points, months, asOf 
       </b>
     </div>
     {swing ? <p className="bo-note">每個高點只算第一次、只算更高的高點</p> : method.key === 'swingHigh' ? <p className="bo-note">舊口徑：含重試、較低高點及收盤失敗，不與新口徑直接比較。</p> : null}
+    {comparison && stats?.byRegime && <RegimeSummary stats={stats.byRegime} current={currentRegime}
+      rule={swing ? 'hold5' : rule} minSample={params.minSample} days={params.observationDays} />}
     <BreakoutHistoryPlot points={points} method={method.key} rule={rule} months={months} countingModel={params.swingCountingModel} />
     {swing && stats?.swingCounting ? <dl className="bo-metrics">
       <div><dt>收盤沒站上比例</dt><dd>{rate(stats.swingCounting.close_fail_share === null ? null : stats.swingCounting.close_fail_share * 100)}</dd></div>
@@ -143,7 +146,7 @@ function BreakoutBody({ data, params }: { data: BreakoutMarket; params: Breakout
     </details>
     {!complete ? <p className="bo-pending-note"><Timer size={14} aria-hidden="true" />這段訊號仍在觀察或缺少後續日線，尚無完整比較結果。</p> : null}
     <ul className="bo-list">{METHODS.map((method, index) => <StrategyRow key={method.key} method={method} index={index}
-      stats={current.strategies[method.key]} rule={selectedRule} params={params} points={points} months={months} asOf={data.asOf} />)}</ul>
+      currentRegime={data.currentRegime} stats={current.strategies[method.key]} rule={selectedRule} params={params} points={points} months={months} asOf={data.asOf} />)}</ul>
     <details className="bo-details"><summary>每月測試數值與涵蓋</summary><div className="bo-table-wrap"><table className="bo-history-table">
       <thead><tr><th>參考資料日</th>{METHODS.map(method => <th key={method.key}>{method.short}</th>)}<th>有效／名單</th></tr></thead>
       <tbody>{points.map(point => <tr key={point.targetDate}><th>{point.asOf ?? point.targetDate}</th>{METHODS.map(method => <td key={method.key}>{point.status !== 'ok' ? '資料不足' : method.key === 'swingHigh' && (point.strategies[method.key]?.swingCounting?.countingModel ?? null) !== params.swingCountingModel ? '舊口徑／不比較' : rate(point.strategies[method.key]?.comparison?.rules[method.key === 'swingHigh' && params.swingCountingModel ? 'hold5' : selectedRule]?.winRate ?? null)}</td>)}<td>{count(point.evaluated)}／{count(point.universeCount)}</td></tr>)}</tbody>
