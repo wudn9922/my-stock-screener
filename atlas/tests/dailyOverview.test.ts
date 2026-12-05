@@ -1,26 +1,120 @@
+import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { BarResult } from '../src/market-data/MarketDataProvider';
+import type { BarResult, MarketDataProvider } from '../src/market-data/MarketDataProvider';
 
-afterEach(() => { vi.doUnmock('../src/market-data/createScreenerMarketProvider'); vi.resetModules(); });
+afterEach(() => {
+  vi.doUnmock('../src/market-data/createScreenerMarketProvider');
+  vi.doUnmock('../src/market-data/KlineArchive');
+  vi.resetModules();
+});
 
-it('shares one daily request and its unchanged metadata between chart bars and index analysis', async () => {
-  const data: BarResult = { bars: [{ time: 1791421200, open: 100, high: 110, low: 90, close: 105, volume: 1000 }], source: 'Official index daily history', session: 'regular', delayed: true, adjusted: false, asOf: 1791438000, cacheStatus: 'stale' };
-  const getBars = vi.fn(async () => data);
+const daily = (date: string, close: number): BarResult => {
+  const time = Date.parse(`${date}T14:30:00Z`) / 1000;
+  return {
+    bars: [{ time, open: close, high: close + 1, low: close - 1, close, volume: 1000 }],
+    source: 'Fixture daily history', session: 'regular', delayed: true, adjusted: false, asOf: time + 23_400,
+  };
+};
+
+it('shares pending overview requests and preserves both source metadata and the world archive preference', async () => {
+  const data = { ...daily('2026-12-03', 105), cacheStatus: 'stale' as const };
+  let finish!: (value: BarResult) => void;
+  const pending = new Promise<BarResult>(resolve => { finish = resolve; });
+  const getBars = vi.fn(() => pending);
+  const getGlobalIndexDaily = vi.fn().mockResolvedValue(null);
+  vi.doMock('../src/market-data/KlineArchive', () => ({
+    isGlobalArchivedIndex: (symbol: string) => symbol === '^GSPC',
+    klineArchive: () => ({ getGlobalIndexDaily }),
+  }));
   vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => ({ getBars }) }));
-  const { getDailyBars, getDailyBarResult } = await import('../src/app/dataSources');
-  const [chart, analysis] = await Promise.all([getDailyBars('^TWII'), getDailyBarResult('^TWII')]);
-  expect(getBars).toHaveBeenCalledExactlyOnceWith('^TWII', '1D');
-  expect(chart).toBe(data.bars);
-  expect(analysis).toBe(data);
-  expect(await getDailyBarResult('^TWII')).toBe(data);
+  const { getDailyBars, getDailyBarResult, getWorldIndexHistory } = await import('../src/app/dataSources');
+
+  const volume = getDailyBarResult('^GSPC');
+  const benchmark = getDailyBarResult('^GSPC');
+  const chart = getDailyBars('^GSPC');
+  const world = getWorldIndexHistory('^GSPC');
+  await Promise.resolve(); // Allow the archive miss to take the normal provider path.
+  expect(getBars).toHaveBeenCalledExactlyOnceWith('^GSPC', '1D');
+  expect(volume).toBe(benchmark);
+  finish(data);
+  expect(await volume).toBe(data);
+  expect(await chart).toBe(data.bars);
+  expect(await world).toEqual({ bars: data.bars });
+
+  const archive = { ...daily('2026-12-04', 108), archive: { lastDate: '2026-12-04', status: 'archive' } };
+  getGlobalIndexDaily.mockResolvedValueOnce(archive);
+  expect(await getWorldIndexHistory('^GSPC')).toEqual({ bars: archive.bars, archiveDate: '2026-12-04' });
+  expect(getBars).toHaveBeenCalledTimes(1);
 });
 
 it('evicts a failed overview request so a retry can recover', async () => {
-  const data: BarResult = { bars: [], source: 'Recovered', session: 'regular', delayed: true, adjusted: false };
+  const data = daily('2026-12-04', 108);
   const getBars = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(data);
   vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => ({ getBars }) }));
   const { getDailyBarResult } = await import('../src/app/dataSources');
   await expect(getDailyBarResult('^GSPC')).rejects.toThrow('offline');
   expect(await getDailyBarResult('^GSPC')).toBe(data);
   expect(getBars).toHaveBeenCalledTimes(2);
+});
+
+it('lets the actual provider share its normal TTL, re-read after a new session and expose a later explicit refresh', async () => {
+  const { CachedMarketDataProvider } = await import('../src/market-data/CachedMarketDataProvider');
+  const dayOne = daily('2026-12-03', 105);
+  const dayTwo = daily('2026-12-04', 108);
+  const correctedClose = daily('2026-12-04', 109);
+  const getBars = vi.fn().mockResolvedValueOnce(dayOne).mockResolvedValueOnce(dayTwo);
+  const refreshBars = vi.fn().mockResolvedValue(correctedClose);
+  const upstream: MarketDataProvider = { id: 'fixture-overview', supportedTimeframes: ['1D'], getBars, getQuote: vi.fn(), refreshBars };
+  let now = Date.parse('2026-12-03T21:10:00Z');
+  const cached = new CachedMarketDataProvider(upstream, { dbName: `overview-${crypto.randomUUID()}`, now: () => now });
+  vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => cached }));
+  const { getDailyBars, getDailyBarResult, marketProvider } = await import('../src/app/dataSources');
+
+  try {
+    expect(await getDailyBarResult('AAPL')).toMatchObject({ bars: dayOne.bars, cacheStatus: 'fresh' });
+    now += 10_000;
+    expect(await getDailyBars('AAPL')).toEqual(dayOne.bars);
+    expect(getBars).toHaveBeenCalledTimes(1);
+
+    now = Date.parse('2026-12-04T21:10:00Z');
+    const [volume, benchmarkBars] = await Promise.all([getDailyBarResult('AAPL'), getDailyBars('AAPL')]);
+    expect(volume).toMatchObject({ bars: dayTwo.bars, cacheStatus: 'fresh' });
+    expect(benchmarkBars).toEqual(dayTwo.bars);
+    expect(getBars).toHaveBeenCalledTimes(2);
+
+    now += 500;
+    await marketProvider().refreshBars!('AAPL', '1D');
+    expect(await getDailyBars('AAPL')).toEqual(correctedClose.bars);
+    expect(refreshBars).toHaveBeenCalledTimes(1);
+    expect(getBars).toHaveBeenCalledTimes(2);
+  } finally {
+    await cached.close();
+  }
+});
+
+it('does not freeze a valid stale-offline fallback after the provider becomes reachable again', async () => {
+  const { CachedMarketDataProvider } = await import('../src/market-data/CachedMarketDataProvider');
+  const { MarketDataUnavailableError } = await import('../src/market-data/ProviderErrors');
+  const previous = daily('2026-12-03', 105);
+  const available = daily('2026-12-04', 108);
+  const getBars = vi.fn()
+    .mockResolvedValueOnce(previous)
+    .mockRejectedValueOnce(new MarketDataUnavailableError('Fixture offline'))
+    .mockResolvedValueOnce(available);
+  const upstream: MarketDataProvider = { id: 'fixture-overview', supportedTimeframes: ['1D'], getBars, getQuote: vi.fn() };
+  let now = Date.parse('2026-12-03T21:10:00Z');
+  const cached = new CachedMarketDataProvider(upstream, { dbName: `offline-overview-${crypto.randomUUID()}`, now: () => now });
+  vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => cached }));
+  const { getDailyBarResult } = await import('../src/app/dataSources');
+
+  try {
+    expect(await getDailyBarResult('SPY')).toMatchObject({ bars: previous.bars, cacheStatus: 'fresh' });
+    now = Date.parse('2026-12-04T21:10:00Z');
+    const offline = await getDailyBarResult('SPY');
+    expect(await getDailyBarResult('SPY')).toMatchObject({ bars: available.bars, cacheStatus: 'fresh' });
+    expect(offline).toMatchObject({ bars: previous.bars, cacheStatus: 'stale' });
+    expect(getBars).toHaveBeenCalledTimes(3);
+  } finally {
+    await cached.close();
+  }
 });
