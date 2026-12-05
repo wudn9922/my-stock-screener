@@ -1,0 +1,4 @@
+# Research institutional collection: parse tables and make HTTP requests.
+-c requirements.txt
+pandas
+requests
