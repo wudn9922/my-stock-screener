@@ -22,19 +22,23 @@ export function marketProvider(): MarketDataProvider {
   return provider;
 }
 
-const dailyResults = new Map<string, Promise<BarResult>>();
-/** Daily bars and their source metadata, shared by overview charts and analysis. */
+const dailyRequests = new Map<string, Promise<BarResult>>();
+/** Share pending overview/analysis reads; the market provider owns result freshness and retries. */
 export function getDailyBarResult(symbol: string): Promise<BarResult> {
-  let request = dailyResults.get(symbol);
-  if (!request) {
-    request = marketProvider().getBars(symbol, '1D');
-    dailyResults.set(symbol, request);
-    request.catch(() => dailyResults.delete(symbol));
-  }
+  const pending = dailyRequests.get(symbol);
+  if (pending) return pending;
+  const request = marketProvider().getBars(symbol, '1D');
+  dailyRequests.set(symbol, request);
+  const forget = () => {
+    if (dailyRequests.get(symbol) === request) dailyRequests.delete(symbol);
+  };
+  // Discard both successes and failures here. Keeping even a successful
+  // promise would pin an offline fallback or pre-close bar beyond the provider TTL.
+  void request.then(forget, forget);
   return request;
 }
 
-/** Daily bars for overview pages, de-duplicated per page session. */
+/** Daily bars for overviews, sharing the same in-flight request as analysis. */
 export function getDailyBars(symbol: string): Promise<Bar[]> {
   return getDailyBarResult(symbol).then((result) => result.bars);
 }
