@@ -156,9 +156,10 @@ class WorkflowCoverageTest(unittest.TestCase):
     REVIEW = {'atlas-review.yml', 'research-review.yml', 'generated-verify.yml', 'kline-archive-review.yml',
               'failure-notice-review.yml', 'sinopac-sync-test.yml',
               'statement-sync-test.yml', 'holdings-principal-review.yml', 'workflow-lint.yml'}
-    # The scheduled guard is a read-only reusable job; each caller's own
+    # The scheduled and upstream guards are read-only reusable jobs; each caller's own
     # notification depends on it, rather than sending a duplicate notification.
-    HELPERS = {'notify-failure.yml', 'failure-notice-fallback.yml', 'scheduled-slot-guard.yml'}
+    HELPERS = {'notify-failure.yml', 'failure-notice-fallback.yml', 'scheduled-slot-guard.yml',
+               'upstream-publication.yml'}
 
     def test_all_producers_notify_without_altering_review_workflows(self):
         count = 0
