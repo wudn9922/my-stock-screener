@@ -82,13 +82,32 @@ on:
       - '.github/workflows/schedule.yml'
       - 'docs/report/breakouts.json'
       - '.github/workflows/atlas-review.yml'
+      - '.github/actions/ci-input-snapshot/**'
       - '.github/scripts/install-playwright.sh'
+      - 'scripts/ci_input_snapshot.py'
+      - 'scripts/generated_branch.py'
+      - '.github/generated-paths.json'
+      - 'tests/test_ci_input_snapshot.py'
 permissions:
   contents: read
 concurrency:
   group: atlas-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
+  input-snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.pin.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: vars.GENERATED_BRANCH_MODE == '1'
+      - uses: ./.github/actions/ci-input-snapshot
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        id: pin
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          prefix: atlas-ci-inputs
   records-only:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -154,47 +173,44 @@ jobs:
           python -m unittest discover -s tests -p 'test*sec_restatements.py' -v
           python atlas/scripts/apply_sec_restatements.py --verify-against "$PR_BASE_SHA"
   verify-core:
+    needs: input-snapshot
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - name: Restore generated inputs for PR readers after cutover
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-shared
         if: vars.GENERATED_BRANCH_MODE == '1'
-        env:
-          GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
-        run: python scripts/generated_branch.py restore
-      - name: Overlay world snapshots changed by this PR
+        with:
+          name: ${{ needs.input-snapshot.outputs.artifact }}-shared
+          path: ${{ runner.temp }}/ci-inputs
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-world
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        with:
+          name: ${{ needs.input-snapshot.outputs.artifact }}-world
+          path: ${{ runner.temp }}/ci-inputs
+      - name: Explain an unavailable pinned input artifact
+        if: failure() && (steps.snapshot-shared.outcome == 'failure' || steps.snapshot-world.outcome == 'failure')
+        run: |
+          echo '::error::Pinned CI input artifact is unavailable. Use Re-run all jobs to capture a new snapshot (not Re-run failed jobs).'
+      - name: Replay the pinned public inputs, then overlay PR-specific records
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
-          git diff --name-only --diff-filter=AM -z "$PR_BASE_SHA" HEAD -- docs/report/research docs/report/financials docs/report/fundamentals docs/report/universe.json docs/report/growth.json docs/report/kline-corrections.json data |
-            xargs -0 -r git restore --source=HEAD --
-          # The index hashes every member of its candle bundle. Restore that complete
-          # bundle when this PR changes it, including members unchanged since main.
-          # A pre-candle generated snapshot otherwise deletes those dependencies.
-          if ! git diff --quiet "$PR_BASE_SHA" HEAD -- docs/report/research/world-assets.json; then
-            git restore --source=HEAD -- docs/report/research/world-assets.json docs/report/research/candles data/world
+          python scripts/ci_input_snapshot.py restore --base "$PR_BASE_SHA" \
+            --world-destination "$RUNNER_TEMP/ci-world-records" \
+            "$RUNNER_TEMP/ci-inputs/shared.zip" "$RUNNER_TEMP/ci-inputs/world.zip"
+          if [[ -d "$RUNNER_TEMP/ci-world-records" ]]; then
+            echo "ATLAS_WORLD_RECORDS_DIR=$RUNNER_TEMP/ci-world-records" >> "$GITHUB_ENV"
           fi
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: atlas/package-lock.json
-      - name: Pair restored research candles with the matching retained records
-        if: vars.GENERATED_BRANCH_MODE == '1'
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          # Never substitute main for a world bundle or records changed by this PR.
-          if git diff --quiet "$PR_BASE_SHA" HEAD -- data/world docs/report/research/world-assets.json docs/report/research/candles; then
-            records="$(mktemp -d "$RUNNER_TEMP/atlas-world-records.XXXXXX")/records"
-            python atlas/tests/fixtures/world-records/resolve.py "$records"
-            if [[ -d "$records" ]]; then echo "ATLAS_WORLD_RECORDS_DIR=$records" >> "$GITHUB_ENV"; fi
-          fi
       - name: Install dependencies
         working-directory: atlas
         run: npm ci
@@ -303,6 +319,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_breakout_warning.py' -v
 
   site-regressions:
+    needs: input-snapshot
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
@@ -311,26 +328,24 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - name: Restore generated inputs for PR readers after cutover
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-shared
         if: vars.GENERATED_BRANCH_MODE == '1'
-        env:
-          GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
-        run: python scripts/generated_branch.py restore
-      - name: Overlay world snapshots changed by this PR
+        with:
+          name: ${{ needs.input-snapshot.outputs.artifact }}-shared
+          path: ${{ runner.temp }}/ci-inputs
+      - name: Explain an unavailable pinned input artifact
+        if: failure() && (steps.snapshot-shared.outcome == 'failure')
+        run: |
+          echo '::error::Pinned CI input artifact is unavailable. Use Re-run all jobs to capture a new snapshot (not Re-run failed jobs).'
+      - name: Replay the pinned public inputs, then overlay PR-specific records
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
-          git diff --name-only --diff-filter=AM -z "$PR_BASE_SHA" HEAD -- docs/report/research docs/report/financials docs/report/fundamentals docs/report/universe.json docs/report/growth.json docs/report/kline-corrections.json data |
-            xargs -0 -r git restore --source=HEAD --
-          # The index hashes every member of its candle bundle. Restore that complete
-          # bundle when this PR changes it, including members unchanged since main.
-          # A pre-candle generated snapshot otherwise deletes those dependencies.
-          if ! git diff --quiet "$PR_BASE_SHA" HEAD -- docs/report/research/world-assets.json; then
-            git restore --source=HEAD -- docs/report/research/world-assets.json docs/report/research/candles data/world
-          fi
+          python scripts/ci_input_snapshot.py restore --base "$PR_BASE_SHA" \
+            "$RUNNER_TEMP/ci-inputs/shared.zip"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
@@ -452,6 +467,7 @@ jobs:
             atlas/test-results/browser
           retention-days: 7
   full-market-report:
+    needs: input-snapshot
     # Read the default branch's existing cache; no data downloads, credentials or cache writes.
     runs-on: ubuntu-latest
     # Six historical recalculations plus the latest report took 13m31s on the
@@ -459,11 +475,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - name: Restore generated inputs for full-market readers
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-shared
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        with:
+          name: ${{ needs.input-snapshot.outputs.artifact }}-shared
+          path: ${{ runner.temp }}/ci-inputs
+      - name: Explain an unavailable pinned input artifact
+        if: failure() && (steps.snapshot-shared.outcome == 'failure')
+        run: |
+          echo '::error::Pinned CI input artifact is unavailable. Use Re-run all jobs to capture a new snapshot (not Re-run failed jobs).'
+      - name: Restore all generated inputs at the pinned commit
         if: vars.GENERATED_BRANCH_MODE == '1'
         env:
-          GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
-        run: python scripts/generated_branch.py restore
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python scripts/ci_input_snapshot.py restore --base "$PR_BASE_SHA" --without-overlay \
+            "$RUNNER_TEMP/ci-inputs/shared.zip"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'

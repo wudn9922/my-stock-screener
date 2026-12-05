@@ -17,12 +17,28 @@ on:
       - 'sinopac_sync/**'
       - '**/requirements*.txt'
       - '.github/workflows/research-review.yml'
+      - '.github/actions/ci-input-snapshot/**'
+      - '.github/generated-paths.json'
 permissions:
   contents: read
 concurrency:
   group: research-python-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
+  input-snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.pin.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: vars.GENERATED_BRANCH_MODE == '1'
+      - uses: ./.github/actions/ci-input-snapshot
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        id: pin
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          prefix: research-ci-inputs
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -34,64 +50,88 @@ jobs:
       - run: python -m pip install ruff==0.11.13
       - name: Check tracked Python for syntax and Pyflakes errors
         run: git ls-files -z '*.py' | xargs -0 -r ruff check --select F,E9 --output-format concise --
-  python:
+  python-records-only:
+    name: python (records-only)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        inputs: [records-only, generated]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
-      - name: Restore generated inputs for Python readers
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt pyyaml pytest
+      - name: Full Python suite with an isolated correction journal
         env:
-          GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
-        run: python scripts/generated_branch.py restore
-      - name: Overlay world snapshots changed by this PR
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+          KLINE_CORRECTIONS_LOG: /tmp/test-kline-corrections.json
+        run: |
+          cp docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
+          python -m unittest discover -s tests -v
+          python -m pytest tests/test_breadth_signals.py -q
+  python:
+    name: python (generated)
+    needs: input-snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-shared
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        with:
+          name: ${{ needs.input-snapshot.outputs.artifact }}-shared
+          path: ${{ runner.temp }}/ci-inputs
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: snapshot-world
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        with:
+          name: ${{ needs.input-snapshot.outputs.artifact }}-world
+          path: ${{ runner.temp }}/ci-inputs
+      - name: Explain an unavailable pinned input artifact
+        if: failure() && (steps.snapshot-shared.outcome == 'failure' || steps.snapshot-world.outcome == 'failure')
+        run: |
+          echo '::error::Pinned CI input artifact is unavailable. Use Re-run all jobs to capture a new snapshot (not Re-run failed jobs).'
+      - name: Replay the pinned public inputs, then overlay PR-specific records
+        if: vars.GENERATED_BRANCH_MODE == '1'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
-          git diff --name-only --diff-filter=AM -z "$PR_BASE_SHA" HEAD -- docs/report/research docs/report/financials docs/report/fundamentals docs/report/universe.json docs/report/growth.json docs/report/kline-corrections.json data |
-            xargs -0 -r git restore --source=HEAD --
-          # Restore every dependency of the changed hashed world-candle index,
-          # including files unchanged since main and absent from older generated builds.
-          if ! git diff --quiet "$PR_BASE_SHA" HEAD -- docs/report/research/world-assets.json; then
-            git restore --source=HEAD -- docs/report/research/world-assets.json docs/report/research/candles data/world
-          fi
+          python scripts/ci_input_snapshot.py restore --base "$PR_BASE_SHA" \
+            --world-destination "$RUNNER_TEMP/ci-world-records" \
+            "$RUNNER_TEMP/ci-inputs/shared.zip" "$RUNNER_TEMP/ci-inputs/world.zip"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt pyyaml pytest
       - name: Offline stock digest dry-run on actual public snapshots
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/build_stock_digest.py --dry-run --strict
       - name: Offline official Taiwan annual EPS dry-run
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        if: vars.GENERATED_BRANCH_MODE == '1'
         run: python atlas/scripts/build_financials_tw_finmind.py --official-eps-dry-run
       - name: Offline comparison of final MOPS statements and FinMind
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        if: vars.GENERATED_BRANCH_MODE == '1'
         run: python atlas/scripts/audit_tw_financials.py --mops-finmind docs/report/fundamentals/tw.json
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        if: vars.GENERATED_BRANCH_MODE == '1'
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: atlas/package-lock.json
       - name: Offline conservative P/E eligibility before and after official EPS
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        if: vars.GENERATED_BRANCH_MODE == '1'
         run: |
           npm ci --prefix atlas
           atlas/node_modules/.bin/esbuild atlas/scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile="$RUNNER_TEMP/conservative-pe-selector.mjs"
           python scripts/audit_tw_annual_eps_pe.py --selector "$RUNNER_TEMP/conservative-pe-selector.mjs"
       - name: Offline Taiwan financial coverage audit
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        if: vars.GENERATED_BRANCH_MODE == '1'
         continue-on-error: true
         run: python atlas/scripts/audit_tw_financials.py --check 2317:2018 --strict
       - name: Full Python suite with an isolated correction journal
@@ -102,5 +142,5 @@ jobs:
           python -m unittest discover -s tests -v
           python -m pytest tests/test_breadth_signals.py -q
       - name: Offline cash dividends dry-run on actual financial records
-        if: matrix.inputs == 'generated' && vars.GENERATED_BRANCH_MODE == '1'
+        if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/build_tw_cash_dividends.py --dry-run --strict
