@@ -9,17 +9,25 @@ const fixtures = resolve(import.meta.dirname, '../tests/fixtures/rates');
 const ratesBody = readFileSync(resolve(fixtures, 'rates.sample.json'), 'utf8');
 const historyBody = readFileSync(resolve(fixtures, 'rates-history.sample.json'), 'utf8');
 
-type Mode = 'ok' | 'missing' | 'broken' | 'history-down';
+type Mode = 'ok' | 'missing' | 'broken' | 'history-down' | 'verified-fees';
 
 async function mockRates(page: Page, mode: Mode = 'ok') {
   // The daily report is unavailable on purpose: the rates view must not depend on it.
   await mockSite(page, { report: 'missing' });
+  const rows = JSON.parse(ratesBody);
+  if (mode === 'verified-fees') {
+    const tmf = rows.etfs.find((row: { symbol: string }) => row.symbol === 'TMF');
+    Object.assign(tmf, {
+      expenseRatio: 1.01, expenseNote: '交換合約的融資成本不含在內',
+      expenseReview: { checkedOn: '2026-12-05', source: 'https://www.direxion.com/product/daily-20-year-treasury-bull-bear-3x-etfs', netRatio: 0.9 },
+    });
+  }
   await page.route('**/my-stock-screener/report/rates.json', (route) =>
     mode === 'missing'
       ? route.fulfill({ status: 404, body: 'not found' })
       : mode === 'broken'
         ? route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>x</title>' })
-        : route.fulfill({ status: 200, contentType: 'application/json', body: ratesBody }),
+        : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rows) }),
   );
   await page.route('**/my-stock-screener/report/rates-history.json', (route) =>
     mode === 'history-down'
@@ -96,13 +104,24 @@ test('spreads, scenario slider and ETF comparison respond to controls', async ({
   await expect(etf.getByRole('group', { name: '比較項目' })).toHaveCount(0);
   await expect(etf.getByRole('button', { name: '利率敏感度' })).toHaveCount(0);
   await expect(etf.getByRole('heading', { name: '總報酬走勢' })).toHaveCount(0);
-  await expect(etfTable.locator('tbody tr').first()).toContainText('%');
-  await expect(etf.getByText('費用率、指數、存續期間等為人工整理')).not.toBeVisible();
+  await expect(etfTable.locator('tbody tr').first()).toContainText('待核對');
+  await expect(etfTable.getByText('0.15%', { exact: true })).toHaveCount(0);
+  await expect(etf.getByText('費用率只顯示核對過的發行商資料')).not.toBeVisible();
   await etf.getByText('ETF 資料說明').click();
   await expect(etf.locator('.rates-note')).toBeVisible();
   await expect(etf.locator('.rates-static').first()).toContainText('待核對');
   await etf.getByRole('button', { name: '開啟 TLT 圖表' }).click();
   await expect(page).toHaveURL(/page=chart&symbol=TLT/);
+});
+
+test('checked ETF expenses show gross and net without certifying older profile fields', async ({ page }) => {
+  await mockRates(page, 'verified-fees');
+  await page.goto('./?page=world');
+  const etf = card(page, '長天期美債 ETF 比較');
+  const tmf = etf.getByRole('row', { name: /TMF/ });
+  await expect(tmf.getByText('總 1.01% · 淨 0.90%', { exact: true })).toBeVisible();
+  await expect(tmf.getByRole('link', { name: /發行商.*核對 2026\/12\/05/ })).toHaveAttribute('href', /^https:\/\/www\.direxion\.com\//);
+  await expect(etf.getByRole('row', { name: /EDV/ })).toContainText('待核對');
 });
 
 test('history failure leaves the summary sections usable', async ({ page }) => {
