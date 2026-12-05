@@ -287,3 +287,44 @@ test("quality holds show safe reasons and change versus the last valid snapshot,
   await expect(holds.getByText("未提供", { exact: true })).toHaveCount(3);
   expect(requested.some(url => /\/report\/(universe\.json|financials\/index\.json)/.test(url))).toBe(false);
 });
+
+test("archive health compares the observed flat fraction with its own historical baseline", async ({ page }) => {
+  await mockSite(page);
+  const baseline = { start: "2026-07-13", through: "2026-11-06", sessions: 80, rate: 0.0138 };
+  const metric = (value: number, threshold: number) => ({
+    value, threshold, state: value > threshold ? "warning" : "ok", reason: null,
+  });
+  let ratio = { ...metric(0.0121, 0.0207), baseline } as {
+    value: number; threshold: number | null; state: string; reason: string | null;
+    baseline: Omit<typeof baseline, "rate"> & { rate: number | null };
+  };
+  await page.route("**/report/data-status.json", (route) => route.fulfill({ json: {
+    ...payload, generatedAt: "2026-12-05T06:00:00Z",
+    archiveHealth: {
+      version: 1, market: "TW", observedAt: "2026-12-05T06:00:00Z",
+      window: { start: "2026-11-09", through: "2026-12-04", sessions: 20 },
+      metrics: {
+        splitCandidates: metric(1, 3), badSegments: metric(0, 0), missingSymbols: metric(2, 20),
+        noTradeFlatFraction: ratio,
+      },
+      missingIndexedFiles: 0, knownVolumeRows: 44_225, flatZeroRows: 537,
+    },
+  } }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const panel = page.getByRole("region", { name: "台股 K 線封存健康" });
+  const row = panel.getByRole("listitem").filter({ hasText: "無成交平線比例" });
+  const reload = page.getByRole("button", { name: "重新載入狀態" });
+  await expect(row).toContainText("目前 1.21% / 基準 1.38%");
+  await expect(row).toContainText("基準區間：2026-07-13 至 2026-11-06");
+  await expect(row).not.toContainText("超過警示門檻");
+  ratio = { ...metric(0.025, 0.0207), baseline };
+  await reload.click();
+  await expect(row).toContainText("超過警示門檻 2.07%");
+  ratio = { ...ratio, threshold: null, state: "unavailable", reason: "baseline-coverage-unavailable",
+    baseline: { ...baseline, rate: null } };
+  await reload.click();
+  await expect(row).toContainText("目前 2.5% / 基準 無法判定");
+  await expect(row).toContainText("歷史封存檔案缺少或無法驗證");
+  await expect(row).not.toContainText("超過警示門檻");
+});
