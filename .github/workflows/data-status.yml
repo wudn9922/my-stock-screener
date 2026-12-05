@@ -7,7 +7,7 @@ on:
     - cron: '35 10 * * *'
     - cron: '35 15 * * *'
   workflow_run:
-    workflows: ["Daily Stock Screener", "Full-Market Universe"]
+    workflows: ["Daily Stock Screener", "Full-Market Universe", "US SEC insider purchases"]
     types: [completed]
     branches: [main]
   workflow_dispatch:

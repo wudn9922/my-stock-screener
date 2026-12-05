@@ -23,6 +23,7 @@ on:
       - "MA Recommendations"
       - "Taiwan stock dividends backfill"
       - "Market trading calendar"
+      - "US SEC insider purchases"
       - "IPO and extended quotes"
       - "Taiwan warrant data"
       - "Conservative PE AI"

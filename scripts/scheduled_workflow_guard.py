@@ -144,6 +144,7 @@ POLICIES = {
     "fundamentals.yml": proof("build", RECEIPT),
     "generated-squash.yml": proof("squash", "Replace generated history with exactly the same current tree"),
     "ma-recommendations.yml": proof("build", RECEIPT),
+    "insider-buys-us.yml": proof("collect", "Publish only the US insider report"),
     "margin-temperature.yml": proof("update", "Commit updated snapshots"),
     "market-calendar.yml": proof("calendar", "Publish only the calendar owner"),
     "market-extras.yml": proof("refresh", RECEIPT),

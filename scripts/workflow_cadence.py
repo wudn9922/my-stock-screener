@@ -18,6 +18,7 @@ SCHEDULES = {
     "fundamentals.yml": ("官方財報", ("37 19 * * *",)),
     "generated-squash.yml": ("產出分支整理", ("11 22 * * *",)),
     "ma-recommendations.yml": ("均線建議", ("17 7 2 * *", "17 7 3 * *")),
+    "insider-buys-us.yml": ("美股內部人買進", ("13 8 * * 2-6",)),
     "margin-temperature.yml": ("融資溫度", ("30 14 * * 1-5",)),
     "market-calendar.yml": ("市場行事曆", ("20 0 * * *",)),
     "market-extras.yml": ("市場補充行情", ("41 1 * * 1-6", "41 12 * * 1-6", "41 13 * * 1-6", "41 21 * * 1-6", "41 22 * * 1-6")),
