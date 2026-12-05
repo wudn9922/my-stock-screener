@@ -1,11 +1,11 @@
 import { defineConfig } from "@playwright/test";
 import base from "./playwright.config";
 import { readFileSync } from "node:fs";
+import { exactFile } from "../scripts/site-spec-file.mjs";
 
 const { focused }: { focused: Record<string, { projects: string[] }> } =
   JSON.parse(readFileSync(new URL("./ci-specs.json", import.meta.url), "utf8"));
 
-const exactFile = (name: string) => new RegExp(`(^|[\\\\/])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 export default defineConfig({
   ...base,
   projects: base.projects?.map(project => {
