@@ -1,0 +1,28 @@
+name: Upstream publication check
+on:
+  workflow_call:
+    outputs:
+      published:
+        value: ${{ jobs.check.outputs.published }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      published: ${{ steps.check.outputs.published }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check that the upstream attempt published
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_WORKFLOW: ${{ github.event.workflow_run.name }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+          UPSTREAM_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python scripts/upstream_publication.py --workflow "$UPSTREAM_WORKFLOW" --run-id "$UPSTREAM_RUN" --attempt "$UPSTREAM_ATTEMPT"
