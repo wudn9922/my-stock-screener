@@ -51,6 +51,12 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
+      # Producers often finish within a minute of each other. Waiting first lets
+      # cancel-in-progress collapse a burst into one deployment instead of many
+      # (2026-12-04 21:00-22:00 UTC: 7 deployments and a Pages throttle failure).
+      - name: Let a burst of producer completions coalesce
+        if: github.event_name == 'workflow_run' || github.event_name == 'push'
+        run: sleep 90
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
