@@ -46,6 +46,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
   const { access, now, scan, autoRefresh, refresh } = useWarrantQuotes(active && !invalidDateRange, key);
   const quotes = useMemo(() => currentWarrantQuotes(scan?.samples ?? {}, now), [scan, now]);
   const comparable = useMemo(() => Object.values(quotes).filter(quote => spreadPercent(quote) !== null).length, [quotes]);
+  const guest = access.status === 'signed-out';
   const ranked = useMemo(() => sortWarrants(filtered, quotes), [filtered, quotes]);
   const pageOffset = Math.min(offset, Math.max(0, Math.ceil(filtered.length / WARRANT_BATCH) - 1));
   const rows = ranked.slice(pageOffset * WARRANT_BATCH, (pageOffset + 1) * WARRANT_BATCH);
@@ -76,10 +77,10 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
     </section>
     {invalidDateRange ? null : !current ? <p role="status">載入官方權證清單…</p> : current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(value => nextWarrantListAttempt(value, attempt))}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>
       <p className="muted">主檔 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。只列最後交易日為今天或之後的權證。</p>
-      <p>符合 {filtered.length.toLocaleString()} 檔。有效雙邊價差率由小至大排序，缺價置末。</p>
+      <p>符合 {filtered.length.toLocaleString()} 檔。{comparable ? '有效雙邊價差率由小至大排序，缺價置末。' : '目前依權證代號排序。'}</p>
       {key && <div className="warrant-coverage">
         <div role="status">
-          {access.status === 'signed-out' ? '登入後可查看買賣價' : <>
+          {guest ? '登入後可查看買賣價與價差率。' : <>
             {scan ? <>
               <p>已查詢 {scan.attempted.toLocaleString()}／{filtered.length.toLocaleString()} 檔 · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較</p>
               <p>{scan.loading ? '分批載入中，排序尚未完成' : scan.received < filtered.length ? '部分報價暫不可用，排序涵蓋已取得的結果' : '全部結果已查詢，依目前可用價差率排序'}</p>
@@ -103,16 +104,16 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
           const spread = spreadPercent(q);
           return <article className="card warrant-row" key={row.symbol} aria-label={row.symbol}>
             <header><b>{row.code} {row.name}</b><span>{row.type === 'call' ? '認購' : '認售'} · {row.market === 'TWSE' ? '上市' : '上櫃'}</span></header>
-            <dl className="warrant-book">
+            {!guest && <dl className="warrant-book">
               <div><dt>最佳買價</dt><dd>{amount(book?.bid)}</dd></div><div><dt>最佳賣價</dt><dd>{amount(book?.ask)}</dd></div>
               <div><dt>價差率</dt><dd>{spread === null ? '—' : spread.toFixed(2) + '%'}</dd></div>
-            </dl>
+            </dl>}
             <dl className="warrant-details">
               <div><dt>履約價</dt><dd>{amount(row.strikePrice)}</dd></div><div><dt>行使比例</dt><dd>{amount(row.exerciseRatio)}</dd></div>
               <div><dt>到期日</dt><dd>{row.expiryDate}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}</dd></div>
-              <div><dt>發行商</dt><dd>{row.issuer ?? '—'}</dd></div><div><dt>買量／賣量</dt><dd>{amount(book?.bidSize)}／{amount(book?.askSize)}</dd></div>
+              <div><dt>發行商</dt><dd>{row.issuer ?? '—'}</dd></div>{!guest && <div><dt>買量／賣量</dt><dd>{amount(book?.bidSize)}／{amount(book?.askSize)}</dd></div>}
             </dl>
-            <p className="muted">{q ? statusText[q.status] : '尚未取得報價'} · {timeText(q?.quoteTime)}</p>
+            <p className="muted">{guest ? '買賣報價需登入' : q ? <>{statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : '尚未取得報價'}</p>
           </article>;
         })}
       </div>
