@@ -532,6 +532,15 @@ describe('volatility conditions: ATR% and 20-day range width', () => {
     expect(applyFilters(TW, state('atr:3;rng:10'), tw)).toEqual(TW);
   });
 
+  it.each(['atr', 'rng'] as const)('preserves %s precision through a URL round trip', (key) => {
+    for (const bound of [0.001, 2.67891, 1e-8, 1e21]) {
+      const initial = state(`${key}:${bound}`);
+      const encoded = serializeFilters(initial);
+      expect(encoded).toMatch(/^[a-z0-9:.-]+$/i);
+      expect(parseFilters(encoded)[key]).toBe(bound);
+    }
+  });
+
   it.each([
     { key: 'atr', opposite: 'rng', field: 'atrPct', otherField: 'range20' },
     { key: 'rng', opposite: 'atr', field: 'range20', otherField: 'atrPct' },

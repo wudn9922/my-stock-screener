@@ -416,7 +416,8 @@ export function serializeFilters(state: FilterState): string {
   if (state.fqeps) tokens.push('fqeps:1');
   for (const { key } of VOLATILITY_FILTERS) {
     const bound = state[key];
-    if (bound != null) tokens.push(`${key}:${formatNumber(bound)}`);
+    // Preserve the actual bound in URLs/saved filters; a display-rounded value may be zero.
+    if (bound != null) tokens.push(`${key}:${String(bound).replace('e+', 'e')}`);
   }
   if (state.pe) tokens.push(`pe:${formatRangeParam(state.pe)}`);
   if (state.per) tokens.push(`per:${formatRangeParam(state.per)}`);
