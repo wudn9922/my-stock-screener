@@ -1,7 +1,7 @@
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { buildReport, mockSite } from './mocks';
+import { buildReport, directory, mockSite } from './mocks';
 
 async function isPhone(page: Page) {
   return page.locator('.site-tabbar').isVisible();
@@ -109,6 +109,73 @@ test('global search finds Chinese names, bare digits and tickers, with keyboard 
   input = await openSearch(page);
   await input.fill('2330');
   await expect(page.locator('.search-results [role="option"]').first()).toContainText('2330');
+});
+
+async function holdSymbolDirectory(page: Page) {
+  let markRequested!: () => void;
+  let release!: () => void;
+  const requested = new Promise<void>(resolve => { markRequested = resolve; });
+  const response = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/my-stock-screener/atlas/symbols/directory.json', async (route) => {
+    markRequested();
+    await response;
+    await route.fulfill({ json: directory });
+  });
+  return { requested, release };
+}
+
+test('global search waits for a verified company name before bare Enter navigates', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  const { requested, release } = await holdSymbolDirectory(page);
+  await page.goto('./?page=markets&market=tw');
+  const input = await openSearch(page);
+  try {
+    await input.fill('NVIDIA');
+    await requested;
+    const fallback = page.getByRole('option').filter({ hasText: '直接開啟代號' });
+    await expect(fallback).toContainText('NVIDIA');
+    await expect(fallback).toHaveAttribute('aria-selected', 'false');
+    await expect(input).not.toHaveAttribute('aria-activedescendant', /.+/);
+    await expect(page.locator('.search-results').getByRole('status')).toHaveText('搜尋中…');
+    await input.press('Enter');
+    await expect(page).toHaveURL(/page=markets/);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('option').filter({ hasText: 'NVIDIA Corporation' })).toHaveAttribute('aria-selected', 'true');
+  await input.press('Enter');
+  await expect(page).toHaveURL(/page=chart&symbol=NVDA(?:&|$)/);
+});
+
+test('global search still opens a manually selected ticker while the directory is pending', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  const { requested, release } = await holdSymbolDirectory(page);
+  await page.goto('./?page=markets&market=tw');
+  const input = await openSearch(page);
+  try {
+    await input.fill('ZZATLAS');
+    await requested;
+    const fallback = page.getByRole('option').filter({ hasText: '直接開啟代號' });
+    await expect(fallback).toHaveAttribute('aria-selected', 'false');
+    await input.press('ArrowDown');
+    await expect(fallback).toHaveAttribute('aria-selected', 'true');
+    await input.press('Enter');
+    await expect(page).toHaveURL(/page=chart&symbol=ZZATLAS(?:&|$)/);
+  } finally {
+    release();
+  }
+});
+
+test('global search resolves bare Taiwan ETF 0050 to its listed chart', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  await page.goto('./?page=markets&market=tw');
+  const input = await openSearch(page);
+  await input.fill('0050');
+  const listed = page.getByRole('option').filter({ hasText: '元大台灣50' });
+  await expect(listed).toHaveAttribute('aria-selected', 'true');
+  await expect(listed).toContainText('上市');
+  await listed.click();
+  await expect(page).toHaveURL(/page=chart&symbol=0050\.TW(?:&|$)/);
 });
 
 test('screener virtualizes a long list and opens rows without preset MAs', async ({ page }) => {

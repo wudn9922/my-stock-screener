@@ -378,11 +378,13 @@ export function searchSymbolDirectory(
   // US share classes are typed with a dot (BRK.B) but Yahoo spells them with a dash (BRK-B).
   const q = /^[a-z]{1,6}\.[a-z]{1,2}$/.test(raw) ? raw.replace('.', '-') : raw;
   const cjk = CJK.test(q);
+  const exactTaiwanSymbol = TW_DIRECTORY_SYMBOL.test(q.toUpperCase());
   const digits = /^[0-9]+[a-z]?$/.test(q);
   const scored: { record: SearchRecord; score: number }[] = [];
   for (const record of searchIndex(entries)) {
     let score: number;
     if (record.ticker === q || record.symbol === q) score = 0;
+    else if (exactTaiwanSymbol) continue;
     else if (record.ticker.startsWith(q) || record.symbol.startsWith(q)) score = 1;
     else if (record.name.startsWith(q)) score = 2;
     else if (!cjk && q.length >= 2 && record.words.some((word) => word.startsWith(q))) score = 3;
@@ -402,6 +404,28 @@ export function searchSymbolDirectory(
 /** Searches the directory loaded by `loadSymbolDirectory` (empty until it has loaded). */
 export function searchSymbols(query: string, limit = 20): SymbolDirectoryEntry[] {
   return searchSymbolDirectory(query, loadedDirectory?.entries ?? [], limit);
+}
+
+const chartSearchEntries = new WeakMap<SymbolDirectory, Promise<readonly SymbolDirectoryEntry[]>>();
+
+/** Search instruments for charts/warrants without changing the ordinary-shares directory. */
+export async function searchChartSymbols(query: string, limit = 20): Promise<SymbolDirectoryEntry[]> {
+  const directory = await loadSymbolDirectory();
+  if (directory.source === 'taiwan-catalog') return searchSymbolDirectory(query, directory.entries, limit);
+  let entries = chartSearchEntries.get(directory);
+  if (!entries) {
+    entries = loadSymbolCatalog().then((catalog) => {
+      const existing = new Set(directory.entries.map((entry) => entry.symbol));
+      const funds = catalog.filter((entry) => entry.kind === 'etf' && !existing.has(entry.symbol));
+      return [...directory.entries, ...directoryEntriesFromCatalog(funds)];
+    }).catch(() => {
+      // Keep normal name/ticker results on a missing ETF catalog. A later lookup can retry it.
+      chartSearchEntries.delete(directory);
+      return directory.entries;
+    });
+    chartSearchEntries.set(directory, entries);
+  }
+  return searchSymbolDirectory(query, await entries, limit);
 }
 
 /**

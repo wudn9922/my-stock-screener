@@ -3,7 +3,7 @@
  * valuation). Pages and the chart workspace import from here only.
  */
 import { createScreenerMarketProvider } from '../market-data/createScreenerMarketProvider';
-import { loadSymbolDirectory, loadSymbolCatalog, searchSymbols } from '../market-data/SymbolCatalog';
+import { loadSymbolDirectory, loadSymbolCatalog, searchChartSymbols, searchSymbols } from '../market-data/SymbolCatalog';
 import type { Bar, BarResult, MarketDataProvider } from '../market-data/MarketDataProvider';
 import { isGlobalArchivedIndex, klineArchive } from '../market-data/KlineArchive';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -97,9 +97,15 @@ export function getWatchlistDailyBars(symbol: string): Promise<Bar[]> {
   return getWatchlistDailyResult(symbol).then(result => result.bars);
 }
 
-export async function searchStocks(query: string, limit = 20): Promise<StockSearchEntry[]> {
-  await loadSymbolDirectory();
-  return searchSymbols(query, limit).map((entry) => ({
+export async function searchStocks(
+  query: string,
+  limit = 20,
+  { includeTaiwanFunds = false } = {},
+): Promise<StockSearchEntry[]> {
+  const entries = includeTaiwanFunds
+    ? await searchChartSymbols(query, limit)
+    : await loadSymbolDirectory().then(() => searchSymbols(query, limit));
+  return entries.map((entry) => ({
     symbol: entry.symbol,
     name: entry.name,
     exchange: entry.exchange,
@@ -110,8 +116,7 @@ export async function searchStocks(query: string, limit = 20): Promise<StockSear
 /** Warms the directory so the first keystroke has results. Failures are silent. */
 export function preloadSymbolDirectory(): void {
   void Promise.resolve()
-    .then(() => loadSymbolDirectory())
-    .catch(() => undefined);
+    .then(() => Promise.allSettled([loadSymbolDirectory(), loadSymbolCatalog()]));
 }
 
 /** Public symbol metadata only; portfolio quantities/costs never enter the provider layer. */
