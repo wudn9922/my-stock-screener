@@ -37,6 +37,31 @@ function deferred() {
   return { promise, resolve };
 }
 
+test('guest lists public warrant terms in symbol order without querying or claiming missing quotes', async ({ page }) => {
+  await page.clock.install({ time: REGULAR });
+  await mockSite(page);
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
+    json: file('2330.TW', [warrant('066208'), warrant('066186')]),
+  }));
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).searchParams.has('warrantQuotes')) requests.push(request.url());
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByText('符合 2 檔。目前依權證代號排序。')).toBeVisible();
+  await expect(list(page)).toHaveCount(2);
+  await expect(list(page).first()).toHaveAttribute('aria-label', '066186.TW');
+  await expect(list(page).last()).toHaveAttribute('aria-label', '066208.TW');
+  await expect(list(page).getByText('買賣報價需登入')).toHaveCount(2);
+  await expect(list(page).getByText('尚未取得報價')).toHaveCount(0);
+  await expect(list(page).getByText('最佳買價')).toHaveCount(0);
+  await expect(list(page).getByText('最佳賣價')).toHaveCount(0);
+  await expect(list(page).getByText('買量／賣量')).toHaveCount(0);
+  await expect(list(page).getByText('2027-01-08 · 剩 42 天', { exact: true })).toHaveCount(2);
+  await expect(list(page).getByText('履約價')).toHaveCount(2);
+  expect(requests).toEqual([]);
+});
+
 test('ranks every matching warrant across sequential quote batches before paging', async ({ page }, info) => {
   await site(page, CLOSE * 1_000 + 30 * 60_000);
   const rows = Array.from({ length: 24 }, (_, i) => warrant(
@@ -104,8 +129,8 @@ test('ranks every matching warrant across sequential quote batches before paging
 
 test('shows calendar days until expiry and updates at Taipei midnight', async ({ page }) => {
   const midnight = Date.parse('2027-01-08T00:00:00+08:00');
+  // Let the lazy route mount before pausing its timers for the midnight transition.
   await page.clock.install({ time: midnight - 60_000 });
-  await page.clock.pauseAt(midnight - 1_000);
   await mockSite(page);
   await page.setViewportSize({ width: 375, height: 812 });
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
@@ -120,6 +145,7 @@ test('shows calendar days until expiry and updates at Taipei midnight', async ({
   await expect(row(page, '066186.TW').getByText('2027-01-08 · 剩 1 天', { exact: true })).toBeVisible();
   await expect(row(page, '066187.TW').getByText('2027-01-10 · 剩 3 天', { exact: true })).toBeVisible();
   await expect(row(page, '066188.TW')).toHaveCount(0);
+  await page.clock.pauseAt(midnight - 1_000);
   await page.clock.runFor(2_000);
   await expect(row(page, '066186.TW').getByText('2027-01-08 · 今日到期', { exact: true })).toBeVisible();
   await expect(row(page, '066187.TW').getByText('2027-01-10 · 剩 2 天', { exact: true })).toBeVisible();
@@ -319,6 +345,9 @@ test('resumes the outstanding batch after Retry-After and discloses incomplete c
   await expect(page.getByText(/已查詢 21／21 檔 · 20 檔有來源結果 · 20 檔可比較/)).toBeVisible();
   expect(requests.map(values => values.length)).toEqual([20, 1, 1]);
   expect(requests[2]).toEqual(requests[1]);
+  await page.getByRole('button', { name: '下一頁' }).click();
+  await expect(list(page).first()).toContainText('來源暫不可用');
+  await expect(list(page).first()).not.toContainText('買賣報價需登入');
 });
 
 test('warrant list retry immediately replaces 503 with loading, coalesces clicks and accepts a valid empty file', async ({ page }) => {
