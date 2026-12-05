@@ -189,7 +189,7 @@ jobs:
     needs: [plan, institutional, refresh]
     if: always() && needs.plan.result == 'success' && !cancelled() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -294,7 +294,7 @@ jobs:
     needs: recollect
     if: needs.recollect.result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:

@@ -111,6 +111,107 @@ class ProviderAccountingTests(unittest.TestCase):
                 provider.sleep(int(wait))
                 self.assertIn(row["id"], provider.available())
 
+    def test_real_shape_missing_retry_after_uses_reported_reset_and_same_request(self):
+        clock, starts = [0.], []
+        headers = {"x-ratelimit-remaining-requests": "999", "x-ratelimit-limit-tokens": "8000",
+                   "x-ratelimit-remaining-tokens": "7855", "x-ratelimit-reset-tokens": "8.7s"}
+        outcomes = iter([response(429, headers=headers), model_answer("groq", json.dumps(ANSWER))])
+        def post(*args, **kwargs):
+            starts.append(clock[0])
+            clock[0] += .125
+            return next(outcomes)
+        session = Mock()
+        session.post.side_effect = post
+        provider, row, publish = self.providers(session, ["groq-qwen"], post_time=clock)
+        self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], row["id"])
+        self.assertEqual(starts, [0., 8.825])
+        self.assertEqual(session.post.call_args_list[0].kwargs["json"], session.post.call_args_list[1].kwargs["json"])
+        self.assertEqual(publish.call_count, 2)
+        self.assertEqual(provider.tpm_wait_count, 1)
+        self.assertAlmostEqual(provider.tpm_wait_seconds, 8.7)
+
+    def test_success_receipt_preflight_wait_only_when_minute_tokens_are_insufficient(self):
+        for balance, waits in (("4000", 1), ("7855", 0)):
+            with self.subTest(balance=balance):
+                clock, starts = [0.], []
+                ok = model_answer("groq", json.dumps(ANSWER))
+                ok.headers = {"x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": balance,
+                              "x-ratelimit-reset-tokens": "5.5s"}
+                def post(*args, **kwargs):
+                    starts.append(clock[0])
+                    clock[0] += .125
+                    return ok
+                session = Mock(side_effect=None)
+                session.post.side_effect = post
+                provider, _, _ = self.providers(session, ["groq-qwen"], post_time=clock)
+                for _ in range(2):
+                    provider.analyze(PUBLIC, NEWS, SEGMENTS)
+                self.assertEqual(starts, [0., 5.625 if waits else 2.])
+                self.assertEqual(provider.tpm_wait_count, waits)
+                self.assertEqual(provider.tpm_wait_seconds, 5.5 if waits else 0.)
+
+    def test_daily_request_exhaustion_and_impossible_tpm_route_without_wait(self):
+        for headers in (
+            {"x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "5h",
+             "x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "7855", "x-ratelimit-reset-tokens": "8.7s"},
+            {"x-ratelimit-remaining-requests": "999", "x-ratelimit-limit-tokens": "4000",
+             "x-ratelimit-remaining-tokens": "3700", "x-ratelimit-reset-tokens": "10s", "Retry-After": "10"},
+        ):
+            with self.subTest(headers=headers):
+                session = Mock()
+                session.post.side_effect = [response(429, headers=headers), model_answer("gemini", json.dumps(ANSWER))]
+                provider, row, _ = self.providers(session, ["groq-qwen", "gemini-hydrogen"])
+                self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "gemini-hydrogen")
+                self.assertEqual(provider.used[row["id"]], 1)
+                self.assertNotIn(row["id"], provider.candidates())  # Neither future dispatch nor speculative wait.
+                self.assertEqual(provider.tpm_wait_seconds, 0)
+
+    def test_inadequate_daily_token_balance_skips_groq_before_any_request_or_wait(self):
+        session = Mock()
+        session.post.return_value = model_answer("gemini", json.dumps(ANSWER))
+        provider, row, publish = self.providers(session, ["groq-qwen", "gemini-hydrogen"])
+        provider.state["windows"][m.quota_key(row)] = {
+            "day": m.quota_day(row, NOW), "used": 10, "tokens": m.GROQ_DAILY_TOKENS - 1000,
+        }
+        self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "gemini-hydrogen")
+        self.assertNotIn(row["id"], provider.used)
+        self.assertEqual(session.post.call_count, 1)
+        self.assertEqual(publish.call_count, 1)
+        self.assertEqual(provider.tpm_wait_count, 0)
+
+    def test_wait_must_leave_job_budget_and_keep_daily_ledger_cap(self):
+        for limited in ("deadline", "daily"):
+            with self.subTest(limited=limited):
+                clock = [0.]
+                session = Mock()
+                header = {"x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "7900",
+                          "x-ratelimit-reset-tokens": "60s"}
+                provider, row, publish = self.providers(session, ["groq-qwen"], post_time=clock,
+                                                        limit=1 if limited == "daily" else None)
+                if limited == "deadline":
+                    provider.deadline = m.MIN_REMAINING + 1
+                def fail(*args, **kwargs):
+                    if limited == "deadline":
+                        clock[0] = provider.deadline - m.REQUEST_CLEANUP_SECONDS
+                    return response(429, headers=header)
+                session.post.side_effect = fail
+                with self.assertRaisesRegex(m.ProviderTransient, "http-429"):
+                    provider.call(row["id"], "public evidence")
+                self.assertEqual(session.post.call_count, 1)
+                self.assertEqual(publish.call_count, 1)
+                self.assertEqual(provider.tpm_wait_count, 0)
+
+    def test_compaction_changes_spacing_without_dropping_or_mutating_evidence(self):
+        prompt, news, segment = m.build_prompt(PUBLIC, NEWS, SEGMENTS, configured("groq-qwen")[0])
+        raw = prompt.split("Input:\n", 1)[1]
+        evidence = json.loads(raw)
+        self.assertEqual(evidence["news"], NEWS)
+        self.assertEqual(news, NEWS)
+        self.assertEqual(evidence["segments"], segment)
+        self.assertEqual(segment["facts"], SEGMENTS["facts"])
+        self.assertLess(len(raw), len(json.dumps(evidence, ensure_ascii=False)))
+        self.assertEqual(m.validate_answer(json.dumps(ANSWER), news, segment)["news"], NEWS)
+
     def test_migration_priority_prefers_usable_us_segments_even_with_older_tw_attempt(self):
         with TemporaryDirectory() as directory:
             output = Path(directory)

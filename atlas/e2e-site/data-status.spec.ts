@@ -34,6 +34,10 @@ const payload = {
       startedAt: "2026-10-28T00:00:00Z",
       updatedAt: "2026-10-28T01:00:00Z",
       url: "https://github.com/wudn9922/my-stock-screener/actions/runs/123",
+      delivery: {
+        status: "missing", lastDispatchAt: "2026-10-25T09:00:00Z",
+        lastReceiptSlot: "2026-10-25T08:47:00Z", missingSlots: ["2026-10-27T08:47:00Z"],
+      },
       cadence: {
         cron: ["47 8 * * 0-5"], expectedIntervalMinutes: 1440,
         lastSuccessAt: "2026-10-25T09:15:00Z", status: "missing",
@@ -47,6 +51,7 @@ const payload = {
       startedAt: "2026-10-28T00:00:00Z",
       updatedAt: "2026-10-28T01:00:00Z",
       url: "https://github.com/wudn9922/my-stock-screener/actions/runs/124",
+      delivery: { status: "unknown", lastDispatchAt: null, lastReceiptSlot: null, missingSlots: [] },
     },
   ],
 };
@@ -102,6 +107,13 @@ test("status tab groups all states, Taiwan time, explanations and Actions links 
   await expect(workflow).toContainText("缺少成功執行");
   await expect(workflow).toContainText("預期間隔 1 天");
   await expect(workflow).toContainText("最近成功 2026/10/25 17:15");
+  await expect(workflow).toContainText("外部觸發未抵達");
+  await expect(workflow).toContainText("最近外部觸發 2026/10/25 17:00");
+  await expect(workflow).toContainText("最近收據時段 2026/10/25 16:47");
+  await expect(workflow).toContainText("未抵達時段 2026/10/27 16:47");
+  const unavailable = panel.getByRole("listitem").filter({ has: page.getByRole("link", { name: "全市場資料 ↗" }) });
+  await expect(unavailable).toContainText("無法判定");
+  await expect(unavailable).not.toContainText("外部觸發未抵達");
   expect(
     requested.some((url) =>
       /\/report\/(universe|breadth|growth)\.json/.test(url),
