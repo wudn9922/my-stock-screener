@@ -16,6 +16,7 @@ on:
       - 'dify_report.py'
       - 'sinopac_sync/**'
       - '**/requirements*.txt'
+      - 'pyproject.toml'
       - '.github/workflows/research-review.yml'
 permissions:
   contents: read
@@ -31,9 +32,11 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: python -m pip install ruff==0.11.13
-      - name: Check tracked Python for syntax and Pyflakes errors
-        run: git ls-files -z '*.py' | xargs -0 -r ruff check --select F,E9 --output-format concise --
+      - run: python -m pip install ruff==0.17.6
+      - name: Check tracked Python with Ruff (syntax, Pyflakes and Bugbear)
+        run: git ls-files -z '*.py' | xargs -0 -r ruff check --output-format concise --
+      - name: Verify Ruff policy on fresh Python paths
+        run: python tests/lint/ruff_policy.py
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 15
