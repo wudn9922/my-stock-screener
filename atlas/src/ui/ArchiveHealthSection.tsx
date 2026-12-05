@@ -12,6 +12,8 @@ const reasons = {
   "producer-unavailable": "對應檢查尚未提供",
   "coverage-unavailable": "無法確認涵蓋範圍",
   "coverage-partial": "部分封存資料無法確認",
+  "baseline-insufficient": "已知成交量資料不足，無法建立基準",
+  "baseline-coverage-unavailable": "歷史封存檔案缺少或無法驗證",
 } as const;
 
 export function ArchiveHealthSection({ snapshot }: { snapshot: ArchiveHealth }) {
@@ -24,16 +26,20 @@ export function ArchiveHealthSection({ snapshot }: { snapshot: ArchiveHealth }) 
       <ul className="data-status-list">
         {entries.map(([key, label]) => {
           const metric = snapshot.metrics[key];
+          const baseline = key === "noTradeFlatFraction" ? snapshot.metrics.noTradeFlatFraction.baseline : undefined;
           const format = (value: number) => key === "noTradeFlatFraction"
             ? value.toLocaleString("zh-TW", { style: "percent", maximumFractionDigits: 2 })
             : value.toLocaleString("zh-TW");
           return <li key={key} className="data-status-hold">
             <h4>{label}</h4>
             <p>
+              {baseline !== undefined && "目前 "}
               <b>{metric.value === null ? "無法判定" : format(metric.value)}</b>
-              {metric.state === "warning" && <> · 超過警示門檻 {format(metric.threshold)}</>}
+              {baseline !== undefined && <> / 基準 {baseline?.rate == null ? "無法判定" : format(baseline.rate)}</>}
+              {metric.state === "warning" && metric.threshold !== null && <> · 超過警示門檻 {format(metric.threshold)}</>}
               {metric.reason && <> · {reasons[metric.reason]}</>}
             </p>
+            {baseline && <p>基準區間：{baseline.start} 至 {baseline.through}，共 {baseline.sessions} 個已完成交易日。</p>}
             {key === "missingSymbols" && snapshot.missingIndexedFiles !== null
               && <p>索引列出但無法讀取的年度檔：{snapshot.missingIndexedFiles.toLocaleString("zh-TW")}</p>}
             {key === "noTradeFlatFraction" && snapshot.knownVolumeRows !== null && snapshot.flatZeroRows !== null

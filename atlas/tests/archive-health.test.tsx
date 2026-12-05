@@ -35,6 +35,37 @@ describe("archive health status", () => {
     expect(archiveHealthSchema.safeParse({ ...snapshot, window: { ...snapshot.window, sessions: 21 } }).success).toBe(false);
   });
 
+  const historical = { start: "2026-07-13", through: "2026-11-06", sessions: 80, rate: .0138 };
+  const withRatio = (value: number, threshold: number | null, state: string, reason: string | null,
+    baseline: Omit<typeof historical, "rate"> & { rate: number | null }) => ({
+    ...snapshot, metrics: { ...snapshot.metrics, noTradeFlatFraction: { value, threshold, state, reason, baseline } },
+  });
+
+  it("shows the current fraction and disjoint baseline on the same row", () => {
+    const data = withRatio(.0121, .0207, "ok", null, historical);
+    const parsed = parseDataStatus({ ...raw, archiveHealth: data });
+    expect(parsed.status === "ok" && parsed.data.archiveHealth?.metrics.noTradeFlatFraction.value).toBe(.0121);
+    const html = renderToStaticMarkup(<ArchiveHealthSection snapshot={archiveHealthSchema.parse(data)} />);
+    expect(html).toContain("目前 <b>1.21%</b> / 基準 1.38%");
+    expect(html).toContain("基準區間：2026-07-13 至 2026-11-06");
+    const spike = withRatio(.025, .0207, "warning", null, historical);
+    const warning = renderToStaticMarkup(<ArchiveHealthSection snapshot={archiveHealthSchema.parse(spike)} />);
+    expect(warning).toContain("超過警示門檻 2.07%");
+    expect(archiveHealthSchema.safeParse(withRatio(.025, .0207, "ok", null, historical)).success).toBe(false);
+  });
+
+  it("does not render unavailable history as zero or a warning", () => {
+    const data = withRatio(.0121, null, "unavailable", "baseline-insufficient", { ...historical, rate: null });
+    const html = renderToStaticMarkup(<ArchiveHealthSection snapshot={archiveHealthSchema.parse(data)} />);
+    expect(html).toContain("目前 <b>1.21%</b> / 基準 無法判定");
+    expect(html).toContain("已知成交量資料不足，無法建立基準");
+    expect(html).not.toContain("超過警示門檻 0%");
+    expect(archiveHealthSchema.safeParse(withRatio(.0121, .0207, "ok", null, { ...historical, rate: null })).success)
+      .toBe(false);
+    expect(archiveHealthSchema.safeParse(withRatio(.0121, .0207, "ok", null, { ...historical, through: "2026-11-10" }))
+      .success).toBe(false);
+  });
+
   it("shows value 0, explicit unavailable, ratio and thresholds without treating them as freshness", () => {
     const html = renderToStaticMarkup(<ArchiveHealthSection snapshot={archiveHealthSchema.parse(snapshot)} />);
     expect(html).toContain("疑似分割或面額變更");
