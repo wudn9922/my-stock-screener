@@ -70,7 +70,7 @@ test('view toggle switches between the list and the industry heatmap and keeps t
   await mockMap(page);
   await page.goto('./?page=themes');
   const view = page.getByRole('group', { name: '檢視' });
-  await expect(view.getByRole('button', { name: '主題輪動' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(view.getByRole('button', { name: '題材輪動' })).toHaveAttribute('aria-pressed', 'true');
   await expect(cells(page)).toHaveCount(0);
   await view.getByRole('button', { name: '產業熱力圖' }).click();
   await expect(page).toHaveURL(/page=themes&v=map$/);
@@ -79,7 +79,7 @@ test('view toggle switches between the list and the industry heatmap and keeps t
   await expect(page.locator('.map-group-head')).toHaveCount(11);
   await expect(page.locator('.theme-tile')).toHaveCount(0);
   await expect(page.getByText(FALLBACK_TEXT)).toHaveCount(0);
-  await view.getByRole('button', { name: '主題輪動' }).click();
+  await view.getByRole('button', { name: '題材輪動' }).click();
   await expect(page).toHaveURL(/page=themes$/);
   await expect(page.locator('.theme-tile')).toHaveCount(30);
   // A shared link opens the heatmap directly; unknown values fall back to the list and are rewritten.
@@ -149,7 +149,7 @@ test('a stored period beyond 3 months shows as 3月 on the industry map and come
   await page.goto('./?page=themes&v=map');
   const periods = page.getByRole('group', { name: '期間' });
   await expect(periods.getByRole('button', { name: '3月' })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('group', { name: '檢視' }).getByRole('button', { name: '主題輪動' }).click();
+  await page.getByRole('group', { name: '檢視' }).getByRole('button', { name: '題材輪動' }).click();
   await expect(page.getByRole('group', { name: '期間' }).getByRole('button', { name: 'YTD' })).toHaveAttribute('aria-pressed', 'true');
 });
 
