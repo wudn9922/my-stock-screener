@@ -331,7 +331,8 @@ def valid_success_times(runs, now):
         if run.get("status") == "completed" and run.get("conclusion") == "success":
             value = datetime.fromisoformat(public_run_time(run.get("updated_at")) or "")
             if value > now:
-                raise ValueError("Actions success timestamp is in the future")
+                # The run finished after the report cutoff (including --now replays).
+                continue
             yield value
 
 
