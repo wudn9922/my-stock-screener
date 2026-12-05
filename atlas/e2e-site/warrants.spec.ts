@@ -55,6 +55,9 @@ test('guest lists public warrant terms in symbol order without querying or claim
   await expect(list(page).getByText('買賣報價需登入')).toHaveCount(2);
   await expect(list(page).getByText('尚未取得報價')).toHaveCount(0);
   await expect(list(page).getByText('最佳買價')).toHaveCount(0);
+  await expect(list(page).getByText('最佳賣價')).toHaveCount(0);
+  await expect(list(page).getByText('買量／賣量')).toHaveCount(0);
+  await expect(list(page).getByText('2027-01-08 · 剩 42 天', { exact: true })).toHaveCount(2);
   await expect(list(page).getByText('履約價')).toHaveCount(2);
   expect(requests).toEqual([]);
 });
@@ -91,6 +94,7 @@ test('ranks every matching warrant across sequential quote batches before paging
   await expect(page.getByText('全部結果已查詢，依目前可用價差率排序')).toBeVisible();
   await expect(list(page).first()).toHaveAttribute('aria-label', '066209.TW');
   await expect(list(page).first()).toContainText('1.46%');
+  await expect(list(page).first().getByText('2027-01-08 · 剩 42 天', { exact: true })).toBeVisible();
   await expect(page.getByText(/已查詢 24／24 檔 · 24 檔有來源結果 · 21 檔可比較/)).toBeVisible();
   expect(requests.map(request => request.length)).toEqual([20, 4]);
   expect(requests.flat()).not.toContain('066300.TW');
@@ -121,6 +125,31 @@ test('ranks every matching warrant across sequential quote batches before paging
   const callsWithEmptyFilter = requests.length;
   await page.clock.fastForward(4_100);
   expect(requests).toHaveLength(callsWithEmptyFilter);
+});
+
+test('shows calendar days until expiry and updates at Taipei midnight', async ({ page }) => {
+  const midnight = Date.parse('2027-01-08T00:00:00+08:00');
+  // Let the lazy route mount before pausing its timers for the midnight transition.
+  await page.clock.install({ time: midnight - 60_000 });
+  await mockSite(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
+    json: file('2330.TW', [
+      warrant('066186', 'call', '2027-01-08'),
+      warrant('066187', 'put', '2027-01-10'),
+      warrant('066188', 'call', '2027-01-06'),
+    ]),
+  }));
+  await page.goto('./?page=warrants&symbol=2330.TW');
+
+  await expect(row(page, '066186.TW').getByText('2027-01-08 · 剩 1 天', { exact: true })).toBeVisible();
+  await expect(row(page, '066187.TW').getByText('2027-01-10 · 剩 3 天', { exact: true })).toBeVisible();
+  await expect(row(page, '066188.TW')).toHaveCount(0);
+  await page.clock.pauseAt(midnight - 1_000);
+  await page.clock.runFor(2_000);
+  await expect(row(page, '066186.TW').getByText('2027-01-08 · 今日到期', { exact: true })).toBeVisible();
+  await expect(row(page, '066187.TW').getByText('2027-01-10 · 剩 2 天', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
 test('invalid expiry dates suspend quote scans; correction, clearing and valid zero remain distinct', async ({ page }) => {
