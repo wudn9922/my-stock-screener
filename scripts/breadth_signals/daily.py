@@ -13,17 +13,16 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import os
 import sys
 import tempfile
 from datetime import datetime, timezone
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from scripts import jsonio
 from . import rules as R
 
 SCHEMA_VERSION = 1
@@ -36,17 +35,7 @@ TW_REASON = ("台股全市場寬度的超買超賣訊號在 2004–2026 回測�
 
 # ---------------------------------------------------------------- I/O
 def write_json_atomic(path, payload):
-    d = os.path.dirname(path) or "."
-    os.makedirs(d, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=d)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        os.replace(tmp, path)
-    except Exception:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
+    jsonio.write_json_atomic(path, payload, compact=True)
 
 
 def write_csv_atomic(path, df):
@@ -271,8 +260,8 @@ def main(argv=None, bars_loader=fetch_bars):
                     help="長歷史與網站重疊日期的寬度差超過這個值（百分點）就失敗，提示需要重新校準")
     a = ap.parse_args(argv)
     try:
-        cal = json.loads(Path(a.calibration).read_text(encoding="utf-8"))
-        breadth = json.loads(Path(a.breadth).read_text(encoding="utf-8"))
+        cal = jsonio.read_json(a.calibration)
+        breadth = jsonio.read_json(a.breadth)
         hist, check = merge_history(load_history(a.history), site_us_breadth(breadth))
         worst = max([v for v in (check["maxAbsDiffMa20"], check["maxAbsDiffMa60"]) if v is not None], default=0)
         if worst > a.max_overlap_diff:

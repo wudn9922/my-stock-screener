@@ -70,7 +70,7 @@ def restore(current_dir, previous_dir, data_dir, out_dir, market='TW'):
         item = copy.deepcopy(old)
         # This field was introduced after the retained snapshot. Calculate the
         # real complete-window mean; never substitute daily volume or infer it.
-        item.setdefault('metrics', {})['volumeAvg20'] = rm.compute_stock_metrics(frame)['volumeAvg20']
+        item.setdefault('metrics', {})['volumeAvg20'] = rm.compute_stock_metrics(frame, market='TW')['volumeAvg20']
         items.append(item)
         path = data_dir / f'{symbol}.csv'
         sources[symbol] = digest(path)

@@ -13,10 +13,23 @@ const taiwanProfile = getMarketProfile('^TWII');
 let nextRequestAt = 0;
 
 export const warrantDate = (now: number) => sessionDate(now / 1000, taiwanProfile);
-const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
-  const t = Date.parse(value);
-  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === value;
-});
+const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+function calendarDateMs(value: string): number | null {
+  if (!isoDatePattern.test(value)) return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value ? time : null;
+}
+
+const date = z.string().regex(isoDatePattern).refine(value => calendarDateMs(value) !== null);
+
+/** Compare calendar dates, not hours until expiration. Both dates are Taipei dates. */
+export function warrantExpiryText(expiryDate: string, today: string): string | null {
+  const expiry = calendarDateMs(expiryDate);
+  const current = calendarDateMs(today);
+  if (expiry === null || current === null || expiry < current) return null;
+  const days = (expiry - current) / 86_400_000;
+  return days === 0 ? '今日到期' : `剩 ${days} 天`;
+}
 const positive = z.number().finite().positive().nullable();
 export const underlyingPattern = /^(?:[0-9]{4,6}[A-Z]?\.TWO?|\^[A-Z0-9]{1,12}|IX[0-9]{4})$/;
 const warrant = z.object({
