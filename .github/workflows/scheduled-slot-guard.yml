@@ -6,15 +6,17 @@ on:
         description: 'The calling workflow file in the approved delivery catalog'
         required: true
         type: string
-      record-only:
-        description: 'Allow full manual maintenance to publish without deduplicating it'
+      compatible-inputs:
+        description: 'The dispatch uses the normal producer recipe, not maintenance options'
         type: boolean
-        default: false
+        default: true
     outputs:
       skip:
         value: ${{ jobs.lookup.outputs.skip }}
       slot:
         value: ${{ jobs.lookup.outputs.slot }}
+      cron:
+        value: ${{ jobs.lookup.outputs.cron }}
 permissions:
   contents: read
   actions: read
@@ -25,6 +27,7 @@ jobs:
     outputs:
       skip: ${{ steps.check.outputs.skip }}
       slot: ${{ steps.check.outputs.slot }}
+      cron: ${{ steps.check.outputs.cron }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -35,10 +38,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: ${{ inputs.file }}
-          RECORD_ONLY: ${{ inputs.record-only }}
+          COMPATIBLE_INPUTS: ${{ inputs.compatible-inputs }}
         run: |
-          if [ "$RECORD_ONLY" = "true" ]; then
-            python scripts/scheduled_workflow_guard.py "$WORKFLOW_FILE" --record-only
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$COMPATIBLE_INPUTS" != "true" ]; then
+              echo 'Use manual maintenance without delivery for non-default inputs.'
+              exit 1
+            fi
+            python scripts/scheduled_workflow_guard.py "$WORKFLOW_FILE" --delivery
           else
             python scripts/scheduled_workflow_guard.py "$WORKFLOW_FILE"
           fi
+      - name: External scheduled delivery opt-in
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.delivery == 'true' && steps.check.outputs.slot != '' && steps.check.outputs.skip == 'false'
+        run: echo 'External scheduled delivery was explicitly requested.'

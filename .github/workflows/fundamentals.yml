@@ -23,6 +23,10 @@ on:
     - cron: '37 19 * * *'
   workflow_dispatch:
     inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
       force:
         description: '即使這個離峰時段已發布也重新執行'
         type: boolean
@@ -50,13 +54,14 @@ concurrency:
 
 jobs:
   delivery-slot:
-    if: ((github.event_name == 'schedule') || (github.event_name == 'workflow_dispatch' && !inputs.force && inputs.seasons == '' && inputs.budget == '900' && inputs.markets == 'TW,US')) && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: fundamentals.yml
+      compatible-inputs: ${{ !inputs.force && inputs.seasons == '' && (inputs.budget || '900') == '900' && (inputs.markets || 'TW,US') == 'TW,US' }}
   build:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}

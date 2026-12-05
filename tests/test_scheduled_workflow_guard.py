@@ -1,4 +1,6 @@
+from datetime import timedelta
 from pathlib import Path
+import subprocess
 
 import yaml
 from urllib.parse import parse_qs, urlsplit
@@ -17,7 +19,7 @@ def publication_step(name=None, conclusion="success", completed_at="2026-12-04T0
             "conclusion": conclusion, "completed_at": completed_at}
 
 
-def run(run_id, start, event="workflow_dispatch", branch="main", status="completed", conclusion="success", attempt=1):
+def run(run_id, start, event="schedule", branch="main", status="completed", conclusion="success", attempt=1):
     return {"id": run_id, "created_at": start, "event": event, "head_branch": branch,
             "status": status, "conclusion": conclusion, "run_attempt": attempt}
 
@@ -25,6 +27,14 @@ def run(run_id, start, event="workflow_dispatch", branch="main", status="complet
 def job(step, name="build", attempt=1, conclusion="success"):
     return {"name": name, "run_attempt": attempt, "status": "completed",
             "conclusion": conclusion, "steps": [step]}
+
+
+def receipt(slot, name="build", **kwargs):
+    return job(publication_step(name=f"{guard.RECEIPT} {slot}", **kwargs), name=name)
+
+
+def external_marker(**kwargs):
+    return job(publication_step(name=guard.EXTERNAL_OPT_IN, **kwargs), name="delivery-slot / lookup")
 
 
 class WorkflowGuardTests(unittest.TestCase):
@@ -48,9 +58,70 @@ class WorkflowGuardTests(unittest.TestCase):
         expected = stamp("2026-12-04T08:47:00Z")
         for now in ("2026-12-04T09:00:00Z", "2026-12-04T22:00:00Z", "2026-12-05T09:00:00Z"):
             with self.subTest(now=now):
-                slot, seen = self.decide(now, [run(9, "2026-12-04T09:00:00Z")],
-                                         {"actions/runs/9/attempts/1/jobs": [job(publication_step())]})
+                # The publisher job may already be visible while the earlier
+                # run is still in progress (e.g. its notifier has not completed).
+                prior = run(9, "2026-12-04T09:00:00Z", event="workflow_dispatch", status="in_progress")
+                slot, seen = self.decide(now, [prior], {"actions/runs/9/attempts/1/jobs": [
+                    external_marker(), receipt(expected.isoformat()),
+                ]})
                 self.assertEqual((slot, seen), (expected, 9))
+
+    def test_bidirectional_dedup_all_policies_and_manual_not_evidence(self):
+        now = stamp("2026-12-04T21:00:00Z")
+        for workflow, policy in guard.POLICIES.items():
+            clock = guard.clock_for(workflow)
+            slot = clock.containing_slot(now)
+            completed_at = now.isoformat()
+            names = policy.alternatives[0]
+            recorded = {}
+            for name, step in names:
+                if step == guard.RECEIPT:
+                    step += f" {slot.isoformat()}"
+                recorded.setdefault(name, job(publication_step(name=step), name=name, conclusion="success"))
+                records = recorded[name]["steps"]
+                recorded_step = publication_step(name=step, completed_at=completed_at)
+                if records[0]["name"] == step:
+                    records[0] = recorded_step
+                else:
+                    records.append(recorded_step)
+            final = receipt(slot.isoformat(), names[-1][0], completed_at=completed_at)
+            marker = external_marker(completed_at=completed_at)
+            publication = list(recorded.values())
+            for event, evidence, expected in (
+                ("schedule", publication, 9),
+                ("workflow_dispatch", [marker, final], 9),
+                ("workflow_dispatch", publication, None),  # ordinary maintenance
+                ("workflow_dispatch", [final], None),      # old manual MA/MOPS receipt
+                ("workflow_dispatch", [marker], None),     # failed/incomplete opt-in
+            ):
+                with self.subTest(workflow=workflow, event=event, expected=expected):
+                    earlier = [run(9, now.isoformat(), event=event)]
+                    _, seen = self.decide(now.isoformat(), earlier, {"actions/runs/9/attempts/1/jobs": evidence},
+                                          workflow=workflow, clock=clock, publication=policy)
+                    self.assertEqual(seen, expected)
+
+    def test_opt_in_and_receipt_must_be_in_the_same_attempt(self):
+        earlier = [run(9, "2026-12-04T09:00:00Z", event="workflow_dispatch", attempt=2)]
+        proof = receipt("2026-12-04T08:47:00+00:00")
+        for first, second in (([external_marker()], [proof]),
+                              ([], [external_marker(), receipt("2026-12-04T08:47:00+00:00", conclusion="failure")]),
+                              ([], [external_marker(), receipt("2026-12-04T08:47:00+00:00", "unrelated")])):
+            _, seen = self.decide("2026-12-04T10:00:00Z", earlier, {
+                "actions/runs/9/attempts/1/jobs": first, "actions/runs/9/attempts/2/jobs": second,
+            })
+            self.assertIsNone(seen)
+
+    def test_all_configured_windows_accept_external_delay_up_to_45_minutes(self):
+        start = stamp("2026-01-01T00:00:00Z").date()
+        for workflow in guard.POLICIES:
+            clock = guard.clock_for(workflow)
+            crons = guard.SCHEDULES[workflow][1] + guard.DISPATCH_SLOTS.get(workflow, ())
+            ticks = {tick for cron in crons for offset in range(365)
+                     for tick in guard.parse_cron(cron).times_for(start + timedelta(days=offset))}
+            self.assertTrue(ticks, workflow)
+            for tick in ticks:
+                self.assertEqual(clock.containing_slot(tick + timedelta(minutes=45)),
+                                 clock.containing_slot(tick), (workflow, tick))
 
     def test_previous_delivery_does_not_block_new_slot(self):
         _, seen = self.decide("2026-12-06T09:00:00Z", [run(9, "2026-12-04T09:00:00Z")], {})
@@ -120,16 +191,26 @@ class WorkflowGuardTests(unittest.TestCase):
             self.assertTrue(workflow["concurrency"]["group"])
             self.assertIs(workflow["concurrency"]["cancel-in-progress"], False)
             jobs = workflow["jobs"]
+            delivery = on["workflow_dispatch"]["inputs"]["delivery"]
+            self.assertEqual(delivery["type"], "boolean", filename.name)
+            self.assertIs(delivery["default"], False, filename.name)
             if filename.name == "schedule.yml":
-                self.assertTrue(any(
-                    "scripts/scheduled_workflow_guard.py" in step.get("run", "")
-                    for step in jobs["build"]["steps"]
-                ))
+                check = next(step for step in jobs["build"]["steps"] if step.get("id") == "guard")
+                self.assertIn("scripts/scheduled_workflow_guard.py", check["run"])
+                marker = next(step for step in jobs["build"]["steps"] if step.get("name") == guard.EXTERNAL_OPT_IN)
+                self.assertIn("&& inputs.delivery", marker["if"])
             else:
-                self.assertEqual(jobs["delivery-slot"]["uses"], "./.github/workflows/scheduled-slot-guard.yml")
-                self.assertEqual(jobs["delivery-slot"]["permissions"], {"contents": "read", "actions": "read"})
+                check = jobs["delivery-slot"]
+                self.assertEqual(check["uses"], "./.github/workflows/scheduled-slot-guard.yml")
+                self.assertEqual(check["permissions"], {"contents": "read", "actions": "read"})
                 self.assertIn("delivery-slot", jobs["notify-system-failure"]["needs"])
+            self.assertIn("github.event_name == 'workflow_dispatch' && inputs.delivery", check["if"])
+            self.assertNotIn("record-only", str(check))
             for alternative in guard.POLICIES[filename.name].alternatives:
+                steps = jobs[alternative[-1][0]]["steps"]
+                marker = next(entry for entry in steps if entry.get("name", "").startswith(guard.RECEIPT + " "))
+                self.assertIn("slot", marker["if"])
+                self.assertIn("outcome == 'success'", marker["if"])
                 for job_id, step in alternative:
                     names = [entry.get("name", "").split(" ${{")[0] for entry in jobs[job_id].get("steps", ())]
                     self.assertIn(step, names, (filename.name, job_id))
@@ -189,24 +270,219 @@ class WorkflowGuardTests(unittest.TestCase):
             workflow=workflow, publication=guard.POLICIES[workflow], clock=clock)
         self.assertIsNone(result)  # Manual publishing did not emit a normal-recipe receipt.
 
-    def test_manual_receipt_failure_keeps_maintenance_available(self):
+    def test_guard_rejects_opted_in_maintenance_before_network(self):
+        import os
+        directory = Path(__file__).resolve().parents[1] / ".github/workflows"
+        helper = yaml.safe_load((directory / "scheduled-slot-guard.yml").read_text())
+        steps = helper["jobs"]["lookup"]["steps"]
+        check = next(step for step in steps if step.get("id") == "check")
+        opt_in = next(step for step in steps if step.get("name") == guard.EXTERNAL_OPT_IN)
+        self.assertIn("github.event.inputs.delivery == 'true'", opt_in["if"])
+        self.assertIn("steps.check.outputs.skip == 'false'", opt_in["if"])
+        for name in ("fundamentals", "conservative-pe-ai", "ma-recommendations", "margin-temperature",
+                     "research-data", "tw-chips", "universe-full"):
+            workflow = yaml.safe_load((directory / f"{name}.yml").read_text())
+            self.assertIn("compatible-inputs", workflow["jobs"]["delivery-slot"]["with"], name)
+        denied = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", check["run"]],
+                                capture_output=True, text=True,
+                                env=dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch",
+                                         COMPATIBLE_INPUTS="false", WORKFLOW_FILE="dummy.yml", PATH="/nonexistent"))
+        self.assertEqual(denied.returncode, 1)
+        self.assertIn("Use manual maintenance without delivery", denied.stdout)
+        self.assertEqual(denied.stderr, "")
+
+    def test_opt_in_on_non_main_does_not_access_github_or_publish(self):
+        with patch("sys.argv", ["guard", "schedule.yml", "--delivery"]), patch.dict(
+                "os.environ", {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/test"},
+                clear=True), patch.object(guard, "github_request", side_effect=AssertionError("no network")):
+            with self.assertRaisesRegex(SystemExit, r"requires main"):
+                guard.main()
+
+    def test_legacy_manual_command_alias_never_reads_github_or_emits_receipt(self):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as directory:
             output = Path(directory) / "out"
-            with patch("sys.argv", ["guard", "ma-recommendations.yml", "--record-only"]), \
-                    patch.dict("os.environ", {"GITHUB_OUTPUT": str(output), "GITHUB_REF": "refs/heads/main",
-                                              "GITHUB_REPOSITORY": "example/repo"}, clear=True), \
-                    patch.object(guard, "github_request", side_effect=OSError("unavailable")):
+            with patch("sys.argv", ["guard", "ma-recommendations.yml", "--record-only"]), patch.dict(
+                    "os.environ", {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+                                   "GITHUB_OUTPUT": str(output)}, clear=True), patch.object(
+                    guard, "github_request", side_effect=AssertionError("no network")):
                 guard.main()
             self.assertEqual(output.read_text(), "skip=false\n")
+
+    def test_historical_dispatch_without_cli_opt_in_cannot_query_or_mint_evidence(self):
+        from tempfile import TemporaryDirectory
+        for workflow in ("schedule.yml", "fundamentals.yml"):
+            with self.subTest(workflow=workflow), TemporaryDirectory() as directory:
+                output = Path(directory) / "out"
+                with patch("sys.argv", ["guard", workflow]), patch.dict(
+                        "os.environ", {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+                                       "GITHUB_OUTPUT": str(output)}, clear=True), patch.object(
+                        guard, "github_request", side_effect=AssertionError("no network")):
+                    guard.main()
+                self.assertEqual(output.read_text(), "skip=false\n")
+
+    def test_chips_requires_built_output_and_final_receipt_even_from_github_cron(self):
+        file = "tw-chips.yml"
+        clock, policy = guard.clock_for(file), guard.POLICIES[file]
+        earlier = [run(9, "2026-12-04T11:42:00Z")]
+        at = "2026-12-04T11:51:00Z"
+        for step in (guard.PUBLISH, guard.LEGACY):
+            _, seen = self.decide(at, earlier, {"actions/runs/9/attempts/1/jobs": [
+                job(publication_step(name=step, completed_at=at)),
+            ]}, workflow=file, clock=clock, publication=policy)
+            self.assertIsNone(seen)
+        _, seen = self.decide(at, earlier, {"actions/runs/9/attempts/1/jobs": [
+            receipt("2026-12-04T11:41:00+00:00", completed_at=at),
+        ]}, workflow=file, clock=clock, publication=policy)
+        self.assertEqual(seen, 9)
+        directory = Path(__file__).resolve().parents[1] / ".github/workflows"
+        workflow = yaml.safe_load((directory / file).read_text())
+        self.assertIn("steps.build_chips.outputs.ready == 'true'", workflow["jobs"]["build"]["steps"][-1]["if"])
+
+    def test_opted_in_recipe_outputs_follow_resolved_cron_window(self):
+        from tempfile import TemporaryDirectory
+        cases = (
+            ("research-data.yml", "2026-12-04T05:43:00Z", "23 5 * * 2-6"),
+            ("research-data.yml", "2026-12-04T11:48:00Z", "23 11 * * 1-5"),
+            ("conservative-pe-ai.yml", "2026-12-04T16:22:00Z", "43 15 * * *"),
+        )
+        for workflow, when, cron in cases:
+            with self.subTest(workflow=workflow, cron=cron), TemporaryDirectory() as directory:
+                output = Path(directory) / "out"
+                def api(path):
+                    return {"created_at": when} if path == "actions/runs/10" else {"workflow_runs": []}
+                environment = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+                               "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "example/repo",
+                               "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1"}
+                with patch("sys.argv", ["guard", workflow, "--delivery"]), patch.dict("os.environ", environment, clear=True), \
+                        patch.object(guard, "github_request", return_value=api):
+                    guard.main()
+                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(fields["skip"], "false")
+                self.assertEqual(fields["cron"], cron)
+
+    def test_later_intra_day_slots_do_not_suppress_a_delayed_earlier_slot(self):
+        cases = {
+            "conservative-pe-ai.yml": ("2026-12-04T03:17:00Z", "2026-12-04T15:43:00Z"),
+            "data-status.yml": ("2026-12-04T00:35:00Z", "2026-12-04T10:35:00Z"),
+            "market-extras.yml": ("2026-12-04T12:41:00Z", "2026-12-04T13:41:00Z"),
+            "research-data.yml": ("2026-12-04T05:23:00Z", "2026-12-04T11:23:00Z"),
+        }
+        for workflow, (first, second) in cases.items():
+            with self.subTest(workflow=workflow):
+                policy, clock = guard.POLICIES[workflow], guard.clock_for(workflow)
+                completion = (stamp(second) + timedelta(minutes=10)).isoformat()
+                prior = [run(9, second, event="workflow_dispatch")]
+                job_name = policy.alternatives[0][-1][0]
+                evidence = [external_marker(completed_at=completion),
+                            receipt(stamp(second).isoformat(), job_name, completed_at=completion)]
+                slot, seen = self.decide(first, prior, {"actions/runs/9/attempts/1/jobs": evidence},
+                                         workflow=workflow, clock=clock, publication=policy)
+                self.assertEqual((slot, seen), (stamp(first), None))
+                cron = guard.cron_for_slot(workflow, stamp(first))
+                slot, seen = self.decide(completion, prior, {"actions/runs/9/attempts/1/jobs": evidence},
+                                         workflow=workflow, clock=clock, publication=policy, event_schedule=cron)
+                self.assertEqual((slot, seen), (stamp(first), None))
+
+    def test_receipts_are_exact_across_days_even_after_a_generic_publish(self):
+        current = "2026-12-04T21:00:00Z"
+        # Advance more than one month so the monthly MA delivery also changes.
+        later = "2027-01-06T21:00:00Z"
+        for workflow, policy in guard.POLICIES.items():
+            clock = guard.clock_for(workflow)
+            slot, future = map(lambda when: clock.containing_slot(stamp(when)), (current, later))
+            self.assertLess(slot.date(), future.date())
+            generic = {}
+            for name, step in policy.alternatives[0]:
+                if step != guard.RECEIPT:
+                    generic.setdefault(name, []).append(publication_step(name=step, completed_at=later))
+            final_name = policy.alternatives[0][-1][0]
+            generic.setdefault(final_name, []).extend(receipt(future.isoformat(), completed_at=later)["steps"])
+            jobs = [dict(job(steps[0], name=name), steps=steps) for name, steps in generic.items()]
+            for event in ("schedule", "workflow_dispatch"):
+                with self.subTest(workflow=workflow, event=event):
+                    candidate = jobs + ([external_marker(completed_at=later)] if event == "workflow_dispatch" else [])
+                    self.assertEqual(self.decide(current, [run(9, later, event=event)],
+                        {"actions/runs/9/attempts/1/jobs": candidate},
+                        workflow=workflow, clock=clock, publication=policy), (slot, None))
+
+    def test_daily_legacy_publish_cannot_override_an_uncompleted_or_slotless_receipt(self):
+        now = "2026-12-04T10:00:00Z"
+        prior = [run(9, "2026-12-04T09:00:00Z")]
+        generic = publication_step()
+        final_receipts = (
+            (None, 9),  # Historical job without a receipt step.
+            (publication_step(guard.RECEIPT, completed_at=now), None),
+            (publication_step(f"{guard.RECEIPT} 2026-12-04T08:47:00+00:00", conclusion="skipped"), None),
+            (publication_step(f"{guard.RECEIPT} 2026-12-04T08:47:00+00:00", completed_at=now), 9),
+        )
+        for final, expected in final_receipts:
+            with self.subTest(final=final):
+                candidate = job(generic)
+                if final is not None:
+                    candidate["steps"].append(final)
+                _, seen = self.decide(now, prior, {"actions/runs/9/attempts/1/jobs": [candidate]})
+                self.assertEqual(seen, expected)
+
+    def test_late_fundamentals_backup_yields_only_to_same_night_opted_in_dispatch(self):
+        workflow = "fundamentals.yml"
+        clock, policy = guard.clock_for(workflow), guard.POLICIES[workflow]
+        early = "2026-12-04T17:23:00Z"
+        backup = "2026-12-04T19:37:00Z"
+        late = "2026-12-04T20:23:00Z"
+        next_late = "2026-12-05T20:23:00Z"
+        backup_cron = guard.cron_for_slot(workflow, stamp(backup))
+        self.assertEqual(backup_cron, "37 19 * * *")
+        self.assertEqual(guard.allowed_receipt_slots(workflow, stamp(backup), backup_cron, "workflow_dispatch"),
+                         {stamp(backup), stamp(late)})
+        self.assertEqual(guard.allowed_receipt_slots(workflow, stamp(early), backup_cron, "workflow_dispatch"),
+                         {stamp(early)})
+        now_after_late = "2026-12-04T21:10:00Z"
+        cases = (
+            # Current even though both contenders queued after 04:23 Taipei.
+            (now_after_late, backup, backup_cron, late, "workflow_dispatch", True, late, 9),
+            (now_after_late, backup, backup_cron, late, "workflow_dispatch", False, late, None),
+            (now_after_late, backup, backup_cron, late, "schedule", False, late, None),
+            (now_after_late, backup, backup_cron, early, "workflow_dispatch", True, early, None),
+            (now_after_late, backup, backup_cron, late, "workflow_dispatch", True, early, None),
+            (now_after_late, backup, backup_cron, next_late, "workflow_dispatch", True, next_late, None),
+            # Date-based association survives a delayed cron crossing midnight UTC.
+            ("2026-12-05T00:45:00Z", backup, backup_cron, late, "workflow_dispatch", True, late, 9),
+            # External slots do not inherit the alias, even in the 03:37 window.
+            (backup, backup, None, late, "workflow_dispatch", True, late, None),
+            (early, early, None, late, "workflow_dispatch", True, late, None),
+            (early, early, None, backup, "schedule", False, backup, None),
+            (late, late, None, late, "schedule", False, backup, None),
+            (late, late, None, early, "workflow_dispatch", True, early, None),
+            (early, early, None, early, "workflow_dispatch", True, early, 9),
+            (late, late, None, late, "workflow_dispatch", True, late, 9),
+        )
+        for now, current_slot, cron, created, event, opted_in, claimed, expected in cases:
+            with self.subTest(now=now, cron=cron, created=created, event=event, claimed=claimed, opted_in=opted_in):
+                completed = (stamp(created) + timedelta(minutes=5)).isoformat()
+                evidence = [receipt(stamp(claimed).isoformat(), completed_at=completed)]
+                if opted_in:
+                    evidence.append(external_marker(completed_at=completed))
+                self.assertEqual(self.decide(now, [run(9, created, event=event)],
+                    {"actions/runs/9/attempts/1/jobs": evidence}, workflow=workflow, clock=clock,
+                    publication=policy, event_schedule=cron), (stamp(current_slot), expected))
+        # Generic publish, even on an earlier explicitly opted-in run, is not a final receipt.
+        _, seen = self.decide(now_after_late, [run(9, late, event="workflow_dispatch")], {
+            "actions/runs/9/attempts/1/jobs": [
+                external_marker(completed_at=now_after_late),
+                job(publication_step(guard.PUBLISH, completed_at=now_after_late)),
+            ],
+        }, workflow=workflow, clock=clock, publication=policy, event_schedule=backup_cron)
+        self.assertIsNone(seen)
 
     def test_rest_failure_is_not_a_successful_skip(self):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as directory:
             output = Path(directory) / "out"
-            with patch("sys.argv", ["guard", "schedule.yml"]), \
+            with patch("sys.argv", ["guard", "schedule.yml", "--delivery"]), \
                     patch.dict("os.environ", {"GITHUB_OUTPUT": str(output), "GITHUB_REF": "refs/heads/main",
                                               "GITHUB_REPOSITORY": "example/repo", "GITHUB_RUN_ID": "10",
+                                              "GITHUB_EVENT_NAME": "workflow_dispatch",
                                               "GITHUB_RUN_ATTEMPT": "1", "GH_TOKEN": "fixture-value"}, clear=True), \
                     patch.object(guard, "github_request", side_effect=OSError("fixture-value")):
                 with self.assertRaisesRegex(SystemExit, r"\(OSError\)") as failure:

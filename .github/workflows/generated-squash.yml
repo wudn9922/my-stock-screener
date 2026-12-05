@@ -4,6 +4,11 @@ on:
     # UTC 22:11 / Taipei 06:11, after evening jobs and the 19:37 UTC fundamentals budget.
     - cron: '11 22 * * *'
   workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Opt in to the normal scheduled recipe and its delivery slot'
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -11,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   delivery-slot:
-    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery)) && vars.GENERATED_BRANCH_MODE == '1'
     permissions:
       contents: read
       actions: read
@@ -27,9 +32,13 @@ jobs:
         with:
           ref: main
       - name: Replace generated history with exactly the same current tree
+        id: squash_generated
         env:
           GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
         run: python scripts/generated_branch.py squash
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.squash_generated.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "squash"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}

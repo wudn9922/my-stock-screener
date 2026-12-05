@@ -26,6 +26,17 @@ class WorkflowCadenceTests(unittest.TestCase):
             triggers,
         )
 
+    def test_multi_hour_workflows_keep_exact_previous_cron_times(self):
+        start = at("2026-01-01T00:00:00+00:00").date()
+        for name, former_cron in (("data-status.yml", "35 0,10,15 * * *"),
+                                  ("market-extras.yml", "41 12,13,21,22,1 * * 1-6")):
+            former = workflow_cadence.parse_cron(former_cron)
+            current = [workflow_cadence.parse_cron(cron) for cron in workflow_cadence.SCHEDULES[name][1]]
+            for offset in range(365):
+                day = start + timedelta(days=offset)
+                self.assertEqual({tick for item in current for tick in item.times_for(day)},
+                                 former.times_for(day), (name, day))
+
     def test_exact_thresholds_and_missing_vs_unknown(self):
         start = at("2026-12-03T09:00:00+00:00")
         cron = ("0 9 * * *",)
