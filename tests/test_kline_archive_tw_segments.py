@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import kline_integrity as ki
 from scripts import market_sessions as sessions, repair_tw_archive_segments as repair
@@ -106,3 +107,59 @@ class TransientSegmentsTests(_ArchiveCase):
                                   date(2025, 1, 1), date(2025, 3, 15))
         self.assertEqual(plan, [])
         self.assertEqual(source.requests, [])
+
+    def test_unresolved_touching_hypothesis_blocks_both_neighbors(self):
+        cal = sorted(d for d in sessions.exchange_sessions("tw", "2025-01-01", "2025-02-28") if d >= "2025-01-06")
+        rows = [row(d, c) for d, c in zip(cal, [10, 10, 10, 100, 10, 100, 10, 10, 10, 10, 10])]
+
+        class Source:
+            records = {}
+
+            def get(self, market, day):
+                self.records[f"{market}-{day}"] = {"url": f"https://www.twse.com.tw/exchangeReport/MI_INDEX?date={day.replace('-', '')}"}
+                return {"1752.TW": (day, *(Decimal(v) for v in row(day, 1000)[1:6]))}, {}, False
+
+        scales = iter([Decimal(".01"), None, Decimal(".01")])
+        with patch.object(repair, "factor", side_effect=lambda *_: next(scales)):
+            plans = repair.plan_symbol("1752.TW", rows, set(cal), repair.Official(Source(), 40), {},
+                                       date(2025, 1, 1), date(2025, 2, 28))
+        self.assertEqual([(p["status"], p["reason"]) for p in plans], [
+            ("pending", "ambiguous-transient-segments"), ("pending", "unproven-neighbor-basis"),
+            ("pending", "ambiguous-transient-segments")])
+
+    def test_failed_official_report_spends_budget_once(self):
+        class Broken:
+            records = {}
+            calls = 0
+
+            def get(self, market, day):
+                Broken.calls += 1
+                raise ValueError("Invalid official payload")
+
+        official = repair.Official(Broken(), 5)
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                official.row("1752.TW", "2025-01-10")
+        self.assertEqual((Broken.calls, official.left), (1, 4))
+
+    def test_archive_journal_keeps_aged_audits_and_reads_next_year(self):
+        old = {"symbol": "2330.TW", "date": "2024-06-03", "status": "corrected", "old": None, "new": None,
+               "sourceUrl": None, "fetchedAt": None, "reason": "scale-outlier-corrected",
+               "id": "a" * 64, "loggedAt": "2025-01-01T00:00:00+00:00"}
+        ka.add_events(self.archive, [old])
+        self.start, self.end = date(2025, 1, 2), date(2025, 2, 11)
+        self.assertEqual(self.run_case(FixtureSource(self.fixture, persists=True), write=True)[0]["quarantinedSegments"], 1)
+        self.assertIn(old["id"], {e["id"] for e in ki.read_log(self.archive / ka.LOG)["events"]})
+        loaded = []
+        original = repair.archive.symbol_rows
+        with patch.object(repair.archive, "symbol_rows", side_effect=lambda root, symbol, years=None: loaded.append(years) or original(root, symbol, years)):
+            repair.run(self.archive, date(2025, 12, 1), date(2025, 12, 31), FixtureSource({}), log=lambda _: None)
+        self.assertIn("2026", loaded[0])
+
+    def test_release_lifts_only_its_own_hold_in_both_writers(self):
+        path = self.root / "journal.json"
+        ki.log_event("1752.TW", "2025-01-10", "quarantined", reason="invalid-OHLC", log_path=path)
+        ki.log_event("1752.TW", "2025-01-10", "corrected", reason=ki.TRANSIENT_SCALE_RELEASE, log_path=path)
+        self.assertEqual(ki.quarantined_dates("1752.TW", path), {"2025-01-10"})
+        replay = ki.merge_logs({"version": 1, "quarantined": [], "events": []}, ki.read_log(path))
+        self.assertEqual([q["date"] for q in replay["quarantined"]], ["2025-01-10"])
