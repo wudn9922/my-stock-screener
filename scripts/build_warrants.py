@@ -309,13 +309,19 @@ def read_previous(output, as_of):
         if not SYMBOL.fullmatch(path.stem) or not path.is_file() or path.is_symlink():
             continue
         previous = json.loads(path.read_text())
-        if previous["version"] != 1 or previous["underlying"] != path.stem or not SYMBOL.fullmatch(path.stem):
+        receipt = previous.get("asOf") if isinstance(previous, dict) else None
+        rows = previous.get("warrants") if isinstance(previous, dict) else None
+        if (not isinstance(previous, dict) or previous.get("version") != 1 or previous.get("underlying") != path.stem
+                or not isinstance(receipt, dict) or not all(isinstance(receipt.get(m), str) for m in as_of)
+                or not isinstance(rows, list)
+                or not all(isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("market", "code", "name"))
+                           for r in rows)):
             raise ValueError(f"Invalid previous warrant file: {path.name}")
         for market, source_date in as_of.items():
-            if previous["asOf"][market] > source_date:
+            if receipt[market] > source_date:
                 raise ValueError(f"{market} release would move backwards")
-        for row in previous["warrants"]:
-            identities[row["market"], row["code"], row["name"]] = (path.stem, row["issuer"])
+        for row in rows:
+            identities[row["market"], row["code"], row["name"]] = (path.stem, row.get("issuer"))
     return identities
 
 
@@ -381,7 +387,14 @@ def write_documents(output, contents, retired=()):
             path.unlink()
 
 
-def validate_catalogue(output, contents, as_of, through):
+def iso_day(value):
+    try:
+        return isinstance(value, str) and date.fromisoformat(value) is not None
+    except ValueError:
+        return False
+
+
+def validate_catalogue(output, contents, as_of, through, listed=None):
     # Compare active prior warrant codes by listing venue, not by underlying suffix.
     if output.is_symlink():
         raise ValueError("Refusing a symlinked warrant directory")
@@ -402,8 +415,12 @@ def validate_catalogue(output, contents, as_of, through):
                 and isinstance(doc.get("warrants"), list),
                 f"warrants {through}", f"invalid earlier snapshot: {path.name}")
         require(isinstance(doc.get("asOf"), dict) and set(doc["asOf"]) == set(MASTERS)
-                and all(doc["asOf"][market] <= source for market, source in as_of.items()),
+                and all(isinstance(doc["asOf"][market], str) and doc["asOf"][market] <= source
+                        for market, source in as_of.items()),
                 f"warrants {through}", f"stale source receipt for {path.name}")
+        require(all(isinstance(row, dict) and row.get("market") in MASTERS and isinstance(row.get("code"), str)
+                    and iso_day(row.get("expiryDate")) for row in doc["warrants"]),
+                f"warrants {through}", f"invalid earlier warrant row: {path.name}")
         live = set()
         for row in doc["warrants"]:
             if date.fromisoformat(row["expiryDate"]) >= through:
@@ -426,9 +443,13 @@ def validate_catalogue(output, contents, as_of, through):
     for symbol in absent:
         old, live = retained_by_file[symbol]
         unmapped = live - placed
+        if listed is not None:
+            # A term absent from both current masters left the exchange
+            # (knock-out, recall, last trading day); only listed terms are kept.
+            unmapped &= listed
         if not unmapped:
             retired.add(symbol)
-        elif unmapped != live:
+        elif unmapped != live or listed is not None and unmapped != {(r["market"], r["code"]) for r in old["warrants"]}:
             # One part was remapped. Keep only the other, still-live terms
             # under their previous receipt, so the next run sees no duplicates.
             preserved[symbol] = {**old, "warrants": [
@@ -437,9 +458,12 @@ def validate_catalogue(output, contents, as_of, through):
     return retired, preserved
 
 
-def publish_documents(output, contents, as_of, through):
-    retired, preserved = validate_catalogue(output, contents, as_of, through)
+def publish_documents(output, contents, as_of, through, listed=None):
+    retired, preserved = validate_catalogue(output, contents, as_of, through, listed)
     write_documents(output, {**contents, **preserved}, retired)
+    if preserved:
+        print(f"Warrant files kept for still-listed unmapped terms: {len(preserved)} "
+              f"({sum(len(doc['warrants']) for doc in preserved.values())} warrants)", flush=True)
     return retired
 
 
@@ -513,7 +537,7 @@ def main():
     skipped = defaultdict(int)
     contents, missing = documents(warrants, as_of, through, issues, underlyings, issuers, previous, details, skipped)
     print(f'Unmapped warrant counts {as_of}: ' + str({market: skipped[market] for market in MASTERS}), flush=True)
-    retired = publish_documents(args.output, contents, as_of, through)
+    retired = publish_documents(args.output, contents, as_of, through, {(row.market, row.code) for row in warrants})
     print(f"Warrant files retired after validating term coverage: {len(retired)}", flush=True)
     rows = [row for doc in contents.values() for row in doc["warrants"]]
     print(f"Published {len(rows)} warrants across {len(contents)} underlyings. Missing issuer: "
