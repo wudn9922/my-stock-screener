@@ -22,6 +22,13 @@ import xml.etree.ElementTree as ET
 import requests
 from lxml import etree, html
 
+try:
+    from scripts import jsonio
+except ModuleNotFoundError as error:  # Direct invocation: python scripts/<name>.py
+    if error.name != "scripts":
+        raise
+    import jsonio
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs/report/conservative-pe"
 BUDGET = ROOT / "docs/report/conservative-pe-budget.json"
@@ -1320,9 +1327,7 @@ def recent(path, current, baseline):
 
 
 def write_json(path, result):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    jsonio.write_json_atomic(path, result, newline=True, create_dirs=False, mode=0o666)
 
 
 def write_report(path, public, answer, current):
