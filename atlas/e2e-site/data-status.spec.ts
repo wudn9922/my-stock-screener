@@ -159,7 +159,7 @@ test("status tab groups all states, Taiwan time, explanations and Actions links 
   const scheduleOnly = panel.getByRole("listitem").filter({ has: page.getByRole("link", { name: "市場行事曆 ↗" }) });
   await expect(scheduleOnly).toContainText("未設定外部觸發");
   await expect(scheduleOnly).toContainText("最近收據時段 2026/10/28 08:00");
-  await expect(scheduleOnly).not.toContainText("外部觸發未抵達");
+  await expect(scheduleOnly).not.toContainText(/外部觸發未抵達|最近外部觸發/);
   expect(
     requested.some((url) =>
       /\/report\/(universe|breadth|growth)\.json/.test(url),

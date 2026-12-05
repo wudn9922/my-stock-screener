@@ -97,6 +97,8 @@ def observe(fetch, filename, now, previous=None):
     """Fixture-injectable/read-only; null API evidence must never raise an alarm."""
     publication, clock = guard.POLICIES[filename], guard.clock_for(filename)
     expected = matured_slots(filename, now)
+    native_clock = guard.CronClock(guard.SCHEDULES[filename][1])
+    matured_logical = {slot for slot, _ in expected.values()}
     earliest = min((slot for slot, _ in expected.values()), default=None)
     previous = previous if isinstance(previous, dict) else {}
     dispatched, receipt = _timestamp(previous.get("lastDispatchAt")), _timestamp(previous.get("lastReceiptSlot"))
@@ -162,12 +164,13 @@ def observe(fetch, filename, now, previous=None):
                     # a queued manual/opted-in request before its marker runs.
                     held_dispatches.add(implied)
                 elif not external and expected and row.get("status") in ACTIVE_RUN:
-                    # REST does not give us github.event.schedule. Restrict
-                    # a delayed run to plausible native recipes, never to a
-                    # separate external-only slot crossed during its delay.
-                    for cron in guard.SCHEDULES[filename][1]:
-                        native = guard.CronClock((cron,)).containing_slot(created)
-                        held_schedules.add(clock.containing_slot(native))
+                    # REST does not expose the original cron expression. Hold
+                    # only the latest native slot at creation, never every cron
+                    # or a separate external-only slot crossed during the delay.
+                    native = native_clock.containing_slot(created)
+                    slot = clock.containing_slot(native)
+                    if slot in matured_logical and created >= slot:
+                        held_schedules.add(slot)
         dispatched = max(checked_dispatches | ({dispatched} if dispatched else set()), default=None)
         missed = {planned for planned, (slot, aliases) in expected.items()
                   if slot not in schedule_receipts and not aliases & dispatch_slots}
@@ -182,7 +185,8 @@ def observe(fetch, filename, now, previous=None):
         status = "missing" if confirmed else "unknown" if missed else "ok"
         return _response(status, confirmed, dispatched, receipt)
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
-        return _response("unknown", [], dispatched, receipt)
+        return _response("unknown" if filename in EXTERNALLY_EXPECTED else "not_expected", [],
+                         dispatched, receipt)
 
 
 def observe_expected(fetch, now):

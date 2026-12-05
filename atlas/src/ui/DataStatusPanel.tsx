@@ -195,11 +195,14 @@ export function DataStatusPanel() {
                     <span className={`data-status-badge is-${run.delivery.status}`}>
                       {WORKFLOW_DELIVERY_LABELS[run.delivery.status]}
                     </span>
-                    {(run.delivery.status !== "not_expected" || run.delivery.lastDispatchAt || run.delivery.lastReceiptSlot) && <>
+                    {run.delivery.status !== "not_expected" ? <>
                       {" "}最近外部觸發 {taipei(run.delivery.lastDispatchAt)}
                       {" · "}最近收據時段 {taipei(run.delivery.lastReceiptSlot)}
                       {run.delivery.status === "missing" && run.delivery.missingSlots.length > 0 &&
                         ` · 未抵達時段 ${run.delivery.missingSlots.map(taipei).join("、")}`}
+                    </> : <>
+                      {run.delivery.lastDispatchAt && ` 最近外部觸發 ${taipei(run.delivery.lastDispatchAt)}`}
+                      {run.delivery.lastReceiptSlot && ` 最近收據時段 ${taipei(run.delivery.lastReceiptSlot)}`}
                     </>}
                   </small>
                 )}

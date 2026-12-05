@@ -116,6 +116,36 @@ class DeliveryStatus(TestCase):
                                    "fundamentals.yml", stamp("2026-12-04T22:00:00Z"))
         self.assertEqual((observed["status"], observed["missingSlots"]), ("missing", [early, late]))
 
+    def test_native_market_extras_run_holds_only_its_own_matured_slot(self):
+        now = stamp("2026-12-04T14:15:00Z")
+        early = "2026-12-04T01:41:00Z"
+        held = "2026-12-04T12:41:00Z"
+        other_slots = ("2026-12-03T21:41:00Z", "2026-12-03T22:41:00Z", "2026-12-03T13:41:00Z")
+        runs = [run(number, at) for number, at in enumerate(other_slots, 1)]
+        jobs = {(number, 1): [job("delivery-slot / lookup", step(monitor.ARRIVAL, at))]
+                for number, at in enumerate(other_slots, 1)}
+        for status in ("queued", "in_progress"):
+            with self.subTest(status=status):
+                active = run(9, "2026-12-04T12:43:00Z", "schedule", status)
+                observed = monitor.observe(api_for([*runs, active], jobs), "market-extras.yml", now)
+                self.assertEqual((observed["status"], observed["missingSlots"]),
+                                 ("missing", [stamp(early).isoformat()]))
+
+        # The most recent native slot at creation is today's 13:41, which
+        # is not mature yet. It cannot mask today's independently missed 12:41.
+        active = run(9, "2026-12-04T13:42:00Z", "schedule", "queued")
+        observed = monitor.observe(api_for([*runs, active], jobs), "market-extras.yml", now)
+        self.assertEqual((observed["status"], observed["missingSlots"]),
+                         ("missing", [stamp(early).isoformat(), stamp(held).isoformat()]))
+
+    def test_native_only_api_outage_keeps_not_expected_status(self):
+        def unavailable(_):
+            raise OSError("unavailable")
+        previous = {"lastReceiptSlot": "2026-12-04T03:17:00Z"}
+        observed = monitor.observe(unavailable, "conservative-pe-ai.yml", stamp("2026-12-04T18:00:00Z"), previous)
+        self.assertEqual(observed, {"status": "not_expected", "missingSlots": [],
+                                    "lastDispatchAt": None, "lastReceiptSlot": stamp(previous["lastReceiptSlot"]).isoformat()})
+
     def test_native_only_policy_without_external_delivery_keeps_receipt_metadata(self):
         slot, at = "2026-12-04T03:17:00+00:00", "2026-12-04T03:45:00Z"
         jobs = [job("refresh", step("Publish completed reports even after a partial failure", at),
