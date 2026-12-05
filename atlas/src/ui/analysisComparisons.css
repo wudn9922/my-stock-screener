@@ -20,11 +20,13 @@
   font-size: 12px;
   min-width: 0;
 }
+.analysis-custom-controls input,
 .analysis-controls select,
 .analysis-comparison button {
   min-height: 44px;
   max-width: 100%;
 }
+.analysis-custom-controls input,
 .analysis-controls select {
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -32,6 +34,10 @@
   border-radius: 8px;
   padding: 8px;
   font: inherit;
+}
+.analysis-custom-controls p {
+  flex-basis: 100%;
+  margin: 0;
 }
 .analysis-time-chart {
   width: 100%;
