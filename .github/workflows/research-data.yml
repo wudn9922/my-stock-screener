@@ -5,6 +5,8 @@ on:
     - cron: '23 11 * * 1-5'
     # 00:23/01:23 New York; after 03:17 UTC full-market cache run (60m budget).
     - cron: '23 5 * * 2-6'
+    # Sunday/Monday UTC, after the Saturday/Sunday spot sessions are complete.
+    - cron: '23 5 * * 0,1'
   workflow_dispatch:
     inputs:
       delivery:
@@ -49,7 +51,11 @@ jobs:
         env:
           SCHEDULE: ${{ github.event.schedule || needs.delivery-slot.outputs.cron }}
         run: |
-          if [ "$SCHEDULE" = '23 11 * * 1-5' ]; then
+          if [ "$SCHEDULE" = '23 5 * * 0,1' ]; then
+            echo 'taiwan=false' >> "$GITHUB_OUTPUT"
+            echo 'market=all' >> "$GITHUB_OUTPUT"
+            echo 'modules=["btc"]' >> "$GITHUB_OUTPUT"
+          elif [ "$SCHEDULE" = '23 11 * * 1-5' ]; then
             echo 'taiwan=true' >> "$GITHUB_OUTPUT"
             echo 'market=TW' >> "$GITHUB_OUTPUT"
             # Recheck completed world sessions in both existing windows if the earlier cron is delayed.
@@ -130,9 +136,17 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install pandas requests openpyxl xlrd lxml
+      - name: Install research dependencies
+        env:
+          BTC_ONLY: ${{ matrix.module == 'btc' }}
+        run: |
+          if [[ "$BTC_ONLY" == true ]]; then
+            pip install pandas
+          else
+            pip install pandas requests openpyxl xlrd lxml
+          fi
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        if: matrix.module != 'world'
+        if: matrix.module != 'world' && matrix.module != 'btc'
         with:
           path: .cache/universe-full
           key: research-read-full-market-${{ github.run_id }}-${{ matrix.module }}
@@ -160,7 +174,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$MODULE" != sec ]]; then
-            python scripts/research_refresh_module.py "$MODULE" --market "$MARKET" --days "$BACKFILL_DAYS"
+            python scripts/research_refresh_module.py "$MODULE" --market "$MARKET" --days "$BACKFILL_DAYS" --dest /tmp/research-output
           fi
       - name: Refresh SEC with operator-provided contact only
         if: matrix.module == 'sec'
@@ -169,6 +183,7 @@ jobs:
           BACKFILL_DAYS: ${{ inputs.days || '95' }}
         run: python scripts/research_refresh_module.py sec --days "$BACKFILL_DAYS"
       - name: Stage validated module only
+        if: matrix.module != 'btc'
         env:
           MODULE: ${{ matrix.module }}
         run: python scripts/research_publish.py stage "$MODULE" --dest /tmp/research-output
@@ -244,12 +259,21 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install pandas requests openpyxl xlrd lxml
+      - name: Install research dependencies
+        env:
+          BTC_ONLY: ${{ needs.plan.outputs.modules == '["btc"]' }}
+        run: |
+          if [[ "$BTC_ONLY" == true ]]; then
+            pip install pandas
+          else
+            pip install pandas requests openpyxl xlrd lxml
+          fi
       - name: Restore generated inputs
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/generated_branch.py restore
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: needs.plan.outputs.modules != '["btc"]'
         with:
           path: .cache/universe-full
           key: research-read-full-market-${{ github.run_id }}-recollection
