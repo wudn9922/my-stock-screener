@@ -14,6 +14,7 @@ const window = z.object({
   mfe: number, mae: number, unavailable: count.optional(),
 }).refine(w => Object.values(w.horizons).every(h => h.mature + h.pending === w.samples));
 const signal = z.object({
+  pendingVerification: z.object({ count, symbols: z.array(z.string()).max(30), reasons: z.record(z.string(), count) }).optional(),
   startDate: day, lastSignalDate: day, capturedSessions: count,
   windows: z.object({ '1': window, '3': window, '6': window }),
 });
