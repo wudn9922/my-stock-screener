@@ -2,8 +2,17 @@ import { getMarketProfile } from './MarketProfile';
 import { formatLiveTime, inRegularSession } from './LiveQuotes';
 import type { Quote } from './MarketDataProvider';
 
+type QuoteStatusInput = Pick<Quote, 'asOf' | 'dataState' | 'retrievedAt'> | null | undefined;
+const MISSING_TRADE = '已收盤 · 最後成交 —';
+
+/** The candle source is independent of the header quote. Omit the trade field if it has no quote time. */
+export function chartQuoteStatus(symbol: string, quote: QuoteStatusInput, receivedAt?: number, nowMs = Date.now()): string {
+  const label = quoteStatus(symbol, quote, receivedAt, nowMs);
+  return label === MISSING_TRADE ? '已收盤' : label;
+}
+
 /** Shared regular-session label. Extended trades never supply this timestamp or price. */
-export function quoteStatus(symbol: string, quote: Pick<Quote, 'asOf' | 'dataState' | 'retrievedAt'> | null | undefined, receivedAt?: number, nowMs = Date.now()): string {
+export function quoteStatus(symbol: string, quote: QuoteStatusInput, receivedAt?: number, nowMs = Date.now()): string {
   const updatedAt = receivedAt ?? (quote?.retrievedAt ? quote.retrievedAt * 1000 : undefined);
   const update = updatedAt && Number.isFinite(updatedAt) ? formatLiveTime(updatedAt) : '—';
   if (quote?.dataState === 'simulated') return `模擬報價 · 更新於 ${update}`;
@@ -12,6 +21,6 @@ export function quoteStatus(symbol: string, quote: Pick<Quote, 'asOf' | 'dataSta
   const trade = quote?.asOf;
   const time = trade && Number.isFinite(trade) && trade * 1000 <= nowMs + 300_000
     ? new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(trade * 1000).replace(/[,\s]+/g, ' ')
-    : '—';
-  return `已收盤 · 最後成交 ${time}`;
+    : null;
+  return time === null ? MISSING_TRADE : `已收盤 · 最後成交 ${time}`;
 }
