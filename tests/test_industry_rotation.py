@@ -1,12 +1,11 @@
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from build_industry_rotation import MIN_MEMBERS, PARAMS, build, market_method, summarize
 from build_data_status import calendar_for
 from universe_cache import UNKNOWN_VOLUME_DATES

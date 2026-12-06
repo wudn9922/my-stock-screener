@@ -1,13 +1,12 @@
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 import requests
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from build_market_extras import CORE_QUOTES, collect, extended_quote, ipo_companies
 
 NOW = datetime(2026, 11, 4, 2, tzinfo=timezone.utc)
