@@ -318,10 +318,10 @@ function ThemesView({
       <div className="themes-bar">
         <div className="segmented compact themes-view" role="group" aria-label="檢視">
           <button type="button" className={isMap ? '' : 'active'} aria-pressed={!isMap} onClick={() => !isMap || navigate(themesRoute(market))}>
-            列表
+            題材輪動
           </button>
           <button type="button" className={isMap ? 'active' : ''} aria-pressed={isMap} onClick={() => isMap || navigate(themesRoute(market, 'map'))}>
-            熱力圖
+            產業熱力圖
           </button>
         </div>
         <div className="themes-controls">
@@ -480,8 +480,8 @@ const HELP: Record<ThemesMarket, ReactElement> = {
 
 const MAP_HELP = (
   <p>
-    切到「熱力圖」可以一次看到各產業的冷熱：每個方塊是<b>一個產業</b>（美股外層是 sector、裡面是 industry），顏色是產業在所選期間的報酬，預設以
-    <b>市值加權</b>，也可切成每檔一票的<b>等權中位數</b>；方塊大小是產業的市值合計。小產業預設用「均衡」壓縮大小差距並保留最小面積，也可改成「等大小」或原始比例的「市值」。點方塊看該產業的成分股，再點個股開圖表。全市場產業資料還沒產生時，會暫時改用題材分組顯示。
+    「題材輪動」使用整理好的題材；「產業熱力圖」改用市場產業分類，不是同一份名單的另一種排版。每個方塊是<b>一個產業</b>（美股外層是 sector、裡面是 industry），顏色是產業在所選期間的報酬，預設以
+    <b>市值加權</b>，也可改看<b>成分股報酬中位數</b>（不是等權平均）；方塊大小是產業的市值合計。小產業預設用「均衡」壓縮大小差距並保留最小面積，也可改成「等大小」或原始比例的「市值」。點方塊看該產業的成分股，再點個股開圖表。全市場產業資料還沒產生時，會暫時改用題材分組顯示。
   </p>
 );
 
@@ -498,9 +498,11 @@ export default function ThemesPage({
     <div className="page themes-page">
       <div className="page-head">
         <div>
-          <h2 className="page-title">題材輪動</h2>
+          <h2 className="page-title">{view === 'map' ? '產業熱力圖' : '題材輪動'}</h2>
           <PageFooterNote><p className="page-sub">
-            {state.status === 'ok'
+            {view === 'map'
+              ? `${meta.name}產業分類 · 資料範圍與日期見熱力圖計算說明`
+              : state.status === 'ok'
               ? `${meta.name} ${state.data.themes.length} 個題材 · 資料日 ${formatDateTime(state.data.asOf, false)} · 基準 ${state.data.benchmark.label}`
               : `${meta.name}產業題材 · 看資金現在流向哪裡`}
           </p></PageFooterNote>
