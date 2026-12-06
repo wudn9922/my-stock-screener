@@ -1,5 +1,6 @@
 import { toFinite } from '../report/schema';
 import { reportUrl } from '../report/loadReport';
+import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
 
 /**
  * EPS / revenue growth for the screener's fundamental filters. Two files, merged per stock:
@@ -66,6 +67,17 @@ export interface GrowthFile {
 /** Lookup key shared by the files and the screener rows (`BRK.B` and `BRK-B` both → `BRK-B`; `2330.TW` → `2330-TW`). */
 export function growthKey(symbol: string): string {
   return symbol.trim().toUpperCase().replace(/\./g, '-');
+}
+
+/** Count rows for the requested market without changing the shared GrowthFile. */
+export function growthItemCountForMarket(file: GrowthFile, market: 'TW' | 'US'): number {
+  let count = 0;
+  for (const key of file.items.keys()) {
+    // growthKey normalizes "." to "-"; require the Taiwanese ticker shape, not just its suffix.
+    const taiwan = TAIWAN_SYMBOL_REGEX.test(key.replace(/-TW(O)?$/, '.TW$1'));
+    if (taiwan === (market === 'TW')) count++;
+  }
+  return count;
 }
 
 /** Quarterly YoY values in growth.json (build_growth.py QUARTER_SLOTS). */
