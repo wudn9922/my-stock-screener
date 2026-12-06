@@ -53,16 +53,23 @@ def _emergency_proof(row, min_symbols=2):
 
 
 
-def verified_closures(market):
+def verified_closures(market, *, strict=False):
     """Reviewed official empty quotes and the retained #230 emergency proof."""
     try:
         path = Path(__file__).resolve().parents[1] / 'atlas/src/market-data/verified-market-closures.json'
         seed = json.loads(path.read_text())
         if seed.get('version') != 1 or seed.get('threshold') != CLOSURE_SHARE:
-            return {}
-        return {row['date']: row for row in seed['markets'].get(market, {}).get('closedSessions', [])
-                if market == 'tw' and valid_closure_proof(row) or _emergency_proof(row)}
-    except (OSError, ValueError, KeyError, TypeError):
+            raise ValueError("Unsupported closure seed")
+        rows = seed['markets'][market]['closedSessions']
+        if not isinstance(rows, list):
+            raise ValueError("Invalid closure rows")
+        valid = {row['date']: row for row in rows if market == 'tw' and valid_closure_proof(row) or _emergency_proof(row)}
+        if strict and len(valid) != len(rows):
+            raise ValueError("Incomplete closure evidence")
+        return valid
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        if strict:
+            raise ValueError("Verified closure calendar unavailable") from exc
         return {}
 
 def cohort_statistics(frames):

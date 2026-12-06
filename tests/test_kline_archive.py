@@ -3,7 +3,6 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -11,7 +10,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import kline_archive as ka
 import kline_archive_git as kg
 import backfill_kline_archive as bf

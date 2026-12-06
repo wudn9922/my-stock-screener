@@ -1,7 +1,6 @@
 """Acceptance and permanent-record boundaries: real readers, no live network."""
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -10,7 +9,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import kline_integrity as k
 import report_metrics
 import universe_cache

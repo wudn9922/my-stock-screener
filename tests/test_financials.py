@@ -8,7 +8,6 @@ import copy
 import itertools
 import json
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -18,9 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 TESTS = os.path.join(ROOT, "tests")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "financials")
-for path in (SCRIPTS, TESTS):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_financials as fin  # noqa: E402
 import financials_synth as synth  # noqa: E402
