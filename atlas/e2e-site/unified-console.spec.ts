@@ -189,6 +189,24 @@ test('data health is folded at the page bottom and reports source failures expli
   await expect(health.getByRole('button', { name: '重新檢查' })).toBeEnabled();
 });
 
+test('data health counts only the requested market in a shared growth report', async ({ page }) => {
+  await mockSite(page, { fundamentals: true });
+  await page.route('**/report/growth.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-10-09T22:30:00Z', source: 'financials+official',
+    fields: ['symbol', 'qEnd', 'epsQ'],
+    rows: [['2330.TW', '2026-06-30', [5]], ['6488.TWO', '2026-06-30', [3]],
+      ['AAPL', '2026-06-30', [8]], ['BRK.B', '2026-06-30', [1]]],
+  } }));
+  await page.route('**/atlas/valuation/us-growth.json', route => route.fulfill({ json: {
+    version: 1, market: 'US', items: { AAPL: { epsYoY: [8] }, MSFT: { epsYoY: [4] } },
+  } }));
+  await page.goto(isCompactConsole(page) ? './?page=console&view=status' : './?page=markets');
+  const health = page.locator('.data-health');
+  await health.locator('summary').click();
+  await expect(health.locator('li').filter({ hasText: '台股成長指標' })).toContainText('2 檔；');
+  await expect(health.locator('li').filter({ hasText: '美股成長指標' })).toContainText('3 檔；');
+});
+
 test('theme rotation uses aligned history and filters the observed quadrants', async ({ page }) => {
   await mockSite(page);
   const body = readFileSync(new URL('../src/report/fixtures/themes.sample.json', import.meta.url), 'utf8');
