@@ -156,6 +156,17 @@ class LeadersTest(unittest.TestCase):
         self.assertAlmostEqual(original.iloc[800], values.iloc[44:800].quantile(.3))
 
 
+    def test_quantile_sample_count_excludes_today_missing_and_expired_values(self):
+        params = {**mw.PARAMS, 'quantileWindow': 4, 'quantileMinValid': 3}
+        values = pd.Series([42., np.nan, np.nan, 0., 7., 99.])
+        self.assertEqual(mw.latest_quantile_sample_count(values, params), 2)
+        self.assertTrue(pd.isna(mw.past_quantile(values, params).iloc[-1]))
+        values.iloc[2] = 10.
+        self.assertEqual(mw.latest_quantile_sample_count(values, params), 3)
+        self.assertTrue(pd.notna(mw.past_quantile(values, params).iloc[-1]))
+        self.assertEqual(mw.latest_quantile_sample_count(values.iloc[:1], params), 0)
+
+
 class SafetyTest(unittest.TestCase):
     def test_completed_sessions_exclude_taiwan_forming_bar_and_us_early_close(self):
         now = datetime(2026,11,5,4,tzinfo=timezone.utc) # TW noon
@@ -258,6 +269,8 @@ class SafetyTest(unittest.TestCase):
         spec['frames']['B'] = revised
         after = mw.build_market(spec, index, 'tw', now, params, previous=before)
         self.assertEqual(after['evaluated'], 2)
+        self.assertEqual(after['countP30PriorSamples'],
+                         sum(r['breakout_count_per_1000'] is not None for r in after['series'][:-1]))
         self.assertIsNotNone(after['latest']['count_p30'])  # 400 prior observations still available
         self.assertIsNone(after['latest']['breakout_count_per_1000'])
         self.assertIsNone(after['latest']['breadth_divergence'])

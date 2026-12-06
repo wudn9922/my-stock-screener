@@ -352,6 +352,7 @@ const indexWarningSchema = z.object({
 const warningMarketSchema = z.object({
   asOf: warningDate, universeCount: z.number().int().positive(), evaluated: z.number().int().nonnegative(),
   listingAsOf: warningDate, series: z.array(marketWarningPoint).min(1).refine(ordered), latest: marketWarningPoint,
+  countP30PriorSamples: z.number().int().nonnegative().optional(),
   indices: z.record(z.string(), indexWarningSchema), limitations: z.array(z.string()),
   update: warningUpdate.optional(),
 }).refine(value => value.latest.date === value.asOf && JSON.stringify(value.latest) === JSON.stringify(value.series.at(-1)) && value.evaluated <= value.universeCount);
