@@ -1,3 +1,4 @@
+import { researchComparison, type ResearchComparison } from './stockResearchRoute';
 import { MARKET_KEYS, type MarketKey } from '../report/schema';
 import { validMexcPair, type MexcMarket } from '../holdings/mexcPair';
 import { parseLaunchTimeframe } from './LaunchParams';
@@ -33,7 +34,7 @@ export type Route =
   | { page: 'watchlist'; list?: string }
   | { page: 'mexc'; market?: MexcMarket; pair?: string }
   | { page: 'warrants'; symbol?: string }
-  | { page: 'chart'; symbol?: string; tf?: Timeframe }
+  | ({ page: 'chart'; symbol?: string; tf?: Timeframe; view?: 'volume' | 'research' } & ResearchComparison)
   /** q/a stores the period choice; US defaults to quarters, Taiwan to annual. tf returns to the chart. */
   | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode; statement?: FinancialStatement };
 
@@ -190,7 +191,10 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
       ? { page, market, pair } : { page };
   } else if (page === 'chart') {
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
-    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}) };
+    const rawView = params.get('view');
+    const view = symbol && !symbol.startsWith('^') && (rawView === 'volume' || rawView === 'research') ? rawView : undefined;
+    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(view ? { view } : {}),
+      ...(view === 'research' ? researchComparison(symbol, params.get('benchmark'), Number(params.get('sessions'))) : {}) };
   } else if (page === 'world') {
     // US rates (including the old `view=rates`) remains the default `{ page: 'world' }`.
     const view = resolved?.page === 'world' && resolved.view ? resolved.view : params.get('view')?.trim().toLowerCase();
@@ -232,6 +236,14 @@ export function serializeRoute(route: Route): string {
   if (route.page === 'chart') {
     if (route.symbol) params.set('symbol', route.symbol);
     if (route.tf) params.set('tf', route.tf);
+    if (route.view && route.symbol && !route.symbol.startsWith('^')) {
+      params.set('view', route.view);
+      if (route.view === 'research') {
+        const { benchmark, sessions } = researchComparison(route.symbol, route.benchmark, route.sessions);
+        if (benchmark) params.set('benchmark', benchmark);
+        if (sessions) params.set('sessions', String(sessions));
+      }
+    }
   }
   if (route.page === 'warrants' && route.symbol) params.set('symbol', route.symbol);
   if (route.page === 'financials') {

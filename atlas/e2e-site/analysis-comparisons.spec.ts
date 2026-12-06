@@ -59,6 +59,11 @@ test("relative strength compares shared dates, switches benchmark/period and pre
   );
   await panel.getByLabel("相對強弱期間").selectOption("21");
   await expect(panel).toContainText("21 個共同交易日");
+  const shared = page.url();
+  const url = new URL(shared);
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    page: "chart", symbol: "2330.TW", tf: "1D", view: "research", benchmark: "^TWOII", sessions: "21",
+  });
   expect(
     await page.evaluate(
       () => document.scrollingElement!.scrollWidth - innerWidth,
@@ -74,6 +79,21 @@ test("relative strength compares shared dates, switches benchmark/period and pre
           node,
       ),
   ).toBe(true);
+  const researchRestored = async () => {
+    await expect(page.getByTestId("stock-tab-research")).toHaveAttribute("aria-current", "page");
+    await expect(panel.getByLabel("比較基準", { exact: true })).toHaveValue("^TWOII");
+    await expect(panel.getByLabel("相對強弱期間")).toHaveValue("21");
+    await expect(panel.getByTestId("relative-strength-result")).toContainText("^TWOII");
+    await expect(panel).toContainText("21 個共同交易日");
+  };
+  await page.goBack();
+  await researchRestored();
+  await page.goForward();
+  await expect(page.getByTestId("stock-tab-chart")).toHaveAttribute("aria-current", "page");
+  await page.goto(shared);
+  await researchRestored();
+  await page.reload();
+  await researchRestored();
 });
 
 test("historical screener uses the same condition for entries, retained and exits", async ({

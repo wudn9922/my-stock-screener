@@ -22,6 +22,17 @@ describe('site routes', () => {
     expect(route('?page=nope')).toEqual({ page: 'markets', market: 'tw' });
   });
 
+  it('round-trips stock research and drops unsupported or unrelated comparison options', () => {
+    const url = '?page=chart&symbol=2330.TW&tf=1W&view=research&benchmark=^TWOII&sessions=252';
+    const r = { page: 'chart', symbol: '2330.TW', tf: '1W', view: 'research', benchmark: '^TWOII', sessions: 252 } as const;
+    expect(parseRoute(url)).toEqual({ route: r, rewrite: false });
+    expect(serializeRoute(r)).toBe(url);
+    expect(route('?page=chart&symbol=NVDA&view=research&benchmark=^TWOII&sessions=12')).toEqual({ page: 'chart', symbol: 'NVDA', view: 'research' });
+    expect(route('?page=chart&symbol=NVDA&view=other&sessions=252')).toEqual({ page: 'chart', symbol: 'NVDA' });
+    expect(route('?page=chart&symbol=NVDA&view=volume&benchmark=^IXIC')).toEqual({ page: 'chart', symbol: 'NVDA', view: 'volume' });
+    expect(route('?page=chart&symbol=^TWII&view=research')).toEqual({ page: 'chart', symbol: '^TWII' });
+  });
+
   it('opens a 我的 sub-view from the view parameter and drops unknown ones', () => {
     expect(route('?page=console')).toEqual({ page: 'console' });
     expect(route('?page=console&view=status')).toEqual({ page: 'console', view: 'status' });

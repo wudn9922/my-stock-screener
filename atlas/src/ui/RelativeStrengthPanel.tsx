@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getDailyBarResult } from "../app/dataSources";
 import type { BarResult } from "../market-data/MarketDataProvider";
 import { getMarketProfile } from "../market-data/MarketProfile";
+import { researchBenchmarks, researchComparison, researchPeriods, type ResearchComparison } from '../app/stockResearchRoute';
 import { relativeStrength, stockRs } from "../pages/relativeStrength";
 import { loadUniverse, type UniverseLoadResult } from '../report/universe';
 import { TimeChart } from "./rates/TimeChart";
@@ -10,10 +11,19 @@ import { formatPercent } from "./format";
 import "./analysisComparisons.css";
 
 const percent = (value: number) => `${value.toFixed(1)}%`;
-export function RelativeStrengthPanel({ symbol }: { symbol: string }) {
+export function RelativeStrengthPanel({ symbol, options, onChange }: {
+  symbol: string; options?: ResearchComparison; onChange?: (choice: ResearchComparison) => void;
+}) {
   const tw = getMarketProfile(symbol).market === "TW";
-  const [benchmark, setBenchmark] = useState(tw ? "^TWII" : "SPY");
-  const [sessions, setSessions] = useState(63);
+  const [local, setLocal] = useState<ResearchComparison>({});
+  const choices = researchBenchmarks(symbol);
+  // Keep the mounted, hidden panel's choices when switching tabs.
+  const selected = options ?? local;
+  const { benchmark = choices[0][0], sessions = 63 } = researchComparison(symbol, selected.benchmark, selected.sessions);
+  const select = (choice: ResearchComparison) => {
+    setLocal(choice);
+    onChange?.(choice);
+  };
   const [loaded, setLoaded] = useState<{
     stock: BarResult;
     benchmark: BarResult;
@@ -95,19 +105,9 @@ export function RelativeStrengthPanel({ symbol }: { symbol: string }) {
           <select
             aria-label="比較基準"
             value={benchmark}
-            onChange={(event) => setBenchmark(event.target.value)}
+            onChange={(event) => select({ benchmark: event.target.value, sessions })}
           >
-            {(tw
-              ? [
-                  ["^TWII", "加權指數"],
-                  ["^TWOII", "櫃買指數"],
-                ]
-              : [
-                  ["SPY", "標普 500（SPY）"],
-                  ["^IXIC", "NASDAQ"],
-                  ["^GSPC", "標普 500 指數"],
-                ]
-            ).map(([value, label]) => (
+            {choices.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
@@ -119,14 +119,9 @@ export function RelativeStrengthPanel({ symbol }: { symbol: string }) {
           <select
             aria-label="相對強弱期間"
             value={sessions}
-            onChange={(event) => setSessions(Number(event.target.value))}
+            onChange={(event) => select({ benchmark, sessions: Number(event.target.value) })}
           >
-            {[
-              [21, "1 個月"],
-              [63, "3 個月"],
-              [126, "6 個月"],
-              [252, "1 年"],
-            ].map(([value, label]) => (
+            {researchPeriods.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
