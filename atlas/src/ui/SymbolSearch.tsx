@@ -150,6 +150,11 @@ export function SymbolSearch({
   const mayAutoSelect = (result: SearchResult) => !pending || !unverifiedBareTicker(result);
   const selectedIndex = selection === null ? -1 : results.findIndex((result) => resultKey(result) === selection);
   const activeIndex = selectedIndex >= 0 ? selectedIndex : results.findIndex(mayAutoSelect);
+  const activeResult = results[activeIndex];
+  // A partial directory response must not supersede the highlighted IPO, index or local stock.
+  // The only visible row may be a speculative spelling (e.g. NVIDIA rather than NVDA).
+  const enterTarget = activeResult && (!pending || !unverifiedBareTicker(activeResult) ||
+    (selectedIndex >= 0 && results.length > 1)) ? activeResult : currentRemote?.results[0];
   const moveSelection = (direction: 1 | -1) => {
     queuedEnter.current = null;
     if (!results.length) return;
@@ -200,11 +205,10 @@ export function SymbolSearch({
     onSelect(result);
   };
   const showList = mode === 'sheet' || open;
-  const finishQueuedEnter = useEffectEvent(() => choose(currentRemote?.results[0] ?? results[activeIndex]));
+  const finishQueuedEnter = useEffectEvent(() => choose(enterTarget));
   useEffect(() => {
-    if (showList && queuedEnter.current === trimmed &&
-      currentRemote && (currentRemote.results.length > 0 || currentRemote.complete)) finishQueuedEnter();
-  }, [showList, trimmed, currentRemote]);
+    if (showList && queuedEnter.current === trimmed && (enterTarget || !pending)) finishQueuedEnter();
+  }, [showList, trimmed, enterTarget, pending]);
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (selectedIpo) {
       if (event.key === 'Escape') { event.preventDefault(); setSelectedIpo(null); }
@@ -222,10 +226,12 @@ export function SymbolSearch({
       if (event.nativeEvent.isComposing) return;
       event.preventDefault();
       if (!showList) return;
-      if (pending) {
-        if (currentRemote?.results.length) choose(currentRemote.results[0]);
-        else queuedEnter.current = trimmed;
-      } else choose(results[activeIndex]);
+      if (enterTarget || !pending) choose(enterTarget);
+      else {
+        // Even if explicitly highlighted, a lone speculative ticker must yield to a verified match.
+        setSelection(null);
+        queuedEnter.current = trimmed;
+      }
     } else if (event.key === 'Escape') {
       event.preventDefault();
       if (query) clearQuery();

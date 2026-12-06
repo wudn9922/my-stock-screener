@@ -111,7 +111,7 @@ test('global search finds Chinese names, bare digits and tickers, with keyboard 
   await expect(page.locator('.search-results [role="option"]').first()).toContainText('2330');
 });
 
-async function holdSymbolDirectory(page: Page) {
+async function holdSymbolDirectory(page: Page, contents = directory) {
   let markRequested!: () => void;
   let release!: () => void;
   const requested = new Promise<void>(resolve => { markRequested = resolve; });
@@ -119,10 +119,62 @@ async function holdSymbolDirectory(page: Page) {
   await page.route('**/my-stock-screener/atlas/symbols/directory.json', async (route) => {
     markRequested();
     await response;
-    await route.fulfill({ json: directory });
+    await route.fulfill({ json: contents });
   });
   return { requested, release };
 }
+
+test('global search opens the selected first IPO before the stock directory finishes', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  const { requested, release } = await holdSymbolDirectory(page, {
+    ...directory, items: [...directory.items, ['ANT', 'Ant Listed Fixture', 'NASDAQ']],
+  });
+  await page.goto('./?page=markets');
+  const input = await openSearch(page);
+  try {
+    await input.fill('ANT');
+    await requested;
+    const first = page.getByRole('listbox').getByRole('option').first();
+    await expect(first).toContainText('IPO 申報');
+    await expect(first).toHaveAttribute('aria-selected', 'true');
+    await input.press('Enter');
+    await expect(page.getByRole('region', { name: 'IPO 公司資料' }).getByRole('heading')).toContainText('Anthropic');
+  } finally {
+    release();
+  }
+  await expect(page).toHaveURL(/page=markets/);
+});
+
+test('global search honors a non-first selected stock while the fund catalog is pending', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  const entries = [['1001.TW', '測試公司甲', 'TWSE'], ['1002.TW', '測試公司乙', 'TWSE']];
+  await page.route('**/symbols/directory.json', route => route.fulfill({ json: { ...directory, items: entries } }));
+  let notify!: () => void;
+  let release!: () => void;
+  const requested = new Promise<void>(resolve => { notify = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/symbols/taiwan.json', async route => {
+    notify();
+    await gate;
+    await route.fulfill({ status: 503 });
+  });
+  await page.goto('./?page=markets');
+  const input = await openSearch(page);
+  try {
+    await input.fill('測試公司');
+    await requested;
+    const rows = page.getByRole('listbox').getByRole('option');
+    await expect(rows).toHaveCount(2);
+    const second = rows.nth(1);
+    const secondSymbol = await second.locator('b').innerText();
+    await input.press('ArrowDown');
+    await expect(second).toHaveAttribute('aria-selected', 'true');
+    await input.press('Enter');
+    await expect.poll(() => new URL(page.url()).searchParams.get('symbol')).toBe(secondSymbol + '.TW');
+  } finally {
+    release();
+  }
+});
 
 test('global search waits for a verified company name before bare Enter navigates', async ({ page }) => {
   await mockSite(page, { report: 'missing' });
