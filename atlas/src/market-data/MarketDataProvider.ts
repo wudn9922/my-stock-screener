@@ -91,6 +91,8 @@ export interface BarResult {
   /** Explicit timestamp of the last normalized bar. */
   latestBarAt?: number;
   dataState?: DataState;
+  /** Published source marked this snapshot as carried forward, independent of our local cache. */
+  sourceStale?: boolean;
   /** Set by CachedMarketDataProvider; stale results always carry `stale`. */
   cacheStatus?: CacheStatus;
   market?: MarketProfile;

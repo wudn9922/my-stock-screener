@@ -2,6 +2,7 @@ import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
 import { mockSite } from './mocks';
+import { openStockMenu } from '../e2e/site-helpers';
 
 for (const savedOnly of [false, true]) {
   test(`commodities shows genuine BTC/USDT ${savedOnly ? 'from its dated retained source when the old index lacks BTC' : 'from the published world index'}`, async ({ page }, info) => {
@@ -81,3 +82,28 @@ for (const mode of ['unavailable', 'invalid-candles', 'wrong-pair']) {
     else await expect(card.locator('.candle-ohlc')).not.toContainText('O ');
   });
 }
+
+test('retained currency on its full chart is not presented as a fresh quote', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/my-stock-screener/report/research/**', route => {
+    const path = new URL(route.request().url()).pathname.split('/research/')[1]!;
+    const body = JSON.parse(researchFixtureBody(path).toString());
+    if (path === 'world-assets.json') {
+      Object.assign(body.series.usdjpy, { status: 'stale', fetchedAt: null });
+    }
+    return route.fulfill({ json: body });
+  });
+  await page.goto('./?page=world&view=fx');
+  const yen = page.getByRole('button', { name: /^USD\/JPY .*沿用有效報價/ });
+  await expect(yen).toBeVisible();
+  await yen.click();
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openStockMenu(page);
+  await page.getByTestId('source-info-toggle').click();
+  const detail = page.getByRole('region', { name: '行情資料說明', exact: true }).locator('.data-source');
+  await expect(detail).toContainText('沿用有效報價');
+  await expect(detail).toContainText('舊資料');
+  await expect(detail).not.toContainText('· 最新 ·');
+  await expect(detail).toContainText('取得 —');
+  await expect(detail).toContainText(/最後 K 棒 \d{4}-\d{2}-\d{2}$/);
+});

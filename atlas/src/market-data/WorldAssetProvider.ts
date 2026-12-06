@@ -25,6 +25,14 @@ function quoteSource(asset: WorldAsset) {
   return freshness ? `${asset.source}（${freshness}）` : asset.source;
 }
 
+function sourceRetrievedAt(asset: WorldAsset): number | undefined {
+  // The daily candle uses a noon UTC calendar anchor, not an acquisition timestamp.
+  const stamp = asset.fetchedAt;
+  if (!stamp || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(stamp)) return undefined;
+  const parsed = Date.parse(stamp);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed / 1000 : undefined;
+}
+
 export function validateWorldAsset(asset: WorldAsset, sourceSymbol: string) {
   if (asset.symbol !== sourceSymbol) throw new Error('商品代號不符，暫不顯示行情。');
   if (sourceSymbol === 'CRYPTO-BTCUSDT' && (asset.providerSymbol !== 'BTCUSDT' || asset.baseCurrency !== 'BTC' ||
@@ -80,7 +88,8 @@ export class WorldAssetProvider implements MarketDataProvider {
     if (!bars.length) throw new Error('此區間沒有商品 K 線資料。');
     const quote = daily.length > 1 ? this.quote(symbol, daily, asset) : undefined;
     return { bars, quote, source: quoteSource(asset), session: 'regular', delayed: true, adjusted: false,
-      priceBasis: 'unknown', dataState: 'delayed', asOf: daily.at(-1)!.time, latestBarAt: bars.at(-1)!.time };
+      priceBasis: 'unknown', dataState: 'delayed', sourceStale: !!worldAssetFreshness(asset),
+      asOf: sourceRetrievedAt(asset), latestBarAt: bars.at(-1)!.time };
   }
 
   private quote(symbol: string, bars: Bar[], asset: WorldAsset): Quote {
@@ -89,7 +98,7 @@ export class WorldAssetProvider implements MarketDataProvider {
     // With only one source row there is no daily change; do not invent a previous close.
     if (previous === undefined) throw new Error('缺少前一日報價，暫無法計算漲跌。');
     return { symbol: worldAssetFor(symbol)!.symbol, price: last.close, change: last.close - previous, changePercent: (last.close / previous - 1) * 100,
-      asOf: last.time, source: quoteSource(asset), dataState: 'delayed' };
+      asOf: last.time, retrievedAt: sourceRetrievedAt(asset), source: quoteSource(asset), dataState: 'delayed' };
   }
   async getQuote(symbol: string, signal?: AbortSignal) {
     const loaded = await this.load(symbol, signal);

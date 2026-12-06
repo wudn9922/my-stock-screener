@@ -49,6 +49,23 @@ describe('read-only world asset workbench provider', () => {
     }
     await expect(provider.getBars(WORLD_ASSETS[0]!.symbol, '1H')).rejects.toThrow('只提供');
   });
+  it.each(['2026-10-24T06:10:24Z', null, '2026-10-24'])('keeps carry-forward state and real retrieval time separate from its bar (%s)', async (fetchedAt) => {
+    const provider = new WorldAssetProvider('/report/', fetcher((path, raw) => {
+      if (path !== 'world-assets.json') return;
+      const series = raw.series as Record<string, Record<string, unknown>>;
+      Object.assign(series.usdjpy!, { status: 'stale', fetchedAt });
+    }));
+    const yen = WORLD_ASSETS.find(asset => asset.id === 'usdjpy')!;
+    const result = await provider.getBars(yen.symbol, '1D');
+    const expected = fetchedAt?.includes('T') ? Date.parse(fetchedAt) / 1000 : undefined;
+    expect(result.sourceStale).toBe(true);
+    expect(result.source).toContain('沿用有效報價');
+    expect(result.asOf).toBe(expected);
+    expect(result.quote?.retrievedAt).toBe(expected);
+    expect(result.latestBarAt).toBe(result.bars.at(-1)?.time);
+    expect(result.quote?.asOf).toBe(result.latestBarAt);
+    expect(result.asOf).not.toBe(result.latestBarAt);
+  });
   it('routes recognized assets directly and never falls back to live stocks when published data is missing', async () => {
     const request = vi.fn<typeof fetch>(async () => new Response('', { status: 404 }));
     const provider = createScreenerMarketProvider({ cache: false, reportBase: '/report/', fetcher: request });

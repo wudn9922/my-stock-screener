@@ -6,15 +6,13 @@ Synthetic prices only; the downloader is patched, so nothing touches the network
 """
 import json
 import os
-import sys
 import tempfile
 import unittest
 
 import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import custom_groups  # noqa: E402
 import report_json  # noqa: E402

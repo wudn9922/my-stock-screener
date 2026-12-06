@@ -1,6 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
+import { archives } from './archive-fixture';
 import { consoleEntry, isCompactConsole, openConsoleSection } from './console-nav';
 import {
   accessEnvelope,
@@ -187,6 +188,8 @@ async function installStoragePolicy(page: Page, mode: TestStorageMode, denied = 
 for (const kind of ['guest', 'none', 'denied'] as const) {
   test(`${kind} never reads legacy browser records or offers import`, async ({ page }) => {
     await mockSite(page, { report: buildReport(20) });
+    // Guests are not allowed to use the market proxy; load their public daily candles explicitly.
+    const publicArchive = kind === 'guest' ? await archives(page, [SYMBOL]) : undefined;
     await seedBrowser(page, 'none', false);
     const calls = kind === 'guest' ? [] : await installStoragePolicy(page, 'none', kind === 'denied');
     await page.addInitScript(({ rawDb, rawKeys }) => {
@@ -218,6 +221,7 @@ for (const kind of ['guest', 'none', 'denied'] as const) {
     await expect(page.getByTestId('legacy-import-reopen')).toHaveCount(0);
     await page.getByRole('button', { name: '個股', exact: true }).click();
     await expect(page.getByTestId('ohlc-header')).toBeVisible();
+    if (publicArchive) expect(publicArchive).toContain(`index/tw/${SYMBOL}.json`);
     await expect(page.getByTestId('legacy-import-confirm')).toHaveCount(0);
     expect(await page.evaluate(() => (globalThis as unknown as { __legacyReads: string[] }).__legacyReads)).toEqual([]);
     expect(calls).toEqual([]);
