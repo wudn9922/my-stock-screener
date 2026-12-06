@@ -17,6 +17,23 @@ def now(text):
 
 
 class DataStatusTests(unittest.TestCase):
+    def test_unrepresentable_cron_only_marks_affected_schedule_unknown(self):
+        timestamp = "2026-12-04T09:35:00Z"
+        def request(path, repository, token):
+            return {"workflow_runs": [{"status": "completed", "conclusion": "success", "updated_at": timestamp}]}
+
+        for cron in ("0 8 * * MON", "0 8 29 2 *"):
+            with self.subTest(cron=cron), patch.dict("build_data_status.workflow_cadence.SCHEDULES",
+                                                     {"schedule.yml": ("每日報告", (cron,))}):
+                rows = workflow_status("a/b", "", request, now("2026-12-04T10:00:00Z"))
+                by_file = {r["file"]: r for r in rows}
+                self.assertEqual(set(by_file), set(WORKFLOWS))
+                self.assertEqual(by_file["schedule.yml"]["conclusion"], "success")
+                self.assertEqual(by_file["schedule.yml"]["cadence"], {
+                    "cron": [cron], "expectedIntervalMinutes": None, "status": "unknown",
+                    "lastSuccessAt": "2026-12-04T09:35:00+00:00"})
+                self.assertEqual(by_file["daily-watchdog.yml"]["cadence"]["status"], "ok")
+
     def test_incomplete_actions_responses_are_local_to_one_workflow(self):
         from http.client import IncompleteRead
         for fallback in (False, True):

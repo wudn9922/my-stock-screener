@@ -1,6 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { MarketsPage, WorldPage, ThemesPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { takeConsoleListScroll } from './consoleListScroll';
-import { ChartCandlestick, LayoutDashboard, ListFilter, Plus, Search, Settings, Star, UserRound, X } from 'lucide-react';
+import { Plus, Search, Settings, X } from 'lucide-react';
+import { DEFAULT_PAGE, NAV, pageTitleOf } from './siteNavigation';
 import { useRoute } from './useRoute';
 import type { Page, Route } from './routes';
 import { SCREENER_HOSTING } from './HostingMode';
@@ -31,49 +33,6 @@ import {
 import { chartListFor, listPosition, listState, rememberChartList, type ChartListContext, type ChartListItem } from './listContext';
 import { ListNavBar } from '../ui/ListNavBar';
 import { requestWatchlistActions, watchlistActionsRequest } from './watchlistActionsRequest';
-
-const MarketsPage = lazy(() => import('../pages/MarketsPage'));
-const WorldPage = lazy(() => import('../pages/WorldPage'));
-const ThemesPage = lazy(() => import('../pages/ThemesPage'));
-const WarrantsPage = lazy(() => import('../pages/WarrantsPage'));
-const ScreenerPage = lazy(() => import('../pages/ScreenerPage'));
-// Not in the bottom bar; opened from the chart header (financials of the chart's symbol).
-const MexcMarketChart = lazy(() => import('../holdings/MexcMarketChart').then(({ MexcMarketChart: component }) => ({ default: component })));
-const FinancialsPage = lazy(() => import('../pages/FinancialsPage'));
-// The workspace (engine, drawings, panels) loads only when the chart opens.
-const ChartPage = lazy(() => import('./ChartPage'));
-const ConsolePage = lazy(() => import('../pages/ConsolePage'));
-
-/** The report pages exist only where the daily report is published (the screener site). */
-const DEFAULT_PAGE: Page =
-  import.meta.env?.VITE_DEFAULT_PAGE === 'chart' || (!SCREENER_HOSTING && import.meta.env?.VITE_DEFAULT_PAGE !== 'markets')
-    ? 'chart'
-    : import.meta.env?.VITE_DEFAULT_PAGE === 'markets' ? 'markets' : 'watchlist';
-
-const NAV: { page: NavPage; label: string; icon: typeof Star }[] = [
-  { page: 'watchlist', label: '自選', icon: Star },
-  { page: 'markets', label: '市場', icon: LayoutDashboard },
-  { page: 'screener', label: '選股', icon: ListFilter },
-  { page: 'chart', label: '個股', icon: ChartCandlestick },
-  { page: 'console', label: '我的', icon: UserRound },
-];
-const PAGE_TITLES: Record<Page, string> = {
-  markets: '市場',
-  world: '世界指數',
-  themes: '題材輪動',
-  warrants: '權證查詢',
-  screener: '選股',
-  chart: '圖表',
-  financials: '財報分析',
-  mexc: 'MEXC 圖表',
-  watchlist: '自選',
-  console: '我的',
-};
-const RATES_TITLE = '美債與利率';
-
-const pageTitleOf = (route: Route) => route.page === 'world'
-  ? route.view === 'jp-bonds' ? '日本國債利差' : route.view === 'commodities' ? '原物料' : route.view === 'fx' ? '匯率' : route.view === 'indices' ? PAGE_TITLES.world : RATES_TITLE
-  : PAGE_TITLES[route.page];
 
 const mobileQuery = window.matchMedia('(max-width: 1099px)');
 const subscribeMobile = (callback: () => void) => {
