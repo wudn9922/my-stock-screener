@@ -41,6 +41,8 @@ export function FinancialsHeader({
   const ticker = symbol ? displayTicker(symbol) : null;
   const searchLabel = ticker ? `搜尋其他股票（目前 ${ticker}）` : '搜尋其他股票';
   const level = history?.quality.level ?? null;
+  // The provider rates historical coverage and quality, not the completeness of the most recent quarter.
+  const historyLabel = level ? LEVEL_TEXT[level] : '未評定';
   const issues = history?.quality.issues ?? [];
   const visibleIssues = issues;
   const visibleRevisions = history?.quality.revisions ?? [];
@@ -102,7 +104,7 @@ export function FinancialsHeader({
                 title="資料品質說明"
               >
                 <Info size={12} aria-hidden="true" />
-                {LEVEL_TEXT[level]}
+                {historyLabel}
               </button>
             )}
           </div>
@@ -158,8 +160,8 @@ export function FinancialsHeader({
       {qualityOpen && history && (
         <div className="fin-quality-panel" id="fin-quality-details" role="note">
           <p>
-            <b>{level ? LEVEL_TEXT[level] : '品質未標示'}</b>
-            {`：年度 ${history.annual.end.length} 期、季度 ${history.quarterly.end.length} 期。`}
+            <b>歷史資料評級：{historyLabel}</b>
+            {`：年度 ${history.annual.end.length} 期、季度 ${history.quarterly.end.length} 期。這項評級不代表當季欄位齊全。`}
           </p>
           {visibleIssues.length ? (
             <ul>
@@ -168,7 +170,7 @@ export function FinancialsHeader({
               ))}
             </ul>
           ) : (
-            <p>沒有發現資料問題。</p>
+            <p>沒有其他已標記的品質問題。</p>
           )}
           {visibleRevisions.length > 0 && (
             <>

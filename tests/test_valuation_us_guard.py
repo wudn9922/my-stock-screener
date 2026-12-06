@@ -1,10 +1,9 @@
 """US valuation must not silently shrink when the symbol directory or quote batches are partial."""
 import pathlib
-import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "atlas/scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_valuation_us as valuation
 
 

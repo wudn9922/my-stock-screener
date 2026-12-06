@@ -1,13 +1,12 @@
 """Run: python -m unittest discover -s tests -p 'test_margin_temperature.py' -v"""
 import csv
 import json
-import sys
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import margin_temperature
 from margin_temperature import DATA, OUTPUT, TwseClient, update, build_rows, csv_rows, hot_episodes, make_report, parse_index, parse_margin, to_report
 
