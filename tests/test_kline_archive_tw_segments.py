@@ -81,7 +81,7 @@ class TransientSegmentsTests(_ArchiveCase):
         self.assertEqual(summary["quarantinedSegments"], 0)
         self.assertTrue(any(item["reason"] == "unproven-ordinary-price-limits" for item in plans))
         self.assertTrue(any(item["reason"] == "nontrading-row-in-excursion" for item in plans))
-        self.assertGreater(len(source.requests), 0)  # Test every dated symbol on evidence, not its ticker class.
+        self.assertGreater(len(source.requests), 0)  # Ordinary stocks still require dated evidence.
         self.assertEqual(len(source.requests), len(set(source.requests)))
         existing = [
             self.legacy_item(source, "1752.TW", "2025-01-10", "2025-01-10", Decimal(1)),
@@ -125,6 +125,61 @@ class TransientSegmentsTests(_ArchiveCase):
         self.assertEqual(plans[0]["rows"][0]["ordinaryProof"]["sessions"], ["2025-01-09", "2025-01-10", "2025-01-13"])
         with patch.object(sessions, "verified_closures", side_effect=ValueError("unavailable")):
             ka.verify(self.archive, base)
+
+    def test_ineligible_etfs_cannot_consume_common_stock_request_budget(self):
+        # Use the real 1752 excursion with synthetic ticker aliases; the exchange
+        # publishes the whole market in one response per date.
+        source = self.listed_proof()
+        rows = ka.symbol_rows(self.archive, "1752.TW")
+        calendar = sessions.exchange_sessions("tw", "2025-01-01", "2025-01-15")
+        for day in source.data:
+            if "1752.TW" in source.data[day]:
+                for symbol in ("2330.TW", "9921.TW", "9904.TW"):
+                    source.data[day][symbol] = source.data[day]["1752.TW"]
+                    source.ordinary_rules[day][symbol] = source.ordinary_rules[day]["1752.TW"]
+        official = repair.Official(source, 5)
+        def plan(symbol):
+            return repair.plan_symbol(symbol, rows, calendar, official, {},
+                                      date(2025, 1, 2), date(2025, 1, 14))[0]
+        for symbol in ("0050.TW", "0052.TW", "00673R.TW", "9105.TW", "9201.TW", "9999.TW"):
+            self.assertEqual(plan(symbol)["status"], "pending")
+        self.assertEqual((source.requests, official.left), ([], 5))
+        for symbol in ("2330.TW", "1752.TW", "9921.TW", "9904.TW"):
+            with self.subTest(symbol=symbol):
+                result = plan(symbol)
+                self.assertEqual(result["status"], "corrected")
+                entries = [dict(r, fetchedAt=self.as_of.isoformat()) for r in result["rows"]]
+                self.assertEqual(ka._validate_scale_changes(symbol, rows, entries)["2025-01-10"][4], "42.1500")
+
+    def test_established_dates_require_the_last_five_positive_baseline_rows(self):
+        self.start, self.end = date(2025, 1, 2), date(2025, 1, 14)
+        _, plans = self.run_case(self.listed_proof())
+        entries = [dict(r, fetchedAt=self.as_of.isoformat()) for r in plans[0]["rows"]]
+        rows = ka.symbol_rows(self.archive, "1752.TW")
+        dates = entries[0]["ordinaryProof"]["establishedOn"]
+        for bad in ("absent", "zero-volume", "different-last-five"):
+            with self.subTest(bad=bad):
+                edits, baseline = deepcopy(entries), list(rows)
+                if bad == "absent":
+                    edits[0]["ordinaryProof"]["establishedOn"][0] = "2000-01-01"
+                elif bad == "zero-volume":
+                    baseline = [(*r[:5], "0") if r[0] == dates[0] else r for r in baseline]
+                else:
+                    older = row("1999-12-31", 10)
+                    baseline.insert(0, older)
+                    edits[0]["ordinaryProof"]["establishedOn"][0] = older[0]
+                with self.assertRaisesRegex(ValueError, "positive-volume baseline"):
+                    ka._validate_scale_changes("1752.TW", baseline, edits)
+
+    def test_quarantine_requires_right_anchor_after_afterhours_close(self):
+        self.start, self.end = date(2025, 1, 2), date(2025, 1, 14)
+        _, plans = self.run_case(self.listed_proof(persists=True))
+        self.assertEqual(plans[0]["rightAnchor"], "2025-01-13")
+        with self.assertRaisesRegex(ValueError, "precedes market close"):
+            repair.apply(self.archive, plans, datetime.fromisoformat("2025-01-13T14:29:59+08:00"))
+        self.assertFalse(ki.quarantined_dates("1752.TW", self.archive / ka.LOG))
+        repair.apply(self.archive, plans, datetime.fromisoformat("2025-01-13T14:30:00+08:00"))
+        self.assertEqual(ki.quarantined_dates("1752.TW", self.archive / ka.LOG), {"2025-01-10"})
 
     def test_confirmed_1752_wrong_scale_is_quarantined_then_released(self):
         self.start, self.end = date(2025, 1, 2), date(2025, 1, 14)
@@ -352,30 +407,40 @@ class OrdinarySegmentEnvelopeTests(_ArchiveCase):
         for symbol in ("00673R.TWO", "00673R.TW", "00888.TWO"):
             with self.subTest(symbol=symbol):
                 source = TpexSource(self.days, self.prices, symbol)
-                plans = repair.plan_symbol(symbol, self.rows, self.calendar, repair.Official(source, 40), {},
+                official = repair.Official(source, 40)
+                if symbol.endswith(".TW"):
+                    for day in self.days:
+                        official.row(symbol, day)  # reused market reports, no ETF-specific requests
+                plans = repair.plan_symbol(symbol, self.rows, self.calendar, official, {},
                                            date(2025, 2, 1), date(2025, 2, 11))
                 self.assertEqual([p["status"] for p in plans], ["corrected"])
                 source.ordinary_rules[self.days[0]][symbol] = ("0", None)
-                plans = repair.plan_symbol(symbol, self.rows, self.calendar, repair.Official(source, 40), {},
+                plans = repair.plan_symbol(symbol, self.rows, self.calendar, official, {},
                                            date(2025, 2, 1), date(2025, 2, 11))
                 self.assertEqual([p["status"] for p in plans], ["pending"])
 
     def test_frozen_receipt_with_missing_calendar_and_after_close_only(self):
-        entries = [{**item, "fetchedAt": "2025-02-11T05:30:00+00:00"} for item in self.plans()[0]["rows"]]
+        entries = [{**item, "fetchedAt": "2025-02-11T06:30:00+00:00"} for item in self.plans()[0]["rows"]]
         with patch.object(sessions, "exchange_sessions", side_effect=AssertionError("mutable calendar read")):
             ka._validate_scale_changes(self.symbol, self.rows, entries)
             old_v2 = deepcopy(entries)
             del old_v2[0]["ordinaryProof"]["sessions"]
             ka._validate_scale_changes(self.symbol, self.rows, old_v2)
-        entries[0]["fetchedAt"] = "2025-02-11T05:29:59+00:00"
+        entries[0]["fetchedAt"] = "2025-02-11T06:29:59+00:00"
         with self.assertRaisesRegex(ValueError, "collection date"):
             ka._validate_scale_changes(self.symbol, self.rows, entries)
 
     def test_listed_official_change_preserves_not_comparable_marker(self):
         doc = json.loads((FIXTURE.parent / "research/twse_amount.json").read_text())
         self.assertEqual(ordinary_twse_rows(doc)["2330.TW"], ("+15.00", None))
+        table = doc["tables"][0]
+        table["fields"].extend(["次日 參考價", "次日 漲停價", "次日 跌停價"])
+        for values in table["data"]:
+            values.extend(["12,000", "13,200", "10,800"])
+        table["data"][0][table["fields"].index("漲跌價差")] = "1,234.50"
+        self.assertEqual(ordinary_twse_rows(doc)["2330.TW"], ("+1234.50", ["12000", "13200", "10800"]))
         doc["tables"][0]["data"][0][9] = "<p>X</p>"
-        self.assertEqual(ordinary_twse_rows(doc)["2330.TW"], (None, None))
+        self.assertEqual(ordinary_twse_rows(doc)["2330.TW"][0], None)
 
     def test_official_client_reuses_cached_dated_tpex_payload_for_rule_evidence(self):
         cache = self.root / "offline-tpex"

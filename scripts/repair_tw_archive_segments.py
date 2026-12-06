@@ -59,6 +59,13 @@ class Official:
         return values.get(symbol), url
 
 
+    def cached_twse(self):
+        # An unclassified TWSE product may use explicit bands already fetched
+        # for other stocks, but must never spend a shared market/date request.
+        cached = Official(self.client, 0)
+        cached.fetched = self.fetched
+        return cached
+
     def ordinary_receipt(self, symbol, days, scale, history):
         if days is None:
             return None
@@ -74,8 +81,9 @@ class Official:
                              "sha256": self.client.records[f"{market}-{day}"].get("sha256"),
                              "change": change, "nextLimits": next_limits})
         proof = {"symbol": symbol, "factor": str(scale), "rows": receipts, "sessions": list(days)}
-        if market == "twse" and limits.TWSE_COMMON.fullmatch(symbol):
-            proof["establishedOn"] = [r[0] for r in history if traded(r)][-5:]
+        if market == "twse" and limits.TWSE_COMMON.fullmatch(symbol) and any(
+                session["nextLimits"] is None for session in receipts[:-1]):
+            proof["establishedOn"] = limits.established_dates(history)
         return proof
 
 
@@ -162,13 +170,19 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
         if not all(map(traded, affected)):
             item["reason"] = "nontrading-row-in-excursion"
             continue
+        source = official
+        days = limits.session_window(calendar, before[0], after[0])
+        if symbol.endswith(".TW") and not limits.TWSE_COMMON.fullmatch(symbol):
+            if not days or not all(("twse", d) in official.fetched for d in days):
+                item["reason"] = "unproven-ordinary-price-limits"
+                continue
+            source = official.cached_twse()
         try:
-            scale = factor(official, symbol, rows[max(0, begin - 8):begin][::-1], rows[finish + 1:finish + 9])
+            scale = factor(source, symbol, rows[max(0, begin - 8):begin][::-1], rows[finish + 1:finish + 9])
             if scale is None:
                 item["reason"] = "unproven-neighbor-basis"
                 continue
-            days = limits.session_window(calendar, before[0], after[0])
-            receipt = official.ordinary_receipt(symbol, days, scale, rows[:begin - 1])
+            receipt = source.ordinary_receipt(symbol, days, scale, rows[:begin - 1])
         except (OSError, ValueError, RuntimeError, ArithmeticError):
             item["reason"] = "source-unavailable-or-budget-exhausted"
             continue
@@ -196,7 +210,7 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
             # the entire excursion; a broken source is not a replacement price.
             if (all(r["new"][4] == r["old"][4] for r in originals)
                     and set(r["date"] for r in originals) & breaches):
-                item.update(status="quarantined", reason="refetched-segment-still-off-basis", rows=originals)
+                item.update(status="quarantined", reason="refetched-segment-still-off-basis", rows=originals, rightAnchor=after[0])
             else:
                 item["reason"] = "outside-compounded-price-envelope"
             continue
@@ -234,7 +248,7 @@ def apply(archive_dir, plans, now):
     terminal = [item for item in plans if item["status"] != "pending"]
     for item in terminal:
         symbol = item["symbol"]
-        if item["status"] == "quarantined" and any(not limits.valid_fetched_at(checked, r["date"]) for r in item["rows"]):
+        if item["status"] == "quarantined" and not limits.valid_fetched_at(checked, item.get("rightAnchor")):
             raise ValueError("Quarantine refetch precedes market close")
         baseline = {r[0]: r for r in archive.symbol_rows(archive_dir, symbol, {r["date"][:4] for r in item["rows"]})}
         for row in item["rows"]:

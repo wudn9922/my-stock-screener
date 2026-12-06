@@ -1287,8 +1287,13 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
         if version == 2:
             if any("ordinaryProof" in item for item in group[1:]):
                 raise ValueError("Duplicate ordinary segment proof")
+            proof = group[0].get("ordinaryProof")
+            if isinstance(proof, dict) and "establishedOn" in proof:
+                dates = segment_limits.established_dates(baseline_rows[:start-1])
+                if len(dates) != 5 or proof["establishedOn"] != dates:
+                    raise ValueError("Established trading history does not match positive-volume baseline rows")
             days, observations = segment_limits.checked_observations(
-                symbol, previous, following, None, group[0].get("ordinaryProof"), normalize)
+                symbol, previous, following, None, proof, normalize)
         for current, item in zip(currents, group):
             day = item["date"]
             if tuple(item["old"]) != current:

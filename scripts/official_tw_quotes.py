@@ -144,6 +144,7 @@ def ordinary_twse_rows(doc):
             continue
         for row in table["data"]:
             code, sign, diff = (str(row[fields.index(key)]).strip() for key in keys)
+            diff = diff.replace(",", "")
             wrapper = re.fullmatch(r"<p(?: [^<>]*)?>([^<>]*)</p>", sign, re.IGNORECASE)
             if wrapper:
                 sign = wrapper[1].strip()

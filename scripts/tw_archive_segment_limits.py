@@ -16,7 +16,18 @@ SYMBOL = re.compile(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?")
 # Historical listed common stock needs an uninterrupted reference chain plus
 # five earlier traded sessions. Products with different rules require actual
 # published price bands instead of inferring ordinary limits from their prices.
-TWSE_COMMON = re.compile(r"[1-8][0-9]{3}\.TW")
+# The 9xxx namespace is mixed (including legacy four-digit depositary
+# receipts). Only admit 9xxx equities positively identified in the TWSE
+# listed-stock ISIN register, not every ticker starting with 9:
+# https://isin.twse.com.tw/isin/class_main.jsp?issuetype=1&market=1
+# 9802 is a first listing; all listed 99xx below have domestic stock ISINs.
+# Unknown additions deliberately require another positive classification.
+TWSE_9XXX_STOCKS = frozenset("""
+9802 9902 9904 9905 9906 9907 9908 9910 9911 9912 9914 9917 9918 9919 9921
+9924 9925 9926 9927 9928 9929 9930 9931 9933 9934 9935 9937 9938 9939 9940
+9941 9942 9943 9944 9945 9946 9955 9958
+""".split())
+TWSE_COMMON = re.compile(r"(?:[1-8][0-9]{3}|" + "|".join(sorted(TWSE_9XXX_STOCKS)) + r")\.TW")
 TAIPEI = timezone(timedelta(hours=8))
 MAX_SEGMENT_SESSIONS = 10
 
@@ -44,6 +55,11 @@ def _decimal(text):
     if not value.is_finite():
         raise ValueError("Non-finite official limit evidence")
     return value
+
+
+def established_dates(history):
+    """The last five recorded positive-volume sessions strictly before the left anchor."""
+    return [row[0] for row in history if row[5] and Decimal(row[5]) > 0][-5:]
 
 
 def checked_observations(symbol, previous, following, calendar, receipt, normalize, *, breaches=None):
@@ -143,6 +159,6 @@ def check_candidate(previous, following, days, observations, new, source_url):
 def valid_fetched_at(value, day):
     try:
         stamp = datetime.fromisoformat(value)
-        return stamp.tzinfo is not None and stamp >= datetime.combine(date.fromisoformat(day), time(13, 30), TAIPEI)
+        return stamp.tzinfo is not None and stamp >= datetime.combine(date.fromisoformat(day), time(14, 30), TAIPEI)
     except (TypeError, ValueError):
         return False
