@@ -7,13 +7,12 @@ from contextlib import redirect_stdout
 from datetime import date
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from research_io import read, write, semantic
 from research_store import MarketStore, decode, encode, migrate
 from research_publish import stage, overlay
