@@ -794,7 +794,11 @@ function ScreenerView({
   };
   const csvTitle = '下載目前列表（已套用篩選與排序）';
   const showChartToggle = !actionsBlocked && (items.length > 0 || charts);
-  const saveForm = savingList && !actionsBlocked && <form className="save-watchlist" onSubmit={(event) => {
+  const saveQueryNoteId = 'screener-save-query-note';
+  const saveQueryNote = !manualList && query.trim() ? (isTrending
+    ? '會儲存原本的 LINE 熱門名單，不會儲存搜尋關鍵字。'
+    : '搜尋關鍵字不會儲存。清單會依「篩選條件」更新。') : null;
+  const saveForm = savingList && !actionsBlocked && <form className={saveQueryNote ? 'save-watchlist with-query-note' : 'save-watchlist'} onSubmit={(event) => {
     event.preventDefault();
     if (actionsBlocked || (manualList && !items.length)) return;
     try {
@@ -804,7 +808,11 @@ function ScreenerView({
           : isTrending ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
       store.save(list); navigate({ page: 'watchlist', list: list.id });
     } catch (error) { setSaveError(error instanceof Error ? error.message : '清單儲存失敗'); }
-  }}><input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required /><button type="submit" className="primary-button">儲存並追蹤清單</button></form>;
+  }}>
+    {saveQueryNote && <p id={saveQueryNoteId} className="muted-text save-query-note">{saveQueryNote}</p>}
+    <input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required />
+    <button type="submit" className="primary-button" aria-describedby={saveQueryNote ? saveQueryNoteId : undefined}>儲存並追蹤清單</button>
+  </form>;
   const changes = !isTrending && !manualList && !resultsBlocked && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];

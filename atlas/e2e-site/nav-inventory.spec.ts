@@ -287,9 +287,9 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   const gear = page.getByRole('dialog', { name: '顯示設定', exact: true });
   await expect(gear.getByRole('radio', { name: '綠漲紅跌' })).toBeChecked();
   await gear.getByText('紅漲綠跌', { exact: true }).click();
+  await gear.getByRole('button', { name: '關閉', exact: true }).click();
   if (compact) await expect(page.getByRole('group', { name: '漲跌顏色' }).getByRole('button', { name: /紅漲/ })).toHaveAttribute('aria-pressed', 'true');
   else await expect(page.getByRole('region', { name: '顯示與App', exact: true }).getByRole('radio', { name: '紅漲綠跌' })).toBeChecked();
-  await gear.getByRole('button', { name: '關閉', exact: true }).click();
   await page.screenshot({ path: info.outputPath(info.project.name === 'desktop-chromium' ? 'my-display-desktop.png' : 'my-display-mobile-390.png') });
   await watchlistLink.click();
   if (compact) {
@@ -460,4 +460,41 @@ test('stock search keyboard focus closes only the dropdown outside its root, pre
     await expect(results).toHaveCount(0);
   }
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+});
+
+test('display settings keeps keyboard focus inside and restores it on dismiss', async ({ page, isMobile }) => {
+  await mockSite(page);
+  // Compact charts hide the site toolbar; open the same dialog from the market page there.
+  await page.goto(isMobile ? './?page=markets&market=tw' : './?page=chart&symbol=NVDA&tf=1D');
+  const opener = page.getByRole('button', { name: '顯示設定', exact: true });
+  const dialog = page.getByRole('dialog', { name: '顯示設定', exact: true });
+  const close = dialog.getByRole('button', { name: '關閉', exact: true });
+  await opener.press('Enter');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.locator(':focus')).toHaveCount(1);
+  await page.keyboard.press('Shift+Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog.locator('summary').filter({ hasText: '行情與儲存說明' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+
+  await opener.click();
+  await expect(close).toBeFocused();
+  await dialog.getByText('綠漲紅跌', { exact: true }).click();
+  await expect(dialog.getByRole('radio', { name: '綠漲紅跌' })).toBeChecked();
+  await close.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+
+  await opener.click();
+  await expect(close).toBeFocused();
+  // The backdrop fills the viewport; the corner is outside the centered panel on every size.
+  await dialog.click({ position: { x: 2, y: 2 } });
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
 });
