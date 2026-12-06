@@ -1,6 +1,5 @@
 import json
 import random
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_breakout_warning as bw  # noqa: E402
 
 

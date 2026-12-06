@@ -1,0 +1,3 @@
+# Research publication jobs: validate and publish existing artifacts.
+-c requirements.research-constraints.txt
+pandas
