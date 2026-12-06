@@ -103,37 +103,6 @@ class GeneratedStorageTests(unittest.TestCase):
             self.store.assemble(self.base, self.seed, b)
             self.assertEqual(gb.digest_tree(a), gb.digest_tree(b))
 
-    def test_btc_weekend_publisher_changes_only_pair_payload_in_generated_and_csv_on_main(self):
-        from test_research_crypto import Transport, kline
-        from research_btc_weekend import collect
-        from research_crypto import SYMBOL, build_btc_usdt
-        from research_publish import overlay
-
-        date_clock = datetime(2026, 10, 25, 5, 23, tzinfo=timezone.utc)
-        records = Path("data/world")
-        dest = Path("docs/report/research")
-        manifest = dest / "world-assets.json"
-        candle_path = dest / "candles/btcusdt.json"
-        record = records / (SYMBOL + ".csv")
-        pair = build_btc_usdt(manifest, records, Transport([kline("2026-10-23")]), now=date_clock)
-        self.write(str(manifest), json.dumps({"version": 1, "series": {"btcusdt": pair}}).encode())
-        self.store.publish("research")  # Install a baseline into the disposable remote.
-        main, generated = self.remote("main"), self.remote("generated")
-        self.git("reset", "--hard", main)
-        self.store.restore(generated)
-
-        artifact = Path(self.temp.name) / "btc-artifacts"
-        collect(artifact, dest, records, Transport([kline("2026-10-23"), kline("2026-10-24")]), date_clock)
-        overlay(artifact, dest, records)
-        self.store.publish("research")
-        main_latest, generated_latest = self.remote("main"), self.remote("generated")
-
-        self.assertEqual(self.git("diff", "--name-only", main, main_latest), str(record))
-        self.assertEqual(set(self.git("diff", "--name-only", generated, generated_latest).splitlines()),
-                         {str(manifest), str(candle_path)})
-        self.assertEqual(json.loads(self.body(generated_latest, str(manifest)))["series"]["btcusdt"]["asOf"],
-                         "2026-10-24")
-
     def test_conservative_pe_reserves_before_reports_and_assembles_partial_results(self):
         budget = "docs/report/conservative-pe-budget.json"
         report = "docs/report/conservative-pe/AAPL.json"

@@ -104,3 +104,39 @@ class WeekendBtcPublicationTests(unittest.TestCase):
         (target / "candles/btcusdt.json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             validate(target, "btc")
+
+
+class WeekendBtcGitPublicationTests(unittest.TestCase):
+    def test_btc_weekend_publisher_changes_only_pair_payload_in_generated_and_csv_on_main(self):
+        from test_generated_branch import GeneratedStorageTests
+
+        # Reuse the disposable Git origin; production BTC dependencies belong
+        # in the research suite, not the stdlib-only storage verification.
+        storage = GeneratedStorageTests()
+        self.addCleanup(storage.doCleanups)
+        storage.setUp()
+
+        date_clock = datetime(2026, 10, 25, 5, 23, tzinfo=timezone.utc)
+        records = Path("data/world")
+        dest = Path("docs/report/research")
+        manifest = dest / "world-assets.json"
+        candle_path = dest / "candles/btcusdt.json"
+        record = records / (SYMBOL + ".csv")
+        pair = build_btc_usdt(manifest, records, Transport([kline("2026-10-23")]), now=date_clock)
+        storage.write(str(manifest), json.dumps({"version": 1, "series": {"btcusdt": pair}}).encode())
+        storage.store.publish("research")  # Install a baseline into the disposable remote.
+        main, generated = storage.remote("main"), storage.remote("generated")
+        storage.git("reset", "--hard", main)
+        storage.store.restore(generated)
+
+        artifact = Path(storage.temp.name) / "btc-artifacts"
+        collect(artifact, dest, records, Transport([kline("2026-10-23"), kline("2026-10-24")]), date_clock)
+        overlay(artifact, dest, records)
+        storage.store.publish("research")
+        main_latest, generated_latest = storage.remote("main"), storage.remote("generated")
+
+        self.assertEqual(storage.git("diff", "--name-only", main, main_latest), str(record))
+        self.assertEqual(set(storage.git("diff", "--name-only", generated, generated_latest).splitlines()),
+                         {str(manifest), str(candle_path)})
+        self.assertEqual(json.loads(storage.body(generated_latest, str(manifest)))["series"]["btcusdt"]["asOf"],
+                         "2026-10-24")
