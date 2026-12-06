@@ -37,6 +37,23 @@ for (const savedOnly of [false, true]) {
   });
 }
 
+test('BTC list and gallery disclose an unpublished completed UTC session, not an intraday quote', async ({ page }) => {
+  // Frozen BTC snapshot ends Sat Oct 24. At Mon 00:01 UTC Sunday's bar is closed.
+  await page.clock.setFixedTime(new Date('2026-10-26T00:01:00Z'));
+  await mockSite(page);
+  await page.route('**/my-stock-screener/report/research/**', route => route.fulfill({
+    contentType: 'application/json',
+    body: researchFixtureBody(new URL(route.request().url()).pathname.split('/research/')[1]!).toString(),
+  }));
+  await page.goto('./?page=world&view=commodities');
+  const row = page.getByRole('button', { name: /BTC\/USDT.*USDT\/BTC/ });
+  await expect(row).toContainText('已落後 1 根 UTC 日 K，非即時報價');
+  await page.getByRole('button', { name: /連續看全部圖表/ }).click();
+  const card = page.locator('.world-candle-card').filter({ has: page.getByRole('heading', { name: 'BTC/USDT', exact: true }) });
+  await expect(card).toContainText('資料日 2026-10-24');
+  await expect(card).toContainText('已落後 1 根 UTC 日 K，非即時報價');
+});
+
 for (const mode of ['unavailable', 'invalid-candles', 'wrong-pair']) {
   test(`explicit published BTC ${mode} stays authoritative and never acquires the retained fallback`, async ({ page }) => {
     await mockSite(page);

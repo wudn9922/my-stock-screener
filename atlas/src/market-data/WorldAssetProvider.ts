@@ -5,9 +5,18 @@ import { reportUrl } from '../report/loadReport';
 import { filterBarsByRange, getMarketProfile, normalizeMarketRange, type Bar, type BarResult, type MarketDataProvider, type MarketRange, type Quote, type Timeframe } from './MarketDataProvider';
 import { worldAssetFor } from './worldAssets';
 
-export function worldAssetFreshness(asset: WorldAsset) {
+export function worldAssetFreshness(asset: WorldAsset, now = Date.now()) {
+  // Binance labels a completed 24/7 session by the UTC date on which it opened.
+  // An OK fetch (or today's fetchedAt) does not prove yesterday's bar was published.
+  if (asset.symbol === 'CRYPTO-BTCUSDT' && asset.asOf && (asset.status === 'ok' || asset.status === 'stale')) {
+    const dayMs = 86_400_000;
+    const lastCompleted = Math.floor(now / dayMs) - 1;
+    const published = Date.parse(asset.asOf + 'T00:00:00Z') / dayMs;
+    const lag = lastCompleted - published;
+    if (lag > 0) return `已落後 ${lag} 根 UTC 日 K，非即時報價`;
+  }
   if (asset.status === 'stale') return '沿用有效報價';
-  if (asset.asOf && Date.now() - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
+  if (asset.asOf && now - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
   return '';
 }
 
