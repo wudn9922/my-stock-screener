@@ -1344,6 +1344,12 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
             raise ValueError(f"Unexpected archive file: {relative}")
     if not (root / "README.md").is_file() or not (root / LOG).is_file():
         raise ValueError("Archive not initialized")
+    if (root / TW_GAP_NO_BARS).exists():
+        if __package__:
+            from .tw_gap_receipts import read as read_gap_receipts
+        else:
+            from tw_gap_receipts import read as read_gap_receipts
+        read_gap_receipts(root, strict=True)
     files = archive_files(root)
     object_format = _git(root, "rev-parse", "--show-object-format") if base else "sha1"
     current = {}

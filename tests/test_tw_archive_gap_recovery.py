@@ -1,5 +1,6 @@
 """Mock official gap recovery; all archive paths are temporary and local."""
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -267,12 +268,78 @@ class VerifiedNoBarTest(unittest.TestCase):
                 gap.receipts.read(self.root, strict=True)
 
     def test_http_error_and_truncated_json_do_not_create_evidence(self):
-        with self.assertRaisesRegex(ValueError, 'No valid official JSON'):
-            self.plan(reject=403)
+        _, detail, ops, update, calls = self.plan(reject=403)
+        self.assertEqual(calls, 2)  # Only the two existing official URL alternatives.
+        self.assertFalse(ops or update)
+        self.assertEqual(detail['days'][0]['skippedByReason'], {'source-unverified': 5})
+        self.assertEqual(detail['noBarReceipts']['sourceUnverified'], 5)
         with patch('requests.get', side_effect=[remote_response(), remote_response()]), patch.object(official.time, 'sleep'):
             with self.assertRaisesRegex(ValueError, 'No valid official JSON'):
                 self.client.get('twse', DAY, fresh=True)
         self.assertFalse(self.path.exists())
+
+    def test_failed_fresh_report_never_overwrites_good_cached_bytes_or_provenance(self):
+        key = 'twse-' + DAY
+        raw = json.dumps(self.payload).encode()
+        path = self.cache / (key + '.json')
+        path.write_bytes(raw)
+        meta = path.with_suffix('.source.json')
+        metadata = json.dumps({'sha256': sha256(raw).hexdigest(), 'url': official.urls(DAY)['twse']}).encode()
+        meta.write_bytes(metadata)
+        good = self.client.get('twse', DAY)
+        for bad in (dict(stat=official.NO_DATA), dict(stat='OK', date='20250801', tables=[None]),
+                    dict(stat='OK', date='20250801', tables=[dict(fields=official.QUOTE_FIELDS['twse'], data=[])])):
+            with self.subTest(bad=bad), patch('requests.get', return_value=remote_response(bad)), patch.object(official.time, 'sleep'):
+                self.assertFalse(self.client.refresh_receipt_source('twse', DAY))
+                self.assertNotIn(key, self.client.fresh)
+                self.assertEqual(self.client.records[key]['sha256'], sha256(raw).hexdigest())
+                self.assertEqual(self.client.get('twse', DAY), good)
+                self.assertEqual((path.read_bytes(), meta.read_bytes()), (raw, metadata))
+
+    def test_one_failed_market_day_keeps_peer_market_and_other_dates_repairable(self):
+        # day1 TWSE proof fails without any disk cache; same-day TPEx and a
+        # separate TWSE day still have enough independent cached anchors.
+        day2 = NEIGHBORS[2]
+        for symbol in ('6488.TWO', '7700.TW'):
+            missing = DAY if symbol.endswith('.TWO') else day2
+            index(self.root, symbol, [row(d) for d in DAYS if d != missing])
+        for d in NEIGHBORS:
+            path = self.cache / f'tpex-{d}.json'
+            quoted = report_payload('tpex', d)
+            yy, mm, dd = d.split('-')
+            quoted['tables'][0]['date'] = f'{int(yy)-1911}/{mm}/{dd}'
+            path.write_text(json.dumps(quoted))
+            path = self.cache / f'twse-{d}.json'
+            quoted = json.loads(path.read_text())
+            quoted['tables'][0]['data'].append(['7700', *(['100']*4), '55'])
+            quoted['tables'][0]['total'] += 1
+            path.write_text(json.dumps(quoted))
+        # Day2 has two earlier anchors and one later, all available in the cache.
+        self.client.neighbors.side_effect = lambda d: NEIGHBORS if d == DAY else [NEIGHBORS[0], NEIGHBORS[1], DAY, NEIGHBORS[3]]
+        responses = [remote_response(report_payload('tpex')), remote_response(dict(stat=official.NO_DATA)),
+                     remote_response(json.loads((self.cache / f'twse-{day2}.json').read_text()))]
+        with patch('requests.get', side_effect=responses) as fetch, patch.object(official.time, 'sleep'):
+            _, detail, ops = gap.plan(self.root, self.client, DAYS[0], DAYS[-1], sessions=DAYS,
+                                      now=NOW, receipt_update={})
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual({(o['symbol'], o['date']) for o in ops}, {('6488.TWO', DAY), ('7700.TW', day2)})
+        self.assertEqual(detail['days'][0]['skippedByReason']['source-unverified'], 5)
+        self.assertEqual(detail['noBarReceipts']['sourceUnverified'], 5)
+
+    def test_midnight_taipei_is_first_valid_time_for_zero_volume(self):
+        cutoff = datetime(2025, 8, 1, 16, 0, tzinfo=timezone.utc)
+        _, _, _, early, _ = self.plan(cutoff - timedelta(seconds=1))
+        self.assertFalse(early)
+        # New run at midnight, not reliance on a preliminary intraday report.
+        self.client = official.OfficialClient(self.cache)
+        self.client.neighbors = Mock(return_value=NEIGHBORS)
+        _, _, _, valid, _ = self.plan(cutoff)
+        self.assertIn(self.key, valid['receipts'])
+        bad = valid['receipts'][self.key].copy()
+        bad.update(checkedAt=(cutoff - timedelta(seconds=1)).isoformat(),
+                   expiresAt=(cutoff - timedelta(seconds=1) + gap.receipts.TTL).isoformat())
+        with self.assertRaisesRegex(ValueError, 'Invalid official TW'):
+            gap.receipts.parse_entry(self.key, bad)
 
     def test_offline_cache_cannot_create_new_evidence(self):
         _, _, _, _, _ = self.plan()
@@ -307,6 +374,11 @@ class VerifiedNoBarTest(unittest.TestCase):
         self.assertEqual(gap.receipts.read(archive_root, strict=True)[0], payload['receipts'])
         kline_archive_git.assert_archive(archive_root)
         gap.archive.verify(archive_root, base)
+        original_manifest = (archive_root / 'manifest.json').read_bytes()
+        (archive_root / gap.receipts.NAME).write_text('{"version":1,"receipts":{"broken":{}}}')
+        with self.assertRaisesRegex(ValueError, 'Invalid TW zero-volume receipt'):
+            gap.archive.verify(archive_root, base, refresh_manifest=True)
+        self.assertEqual((archive_root / 'manifest.json').read_bytes(), original_manifest)
         with self.assertRaisesRegex(ValueError, 'clean dedicated archive'):
             gap.run(archive_root, path, self.cache, DAY, DAY, apply=True)
 

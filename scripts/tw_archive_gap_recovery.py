@@ -192,17 +192,32 @@ def plan(root, client, start, through, *, sessions=None, max_dates=MAX_DATES, co
         coverage_ready(result)
     targets = sorted((day for day in pending if pending[day]), key=lambda day: (-len(pending[day]), day))[:max_dates]
 
+    failed_sources = defaultdict(set)
     if receipt_update is not None and not client.offline:
         # Do not let an expired receipt regenerate from disk cache; reuse only
         # responses fetched in this run, including days fetched for comparison.
         for day in targets:
             for exchange in sorted({receipts.exchange_of(s) for s in pending[day]}):
-                client.get(exchange, day, fresh=True)
+                if not client.refresh_receipt_source(exchange, day):
+                    failed_sources[day].add(exchange)
         for symbol, day in invalidate_revised_receipts(active, client):
             if day in targets and symbol in candidates[day]:
                 pending[day].add(symbol)  # Prioritize newly witnessed positive trades in this pass.
-    detail, operations = ({'days': []}, []) if not targets else repair.plan_backfill(
-        root, client, targets, candidates_by_day=pending)
+    # The failed date/exchange remains unresolved, not a no-trade receipt.
+    # Do not call the calendar/observation endpoints for an all-failed day.
+    blocked = {day: {s for s in pending[day] if receipts.exchange_of(s) in failed_sources[day]} for day in targets}
+    eligible = {day: pending[day] - blocked[day] for day in targets if pending[day] - blocked[day]}
+    detail, operations = ({'days': []}, []) if not eligible else repair.plan_backfill(
+        root, client, eligible, candidates_by_day=eligible)
+    reports = {r['date']: r for r in detail['days']}
+    for day, symbols in blocked.items():
+        if not symbols:
+            continue
+        r = reports.setdefault(day, dict(date=day, addedSymbols=0, adjustedSymbols=0, existingSymbols=0,
+            excludedOfficialSymbolsNotInArchive=None, comparisonSessions=[], additions=[], skipped=[], skippedByReason={}))
+        r['skipped'].extend({'symbol': s, 'reason': 'source-unverified'} for s in sorted(symbols))
+        r['skippedByReason']['source-unverified'] = len(symbols)
+    detail['days'] = [reports[day] for day in sorted(reports)]
     if receipt_update is None:
         return result, detail, operations
 
@@ -222,7 +237,7 @@ def plan(root, client, start, through, *, sessions=None, max_dates=MAX_DATES, co
             # An independent same-market roster of securities that really
             # have bars that day guards against a partial or filtered table.
             if (day not in completed or day in closures
-                    or now < datetime.fromisoformat(day + 'T13:30:00+08:00')
+                    or skipped['reason'] == 'source-unverified' or now < receipts.evidence_cutoff(day)
                     or not proof or len(known) < receipts.MIN_COMPLETE_QUOTE_ROWS
                     or not known <= proof['quoted']):
                 source_unverified += 1

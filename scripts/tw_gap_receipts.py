@@ -33,13 +33,19 @@ def valid_identity(symbol, session, entry):
         return False
 
 
+def evidence_cutoff(day):
+    # Do not certify the preliminary regular-session report before the
+    # after-hours fixed-price session and subsequent daily publication.
+    return datetime.fromisoformat(day + 'T00:00:00+08:00') + timedelta(days=1)
+
+
 def parse_entry(key, row):
     market, symbol, day = key.split('/')
     checked = datetime.fromisoformat(row['checkedAt'])
     expiry = datetime.fromisoformat(row['expiresAt'])
     exchange = exchange_of(symbol)
     if (market != 'tw' or date.fromisoformat(day).isoformat() != day
-            or checked.utcoffset() != timedelta(0) or expiry - checked != TTL or checked.date() < date.fromisoformat(day)
+            or checked.utcoffset() != timedelta(0) or expiry - checked != TTL or checked < evidence_cutoff(day)
             or set(row) != {'reason', 'url', 'sha256', 'checkedAt', 'expiresAt', 'identity', 'quoteRows'}
             or row['reason'] != PROOF or row['url'] not in url_candidates(exchange, day)
             or re.fullmatch('[a-f0-9]{64}', row['sha256']) is None

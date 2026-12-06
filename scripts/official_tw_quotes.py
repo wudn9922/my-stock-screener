@@ -92,7 +92,11 @@ def daily_quotes(doc, exchange, day):
     if str(doc.get('stat', '')).lower() != 'ok' or doc.get('date') != day.replace('-', ''):
         raise ValueError('Official quote status/date mismatch')
     wanted = QUOTE_FIELDS[exchange]
-    tables = [t for t in doc.get('tables', []) if set(wanted) <= set(t.get('fields', []))]
+    if not isinstance(doc.get('tables'), list) or any(
+            not isinstance(t, dict) or not isinstance(t.get('fields', []), list)
+            or not all(isinstance(f, str) for f in t.get('fields', [])) for t in doc['tables']):
+        raise ValueError('Invalid official quote tables')
+    tables = [t for t in doc['tables'] if set(wanted) <= set(t.get('fields', []))]
     if not tables:
         raise ValueError('Official quote fields changed')
     result, skipped, seen = {}, {}, set()
@@ -102,8 +106,10 @@ def daily_quotes(doc, exchange, day):
         fields = table['fields']
         if len(set(fields)) != len(fields):
             raise ValueError('Duplicate official field')
+        if not isinstance(table.get('data'), list):
+            raise ValueError('Invalid official quote data')
         for row in table['data']:
-            if len(row) != len(fields):
+            if not isinstance(row, list) or len(row) != len(fields):
                 raise ValueError('Official quote row width changed')
             values = [row[fields.index(key)] for key in wanted]
             code = str(values[0]).strip()
@@ -197,6 +203,7 @@ class OfficialClient:
         self.records, self.parsed = {}, {}
         self.fresh = set()
         self.zero_reports = {}
+        self.unverified_receipt_sources = set()
         self.last_request = 0.0
 
     def get(self, exchange, day, *, fresh=False):
@@ -255,6 +262,13 @@ class OfficialClient:
         if exchange == 'twii' and doc.get('date') != day.replace('-', ''):
             raise ValueError('Official index response date mismatch')
         parsed = index_quotes(doc) if exchange == 'twii' else daily_quotes(doc, exchange, day)
+        # A forced stock-report refresh is evidence collection, not a closure
+        # audit. Never displace a previously validated report or its provenance
+        # (in memory or on disk) with NO_DATA, an empty or unusable table.
+        usable = bool(parsed) if exchange == 'twii' else bool(parsed[0])
+        if fresh and not usable:
+            raise ValueError('Empty official report cannot refresh cached evidence')
+        proof = explicit_zero_report(doc, exchange, day, parsed) if downloaded and exchange in QUOTE_FIELDS else None
         if downloaded:
             self.cache.mkdir(parents=True, exist_ok=True)
             temp = path.with_suffix('.tmp')
@@ -263,17 +277,39 @@ class OfficialClient:
             metadata.write_text(json.dumps(dict(url=url, sha256=hashlib.sha256(raw).hexdigest(), httpAttempts=attempts)))
         self.records[key] = dict(exchange=exchange, url=url, httpAttempts=attempts, bytes=len(raw),
             sha256=hashlib.sha256(raw).hexdigest(), stat=doc.get('stat'), responseDate=doc.get('date'))
-        if downloaded:
+        if downloaded and usable:
             self.fresh.add(key)
             if exchange in QUOTE_FIELDS:
-                self.zero_reports[key] = explicit_zero_report(doc, exchange, day, parsed)
+                self.zero_reports[key] = proof
         self.parsed[key] = parsed
         return parsed
+
+    def refresh_receipt_source(self, exchange, day):
+        key = f'{exchange}-{day}'
+        try:
+            self.get(exchange, day, fresh=True)
+        except (ValueError, OSError):
+            self.unverified_receipt_sources.add(key)
+            return False
+        self.unverified_receipt_sources.discard(key)
+        return True
 
     def observations(self, day):
         result, skipped = {}, {}
         for exchange in ('twse', 'tpex'):
-            quotes, missing, _ = self.get(exchange, day)
+            key = f'{exchange}-{day}'
+            if key in self.unverified_receipt_sources:
+                # Failed fresh proof cannot support a receipt or a repair of
+                # this market/day. A valid old report can still be a neighbor
+                # witness for another date; never issue a second network call.
+                if key not in self.parsed and not (self.cache / (key + '.json')).is_file():
+                    continue
+                try:
+                    quotes, missing, _ = self.get(exchange, day)
+                except (ValueError, OSError):
+                    continue
+            else:
+                quotes, missing, _ = self.get(exchange, day)
             result.update(quotes)
             skipped.update(missing)
         indices = self.get('twii', day[:8] + '01')
