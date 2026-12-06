@@ -2,7 +2,6 @@
 from datetime import datetime, timedelta, timezone
 import io
 from pathlib import Path
-import sys
 import tempfile
 import time
 import unittest
@@ -10,7 +9,7 @@ from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import kline_archive as ka
 import analyze_kline_archive_payload as analysis
 

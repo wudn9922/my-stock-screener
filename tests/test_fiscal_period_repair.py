@@ -1,7 +1,6 @@
 """Offline fiscal-period label and dry-run report regressions."""
 import copy
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,8 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "atlas" / "scripts"
 FINANCIALS = ROOT / "docs" / "report" / "financials"
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_financials as fin  # noqa: E402
 import repair_fiscal_periods as repair  # noqa: E402

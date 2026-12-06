@@ -4,12 +4,11 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "atlas" / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import detect_fiscal_period_mismatch as detector  # noqa: E402
 

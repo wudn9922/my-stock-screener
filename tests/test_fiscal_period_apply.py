@@ -1,7 +1,6 @@
 """Synthetic-document tests for repair_fiscal_periods.py --apply."""
 import copy
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,8 +9,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "atlas" / "scripts"
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import detect_fiscal_period_mismatch as detector  # noqa: E402
 import repair_fiscal_periods as repair  # noqa: E402
