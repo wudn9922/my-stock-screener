@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-05T08:45:12.787560+00:00",
+  "generatedAt": "2026-12-06T09:33:43.646852+00:00",
   "threshold": 0.95,
   "method": "calendar-session-guard-v3",
   "markets": {
@@ -2272,7 +2272,7 @@
         "symbol": "^GSPC",
         "source": "kline-archive",
         "firstDate": "2021-01-04",
-        "lastDate": "2026-12-03"
+        "lastDate": "2026-12-04"
       },
       "closedSessions": [
         {
@@ -3427,39 +3427,21 @@
         "comparison": "strictly-greater",
         "eligibility": "ordinary-stock archive firstDate <= session; no assumed pre-firstDate history",
         "primaryFirstDate": "2021-01-04",
-        "primaryLastDate": "2026-12-03",
+        "primaryLastDate": "2026-12-04",
         "reason": null,
-        "sessions": [
-          {
-            "date": "2026-12-04",
-            "reason": "missing-session-data",
-            "reasons": [
-              "primary-index-missing",
-              "majority-stock-rows-missing"
-            ],
-            "calendar": "XNYS",
-            "calendarSession": true,
-            "primaryIndexMissing": true,
-            "eligibleSymbols": 5505,
-            "observedSymbols": 0,
-            "missingSymbols": 5505,
-            "missingShare": 1.0,
-            "coveragePosition": "after-primary-coverage",
-            "officialSources": []
-          }
-        ]
+        "sessions": []
       }
     }
   },
   "scan": {
-    "archiveCommit": "0b4a404dd0dfde686f81d43b3d4c5723aa1cb410",
-    "symbols": 7824,
-    "rows": 9962730,
-    "yearFiles": 41746,
+    "archiveCommit": "c25e9ed294d32e4d4c77079d6183963c87036773",
+    "symbols": 7826,
+    "rows": 9968299,
+    "yearFiles": 41749,
     "invalidRows": 0,
     "errors": [],
     "suspectedDatesWithRows": 0,
     "suspectedRows": 0,
-    "seconds": 43.853
+    "seconds": 44.197
   }
 }
