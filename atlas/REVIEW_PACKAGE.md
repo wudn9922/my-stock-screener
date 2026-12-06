@@ -1,3 +1,6 @@
+## Python 程式碼檢查：加入 Bugbear
+Discord 查詢服務按 Python 3.10 檢查；個別檔案的 Bugbear 豁免一旦失效，CI 會指出應從 pyproject.toml 刪除哪一條。
+
 ## 整理 Python 測試的匯入路徑
 由 pytest 設定統一管理，保留既有 unittest 檢查、測試資料生成器和正式腳本入口。
 
