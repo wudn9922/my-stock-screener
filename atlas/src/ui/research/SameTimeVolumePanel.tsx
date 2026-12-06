@@ -72,7 +72,8 @@ export function SameTimeVolumePanel({
         <>
           <b className="same-time-value">{result.ratio.toFixed(2)} 倍</b>
           <p>
-            {result.date}／{result.previousDate}，累計至 {result.cutoff}
+            本次交易日 <time dateTime={result.date}>{result.date}</time>，對照交易日{" "}
+            <time dateTime={result.previousDate}>{result.previousDate}</time>，累計至 {result.cutoff}
             （交易所時間）
           </p>
           <p>
