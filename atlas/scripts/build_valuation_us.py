@@ -29,6 +29,9 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from scripts import jsonio  # noqa: E402
+
 QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
 TIMESERIES_URL = (
     "https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}"
@@ -238,20 +241,13 @@ def check_shrink(items, previous_items):
 
 
 def read_json(path):
-    try:
-        with open(path, encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, ValueError):
-        return None
+    return jsonio.read_json(path, None)
 
 
 def write_atomic(path, value):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    body = json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
-    with open(path + ".tmp", "w", encoding="utf-8") as file:
-        file.write(body)
-    os.replace(path + ".tmp", path)
-    return len(body.encode("utf-8"))
+    return jsonio.write_json_atomic(path, value, compact=True, newline=True, allow_nan=True,
+                                   create_dirs=False, mode=0o666)
 
 
 class Yahoo:
