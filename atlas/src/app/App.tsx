@@ -85,6 +85,7 @@ import { legacyVolumeEnabled } from '../storage/schema';
 import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
 import { sameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
+import { watchIntradayRefresh } from '../market-data/intradayRefresh';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
 import { SameTimeVolumeChip } from '../ui/SameTimeVolumeChip';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from '../market-data/EdgeYahooProvider';
@@ -211,6 +212,7 @@ export function App({
   onBack,
 }: ChartWorkspaceProps = {}) {
   const { store, mobile, preferences, cloud, state, symbol, s, tf, providerId } = useChartWorkspaceState(chartRuntime);
+  const intradayClock = useRef<{ key: string; lastAttempt: number } | null>(null);
   const chartContext = `${symbol}:${tf}:${providerId}`;
   const parameters = useStockParameters(state.ready && providerId !== 'demo' && !symbol.startsWith('^'));
   const savedListStore = watchlistStore();
@@ -501,6 +503,7 @@ export function App({
         );
         setResult(result);
         liveState.current.result = result;
+        intradayClock.current = { key: chartContext, lastAttempt: Date.now() };
         setLoadedSeries({ context: chartContext, result });
         setLoading(false);
         if (result.archive && (tf === '1W' || tf === '1M') && provider.getOlderBars) {
@@ -584,13 +587,13 @@ export function App({
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
   // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
-    state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
+    active && state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
   const sameTime = useMemo(() => volumeBars ? sameTimeVolume(volumeBars, symbol) : null, [volumeBars, symbol]);
   const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
   indexVolumeRef.current = indexVolume;
-  const liveChart = state.ready && providerId === 'market' && !!result
+  const liveChart = active && state.ready && providerId === 'market' && !!result
     && (result.archive || result.source.startsWith(EDGE_YAHOO_SOURCE) || getMarketProfile(symbol).market === 'TW') && isLiveSymbol(symbol);
   useEffect(() => {
     if (!liveChart) return;
@@ -661,30 +664,22 @@ export function App({
     }
     // Intraday: the open chart re-downloads its own interval once a minute in session.
     const provider = providers[providerId];
-    void marketCalendar.ensure(Date.now());
-    let pending = false;
-    const timer = setInterval(() => {
-      if (pending || document.hidden || !provider.refreshBars) return;
-      pending = true;
-      void marketCalendar.ensure(Date.now())
-        .then(async () => {
-          if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
-          const next = await provider.refreshBars!(symbol, tf, abort.signal);
-          if (live) {
-            setLiveAt({ key: `${symbol}:${tf}:${providerId}`, at: Date.now() });
-            apply(next);
-            if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          pending = false;
-        });
-    }, LIVE_INTERVAL_MS);
+    if (!provider.refreshBars) return;
+    const key = `${symbol}:${tf}:${providerId}`;
+    if (intradayClock.current?.key !== key) intradayClock.current = { key, lastAttempt: Date.now() };
+    const stop = watchIntradayRefresh(intradayClock.current, LIVE_INTERVAL_MS, async () => {
+      await marketCalendar.ensure(Date.now());
+      if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
+      const next = await provider.refreshBars!(symbol, tf, abort.signal);
+      if (!live) return;
+      setLiveAt({ key, at: Date.now() });
+      apply(next);
+      if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });
+    });
     return () => {
       live = false;
+      stop();
       abort.abort();
-      clearInterval(timer);
     };
   }, [liveChart, symbol, tf, providerId]);
   // A verified intraday index volume reaches the loaded daily bar too (live updates patch it in apply).
