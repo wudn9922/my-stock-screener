@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -364,7 +365,7 @@ def workflow_status(repository, token, request=github_json, now=None):
             else:
                 row["reason"] = "沒有執行紀錄"
             listed = True
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
             # Never serialize request URLs/headers or secrets in public reports.
             row["reason"] = f"無法取得執行紀錄（{type(exc).__name__}）"
         if filename in workflow_cadence.SCHEDULES:
@@ -380,9 +381,18 @@ def workflow_status(repository, token, request=github_json, now=None):
                         success = max(valid_success_times(successes, now), default=None)
                         if successes and success is None:
                             raise ValueError("Missing successful run metadata")
+                except HTTPException as exc:
+                    row["reason"] = f"無法取得最近成功紀錄（{type(exc).__name__}）"
+                    available = False
                 except (OSError, ValueError, KeyError, TypeError):
                     available = False
-            row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+            try:
+                row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+            except ValueError:
+                # One unrepresentable schedule must not discard the Actions inventory.
+                row["cadence"] = {"cron": list(cron), "expectedIntervalMinutes": None,
+                                  "lastSuccessAt": success.isoformat() if success else None,
+                                  "status": "unknown"}
         return row
 
     # Read-only and bounded. An Actions outage must not spend this job's
