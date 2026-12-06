@@ -73,7 +73,7 @@ jobs:
           retention-days: 7
   publish:
     needs: fetch
-    if: always() && !cancelled() && needs.fetch.outputs.ready == 'true'
+    if: github.ref == 'refs/heads/main' && always() && !cancelled() && needs.fetch.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:

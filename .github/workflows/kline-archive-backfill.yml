@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   initialize:
-    if: inputs.operation == 'initialize'
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'initialize'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -89,7 +89,7 @@ jobs:
           retention-days: 7
   publish:
     needs: fetch
-    if: always() && !cancelled() && needs.fetch.outputs.ready == 'true'
+    if: github.ref == 'refs/heads/main' && always() && !cancelled() && needs.fetch.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

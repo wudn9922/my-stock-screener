@@ -118,7 +118,7 @@ jobs:
           retention-days: 90
   publish:
     needs: prepare
-    if: inputs.apply && needs.prepare.result == 'success' && needs.prepare.outputs.changed == 'true'
+    if: github.ref == 'refs/heads/main' && inputs.apply && needs.prepare.result == 'success' && needs.prepare.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

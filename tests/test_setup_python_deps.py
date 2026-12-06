@@ -59,6 +59,28 @@ class SetupPythonDepsTest(unittest.TestCase):
                         self.assertEqual(root_checkouts[-1]["with"]["ref"], "${{ github.sha }}")
             self.assertEqual(found, expected)
 
+    def test_archive_writers_require_dispatch_from_main(self):
+        expected_writers = {
+            ("kline-alpaca-us-repair", "publish"),
+            ("kline-archive-backfill", "initialize"),
+            ("kline-archive-backfill", "publish"),
+            ("kline-archive-five-years", "publish"),
+            ("kline-archive-official-repair", "publish"),
+        }
+        writers = set()
+        for workflow in CALLERS:
+            spec = yaml.safe_load((ROOT / ".github/workflows" / (workflow + ".yml")).read_text())
+            for job, body in spec["jobs"].items():
+                if body.get("permissions", spec.get("permissions", {})).get("contents") != "write":
+                    continue
+                writers.add((workflow, job))
+                with self.subTest(workflow=workflow, job=job):
+                    # Require a mandatory conjunction, not merely a main check in an OR branch.
+                    condition = body.get("if", "")
+                    self.assertTrue(condition.startswith("github.ref == 'refs/heads/main' && "))
+                    self.assertNotIn("||", condition)
+        self.assertEqual(writers, expected_writers)
+
     def test_review_runs_contract_with_yahoo_transport_and_tracks_its_inputs(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/kline-archive-review.yml").read_text())
         triggers = workflow.get("on", workflow.get(True))  # PyYAML 1.1 reads 'on' as True
