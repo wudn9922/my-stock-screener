@@ -1010,6 +1010,42 @@ class CollectorAdjustmentTests(_ArchiveCase):
                     with self.assertRaises(bu.AdjustmentHold):
                         job.adjustment_source("KMB", unauthenticated)
 
+    def test_second_archived_cash_event_with_compounded_pre_event_basis_holds(self):
+        import alpaca_bars as alpaca
+        # Original prices are permanent. Yahoo applies both dividends before the
+        # first ex-date, only the second between ex-dates, and neither after it.
+        dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]
+        first, second = dates[1], dates[3]
+        retained = [row(d, 100, 5000) for d in dates[:-1]]
+        self.seed("KMB", retained)
+        for tail in (False, True):
+            with self.subTest(tail=tail):
+                seen = dates if tail else dates[:-1]
+                rows = []
+                for d in seen:
+                    r = row(d, 100, 5000)
+                    factor = (.99 if d < first else 1) * (.98 if d < second else 1)
+                    rows.append(ka.normalize((d, *(float(x) * factor for x in r[1:5]), r[5])))
+                source = frame(rows)
+                source.attrs[bu.dividend.SOURCE_ATTR] = (dict(
+                    meta=dict(symbol="KMB", currency="USD", dataGranularity="1d",
+                              exchangeTimezoneName="America/New_York"),
+                    events=dict(dividends={d: dict(date=int(pd.Timestamp(d, tz="America/New_York").timestamp()),
+                                                   currency="USD", amount=n)
+                                           for d, n in [(first, 1), (second, 2)]})), ())
+                job = self.adjustment_job(datetime.fromisoformat(seen[-1] + "T22:00:00+00:00"))
+                def witness(symbol, day, adjustment):
+                    return dict(zip(uc.PRICE_COLUMNS, row(day, 100, 5000)[1:], strict=True)), "", ""
+                with (patch.object(alpaca, "enabled", return_value=True),
+                      patch.object(alpaca, "prefetch", return_value=True),
+                      patch.object(alpaca, "alpaca_bar", side_effect=witness) as read,
+                      patch.object(ka, "adjustment_comparison", side_effect=AssertionError("rewrite")),
+                      self.assertRaises(bu.AdjustmentHold) as caught):
+                    job.adjustment_source("KMB", source)
+                self.assertEqual(caught.exception.reason, "dividend-unverified")
+                read.assert_any_call("KMB", second, adjustment="split")
+                self.assertEqual(ka.symbol_rows(self.archive, "KMB"), retained)
+
     def test_long_gap_ex_in_middle_uses_raw_pre_ex_and_conflicting_split_holds(self):
         import alpaca_bars as alpaca
         start = "2026-11-02"
