@@ -186,10 +186,12 @@ function QuoteRow({ row, onOpen, onLoginRequired }: { row: BoardRow; onOpen: (ro
         </svg>
         <span className="wb-quote">
           <b>{formatPrice(quote?.close)}</b>
-          {quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
-          <small className={`wb-change ${tone}`}>
-            {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct)}`}
-          </small>
+          <span className="wb-quote-detail">
+            {quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
+            <small className={`wb-change ${tone}`}>
+              {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct)}`}
+            </small>
+          </span>
           {profile.market === 'US' && !row.symbol.startsWith('^') && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
