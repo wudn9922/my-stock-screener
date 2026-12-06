@@ -2,7 +2,6 @@ import copy
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_market_warnings as mw
 import market_warnings_log as log
 from index_daily import IndexDailyBars
