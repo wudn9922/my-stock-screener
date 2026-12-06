@@ -8,13 +8,13 @@ import { mockSite } from './mocks';
 
 test.use({ screenshot: 'off' });
 
-async function signedOutChart(page: Page) {
+async function signedOutChart(page: Page, symbols = ['2330.TW']) {
   const requests: string[] = [];
   page.on('request', request => {
     if (request.url().includes('/functions/v1/market-chart')) requests.push(request.url());
   });
   await mockSite(page);
-  await archives(page, ['2330.TW']);
+  await archives(page, symbols);
   return requests;
 }
 
@@ -42,6 +42,32 @@ test('340px search opens 台積電 with one selection and reaches the 5m login p
   else await period.click();
   await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=5m$/);
   await expect(page.locator('.market-login-overlay')).toContainText('此週期需登入');
+  expect(requests).toEqual([]);
+});
+
+test('guest NVDA intraday legend stops claiming to load and daily prices return', async ({ page }) => {
+  const requests = await signedOutChart(page, ['NVDA']);
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  const legend = page.getByRole('group', { name: 'NVDA 圖例', exact: true });
+  const prices = legend.getByTestId('ohlc-header');
+  await expect(prices).toBeVisible();
+  await expect(prices).toContainText('O ');
+
+  const gate = page.locator('.market-login-overlay');
+  for (const timeframe of ['5m', '1H']) {
+    await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`tf=${timeframe}$`));
+    await expect(gate.getByRole('group', { name: '此週期需登入', exact: true })).toContainText(`${timeframe} 需登入`);
+    await expect(gate.getByRole('button', { name: '使用 LINE 登入', exact: true })).toBeVisible();
+    await expect(prices).toBeHidden();
+    await expect(legend.getByTestId('chart-data-state')).toHaveCount(0);
+  }
+
+  await gate.getByRole('button', { name: '改看日 K', exact: true }).click();
+  await expect(page).toHaveURL(/tf=1D$/);
+  await expect(gate).toHaveCount(0);
+  await expect(prices).toBeVisible();
+  await expect(prices).toContainText('O ');
   expect(requests).toEqual([]);
 });
 

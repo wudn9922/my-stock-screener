@@ -262,6 +262,11 @@ function Row({
     : metricPills;
   const ttmMissing = pe?.peTtmMissing;
   const hasPe = !!pe && (ttmMissing || pe.pe !== null || pe.peTtm !== null || pe.peTtmLoss || pe.peLoss);
+  const peBasis = ttmMissing || pe?.peTtmLoss || pe?.peTtm != null ? '近四季' : '年度';
+  const peDescription = pe && (ttmMissing ? '近四季 EPS 資料不足' : hasPe ? [
+    `近四季本益比：${pe.peTtmLoss ? '虧損，不適用' : pe.peTtm === null ? '暫無資料' : formatRatio(pe.peTtm)}`,
+    `${pe.fiscalYear == null ? '' : `${pe.fiscalYear} `}年度本益比：${pe.peLoss ? '虧損，不適用' : pe.pe === null ? '暫無資料' : formatRatio(pe.pe)}`,
+  ].join('；') : pe.reason);
   const compactTitle = compact
     ? [distances.length ? `距 ${distances.map(({ period, distance }) => `MA${period} ${formatPercent(distance, 1)}`).join('、')}` : '', note]
       .filter(Boolean)
@@ -334,16 +339,20 @@ function Row({
         {/* Repeats the close and MA pills, so it is hidden; search still reads the note. */}
         {note && <span className="row-note">{note}</span>}
       </span>
-      <span className="row-pe" title={pe?.reason ?? (pe ? `本益比 ${formatRatio(pe.pe)} · TTM ${formatRatio(pe.peTtm)}` : '')}>
+      <span className="row-pe" title={peDescription ?? undefined}>
         {hasPe && pe ? (
           <>
-            <small>本益比</small>
+            <span className="sr-only">{peDescription}</span>
             {ttmMissing ? (
-              <span className="row-pe-none">—</span>
+              <span className="row-pe-none" aria-hidden="true">—</span>
             ) : pe.peTtmLoss || (pe.peTtm === null && pe.pe === null) ? (
-              <span className="pe-loss">虧損</span>
+              <span className="pe-loss" aria-hidden="true">虧損</span>
             ) : (
-              formatRatio(pe.peTtm ?? pe.pe)
+              <span className="pe-value" aria-hidden="true">{formatRatio(pe.peTtm ?? pe.pe)}</span>
+            )}
+            <small className="pe-basis" aria-hidden="true">{peBasis}</small>
+            {pe.peTtm !== null && pe.peLoss && (
+              <small className="pe-other-basis" aria-hidden="true">年度虧損</small>
             )}
           </>
         ) : compact ? (
@@ -785,7 +794,11 @@ function ScreenerView({
   };
   const csvTitle = '下載目前列表（已套用篩選與排序）';
   const showChartToggle = !actionsBlocked && (items.length > 0 || charts);
-  const saveForm = savingList && !actionsBlocked && <form className="save-watchlist" onSubmit={(event) => {
+  const saveQueryNoteId = 'screener-save-query-note';
+  const saveQueryNote = !manualList && query.trim() ? (isTrending
+    ? '會儲存原本的 LINE 熱門名單，不會儲存搜尋關鍵字。'
+    : '搜尋關鍵字不會儲存。清單會依「篩選條件」更新。') : null;
+  const saveForm = savingList && !actionsBlocked && <form className={saveQueryNote ? 'save-watchlist with-query-note' : 'save-watchlist'} onSubmit={(event) => {
     event.preventDefault();
     if (actionsBlocked || (manualList && !items.length)) return;
     try {
@@ -795,7 +808,11 @@ function ScreenerView({
           : isTrending ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
       store.save(list); navigate({ page: 'watchlist', list: list.id });
     } catch (error) { setSaveError(error instanceof Error ? error.message : '清單儲存失敗'); }
-  }}><input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required /><button type="submit" className="primary-button">儲存並追蹤清單</button></form>;
+  }}>
+    {saveQueryNote && <p id={saveQueryNoteId} className="muted-text save-query-note">{saveQueryNote}</p>}
+    <input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required />
+    <button type="submit" className="primary-button" aria-describedby={saveQueryNote ? saveQueryNoteId : undefined}>儲存並追蹤清單</button>
+  </form>;
   const changes = !isTrending && !manualList && !resultsBlocked && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
@@ -1043,7 +1060,7 @@ function ScreenerView({
         <div className="screener-head" aria-hidden="true">
           <span>代號／名稱</span>
           <span>{pills.length ? '指標・均線乖離' : '均線乖離・備註'}</span>
-          <span className="num">本益比 TTM</span>
+          <span className="num">本益比</span>
           <span className="num">收盤／漲跌</span>
           <span />
         </div>
