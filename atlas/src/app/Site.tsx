@@ -199,9 +199,10 @@ export function Site() {
     [navigate],
   );
   const manageLists = useCallback(() => navigate({ page: 'console', view: 'lists' }), [navigate]);
+  const searchTimeframe = route.page === 'chart' ? route.tf : undefined;
   const onSearchSelect = useCallback(
-    (result: SearchResult) => openChart({ symbol: result.symbol, name: result.name }),
-    [openChart],
+    (result: SearchResult) => openChart({ symbol: result.symbol, name: result.name, tf: searchTimeframe }),
+    [openChart, searchTimeframe],
   );
   // 「K線｜財務」 round trips keep the financials display choices without adding them to the chart URL.
   const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view' | 'statement'>>({});

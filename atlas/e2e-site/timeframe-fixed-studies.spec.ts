@@ -2,7 +2,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
 import { archives } from './archive-fixture';
-import { accountDatabase, mockDeviceAccount } from './account-fixture';
+import { accountDatabase, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
 import { searchSymbol, closeStockMenu, openStockMenu } from '../e2e/site-helpers';
 import type { SymbolState } from '../src/storage/schema';
@@ -95,4 +95,39 @@ test('visitors see a RAM-only warning and reload does not persist timeframe stud
   await editor.getByRole('button', { name: '固定此週期設定', exact: true }).click();
   await page.reload(); await loaded(page);
   await expect(page.locator('.indicator-chip')).toHaveCount(0);
+});
+
+for (const period of ['5m', '1W'] as const) {
+  test(`global chart search keeps the active ${period} interval across stocks and Back`, async ({ page }) => {
+    if (period === '5m') await mockMarketLogin(page);
+    await mockSite(page);
+    if (period === '1W') await archives(page, ['NVDA', 'AAPL']);
+    await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+    const selected = page.getByRole('button', { name: `週期 ${period}`, exact: true });
+    await selected.click();
+    await expect(page).toHaveURL(new RegExp(`symbol=NVDA&tf=${period}$`));
+    await loaded(page);
+    await searchSymbol(page, 'AAPL');
+    await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+    await expect(selected).toHaveAttribute('aria-pressed', 'true');
+    await expect(page).toHaveURL(new RegExp(`symbol=AAPL&tf=${period}$`));
+    await loaded(page);
+    await page.goBack();
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+    await expect(page).toHaveURL(new RegExp(`symbol=NVDA&tf=${period}$`));
+    await expect(selected).toHaveAttribute('aria-pressed', 'true');
+  });
+}
+
+test('global chart search outside the chart does not inherit a previous stock interval', async ({ page }) => {
+  await mockSite(page);
+  await archives(page, ['NVDA', 'AAPL']);
+  await page.goto('./?page=chart&symbol=NVDA&tf=1W');
+  await loaded(page);
+  await page.getByRole('navigation', { name: '主要頁面' }).filter({ visible: true })
+    .getByRole('button', { name: '選股', exact: true }).click();
+  await searchSymbol(page, 'AAPL');
+  await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+  await expect(page.getByRole('button', { name: '週期 1D', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(/symbol=AAPL&tf=1D$/);
 });
