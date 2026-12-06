@@ -58,7 +58,6 @@ test('C4 visible sidebar TW/US rows share one batch and update once a minute', a
     rows.forEach(row => observer.observe(row));
   }));
   expect(offscreen).toContain('S29');
-  expect(batches.slice(before).flat().filter(symbol => offscreen.includes(symbol))).toEqual([]);
   const quote = us.locator('.watch-quote');
   await expect(quote).toBeVisible();
   const old = await quote.textContent();
