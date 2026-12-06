@@ -1247,6 +1247,7 @@ export function App({
         : peFigures?.peTtmMissing && !ttm ? '暫無 EPS 資料' : peFigures?.reason ?? '暫無資料'}`;
   const ticker = asset?.ticker ?? symbol;
   const compactTicker = ticker.startsWith(displayTicker(symbol)) ? displayTicker(symbol) : ticker;
+  const showMarketLogin = loginRequired && !dataError;
   const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
   const compactQuoteState = headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
@@ -1669,10 +1670,11 @@ export function App({
                   <div className="chart-heading">
                     <b>{displayTicker(symbol)}</b>
                     <span>· {tf} · {marketLabel}</span>
-                    {dataStateBadge}
+                    {!showMarketLogin && dataStateBadge}
                   </div>
                 )}
-                <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" />
+                {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
+                <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
                   {/* First, so the narrow mobile legend row shows it without scrolling. */}
                   {unverifiedChartVolume && (
@@ -1762,7 +1764,7 @@ export function App({
                   載入圖表…
                 </div>
               )}
-              {loginRequired && !dataError && (
+              {showMarketLogin && (
                 <div className="chart-loading error market-login-overlay">
                   <MarketLoginPrompt timeframe={tf} />
                   {!['1D', '1W', '1M'].includes(tf) && <button className="ghost-button" type="button"
