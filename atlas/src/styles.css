@@ -848,6 +848,7 @@ h3 {
   background: var(--surface);
 }
 .page > .page-state,
+.markets-page > [role="tabpanel"] > .page-state,
 .site-main > .page-state,
 .kept-page > .page-state {
   margin: 20px auto;

@@ -3,7 +3,7 @@ import { dataHealth, healthAge, type HealthEntry } from '../report/dataHealth';
 import type { ReportState } from '../report/useReport';
 import { loadUniverse } from '../report/universe';
 import { loadThemes } from '../report/themes';
-import { growthSourceStatus, loadMarketGrowth } from '../fundamentals/GrowthProvider';
+import { growthItemCountForMarket, growthSourceStatus, loadMarketGrowth } from '../fundamentals/GrowthProvider';
 import { fetchRates } from '../report/rates';
 import { formatDateTime } from './format';
 import './research.css';
@@ -76,7 +76,7 @@ export function DataHealthPanel({ report }: { report: ReportState }) {
             date: result?.generatedAt,
             source: result?.source,
             detail: result
-              ? `${status.reportFailed ? '本次來源讀取失敗，沿用仍可用的資料；' : ''}${market === 'US' && status.yahooFailed ? 'Yahoo 補充來源不可用；' : ''}${result.items.size} 檔；個別缺值與涵蓋期數仍以篩選面板為準`
+              ? `${status.reportFailed ? '本次來源讀取失敗，沿用仍可用的資料；' : ''}${market === 'US' && status.yahooFailed ? 'Yahoo 補充來源不可用；' : ''}${growthItemCountForMarket(result, market)} 檔；個別缺值與涵蓋期數仍以篩選面板為準`
               : '基本面資料不可用，不能據此判定股票不符合條件',
           };
         },
