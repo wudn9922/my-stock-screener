@@ -1290,11 +1290,11 @@ export function App({
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
   const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote, headerQuoteReceivedAt) : null;
-  // The data-state word already leads the line, so it shows the short form (「更新於 12:20:31」, 「11/13 收盤」);
+  // The data-state word already leads the line, so it shows the short form (「更新於 12:20:31」, 「收盤 11/13 05:00 台北」);
   // the full status stays in the document for assistive tech.
   const compactLiveShort = compactLiveStatus
     ?.replace(/^(即時|延遲|模擬)報價 · /, '')
-    .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) \d{2}:\d{2}$/, '$1 收盤');
+    .replace(/^已收盤 · 最後成交 (?=\d)/, '收盤 ');
   const compactHeader = (
     <header className="ws-header ws-header-compact" inert={inertBackground} aria-hidden={inertBackground}>
       <div className="ws-title-row">
