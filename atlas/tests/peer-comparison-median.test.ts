@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
-import { peerFigures, selectedPeerMedians } from '../src/fundamentals/peerComparison';
+import { peerExclusion, peerFigures, selectedPeerMedians } from '../src/fundamentals/peerComparison';
 
 function figures(symbol: string, change: number, { currency = 'USD', date = '2025-09-27', actual,
   market = 'US', margin = 20, equity: previousEquity = 10 }: {
@@ -45,8 +45,11 @@ describe('selected-peer median', () => {
       { ...figures('EEE', 999, { margin: 80 }), kind: 'quarterly' as const },
     ];
     const [revenueGrowth, epsGrowth, grossMargin, operatingMargin] = selectedPeerMedians(target, peers);
-    expect(revenueGrowth).toEqual({ n: 2, value: null });
-    expect(epsGrowth).toEqual({ n: 2, value: null });
+    expect(revenueGrowth?.n).toBe(3);
+    expect(revenueGrowth?.value).toBeCloseTo(20);
+    expect(epsGrowth).toEqual(revenueGrowth);
+    expect(peerExclusion(target, peers[3]!)).toContain('14 天');
+    expect(peerExclusion(target, peers[4]!)).toBe('市場不同');
     expect(grossMargin).toEqual({ n: 3, value: 15 });
     expect(operatingMargin).toEqual({ n: 0, value: null });
   });
@@ -62,6 +65,28 @@ describe('selected-peer median', () => {
     expect(medians[2]).toEqual({ n: 1, value: null });
     expect(medians[4]).toEqual({ n: 2, value: null });
     expect(selectedPeerMedians({ ...target, comparisonEnd: null }, [aaa, bbb, ccc])[0]).toEqual({ n: 0, value: null });
-    expect(selectedPeerMedians({ ...target, currency: 'XXX' }, [{ ...aaa, currency: 'XXX' }])[0]).toEqual({ n: 0, value: null });
+    expect(selectedPeerMedians({ ...target, currency: 'XXX' }, [{ ...aaa, currency: 'XXX' }])[0]).toEqual({ n: 1, value: null });
   });
+});
+
+it('uses three June quarters rather than the peers’ September quarters; the YoY base follows actual SEC dates', () => {
+  function history(symbol: string, change: number, september: boolean) {
+    const ends = ['2024-06-30', '2024-09-30', '2025-06-30', ...(september ? ['2025-09-30'] : [])];
+    const parsed = parseFinancials({
+      version: 1, market: 'US', currency: 'USD', symbol,
+      annual: { end: [], values: {} },
+      quarterly: { end: ends, secEnd: ['2024-06-28', '2024-09-27', '2025-06-27', ...(september ? ['2025-09-26'] : [])],
+        values: { revenue: [100, 200, 100 + change, ...(september ? [900] : [])] } },
+    });
+    if (parsed.status !== 'ok') throw new Error(parsed.message);
+    return parsed.data;
+  }
+  const focal = peerFigures(history('AAPL', 1, false), 'quarterly');
+  const aligned = ['AAA', 'BBB', 'CCC'].map((s, i) => peerFigures(history(s, 10 * (i + 1), true), 'quarterly', focal.comparisonEnd));
+  expect(aligned.map((peer) => peer.date)).toEqual(Array(3).fill('2025-06-30'));
+  expect(aligned[0]?.figures[0]).toMatchObject({ baseEnd: '2024-06-28' });
+  expect(aligned[0]?.comparisonEnd).toBe('2025-06-27');
+  const growth = selectedPeerMedians(focal, aligned)[0]!;
+  expect(growth.n).toBe(3);
+  expect(growth.value).toBeCloseTo(20);
 });

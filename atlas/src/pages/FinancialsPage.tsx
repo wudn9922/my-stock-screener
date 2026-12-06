@@ -371,7 +371,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {symbol && isChipsPageSymbol(symbol) && <><ChipsSection symbol={symbol} /><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
         {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
-        {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
+        {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={kind} navigate={navigateWithView} />}
         <footer className="page-foot fin-foot">
           <FinancialNote label="資料限制與研究說明">
             <p>
