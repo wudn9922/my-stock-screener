@@ -1,5 +1,6 @@
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
+import { researchFixtureBody } from './research-fixtures';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from "./mocks";
 import { openStockMenu, closeStockMenu } from '../e2e/site-helpers';
@@ -39,6 +40,15 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
 }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
+  // The retained AAPL research observation predates the mocked intraday feed.
+  await page.route("**/report/research/volume.json", route =>
+    route.fulfill({ contentType: "application/json", body: researchFixtureBody("volume.json") }));
+  await page.route("**/report/research/volume/US.json", route => {
+    const range = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range ?? "");
+    if (!range) throw new Error("Expected a single-stock volume range");
+    return route.fulfill({ status: 206, contentType: "application/json",
+      body: researchFixtureBody("volume/US.json").subarray(Number(range[1]), Number(range[2]) + 1) });
+  });
   await page.addInitScript((now) => {
     Date.now = () => now;
   }, at * 1000);
@@ -113,7 +123,9 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
   const volume = page.getByRole("region", { name: "前一交易日同時間量比" });
   await expect(volume).toContainText("2.00 倍");
   await expect(volume).toContainText("累計至 11:00");
-  await expect(volume).toContainText("2026-11-03／2026-11-02");
+  await expect(volume).toContainText("本次交易日 2026-11-03，對照交易日 2026-11-02");
+  const daily = page.getByRole("region", { name: "異常量", exact: true }).locator("dd");
+  await expect(daily.getByText("日 K 資料日 2026-10-21")).toBeVisible();
 });
 
 test("missing extended coverage and missing intraday history explain the cause", async ({
