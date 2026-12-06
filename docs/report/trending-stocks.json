@@ -1,10 +1,12 @@
 {
   "version": 1,
   "source": "Yahoo Finance US trending · LINE 財經報告",
-  "fetchedAt": "2026-12-06T09:26:40.673752+00:00",
-  "sentAt": "2026-12-06T09:27:18.547702+00:00",
+  "fetchedAt": "2026-12-06T11:28:26.444830+00:00",
+  "sentAt": "2026-12-06T11:28:37.850758+00:00",
   "symbols": [
+    "INTC",
     "BRK-A",
-    "INTC"
+    "ABBV",
+    "AMZN"
   ]
 }
