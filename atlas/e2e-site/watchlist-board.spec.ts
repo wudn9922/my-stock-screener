@@ -54,6 +54,25 @@ test('without lists the board opens on LINE 熱門 with quotes, and explains the
   await expect(page.getByRole('button', { name: '建立手動清單', exact: true })).toBeVisible();
 });
 
+test('each daily quote shows its own trading date separately from the newer after-hours print', async ({ page }) => {
+  const now = '2026-10-09T22:30:00Z';
+  await page.clock.install({ time: new Date(now) });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await trending(page, ['NVDA']);
+  await page.route('**/report/extended-quotes/NVDA.json', route => route.fulfill({ json: {
+    version: 1, symbol: 'NVDA', checkedAt: now, source: 'Nasdaq 公開快照（非即時）',
+    pre: { status: 'unavailable' },
+    post: { status: 'ok', price: 102, asOf: '2026-10-09T21:45:00Z' },
+  } }));
+  await page.goto('./?page=watchlist');
+  const row = rows(page).first();
+  await expect(row.getByText('日線 10/08', { exact: true })).toBeVisible();
+  await expect(row.locator('time')).toHaveAttribute('datetime', '2026-10-08');
+  await expect(row).toHaveAccessibleDescription('日線 10/08');
+  await expect(row.getByText('盤後 102.00', { exact: true })).toBeVisible();
+});
+
 test('a missing LINE 熱門 file offers a retry instead of rows', async ({ page }) => {
   await mockSite(page);
   await trending(page, 'missing');

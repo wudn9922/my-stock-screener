@@ -172,22 +172,39 @@ class ReportRsRankOfTest(unittest.TestCase):
         self.assertIsNone(rank_of("A.TW"))
 
 
+class ScanCandidateCoverageTest(unittest.TestCase):
+    def test_count_before_filters_without_credit_for_stale_or_unevaluable_bars(self):
+        from scripts.market_sessions import UNKNOWN_VOLUME_DATES
+
+        frames = {"unmatched": frame(FALLING, volume=10), "stale": frame(RISING, end="2026-10-19"),
+                  "short": frame(FLAT[:20]), "unknownVolume": frame(RISING),
+                  "notRequested": frame(RISING)}
+        frames["unknownVolume"].attrs[UNKNOWN_VOLUME_DATES] = (END,)
+        tickers = ["unmatched", "unmatched", "stale", "short", "unknownVolume", "missing"]
+        self.assertEqual(market_scan.scan_candidate_dates(tickers, frames, latent_rules=True),
+                         (5, {END: 1, "2026-10-19": 1}))
+        # US scan needs only MA20 and has no volume selection rule.
+        self.assertEqual(market_scan.scan_candidate_dates(tickers, frames),
+                         (5, {END: 3, "2026-10-19": 1}))
+
+
 class WiringTest(unittest.TestCase):
     """tw_all 的 RS 百分位來源：由 main() 呼叫順序與 build_report_universe 的 lookup 實際算出。"""
 
     def test_main_builds_metrics_before_scanning_tw_all(self):
         source = inspect.getsource(main.main)
         universe_call = source.index("build_report_universe(")
-        tw_scan = source.index("_market_scan_report(")
+        tw_scan = source.index("_market_scan_report(", universe_call)
         self.assertLess(universe_call, tw_scan)
         self.assertEqual(source.count("build_report_universe("), 1)
-        self.assertEqual(source.count("_market_scan_report("), 1)
+        self.assertEqual(source.count("_market_scan_report("), 2)
         tw_call = source[tw_scan:source.index(")\n\n", tw_scan)]
         for needle in ("tw_tickers", "tw_frames", "TW_MIN_VOLUME", "latent_rules=True", "rs_rank_of=report_rs_rank_of("):
             self.assertIn(needle, tw_call)
         self.assertIn("metrics_lookup", tw_call)
-        # 美股清單維持原呼叫（沒有任何選項），台股不再走 scan_market
-        self.assertIn("us_all = scan_market(\n        us_tickers\n    )", source)
+        # 美股清單仍使用原本無篩選選項，且兩市場都只收集一次。
+        self.assertIn("us_all = _market_scan_report(us_tickers, us_frames)", source)
+        self.assertEqual(source.count("= collect_market_frames("), 2)
         self.assertNotIn("scan_market(\n        tw_tickers", source)
         # 下載（collect_market_frames）早於篩選；universe 與 lookup 只建一次後沿用到報告 JSON
         self.assertLess(source.index("collect_market_frames("), universe_call)

@@ -1,6 +1,7 @@
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
   BellRing,
@@ -34,14 +35,12 @@ import {
   Star,
 } from 'lucide-react';
 import { useChartHistoryLoad } from '../market-data/useChartHistoryLoad';
-import { getChartStore, initializeChartStore } from './chartStore';
+import { createChartRuntime, useChartWorkspaceState, type ProviderId } from './chartRuntime';
+import { initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
-import { cloudSyncState, type CloudSyncState } from '../cloud/startDrawingSync';
+import type { CloudSyncState } from '../cloud/startDrawingSync';
 import { ChartEngine } from '../chart/ChartEngine';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
-import { DemoProvider } from '../market-data/DemoProvider';
-import { YahooProvider } from '../market-data/YahooProvider';
-import { SnapshotProvider } from '../market-data/SnapshotProvider';
 import {
   type Quote,
   type BarResult,
@@ -75,7 +74,6 @@ import { WorkspaceSettings } from '../ui/WorkspaceSettings';
 import { BacktestPanel } from '../ui/BacktestPanel';
 import { AlertPanel } from '../ui/AlertPanel';
 import { PanelBoundary } from '../ui/PanelBoundary';
-import { CachedMarketDataProvider } from '../market-data/CachedMarketDataProvider';
 import { closedBars } from '../market-data/MarketDataProvider';
 import { evaluateAlerts } from '../alerts/AlertEngine';
 import type { StrategyResult } from '../strategy';
@@ -104,7 +102,7 @@ import {
   resolveSymbolInput,
   type SymbolCatalogEntry,
 } from '../market-data/SymbolCatalog';
-import { marketProvider, getPeFigures, type PeFigures } from './dataSources';
+import { getPeFigures, type PeFigures } from './dataSources';
 import { sitePreferences, upDownColors } from './sitePreferences';
 import { displayTicker, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
 import type { ChartRequest } from './chartRequest';
@@ -121,9 +119,6 @@ import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
-const DailyForeignFlow = lazy(() => import('../ui/DailyForeignFlow'));
-const StockResearch = lazy(() => import('../ui/research/StockResearch'));
-const RelativeStrengthPanel = lazy(() => import('../ui/RelativeStrengthPanel').then(module => ({ default: module.RelativeStrengthPanel })));
 type DockTab = 'watchlist' | Panel;
 const panelNames: Record<DockTab, string> = {
   watchlist: '圖表收藏',
@@ -155,19 +150,8 @@ const cloudTitles: Record<CloudSyncState, string | undefined> = {
   error: '雲端同步失敗，畫線已存在這台裝置，稍後會自動重試',
   expired: 'LINE 登入已過期，畫線已存在這台裝置；從 LINE 重新開啟即可同步',
 };
-const mobileMedia = window.matchMedia('(max-width:1099px)');
-const subscribeMobile = (cb: () => void) => {
-  mobileMedia.addEventListener('change', cb);
-  return () => mobileMedia.removeEventListener('change', cb);
-};
-const providers = {
-  // Already IndexedDB-cached by createScreenerMarketProvider.
-  market: marketProvider(),
-  demo: new CachedMarketDataProvider(new DemoProvider()),
-  snapshot: new CachedMarketDataProvider(new SnapshotProvider()),
-  yahoo: STATIC_HOSTING ? new YahooProvider() : new CachedMarketDataProvider(new YahooProvider()),
-};
-type ProviderId = keyof typeof providers;
+const chartRuntime = createChartRuntime();
+const { providers } = chartRuntime;
 const providerLabels: Record<ProviderId, string> = {
   market: '市場行情（延遲）',
   snapshot: '延遲快照',
@@ -226,15 +210,7 @@ export function App({
   onManageLists,
   onBack,
 }: ChartWorkspaceProps = {}) {
-  const store = getChartStore();
-  const mobile = useSyncExternalStore(subscribeMobile, () => mobileMedia.matches);
-  const preferences = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get);
-  const cloud = useSyncExternalStore(cloudSyncState.subscribe, cloudSyncState.get);
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot),
-    symbol = state.app.activeSymbol,
-    s = store.symbol(symbol),
-    tf = s.preferences.timeframe;
-  const providerId = state.app.provider as ProviderId;
+  const { store, mobile, preferences, cloud, state, symbol, s, tf, providerId } = useChartWorkspaceState(chartRuntime);
   const chartContext = `${symbol}:${tf}:${providerId}`;
   const parameters = useStockParameters(state.ready && providerId !== 'demo' && !symbol.startsWith('^'));
   const savedListStore = watchlistStore();
@@ -1271,6 +1247,7 @@ export function App({
         : peFigures?.peTtmMissing && !ttm ? '暫無 EPS 資料' : peFigures?.reason ?? '暫無資料'}`;
   const ticker = asset?.ticker ?? symbol;
   const compactTicker = ticker.startsWith(displayTicker(symbol)) ? displayTicker(symbol) : ticker;
+  const showMarketLogin = loginRequired && !dataError;
   const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
   const compactQuoteState = headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
@@ -1681,7 +1658,7 @@ export function App({
         </div>
       </div>
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
-        <main className="main-workspace">
+        <div className="main-workspace">
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
           {result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
@@ -1693,10 +1670,11 @@ export function App({
                   <div className="chart-heading">
                     <b>{displayTicker(symbol)}</b>
                     <span>· {tf} · {marketLabel}</span>
-                    {dataStateBadge}
+                    {!showMarketLogin && dataStateBadge}
                   </div>
                 )}
-                <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" />
+                {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
+                <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
                   {/* First, so the narrow mobile legend row shows it without scrolling. */}
                   {unverifiedChartVolume && (
@@ -1786,7 +1764,7 @@ export function App({
                   載入圖表…
                 </div>
               )}
-              {loginRequired && !dataError && (
+              {showMarketLogin && (
                 <div className="chart-loading error market-login-overlay">
                   <MarketLoginPrompt timeframe={tf} />
                   {!['1D', '1W', '1M'].includes(tf) && <button className="ghost-button" type="button"
@@ -1825,7 +1803,7 @@ export function App({
             </div>
           </div>
           {!mobile && chartStatus(true)}
-        </main>
+        </div>
         {right && !mobile && (
           <aside className="details-panel" aria-label={panelNames[rightTab]}>
             <div className="panel-heading">

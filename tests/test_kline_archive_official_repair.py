@@ -106,6 +106,17 @@ class OfficialParsingTest(unittest.TestCase):
             cached=official.OfficialClient(folder,True)
             cached.get('twse',DAY)
             self.assertEqual(cached.records[f'twse-{DAY}']['url'],record['url'])
+            recorded = client.collection_times[f'twse-{DAY}']
+            recorded_dt = datetime.fromisoformat(recorded)
+            self.assertIsNotNone(recorded_dt.utcoffset())
+            self.assertEqual(cached.collection_times[f'twse-{DAY}'], recorded)
+            metadata = Path(folder) / f'twse-{DAY}.source.json'
+            old = json.loads(metadata.read_text())
+            del old['fetchedAt']
+            metadata.write_text(json.dumps(old))
+            legacy = official.OfficialClient(folder, True)
+            legacy.get('twse', DAY)
+            self.assertNotIn(f'twse-{DAY}', legacy.collection_times)
         with tempfile.TemporaryDirectory() as folder, patch('requests.get',return_value=Response(429,b'')):
             with self.assertRaisesRegex(ValueError,'HTTP 429'):
                 official.OfficialClient(folder).get('twse',DAY)
