@@ -68,6 +68,9 @@ test('without native share the canonical URL is copied and confirmed', async ({ 
   await expect.poll(() => page.evaluate(() => (window as Window & { __copied?: string }).__copied))
     .toBe(new URL(expectedPath, page.url()).href);
   await expect(page.locator('.notice[role="status"]')).toContainText('已複製個股連結');
+  await page.getByTestId('stock-tab-research').click();
+  await page.getByTestId('stock-tab-chart').click();
+  await expect(page.locator('.notice[role="status"]')).toContainText('已複製個股連結');
 });
 
 test('closing the native share sheet is not an error', async ({ page }) => {

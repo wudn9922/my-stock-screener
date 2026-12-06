@@ -1,3 +1,4 @@
+import { isIndexSymbol } from '../market-data/MarketProfile';
 import { researchComparison, type ResearchComparison } from './stockResearchRoute';
 import { MARKET_KEYS, type MarketKey } from '../report/schema';
 import { validMexcPair, type MexcMarket } from '../holdings/mexcPair';
@@ -41,6 +42,12 @@ export type Route =
 export const DEFAULT_MARKET: MarketKey = 'tw';
 const GROUP_KEY = /^[A-Za-z0-9_.:-]{1,80}$/;
 const THEME_KEY = /^[a-z0-9-]{1,40}$/;
+/** Changing charts keeps the stock subview, not another symbol's comparison. Indices have no stock subviews. */
+export function chartRouteForSymbol(route: Extract<Route, { page: 'chart' }>, symbol: string, tf = route.tf): Extract<Route, { page: 'chart' }> {
+  if (symbol === route.symbol) return { ...route, tf };
+  return { page: 'chart', symbol, tf, ...(route.view && !isIndexSymbol(symbol) ? { view: route.view } : {}) };
+}
+
 /** Screener filter conditions (pages/screenerFilters.ts encoding). */
 const FILTER_PARAM = /^[A-Za-z0-9:.,;_~-]{1,2000}$/;
 const MAX_SYMBOL = 32;
@@ -191,10 +198,11 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
       ? { page, market, pair } : { page };
   } else if (page === 'chart') {
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
-    const rawView = params.get('view');
-    const view = symbol && !symbol.startsWith('^') && (rawView === 'volume' || rawView === 'research') ? rawView : undefined;
+    const rawView = params.get('view')?.trim().toLowerCase();
+    const rawSessions = params.get('sessions') ?? '';
+    const view = symbol && !isIndexSymbol(symbol) && (rawView === 'volume' || rawView === 'research') ? rawView : undefined;
     route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(view ? { view } : {}),
-      ...(view === 'research' ? researchComparison(symbol, params.get('benchmark'), Number(params.get('sessions'))) : {}) };
+      ...(view === 'research' ? researchComparison(symbol, params.get('benchmark'), /^\d+$/.test(rawSessions) ? Number(rawSessions) : undefined) : {}) };
   } else if (page === 'world') {
     // US rates (including the old `view=rates`) remains the default `{ page: 'world' }`.
     const view = resolved?.page === 'world' && resolved.view ? resolved.view : params.get('view')?.trim().toLowerCase();
@@ -236,7 +244,7 @@ export function serializeRoute(route: Route): string {
   if (route.page === 'chart') {
     if (route.symbol) params.set('symbol', route.symbol);
     if (route.tf) params.set('tf', route.tf);
-    if (route.view && route.symbol && !route.symbol.startsWith('^')) {
+    if (route.view && route.symbol && !isIndexSymbol(route.symbol)) {
       params.set('view', route.view);
       if (route.view === 'research') {
         const { benchmark, sessions } = researchComparison(route.symbol, route.benchmark, route.sessions);

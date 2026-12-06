@@ -314,7 +314,7 @@ export function App({
   const [symbolTimeframes, setSymbolTimeframes] = useState<{ key: string; values: readonly Timeframe[] } | null>(null);
   const market = getMarketProfile(symbol);
   const asset = worldAssetFor(symbol);
-  const isIndex = symbol.startsWith('^');
+  const isIndex = isIndexSymbol(symbol);
   const maReturnKey = `${symbol}:${tf}:${providerId}`;
   const [maReturnContexts, setMaReturnContexts] = useState<ReadonlySet<string>>(() => new Set());
   const showMaReturnControl = !isIndexSymbol(symbol) && !asset;

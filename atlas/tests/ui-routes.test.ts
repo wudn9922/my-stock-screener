@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRoute, sameRoute, serializeRoute, unwrapLiffState } from '../src/app/routes';
+import { chartRouteForSymbol, parseRoute, sameRoute, serializeRoute, unwrapLiffState } from '../src/app/routes';
 
 const route = (search: string, fallback: Parameters<typeof parseRoute>[1] = 'markets') => parseRoute(search, fallback).route;
 
@@ -31,6 +31,23 @@ describe('site routes', () => {
     expect(route('?page=chart&symbol=NVDA&view=other&sessions=252')).toEqual({ page: 'chart', symbol: 'NVDA' });
     expect(route('?page=chart&symbol=NVDA&view=volume&benchmark=^IXIC')).toEqual({ page: 'chart', symbol: 'NVDA', view: 'volume' });
     expect(route('?page=chart&symbol=^TWII&view=research')).toEqual({ page: 'chart', symbol: '^TWII' });
+  });
+
+  it('normalizes stock subview names but only accepts decimal digits for research sessions', () => {
+    const url = '?page=chart&symbol=NVDA&view=%20ReSeArCh%20&sessions=';
+    expect(route(url + '126')).toMatchObject({ view: 'research', sessions: 126 });
+    for (const invalid of ['0x15', '2.1e1', '21.0', '%2B21', '%2021', '21x'])
+      expect(route(url + invalid)).toEqual({ page: 'chart', symbol: 'NVDA', view: 'research' });
+  });
+
+  it('drops comparison only on symbol changes and stock subviews on both kinds of indices', () => {
+    const current = { page: 'chart', symbol: 'NVDA', tf: '1W', view: 'research', benchmark: '^IXIC', sessions: 21 } as const;
+    expect(chartRouteForSymbol(current, 'NVDA', '1D')).toEqual({ ...current, tf: '1D' });
+    expect(chartRouteForSymbol(current, 'AAPL')).toEqual({ page: 'chart', symbol: 'AAPL', tf: '1W', view: 'research' });
+    for (const symbol of ['^GSPC', '000001.SS']) {
+      expect(chartRouteForSymbol(current, symbol)).toEqual({ page: 'chart', symbol, tf: '1W' });
+      expect(route(serializeRoute({ ...current, symbol }))).toEqual({ page: 'chart', symbol, tf: '1W' });
+    }
   });
 
   it('opens a 我的 sub-view from the view parameter and drops unknown ones', () => {

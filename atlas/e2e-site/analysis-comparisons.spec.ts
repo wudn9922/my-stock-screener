@@ -1,3 +1,6 @@
+import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
+import { settleLayout } from './layout';
+import { searchSymbol } from '../e2e/site-helpers';
 import { readFileSync } from "node:fs";
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
@@ -37,7 +40,8 @@ test("relative strength compares shared dates, switches benchmark/period and pre
 }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
-  await page.goto("./?page=chart&symbol=2330.TW&tf=1D");
+  await page.goto("./?page=markets&market=tw");
+  await searchSymbol(page, "2330.TW");
   await expect(page.getByTestId("ohlc-header")).toContainText("O ");
   await page.getByTestId("chart").evaluate((node) => {
     (window as unknown as { originalChart: Element }).originalChart = node;
@@ -86,14 +90,52 @@ test("relative strength compares shared dates, switches benchmark/period and pre
     await expect(panel.getByTestId("relative-strength-result")).toContainText("^TWOII");
     await expect(panel).toContainText("21 個共同交易日");
   };
-  await page.goBack();
+  await page.getByTestId("stock-tab-research").click();
   await researchRestored();
+  await page.goBack();
+  await expect(page).toHaveURL(/page=markets&market=tw/);
+  await expect(page.getByRole("tablist", { name: "市場", exact: true })).toBeVisible();
   await page.goForward();
-  await expect(page.getByTestId("stock-tab-chart")).toHaveAttribute("aria-current", "page");
+  await expect(page).toHaveURL(shared);
+  await researchRestored();
   await page.goto(shared);
   await researchRestored();
   await page.reload();
   await researchRestored();
+  // A shared URL has no preceding dropdown change. Hiding it must not reset/fetch the default benchmark.
+  await page.getByTestId("stock-tab-chart").click();
+  const hiddenPanel = page.locator('section[aria-label="個股與大盤強弱比較"]');
+  await expect(hiddenPanel).toBeHidden();
+  await expect(hiddenPanel.locator('select[aria-label="比較基準"]')).toHaveValue("^TWOII");
+  await expect(hiddenPanel.locator('select[aria-label="相對強弱期間"]')).toHaveValue("21");
+});
+
+test("a half-drawn trend line survives a research round trip on the same stock", async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  await page.goto("./?page=chart&symbol=2330.TW&tf=1D");
+  await expect(page.getByTestId("ohlc-header")).toContainText("O ");
+  await chooseDrawingTool(page, "趨勢線");
+  const anchor = async (x: number, y: number) => {
+    const chart = page.getByTestId("chart");
+    await chart.scrollIntoViewIfNeeded();
+    await settleLayout(page);
+    const box = (await chart.boundingBox())!;
+    const px = box.x + box.width * x, py = box.y + box.height * y;
+    await page.mouse.move(px, py);
+    await page.mouse.down();
+    await page.mouse.move(px + 8, py + 5, { steps: 6 });
+    await page.mouse.up();
+  };
+  const selection = page.getByRole("toolbar", { name: "所選畫線操作" });
+  await anchor(.32, .42);
+  await expect(selection).toBeHidden();
+  await page.getByTestId("stock-tab-research").click();
+  await expect(page.getByTestId("stock-tab-research")).toHaveAttribute("aria-current", "page");
+  await page.getByTestId("stock-tab-chart").click();
+  await anchor(.66, .60);
+  // If the first anchor was cancelled on tab change this gesture would only start a new line.
+  await expect(selection).toBeVisible();
 });
 
 test("historical screener uses the same condition for entries, retained and exits", async ({

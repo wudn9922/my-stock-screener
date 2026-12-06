@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getDailyBarResult } from "../app/dataSources";
 import type { BarResult } from "../market-data/MarketDataProvider";
 import { getMarketProfile } from "../market-data/MarketProfile";
@@ -18,7 +18,11 @@ export function RelativeStrengthPanel({ symbol, options, onChange }: {
   const [local, setLocal] = useState<ResearchComparison>({});
   const choices = researchBenchmarks(symbol);
   // Keep the mounted, hidden panel's choices when switching tabs.
-  const selected = options ?? local;
+  const lastOptions = useRef<ResearchComparison | undefined>(undefined);
+  useEffect(() => {
+    if (options !== undefined) lastOptions.current = { benchmark: options.benchmark, sessions: options.sessions };
+  }, [options]);
+  const selected = options ?? lastOptions.current ?? local;
   const { benchmark = choices[0][0], sessions = 63 } = researchComparison(symbol, selected.benchmark, selected.sessions);
   const select = (choice: ResearchComparison) => {
     setLocal(choice);

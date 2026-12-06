@@ -4,7 +4,7 @@ import { takeConsoleListScroll } from './consoleListScroll';
 import { Plus, Search, Settings, X } from 'lucide-react';
 import { DEFAULT_PAGE, NAV, pageTitleOf } from './siteNavigation';
 import { useRoute } from './useRoute';
-import type { Page, Route } from './routes';
+import { chartRouteForSymbol, type Page, type Route } from './routes';
 import { SCREENER_HOSTING } from './HostingMode';
 import { useReport } from '../report/useReport';
 import type { Report } from '../report/schema';
@@ -91,14 +91,15 @@ export function Site() {
   const preferences = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get);
   // The kept chart workspace must see the request in the same render that reactivates it.
   // Otherwise it can write the previous stock to the URL before the new request is applied.
+  const chartSymbol = route.page === 'chart' ? route.symbol : undefined;
+  const chartTimeframe = route.page === 'chart' ? route.tf : undefined;
   const chartRequest = useMemo<ChartRequest | null>(
-    () => route.page === 'chart' && route.symbol
-      ? { id: navId, symbol: route.symbol, timeframe: route.tf, source: navSource }
-      : null,
-    [navId, navSource, route],
+    () => chartSymbol ? { id: navId, symbol: chartSymbol, timeframe: chartTimeframe, source: navSource } : null,
+    [navId, navSource, chartSymbol, chartTimeframe],
   );
   const stockView = route.page === 'chart' ? route.view ?? 'chart' : 'chart';
   const comparisonMemory = useRef<{ symbol?: string; options: ResearchComparison } | null>(null);
+  if (route.page === 'chart' && comparisonMemory.current?.symbol !== route.symbol) comparisonMemory.current = null;
   if (route.page === 'chart' && route.view === 'research')
     comparisonMemory.current = { symbol: route.symbol, options: researchComparison(route.symbol, route.benchmark, route.sessions) };
   const chartVisited = useRef(route.page === 'chart');
@@ -206,7 +207,7 @@ export function Site() {
   }, [route]);
   const onChartState = useCallback(
     (symbol: string, tf: Timeframe) => {
-      if (route.page === 'chart') syncRoute({ ...route, symbol, tf }, navId);
+      if (route.page === 'chart') syncRoute(chartRouteForSymbol(route, symbol, tf), navId);
     },
     [navId, route, syncRoute],
   );
@@ -220,8 +221,8 @@ export function Site() {
     const { symbol, tf } = route;
     const options = view === 'research' && comparisonMemory.current?.symbol === symbol ? comparisonMemory.current?.options : {};
     const next = { page: 'chart' as const, symbol, tf, ...(view !== 'chart' ? { view } : {}), ...options };
-    // List navigation has always used a single chart entry so Back takes the trader to the original list.
-    if (route.page === 'chart' && (chartList || (route.view !== 'research' && view !== 'research'))) syncRoute(next, navId);
+    // A chart's subviews share one history entry and one chart navigation request.
+    if (route.page === 'chart') syncRoute(next, navId);
     else navigateStock(next);
   };
   const changeComparison = (options: ResearchComparison) => {
@@ -235,7 +236,7 @@ export function Site() {
     if (route.page === 'financials')
       navigate({ ...route, symbol: item.symbol }, { replace: true, state });
     else if (route.page === 'chart')
-      navigate({ page: 'chart', symbol: item.symbol, tf: route.tf, view: route.view }, { replace: true, state });
+      navigate(chartRouteForSymbol(route, item.symbol), { replace: true, state });
   }, [navigate, route]);
   // `[` / `]` step through the list, except while typing.
   useEffect(() => {
