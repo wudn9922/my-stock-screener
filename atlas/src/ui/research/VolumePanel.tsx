@@ -38,7 +38,7 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
     [quiet, setQuiet] = useState(0.5);
   const abnormalState =
     data.latest.rvol === null
-      ? "有效歷史不足"
+      ? (data.latest.valid ? "有效歷史不足" : "當日無可用價量")
       : data.latest.rvol >= abnormal
         ? "異常放量"
         : data.latest.rvol <= quiet
@@ -66,7 +66,13 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
         <dl className="research-stats">
           <Stat
             label="異常量 RVOL20"
-            value={`${num(data.latest.rvol)} · ${abnormalState}`}
+            value={<>
+              {num(data.latest.rvol)} · {abnormalState}<br />
+              <small>日 K 資料日 <time dateTime={data.latest.date}>{data.latest.date}</time>
+                {data.status === "stale" && "（沿用快照）"}
+                {(data.status === "error" || data.status === "unavailable") && "（來源不可用）"}
+              </small>
+            </>}
           />
         </dl>
         <div className="research-controls">
