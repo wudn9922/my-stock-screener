@@ -19,6 +19,11 @@ from scripts.output_guard import finite, require, retain_count, unique_keys
 # Atlas 報告 JSON：docs/report/latest.json 與 docs/report/series/*.json
 # =========================================================================
 
+# Daily all-market scans cover thousands of TW listings and the S&P 500.
+# A ticker-directory failure explicitly falls back to just 5 TW / 3 US stocks;
+# do not bless those fallbacks as complete even on a cold/legacy first run.
+MIN_SCAN_CANDIDATES = 20
+
 # LINE 訊息的「亞洲市場」在 JSON 拆成日本、韓國
 REPORT_MARKETS = [
     {
@@ -997,7 +1002,8 @@ def build_report_payload(
     extra_index_configs=None,
     analyze=analyze_index_for_report,
     metrics_lookup=None,
-    unmatched_by_group=None
+    unmatched_by_group=None,
+    scan_candidates=None
 ):
     generated_at = generated_at or (
         datetime.now(timezone.utc)
@@ -1014,7 +1020,7 @@ def build_report_payload(
         analyze=analyze
     )
 
-    return {
+    payload = {
         "version": REPORT_JSON_VERSION,
         "generatedAt": generated_at,
         "reportDate": report_date,
@@ -1036,6 +1042,16 @@ def build_report_payload(
             data_dict.get("sectors")
         )
     }
+    if scan_candidates is not None:
+        payload["scanCoverage"] = {}
+        for market, symbol in (("TW", "^TWII"), ("US", "^GSPC")):
+            requested, dates = scan_candidates[market]
+            index_day = next((i.get("asOf") for m in markets if m["key"] == market.lower()
+                              for i in m["indices"] if i["symbol"] == symbol), None)
+            payload["scanCoverage"][market] = {
+                "asOf": index_day, "requested": requested, "evaluable": dates.get(index_day, 0)
+            }
+    return payload
 
 
 def _json_default(value):
@@ -1115,12 +1131,49 @@ def validate_report(payload, previous):
                                       and finite(item.get("close")))
         return {market: len(symbols) for market, symbols in stocks.items()}
 
+    def coverage(doc, markets, market, context):
+        coverage_map = doc["scanCoverage"]
+        entry = coverage_map.get(market) if isinstance(coverage_map, dict) else None
+        require(isinstance(entry, dict), context, "missing market coverage")
+        n, usable, session = (entry.get(k) for k in ("requested", "evaluable", "asOf"))
+        require(type(n) is int and type(usable) is int and 0 <= usable <= n, context, "invalid candidate counts")
+        anchor = "^TWII" if market == "TW" else "^GSPC"
+        anchor_day = next((i.get("asOf") for i in markets.get(market.lower(), {}).get("indices", [])
+                           if i.get("symbol") == anchor), None)
+        require(valid_day(session) and session == anchor_day and session <= doc["reportDate"],
+                context, "invalid candidate session or anchor date")
+        return n, usable, session
+
     counts = group_counts(payload)
     prior_counts = group_counts(prior) if previous is not None else {}
     for market, count in counts.items():
         before = prior_counts.get(market, 0)
+        context = f"{label} {market} scan coverage"
+        if "scanCoverage" not in payload:
+            # Legacy snapshots have no upstream evidence. Never silently downgrade
+            # a published coverage-aware snapshot to a weaker gate.
+            require("scanCoverage" not in prior, context, "candidate coverage missing")
+            if before >= 20:
+                retain_count(count, before, f"{label} {market} groups", min_share=.85)
+            continue
+
+        requested, evaluable, session = coverage(payload, current_markets, market, context)
+        require(requested >= MIN_SCAN_CANDIDATES, context,
+                f"only {requested} requested candidates (minimum {MIN_SCAN_CANDIDATES})")
+        retain_count(evaluable, requested, context, min_share=.85)
+        if "scanCoverage" in prior:
+            _, prior_evaluable, prior_session = coverage(prior, prior_markets, market, context)
+            require(session >= prior_session, context, "candidate session regressed")
+            retain_count(evaluable, prior_evaluable, context, min_share=.85)
+        elif before >= 20:
+            # First upgrade: previous scan matches are a provable lower bound on
+            # candidate coverage. Custom/fixed members need not be scan candidates.
+            scan_key = market.lower() + "_all"
+            legacy_matches = {item["symbol"] for g in prior["groups"] if g["key"] == scan_key
+                              for item in g["items"] if isinstance(item.get("symbol"), str) and finite(item.get("close"))}
+            retain_count(evaluable, len(legacy_matches), context, min_share=.85)
         if before >= 20:
-            retain_count(count, before, f"{label} {market} groups", min_share=.85)
+            require(count >= 1, f"{label} {market} groups", "no usable group output")
 
     def world_count(doc):
         return len({i["symbol"] for i in rows(doc, "worldIndices", label)

@@ -411,3 +411,38 @@ test('closing a pending screenshot keeps a late 404 out of the next viewer', asy
   await expect(goodViewer).toHaveCount(0);
   await expect(card.getByText('有內容的新聞正文', { exact: true })).toBeVisible();
 });
+
+test('market tabs follow keyboard focus, change the active panel and leave one tab stop', async ({ page }) => {
+  await mockSite(page);
+  await page.goto('./?page=markets&market=tw');
+  const tabs = page.getByRole('tablist', { name: '市場' });
+  const active = tabs.getByRole('tab', { selected: true });
+
+  async function expectMarket(name: string, market: string) {
+    await expect(active).toHaveAccessibleName(name);
+    await expect(active).toBeFocused();
+    await expect(tabs.locator('[role="tab"][tabindex="0"]')).toHaveCount(1);
+    await expect(active).toHaveAttribute('tabindex', '0');
+    await expect(page.getByRole('tabpanel', { name })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`[?&]market=${market}(?:&|$)`));
+  }
+
+  await active.focus();
+  await page.keyboard.press('ArrowRight');
+  await expectMarket('日本', 'jp');
+  await page.keyboard.press('ArrowLeft');
+  await expectMarket('台灣', 'tw');
+  await page.keyboard.press('ArrowLeft');
+  await expectMarket('美國', 'us');
+  await page.keyboard.press('ArrowRight');
+  await expectMarket('台灣', 'tw');
+  await page.keyboard.press('End');
+  await expectMarket('美國', 'us');
+  await page.keyboard.press('Home');
+  await expectMarket('台灣', 'tw');
+  await page.keyboard.press('Tab');
+  await expect(tabs.locator(':focus')).toHaveCount(0);
+  await tabs.getByRole('tab', { name: '韓國' }).click();
+  await expect(page.getByRole('tabpanel', { name: '韓國' })).toBeVisible();
+  await expect(page).toHaveURL(/market=kr/);
+});
