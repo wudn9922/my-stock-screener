@@ -148,11 +148,14 @@ export function Site() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const settingsDialog = useRef<HTMLDialogElement>(null);
+  const settingsCloseButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!settingsOpen || !settingsDialog.current) return;
     const dialog = settingsDialog.current;
     const opener = settingsButton.current;
     dialog.showModal();
+    // Native initial focus differs between browsers; enter at the close button.
+    settingsCloseButton.current?.focus({ preventScroll: true });
     return () => {
       dialog.close();
       // WebKit doesn't always focus a button on click; restore the actual opener.
@@ -550,7 +553,7 @@ export function Site() {
           <div className="site-dialog site-pwa-dialog">
             <div className="dialog-head">
               <b>顯示設定</b>
-              <button type="button" className="icon-button" aria-label="關閉" onClick={() => setSettingsOpen(false)}>
+              <button ref={settingsCloseButton} type="button" className="icon-button" aria-label="關閉" onClick={() => setSettingsOpen(false)}>
                 <X size={18} />
               </button>
             </div>
