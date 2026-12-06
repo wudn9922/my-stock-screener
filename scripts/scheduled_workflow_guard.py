@@ -12,9 +12,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
-    from .workflow_cadence import SCHEDULES, parse_cron
+    from .workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
 else:
-    from workflow_cadence import SCHEDULES, parse_cron
+    from workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
 
 UTC = timezone.utc
 RECEIPT = "Scheduled delivery receipt"
@@ -176,13 +176,16 @@ FUNDAMENTALS_BACKUP_CRON = "37 19 * * *"
 FUNDAMENTALS_LATE_DISPATCH = time(20, 23)
 
 
-def clock_for(workflow):
+def clock_for(workflow, *, external=False):
     if workflow == "schedule.yml":
         return DAILY
     if workflow == "ma-recommendations.yml":
         # The 2nd and 3rd are primary/fallback for one monthly shard.
         return CronClock(("0 0 1 * *",))
-    return CronClock(SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ()))
+    crons = SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
+    if external and workflow == "research-data.yml":
+        crons = tuple(cron for cron in crons if cron != RESEARCH_BTC_ONLY_CRON)
+    return CronClock(crons)
 
 
 def cron_for_slot(workflow, slot):
@@ -290,7 +293,7 @@ def main():
     else:
         try:
             fetch = github_request(os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN"))
-            clock = clock_for(args.workflow)
+            clock = clock_for(args.workflow, external=args.delivery)
             event_schedule = None
             if event_name == "schedule" and os.environ.get("GITHUB_EVENT_PATH"):
                 with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
