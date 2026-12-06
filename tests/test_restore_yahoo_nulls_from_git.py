@@ -1,12 +1,10 @@
 """Offline regression tests for the one-time pre-refresh Yahoo null restoration."""
 import os
-import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import restore_yahoo_nulls_from_git as restore  # noqa: E402
 

@@ -1,13 +1,12 @@
 """Offline Yahoo chart contract, based on FCHL's verified Nasdaq reverse split."""
 from datetime import datetime, timezone
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_universe_full as bu
 import kline_archive as archive
