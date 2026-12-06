@@ -17,7 +17,7 @@ Splits / par-value changes: TaiwanStockParValueChange refuses data_id, so both d
 market when any twSplits block is due. A failed or empty par answer skips every twSplits block this run (nothing is
 marked checked); a failed or empty split answer falls back to one TaiwanStockSplitPrice request per due stock.
 
-  python atlas/scripts/build_stock_dividends_tw_finmind.py --budget 1200        resumable, oldest check first
+  python atlas/scripts/build_stock_dividends_tw_finmind.py --budget 1200        resumable; due refreshes oldest first, then a bounded cash-coverage batch
   Options: --tickers 2330,1773, --limit N requests, --report-dir docs/report. Env: FINMIND_TOKEN (optional).
 Exit codes: 0 (also when paused), 1 when FinMind refused the token.
 """
@@ -35,8 +35,8 @@ from finmind_client import (AuthError, FinMindError, Http, LimitReached, RateLim
 
 START_DATE = "2010-01-01"
 RECHECK_DAYS = 30
-# Also cap the supplement by the run's time/rate budget. The 900s routine run can
-# use at most 71/142 extra slots; the existing 4,800s manual run can use more.
+# Also cap the supplement by the requests left after routine work in the run's
+# time/rate budget; the 4,800s manual run has room for more than the 900s routine run.
 MAX_CASH_BACKFILL_PER_RUN = 750
 # An all-market capital reduction answer must span at least this many distinct days to count as the whole history
 MIN_ALL_DATES = 5
@@ -50,7 +50,11 @@ def routine_due(stored, today):
 def due(document, today, name="stockDividends"):
     """Missing or stale block, or stock dividends without a known cash-event list."""
     stored = document.get(name)
-    return routine_due(stored, today) or (name == "stockDividends" and not isinstance(stored.get("cashEvents"), list))
+    if routine_due(stored, today):
+        return True
+    # An answer without the cash columns marks cashChecked; wait for the routine refresh.
+    return (name == "stockDividends" and not isinstance(stored.get("cashEvents"), list)
+            and div.day_of(stored.get("cashChecked")) is None)
 
 
 def apply_block(path, document, name, new, source):
@@ -58,7 +62,7 @@ def apply_block(path, document, name, new, source):
     old = document.get(name)
     if name == "stockDividends" and isinstance(old, dict) and "cashEvents" in old and "cashEvents" not in new:
         new = {**new, "cashEvents": old["cashEvents"]}
-    if isinstance(old, dict) and old.get("events") == new["events"] and old.get("source") == source and old.get("checked") == new["checked"] and old.get("cashEvents") == new.get("cashEvents"):
+    if isinstance(old, dict) and old.get("events") == new["events"] and old.get("source") == source and old.get("checked") == new["checked"] and old.get("cashEvents") == new.get("cashEvents") and old.get("cashChecked") == new.get("cashChecked"):
         return "unchanged", document
     document = dict(document)
     document[name] = new
@@ -134,7 +138,11 @@ def run(args, http=None, sleep=time.sleep, clock=time.monotonic, log=print, toda
             reduction_work.append((str(stored.get("checked")) if isinstance(stored, dict) else "", code, path))
     work.sort(key=lambda item: (item[0], item[1], item[2]))
     cash_backfill_work.sort()
-    cash_slots = min(MAX_CASH_BACKFILL_PER_RUN, int(max(0, args.budget) / interval))
+    # Requests routine work spends first: per-stock dividends, one all-market reduction
+    # answer, and the par + split all-market answers.
+    planned = (sum(item[2] == "stockDividends" for item in work) + bool(reduction_work)
+               + 2 * any(item[2] == "twSplits" for item in work))
+    cash_slots = min(MAX_CASH_BACKFILL_PER_RUN, max(0, int(max(0, args.budget) / interval) - planned))
     cash_batch = cash_backfill_work[:cash_slots]
     work.extend(cash_batch)
     reduction_work.sort(key=lambda item: (item[0], item[1]))
@@ -221,11 +229,21 @@ def run(args, http=None, sleep=time.sleep, clock=time.monotonic, log=print, toda
             if len(answers) < len(datasets):
                 continue
             if name == "stockDividends":
-                block = div.block(div.parse_events(answers[0]), today.isoformat())
+                rows = answers[0]
+                old = (read_json(path) or {}).get(name)
+                if not rows and isinstance(old, dict) and (old.get("events") or old.get("cashEvents")):
+                    # A known distribution history cannot disappear; treat this as a source gap.
+                    log(f"::warning::{code} {div.DATASET}: empty answer for a stock with known events; kept")
+                    continue
+                block = div.block(div.parse_events(rows), today.isoformat())
                 cash_fields = {"CashExDividendTradingDate", "CashEarningsDistribution", "CashStatutorySurplus"}
-                # A successful empty dataset has no distributions. Partial schemas are unknown, not empty.
-                if all(isinstance(row, dict) and cash_fields <= row.keys() for row in answers[0]):
-                    block["cashEvents"] = div.parse_cash_events(answers[0])
+                dicts = [row for row in rows if isinstance(row, dict)]
+                # A successful empty dataset has no distributions. An answer where no row carries
+                # the cash columns is unknown, not empty; one malformed row doesn't discard the rest.
+                if not rows or any(cash_fields <= row.keys() for row in dicts):
+                    block["cashEvents"] = div.parse_cash_events(dicts)
+                else:
+                    block["cashChecked"] = today.isoformat()
                 store(path, name, block, div.SOURCE)
             else:
                 events = splits.parse_events(answers[0], par_rows.get(code.upper(), []), code, log)

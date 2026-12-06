@@ -265,6 +265,34 @@ class WarrantTests(unittest.TestCase):
             self.assertEqual(w.publish_documents(target, current, AS_OF, SESSION), set())
             self.assertEqual(json.loads((target / "00878.TW.json").read_text()), remaining)
 
+    def test_terms_that_left_both_masters_are_retired_before_expiry(self):
+        from scripts.output_guard import OutputRejected
+        def doc(symbol, market, codes, expiry="2027-04-07"):
+            return {"version": 1, "underlying": symbol, "asOf": AS_OF,
+                    "warrants": [{"market": market, "code": c, "expiryDate": expiry} for c in codes]}
+        active = {s: doc(s, market, [f"{i:06d}" for i in range(20)])
+                  for s, market in (("2454.TW", "TWSE"), ("3526.TWO", "TPEx"))}
+        listed = {(d["warrants"][0]["market"], r["code"]) for d in active.values() for r in d["warrants"]}
+        listed.add(("TWSE", "999992"))  # still listed, underlying temporarily unresolved
+        old = {**active, "2330.TW": doc("2330.TW", "TWSE", ["999993"]),  # knocked out
+               "00878.TW": doc("00878.TW", "TWSE", ["999992", "999991"])}  # one listed, one gone
+        with TemporaryDirectory() as temp:
+            target = Path(temp) / "warrants"
+            w.write_documents(target, old)
+            self.assertEqual(w.publish_documents(target, active, AS_OF, SESSION, listed), {"2330.TW"})
+            self.assertEqual(json.loads((target / "00878.TW.json").read_text()), doc("00878.TW", "TWSE", ["999992"]))
+            broken = doc("0056.TW", "TWSE", ["999990"])
+            broken["asOf"] = {**AS_OF, "TWSE": None}
+            (target / "0056.TW.json").write_text(json.dumps(broken))
+            with self.assertRaises(OutputRejected):
+                w.publish_documents(target, active, AS_OF, SESSION, listed)
+            with self.assertRaisesRegex(ValueError, "Invalid previous warrant file"):
+                w.read_previous(target, AS_OF)
+            broken["asOf"], broken["warrants"][0]["expiryDate"] = AS_OF, "2027-13-01"
+            (target / "0056.TW.json").write_text(json.dumps(broken))
+            with self.assertRaises(OutputRejected):
+                w.publish_documents(target, active, AS_OF, SESSION, listed)
+
     def test_unmapped_counts_warrants_not_names(self):
         from dataclasses import replace
         _, listed = w.parse_master([TWSE], "TWSE", SESSION)
