@@ -21,6 +21,9 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from scripts import http_fetch
+
+TPEX_MONTH_MAX_BYTES = 8 * 1024 * 1024
 COLUMNS = ["Open", "High", "Low", "Close", "Volume"]
 
 
@@ -118,9 +121,8 @@ def tpex(start, end, cache):
                 raw_target = cache / f"tpex-{month}-{kind}.json"
                 if raw_target.exists():
                     return json.loads(raw_target.read_text())
-                request = urllib.request.Request(url, headers=TPEX_HTTP_HEADERS)
-                with urllib.request.urlopen(request, timeout=20) as response:
-                    raw = response.read()
+                raw = http_fetch.get_bytes(url, timeout=20, max_bytes=TPEX_MONTH_MAX_BYTES,
+                                           headers=TPEX_HTTP_HEADERS)
                 payload = json.loads(raw.decode("utf-8-sig"))
                 raw_target.write_bytes(raw)
                 return payload
