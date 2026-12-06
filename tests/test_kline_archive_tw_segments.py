@@ -21,6 +21,7 @@ class FixtureSource:
     def __init__(self, rows, *, persists=False, offline=False):
         self.data = defaultdict(dict)
         self.records = {}
+        self.collection_times = {}
         self.requests = []
         self.offline = offline
         for symbol, parts in rows.items():
@@ -43,6 +44,7 @@ class FixtureSource:
         if self.offline:
             raise OSError("Mock transport unavailable")
         self.records[f"{market}-{day}"] = {"url": f"https://www.twse.com.tw/exchangeReport/MI_INDEX?date={day.replace('-', '')}"}
+        self.collection_times[f"{market}-{day}"] = day + "T06:30:00+00:00"
         return self.data[day], {}, False
 
 
@@ -110,6 +112,7 @@ class TransientSegmentsTests(_ArchiveCase):
         def dated(market, day):
             source.requests.append((market, day))
             source.records[f"{market}-{day}"] = {"url": url_candidates(market, day)[0], "sha256": "b" * 64}
+            source.collection_times[f"{market}-{day}"] = day + "T06:30:00+00:00"
             return source.data[day], {}, False
         source.get = dated
         return source
@@ -175,11 +178,35 @@ class TransientSegmentsTests(_ArchiveCase):
         self.start, self.end = date(2025, 1, 2), date(2025, 1, 14)
         _, plans = self.run_case(self.listed_proof(persists=True))
         self.assertEqual(plans[0]["rightAnchor"], "2025-01-13")
+        self.assertEqual(plans[0]["sourceFetchedAt"], "2025-01-13T06:30:00+00:00")
         with self.assertRaisesRegex(ValueError, "precedes market close"):
             repair.apply(self.archive, plans, datetime.fromisoformat("2025-01-13T14:29:59+08:00"))
         self.assertFalse(ki.quarantined_dates("1752.TW", self.archive / ka.LOG))
         repair.apply(self.archive, plans, datetime.fromisoformat("2025-01-13T14:30:00+08:00"))
         self.assertEqual(ki.quarantined_dates("1752.TW", self.archive / ka.LOG), {"2025-01-10"})
+
+    def test_cache_before_cutoff_cannot_authorize_repair_or_quarantine_after_cutoff(self):
+        self.start, self.end = date(2025, 1, 2), date(2025, 1, 14)
+        before = ka.symbol_rows(self.archive, "1752.TW")
+        for persists in (False, True):
+            for stamp in (None, "2025-01-13T14:29:59+08:00"):
+                with self.subTest(persists=persists, stamp=stamp):
+                    source = self.listed_proof(persists=persists)
+                    dated = source.get
+
+                    def cached(market, day, dated=dated, source=source, stamp=stamp):
+                        result = dated(market, day)
+                        if day == "2025-01-13":
+                            source.collection_times[f"{market}-{day}"] = stamp
+                        return result
+
+                    source.get = cached
+                    _, plans = self.run_case(source, write=True)
+                    item = next(item for item in plans if item["symbol"] == "1752.TW")
+                    self.assertEqual(item["status"], "pending")
+                    self.assertEqual(item["reason"], "unverified-official-collection-time")
+                    self.assertEqual(ka.symbol_rows(self.archive, "1752.TW"), before)
+                    self.assertFalse(ki.quarantined_dates("1752.TW", self.archive / ka.LOG))
 
     def test_confirmed_1752_wrong_scale_is_quarantined_then_released(self):
         self.start, self.end = date(2025, 1, 2), date(2025, 1, 14)
@@ -280,6 +307,7 @@ class TpexSource:
     def __init__(self, days, closes, symbol="6488.TWO"):
         self.data = {}
         self.records = {}
+        self.collection_times = {}
         self.ordinary_rules = {}
         self.requests = []
         for i, (day, close) in enumerate(zip(days, map(Decimal, closes))):
@@ -292,6 +320,7 @@ class TpexSource:
         url = url_candidates(market, day)[0]
         self.requests.append((market, day))
         self.records[f"{market}-{day}"] = {"url": url, "sha256": "a" * 64}
+        self.collection_times[f"{market}-{day}"] = day + "T06:30:00+00:00"
         return self.data.get(day, {}), {}, False
 
 

@@ -33,6 +33,10 @@ def flat_no_trade(row):
     return row[5] == "0" and len(set(row[1:5])) == 1
 
 
+class UnverifiedCollectionTime(ValueError):
+    """A dated report lacks proof it was obtained after its market cutoff."""
+
+
 class Official:
     """One exact official report per market/day through the bounded existing client."""
     def __init__(self, client, limit):
@@ -49,15 +53,24 @@ class Official:
             self.left -= 1
             try:
                 values, _, _ = self.client.get(market, day)
-                self.fetched[key] = (values, self.client.records[f"{market}-{day}"]["url"])
+                record = self.client.records[f"{market}-{day}"]
+                fetched_at = self.client.collection_times.get(f"{market}-{day}")
+                if not limits.valid_fetched_at(fetched_at, day):
+                    raise UnverifiedCollectionTime("Official report was obtained before close or has no recorded fetch time")
+                self.fetched[key] = (values, record["url"], fetched_at)
             except (OSError, ValueError, KeyError) as exc:
                 # One failed report costs one request; later candidates reuse the failure.
                 self.fetched[key] = exc
+        if isinstance(self.fetched[key], UnverifiedCollectionTime):
+            raise self.fetched[key]
         if isinstance(self.fetched[key], Exception):
             raise ValueError("official-report-unavailable") from self.fetched[key]
-        values, url = self.fetched[key]
+        values, url, _ = self.fetched[key]
         return values.get(symbol), url
 
+    def collection_time(self, symbol, days):
+        market = "tpex" if symbol.endswith(".TWO") else "twse"
+        return max(datetime.fromisoformat(self.fetched[market, day][2]) for day in days).isoformat()
 
     def cached_twse(self):
         # An unclassified TWSE product may use explicit bands already fetched
@@ -89,7 +102,7 @@ class Official:
 
 UNRESOLVED = frozenset({"unproven-neighbor-basis", "official-session-observation-missing",
                         "source-unavailable-or-budget-exhausted", "unresolved-transient-segment",
-                        "unproven-ordinary-price-limits", "outside-compounded-price-envelope"})
+                        "unproven-ordinary-price-limits", "outside-compounded-price-envelope", "unverified-official-collection-time"})
 
 
 def near(x, y):
@@ -183,6 +196,9 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
                 item["reason"] = "unproven-neighbor-basis"
                 continue
             receipt = source.ordinary_receipt(symbol, days, scale, rows[:begin - 1])
+        except UnverifiedCollectionTime:
+            item["reason"] = "unverified-official-collection-time"
+            continue
         except (OSError, ValueError, RuntimeError, ArithmeticError):
             item["reason"] = "source-unavailable-or-budget-exhausted"
             continue
@@ -204,13 +220,15 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
         except (ValueError, ArithmeticError):
             item["reason"] = "unproven-ordinary-price-limits"
             continue
+        source_fetched_at = source.collection_time(symbol, days)
         if breaches:
             # A missing report, ex-date, no-limit or uncertain basis never reaches
             # here. Isolate only when the dated refetch independently reproduces
             # the entire excursion; a broken source is not a replacement price.
             if (all(r["new"][4] == r["old"][4] for r in originals)
                     and set(r["date"] for r in originals) & breaches):
-                item.update(status="quarantined", reason="refetched-segment-still-off-basis", rows=originals, rightAnchor=after[0])
+                item.update(status="quarantined", reason="refetched-segment-still-off-basis", rows=originals, rightAnchor=after[0],
+                            sourceFetchedAt=source_fetched_at)
             else:
                 item["reason"] = "outside-compounded-price-envelope"
             continue
@@ -219,7 +237,7 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
         if any(row["new"] == row["old"] for row in originals):
             item.update(reason="unresolved-transient-segment")
         else:
-            item.update(status="corrected", factor=str(scale))
+            item.update(status="corrected", factor=str(scale), rightAnchor=after[0], sourceFetchedAt=source_fetched_at)
     # If two real hypotheses would touch or overlap, never select arbitrarily.
     # A neighbor left unresolved by budget, source or basis proof is still a competing
     # hypothesis; halt placeholders and unusable boundaries are not scale hypotheses.
@@ -244,12 +262,19 @@ def apply(archive_dir, plans, now):
     path = archive_dir / archive.LOG
     for row in ki.read_log(path)["quarantined"]:
         saved[row["symbol"]][row["date"]] = row["reason"]
-    checked = now.isoformat()
-    terminal = [item for item in plans if item["status"] != "pending"]
-    for item in terminal:
+    terminal = []
+    for item in plans:
+        if item["status"] == "pending":
+            continue
         symbol = item["symbol"]
-        if item["status"] == "quarantined" and not limits.valid_fetched_at(checked, item.get("rightAnchor")):
+        modern = any(row.get("segmentVersion") == 2 for row in item["rows"])
+        checked = item.get("sourceFetchedAt") if modern else now.isoformat()
+        if modern and (not limits.valid_fetched_at(checked, item.get("rightAnchor"))
+                       or datetime.fromisoformat(checked) > now):
+            raise ValueError("Segment refetch precedes market close or lacks valid source collection time")
+        if not modern and item["status"] == "quarantined" and not limits.valid_fetched_at(checked, item.get("rightAnchor")):
             raise ValueError("Quarantine refetch precedes market close")
+        terminal.append((item, checked))
         baseline = {r[0]: r for r in archive.symbol_rows(archive_dir, symbol, {r["date"][:4] for r in item["rows"]})}
         for row in item["rows"]:
             if baseline.get(row["date"]) != tuple(row["old"]) or not archive._valid_tw_source(row["sourceUrl"]):
@@ -263,7 +288,7 @@ def apply(archive_dir, plans, now):
     # The archive journal is permanent: write through the same union as other
     # archive audits, never through the main journal's retention/pruning.
     events = []
-    for item in terminal:
+    for item, checked in terminal:
         symbol = item["symbol"]
         quarantine = item["status"] == "quarantined"
         for row in item["rows"]:

@@ -206,6 +206,7 @@ class OfficialClient:
     def __init__(self, cache, offline=False):
         self.cache, self.offline = Path(cache), offline
         self.records, self.parsed, self.ordinary_rules = {}, {}, {}
+        self.collection_times = {}
         self.last_request = 0.0
 
     def get(self, exchange, day):
@@ -216,6 +217,7 @@ class OfficialClient:
         metadata = path.with_suffix('.source.json')
         candidates = url_candidates(exchange, day)
         url, attempts = candidates[0], []
+        fetched_at = None
         if path.exists():
             raw = path.read_bytes()
             if metadata.exists():
@@ -223,6 +225,7 @@ class OfficialClient:
                 if saved['url'] not in candidates or saved['sha256'] != hashlib.sha256(raw).hexdigest():
                     raise ValueError('Cached official response provenance mismatch')
                 url, attempts = saved['url'], saved.get('httpAttempts', [])
+                fetched_at = saved.get('fetchedAt')
         else:
             if self.offline:
                 raise ValueError(f'Official response not cached: {key}')
@@ -252,6 +255,7 @@ class OfficialClient:
                     except (ValueError, UnicodeDecodeError):
                         continue  # A challenge/HTML page is never a no-data response.
                     raw, url = candidate_raw, candidate
+                    fetched_at = datetime.now(timezone.utc).isoformat()
                     break
             if raw is None:
                 raise ValueError(f'No valid official JSON response: {key}')
@@ -268,9 +272,12 @@ class OfficialClient:
             temp = path.with_suffix('.tmp')
             temp.write_bytes(raw)
             temp.replace(path)
-            metadata.write_text(json.dumps(dict(url=url, sha256=hashlib.sha256(raw).hexdigest(), httpAttempts=attempts)))
+            metadata.write_text(json.dumps(dict(url=url, sha256=hashlib.sha256(raw).hexdigest(),
+                                                httpAttempts=attempts, fetchedAt=fetched_at)))
         self.records[key] = dict(exchange=exchange, url=url, httpAttempts=attempts, bytes=len(raw),
             sha256=hashlib.sha256(raw).hexdigest(), stat=doc.get('stat'), responseDate=doc.get('date'))
+        if fetched_at is not None:
+            self.collection_times[key] = fetched_at
         self.parsed[key] = parsed
         if exchange in ('twse', 'tpex'):
             rules = ordinary_tpex_limit_rows(doc) if exchange == 'tpex' else ordinary_twse_rows(doc)
