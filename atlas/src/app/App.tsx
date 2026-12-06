@@ -665,6 +665,8 @@ export function App({
     // Intraday: the open chart re-downloads its own interval once a minute in session.
     const provider = providers[providerId];
     if (!provider.refreshBars) return;
+    // Warm session boundaries on open; the calendar store coalesces reads for this UTC day.
+    if (!document.hidden) void marketCalendar.ensure(Date.now());
     const key = `${symbol}:${tf}:${providerId}`;
     if (intradayClock.current?.key !== key) intradayClock.current = { key, lastAttempt: Date.now() };
     const stop = watchIntradayRefresh(intradayClock.current, LIVE_INTERVAL_MS, async () => {
