@@ -5,7 +5,6 @@ Run: python3 -m unittest discover -s tests
 """
 import json
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -13,8 +12,7 @@ from datetime import date, datetime, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "f2")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_fundamentals_us as growth  # noqa: E402
 

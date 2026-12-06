@@ -6,12 +6,11 @@ import os
 import shutil
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import research_candles
 from research_candles import ASSETS, parse_ohlc, save_csv, read_csv, build_world_candles
 from research_io import SourceError, read

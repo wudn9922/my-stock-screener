@@ -16,7 +16,7 @@ on:
         default: '95'
   push:
     branches: [main]
-    paths: ['scripts/*research*.py', 'scripts/build_sec_radar.py', 'scripts/build_world_assets.py', '.github/workflows/research-data.yml']
+    paths: ['scripts/*research*.py', 'scripts/build_sec_radar.py', 'scripts/build_world_assets.py', 'requirements.research-*.txt', '.github/workflows/research-data.yml']
 env:
   GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
 
@@ -81,7 +81,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install pandas requests
+      - run: python -m pip install -r requirements.research-http.txt
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install pandas requests openpyxl xlrd lxml
+      - run: python -m pip install -r requirements.research-collect.txt
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: matrix.module != 'world'
         with:
@@ -200,7 +200,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install pandas
+      - run: python -m pip install -r requirements.research-pandas.txt
       - name: Restore generated inputs
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
@@ -244,7 +244,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install pandas requests openpyxl xlrd lxml
+      - run: python -m pip install -r requirements.research-collect.txt
       - name: Restore generated inputs
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
@@ -304,7 +304,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install pandas
+      - run: python -m pip install -r requirements.research-pandas.txt
       - name: Restore generated inputs
         id: generated_restore
         if: vars.GENERATED_BRANCH_MODE == '1'
