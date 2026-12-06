@@ -2,12 +2,13 @@ import { resolveLineRecipient } from '../_shared/accountIdentity.ts';
 import type { PolicyDatabase } from '../_shared/storageAccess.ts';
 import type { PushMessage } from './webPush.ts';
 
-type LineOutcome = 'accepted' | 'no-target' | 'retryable' | 'failed';
+type LineOutcome = 'accepted' | 'no-target' | 'retryable' | 'ambiguous' | 'failed';
 
 export async function sendLinePushResult(
   database: PolicyDatabase, accountKey: string, message: Omit<PushMessage, 'tag'>, token: string, fetcher: typeof fetch,
-  retryKey?: string,
+  retryKey?: string, beforePost?: () => Promise<void>,
 ): Promise<LineOutcome> {
+  let started = false;
   try {
     const recipient = await resolveLineRecipient(database, accountKey);
     if (!recipient) {
@@ -16,6 +17,8 @@ export async function sendLinePushResult(
     }
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     if (retryKey) headers['X-Line-Retry-Key'] = retryKey;
+    await beforePost?.();
+    started = true;
     const response = await fetcher('https://api.line.me/v2/bot/message/push', {
       method: 'POST', headers,
       body: JSON.stringify({
@@ -28,10 +31,10 @@ export async function sendLinePushResult(
     const accepted = response.ok || (retryKey && response.status === 409 && !!response.headers.get('x-line-accepted-request-id'));
     await response.body?.cancel().catch(() => undefined);
     console.info('Atlas LINE push HTTP status', response.status);
-    return accepted ? 'accepted' : response.status >= 500 ? 'retryable' : 'failed';
+    return accepted ? 'accepted' : response.status >= 500 ? 'ambiguous' : 'failed';
   } catch {
     console.warn('Atlas LINE push unavailable');
-    return 'retryable';
+    return started ? 'ambiguous' : 'retryable';
   }
 }
 

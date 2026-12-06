@@ -411,7 +411,7 @@ Deno.serve(async (request: Request) => {
 
     if (action === "push.eventDigest.status") return pushResponse(() => eventPreference(supabase, accountKey));
     if (action === "push.eventDigest.save") {
-      return pushResponse(() => {
+      return pushResponse(async () => {
         if (typeof body.enabled !== "boolean") throw new WebPushError(400, "無效的提醒設定。", "event_preference");
         return eventPreference(supabase, accountKey, body.enabled);
       });

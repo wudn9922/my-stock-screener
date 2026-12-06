@@ -3,12 +3,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveLineRecipient } from '../_shared/accountIdentity.ts';
 import { requireCloudStorage, StorageAccessError } from '../_shared/storageAccess.ts';
 import { sendLinePushResult } from './linePush.ts';
-import { fetchDigestReport, type Delivery, type DigestDeps } from './eventDigest.ts';
-import { sendToUser, WebPushError, type PushDeps } from './webPush.ts';
+import { sendDigestWeb, fetchDigestReport, type Delivery, type DigestDeps } from './eventDigest.ts';
+import { WebPushError, type PushDeps } from './webPush.ts';
 
 const PREFS = 'atlas_event_digest_preferences';
 const DELIVERIES = 'atlas_event_digest_deliveries';
-const RECEIPTS = 'atlas_event_digest_receipts';
+const RECEIPTS = 'atlas_event_digest_seen';
 const SCANS = 'atlas_event_digest_scans';
 const missing = (code?: string) => code === '42P01' || code === 'PGRST205';
 const fail = () => new WebPushError(503, '事件通知服務暫時無法使用。', 'event_state');
@@ -42,6 +42,9 @@ export function eventDigestStore(db: SupabaseClient, push: PushDeps, adminId: st
       // A pre-migration deployment is inert even if the schedule was registered early.
       if (result.error?.code === 'PGRST202' || result.error?.code === '42883') return [];
       return (requireData(result) as { line_user_id: string }[]).map(row => row.line_user_id);
+    },
+    async startScan(owner, day) {
+      return requireData(await db.rpc('atlas_start_event_digest_scan', { owner_id: owner, local_day: day })) === true;
     },
     async expire() {
       const result = await db.rpc('atlas_expire_event_digests');
@@ -103,22 +106,26 @@ export function eventDigestStore(db: SupabaseClient, push: PushDeps, adminId: st
     async claim(owner, id) {
       return requireData(await db.rpc('atlas_claim_event_digest', { owner_id: owner, delivery_id: id })) as number | null;
     },
-    async finish(owner, id, attempt, status, at) {
+    async finish(owner, id, attempt, status, at, lineUncertain) {
       requireData(await db.from(DELIVERIES).update({
-        status, finished_at: new Date(at).toISOString(),
-        retry_at: status === 'retryable' ? new Date(at + 60_000).toISOString() : null,
+        status, ...(lineUncertain ? { line_uncertain: true } : {}), finished_at: new Date(at).toISOString(),
+        retry_at: status === 'retryable' ? new Date((Math.floor(at / 60_000) + 1) * 60_000).toISOString() : null,
       }).eq('line_user_id', owner).eq('id', id).eq('status', 'sending').eq('attempts', attempt));
     },
     async markScanned(owner, day) {
-      requireData(await db.from(SCANS).upsert({ line_user_id: owner, digest_date: day },
-        { onConflict: 'digest_date,line_user_id', ignoreDuplicates: true }));
+      requireData(await db.from(SCANS).update({ completed: true }).eq('line_user_id', owner).eq('digest_date', day));
     },
-    async send(owner, channel, id, message) {
-      if (channel === 'line') return lineToken ? sendLinePushResult(db, owner, message, lineToken, push.fetch, id) : 'no-target';
-      const sent = await sendToUser(push, owner, message);
-      if (!sent.devices) return 'no-target';
-      if (sent.sent) return sent.failed ? 'partial' : 'accepted';
-      return sent.failed ? 'unknown' : 'no-target';
+    async send(owner, channel, id, message, attempt) {
+      // Persist the handoff immediately before the first external POST, after all DB/key preparation.
+      // A stale worker whose lease has been reclaimed cannot begin sending.
+      let preparation: Promise<void> | undefined;
+      const beforePost = () => preparation ??= (async () => {
+        const marker = requireData(await db.from(DELIVERIES).update({ transport_started_at: new Date((push.now ?? Date.now)()).toISOString() })
+          .eq('line_user_id', owner).eq('id', id).eq('attempts', attempt).eq('status','sending').select('id').maybeSingle());
+        if (!marker) throw fail();
+      })();
+      if (channel === 'line') return lineToken ? sendLinePushResult(db, owner, message, lineToken, push.fetch, id, beforePost) : 'no-target';
+      return sendDigestWeb(push, owner, message, beforePost);
     },
   };
 }

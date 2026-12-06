@@ -79,7 +79,7 @@ function EventDigestToggle() {
 
 /** 手機通知: one toggle for this device, a test button and this account's device list. */
 export function PushPanel() {
-  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
   const [support] = useState(() => (typeof window === 'undefined' ? 'unsupported' : pushSupport()));
   const [permission, setPermission] = useState(() => notificationPermission());
   const [status, setStatus] = useState<PushStatus | null>(null);
@@ -165,7 +165,7 @@ export function PushPanel() {
 
   return <section className="pwa-install push-panel" aria-label="手機通知">
     <h3><Bell size={17} aria-hidden="true" />手機通知 <span>免費</span></h3>
-    <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>
+    {webEnabled && <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>}
     {webEnabled && body}
     {cloudReady && <EventDigestToggle key={`${access.userId}:${access.epoch}`} />}
     <p role="status" aria-live="polite" className="pwa-install-status">{notice}</p>

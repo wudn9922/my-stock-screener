@@ -153,6 +153,19 @@ class _PostgresFixture(unittest.TestCase):
             f"insert into public.atlas_storage_access(line_user_id,storage_mode,updated_by) values ('{user}','{mode}','{OWNER}') on conflict(line_user_id) do update set storage_mode=excluded.storage_mode,updated_by=excluded.updated_by;"
         )
 
+class EventDigestSqlTests(_PostgresFixture):
+    def test_retry_budget_fairness_claims_receipts_and_next_day(self):
+        self.grant("cloud", USER)
+        self.grant("cloud", OTHER)
+        self.run_sql("create function public.digest_test_clock() returns timestamptz "
+                     "language sql stable as $$ select current_setting('test.digest_now')::timestamptz $$")
+        sql = (MIGRATION.parent / "atlas_event_digest.sql").read_text().replace(
+            "pg_catalog.clock_timestamp()", "public.digest_test_clock()")
+        self.run_sql(sql)
+        self.run_sql(sql)  # manual migration is idempotent
+        self.run_sql(Path(__file__).with_name("event_digest_delivery.sql").read_text())
+
+
 class WebPushSqlTests(_PostgresFixture):
     P256DH = "B" + "A" * 86
     AUTH = "A" * 22

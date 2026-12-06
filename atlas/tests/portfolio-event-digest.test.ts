@@ -30,7 +30,7 @@ function harness() {
   let doc: unknown = data([event('2330.TW', 'notice', '2026-12-06'), event('NVDA', 'earnings', '2026-12-07', 'US')]);
   let available = true;
   let id = 0;
-  const claims = new Map<string, Delivery & { day: string; owner: string }>();
+  const claims = new Map<string, Delivery & { day: string; owner: string; keys: string[] }>();
   const receipts: { channel: Channel; event_key: string; owner: string }[] = [];
   const deliveries: { owner: string; channel: Channel; id: string; body: string }[] = [];
   const send = vi.fn<DigestDeps['send']>(async (owner, channel, id, message) => {
@@ -38,7 +38,7 @@ function harness() {
     return 'accepted';
   });
   const deps: DigestDeps = {
-    now: () => stamp, due: vi.fn(async () => [u]), expire: vi.fn(async () => undefined),
+    startScan: vi.fn(async () => true), now: () => stamp, due: vi.fn(async () => [u]), expire: vi.fn(async () => undefined),
     allowed: vi.fn(async () => available), owned: vi.fn(async owner => portfolio(owner)),
     canSend: vi.fn(async () => true), report: vi.fn(async () => doc),
     receipts: vi.fn(async (owner, keys) => receipts.filter(r => r.owner === owner && keys.includes(r.event_key))),
@@ -46,9 +46,8 @@ function harness() {
     reserve: vi.fn<DigestDeps['reserve']>(async (owner, day, channel, keys, body) => {
       if ([...claims.values()].some(r => r.owner === owner && r.day === day && r.channel === channel)
           || receipts.some(r => r.owner === owner && r.channel === channel && keys.includes(r.event_key))) return null;
-      const delivery = { id: String(++id), owner, day, channel, body, status: 'reserved', attempts: 0 } as const;
+      const delivery = { id: String(++id), owner, day, channel, body, keys, status: 'reserved', attempts: 0 } as const;
       claims.set(delivery.id, delivery);
-      receipts.push(...keys.map(event_key => ({ owner, channel, event_key })));
       return delivery.id;
     }),
     claim: vi.fn(async (owner, id) => {
@@ -59,7 +58,11 @@ function harness() {
     }),
     finish: vi.fn<DigestDeps['finish']>(async (owner, id, attempt, result) => {
       const row = claims.get(id);
-      if (row && row.owner === owner && row.attempts === attempt) row.status = result;
+      if (row && row.owner === owner && row.attempts === attempt) {
+        row.status = result;
+        if (result === 'accepted' || result === 'partial')
+          receipts.push(...row.keys.map(event_key => ({ owner, channel: row.channel, event_key })));
+      }
     }),
     markScanned: vi.fn(async () => undefined), send,
   };
@@ -118,7 +121,7 @@ describe('private portfolio events digest', () => {
     const attempts: { channel: Channel; id: string; body: string }[] = [];
     h.send.mockImplementation(async (_owner, channel, id, message) => {
       attempts.push({ channel, id, body: message.body });
-      return channel === 'web' ? 'partial' : attempts.filter(a => a.channel === 'line').length === 1 ? 'retryable' : 'accepted';
+      return channel === 'web' ? 'partial' : attempts.filter(a => a.channel === 'line').length === 1 ? 'ambiguous' : 'accepted';
     });
     expect(await runEventDigest(h.deps)).toMatchObject({ partial: 1, deferred: 1 });
     expect(await runEventDigest(h.deps)).toMatchObject({ accepted: 1 });
@@ -128,11 +131,60 @@ describe('private portfolio events digest', () => {
     expect(first).toEqual(retry);
   });
 
+  it('leaves a rejected channel unscanned; next tick retries just that channel', async () => {
+    const h = harness();
+    h.deps.canSend = vi.fn().mockRejectedValueOnce(new Error('lookup')).mockResolvedValue(true);
+    expect(await runEventDigest(h.deps)).toMatchObject({ scanned: 0, unavailable: 1, accepted: 1 });
+    expect(h.deps.markScanned).not.toHaveBeenCalled();
+    h.advance(now + 60_000);
+    expect(await runEventDigest(h.deps)).toMatchObject({ scanned: 1, accepted: 1 });
+    expect(h.deliveries.map(d => d.channel).sort()).toEqual(['line','web']);
+  });
+
+  it.each(['cancelled','no-target','failed','unknown'] as const)('a %s delivery does not suppress tomorrow’s reminder', async status => {
+    const h = harness();
+    h.send.mockResolvedValueOnce(status).mockResolvedValueOnce('partial');
+    await runEventDigest(h.deps);
+    h.advance(now + 86_400_000);
+    expect(await runEventDigest(h.deps)).toMatchObject({ accepted: 1 });
+    expect(h.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('treats an authorization read error before sending as retryable even for web', async () => {
+    const h = harness();
+    h.deps.allowed = vi.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('database')).mockResolvedValue(true);
+    expect(await runEventDigest(h.deps)).toMatchObject({ deferred: 1, accepted: 1 });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    h.advance(now + 60_000);
+    expect(await runEventDigest(h.deps)).toMatchObject({ accepted: 1 });
+  });
+
+  it('never leaves a retryable row beyond the final Taipei 20:59 tick', async () => {
+    const h = harness();
+    h.advance(now + 54 * 60_000);
+    h.send.mockResolvedValue('retryable');
+    expect(await runEventDigest(h.deps)).toMatchObject({ deferred: 0, unavailable: 2 });
+    expect([...h.claims.values()].map(d => d.status)).toEqual(['failed','failed']);
+  });
+
   it('requires the dedicated scheduler secret, with no default or alternate credential', async () => {
     const secret = 'test scoped token only ' + 'x'.repeat(32);
     await expect(requireDigestTrigger(secret, secret)).resolves.toBeUndefined();
     await expect(requireDigestTrigger(secret, undefined)).rejects.toThrow('Unauthorized');
     await expect(requireDigestTrigger('different credential', secret)).rejects.toThrow('Unauthorized');
+  });
+
+  it('distinguishes preflight failure from a LINE transport with a possibly accepted POST', async () => {
+    const db = { from: () => { throw new Error('recipient lookup failed'); } };
+    const f = vi.fn<typeof fetch>().mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const msg = { title: 'test', body: 'test', url: 'https://example.test' };
+    const id = '00000000-0000-4000-8000-000000000001';
+    expect(await sendLinePushResult(db,v,msg,'fake',f,id)).toBe('retryable');
+    expect(f).not.toHaveBeenCalled();
+    expect(await sendLinePushResult(db,u,msg,'fake',f,id)).toBe('ambiguous');
+    expect(await sendLinePushResult(db,u,msg,'fake',f,id)).toBe('ambiguous');
+    expect(f.mock.calls.map(([,init]) => (init?.headers as Record<string,string>)['X-Line-Retry-Key'])).toEqual([id,id]);
   });
 
   it('treats LINE 409 as accepted only with the retry-key receipt', async () => {

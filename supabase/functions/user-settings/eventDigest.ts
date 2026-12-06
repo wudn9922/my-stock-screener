@@ -1,6 +1,6 @@
 /** Scope an account opt-in to a bounded, three-calendar-day digest of public events. */
 import { ACCOUNT_KEY_PATTERN } from '../_shared/accountKeys.ts';
-import { ATLAS_ORIGIN, ATLAS_PATH, WebPushError, type PushMessage } from './webPush.ts';
+import { ATLAS_ORIGIN, ATLAS_PATH, sendToUser, WebPushError, type PushDeps, type PushMessage } from './webPush.ts';
 
 const FILE = `${ATLAS_ORIGIN}/my-stock-screener/report/upcoming-events.json`;
 const MAX_REPORT_BYTES = 2_000_000;
@@ -26,6 +26,7 @@ export type Delivery = { id: string; channel: Channel; body: string; status: Del
 export type DigestDeps = {
   now: () => number;
   due: (day: string) => Promise<string[]>;
+  startScan: (owner: string, day: string) => Promise<boolean>;
   expire: () => Promise<void>;
   allowed: (owner: string) => Promise<boolean>;
   owned: (owner: string) => Promise<{ holdings: unknown[]; watchlists: unknown[] }>;
@@ -34,10 +35,10 @@ export type DigestDeps = {
   deliveries: (owner: string, day: string) => Promise<Delivery[]>;
   reserve: (owner: string, day: string, channel: Channel, keys: string[], body: string) => Promise<string | null>;
   claim: (owner: string, id: string) => Promise<number | null>;
-  finish: (owner: string, id: string, attempt: number, status: Result, at: number) => Promise<void>;
+  finish: (owner: string, id: string, attempt: number, status: Result, at: number, lineUncertain: boolean) => Promise<void>;
   markScanned: (owner: string, day: string) => Promise<void>;
   report: () => Promise<unknown>;
-  send: (owner: string, channel: Channel, id: string, message: PushMessage) => Promise<Result>;
+  send: (owner: string, channel: Channel, id: string, message: PushMessage, attempt: number) => Promise<Result | 'ambiguous'>;
 };
 
 const taipei = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei',
@@ -150,6 +151,17 @@ const channels: Channel[] = ['web', 'line'];
 const title = 'Atlas 持股／觀察清單事件';
 const url = `${ATLAS_ORIGIN}${ATLAS_PATH}?page=watchlist`;
 
+export async function sendDigestWeb(push: PushDeps, owner: string, message: PushMessage, beforePost?: () => Promise<void>): Promise<Result> {
+  // sendToUser performs key setup and RPC lookups before the actual device POST.
+  let started = false;
+  const transport: PushDeps = { ...push, fetch: async (input, init) => { await beforePost?.(); started = true; return push.fetch(input, init); } };
+  try {
+    const sent = await sendToUser(transport, owner, message);
+    if (sent.sent) return sent.failed ? 'partial' : 'accepted';
+    return sent.failed ? (started ? 'unknown' : 'retryable') : 'no-target';
+  } catch { return started ? 'unknown' : 'retryable'; }
+}
+
 export async function runEventDigest(deps: DigestDeps) {
   const now = deps.now();
   const clock = Object.fromEntries(taipei.formatToParts(now).map(p => [p.type, p.value]));
@@ -165,13 +177,17 @@ export async function runEventDigest(deps: DigestDeps) {
   const deliver = async (owner: string, delivery: Delivery) => {
     const attempt = await deps.claim(owner, delivery.id);
     if (attempt === null) return;
-    let status: Result = 'unknown';
+    let outcome: Result | 'ambiguous';
     try {
-      if (!(await deps.allowed(owner))) status = 'cancelled';
-      else status = await deps.send(owner, delivery.channel, delivery.id, { title, body: delivery.body, url, tag: `atlas-events-${day}` });
-    } catch { if (delivery.channel === 'line') status = 'retryable'; }
-    if (status === 'retryable' && (delivery.channel !== 'line' || attempt >= 2)) status = 'unknown';
-    await deps.finish(owner, delivery.id, attempt, status, deps.now());
+      if (!(await deps.allowed(owner))) outcome = 'cancelled';
+      else outcome = await deps.send(owner, delivery.channel, delivery.id, { title, body: delivery.body, url, tag: `atlas-events-${day}` }, attempt);
+    } catch { outcome = 'retryable'; } // Store classifies ambiguity only at the actual transport boundary.
+    const lineUncertain = delivery.channel === 'line' && outcome === 'ambiguous';
+    let status: Result = outcome === 'ambiguous' ? 'retryable' : outcome;
+    const finished = deps.now();
+    const nextTick = taipei.format((Math.floor(finished / 60_000) + 1) * 60_000);
+    if (status === 'retryable' && (attempt >= 2 || !nextTick.startsWith(day + ' 20:'))) status = lineUncertain ? 'unknown' : 'failed';
+    await deps.finish(owner, delivery.id, attempt, status, finished, lineUncertain);
     if (status === 'accepted') result.accepted++;
     else if (status === 'partial') result.partial++;
     else if (status === 'retryable') result.deferred++;
@@ -179,6 +195,7 @@ export async function runEventDigest(deps: DigestDeps) {
   };
   const runOwner = async (owner: string) => {
     try {
+      if (!(await deps.startScan(owner, day))) return;
       if (await deps.allowed(owner)) {
         const existing = await deps.deliveries(owner, day);
         let candidates: DigestEvent[] = [];
@@ -204,7 +221,8 @@ export async function runEventDigest(deps: DigestDeps) {
           const id = await deps.reserve(owner, day, channel, keys, body);
           if (id) await deliver(owner, { id, channel, body, attempts: 0, status: 'reserved' });
         }));
-        result.unavailable += results.filter(item => item.status === 'rejected').length;
+        const rejected = results.filter(item => item.status === 'rejected').length;
+        if (rejected) { result.unavailable += rejected; return; }
       }
       await deps.markScanned(owner, day);
       result.scanned++;
