@@ -12,7 +12,7 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def resolve(checkout, index, destination, main_sha=None):
+def resolve(checkout, index, destination, main_sha=None, base_sha=None):
     # Only use paths from the retained checkout, never a filename or command from the JSON.
     paths = sorted(p for p in checkout.glob("*.csv") if re.fullmatch(r"(?:CMD|FX)-[A-Z0-9]+", p.stem))
     if not paths or index["version"] != 1:
@@ -26,6 +26,21 @@ def resolve(checkout, index, destination, main_sha=None):
 
     if main_sha is not None and not re.fullmatch(r"[0-9a-f]{40}", main_sha):
         raise ValueError("Expected a pinned main SHA")
+    if base_sha is not None and not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+        raise ValueError("Expected a pinned PR base SHA")
+    # The PR base is independently pinned and already fetched. If its CSVs
+    # and checkout both match the generated hashes, history depth is irrelevant.
+    if all(hashlib.sha256(path.read_bytes()).hexdigest() == hashes[path.name] for path in paths):
+        if base_sha is None and main_sha is None:
+            print("Matched restored world index to the retained checkout")
+            return None  # Standalone tests need no Git provenance.
+        if base_sha is not None and all(
+            hashlib.sha256(git("show", f"{base_sha}:data/world/{path.name}")).hexdigest() == hashes[path.name]
+            for path in paths
+        ):
+            print(f"Matched restored world index to retained PR base {base_sha}")
+            return base_sha
+
     # Capture normally fetched the PR base already. Reuse that exact object
     # when it is the pinned main tip instead of fetching the same data twice.
     if main_sha is not None and subprocess.run(

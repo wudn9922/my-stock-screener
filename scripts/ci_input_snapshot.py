@@ -112,15 +112,19 @@ def pack(output, root, names, profile, provenance):
     files = {name: {"size": (root / name).stat().st_size, "sha256": sha256(root / name)}
              for name in sorted(names)}
     size = sum(meta["size"] for meta in files.values())
-    if size > LIMITS[profile]:
+    # CSV history grows daily. Store it verbatim so excluding its bytes from
+    # the compact-fixture cap cannot introduce unbounded decompression.
+    history_size = sum(meta["size"] for name, meta in files.items() if profile == "world" and allowed_world(name))
+    if size - history_size > LIMITS[profile]:
         raise ValueError(f"{profile} snapshot exceeds the public fixture byte budget")
     document = {"version": 1, "profile": profile, "provenance": provenance, "files": files}
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
         bundle.writestr(MANIFEST, json.dumps(document, sort_keys=True, separators=(",", ":")))
         for name in files:
-            bundle.write(root / name, name)
+            method = zipfile.ZIP_STORED if profile == "world" and allowed_world(name) else zipfile.ZIP_DEFLATED
+            bundle.write(root / name, name, compress_type=method)
     packed = output.stat().st_size
-    if packed > PACKED_LIMITS[profile]:
+    if packed - history_size > PACKED_LIMITS[profile]:
         output.unlink()
         raise ValueError(f"{profile} snapshot exceeds the packed artifact limit")
     print(f"{profile}: {len(names)} files, {size:,} uncompressed bytes, {packed:,} packed")
@@ -155,7 +159,7 @@ def capture(base, destination):
             spec.loader.exec_module(resolver)
             record["worldRecords"] = resolver.resolve(
                 Path("data/world"), json.loads((root / WORLD_INDEX).read_bytes()),
-                root / WORLD_RECORDS, main_sha=refs["main"],
+                root / WORLD_RECORDS, main_sha=refs["main"], base_sha=base,
             )
         for profile in PACKED_LIMITS:
             files = [name for name in selected if profile_for(name, storage) == profile]
@@ -193,9 +197,13 @@ def unpack(path, stage, storage, head, base):
                 or names != files.keys() | {MANIFEST} or len(files) == 0):
             raise ValueError("Invalid snapshot manifest")
         verify_provenance(record, head, base)
-        if path.stat().st_size > PACKED_LIMITS[profile]:
+        history = [i for i in infos if profile == "world" and allowed_world(i.filename)]
+        if any(i.compress_type != zipfile.ZIP_STORED or i.file_size != i.compress_size for i in history):
+            raise ValueError("World CSV history must be stored without compression")
+        history_size = sum(i.file_size for i in history)
+        if path.stat().st_size - history_size > PACKED_LIMITS[profile]:
             raise ValueError(f"{profile} snapshot exceeds the packed artifact limit")
-        if sum(member.file_size for member in infos if member.filename != MANIFEST) > LIMITS[profile]:
+        if sum(member.file_size for member in infos if member.filename != MANIFEST) - history_size > LIMITS[profile]:
             raise ValueError(f"{profile} snapshot exceeds the public fixture byte budget")
         for name, metadata in files.items():
             if not safe_path(name) or (profile_for(name, storage) != profile and

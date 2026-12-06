@@ -77,12 +77,12 @@ class InputSnapshotTest(unittest.TestCase):
         git(self.pr, "add", ".")
         git(self.pr, "commit", "-m", "PR changes a fixture")
 
-    def public_main_after_base(self):
+    def public_main_after_base(self, world=b"later paired main\n"):
         later = self.root / "later"
         git(self.root, "clone", str(self.remote), str(later))
         git(later, "config", "user.name", "Offline Test")
         git(later, "config", "user.email", "test@example.invalid")
-        write(later, "data/world/CMD-WTI.csv", b"later paired main\n")
+        write(later, "data/world/CMD-WTI.csv", world)
         git(later, "add", "data/world")
         git(later, "commit", "-m", "main publishes new paired records")
         git(later, "push", "origin", "main")
@@ -235,6 +235,69 @@ class InputSnapshotTest(unittest.TestCase):
             self.assertNotEqual(record["worldRecords"], pr_head)
             self.assertNotIn("world-records/CMD-WTI.csv", bundle.namelist())
 
+    def test_matching_pr_base_survives_more_than_eight_world_versions(self):
+        self.change_pr()
+        self.public_main_after_base()
+        later = self.root / "later"
+        for n in range(10):
+            write(later, "data/world/CMD-WTI.csv", f"intermediate {n}".encode())
+            git(later, "commit", "-am", f"new world records {n}")
+        git(later, "push", "origin", "main")
+        self.generated()
+        with zipfile.ZipFile(self.capture() / "world.zip") as bundle:
+            record = json.loads(bundle.read(snapshot.MANIFEST))["provenance"]
+            self.assertEqual(record["worldRecords"], self.base)
+            self.assertNotEqual(record["worldRecords"], record["head"])
+            self.assertNotIn("world-records/CMD-WTI.csv", bundle.namelist())
+
+    def test_world_csv_growth_does_not_consume_compact_fixture_budgets(self):
+        world = os.urandom(32 * 1024)
+        self.public_main_after_base(world)
+        self.generated(world=world)
+        with patch.dict(snapshot.LIMITS, world=1024), patch.dict(snapshot.PACKED_LIMITS, world=4096):
+            artifacts = self.capture()
+            with zipfile.ZipFile(artifacts / "world.zip") as bundle:
+                info = bundle.getinfo("world-records/CMD-WTI.csv")
+                self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
+                self.assertEqual(info.file_size, len(world))
+            self.restore(artifacts)
+            self.assertEqual((self.pr / ".local-world/CMD-WTI.csv").read_bytes(), world)
+            # Caps still apply to the other fixtures when CSVs are present.
+            with patch.dict(snapshot.LIMITS, world=1), in_directory(self.pr):
+                with self.assertRaisesRegex(ValueError, "byte budget"):
+                    snapshot.unpack(artifacts / "world.zip", self.root / "too-large", Storage(),
+                                    self.base, self.base)
+
+    def test_required_checks_reject_skipped_or_failed_prerequisites(self):
+        workflows = ROOT / ".github/workflows"
+        load = lambda filename: yaml.load((workflows / filename).read_bytes(), Loader=yaml.BaseLoader)["jobs"]
+        research = load("research-review.yml")
+        atlas = load("atlas-review.yml")
+        self.assertEqual(research["verify"]["name"], "python (generated)")
+        for job, mapping, extra in (
+            (research["verify"], dict(SNAPSHOT="input-snapshot", RECORDS="python-records-only",
+                                     PYTHON="python", LINT="lint"), {"MODE": "1"}),
+            (atlas["verify"], dict(CORE="verify-core", SITE="site-regressions", REPORT="full-market-report"), {}),
+        ):
+            self.assertEqual(job["if"], "${{ always() }}")
+            self.assertEqual(set(job["needs"]), set(mapping.values()))
+            step = job["steps"][0]
+            for env, need in mapping.items():
+                self.assertEqual(step["env"][env], "${{ needs." + need + ".result }}")
+            success = dict.fromkeys(mapping, "success")
+            def run(**overrides):
+                return subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]],
+                                      env={**os.environ, **extra, **success, **overrides},
+                                      capture_output=True).returncode
+            self.assertEqual(run(), 0)
+            for key in mapping:
+                for bad in ("skipped", "failure", "cancelled"):
+                    with self.subTest(need=mapping[key], result=bad):
+                        self.assertNotEqual(run(**{key: bad}), 0)
+            if "MODE" in extra:
+                self.assertEqual(run(MODE="0", SNAPSHOT="skipped"), 0)
+                self.assertNotEqual(run(SNAPSHOT="failure", PYTHON="skipped"), 0)
+
     def test_paths_and_missing_artifact_are_explicit(self):
         self.assertTrue(snapshot.safe_path("docs/report/research/candles/GC=F.json"))
         for name in ("../../outside", "/absolute", "C:/absolute", "data\\old", "file\x00.json", "data/fi\tle"):
@@ -262,6 +325,10 @@ class InputSnapshotTest(unittest.TestCase):
         self.assertTrue({"scripts/generated_branch.py", ".github/generated-paths.json"} <=
                         set(archive["on"]["pull_request"]["paths"]))
         action = yaml.load((ROOT / ".github/actions/ci-input-snapshot/action.yml").read_bytes(), Loader=yaml.BaseLoader)
+        steps = action["runs"]["steps"]
+        self.assertIn("actions/setup-python@", steps[0]["uses"])
+        self.assertEqual(steps[0]["with"]["python-version"], "3.12")
+        self.assertIn("ci_input_snapshot.py capture", steps[1]["run"])
         self.assertEqual([int(step["with"]["retention-days"]) for step in action["runs"]["steps"]
                           if "upload-artifact@" in step.get("uses", "")], [7, 7])
 

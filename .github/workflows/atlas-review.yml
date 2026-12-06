@@ -416,17 +416,18 @@ jobs:
 
   # Preserve the original required check. A skipped/failed/cancelled prerequisite is not success.
   verify:
-    needs: [verify-core, site-regressions]
+    needs: [verify-core, site-regressions, full-market-report]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require core verification and every browser shard
+      - name: Require core verification, every browser shard and full market report
         env:
           CORE: ${{ needs.verify-core.result }}
           SITE: ${{ needs.site-regressions.result }}
+          REPORT: ${{ needs.full-market-report.result }}
         run: |
-          echo "Core verification: $CORE; browser shards: $SITE"
-          [[ "$CORE" == success && "$SITE" == success ]]
+          echo "Core verification: $CORE; browser shards: $SITE; full market report: $REPORT"
+          [[ "$CORE" == success && "$SITE" == success && "$REPORT" == success ]]
 
   archive-compact-regressions:
     runs-on: ubuntu-latest

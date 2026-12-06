@@ -71,7 +71,7 @@ jobs:
           python -m unittest discover -s tests -v
           python -m pytest tests/test_breadth_signals.py -q
   python:
-    name: python (generated)
+    name: Generated Python tests
     needs: input-snapshot
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -144,3 +144,23 @@ jobs:
       - name: Offline cash dividends dry-run on actual financial records
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/build_tw_cash_dividends.py --dry-run --strict
+
+  # Keep the previously required check name, but never pass it by skipping
+  # its work when the input producer fails or is cancelled.
+  verify:
+    name: python (generated)
+    needs: [input-snapshot, python-records-only, python, lint]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require research test results
+        env:
+          MODE: ${{ vars.GENERATED_BRANCH_MODE }}
+          SNAPSHOT: ${{ needs.input-snapshot.result }}
+          RECORDS: ${{ needs.python-records-only.result }}
+          PYTHON: ${{ needs.python.result }}
+          LINT: ${{ needs.lint.result }}
+        run: |
+          printf 'snapshot=%s records=%s python=%s lint=%s\n' "$SNAPSHOT" "$RECORDS" "$PYTHON" "$LINT"
+          [[ "$MODE" != 1 || "$SNAPSHOT" == success ]]
+          [[ "$RECORDS" == success && "$PYTHON" == success && "$LINT" == success ]]
