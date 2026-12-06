@@ -1,5 +1,5 @@
-"""Offline receipt and price envelope for a proven ordinary TPEx segment."""
-from datetime import date, datetime
+"""Offline receipt and price envelope for a proven ordinary Taiwan segment."""
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import re
 
@@ -12,7 +12,12 @@ except ImportError:  # Direct script execution.
 # quantum on each input covers this without inventing a venue tick-size model.
 ARCHIVE_QUANTUM = Decimal(".0001")
 UP, DOWN = Decimal("1.10"), Decimal(".90")
-STOCK = re.compile(r"[1-9][0-9]{3}\.TWO")
+SYMBOL = re.compile(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?")
+# Historical listed common stock needs an uninterrupted reference chain plus
+# five earlier traded sessions. Products with different rules require actual
+# published price bands instead of inferring ordinary limits from their prices.
+TWSE_COMMON = re.compile(r"[1-8][0-9]{3}\.TW")
+TAIPEI = timezone(timedelta(hours=8))
 MAX_SEGMENT_SESSIONS = 10
 
 
@@ -41,13 +46,26 @@ def _decimal(text):
     return value
 
 
-def checked_observations(symbol, previous, following, calendar, receipt, normalize):
-    """Verify the proof against the original anchors and independent trading-day calendar."""
-    days = session_window(calendar, previous[0], following[0])
-    if not STOCK.fullmatch(symbol) or days is None or not isinstance(receipt, dict):
-        raise ValueError("Unproven ordinary TPEx segment or trading calendar")
-    if set(receipt) != {"symbol", "factor", "rows"} or receipt["symbol"] != symbol:
+def checked_observations(symbol, previous, following, calendar, receipt, normalize, *, breaches=None):
+    """At issuance verify independent calendar; at replay use its frozen receipt."""
+    if not SYMBOL.fullmatch(symbol) or not isinstance(receipt, dict):
+        raise ValueError("Unproven ordinary segment")
+    required = {"symbol", "factor", "rows"}
+    if not required <= receipt.keys() <= required | {"sessions", "establishedOn"} or receipt["symbol"] != symbol:
         raise ValueError("Invalid segment receipt identity")
+    # The earliest v2 shape already records every calendar session in rows.
+    frozen = receipt.get("sessions")
+    if frozen is None and "sessions" not in receipt:
+        try:
+            frozen = [row["native"][0] for row in receipt["rows"]]
+        except (TypeError, KeyError, IndexError) as exc:
+            raise ValueError("Invalid legacy session proof") from exc
+    if not isinstance(frozen, list) or not all(isinstance(day, str) and date.fromisoformat(day).isoformat() == day for day in frozen):
+        raise ValueError("Invalid session list")
+    days = session_window(calendar if calendar is not None else frozen, previous[0], following[0])
+    if days is None or days != frozen:
+        raise ValueError("Receipt session list does not match the trading interval")
+    market = "tpex" if symbol.endswith(".TWO") else "twse"
     try:
         scale = _decimal(receipt["factor"])
         rows = receipt["rows"]
@@ -61,7 +79,7 @@ def checked_observations(symbol, previous, following, calendar, receipt, normali
                 raise ValueError("Invalid segment session proof")
             native, url = proof["native"], proof["sourceUrl"]
             if (not isinstance(native, list) or len(native) != 6 or native[0] != day
-                    or url not in url_candidates("tpex", day) or not re.fullmatch("[a-f0-9]{64}", proof["sha256"])):
+                    or url not in url_candidates(market, day) or not re.fullmatch("[a-f0-9]{64}", proof["sha256"])):
                 raise ValueError("Invalid dated TPEx observation provenance")
             observed = bar(day, native[1:5], native[5])
             if observed is None or observed[5] is None:
@@ -75,11 +93,23 @@ def checked_observations(symbol, previous, following, calendar, receipt, normali
             # missing quote, no limit, or changed opening basis fails closed.
             if i:
                 reference, upper, lower = limits
-                if (reference != prior_close or close - change != reference
-                        or not lower <= observed[3] <= observed[2] <= upper):
+                if reference != prior_close or close - change != reference:
                     raise ValueError("Unproven ordinary reference or exceptional TPEx session")
+                if not lower <= observed[3] <= observed[2] <= upper:
+                    if breaches is None:
+                        raise ValueError("Official OHLC contradicts the ordinary daily limit")
+                    breaches.add(day)
             raw_limits = proof["nextLimits"]
             if i < len(days) - 1:
+                if raw_limits is None and market == "twse" and TWSE_COMMON.fullmatch(symbol):
+                    # A five-session listing exemption cannot apply to a stock
+                    # already observed trading this far before the left anchor.
+                    established = receipt.get("establishedOn")
+                    if not isinstance(established, list) or len(established) != 5 or established != sorted(set(established)) or established[-1] >= days[0]:
+                        raise ValueError("Missing established trading history")
+                    if not all(date.fromisoformat(day).isoformat() == day for day in established):
+                        raise ValueError("Invalid trading history")
+                    raw_limits = [close, close * UP, close * DOWN]
                 if not isinstance(raw_limits, list) or len(raw_limits) != 3:
                     raise ValueError("Missing next-session TPEx price limits")
                 ref, upper, lower = map(_decimal, raw_limits)
@@ -113,6 +143,6 @@ def check_candidate(previous, following, days, observations, new, source_url):
 def valid_fetched_at(value, day):
     try:
         stamp = datetime.fromisoformat(value)
-        return stamp.tzinfo is not None and stamp.date() >= date.fromisoformat(day)
+        return stamp.tzinfo is not None and stamp >= datetime.combine(date.fromisoformat(day), time(13, 30), TAIPEI)
     except (TypeError, ValueError):
         return False

@@ -121,7 +121,7 @@ def ordinary_tpex_limit_rows(doc):
     required = {*keys, "開盤", "最高", "最低", "收盤", "成交股數"}
     for table in doc.get("tables", []):
         fields = table.get("fields", [])
-        if table.get("title") != "上櫃股票行情" or not required.issubset(fields):
+        if not required.issubset(fields):
             continue
         for row in table["data"]:
             symbol, raw_change, *raw_limits = (str(row[fields.index(key)]).strip().replace(",", "") for key in keys)
@@ -129,6 +129,32 @@ def ordinary_tpex_limit_rows(doc):
             # cannot be stripped and interpreted as an ordinary session.
             change = raw_change if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", raw_change) else None
             result[symbol + ".TWO"] = (change, raw_limits)
+    return result
+
+
+def ordinary_twse_rows(doc):
+    """TWSE prints signed change separately, sometimes wrapped in a color <p>.
+    X is the official not-comparable marker; never turn it into a price change.
+    """
+    result = {}
+    for table in doc.get("tables", []):
+        fields = table.get("fields", [])
+        keys = ("證券代號", "漲跌(+/-)", "漲跌價差")
+        if not set((*keys, "開盤價", "最高價", "最低價", "收盤價", "成交股數")) <= set(fields):
+            continue
+        for row in table["data"]:
+            code, sign, diff = (str(row[fields.index(key)]).strip() for key in keys)
+            wrapper = re.fullmatch(r"<p(?: [^<>]*)?>([^<>]*)</p>", sign, re.IGNORECASE)
+            if wrapper:
+                sign = wrapper[1].strip()
+            change = None
+            if re.fullmatch(r"\d+(?:\.\d+)?", diff) and (sign in ("+", "-") or (not sign and Decimal(diff) == 0)):
+                change = sign + diff
+            # Prefer explicit dated bands when the report supplies them. Unknown
+            # or uncapped products cannot be inferred from a ticker prefix.
+            bands = ("次日 參考價", "次日 漲停價", "次日 跌停價")
+            next_limits = [str(row[fields.index(k)]).strip().replace(",", "") for k in bands] if set(bands) <= set(fields) else None
+            result[code + ".TW"] = (change, next_limits)
     return result
 
 
@@ -245,8 +271,9 @@ class OfficialClient:
         self.records[key] = dict(exchange=exchange, url=url, httpAttempts=attempts, bytes=len(raw),
             sha256=hashlib.sha256(raw).hexdigest(), stat=doc.get('stat'), responseDate=doc.get('date'))
         self.parsed[key] = parsed
-        if exchange == 'tpex':
-            self.ordinary_rules[day] = ordinary_tpex_limit_rows(doc)
+        if exchange in ('twse', 'tpex'):
+            rules = ordinary_tpex_limit_rows(doc) if exchange == 'tpex' else ordinary_twse_rows(doc)
+            self.ordinary_rules.setdefault(day, {}).update(rules)
         return parsed
 
     def observations(self, day):

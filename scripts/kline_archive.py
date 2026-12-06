@@ -1287,9 +1287,8 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
         if version == 2:
             if any("ordinaryProof" in item for item in group[1:]):
                 raise ValueError("Duplicate ordinary segment proof")
-            trading = sessions.exchange_sessions("tw", previous[0], following[0]) - sessions.verified_closures("tw").keys()
             days, observations = segment_limits.checked_observations(
-                symbol, previous, following, trading, group[0].get("ordinaryProof"), normalize)
+                symbol, previous, following, None, group[0].get("ordinaryProof"), normalize)
         for current, item in zip(currents, group):
             day = item["date"]
             if tuple(item["old"]) != current:
@@ -1298,7 +1297,7 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
             if new[0] != day or new == current:
                 raise ValueError("Invalid scale correction replacement")
             if version == 2:
-                if not segment_limits.valid_fetched_at(item.get("fetchedAt"), day):
+                if not segment_limits.valid_fetched_at(item.get("fetchedAt"), days[-1]):
                     raise ValueError("Invalid v2 scale correction collection date")
                 failure = segment_limits.check_candidate(previous, following, days, observations, new, item["sourceUrl"])
             else:

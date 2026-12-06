@@ -1,4 +1,4 @@
-"""Re-fetch transient Taiwan archive segments and repair only verified ordinary TPEx paths."""
+"""Re-fetch transient Taiwan archive segments and repair only verified ordinary Taiwan sessions."""
 from __future__ import annotations
 
 import argparse
@@ -22,7 +22,7 @@ from scripts.official_tw_quotes import OfficialClient  # noqa: E402
 
 SYMBOL = re.compile(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?")
 PRICE_DRIFT = Decimal(".005")
-REQUEST_LIMIT = 40
+REQUEST_LIMIT = 96  # Up to six disjoint 10-day segments and their basis witnesses; shared dates cost once.
 
 
 def traded(row):
@@ -59,9 +59,10 @@ class Official:
         return values.get(symbol), url
 
 
-    def ordinary_receipt(self, symbol, days, scale):
-        if days is None or not limits.STOCK.fullmatch(symbol):
+    def ordinary_receipt(self, symbol, days, scale, history):
+        if days is None:
             return None
+        market = "tpex" if symbol.endswith(".TWO") else "twse"
         receipts = []
         for day in days:
             native, url = self.row(symbol, day)
@@ -70,9 +71,12 @@ class Official:
                 return None
             change, next_limits = rule
             receipts.append({"native": [str(v) for v in native], "sourceUrl": url,
-                             "sha256": self.client.records[f"tpex-{day}"].get("sha256"),
+                             "sha256": self.client.records[f"{market}-{day}"].get("sha256"),
                              "change": change, "nextLimits": next_limits})
-        return {"symbol": symbol, "factor": str(scale), "rows": receipts}
+        proof = {"symbol": symbol, "factor": str(scale), "rows": receipts, "sessions": list(days)}
+        if market == "twse" and limits.TWSE_COMMON.fullmatch(symbol):
+            proof["establishedOn"] = [r[0] for r in history if traded(r)][-5:]
+        return proof
 
 
 UNRESOLVED = frozenset({"unproven-neighbor-basis", "official-session-observation-missing",
@@ -158,20 +162,19 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
         if not all(map(traded, affected)):
             item["reason"] = "nontrading-row-in-excursion"
             continue
-        if not limits.STOCK.fullmatch(symbol):
-            item["reason"] = "unproven-ordinary-price-limits"
-            continue
         try:
             scale = factor(official, symbol, rows[max(0, begin - 8):begin][::-1], rows[finish + 1:finish + 9])
             if scale is None:
                 item["reason"] = "unproven-neighbor-basis"
                 continue
-            receipt = official.ordinary_receipt(symbol, limits.session_window(calendar, before[0], after[0]), scale)
+            days = limits.session_window(calendar, before[0], after[0])
+            receipt = official.ordinary_receipt(symbol, days, scale, rows[:begin - 1])
         except (OSError, ValueError, RuntimeError, ArithmeticError):
             item["reason"] = "source-unavailable-or-budget-exhausted"
             continue
         try:
-            days, observations = limits.checked_observations(symbol, before, after, calendar, receipt, archive.normalize)
+            breaches = set()
+            days, observations = limits.checked_observations(symbol, before, after, calendar, receipt, archive.normalize, breaches=breaches)
             originals = []
             for old in affected:
                 if old[0] not in observations:
@@ -179,14 +182,23 @@ def plan_symbol(symbol, rows, calendar, official, blocked, start, end):
                 new, url = observations[old[0]]
                 failure = limits.check_candidate(before, after, days, observations, new, url)
                 if failure:
-                    item["reason"] = failure
-                    break
+                    breaches.add(old[0])
                 originals.append({"date": old[0], "old": list(old), "new": list(new),
                                   "sourceUrl": url, "runStart": first, "runEnd": last, "segmentVersion": 2})
             if len(originals) != len(affected):
                 continue
         except (ValueError, ArithmeticError):
             item["reason"] = "unproven-ordinary-price-limits"
+            continue
+        if breaches:
+            # A missing report, ex-date, no-limit or uncertain basis never reaches
+            # here. Isolate only when the dated refetch independently reproduces
+            # the entire excursion; a broken source is not a replacement price.
+            if (all(r["new"][4] == r["old"][4] for r in originals)
+                    and set(r["date"] for r in originals) & breaches):
+                item.update(status="quarantined", reason="refetched-segment-still-off-basis", rows=originals)
+            else:
+                item["reason"] = "outside-compounded-price-envelope"
             continue
         originals[0]["ordinaryProof"] = receipt
         item["rows"] = originals
@@ -222,6 +234,8 @@ def apply(archive_dir, plans, now):
     terminal = [item for item in plans if item["status"] != "pending"]
     for item in terminal:
         symbol = item["symbol"]
+        if item["status"] == "quarantined" and any(not limits.valid_fetched_at(checked, r["date"]) for r in item["rows"]):
+            raise ValueError("Quarantine refetch precedes market close")
         baseline = {r[0]: r for r in archive.symbol_rows(archive_dir, symbol, {r["date"][:4] for r in item["rows"]})}
         for row in item["rows"]:
             if baseline.get(row["date"]) != tuple(row["old"]) or not archive._valid_tw_source(row["sourceUrl"]):
@@ -254,7 +268,7 @@ def apply(archive_dir, plans, now):
 
 
 def run(archive_dir, start, end, client, *, write=False, now=None, limit=REQUEST_LIMIT, log=print):
-    closed = sessions.verified_closures("tw")
+    closed = sessions.verified_closures("tw", strict=True)
     calendar = sessions.exchange_sessions("tw", (start - timedelta(days=30)).isoformat(), (end + timedelta(days=30)).isoformat()) - closed.keys()
     official = Official(client, limit)
     plans = []

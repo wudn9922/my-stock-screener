@@ -10,7 +10,7 @@ from unittest.mock import patch
 import kline_integrity as ki
 from scripts import market_sessions as sessions, repair_tw_archive_segments as repair
 from scripts import tw_archive_segment_limits as limits
-from scripts.official_tw_quotes import OfficialClient, ordinary_tpex_limit_rows, url_candidates
+from scripts.official_tw_quotes import OfficialClient, ordinary_tpex_limit_rows, ordinary_twse_rows, url_candidates
 from test_kline_archive import _ArchiveCase, ka, row
 
 FIXTURE = Path(__file__).parent / "fixtures/kline-daily-tw-transient-witness.json"
@@ -81,7 +81,8 @@ class TransientSegmentsTests(_ArchiveCase):
         self.assertEqual(summary["quarantinedSegments"], 0)
         self.assertTrue(any(item["reason"] == "unproven-ordinary-price-limits" for item in plans))
         self.assertTrue(any(item["reason"] == "nontrading-row-in-excursion" for item in plans))
-        self.assertEqual(source.requests, [])  # No need to spend dated-report budget on unproven instruments.
+        self.assertGreater(len(source.requests), 0)  # Test every dated symbol on evidence, not its ticker class.
+        self.assertEqual(len(source.requests), len(set(source.requests)))
         existing = [
             self.legacy_item(source, "1752.TW", "2025-01-10", "2025-01-10", Decimal(1)),
             self.legacy_item(source, "7780.TW", "2026-01-02", "2026-01-07", Decimal(".1")),
@@ -96,6 +97,46 @@ class TransientSegmentsTests(_ArchiveCase):
         self.assertEqual(reports["00673R.TW"]["2025-10-20"], "28.0800")  # zero-volume remains for separate repair
         self.assertEqual(self.run_case(source, write=True)[0]["repairedSegments"], 0)
         ka.verify(self.archive, base)
+
+    def listed_proof(self, persists=False):
+        source = FixtureSource(self.fixture, persists=persists)
+        source.ordinary_rules = {}
+        previous = {}
+        for day, symbols in sorted(source.data.items()):
+            for symbol, native in symbols.items():
+                close = native[4]
+                source.ordinary_rules.setdefault(day, {})[symbol] = (str(close - previous.get(symbol, close)), None)
+                previous[symbol] = close
+        def dated(market, day):
+            source.requests.append((market, day))
+            source.records[f"{market}-{day}"] = {"url": url_candidates(market, day)[0], "sha256": "b" * 64}
+            return source.data[day], {}, False
+        source.get = dated
+        return source
+
+    def test_established_listed_1752_recovers_and_reuses_factor_reports(self):
+        self.start, self.end = date(2025, 1, 2), date(2025, 1, 14)
+        base = self.checkpoint()
+        source = self.listed_proof()
+        summary, plans = self.run_case(source, write=True)
+        self.assertEqual(summary["repairedSegments"], 1)
+        self.assertEqual(next(r for r in ka.symbol_rows(self.archive, "1752.TW") if r[0] == "2025-01-10")[4], "42.1500")
+        self.assertEqual(len(source.requests), len(set(source.requests)))
+        self.assertEqual(plans[0]["rows"][0]["ordinaryProof"]["sessions"], ["2025-01-09", "2025-01-10", "2025-01-13"])
+        with patch.object(sessions, "verified_closures", side_effect=ValueError("unavailable")):
+            ka.verify(self.archive, base)
+
+    def test_confirmed_1752_wrong_scale_is_quarantined_then_released(self):
+        self.start, self.end = date(2025, 1, 2), date(2025, 1, 14)
+        summary, _ = self.run_case(self.listed_proof(persists=True), write=True)
+        self.assertEqual(summary["quarantinedSegments"], 1)
+        self.assertEqual(ki.quarantined_dates("1752.TW", self.archive / ka.LOG), {"2025-01-10"})
+        self.assertEqual(self.run_case(self.listed_proof(), write=True)[0]["repairedSegments"], 1)
+        self.assertFalse(ki.quarantined_dates("1752.TW", self.archive / ka.LOG))
+
+    def test_missing_calendar_blocks_issuance_not_replay(self):
+        with patch.object(Path, "read_text", side_effect=OSError("missing")), self.assertRaisesRegex(ValueError, "calendar unavailable"):
+            self.run_case(self.listed_proof(), write=True)
 
     def test_unknown_official_path_never_quarantines_and_v1_hold_release_replays(self):
         symbol = "1752.TW"
@@ -306,6 +347,35 @@ class OrdinarySegmentEnvelopeTests(_ArchiveCase):
         doc["tables"][0]["data"][0][3] = "X-36.00"
         self.assertIsNone(ordinary_tpex_limit_rows(doc)["6488.TWO"][0])
 
+
+    def test_extended_identifiers_and_etfs_with_official_ordinary_bands(self):
+        for symbol in ("00673R.TWO", "00673R.TW", "00888.TWO"):
+            with self.subTest(symbol=symbol):
+                source = TpexSource(self.days, self.prices, symbol)
+                plans = repair.plan_symbol(symbol, self.rows, self.calendar, repair.Official(source, 40), {},
+                                           date(2025, 2, 1), date(2025, 2, 11))
+                self.assertEqual([p["status"] for p in plans], ["corrected"])
+                source.ordinary_rules[self.days[0]][symbol] = ("0", None)
+                plans = repair.plan_symbol(symbol, self.rows, self.calendar, repair.Official(source, 40), {},
+                                           date(2025, 2, 1), date(2025, 2, 11))
+                self.assertEqual([p["status"] for p in plans], ["pending"])
+
+    def test_frozen_receipt_with_missing_calendar_and_after_close_only(self):
+        entries = [{**item, "fetchedAt": "2025-02-11T05:30:00+00:00"} for item in self.plans()[0]["rows"]]
+        with patch.object(sessions, "exchange_sessions", side_effect=AssertionError("mutable calendar read")):
+            ka._validate_scale_changes(self.symbol, self.rows, entries)
+            old_v2 = deepcopy(entries)
+            del old_v2[0]["ordinaryProof"]["sessions"]
+            ka._validate_scale_changes(self.symbol, self.rows, old_v2)
+        entries[0]["fetchedAt"] = "2025-02-11T05:29:59+00:00"
+        with self.assertRaisesRegex(ValueError, "collection date"):
+            ka._validate_scale_changes(self.symbol, self.rows, entries)
+
+    def test_listed_official_change_preserves_not_comparable_marker(self):
+        doc = json.loads((FIXTURE.parent / "research/twse_amount.json").read_text())
+        self.assertEqual(ordinary_twse_rows(doc)["2330.TW"], ("+15.00", None))
+        doc["tables"][0]["data"][0][9] = "<p>X</p>"
+        self.assertEqual(ordinary_twse_rows(doc)["2330.TW"], (None, None))
 
     def test_official_client_reuses_cached_dated_tpex_payload_for_rule_evidence(self):
         cache = self.root / "offline-tpex"
