@@ -1,3 +1,4 @@
+import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
@@ -190,6 +191,8 @@ export interface ChartWorkspaceProps {
   /** 「K線｜價量｜研究」 view of the chart page; the tabs show these views only when onViewChange is provided. */
   view?: StockView;
   onViewChange?: (view: StockView) => void;
+  comparison?: ResearchComparison;
+  onComparisonChange?: (choice: ResearchComparison) => void;
   onShowPeChart?: () => void;
   /** Phone/tablet header back button: returns to the page the chart was opened from. */
   onBack?: () => void;
@@ -206,6 +209,8 @@ export function App({
   reportSymbols = [],
   view = 'chart',
   onViewChange,
+  comparison,
+  onComparisonChange,
   onShowPeChart,
   onManageLists,
   onBack,
@@ -1270,7 +1275,10 @@ export function App({
   );
   const shareStock = async () => {
     // Only the canonical stock route: no list context, account or session identifiers.
-    const url = `${window.location.origin}${PUBLIC_BASE}${serializeRoute({ page: 'chart', symbol, tf })}`;
+    const url = `${window.location.origin}${PUBLIC_BASE}${serializeRoute({
+      page: 'chart', symbol, tf, ...(stockView !== 'chart' ? { view: stockView } : {}),
+      ...(stockView === 'research' ? { benchmark: comparison?.benchmark, sessions: comparison?.sessions } : {}),
+    })}`;
     const title = `${ticker}${companyName ? ` ${companyName}` : ''} · Atlas`;
     if (typeof navigator.share === 'function') {
       try {
@@ -1577,7 +1585,7 @@ export function App({
       {stockViews && visitedViews.has('research') && (
         <section className="stock-view" aria-label="研究" hidden={stockView !== 'research'} inert={inertBackground} aria-hidden={inertBackground}>
           <div className="stock-view-card">
-            <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} /></Suspense>
+            <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} options={comparison} onChange={onComparisonChange} /></Suspense>
           </div>
           <div className="stock-view-card">
             <h2>{market.market === 'TW' ? '官方公告與處置' : 'SEC 重大事件'}</h2>
