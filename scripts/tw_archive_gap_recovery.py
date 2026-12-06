@@ -203,9 +203,14 @@ def plan(root, client, start, through, *, sessions=None, max_dates=MAX_DATES, co
         for symbol, day in invalidate_revised_receipts(active, client):
             if day in targets and symbol in candidates[day]:
                 pending[day].add(symbol)  # Prioritize newly witnessed positive trades in this pass.
-    # The failed date/exchange remains unresolved, not a no-trade receipt.
-    # Do not call the calendar/observation endpoints for an all-failed day.
-    blocked = {day: {s for s in pending[day] if receipts.exchange_of(s) in failed_sources[day]} for day in targets}
+    # Freshness is required for a no-trade receipt, not for repairing a
+    # positive bar. Keep the original provenance and neighbor-factor checks.
+    # With no usable bars avoid additional network calls for an all-failed day.
+    blocked = {day: set() for day in targets}
+    for day, exchanges in failed_sources.items():
+        for exchange in exchanges:
+            cached, _ = client.cached_stock_quotes(exchange, day)
+            blocked[day].update(s for s in pending[day] if receipts.exchange_of(s) == exchange and s not in cached)
     eligible = {day: pending[day] - blocked[day] for day in targets if pending[day] - blocked[day]}
     detail, operations = ({'days': []}, []) if not eligible else repair.plan_backfill(
         root, client, eligible, candidates_by_day=eligible)
@@ -237,7 +242,7 @@ def plan(root, client, start, through, *, sessions=None, max_dates=MAX_DATES, co
             # An independent same-market roster of securities that really
             # have bars that day guards against a partial or filtered table.
             if (day not in completed or day in closures
-                    or skipped['reason'] == 'source-unverified' or now < receipts.evidence_cutoff(day)
+                    or exchange in failed_sources[day] or now < receipts.evidence_cutoff(day)
                     or not proof or len(known) < receipts.MIN_COMPLETE_QUOTE_ROWS
                     or not known <= proof['quoted']):
                 source_unverified += 1

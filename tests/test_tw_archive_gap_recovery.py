@@ -278,6 +278,23 @@ class VerifiedNoBarTest(unittest.TestCase):
                 self.client.get('twse', DAY, fresh=True)
         self.assertFalse(self.path.exists())
 
+    def test_fresh_http_500_repairs_cached_positive_bar_but_cannot_prove_no_trade(self):
+        path = self.cache / f'twse-{DAY}.json'
+        raw = json.dumps(self.payload).encode()
+        path.write_bytes(raw)
+        _, detail, ops, update, calls = self.plan(reject=500)
+        self.assertEqual(calls, 1)  # Do not retry a failed proof through the repair path.
+        self.assertEqual([(op['symbol'], op['row'], op['factor']) for op in ops],
+                         [('7711.TW', list(row(DAY, volume=55)), '1')])
+        gap.repair.apply_backfill(self.root, ops, rebuild_manifest=False)
+        self.assertIn(row(DAY, volume=55), gap.archive.symbol_rows(self.root, '7711.TW'))
+        skipped = {entry['symbol']: entry['reason'] for entry in detail['days'][0]['skipped']}
+        self.assertEqual(skipped['7710.TW'], 'source-unverified')  # Cache explicitly reported zero.
+        self.assertEqual(detail['noBarReceipts']['sourceUnverified'], 4)
+        self.assertEqual(detail['noBarReceipts']['proposed'], [])
+        self.assertFalse(update or self.path.exists())
+        self.assertEqual(path.read_bytes(), raw)
+
     def test_failed_fresh_report_never_overwrites_good_cached_bytes_or_provenance(self):
         key = 'twse-' + DAY
         raw = json.dumps(self.payload).encode()

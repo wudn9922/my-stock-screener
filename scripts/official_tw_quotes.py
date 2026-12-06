@@ -294,20 +294,23 @@ class OfficialClient:
         self.unverified_receipt_sources.discard(key)
         return True
 
+    def cached_stock_quotes(self, exchange, day):
+        """Positive bars remain usable after a proof failure; never retry online."""
+        key = f'{exchange}-{day}'
+        if key not in self.parsed and not (self.cache / (key + '.json')).is_file():
+            return {}, {}
+        try:
+            quotes, missing, _ = self.get(exchange, day)
+        except (ValueError, OSError):
+            return {}, {}
+        return quotes, missing
+
     def observations(self, day):
         result, skipped = {}, {}
         for exchange in ('twse', 'tpex'):
             key = f'{exchange}-{day}'
             if key in self.unverified_receipt_sources:
-                # Failed fresh proof cannot support a receipt or a repair of
-                # this market/day. A valid old report can still be a neighbor
-                # witness for another date; never issue a second network call.
-                if key not in self.parsed and not (self.cache / (key + '.json')).is_file():
-                    continue
-                try:
-                    quotes, missing, _ = self.get(exchange, day)
-                except (ValueError, OSError):
-                    continue
+                quotes, missing = self.cached_stock_quotes(exchange, day)
             else:
                 quotes, missing, _ = self.get(exchange, day)
             result.update(quotes)
