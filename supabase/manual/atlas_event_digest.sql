@@ -180,7 +180,7 @@ language sql security invoker set search_path = '' as $$
       where d.digest_date=local_day and d.line_user_id=p.line_user_id and (d.status='reserved' or
         (d.attempts < 2 and ((d.status='retryable' and d.retry_at <= pg_catalog.clock_timestamp()) or
           ((d.channel='line' or d.transport_started_at is null) and d.status='sending' and d.started_at <= pg_catalog.clock_timestamp()-interval '2 minutes'))))))
-  order by coalesce(s.scan_attempts,0), s.last_attempt_at nulls first, p.line_user_id
+  order by (s.line_user_id is not null), coalesce(s.scan_attempts,0), s.last_attempt_at nulls first, p.line_user_id
   limit least(greatest(coalesce(batch_limit, 0), 0), 40);
 $$;
 revoke all on function public.atlas_due_event_digests(date,integer) from public, anon, authenticated, service_role;

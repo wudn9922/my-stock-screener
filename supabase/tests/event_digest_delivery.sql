@@ -10,6 +10,14 @@ declare
 begin
   insert into atlas_event_digest_preferences(line_user_id,enabled) values (a,true),(b,true);
   assert not has_function_privilege('authenticated','atlas_start_event_digest_scan(text,date)','EXECUTE');
+  -- A scan created by the old migration has scan_attempts=0 too. Its outstanding
+  -- reservation must not outrank a completely unvisited account after upgrading.
+  insert into atlas_event_digest_scans(line_user_id,digest_date) values(a,day);
+  claimed_id:=atlas_reserve_event_digest(a,day,'line',keys,'legacy reservation');
+  assert claimed_id is not null;
+  assert (select line_user_id from atlas_due_event_digests(day,1))=b;
+  delete from atlas_event_digest_scans s where s.line_user_id=a and s.digest_date=day;
+  delete from atlas_event_digest_deliveries d where d.id=claimed_id;
   assert atlas_start_event_digest_scan(a,day);
   assert not atlas_start_event_digest_scan(a,day), 'overlapping ticks must not start a second scan';
   perform set_config('test.digest_now','2026-12-05T12:06:01Z',true);
