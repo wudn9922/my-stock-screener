@@ -5,7 +5,7 @@ import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { mockMarketLogin } from './account-fixture';
 import { archives } from './archive-fixture';
-import { buildReport, mockSite } from './mocks';
+import { buildReport, mockSite, yahooChart } from './mocks';
 
 test.use({ screenshot: 'off' });
 
@@ -282,3 +282,55 @@ test('[chart-resume] browser Back leaves fullscreen and Forward restores the inl
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
 });
+
+for (const interruption of ['background tab', 'Markets page'] as const) {
+  test(`[chart-resume] a stale intraday chart refreshes once on return from the ${interruption}`, async ({ page }) => {
+    // Friday, 11:00 New York. No real market data or device credentials.
+    const start = Date.parse('2026-12-04T16:00:00Z');
+    await page.clock.install({ time: new Date(start - 5000) });
+    await page.clock.pauseAt(new Date(start));
+    await mockMarketLogin(page);
+    await mockSite(page);
+    let requests = 0, price = 201;
+    await page.route(url => url.pathname.endsWith('/market-chart')
+      && url.searchParams.get('symbol') === 'NVDA' && url.searchParams.get('interval') === '15m', route => {
+      requests++;
+      const payload = yahooChart('NVDA', '15m'), row = payload.chart.result[0]!;
+      const t = start / 1000 + (price === 201 ? 0 : 900);
+      row.timestamp = [t - 1800, t - 900, t];
+      row.indicators.quote = [{ open: [199, 200, 200], high: [202, 202, 204], low: [198, 198, 198],
+        close: [199, 200, price], volume: [1000, 1000, 1000] }];
+      row.meta.regularMarketPrice = price;
+      row.meta.regularMarketTime = t;
+      return route.fulfill({ json: payload });
+    });
+    const visibility = (hidden: boolean) => page.evaluate(value => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value ? 'hidden' : 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+    await page.goto('./?page=chart&symbol=NVDA&tf=15m');
+    const header = page.getByTestId('ohlc-header');
+    await expect.poll(async () => {
+      await page.clock.runFor(200);
+      return (await header.allTextContents()).join('');
+    }).toContain('201.00');
+    const initial = requests;
+    if (interruption === 'background tab') await visibility(true);
+    else {
+      await page.getByRole('navigation', { name: '主要頁面' }).getByRole('button', { name: '市場', exact: true }).dispatchEvent('click');
+      await expect(header).toBeHidden();
+    }
+    price = 203;
+    await page.clock.fastForward(900_000);
+    await page.clock.runFor(1000);
+    expect(requests).toBe(initial);
+
+    if (interruption === 'background tab') await visibility(false);
+    else await page.goBack();
+    await expect(header).toContainText('203.00'); // clock still paused, before another minute tick
+    await visibility(false);
+    await page.clock.runFor(1000);
+    expect(requests).toBe(initial + 1);
+  });
+}
