@@ -185,7 +185,7 @@ export function DataStatusPanel() {
                     <span className={`data-status-badge is-${run.cadence.status === "unknown" ? "missing" : run.cadence.status}`}>
                       {WORKFLOW_CADENCE_LABELS[run.cadence.status]}
                     </span>{" "}
-                    預期間隔 {formatWorkflowInterval(run.cadence.expectedIntervalMinutes)}
+                    預期間隔 {run.cadence.expectedIntervalMinutes === null ? "無法判定" : formatWorkflowInterval(run.cadence.expectedIntervalMinutes)}
                     {" · "}最近成功 {taipei(run.cadence.lastSuccessAt)}
                   </small>
                 )}

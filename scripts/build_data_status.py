@@ -386,7 +386,13 @@ def workflow_status(repository, token, request=github_json, now=None):
                     available = False
                 except (OSError, ValueError, KeyError, TypeError):
                     available = False
-            row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+            try:
+                row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+            except ValueError:
+                # One unrepresentable schedule must not discard the Actions inventory.
+                row["cadence"] = {"cron": list(cron), "expectedIntervalMinutes": None,
+                                  "lastSuccessAt": success.isoformat() if success else None,
+                                  "status": "unknown"}
         return row
 
     # Read-only and bounded. An Actions outage must not spend this job's
