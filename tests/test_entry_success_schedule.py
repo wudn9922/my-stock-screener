@@ -3,13 +3,12 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import entry_success_schedule as schedule  # noqa: E402
 
 

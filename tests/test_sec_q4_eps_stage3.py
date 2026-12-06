@@ -1,14 +1,13 @@
 """Offline stage-three selection and comparison checks; no SEC network calls."""
 
 import json
-import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGE3 = ROOT / "docs/report/sec-q4-eps-stage3"
-sys.path.insert(0, str(STAGE3))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import stage3_poc as stage3  # noqa: E402
 
 

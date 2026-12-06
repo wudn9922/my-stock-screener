@@ -1247,6 +1247,7 @@ export function App({
         : peFigures?.peTtmMissing && !ttm ? '暫無 EPS 資料' : peFigures?.reason ?? '暫無資料'}`;
   const ticker = asset?.ticker ?? symbol;
   const compactTicker = ticker.startsWith(displayTicker(symbol)) ? displayTicker(symbol) : ticker;
+  const showMarketLogin = loginRequired && !dataError;
   const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
   const compactQuoteState = headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
@@ -1290,11 +1291,14 @@ export function App({
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
   const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote, headerQuoteReceivedAt) : null;
-  // The data-state word already leads the line, so it shows the short form (「更新於 12:20:31」, 「11/13 收盤」);
-  // the full status stays in the document for assistive tech.
+  // Keep the date-only label where no US extended session is shown, so the
+  // valuation stays on the same row. When New York quotes can sit beside it,
+  // make the Taipei timestamp explicit. Assistive tech gets the full status.
+  const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactLiveShort = compactLiveStatus
     ?.replace(/^(即時|延遲|模擬)報價 · /, '')
-    .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) \d{2}:\d{2}$/, '$1 收盤');
+    .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
+      showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const compactHeader = (
     <header className="ws-header ws-header-compact" inert={inertBackground} aria-hidden={inertBackground}>
       <div className="ws-title-row">
@@ -1424,7 +1428,7 @@ export function App({
               </span>
             )}
           </div>
-          {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
@@ -1470,7 +1474,7 @@ export function App({
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote, headerQuoteReceivedAt)}</small>}
         </div>
-        {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
         {!isIndex && providerId !== 'demo' && (
           <div className="ws-stock-statistics">
@@ -1657,7 +1661,7 @@ export function App({
         </div>
       </div>
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
-        <main className="main-workspace">
+        <div className="main-workspace">
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
           {result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
@@ -1669,10 +1673,11 @@ export function App({
                   <div className="chart-heading">
                     <b>{displayTicker(symbol)}</b>
                     <span>· {tf} · {marketLabel}</span>
-                    {dataStateBadge}
+                    {!showMarketLogin && dataStateBadge}
                   </div>
                 )}
-                <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" />
+                {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
+                <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
                   {/* First, so the narrow mobile legend row shows it without scrolling. */}
                   {unverifiedChartVolume && (
@@ -1762,7 +1767,7 @@ export function App({
                   載入圖表…
                 </div>
               )}
-              {loginRequired && !dataError && (
+              {showMarketLogin && (
                 <div className="chart-loading error market-login-overlay">
                   <MarketLoginPrompt timeframe={tf} />
                   {!['1D', '1W', '1M'].includes(tf) && <button className="ghost-button" type="button"
@@ -1801,7 +1806,7 @@ export function App({
             </div>
           </div>
           {!mobile && chartStatus(true)}
-        </main>
+        </div>
         {right && !mobile && (
           <aside className="details-panel" aria-label={panelNames[rightTab]}>
             <div className="panel-heading">

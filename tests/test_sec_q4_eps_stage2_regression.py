@@ -2,13 +2,12 @@
 
 import hashlib
 import json
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/sec_q4_eps_stage2_regression"
-sys.path.insert(0, str(ROOT / "docs/report/sec-q4-eps-stage2"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import stage2_poc as stage2  # noqa: E402
 
 

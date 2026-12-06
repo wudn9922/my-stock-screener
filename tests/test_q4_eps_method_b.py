@@ -1,14 +1,12 @@
 """Synthetic strict-subgroup validation and null-only Method B fill tests."""
 import json
 import os
-import sys
 import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import audit_q4_eps_backfill as audit  # noqa: E402
 

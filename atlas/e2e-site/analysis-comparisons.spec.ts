@@ -286,6 +286,7 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
     version: 1, generatedAt: "2026-11-27T12:00:00Z", minSample: 20,
     markets: { TW: { observedThrough: "2026-11-27", asOf: "2026-11-27", benchmark: "^TWII",
       signals: { "ambush-v2": { startDate: "2026-11-27", lastSignalDate: "2026-11-27", capturedSessions: 1,
+        pendingVerification: { count: 2, symbols: ["2330.TW"], reasons: { archiveAdjustmentBlocked: 1 } },
         windows: { '1': window, '3': window, '6': window } },
         "ambush-v1": { startDate: "2026-11-16", lastSignalDate: "2026-11-26", capturedSessions: 9,
         windows: { '1': window, '3': window, '6': window } } } } }
@@ -295,6 +296,9 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   const card = page.locator(".signal-outcomes");
   const legacy = card.getByRole('region', { name: '全市場潛伏 v1（歷史條件）' });
   const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
+  await expect(active.getByRole("note", { name: "近六月待查證訊號" })).toContainText("2 筆訊號因除息／資料待查證，暫不計入");
+  await expect(active.getByRole("note", { name: "近六月待查證訊號" })).toContainText("2330.TW");
+  await expect(legacy.getByRole("note")).toHaveCount(0);
   await expect(legacy).toContainText("自 2026-11-16 開始累積");
   await expect(active).toContainText("自 2026-11-27 開始累積");
   await expect(active.getByLabel("T+1", { exact: true })).toContainText("60.00%");

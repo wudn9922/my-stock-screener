@@ -7,6 +7,33 @@ import './screener-volatility-filters.scenario';
 // Set SCREENSHOT_DIR to keep a picture of the sheet (used for manual visual checks, not by CI).
 const shotDir = process.env.SCREENSHOT_DIR;
 
+test('saving a rule watchlist explains that a quick keyword is not saved', async ({ page }) => {
+  await mockDeviceAccount(page);
+  const universe = screenerFixtures.universe();
+  const us = universe.markets.US;
+  us.rows = us.rows.slice(0, 3); // AAPL and MSFT meet the rule; NVDA does not.
+  us.rows[2][universe.fields.indexOf('volumeAvg20')] = 600_000;
+  await mockSite(page, { universe });
+  await page.goto('./?page=screener&group=universe-us&f=vol:700000');
+  const rows = page.locator('.screener-row .row-id b');
+  await expect(rows).toHaveText(['AAPL', 'MSFT']);
+  await page.getByRole('searchbox', { name: '在群組內篩選' }).fill('AAPL');
+  await expect(rows).toHaveText(['AAPL']);
+
+  await page.getByRole('button', { name: '存成自選清單', exact: true }).click();
+  const notice = '搜尋關鍵字不會儲存。清單會依「篩選條件」更新。';
+  await expect(page.getByText(notice, { exact: true })).toBeVisible();
+  const submit = page.getByRole('button', { name: '儲存並追蹤清單' });
+  await expect(submit).toHaveAccessibleDescription(notice);
+  await page.getByRole('textbox', { name: '自選清單名稱' }).fill('美股成交量測試');
+  await submit.click();
+  const result = page.getByRole('region', { name: '清單追蹤結果' });
+  await expect(result).toContainText('美股成交量測試');
+  await expect(result).toContainText('AAPL');
+  await expect(result).toContainText('MSFT');
+  await expect(result).not.toContainText('NVDA');
+});
+
 test('growth grades and sources can be read by tapping a growth value', async ({ page }, info) => {
   await mockSite(page, { report: buildReport(20), fundamentals: true });
   const growth = screenerFixtures.growth() as { fields: string[]; rows: unknown[][] };

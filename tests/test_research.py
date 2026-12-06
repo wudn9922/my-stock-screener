@@ -4,13 +4,12 @@ import csv
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 import urllib.error
 from datetime import date
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from research_io import SourceError, retain, read, write, market_paths, Http
 from research_store import MarketStore
 from unittest.mock import patch
