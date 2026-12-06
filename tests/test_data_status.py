@@ -429,6 +429,26 @@ class DataStatusTests(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(rows))
 
 
+class DigestOutcomeInventoryTests(unittest.TestCase):
+    def test_offline_inventory_consumes_current_receipt_and_never_guesses(self):
+        from build_data_status import main
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt, output = root / "receipt.json", root / "inventory.json"
+            args = ["build_data_status.py", "--root", tmp, "--output", str(output), "--offline",
+                    "--now", "2026-12-05T01:00:00Z", "--stock-digest-outcome", str(receipt)]
+            record = {"status": "kept", "checkedAt": "2026-12-05T00:55:00Z",
+                      "artifactGeneratedAt": "2026-11-28T00:00:00Z", "reason": "invalid-input"}
+            with patch.object(sys, "argv", args), patch("build_data_status.github_json") as network:
+                receipt.write_text(json.dumps({**record, "version": 1, "debug": "omit this detail"}))
+                main()
+                self.assertEqual(json.loads(output.read_text())["artifactOutcomes"]["stockDigest"], record)
+                self.assertNotIn("omit this detail", output.read_text())
+                receipt.unlink()
+                main()
+                self.assertIsNone(json.loads(output.read_text())["artifactOutcomes"]["stockDigest"])
+                network.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

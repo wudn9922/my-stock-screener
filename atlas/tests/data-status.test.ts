@@ -204,3 +204,19 @@ describe("data status contract", () => {
     }
   });
 });
+
+
+it("only reports recognized current artifact outcomes without weakening the snapshot contract", () => {
+  const receipt = {
+    status: "kept", checkedAt: "2026-10-29T00:00:00Z",
+    artifactGeneratedAt: "2026-10-28T00:00:00Z", reason: "invalid-input",
+  };
+  const kept = parseDataStatus({ ...statusFixture, artifactOutcomes: { stockDigest: { ...receipt, raw: "internal" } } });
+  expect(kept.status === "ok" && kept.data.artifactOutcomes?.stockDigest).toEqual(receipt);
+  for (const override of [{ reason: "internal" }, { status: "refused" }, { status: "updated" }, { artifactGeneratedAt: null }]) {
+    const invalid = parseDataStatus({ ...statusFixture, artifactOutcomes: { stockDigest: { ...receipt, ...override } } });
+    expect(invalid.status === "ok" && invalid.data.artifactOutcomes?.stockDigest).toBeNull();
+  }
+  const missing = parseDataStatus(statusFixture);
+  expect(missing.status === "ok" && missing.data.artifactOutcomes).toBeUndefined();
+});

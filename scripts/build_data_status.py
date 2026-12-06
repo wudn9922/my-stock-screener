@@ -18,8 +18,9 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import market_holds, workflow_cadence
+    from . import artifact_outcomes, market_holds, workflow_cadence
 else:
+    import artifact_outcomes
     import market_holds
     import workflow_cadence
 
@@ -459,6 +460,7 @@ def main():
     parser.add_argument("--archive-ref", help="Read local git ref:manifest.json; never checkout or mutate the archive")
     parser.add_argument("--now", help="ISO UTC time for deterministic verification")
     parser.add_argument("--offline", action="store_true", help="No GitHub requests")
+    parser.add_argument("--stock-digest-outcome", type=Path, help="Read the stock digest build receipt from this job")
     args = parser.parse_args()
     now = parsed_time(args.now) if args.now else datetime.now(timezone.utc)
     repository = os.environ.get("GITHUB_REPOSITORY", "wudn9922/my-stock-screener")
@@ -477,6 +479,8 @@ def main():
     except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as exc:
         error = f"無法讀取 kline-archive（{type(exc).__name__}）"
     result = build(args.root, now, archive, generated, error, () if args.offline else workflow_status(repository, token, now=now))
+    if args.stock_digest_outcome is not None:
+        result["artifactOutcomes"] = {"stockDigest": artifact_outcomes.read_digest_outcome(args.stock_digest_outcome, now)}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".json.tmp")
     if args.archive_dir is not None:
