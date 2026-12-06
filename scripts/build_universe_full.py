@@ -38,7 +38,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-import us_dividend_archive as dividend
+from scripts import us_dividend_archive as dividend
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
 import universe_cache as uc  # noqa: E402
@@ -875,8 +875,6 @@ class Run:
             payload = self.net.chart(symbol, range_)
         rows, events, meta = src.parse_yahoo_chart(payload, symbol)
         result = ((payload.get("chart") or {}).get("result") or [{}])[0]
-        # Keep only action metadata of this response; never retain a universe of OHLC arrays.
-        self.us_action_source = (symbol, {k: result.get(k) for k in ("meta", "events")})
         if meta.get("dataGranularity") not in (None, "1d") or (
             isinstance(range_, tuple) and meta.get("dataGranularity") != "1d"
         ):
@@ -889,7 +887,6 @@ class Run:
                     or meta.get('exchangeTimezoneName') != profile['timezone']
                     or meta.get('currency') != profile['currency']):
                 raise src.SourceFormatError(f'Yahoo chart {symbol}: index identity or venue mismatch')
-        self.us_split_days = (symbol, [e[0] for e in events])
         if market_of(symbol) == "US" and events:
             # Only the named stock can supply split evidence. Chart close is
             # already adjusted in the normal case; ambiguous inputs stay as-is.
@@ -899,7 +896,11 @@ class Run:
             rows, applied = yahoo_splits.reassess_rows(rows, events)
             for day, new, old in applied:
                 self.log(f"Yahoo US split source: {symbol} {day} {new}:{old}, normalized pre-event prices")
-        return pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
+        raw = pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
+        if (meta.get("symbol") == symbol and meta.get("dataGranularity") == "1d"
+                and meta.get("exchangeTimezoneName") == "America/New_York" and meta.get("currency") == "USD"):
+            raw.attrs[dividend.SOURCE_ATTR] = ({k: result.get(k) for k in ("meta", "events")}, tuple(events))
+        return raw
 
     def fetch_chart(self, symbol, range_, *, completed_market=None):
         """→ DataFrame；429 依 RATE_LIMIT_WAITS 退避重試，仍失敗丟 RateLimited。"""
@@ -925,12 +926,21 @@ class Run:
                     if filled is not observations:
                         raw = pd.DataFrame([row[1:] for row in filled],
                             index=pd.to_datetime([row[0] for row in filled]), columns=uc.PRICE_COLUMNS)
-                checked = kline.accept_frame(raw, symbol, refetch=lambda:self.fetch_raw_chart_once(symbol, range_), now=self.now,
+                # A repair/refetch can contribute one bar, never evidence for the full response.
+                evidence = raw.attrs.get(dividend.SOURCE_ATTR)
+                def refetch():
+                    nonlocal evidence
+                    evidence = None
+                    return self.fetch_raw_chart_once(symbol, range_)
+                checked = kline.accept_frame(raw, symbol, refetch=refetch, now=self.now,
                     source_url='https://query1.finance.yahoo.com/v8/finance/chart/' + symbol,
                     retained_path=uc.bars_path(self.cache_dir, symbol))
                 # CN is the exact Shanghai archive instrument, never a US stock cohort.
                 closed = () if market == 'CN' else self.closed_dates(market)
-                return sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
+                accepted = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
+                if evidence is not None and not accepted.empty:
+                    accepted.attrs[dividend.SOURCE_ATTR] = evidence
+                return accepted
             except RateLimited:
                 continue
 
@@ -990,6 +1000,8 @@ class Run:
             return {row[0]: row for row in archive.frame_rows(source)}
 
         fresh = observed(frame)
+        earliest = min(archived)
+        prefix = {d: r for d, r in fresh.items() if d < earliest}
         if archived.keys() - fresh.keys():
             if self.time_left() < 30:
                 raise AdjustmentHold("insufficient-budget", "Insufficient budget for retained daily history")
@@ -1018,40 +1030,38 @@ class Run:
         day = max(archived, key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
         old, new = float(archived[day][4]), float(fresh[day][4])
         tail = sorted(d for d in fresh if d > max(archived))
-        action_symbol, action_source = getattr(self, "us_action_source", (None, None))
-        if (tail and market_of(symbol) == "US"
-                and any(fresh[d] != row for d, row in archived.items())):
-            first_missing = (datetime.fromisoformat(max(archived)) + timedelta(days=1)).date().isoformat()
-            actions = dividend.events_for_tail(action_source if action_symbol == symbol else {}, symbol, first_missing, tail[-1])
-            if not actions and dividend.looks_like_cash_rebase(list(archived.values()), fresh):
-                # A split witness can still use the existing split path; a price pattern alone cannot.
-                split_events = getattr(self, "us_split_days", (None, ()))
-                if not (split_events[0] == symbol and any(tail[0] <= d <= tail[-1] for d in split_events[1])):
-                    raise AdjustmentHold("dividend-unverified", "Cash-like price basis change without verified event")
-            if actions:
-                # A dividend is not a split correction, regardless of the old 0.5% threshold.
-                # Do not make an unlimited historical request or use another price basis.
-                safe = None
+        if market_of(symbol) == "US" and not symbol.startswith("^") and any(fresh[d] != row for d, row in archived.items()):
+            source, splits = frame.attrs.get(dividend.SOURCE_ATTR, ({}, ()))
+            rows = list(archived.values())
+            # Never use an arbitrary old split, or just a >0.5% price change, as authority.
+            # If prices show a uniform cash-like change but volume stayed put, this is false.
+            if not dividend.proved_split(rows, fresh, splits):
                 last = max(archived)
-                if (len(actions) == 1 and actions[0] is not None and 0 < len(tail) <= 10
-                        and self.time_left() > 30 and (self.now.date() - datetime.fromisoformat(last).date()).days <= 21):
+                changed_until = max(d for d, r in archived.items() if r != fresh[d])
+                first_ex = (datetime.fromisoformat(changed_until).date() + timedelta(days=1)).isoformat()
+                actions = dividend.events_for_tail(source, symbol, first_ex, max(fresh), split_after=last)
+                safe = None
+                start = datetime.fromisoformat(last).date()
+                if (len(actions) == 1 and actions[0] is not None
+                        and len(tail) <= dividend.MAX_WITNESS_SESSIONS and self.time_left() > 30
+                        and (self.now.date() - start).days <= dividend.MAX_WITNESS_DAYS):
                     import alpaca_bars as alpaca
-                    expected = dividend.completed_sessions(datetime.fromisoformat(last).date(), self.now)
+                    expected = dividend.completed_sessions(start, self.now)
                     independent = {}
                     if (expected == tail and alpaca.enabled()
-                            and alpaca.prefetch([symbol], last, tail[-1], adjustment="split")):
+                            and alpaca.prefetch([symbol], last, max(fresh), adjustment="split")):
                         for d in [last, *tail]:
                             item = alpaca.alpaca_bar(symbol, d, adjustment="split")
                             if item:
                                 witness = dividend.normalized_witness(d, item[0], archive.normalize)
                                 if witness is not None:
                                     independent[d] = witness
-                    safe = dividend.verified_append(symbol, list(archived.values()), list(fresh.values()),
-                                                    actions[0], independent, expected)
+                    safe = dividend.verified_append(symbol, rows, list(fresh.values()), actions[0], independent, expected)
                 if safe is None:
-                    raise AdjustmentHold("dividend-unverified", "Cash event does not prove split-only OHLCV; archive retained")
+                    raise AdjustmentHold("dividend-unverified", "US archive basis lacks verified cash/split evidence; archive retained")
                 self.log(f"{symbol}: verified cash dividend {actions[0].ex_date}; append {len(safe)}, rewrite 0")
-                return uc.frame_from_rows([*archived.values(), *safe]), None
+                prefix.update((d, r) for d, r in fresh.items() if d < earliest)
+                return uc.frame_from_rows([*prefix.values(), *rows, *safe]), None
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
             return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
         if any(fresh[d] != row for d, row in archived.items()):

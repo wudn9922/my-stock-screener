@@ -260,6 +260,9 @@ def session_complete(day, symbol, now=None, zone=None):
     # accepted. Equal volumes on adjacent dates are not evidence of a partial bar.
     if zone or symbol.startswith(("CMD-", "FX-")):
         return False
+    if not tw and not symbol.startswith("^"):
+        from scripts.us_dividend_archive import today_complete
+        return today_complete(local)
     return local.weekday() < 5 and local.time() >= (time(14, 45) if tw else time(16, 30))
 
 

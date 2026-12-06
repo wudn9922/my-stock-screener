@@ -27,6 +27,11 @@ def row(day, close=100, volume=1000):
     return ka.normalize([day, close, close + 1, close - 1, close, volume])
 
 
+def split_row(day, close, shares):
+    before = row(day, close)
+    return ka.normalize((day, *(float(x) / shares for x in before[1:5]), int(before[5]) * shares))
+
+
 def frame(rows):
     return pd.DataFrame([[float(v) if v != "" else float("nan") for v in r[1:]] for r in rows],
                         index=pd.to_datetime([r[0] for r in rows]), columns=uc.PRICE_COLUMNS)
@@ -799,8 +804,9 @@ class CollectorAdjustmentTests(_ArchiveCase):
         self.cache_rows("AAPL", [row("2026-10-22")])
         args = bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive), "--budget", "120"])
         job = bu.Run(args, now=NOW, sleep=lambda _: None, log=lambda _: None)
-        recent = frame([row("2026-10-22", close=50), row("2026-10-23", close=50)])
-        complete = frame([row("2020-01-02", close=50), row("2026-10-22", close=50), row("2026-10-23", close=50)])
+        recent = frame([split_row("2026-10-22", 100, 2), row("2026-10-23", close=50)])
+        complete = frame([split_row("2020-01-02", 100, 2), split_row("2026-10-22", 100, 2), row("2026-10-23", close=50)])
+        complete.attrs[bu.dividend.SOURCE_ATTR] = ({}, (("2026-10-23", 2, 1),))
         with patch.object(job, "fetch_chart", side_effect=[recent, recent, complete]) as fetch:
             job.execute([("AAPL", "recent", "verify")])
         self.assertEqual([call.args[1] for call in fetch.call_args_list],
@@ -838,12 +844,13 @@ class CollectorAdjustmentTests(_ArchiveCase):
             job.execute([("AAPL", "full", "adjusted")])
         self.assertEqual(job.entry("AAPL")["archiveAdjustmentBlockReason"], "dividend-unverified")
         meta = dict(symbol="AAPL", currency="USD", exchangeTimezoneName="America/New_York", dataGranularity="1d")
-        job.us_action_source = ("AAPL", dict(meta=meta, events={"dividends": {"d": {
+        bound = frame(source)
+        bound.attrs[bu.dividend.SOURCE_ATTR] = (dict(meta=meta, events={"dividends": {"d": {
             "date": int(pd.Timestamp(days[-1], tz="America/New_York").timestamp()),
-            "amount": 1.0, "currency":"USD"}}}))
+            "amount": 1.0, "currency":"USD"}}}), ())
         proof = {r[0]: (dict(zip(uc.PRICE_COLUMNS, r[1:], strict=True)), "synthetic", None)
                  for r in [retained[-1], appended]}
-        with (patch.object(job, "fetch_chart", return_value=frame(source)), patch.object(alpaca, "enabled", return_value=True),
+        with (patch.object(job, "fetch_chart", return_value=bound), patch.object(alpaca, "enabled", return_value=True),
               patch.object(alpaca, "prefetch", return_value=True),
               patch.object(alpaca, "alpaca_bar", side_effect=lambda sym, day, adjustment: proof[day])):
             job.execute([("AAPL", "full", "adjusted")])
@@ -861,13 +868,15 @@ class CollectorAdjustmentTests(_ArchiveCase):
         # The worst rolling comparison date (21st) does not exist in the retained
         # archive or final daily response; it must not authorize a made-up ratio.
         self.cache_rows("AAPL", [row("2026-10-21", 200), row(days[-1], 80)])
-        initial = frame([row("2026-10-21", 20), row(days[-1], 75), row("2026-10-23", 76)])
-        final = [row(days[0], 68), row(days[-1], 75), row("2026-10-23", 76)]
+        initial = frame([row("2026-10-21", 20), split_row(days[-1], 80, 2), row("2026-10-23", 76)])
+        final = [split_row(days[0], 80, 4), split_row(days[-1], 80, 2), row("2026-10-23", 76)]
         job = self.adjustment_job()
-        with patch.object(job, "fetch_chart", side_effect=[initial, frame(final)]):
+        checked = frame(final)
+        checked.attrs[bu.dividend.SOURCE_ATTR] = ({}, ((days[-1], 2, 1), ("2026-10-23", 2, 1)))
+        with patch.object(job, "fetch_chart", side_effect=[initial, checked]):
             job.execute([("AAPL", "full", "adjusted")])
         receipt = ka.json_read(self.cache / "archive-adjustments/AAPL.json", {})
-        self.assertEqual(receipt["comparison"], dict(date=days[0], oldClose=80, newClose=68, worst=0.15))
+        self.assertEqual(receipt["comparison"], dict(date=days[0], oldClose=80, newClose=20, worst=0.75))
         ka.stage_cache(self.cache, self.archive, self.payload, NOW)
         remote = self.root / "test-remote.git"
         git(self.root, "init", "--bare", str(remote))
@@ -880,11 +889,13 @@ class CollectorAdjustmentTests(_ArchiveCase):
     def test_already_adjusted_cache_without_receipt_is_not_evidence_against_an_archive_change(self):
         dates = ["2026-10-21", "2026-10-22"]
         self.seed(rows=[row(d, 150) for d in dates])
-        revised = [row(d, 120) for d in dates]
+        revised = [split_row(d, 150, 2) for d in dates]
         self.cache_rows("AAPL", revised)
         source = revised + [row("2026-10-23", 121)]
         job = self.adjustment_job()
-        with patch.object(job, "fetch_chart", return_value=frame(source)):
+        checked = frame(source)
+        checked.attrs[bu.dividend.SOURCE_ATTR] = ({}, (("2026-10-23", 2, 1),))
+        with patch.object(job, "fetch_chart", return_value=checked):
             job.execute([("AAPL", "full", "adjusted")])
         ka.stage_cache(self.cache, self.archive, self.payload, NOW)
         self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["corrected"], 2)
@@ -894,7 +905,7 @@ class CollectorAdjustmentTests(_ArchiveCase):
         days = ["2026-10-21", "2026-10-22"]
         self.seed(rows=[row(d, 100) for d in days])
         base = self.checkpoint()
-        fresh = [row(days[0], 47), row(days[1], 50), row("2026-10-23", 51)]
+        fresh = [split_row(days[0], 100, 4), split_row(days[1], 100, 2), row("2026-10-23", 51)]
         self.cache_rows("AAPL", fresh[:-1])
         stale = [row("2026-09-01", 10)] + [row(d, 10) for d in days]
         ka.stage_adjustment(self.cache, "AAPL", frame(stale),
@@ -903,11 +914,13 @@ class CollectorAdjustmentTests(_ArchiveCase):
         ka.stage_cache(self.cache, self.archive, baseline, NOW)
         self.assertTrue(ka.json_read(baseline / "operations.json", {})["symbols"][0]["correction"])
         job = self.adjustment_job()
-        with patch.object(job, "fetch_chart", return_value=frame(fresh)) as fetched:
+        checked = frame(fresh)
+        checked.attrs[bu.dividend.SOURCE_ATTR] = ({}, ((days[-1], 2, 1), ("2026-10-23", 2, 1)))
+        with patch.object(job, "fetch_chart", return_value=checked) as fetched:
             job.execute(job.plan())
         self.assertEqual(fetched.call_count, 1)
         witness = ka.json_read(self.cache / "archive-adjustments/AAPL.json", {})["comparison"]
-        self.assertEqual(witness, dict(date=days[0], oldClose=100, newClose=47, worst=0.53))
+        self.assertEqual(witness, dict(date=days[0], oldClose=100, newClose=25, worst=0.75))
         ka.stage_cache(self.cache, self.archive, self.payload, NOW, previous=baseline)
         self.assertFalse(ka.json_read(self.payload / "baseline/operations.json", {})["symbols"])
         self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["corrected"], 2)
@@ -955,6 +968,101 @@ class CollectorAdjustmentTests(_ArchiveCase):
         self.assertEqual((result["added"], result["corrected"]), (1, 0))
         self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), good)
         ka.verify(self.archive, base)
+
+    def test_kmb_cash_append_replay_and_empty_tail_preserve_retained_prices_and_older_yahoo(self):
+        import alpaca_bars as alpaca
+        # Public us/KMB/2026.csv blob 8eb7c54c4fb3963587543344834b7087bdd404b2.
+        # The two archived OHLCV lines and the 12/04 $1.28 event are actual; post-ex
+        # quotes / cross-vendor differences are controlled offline observations.
+        retained = [ka.normalize(r) for r in [
+            ("2026-12-02", 107.79, 110.115, 107.42, 109.27, 5667143),
+            ("2026-12-03", 108.75, 109.69, 107.25, 109.56, 4383075)]]
+        ex, following = "2026-12-04", "2026-12-07"
+        factor = 1 - 1.28 / 109.56
+        newer = row(ex, 108, 4600000)
+        extra = row("2026-12-01", 106)
+        def source(rows):
+            f = frame([extra] + [ka.normalize((r[0], *(float(x)*factor for x in r[1:5]), r[5])) for r in retained] + rows)
+            ts = lambda d: int(pd.Timestamp(d, tz="America/New_York").timestamp())
+            f.attrs[bu.dividend.SOURCE_ATTR] = (dict(meta=dict(symbol="KMB", currency="USD",
+                exchangeTimezoneName="America/New_York", dataGranularity="1d"),
+                events=dict(dividends={"d":{"date":ts(ex), "amount":1.28, "currency":"USD"}},
+                            splits={"old":{"date":ts("1997-01-02")}})), ())
+            return f
+        self.seed("KMB", retained)
+        for now, tail, prev in [
+            ("2026-12-04T22:00:00+00:00", [newer], retained),
+            ("2026-12-04T22:00:00+00:00", [newer], retained + [newer]),
+            ("2026-12-07T22:00:00+00:00", [newer, row(following, 109, 4540000)], retained + [newer]),
+        ]:
+            with self.subTest(now=now, archived=len(prev)):
+                job = self.adjustment_job(datetime.fromisoformat(now))
+                witnesses = {r[0]:(dict(zip(uc.PRICE_COLUMNS, (float(r[1])+.01, float(r[2]), float(r[3]),
+                    float(r[4]), int(r[5]) + 2500), strict=True)), None, None) for r in [*retained, *tail]}
+                with (patch.object(ka, "symbol_rows", return_value=prev),
+                      patch.object(alpaca, "enabled", return_value=True), patch.object(alpaca, "prefetch", return_value=True),
+                      patch.object(alpaca, "alpaca_bar", side_effect=lambda sym, d, adjustment, lookup=witnesses: lookup[d])):
+                    result, receipt = job.adjustment_source("KMB", source(tail))
+                    self.assertIsNone(receipt)
+                    self.assertEqual(ka.frame_rows(result), [extra, *retained, *tail])
+                    unauthenticated = source(tail)
+                    unauthenticated.attrs.clear()
+                    with self.assertRaises(bu.AdjustmentHold):
+                        job.adjustment_source("KMB", unauthenticated)
+
+    def test_long_gap_ex_in_middle_uses_raw_pre_ex_and_conflicting_split_holds(self):
+        import alpaca_bars as alpaca
+        start = "2026-11-02"
+        now = datetime.fromisoformat("2026-12-04T22:00:00+00:00")
+        days = bu.dividend.completed_sessions(datetime.fromisoformat(start).date(), now)
+        self.assertGreater(len(days), 10)
+        event = days[7]
+        raw = [row(d, 100, 5000) for d in [start, *days]]
+        source = frame([ka.normalize((r[0], *(float(x) * (.99 if r[0] < event else 1) for x in r[1:5]), r[5])) for r in raw])
+        ts = lambda d: int(pd.Timestamp(d, tz="America/New_York").timestamp())
+        observed = dict(meta=dict(symbol="KMB", currency="USD", dataGranularity="1d", exchangeTimezoneName="America/New_York"),
+                        events=dict(dividends={"d":{"date":ts(event), "amount":1, "currency":"USD"}}))
+        source.attrs[bu.dividend.SOURCE_ATTR] = (observed, ())
+        self.seed("KMB", raw[:1])
+        job = self.adjustment_job(now)
+        with (patch.object(alpaca, "enabled", return_value=True), patch.object(alpaca, "prefetch", return_value=True) as fetch,
+              patch.object(alpaca, "alpaca_bar", side_effect=lambda sym, day, adjustment:
+                           (dict(zip(uc.PRICE_COLUMNS, row(day, 100, 5000)[1:], strict=True)), "", ""))):
+            result, receipt = job.adjustment_source("KMB", source)
+            self.assertEqual(ka.frame_rows(result), raw)
+            self.assertIsNone(receipt)
+            fetch.assert_called_once_with(["KMB"], start, days[-1], adjustment="split")
+            observed["events"]["splits"] = {"s": {"date":ts(event), "splitRatio":"2:1"}}
+            source.attrs[bu.dividend.SOURCE_ATTR] = (observed, ((event, 2, 1),))
+            with self.assertRaises(bu.AdjustmentHold):
+                job.adjustment_source("KMB", source)
+            self.assertEqual(fetch.call_count, 1)
+
+    def test_validated_frame_keeps_its_own_action_evidence_not_later_fetch(self):
+        job = self.adjustment_job()
+        job.net = Mock(spec=bu.Network)
+        d = int(pd.Timestamp("2026-10-23", tz="America/New_York").timestamp())
+        def payload(amount, granularity="1d"):
+            return {"chart":{"result":[{"timestamp":[d], "meta":dict(symbol="KMB", currency="USD",
+                exchangeTimezoneName="America/New_York", dataGranularity=granularity),
+                "indicators":{"quote":[dict(open=[100], close=[100], high=[101], low=[99], volume=[5000])]},
+                "events":{"dividends":{"d":{"date":d, "amount":amount}}}}]}}
+        with patch.object(job.net, "chart", side_effect=[payload(1.28), payload(99), payload(0, "1mo")]):
+            first = job.fetch_chart("KMB", "2y")
+            job.fetch_raw_chart_once("KMB", "3mo")
+            with self.assertRaises(sources.SourceFormatError):
+                job.fetch_raw_chart_once("KMB", "3mo")
+        self.assertEqual(first.attrs[bu.dividend.SOURCE_ATTR][0]["events"]["dividends"]["d"]["amount"], 1.28)
+        self.assertFalse(hasattr(job, "us_action_source"))
+        # accept_frame may replace just the bad last bar from a different response.
+        # That mixed frame must not claim the actions from either whole response.
+        bad = payload(1.28)
+        bad["chart"]["result"][0]["indicators"]["quote"][0]["close"] = [0]
+        with patch.object(job.net, "chart", side_effect=[bad, payload(99)]):
+            repaired = job.fetch_chart("KMB", "2y")
+        self.assertEqual(repaired.iloc[-1].Close, 100)
+        self.assertNotIn(bu.dividend.SOURCE_ATTR, repaired.attrs)
+
 
     def test_bounded_history_uses_daily_period_not_range_max(self):
         job = self.adjustment_job()

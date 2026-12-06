@@ -361,6 +361,9 @@ def session_done(day, market, now):
     if day > today:
         return False
 
+    if market == "US":
+        from scripts.us_dividend_archive import today_complete
+        return today_complete(local)
     return local.time() >= SESSION_DONE[market]
 
 
