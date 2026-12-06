@@ -1,3 +1,4 @@
+import './financial-peer-comparison.scenario';
 import { settleLayout } from './layout';
 import { accountPreference, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { readFileSync } from 'node:fs';
