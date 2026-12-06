@@ -58,6 +58,8 @@ export function adjustTwArchiveBars(bars: Bar[], symbol: string, factors: readon
   });
   if (!chosen.length) return bars;
   return dated.map(([day, bar]) => {
+    // Charts intentionally keep observed raw OHLC for post-throughDate flat placeholders.
+    // Analysis CSVs may project those non-trading rows, but they are not verified chart trades.
     const scale = chosen.reduce((n, s) => day <= s.throughDate ? n * s.priceFactor : n, 1);
     return scale === 1 ? bar : { ...bar, open: bar.open * scale, high: bar.high * scale, low: bar.low * scale,
       close: bar.close * scale, volume: bar.volume / scale };

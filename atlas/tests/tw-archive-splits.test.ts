@@ -76,6 +76,12 @@ describe('cross-year proof-only reads', () => {
         return new Response(mode === 'bad-hash' ? old.replace('1000', '9999') : old);
       }
       if (path.endsWith('2026.csv')) return new Response(fresh);
+      if (mode === 'closed' && path.endsWith('market-closures.json')) return Response.json({
+        version: 1, threshold: .95, markets: { tw: { closedSessions: [{ date: '2026-01-02',
+          reasons: ['exchange-calendar-closed'], calendar: 'XTAI', calendarSession: false,
+          observedSymbols: 0, positiveVolumeSymbols: 0, flatZeroSymbols: 0, eligibleSymbols: 0,
+          unknownVolumeSymbols: 0, flatZeroShare: null, coverageReference: 0 }] } },
+      });
       if (path.endsWith('tw-split-factors.json')) return Response.json({ version: 1,
         symbols: { [symbol]: [{ ...split, preClose: mode === 'wrong-price' ? 101 : 100 }] } });
       return new Response(null, { status: 404 });
@@ -96,8 +102,21 @@ describe('cross-year proof-only reads', () => {
     const { archive, fetcher } = reader(symbol, mode);
     const result = await archive.getDaily(symbol, january);
     expect(result?.bars.map(b => b.close)).toEqual([100, 50]);
-    if (mode !== 'wrong-price') expect(result?.archive?.incomplete).toBe(true);
-    if (mode === 'bad-hash') expect(fetcher.mock.calls.some(([url]) => String(url).includes('2025.csv?archive-reload='))).toBe(true);
+    expect(result?.archive?.incomplete).toBe(false);
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('archive-reload='))).toBe(false);
+  });
+  it('marks a failed requested year incomplete and retries only a requested hash mismatch', async () => {
+    const { archive, fetcher } = reader(symbol, 'bad-hash');
+    const result = await archive.getDaily(symbol);
+    expect(result?.archive?.incomplete).toBe(true);
+    expect(result?.bars.map(b => b.close)).toEqual([100, 50]);
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('2025.csv?archive-reload='))).toBe(true);
+  });
+  it('ignores closed rows before deciding whether another witness year is relevant', async () => {
+    const { archive, fetcher } = reader(symbol, 'closed');
+    const result = await archive.getDaily(symbol, january);
+    expect(result?.bars.map(b => b.close)).toEqual([50]);
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('2025.csv'))).toBe(false);
   });
   it.each([symbol, 'OTHER', '0050.TW'])('does not fetch an unrelated witness year for %s', async which => {
     const { archive, fetcher } = reader(which);

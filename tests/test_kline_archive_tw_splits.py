@@ -173,6 +173,8 @@ class AnalysisWitnessTests(unittest.TestCase):
             read.assert_called_once_with(self.root, self.symbol, {"2025"})
         with patch("scripts.build_signal_outcomes.indexed_witness_rows", side_effect=AssertionError):
             self.assertEqual(self.result("2026-01-12", "2026-01-31"), {"2026-01-12": (50.,) * 4})
+            self.assertEqual(self.result("2026-01-01", "2026-01-31", policy={"tw": {"2026-01-02": True}}),
+                             {"2026-01-12": (50.,) * 4})
             bars = archive_reader(self.root, date(2026, 1, 1), date(2026, 1, 31), factors_journal=self.proof_path)
             self.assertEqual(bars("AAPL"), {})
 

@@ -199,11 +199,13 @@ export class KlineArchive {
       const first = range?.from === undefined ? 0 : new Date(range.from * 1000).getUTCFullYear();
       const last = range?.to === undefined ? 9999 : new Date(range.to * 1000).getUTCFullYear();
       const years = Object.keys(snapshot.years).map(Number).filter(year => year >= first && year <= last).sort((a, b) => a - b);
-      const [requested, splits] = await Promise.all([
-        Promise.allSettled(years.map(year => this.loadYear(symbol, year, snapshot, reload))), splitRequest,
+      const [requested, splits, policy] = await Promise.all([
+        Promise.allSettled(years.map(year => this.loadYear(symbol, year, snapshot, reload))), splitRequest, policyRequest,
       ]);
       const proofs = splits?.[symbol] ?? [];
-      const firstBar = proofs.length && requested.flatMap(year => year.status === 'fulfilled' ? year.value.bars : []).find(inRange);
+      const closed = policy ? closedMarketDates(symbol, policy) : new Set<string>();
+      const firstBar = proofs.length && requested.flatMap(year => year.status === 'fulfilled' ? year.value.bars : [])
+        .find(bar => inRange(bar) && !closed.has(calendarDate(bar.time, getMarketProfile(symbol))));
       const extra = new Set<number>();
       if (firstBar) {
         const firstDay = calendarDate(firstBar.time, getMarketProfile(symbol));
@@ -219,14 +221,14 @@ export class KlineArchive {
         if (!snapshot.years[year]) throw new Error('封存缺少分割見證年度');
         return this.loadYear(symbol, year, snapshot, reload);
       }));
-      const results = [...requested, ...witnesses];
+      // Evidence is optional. Only request-range failures affect completeness or trigger index refresh.
       signal?.throwIfAborted();
-      const aborted = results.find(result => result.status === 'rejected' && result.reason?.name === 'AbortError');
+      const aborted = requested.find(result => result.status === 'rejected' && result.reason?.name === 'AbortError');
       if (aborted?.status === 'rejected') throw aborted.reason;
-      return results;
+      return { requested, witnesses, closed, proofs };
     };
     let results = await loadYears(entry);
-    if (results.some(result => result.status === 'rejected' && result.reason instanceof ArchiveYearHashError)) {
+    if (results.requested.some(result => result.status === 'rejected' && result.reason instanceof ArchiveYearHashError)) {
       // Either side can be stale. Refresh the index once, then trust only years
       // matching it. Already verified years are reused by their hash-keyed cache.
       const refreshed = await this.loadIndex(symbol, index).catch((error: unknown) => {
@@ -236,17 +238,16 @@ export class KlineArchive {
       signal?.throwIfAborted();
       if (refreshed) results = await loadYears(refreshed, true);
     }
-    const valid = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    const valid = results.requested.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     if (!valid.length) throw new Error('此代號的封存年度檔暫時無法讀取');
-    const [policy, splits] = await Promise.all([policyRequest, splitRequest]);
     signal?.throwIfAborted();
-    const closed = policy ? closedMarketDates(symbol, policy) : new Set<string>();
-    const all = valid.flatMap(result => result.bars);
-    const projected = adjustTwArchiveBars(withoutClosedDates(all,symbol,closed), symbol, splits?.[symbol]);
+    const { witnesses, closed, proofs } = results;
+    const all = valid.flatMap(result => result.bars).concat(witnesses.flatMap(year => year.status === 'fulfilled' ? year.value.bars : []));
+    const projected = adjustTwArchiveBars(withoutClosedDates(all,symbol,closed), symbol, proofs);
     const bars = projected.filter(inRange);
     if (!bars.length) throw new Error('此區間沒有有效封存資料');
     const missing = valid.flatMap(result => result.missingVolumeAt ?? []).filter(time => bars.some(bar => bar.time === time));
-    const incomplete = results.some(result => result.status === 'rejected');
+    const incomplete = results.requested.some(result => result.status === 'rejected');
     return usableBarResult({ ...valid[0]!, bars, missingVolumeAt: missing, asOf: this.now() / 1000, closedSessions: [...closed],
       archive: { lastDate: new Date(bars.at(-1)!.time * 1000).toISOString().slice(0, 10), status: 'archive', incomplete },
       source: archiveSource(incomplete) + (projected.length < all.length ? ' · 已排除全市場休市日' : '') }, symbol, '1D');
