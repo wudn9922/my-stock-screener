@@ -7,6 +7,9 @@ on:
       - 'scripts/kline_instruments.py'
       - 'scripts/archive_tpex_index.py'
       - 'scripts/official_tw_quotes.py'
+      - 'scripts/tw_archive_gap_recovery.py'
+      - 'scripts/tw_gap_receipts.py'
+      - 'tests/test_tw_archive_gap_recovery.py'
       - 'scripts/twii_volume.py'
       - 'scripts/repair_twii_volume.py'
       - 'scripts/check_data_freshness.py'
@@ -48,6 +51,7 @@ jobs:
           KLINE_CORRECTIONS_LOG: /tmp/archive-test-corrections.json
         run: |
           python -m unittest discover -s tests -p 'test_kline_archive*.py' -v
+          python -m unittest discover -s tests -p 'test_tw_archive_gap_recovery.py' -v
           python -m unittest discover -s tests -p 'test_universe_full.py' -v
           python -m unittest discover -s tests -p 'test_alpaca_bars.py' -v
           python -m unittest discover -s tests -p 'test_twii_volume.py' -v
