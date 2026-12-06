@@ -1,0 +1,152 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  digestEvents, ownedKeys, requireDigestTrigger, runEventDigest, type Channel,
+  type Delivery, type DigestDeps,
+} from '../../supabase/functions/user-settings/eventDigest';
+import { sendLinePushResult } from '../../supabase/functions/user-settings/linePush';
+
+const u = 'U' + '1'.repeat(32), v = 'E' + '2'.repeat(32);
+const now = Date.parse('2026-12-05T12:05:00Z');
+const date = '2026-12-05';
+const event = (symbol: string | null, kind: string, day = date, market = 'TW') =>
+  ({ symbol, kind, date: day, market, detail: 'public event', source: 'fixture' });
+const data = (events: unknown[], stamp = now) => ({ version: 1, generatedAt: new Date(stamp).toISOString(), events });
+const portfolio = (owner: string) => ({ holdings: [
+  { line_user_id: owner, symbol: '2330.TW', market: 'TW', quantity: '2' },
+  { line_user_id: owner, symbol: 'AAPL', market: 'CRYPTO', quantity: 1 },
+  { line_user_id: owner, symbol: '2344.TW', market: 'TW', quantity: 0 },
+  { line_user_id: owner === u ? v : u, symbol: '9999.TW', market: 'TW', quantity: 1 },
+], watchlists: [
+  { line_user_id: owner, definition: { kind: 'manual', market: 'TW', symbols: ['2330.TW'] } },
+  { line_user_id: owner, definition: { kind: 'rules', market: 'US', history: [
+    { date: '2026-12-06', members: [{ symbol: 'META' }] },
+    { date: '2026-12-04', members: [{ symbol: 'NVDA' }] },
+    { date: '2026-12-02', members: [{ symbol: 'MSFT' }] },
+  ] } },
+  { line_user_id: owner, definition: { kind: 'manual', market: 'US', symbols: ['AMD'], cloud: { userId: 'foreign' } } },
+] });
+function harness() {
+  let stamp = now;
+  let doc: unknown = data([event('2330.TW', 'notice', '2026-12-06'), event('NVDA', 'earnings', '2026-12-07', 'US')]);
+  let available = true;
+  let id = 0;
+  const claims = new Map<string, Delivery & { day: string; owner: string }>();
+  const receipts: { channel: Channel; event_key: string; owner: string }[] = [];
+  const deliveries: { owner: string; channel: Channel; id: string; body: string }[] = [];
+  const send = vi.fn<DigestDeps['send']>(async (owner, channel, id, message) => {
+    deliveries.push({ owner, channel, id, body: message.body });
+    return 'accepted';
+  });
+  const deps: DigestDeps = {
+    now: () => stamp, due: vi.fn(async () => [u]), expire: vi.fn(async () => undefined),
+    allowed: vi.fn(async () => available), owned: vi.fn(async owner => portfolio(owner)),
+    canSend: vi.fn(async () => true), report: vi.fn(async () => doc),
+    receipts: vi.fn(async (owner, keys) => receipts.filter(r => r.owner === owner && keys.includes(r.event_key))),
+    deliveries: vi.fn(async (owner, day) => [...claims.values()].filter(row => row.day === day && row.owner === owner)),
+    reserve: vi.fn<DigestDeps['reserve']>(async (owner, day, channel, keys, body) => {
+      if ([...claims.values()].some(r => r.owner === owner && r.day === day && r.channel === channel)
+          || receipts.some(r => r.owner === owner && r.channel === channel && keys.includes(r.event_key))) return null;
+      const delivery = { id: String(++id), owner, day, channel, body, status: 'reserved', attempts: 0 } as const;
+      claims.set(delivery.id, delivery);
+      receipts.push(...keys.map(event_key => ({ owner, channel, event_key })));
+      return delivery.id;
+    }),
+    claim: vi.fn(async (owner, id) => {
+      const row = claims.get(id);
+      if (!row || row.owner !== owner || row.attempts >= 2 || !['reserved', 'retryable'].includes(row.status)) return null;
+      row.status = 'sending';
+      return ++row.attempts;
+    }),
+    finish: vi.fn<DigestDeps['finish']>(async (owner, id, attempt, result) => {
+      const row = claims.get(id);
+      if (row && row.owner === owner && row.attempts === attempt) row.status = result;
+    }),
+    markScanned: vi.fn(async () => undefined), send,
+  };
+  return { deps, deliveries, claims, send, set: (value: unknown) => { doc = value; },
+    advance: (value: number) => { stamp = value; }, off: () => { available = false; } };
+}
+
+describe('private portfolio events digest', () => {
+  it('only matches known securities and alert types within three Taipei calendar days', () => {
+    expect(digestEvents(data([
+      event('2330.TW', 'notice'), { ...event('2330.TW', 'notice'), detail: 'amended text' },
+      event('2330.TW', 'cash-dividend', '2026-12-07'), event('2330.TW', 'disposal-start', '2026-12-06'),
+      event('2330.TW', 'stock-dividend', '2026-12-04'), event('2330.TW', 'notice', '2026-12-08'),
+      event(null, 'holiday'), event('2330.TW', 'disposal-end'), event('2330.TW', 'earnings', date, 'US'),
+      event('^GSPC', 'notice', date, 'US'), event('BTC-USD', 'earnings', date, 'US'), event('AAPL', 'earnings', '2026-02-31', 'US'),
+    ]), date, now).map(row => row.key)).toEqual([
+      'TW/2330.TW/notice/2026-12-05', 'TW/2330.TW/disposal-start/2026-12-06', 'TW/2330.TW/cash-dividend/2026-12-07',
+    ]);
+    const mine = portfolio(u);
+    expect([...ownedKeys(u, mine.holdings, mine.watchlists, date)]).toEqual(['TW/2330.TW', 'US/NVDA']);
+  });
+
+  it('deduplicates across channels independently, concurrent deliveries and overlapping dates', async () => {
+    const h = harness();
+    h.deps.due = async () => [u, v];
+    await Promise.all([runEventDigest(h.deps), runEventDigest(h.deps)]);
+    expect(h.deliveries).toHaveLength(4);
+    expect(h.deliveries.map(x => [x.owner, x.channel]).sort()).toEqual([[v, 'line'], [v, 'web'], [u, 'line'], [u, 'web']]);
+    expect(h.deliveries[0].body.match(/2330\.TW/g)).toHaveLength(1);
+    expect(h.deliveries[0].body).toContain('NVDA');
+    h.advance(now + 86_400_000);
+    await runEventDigest(h.deps);
+    expect(h.deliveries).toHaveLength(4);
+  });
+
+  it('sends nothing for remote-disabled, quiet, unavailable, or off-schedule runs', async () => {
+    const h = harness();
+    h.off();
+    await runEventDigest(h.deps);
+    expect(h.deps.owned).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+    const quiet = harness();
+    quiet.set(data([]));
+    await runEventDigest(quiet.deps);
+    expect(quiet.send).not.toHaveBeenCalled();
+    quiet.set(data([], now - 5 * 86_400_000));
+    await expect(runEventDigest(quiet.deps)).rejects.toThrow('事件資料尚未更新');
+    expect(quiet.deps.owned).not.toHaveBeenCalled();
+    quiet.advance(now - 60_001);
+    await runEventDigest(quiet.deps);
+    expect(quiet.send).not.toHaveBeenCalled();
+  });
+
+  it('leaves Web Push partial deliveries alone and retries LINE with the same ID and body', async () => {
+    const h = harness();
+    const attempts: { channel: Channel; id: string; body: string }[] = [];
+    h.send.mockImplementation(async (_owner, channel, id, message) => {
+      attempts.push({ channel, id, body: message.body });
+      return channel === 'web' ? 'partial' : attempts.filter(a => a.channel === 'line').length === 1 ? 'retryable' : 'accepted';
+    });
+    expect(await runEventDigest(h.deps)).toMatchObject({ partial: 1, deferred: 1 });
+    expect(await runEventDigest(h.deps)).toMatchObject({ accepted: 1 });
+    await runEventDigest(h.deps);
+    expect(attempts.filter(x => x.channel === 'web')).toHaveLength(1);
+    const [first, retry] = attempts.filter(x => x.channel === 'line');
+    expect(first).toEqual(retry);
+  });
+
+  it('requires the dedicated scheduler secret, with no default or alternate credential', async () => {
+    const secret = 'test scoped token only ' + 'x'.repeat(32);
+    await expect(requireDigestTrigger(secret, secret)).resolves.toBeUndefined();
+    await expect(requireDigestTrigger(secret, undefined)).rejects.toThrow('Unauthorized');
+    await expect(requireDigestTrigger('different credential', secret)).rejects.toThrow('Unauthorized');
+  });
+
+  it('treats LINE 409 as accepted only with the retry-key receipt', async () => {
+    const token = 'synthetic fixture token';
+    const message = { title: 'fixture', body: 'fixture', url: 'https://example.test' };
+    const retryKey = '00000000-0000-4000-8000-000000000001';
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 409, headers: { 'x-line-accepted-request-id': 'accepted' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(new Response(null, { status: 429 }));
+    const db = { from: () => { throw new Error('already a LINE account'); } };
+    await expect(sendLinePushResult(db, u, message, token, request, retryKey)).resolves.toBe('accepted');
+    await expect(sendLinePushResult(db, u, message, token, request, retryKey)).resolves.toBe('failed');
+    await expect(sendLinePushResult(db, u, message, token, request, retryKey)).resolves.toBe('failed');
+    expect(request.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-Line-Retry-Key': retryKey });
+  });
+});
