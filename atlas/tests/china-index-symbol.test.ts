@@ -13,10 +13,10 @@ describe('Shanghai/Shenzhen index symbols (world-index page)', () => {
     expect(() => normalizeSymbol(symbol)).toThrow();
   });
 
-  it('labels CNY index points with the profile currency instead of rejecting them', () => {
+  it('retains the source currency of Chinese index points', () => {
     const raw = { chart: { result: [{ meta: { currency: 'CNY' } }] } };
     const aligned = alignIndexCurrency(raw, '000001.SS') as typeof raw;
-    expect(aligned.chart.result[0]!.meta.currency).toBe('USD');
+    expect(aligned.chart.result[0]!.meta.currency).toBe('CNY');
     expect(raw.chart.result[0]!.meta.currency).toBe('CNY');
   });
 

@@ -1,12 +1,15 @@
+import { indexStatus } from './foreignIndex';
 import { getMarketProfile } from './MarketProfile';
 import { formatLiveTime, inRegularSession } from './LiveQuotes';
 import type { Quote } from './MarketDataProvider';
 
 /** Shared regular-session label. Extended trades never supply this timestamp or price. */
-export function quoteStatus(symbol: string, quote: Pick<Quote, 'asOf' | 'dataState' | 'retrievedAt'> | null | undefined, receivedAt?: number, nowMs = Date.now()): string {
+export function quoteStatus(symbol: string, quote: Pick<Quote, 'asOf' | 'dataState' | 'retrievedAt' | 'indexObservation'> | null | undefined, receivedAt?: number, nowMs = Date.now()): string {
   const updatedAt = receivedAt ?? (quote?.retrievedAt ? quote.retrievedAt * 1000 : undefined);
   const update = updatedAt && Number.isFinite(updatedAt) ? formatLiveTime(updatedAt) : '—';
   if (quote?.dataState === 'simulated') return `模擬報價 · 更新於 ${update}`;
+  const foreign = indexStatus(symbol, quote?.indexObservation, nowMs / 1000);
+  if (foreign) return foreign;
   // The feed's final-print grace period is not part of the regular trading session.
   if (inRegularSession(getMarketProfile(symbol), nowMs, 0)) return `${quote?.dataState === 'live' && getMarketProfile(symbol).market === 'TW' ? '即時報價' : '延遲報價'} · 更新於 ${update}`;
   const trade = quote?.asOf;

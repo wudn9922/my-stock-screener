@@ -1,3 +1,4 @@
+import { observeIndex, indexZone } from './foreignIndex';
 import { z } from 'zod';
 import {
   normalizeSymbol,
@@ -38,6 +39,7 @@ const responseSchema = z.object({
             currency: z.string().optional(),
             exchangeName: z.string().optional(),
             exchangeTimezoneName: z.string().optional(),
+            currentTradingPeriod: z.object({ regular: z.object({ start: z.number().int().positive().max(8.64e12), end: z.number().int().positive().max(8.64e12) }) }).optional().catch(undefined),
             regularMarketPrice: z.number().finite().positive().optional(),
             regularMarketTime: z.number().int().positive().optional(),
             chartPreviousClose: z.number().finite().positive().optional().catch(undefined),
@@ -136,7 +138,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   if (market.market === 'TW') {
     if (result.meta?.currency !== market.currency) throw new Error('Yahoo Taiwan response requires TWD currency metadata');
     if (result.meta?.exchangeTimezoneName !== market.timezone) throw new Error('Yahoo Taiwan response requires Asia/Taipei timezone metadata');
-  } else if (result.meta?.currency && result.meta.currency !== market.currency) {
+  } else if (!indexZone(canonicalSymbol) && result.meta?.currency && result.meta.currency !== market.currency) {
     throw new Error('Only USD market data is supported');
   }
   const byTime = new Map<number, Bar>();
@@ -271,6 +273,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   // adjustment and is intentionally not used. Never divide by events.splits again.
   const verifiedBasis = !!result.meta;
   const meta = result.meta;
+  const observed = meta && canonicalSymbol ? observeIndex(canonicalSymbol, meta, asOf) : undefined;
+  const provenance = observed ? { indexObservation: observed } : {};
   const latest = bars.at(-1)!;
   const metaTime = meta?.regularMarketTime;
   const metaPrice = meta?.regularMarketPrice;
@@ -283,6 +287,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   const dataState = mis ? 'live' as const : 'delayed' as const;
   const previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
   const quote = meta && timeframe === '1D' && previous && previous > 0 ? {
+    ...(observed ? { indexObservation: { ...observed, asOf: useMeta ? observed.asOf : undefined } } : {}),
     symbol: canonicalSymbol ?? normalizeSymbol(meta.symbol), price: quotePrice, change: quotePrice - previous,
     changePercent: (quotePrice / previous - 1) * 100, asOf: quoteTime,
     source: mis ? TWSE_MIS_SOURCE : YAHOO_SOURCE, dataState, retrievedAt: asOf, cacheStatus: 'fresh' as const,
@@ -300,6 +305,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     : meta?.atlasOhlcSource === 'twse-mis' && market.market === 'TW' ? `${historySource}${PARTIAL_SOURCE}${TWSE_MIS_SOURCE}；成交價沿用 Yahoo` : historySource;
   return {
     bars,
+    ...provenance,
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
     source: hasSessionCloseObservations ? `${source} · ${SESSION_CLOSE_SOURCE_QUALIFIER}` : source,
     session: 'regular',
@@ -334,7 +340,7 @@ function verifyCurrentMeta(
 ): VerifiedCurrentMeta {
   const meta = result.meta;
   if (!meta || meta.symbol !== expectedSymbol) throw new Error(`Yahoo ${label} response symbol mismatch`);
-  if (meta.currency !== market.currency) throw new Error(`Yahoo current-period data requires ${market.currency} currency metadata`);
+  if (indexZone(expectedSymbol) ? !/^[A-Z]{3}$/.test(meta.currency ?? '') : meta.currency !== market.currency) throw new Error(`Yahoo current-period data requires ${market.currency} currency metadata`);
   if (market.market === 'TW' && meta.exchangeTimezoneName !== market.timezone) throw new Error('Yahoo current-period data requires Asia/Taipei timezone metadata');
   const time = meta.regularMarketTime,
     price = meta.regularMarketPrice,
@@ -378,6 +384,7 @@ export function normalizeYahooCalendarResponse(
   if (native.priceBasis !== 'split-adjusted' || daily.priceBasis !== 'split-adjusted') {
     throw new Error('Yahoo current-period data requires verified split-adjusted prices');
   }
+  if (indexZone(symbol) && nativeResult.meta?.currency !== dailyResult.meta?.currency) throw new Error('Index source currencies disagree');
   const nativeMeta = verifyCurrentMeta(nativeResult, symbol, asOf, 'native', market);
   const dailyMeta = verifyCurrentMeta(dailyResult, symbol, asOf, 'daily', market);
   if (dailyMeta.time < nativeMeta.time) {
@@ -576,7 +583,7 @@ export function normalizeYahooEvents(
   if (market.market === 'TW') {
     if (result.meta?.currency !== market.currency) throw new Error('Yahoo Taiwan events require TWD currency metadata');
     if (result.meta?.exchangeTimezoneName !== market.timezone) throw new Error('Yahoo Taiwan events require Asia/Taipei timezone metadata');
-  } else if (result.meta?.currency && result.meta.currency !== market.currency) {
+  } else if (!indexZone(normalizedSymbol) && result.meta?.currency && result.meta.currency !== market.currency) {
     throw new Error('Yahoo events currency does not match the US market');
   }
   const events: CorporateEvent[] = [];

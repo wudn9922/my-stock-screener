@@ -1,3 +1,4 @@
+import { indexZone } from './foreignIndex';
 import {
   filterBarsByRange,
   getMarketProfile,
@@ -84,13 +85,12 @@ function relabel(source: string): string {
 }
 
 /**
- * World indices (^N225, ^FTSE, ^HSI…) are quoted in points; Yahoo still labels them with the home currency
- * (JPY, GBP…), which the USD/TWD-only normalizer would reject. For non-Taiwan `^` indices the currency label
- * is aligned with the symbol's profile before normalization. Stocks are never relabelled.
+ * Preserve the reported currency for supported overseas benchmarks. Other legacy caret symbols retain
+ * the dataset's US profile convention; ordinary stocks and TW indices must pass strict validation.
  */
 export function alignIndexCurrency(raw: unknown, symbol: string): unknown {
   const market = getMarketProfile(symbol);
-  if (!isIndexSymbol(symbol) || market.market !== 'US') return raw;
+  if (indexZone(symbol) || !isIndexSymbol(symbol) || market.market !== 'US') return raw;
   const meta = (raw as { chart?: { result?: { meta?: { currency?: unknown } }[] | null } })?.chart?.result?.[0]?.meta;
   if (!meta || meta.currency === undefined || meta.currency === market.currency) return raw;
   const copy = structuredClone(raw) as { chart: { result: { meta: { currency?: unknown } }[] } };
