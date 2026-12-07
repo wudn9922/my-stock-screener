@@ -1,0 +1,13 @@
+[tool.pytest.ini_options]
+minversion = "7.0"
+# Keep direct-entry imports and test-helper names consistent with the existing scripts.
+pythonpath = [
+    ".",
+    "scripts",
+    "atlas/scripts",
+    "tests",
+    # Standalone GitHub Action and frozen research programs exercised by tests.
+    ".github/actions/notify-failure",
+    "docs/report/sec-q4-eps-stage2",
+    "docs/report/sec-q4-eps-stage3",
+]

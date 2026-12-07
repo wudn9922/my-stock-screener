@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { Bell, Share, Trash2 } from 'lucide-react';
 import { accessState } from '../auth/access';
+import { settingsApi } from '../cloud/settingsApi';
 import { installPlatform } from '../pwa/install';
 import { formatDateTime } from '../ui/format';
 import {
@@ -42,9 +43,43 @@ function IosGuide() {
   </div>;
 }
 
+type DigestPreference = { available: boolean; enabled: boolean };
+function EventDigestToggle() {
+  const [preference, setPreference] = useState<DigestPreference | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let mounted = true;
+    void settingsApi<DigestPreference>('push.eventDigest.status').then(
+      value => { if (mounted) setPreference(value); },
+      failure => { if (mounted) setError(message(failure)); },
+    );
+    return () => { mounted = false; };
+  }, []);
+  const set = async (enabled: boolean) => {
+    setBusy(true); setError('');
+    try { setPreference(await settingsApi<DigestPreference>('push.eventDigest.save', { enabled })); }
+    catch (failure) { setError(message(failure)); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <label className="push-toggle">
+      <span>
+        <b>持股／觀察清單事件提醒</b>
+        <small>{preference?.available === false
+          ? '事件提醒尚未啟用；其他手機通知不受影響。'
+          : '每天約台北時間晚上 8 點，透過已設定的 Web Push／LINE 提醒未來三天（含今天）的財報、除權息與注意／處置公告。'}</small>
+      </span>
+      <input type="checkbox" role="switch" checked={preference?.enabled === true}
+        disabled={busy || preference?.available !== true} onChange={event => { void set(event.target.checked); }} />
+    </label>
+    {error && <p role="alert" className="push-error">{error}</p>}
+  </>;
+}
+
 /** 手機通知: one toggle for this device, a test button and this account's device list. */
 export function PushPanel() {
-  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
   const [support] = useState(() => (typeof window === 'undefined' ? 'unsupported' : pushSupport()));
   const [permission, setPermission] = useState(() => notificationPermission());
   const [status, setStatus] = useState<PushStatus | null>(null);
@@ -52,7 +87,9 @@ export function PushPanel() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const ready = support === 'supported' && !!access.userId && access.storageMode === 'cloud';
+  const cloudReady = !!access.userId && access.storageMode === 'cloud';
+  const webEnabled = webPushEnabled();
+  const ready = webEnabled && support === 'supported' && cloudReady;
 
   const refresh = useCallback(async () => {
     try {
@@ -67,7 +104,7 @@ export function PushPanel() {
   }, []);
   useEffect(() => { if (ready) void refresh(); }, [ready, access.epoch, refresh]);
 
-  if (!webPushEnabled()) return null;
+  if (!webEnabled && !cloudReady) return null;
   const run = async (task: () => Promise<string | void>) => {
     setBusy(true); setNotice(''); setError('');
     try {
@@ -128,8 +165,9 @@ export function PushPanel() {
 
   return <section className="pwa-install push-panel" aria-label="手機通知">
     <h3><Bell size={17} aria-hidden="true" />手機通知 <span>免費</span></h3>
-    <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>
-    {body}
+    {webEnabled && <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>}
+    {webEnabled && body}
+    {cloudReady && <EventDigestToggle key={`${access.userId}:${access.epoch}`} />}
     <p role="status" aria-live="polite" className="pwa-install-status">{notice}</p>
     {error && <p role="alert" className="push-error">{error}</p>}
   </section>;

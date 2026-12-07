@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 sys.modules.setdefault("yfinance", types.ModuleType("yfinance"))
 import main  # noqa: E402
 import index_history  # noqa: E402
