@@ -582,9 +582,6 @@ export function App({
       onError: () => setTaiwanQuote({ symbol }),
     });
   }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
-  // When the open chart last received live data (shown next to the header price).
-  const [liveAt, setLiveAt] = useState<{ key: string; at: number } | null>(null);
-  const liveKey = `${symbol}:${tf}:${providerId}`;
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
@@ -634,7 +631,6 @@ export function App({
       const unsubscribe = liveQuotes().subscribe(symbol, (value) => {
         const current = liveState.current.result;
         if (!live || !current) return;
-        setLiveAt({ key: `${symbol}:${tf}:${providerId}`, at: value.retrievedAt * 1000 });
         if (value.quote) setQuote({ symbol, provider: providerId, quote: value.quote });
         if (current.archive) {
           void mergeArchivedLive(current, value, tf).then(next => {
@@ -677,7 +673,6 @@ export function App({
           if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
           const next = await provider.refreshBars!(symbol, tf, abort.signal);
           if (live) {
-            setLiveAt({ key: `${symbol}:${tf}:${providerId}`, at: Date.now() });
             apply(next);
             if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });
           }
@@ -713,8 +708,6 @@ export function App({
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
   const headerQuote = loadingTaiwanQuote ? null : entryQuote?.quote ?? fallbackQuote;
   const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
-  const headerQuoteReceivedAt = entryQuote?.quote?.retrievedAt ? entryQuote.quote.retrievedAt * 1000
-    : liveAt?.key === liveKey ? liveAt.at : result?.asOf ? result.asOf * 1000 : undefined;
   const headerPrice = headerQuote?.price ?? null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
@@ -1300,7 +1293,7 @@ export function App({
   };
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
-  const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote, headerQuoteReceivedAt) : null;
+  const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote) : null;
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
@@ -1482,7 +1475,7 @@ export function App({
           </span>
           <small>{asset?.unit ?? market.currency}</small>
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
-          {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote, headerQuoteReceivedAt)}</small>}
+          {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
         </div>
         {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
