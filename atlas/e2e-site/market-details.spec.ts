@@ -14,10 +14,17 @@ test("ANT and Claude find the IPO record, open details and never open a fictitio
     route.fulfill({ status: 404, body: "missing" }),
   );
   await page.goto("./");
-  const mobile = await page.locator(".site-tabbar").isVisible();
-  if (mobile)
-    await page.getByRole("button", { name: "搜尋股票", exact: true }).click();
-  const input = page.getByRole("combobox", { name: "搜尋股票", exact: true });
+  // The initial welcome shell has neither search control. Wait for the app before choosing the entry.
+  const topbar = page.locator(".site-topbar");
+  const mobileSearch = topbar.getByRole("button", { name: "搜尋股票", exact: true });
+  const desktopSearch = topbar.getByRole("combobox", { name: "搜尋股票", exact: true });
+  await expect(mobileSearch.or(desktopSearch)).toBeVisible();
+  let input = desktopSearch;
+  if (await mobileSearch.isVisible()) {
+    await mobileSearch.click();
+    input = page.getByRole("dialog", { name: "搜尋股票", exact: true })
+      .getByRole("combobox", { name: "搜尋股票", exact: true });
+  }
   await input.fill("ANT");
   await page.getByRole("option", { name: /ANT.*Anthropic.*IPO/ }).click();
   const details = page.getByRole("region", { name: "IPO 公司資料" });
