@@ -242,7 +242,7 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
       <div className="bw-notes">
         {market.note && <p>{market.note}</p>}
         <p>達成率：訊號日落在參考日前 {p.windowDays - 1}～{p.observationDays} 個交易日、已滿 {p.observationDays} 日的突破，{p.observationDays} 日內最低價都守住才算成功（與突破卡片「固定五日守住」相同）；少於 {p.minSignals} 筆留空。分位：與自己過去 {p.percentileWindow} 個交易日相比（至少 {p.percentileMinValid} 個有效值），只用當日以前資料。</p>
-        <p>提醒以未四捨五入的分位判定，顯示 P{p.lowPercentile} 時仍以提醒狀態為準。提醒間隔不到 {p.episodeGapDays} 個交易日的算同一次；最低價以提醒當天收盤為基準，看之後 {p.horizonDays} 個交易日。正值表示期間最低價仍高於起點。</p>
+        <p>是否偏低以未四捨五入的分位判定，顯示 P{p.lowPercentile} 時不一定偏低。{v2 && '提醒期另依最近一次提醒起算的交易日數判定。'}提醒間隔不到 {p.episodeGapDays} 個交易日的算同一次；最低價以提醒當天收盤為基準，看之後 {p.horizonDays} 個交易日。正值表示期間最低價仍高於起點。</p>
         <p>樣本少（2021 年起），提醒多集中在 2022 年空頭；個股名單為目前仍在封存中的股票，有存活者偏差。資料來自 GitHub 永久 K 線封存，通常比當日行情晚一個交易日。有效 {market.stocks.toLocaleString('zh-TW')} 檔{market.failedStocks ? `，${market.failedStocks} 檔讀取失敗` : ''}。</p>
       </div>
     </div>}

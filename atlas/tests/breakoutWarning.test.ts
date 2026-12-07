@@ -156,6 +156,7 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
     expect(expired).not.toContain('今天');
     expect(expired).not.toContain('≤ P10 提醒');
     expect(expired).toContain('偏低門檻：≤ P10');
+    expect(expired).toContain('提醒期另依最近一次提醒起算的交易日數判定。');
     expect(expired).toContain('分位 P0.6（仍偏低）');
     expect(expired).toContain('<dt>資料日 <time dateTime="2026-11-19">2026-11-19</time></dt>');
     const legacy = renderWarning(payload);
