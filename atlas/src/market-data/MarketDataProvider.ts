@@ -1,3 +1,4 @@
+import type { IndexObservation } from './foreignIndex';
 import {
   CANONICAL_SYMBOL_REGEX,
   getMarketProfile,
@@ -37,6 +38,7 @@ export interface Bar {
   volumeSuspect?: true;
 }
 export interface Quote {
+  indexObservation?: IndexObservation;
   symbol: string;
   price: number;
   change: number;
@@ -74,6 +76,7 @@ export interface BarNormalization {
   };
 }
 export interface BarResult {
+  indexObservation?: IndexObservation;
   /** Derived market-wide closures excluded from this projection; raw CSV stays immutable. */
   closedSessions?: string[];
   /** Read-only permanent history provenance; live failures never discard these bars. */

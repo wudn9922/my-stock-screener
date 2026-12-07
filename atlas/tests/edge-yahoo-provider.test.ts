@@ -229,7 +229,7 @@ describe('EdgeYahooProvider', () => {
     raw.chart.result[0]!.meta.symbol = '^N225';
     raw.chart.result[0]!.meta.currency = 'JPY';
     const aligned = alignIndexCurrency(raw, '^N225') as typeof raw;
-    expect(aligned.chart.result[0]!.meta.currency).toBe('USD');
+    expect(aligned.chart.result[0]!.meta.currency).toBe('JPY');
     expect(raw.chart.result[0]!.meta.currency).toBe('JPY');
     const provider = new EdgeYahooProvider(PROXY, { now: () => Date.parse('2026-10-07T20:05:00Z'), fetcher: (async () => json(raw)) as typeof fetch });
     await expect(provider.getBars('^N225', '1D')).resolves.toMatchObject({ market: { market: 'US' } });

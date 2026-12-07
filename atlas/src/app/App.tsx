@@ -1,3 +1,4 @@
+import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
@@ -715,6 +716,7 @@ export function App({
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
   const headerQuote = loadingTaiwanQuote ? null : entryQuote?.quote ?? fallbackQuote;
   const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
+  const unit = asset?.unit ?? indexUnit(symbol, headerQuote?.indexObservation ?? result?.indexObservation) ?? market.currency;
   const headerPrice = headerQuote?.price ?? null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
@@ -1173,7 +1175,7 @@ export function App({
           {drawingPanel}
           {measurement && (
             <p className="small" aria-label="測量資訊">
-              價差 {asset?.unit ?? market.currency} {measurement.priceDelta.toFixed(asset?.precision ?? 2)} ·{' '}
+              價差 {unit} {measurement.priceDelta.toFixed(asset?.precision ?? 2)} ·{' '}
               {measurement.pricePercent === null
                 ? '不適用'
                 : measurement.pricePercent.toFixed(2) + '%'}
@@ -1411,7 +1413,7 @@ export function App({
             <span>
               {headerQuote ? `${headerQuote.change > 0 ? '▲ ' : headerQuote.change < 0 ? '▼ ' : ''}${formatPrice(Math.abs(headerQuote.change))} (${formatPercent(headerQuote.changePercent)})` : ''}
             </span>
-            <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{asset?.unit ?? market.currency}</small>
+            <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{unit}</small>
           </div>
           <div className={compactLiveStatus?.startsWith('已收盤 · 延遲來源') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
             <span className="ws-meta-item">{compactQuoteBadge}</span>
@@ -1484,7 +1486,7 @@ export function App({
             {headerQuote ? `${headerQuote.change > 0 ? '+' : ''}${formatPrice(headerQuote.change)}` : ''}
             {headerQuote ? ` (${formatPercent(headerQuote.changePercent)})` : ''}
           </span>
-          <small>{asset?.unit ?? market.currency}</small>
+          <small>{unit}</small>
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
         </div>
