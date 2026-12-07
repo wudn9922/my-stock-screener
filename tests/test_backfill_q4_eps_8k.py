@@ -521,6 +521,55 @@ class FillTests(unittest.TestCase):
         self.assertNotIn("2024-03-31", doc["q4EpsSources"])
 
 
+class AppleFiscal2026Tests(unittest.TestCase):
+    def test_exact_issuer_release_produces_a_reviewable_candidate_not_grade_a(self):
+        cik, accession = 320193, "0000320193-26-000024"
+        stored_end, filing_date = "2026-09-30", "2026-11-02"
+        exhibit = "a8-kex991q4202609262026.htm"
+        base = bq.ARCHIVE_URL.format(cik=cik, folder=accession.replace("-", ""))
+        exhibit_url = base + exhibit
+        with open(os.path.join(ROOT, "tests", "fixtures", "q4_8k", "AAPL-2026-09-26-ex99-1.html"),
+                  encoding="utf-8") as file:
+            html = file.read()
+        sec = mock.Mock()
+        responses = {
+            bq.SUBMISSIONS_URL.format(cik=cik): {"filings": {"recent": {"form": ["8-K"], "items": ["2.02,9.01"],
+                "filingDate": [filing_date], "accessionNumber": [accession]}}},
+            base + "index.json": {"directory": {"item": [{"name": exhibit, "type": "EX-99.1"}]}},
+        }
+        sec.get_json.side_effect = responses.__getitem__
+        sec.get_text.side_effect = {base + accession + "-index.html": "<html></html>",
+                                    exhibit_url: html}.__getitem__
+        document = {
+            "symbol": "AAPL", "currency": "USD", "market": "US",
+            "annual": {"fy": [2026], "values": {"netIncome": [132_175_000_000]}},
+            "quarterly": {
+                "end": [stored_end], "fq": [4], "fy": [2026], "src": ["yahoo"],
+                "values": {"revenue": [114_477_000_000], "netIncome": [30_711_000_000], "epsDiluted": [None]},
+            },
+        }
+        rows = []
+        self.assertTrue(bq.process_ticker(sec, "AAPL", cik, document, "fill", rows))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["end"], stored_end)
+        result = rows[0]["result"]
+        self.assertIsNone(rows[0]["reason"])
+        self.assertEqual(result["epsDiluted"], 2.10)
+        self.assertEqual(result["epsBasic"], 2.11)
+        self.assertEqual(result["net"], 30_711_000_000)
+        self.assertEqual(result["url"], exhibit_url)
+        self.assertEqual(result["verified"]["status"], "unavailable")
+
+        bq.apply_fill(document, {stored_end: result})
+        self.assertEqual(document["quarterly"]["end"], [stored_end])
+        self.assertEqual(document["quarterly"]["values"]["epsDiluted"], [2.10])
+        self.assertEqual(document["quarterly"]["epsQuality"][0]["epsDiluted"], "C")
+        self.assertEqual(document["q4EpsSources"][stored_end], {
+            "method": "8-K EX-99.1", "accession": accession, "url": exhibit_url,
+            "filingDate": filing_date, "grade": "C",
+        })
+
+
 class SecClientTests(unittest.TestCase):
     def sec(self, opener, budget=None):
         return bq.Sec("test agent", budget=budget, opener=opener, sleep=lambda seconds: None)

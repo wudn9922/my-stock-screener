@@ -68,6 +68,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+from approved_q4_eps import SYMBOL as REVIEWED_Q4_EPS_SYMBOL, with_reviewed_aapl_eps, without_reviewed_aapl_eps
 from build_valuation_us import Yahoo, finite_number, read_json, write_atomic
 
 TIMESERIES_URL = (
@@ -1473,7 +1474,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     market = market_of(key)
     info = {"status": "updated", "restated": 0, "chart": None, "currencyChanged": False, "skipped": 0,
             "epsBasis": None}
-    stored = read_sections(previous) if previous is not None else None
+    stored = read_sections(without_reviewed_aapl_eps(previous)) if previous is not None else None
     currency = stored["currency"] if stored else None
     history = (previous or {}).get("currencyHistory") or []
     parsed = parse_timeseries(payload, today, currency=currency, market=market, explicit_units=bool(history))
@@ -1616,7 +1617,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     elif changed:
         info["status"] = "currency-changed"
         print(f"::warning::{key}: Yahoo now reports in {parsed['detected']}, file kept in {currency}")
-    return document, info
+    return with_reviewed_aapl_eps(document, today_iso) or document, info
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2044,6 +2045,18 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         stats["restated"] += info["restated"]
         if key in foreign_set:
             foreign_stats["updated"] += 1
+
+    # This audited receipt needs no request or change to the refresh queue. Apply it to the
+    # validated stored row even when the request was not due; never overwrite an incoming EPS.
+    reviewed = with_reviewed_aapl_eps(documents.get(REVIEWED_Q4_EPS_SYMBOL), today_iso)
+    if reviewed is not None:
+        key = REVIEWED_Q4_EPS_SYMBOL
+        reviewed["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+        write_atomic(os.path.join(out_dir, key + ".json"), reviewed)
+        documents[key] = reviewed
+        items[key] = index_item(reviewed, items[key].get("checkedAt"))
+        stats["updated"] += 1
+        print("::notice::AAPL FY2026 Q4 diluted EPS filled from reviewed 8-K EX-99.1")
 
     # Foreign-lane totals for the Actions log
     print(

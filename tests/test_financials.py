@@ -56,6 +56,90 @@ def canonical(document):
     return json.dumps(document, sort_keys=False, separators=(",", ":"))
 
 
+
+class ReviewedAaplQuarterTest(unittest.TestCase):
+    now = datetime(2026, 12, 7, tzinfo=timezone.utc)
+    end = "2026-09-30"
+
+    def document(self):
+        return {
+            "symbol": "AAPL", "version": 1, "market": "US", "currency": "USD",
+            "foreignReporter": False, "checkedAt": "2026-12-06", "generatedAt": "2026-12-06T02:30:00Z",
+            "annual": {"end": [self.end], "fy": [2026], "values": {"netIncome": [132_175_000_000]}},
+            "quarterly": {"end": ["2026-06-27", self.end], "fy": [2026, 2026], "fq": [3, 4],
+                          "src": ["sec", "yahoo"],
+                          "values": {"epsDiluted": [2.02, None], "revenue": [109_417_000_000, 114_477_000_000],
+                                     "netIncome": [29_789_000_000, 30_711_000_000]}},
+            "split": {"events": [["2020-08-31", 4]], "adjusted": True},
+        }
+
+    def test_normal_financial_refresh_fills_only_the_missing_diluted_eps_and_next_run_is_noop(self):
+        document = self.document()
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "AAPL.json")
+            fin.write_atomic(path, document)
+            fetch = mock.Mock(side_effect=AssertionError("reviewed receipt needs no network request"))
+            first = fin.run_refresh(["AAPL"], directory, fetch, self.now, 10)
+            second = fin.run_refresh(["AAPL"], directory, fetch, self.now, 10)
+            updated = fin.read_json(path)
+            fetch.assert_not_called()
+        self.assertEqual((first["updated"], second["updated"]), (1, 0))
+        self.assertEqual(updated["checkedAt"], document["checkedAt"])
+        self.assertEqual(updated["annual"], document["annual"])
+        quarter = updated["quarterly"]
+        self.assertEqual(quarter["end"], ["2026-06-27", self.end])
+        self.assertEqual(quarter["values"]["epsDiluted"], [2.02, 2.10])
+        self.assertNotIn("epsBasic", quarter["values"])
+        self.assertEqual(quarter["secEnd"], [None, "2026-09-26"])
+        self.assertEqual(quarter["fieldSrc"], [None, {"epsDiluted": "sec"}])
+        self.assertEqual(quarter["epsQuality"][1], {"epsDiluted": "C", "epsDilutedFiled": "2026-11-02",
+                                                    "epsDilutedSource": "SEC 8-K EX-99.1"})
+        receipt = updated["q4EpsSources"][self.end]
+        self.assertEqual(receipt["periodEnd"], "2026-09-26")
+        self.assertEqual(receipt["accession"], "0000320193-26-000024")
+        self.assertIn("a8-kex991q4202609262026.htm", receipt["url"])
+        fin.read_sections(updated)
+
+    def test_never_touches_another_symbol_wrong_period_currency_amount_or_an_existing_eps(self):
+        def quarterly(field, value):
+            return lambda doc: doc["quarterly"][field].__setitem__(1, value)
+
+        def value(field, item):
+            return lambda doc: doc["quarterly"]["values"][field].__setitem__(1, item)
+
+        cases = {
+            "different-symbol": lambda doc: doc.update(symbol="MSFT"),
+            "different-currency": lambda doc: doc.update(currency="EUR"),
+            "different-period": quarterly("end", "2026-09-27"),
+            "different-fiscal-label": quarterly("fq", 3),
+            "different-revenue": value("revenue", 114_478_000_000),
+            "different-net-income": value("netIncome", 30_711_000_001),
+            "existing-eps": value("epsDiluted", 2.11),
+            "unproven-split": lambda doc: doc["split"]["events"].append(["2026-11-05", 2]),
+            "duplicate-quarter": lambda doc: (doc["quarterly"]["end"].__setitem__(0, "2026-09-26"),
+                                              doc["quarterly"]["fq"].__setitem__(0, 4)),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name=name):
+                document = self.document()
+                mutate(document)
+                self.assertIsNone(fin.with_reviewed_aapl_eps(document, self.now.date().isoformat()))
+        self.assertIsNone(fin.with_reviewed_aapl_eps(self.document(), "2026-11-01"))
+
+    def test_later_provider_eps_uses_its_own_provenance_and_keeps_nonnull_value(self):
+        previous = fin.with_reviewed_aapl_eps(self.document(), self.now.date().isoformat())
+        key = "quarterlyDilutedEPS"
+        payload = {"timeseries": {"result": [{"meta": {"type": [key]}, key: [
+            synth.point("2026-09-26", 2.11, "USD", "3M"),
+        ]}]}}
+        updated, _ = build(payload, "AAPL", previous, now=self.now)
+        self.assertEqual(updated["quarterly"]["end"][-1], "2026-09-26")
+        self.assertEqual(updated["quarterly"]["values"]["epsDiluted"][-1], 2.11)
+        self.assertNotIn("q4EpsSources", updated)
+        self.assertNotIn("fieldSrc", updated["quarterly"])
+        self.assertNotIn("epsQuality", updated["quarterly"])
+        self.assertNotIn("secEnd", updated["quarterly"])
+
 # ---------------------------------------------------------------------------------------------
 # Keys and parsing
 # ---------------------------------------------------------------------------------------------
