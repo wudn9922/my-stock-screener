@@ -124,7 +124,7 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
   it('uses the 20-day active window, context, current d11, base and group rows', () => {
     const html = renderWarning(v2);
     expect(html).toContain('▼ 提醒中 · 第 20／20 天（2026-10-23 起）');
-    expect(html).toContain('今天分位 P0.6（仍偏低）');
+    expect(html).toContain('<time dateTime="2026-11-19">2026-11-19</time> 分位 P0.6（仍偏低）');
     expect(html).toContain('1／1 項提醒中');
     expect(html).toContain('風險升高');
     expect(html).toContain('之後大約 20 個交易日內');
@@ -148,11 +148,16 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
 
   it('explicit false overrides low=true, while missing active retains the legacy snapshot', () => {
     const make = (latest: object) => ({ ...v2, markets: { tw: { ...v2Market, methods: { ema20: { ...v2Method, latest } } } } });
-    const expired = renderWarning(make({ ...v2Method.latest, active: false, episodeDay: 21 }));
-    expect(expired).toContain('提醒期已過 · 上次 2026-10-23 起，今天第 21 天');
+    const expired = renderWarning(make({ ...v2Method.latest, active: false, episodeDay: 23 }));
+    expect(expired).toContain('提醒期已過 · 上次 2026-10-23 起，至資料日第 23 天');
     expect(expired).toContain('未在提醒期');
     expect(expired).toContain('0／1 項提醒中');
     expect(expired).not.toContain('風險升高');
+    expect(expired).not.toContain('今天');
+    expect(expired).not.toContain('≤ P10 提醒');
+    expect(expired).toContain('偏低門檻：≤ P10');
+    expect(expired).toContain('分位 P0.6（仍偏低）');
+    expect(expired).toContain('<dt>資料日 <time dateTime="2026-11-19">2026-11-19</time></dt>');
     const legacy = renderWarning(payload);
     expect(legacy).toContain('1／1 項偏低');
     expect(legacy).toContain('▼ 偏低提醒 · 已連續 2 個交易日');
@@ -172,7 +177,7 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
     }, longHistory: null };
     const html = renderWarning({ ...v2, markets: { us } }, 'us');
     expect(html).toContain('第 20／40 天');
-    expect(html).toContain('今天分位 P25（已回升）');
+    expect(html).toContain('<time dateTime="2026-11-19">2026-11-19</time> 分位 P25（已回升）');
     expect(html).toContain('風險升高');
     expect(html).toContain('−13.8%');
     expect(html).toContain('大盤離 60 日高點：資料不足');
