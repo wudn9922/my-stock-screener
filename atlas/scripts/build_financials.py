@@ -68,7 +68,6 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from approved_q4_eps import SYMBOL as REVIEWED_Q4_EPS_SYMBOL, with_reviewed_aapl_eps, without_reviewed_aapl_eps
 from build_valuation_us import Yahoo, finite_number, read_json, write_atomic
 
 TIMESERIES_URL = (
@@ -613,6 +612,20 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
         values = {field: value for field, value in item["values"].items()
                   if sources.get(field) != "mops"
                   and not (field == "interestExpense" and sources.get(field) == "finmind")}
+        # An explicitly filled EPS belongs to one stored quarter on one net-income basis.
+        # Drop only that overlay if Yahoo supplies its own EPS or revises its evidence.
+        quality = target["extra"].get("epsQuality") or {}
+        if isinstance(quality, dict) and quality.get("epsDilutedSource") == "SEC 8-K EX-99.1" and (
+            values.get("epsDiluted") is not None or target["end"] != item["end"]
+            or ("netIncome" in values and values["netIncome"] != target["values"].get("netIncome"))
+        ):
+            target["values"].pop("epsDiluted", None)
+            remaining = {key: value for key, value in quality.items()
+                         if key not in ("epsDiluted", "epsDilutedSource", "epsDilutedFiled", "epsDilutedEnd")}
+            if remaining:
+                target["extra"]["epsQuality"] = remaining
+            else:
+                target["extra"].pop("epsQuality", None)
         for field in ("revenue", "netIncome"):
             old_value, new_value = target["values"].get(field), values.get(field)
             if old_value is not None and new_value is not None:
@@ -1474,7 +1487,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     market = market_of(key)
     info = {"status": "updated", "restated": 0, "chart": None, "currencyChanged": False, "skipped": 0,
             "epsBasis": None}
-    stored = read_sections(without_reviewed_aapl_eps(previous)) if previous is not None else None
+    stored = read_sections(previous) if previous is not None else None
     currency = stored["currency"] if stored else None
     history = (previous or {}).get("currencyHistory") or []
     parsed = parse_timeseries(payload, today, currency=currency, market=market, explicit_units=bool(history))
@@ -1608,6 +1621,15 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     }
     for name, value in stored["other"].items():
         document.setdefault(name, value)
+    # Other historical 8-K receipts keep their own semantics. A single-field receipt
+    # stops describing the active series if the field was superseded or its period changed.
+    receipts = document.get("q4EpsSources")
+    if isinstance(receipts, dict):
+        active = {p["end"] for p in quarterly
+                  if isinstance(p["extra"].get("epsQuality"), dict) and p["extra"]["epsQuality"].get("epsDilutedSource") == "SEC 8-K EX-99.1"}
+        document["q4EpsSources"] = {end: receipt for end, receipt in receipts.items()
+                                    if not isinstance(receipt, dict) or receipt.get("scope") != "epsDiluted"
+                                    or end in active}
     if adr_ratio is not None:
         document["adrRatio"] = adr_ratio
     if migration:
@@ -1617,7 +1639,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     elif changed:
         info["status"] = "currency-changed"
         print(f"::warning::{key}: Yahoo now reports in {parsed['detected']}, file kept in {currency}")
-    return with_reviewed_aapl_eps(document, today_iso) or document, info
+    return document, info
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2045,18 +2067,6 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         stats["restated"] += info["restated"]
         if key in foreign_set:
             foreign_stats["updated"] += 1
-
-    # This audited receipt needs no request or change to the refresh queue. Apply it to the
-    # validated stored row even when the request was not due; never overwrite an incoming EPS.
-    reviewed = with_reviewed_aapl_eps(documents.get(REVIEWED_Q4_EPS_SYMBOL), today_iso)
-    if reviewed is not None:
-        key = REVIEWED_Q4_EPS_SYMBOL
-        reviewed["generatedAt"] = now.isoformat().replace("+00:00", "Z")
-        write_atomic(os.path.join(out_dir, key + ".json"), reviewed)
-        documents[key] = reviewed
-        items[key] = index_item(reviewed, items[key].get("checkedAt"))
-        stats["updated"] += 1
-        print("::notice::AAPL FY2026 Q4 diluted EPS filled from reviewed 8-K EX-99.1")
 
     # Foreign-lane totals for the Actions log
     print(

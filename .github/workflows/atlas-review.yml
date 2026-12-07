@@ -279,6 +279,8 @@ jobs:
         run: |
           cp docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
           pip install requests numpy pandas yfinance openpyxl xlrd lxml pyyaml 'exchange-calendars>=4.5,<5.0'
+          python -m unittest discover -s tests -p 'test_backfill_q4_eps_8k*.py' -v
+          python -m unittest discover -s tests -p test_financials.py -v
           python -m unittest discover -s tests -p test_market_calendar.py -v
           python -m unittest discover -s tests -p test_market_extras.py -v
           python -m unittest discover -s tests -p test_bond_research.py -v
@@ -289,6 +291,7 @@ jobs:
           python -m unittest discover -s tests -p test_research.py -v
           python -m unittest discover -s tests -p test_research_candles.py -v
           python -m unittest discover -s tests -p test_research_crypto.py -v
+          python -m unittest discover -s tests -p test_research_btc_weekend.py -v
           python -m unittest discover -s tests -p test_research_operations.py -v
           python -m unittest discover -s tests -p test_tw_chips.py -v
           python -m unittest discover -s tests -p 'test_atlas_watchlists.py' -v

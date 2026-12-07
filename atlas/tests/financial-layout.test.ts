@@ -79,9 +79,8 @@ describe('当季财报 strip', () => {
 
   it('labels a Yahoo-aligned quarter with the reviewed SEC EPS and its true period end', () => {
     const parsed = parseFinancials({ version: 1, symbol: 'AAPL', market: 'US', currency: 'USD', quarterly: {
-      end: ['2026-09-30'], secEnd: ['2026-09-26'], fy: [2026], fq: [4], src: ['yahoo'],
-      fieldSrc: [{ epsDiluted: 'sec' }],
-      epsQuality: [{ epsDiluted: 'C', epsDilutedFiled: '2026-11-02', epsDilutedSource: 'SEC 8-K EX-99.1' }],
+      end: ['2026-09-30'], fy: [2026], fq: [4], src: ['yahoo'],
+      epsQuality: [{ epsDiluted: 'C', epsDilutedFiled: '2026-11-02', epsDilutedEnd: '2026-09-26', epsDilutedSource: 'SEC 8-K EX-99.1' }],
       values: { epsDiluted: [2.10], revenue: [114_477_000_000], netIncome: [30_711_000_000] },
     } });
     if (parsed.status !== 'ok') throw new Error(parsed.message);
@@ -89,8 +88,8 @@ describe('当季财报 strip', () => {
     const quarterly = buildView(data, 'quarterly');
     const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly }));
     expect(quarterStrip(quarterly, data.currency).cells[0]?.value).toBe('2.10');
-    expect(html).toContain('期末日 2026/09/26');
-    expect(html).toContain('Yahoo ＋ SEC 欄位回補（稀釋 EPS：SEC 8-K EX-99.1）');
+    expect(html).toContain('期末日 2026/09/30');
+    expect(html).toContain('稀釋 EPS：SEC 8-K EX-99.1，公告期末 2026/09/26');
     expect(data.quarterly.end).toEqual(['2026-09-30']);
   });
 
