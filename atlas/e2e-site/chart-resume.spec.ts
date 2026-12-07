@@ -314,5 +314,10 @@ test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change b
       r.top < overlay.top - 1 || r.bottom > overlay.bottom + 1);
   });
   expect(clipped).toBe(false);
+  if ((page.viewportSize()?.width ?? Infinity) <= 390) {
+    // The legend must not grow a separate indicator row at the expense of the plot.
+    expect((await legend.boundingBox())!.height).toBeLessThanOrEqual(24);
+    expect((await legend.locator('.indicator-chips').boundingBox())!.width).toBeGreaterThan(0);
+  }
   if (info.project.name === 'iphone-webkit') await page.screenshot({ path: info.outputPath('stock-five-minute-legend-390.png') });
 });

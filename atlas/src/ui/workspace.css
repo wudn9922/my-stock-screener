@@ -2384,14 +2384,14 @@
   .ws-more-list .chart-status > .status-counts { display: inline; }
   .ws-more-list .chart-status > span[aria-hidden] { display: none; }
 
-  /* Share one row when it fits; put the chips below complete prices on narrow charts. */
+  /* Keep the scrollable indicators beside the quote; two short OHLC lines fit the existing 24px legend. */
   .chart-stage,
   .chart-overlay { background: var(--bg); }
   .chart-overlay {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 0 10px;
+    flex-wrap: nowrap;
+    gap: 0 8px;
     flex: 0 0 auto;
     height: auto;
     min-height: 24px;
@@ -2401,9 +2401,9 @@
     flex: 0 1 auto;
     min-width: 0;
     color: var(--text-2);
-    font: 400 11px/16px var(--font-num);
+    font: 400 11px/12px var(--font-num);
   }
-  .chart-overlay .indicator-chips { flex: 1 1 14ch; max-width: 100%; height: 24px; gap: 8px; }
+  .chart-overlay .indicator-chips { flex: 1 0 8ch; max-width: 100%; height: 24px; gap: 8px; }
   .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
   .chart-overlay .manage-indicators { display: none; }
 
