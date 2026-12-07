@@ -213,6 +213,7 @@
   flex-wrap: nowrap;
   scrollbar-width: none;
 }
+.tw-candle-coverage { flex: none; white-space: nowrap; }
 .indicator-chips::-webkit-scrollbar {
   display: none;
 }
@@ -2268,6 +2269,10 @@
     color: var(--text-2);
     font-family: var(--font-ui);
   }
+  /* The delayed source timestamp already follows the delayed-quote badge. Keep the quote
+     time, Taipei zone and both valuation figures together without consuming a chart row. */
+  .ws-header-compact .ws-delayed-stamp .ws-meta-item::after,
+  .ws-header-compact .ws-delayed-stamp .ws-valuation div:not(:last-child)::after { margin-inline: 2px; }
   .ws-header-compact .ws-price-meta .demo-badge {
     margin: 0;
     padding: 0;

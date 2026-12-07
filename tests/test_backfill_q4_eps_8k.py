@@ -564,6 +564,9 @@ class AppleFiscal2026Tests(unittest.TestCase):
         self.assertEqual(result["epsDiluted"], 2.10)
         self.assertEqual(result["epsBasic"], 2.11)
         self.assertEqual(result["net"], 30_711_000_000)
+        self.assertEqual(result["reportedEnd"], "2026-09-26")
+        self.assertEqual(result["dilutedShares"], 14_630_318_000)
+        self.assertTrue(result["confirmedEx991"])
         self.assertEqual(result["url"], exhibit_url)
         self.assertEqual(result["verified"]["status"], "unavailable")
 
@@ -651,6 +654,48 @@ class AppleFiscal2026Tests(unittest.TestCase):
             client.get("https://example.test")
         self.assertEqual(client.requests, 1)
         opener.assert_called_once()
+
+    def test_explicit_mixed_units_require_independent_share_and_income_agreement(self):
+        sec, _, (_, _, end, _, url) = self.example()
+        html = sec.get_text(url)
+        self.assertIn("September 26,2026", bq._period_columns(bq.tables_of(html)[0])[0])
+        for altered, expected in (
+            (html.replace("14,630,318", "24,630,318"), "net income divided by shares differs from EPS"),
+            (html.replace("In millions", "In thousands"), "net income does not match the explicit table unit"),
+            (html.replace("shares, which are reflected in thousands", "shares, which are reflected in millions"),
+             "net income divided by shares differs from EPS"),
+            (html.replace("14,630,318", "—"), "cannot align diluted shares with the net-income column"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(bq.table_eps(bq.tables_of(altered)[0], 30_711_000_000, end), (None, expected))
+
+    def test_controlled_fill_distinguishes_index_identity_from_an_unavailable_document(self):
+        for missing_identity, payload, expected in (
+            (True, None, "filing index does not identify an EX-99.1 exhibit"),
+            (False, None, "indexed EX-99.1 exhibit not available"),
+            (False, "<html>no statements</html>", "downloaded EX-99.1 has no readable tables"),
+        ):
+            sec, doc, (_, accession, end, _, url) = self.example()
+            lookup = sec.get_json.side_effect
+            if missing_identity:
+                def json_without_identity(address, original=lookup):
+                    result = original(address)
+                    if address.endswith("index.json"):
+                        return {"directory": {"item": [
+                            {**result["directory"]["item"][0], "type": "EX-99.2"}]}}
+                    return result
+                sec.get_json.side_effect = json_without_identity
+            text_lookup = sec.get_text.side_effect
+            def unavailable_exhibit(address, original=text_lookup, body=payload, exhibit_url=url):
+                return body if address == exhibit_url else original(address)
+            sec.get_text.side_effect = unavailable_exhibit
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "AAPL.json")
+                bq.seed.write_atomic(path, doc)
+                with self.assertRaisesRegex(ValueError, expected):
+                    controlled.fill_one(("AAPL", end, "2026-09-26", accession), sec, tmp)
+                self.assertEqual(bq.seed.read_json(path), doc)
+                self.assertEqual(mock.call(url) in sec.get_text.call_args_list, not missing_identity)
 
     def test_only_explicit_main_dispatch_fills_before_the_normal_publisher(self):
         with open(os.path.join(ROOT, ".github", "workflows", "financials.yml"), encoding="utf-8") as f:
