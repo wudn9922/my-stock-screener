@@ -6,6 +6,8 @@ import sys
 
 
 def command(module, market, days):
+    if module == "btc":
+        return ["scripts/research_btc_weekend.py"]
     if module in ("institutional", "alerts"):
         return ["scripts/build_research.py", module, "--days", days, "--budget", "600"]
     if module == "volume":
@@ -21,10 +23,14 @@ def recollect_public(modules, market, days, destination):
     # Only the SEC step may read its contact secret. Reject unknown items rather
     # than accidentally publishing an incomplete retry artifact on a future plan change.
     if (not isinstance(modules, list) or not modules or len(set(modules)) != len(modules)
-            or not set(modules) <= {"volume", "alerts", "sec", "world"}):
+            or not set(modules) <= {"volume", "alerts", "sec", "world", "btc"}):
         raise ValueError("Invalid research module plan")
+    if "btc" in modules and modules != ["btc"]:
+        raise ValueError("BTC weekend collection is standalone")
     for module in modules:
-        if module != "sec":
+        if module == "btc":
+            subprocess.run([sys.executable, *command(module, market, days), "--dest", destination], check=True)
+        elif module != "sec":
             subprocess.run([sys.executable, *command(module, market, days)], check=True)
             subprocess.run([sys.executable, "scripts/research_publish.py", "stage", module,
                             "--dest", destination], check=True)
@@ -32,7 +38,7 @@ def recollect_public(modules, market, days, destination):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("module", choices=("institutional", "volume", "alerts", "sec", "world", "recollect-public"))
+    parser.add_argument("module", choices=("institutional", "volume", "alerts", "sec", "world", "btc", "recollect-public"))
     parser.add_argument("--market", choices=("all", "TW", "US"), default="all")
     parser.add_argument("--days", default="95")
     parser.add_argument("--modules")
@@ -41,4 +47,9 @@ if __name__ == "__main__":
     if args.module == "recollect-public":
         recollect_public(json.loads(args.modules), args.market, args.days, args.dest)
     else:
-        subprocess.run([sys.executable, *command(args.module, args.market, args.days)], check=True)
+        cmd = command(args.module, args.market, args.days)
+        if args.module == "btc":
+            if not args.dest:
+                parser.error("btc requires an artifact destination")
+            cmd += ["--dest", args.dest]
+        subprocess.run([sys.executable, *cmd], check=True)
