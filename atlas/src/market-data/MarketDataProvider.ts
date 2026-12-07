@@ -1,3 +1,4 @@
+import type { IndexObservation } from './foreignIndex';
 import {
   CANONICAL_SYMBOL_REGEX,
   MAINLAND_UNSUPPORTED_MESSAGE,
@@ -35,8 +36,11 @@ export interface Bar {
   noTrade?: true;
   /** Display uses a zero sentinel; the underlying archive value was absent. */
   volumeUnknown?: true;
+  /** Unchanged native volume; the only completed bucket that could explain a session discrepancy. */
+  volumeSuspect?: true;
 }
 export interface Quote {
+  indexObservation?: IndexObservation;
   symbol: string;
   price: number;
   change: number;
@@ -74,12 +78,15 @@ export interface BarNormalization {
   };
 }
 export interface BarResult {
+  indexObservation?: IndexObservation;
   /** Derived market-wide closures excluded from this projection; raw CSV stays immutable. */
   closedSessions?: string[];
   /** Read-only permanent history provenance; live failures never discard these bars. */
   archive?: { lastDate: string; status: 'archive' | 'live' | 'unavailable' | 'split'; incomplete?: boolean };
   /** Unknown volume is distinct from an observed zero for intraday comparisons. */
   missingVolumeAt?: number[];
+  /** Exchange-local dates that cannot be used on either side of a same-time volume ratio. */
+  volumeConflictDates?: string[];
   bars: Bar[];
   source: string;
   session: 'regular' | 'extended';

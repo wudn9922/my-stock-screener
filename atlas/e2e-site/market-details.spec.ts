@@ -466,6 +466,36 @@ test('market tabs follow keyboard focus, change the active panel and leave one t
   await expect(page).toHaveURL(/market=kr/);
 });
 
+test('DAX uses the source-reported European session and index currency', async ({ page }) => {
+  const start = Date.parse('2026-12-07T08:00:00Z') / 1000;
+  const end = Date.parse('2026-12-07T16:30:00Z') / 1000;
+  await page.clock.install({ time: new Date('2026-12-07T09:00:27Z') });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('**/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has('quotes') || params.get('symbol') !== '^GDAXI') return route.fallback();
+    return route.fulfill({ json: { chart: { result: [{
+      meta: { symbol: '^GDAXI', currency: 'EUR', exchangeTimezoneName: 'Europe/Berlin',
+        regularMarketTime: start + 45 * 60, regularMarketPrice: 25783.28, dataGranularity: '1d',
+        currentTradingPeriod: { regular: { start, end } } },
+      timestamp: [start - 3 * 86400, start],
+      indicators: { quote: [{ open: [25890, 25800], high: [25933, 25815], low: [25870, 25760],
+        close: [25917.05, 25783.28], volume: [0, 0] }] },
+    }] } } });
+  });
+  await page.goto('./?page=chart&symbol=%5EGDAXI&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('C 25783.28');
+  await expect(page.getByTestId('live-time').filter({ visible: true })).toContainText('盤中（延遲）');
+  await expect(page.getByTestId('live-time').filter({ visible: true })).toContainText('12/07 16:45 台北');
+  const more = page.getByTestId('stock-more-toggle');
+  if (await more.isVisible()) await more.click();
+  await page.getByTestId('source-info-toggle').filter({ visible: true }).click();
+  const details = page.getByRole('region', { name: '行情資料說明' });
+  await expect(details).toContainText('指數點（EUR）');
+  await expect(details).not.toContainText('USD');
+});
+
 test('mainland stock deep links explain the unsupported market without loading another chart', async ({ page }) => {
   await mockSite(page);
   const stockRequests: string[] = [];

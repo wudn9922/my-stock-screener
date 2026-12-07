@@ -1,0 +1,57 @@
+import { MAINLAND_INDEX_REGEX } from '../../../supabase/functions/_shared/mainlandIndices';
+
+// World benchmarks supported by Atlas. These are exchange time zones, NOT trading calendars.
+// The US/TW bar storage profile does not establish hours or currency for a foreign index.
+const zones: Readonly<Record<string, string>> = {
+  '^GDAXI': 'Europe/Berlin', '^FCHI': 'Europe/Paris', '^FTSE': 'Europe/London',
+  '^N225': 'Asia/Tokyo', '^KS11': 'Asia/Seoul', '^HSI': 'Asia/Hong_Kong',
+  '^AXJO': 'Australia/Sydney', '^BSESN': 'Asia/Kolkata', '^BVSP': 'America/Sao_Paulo',
+  '^GSPTSE': 'America/Toronto', '^STOXX50E': 'Europe/Berlin',
+};
+export function indexZone(symbol = ''): string | undefined {
+  return MAINLAND_INDEX_REGEX.test(symbol) ? 'Asia/Shanghai' : zones[symbol];
+}
+export interface IndexObservation {
+  currency?: string;
+  asOf?: number; // a source-reported print, never the timestamp of a daily bar
+  regular?: { start: number; end: number };
+}
+const timestamp = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 8.64e12;
+const day = (time: number, timezone: string) => new Intl.DateTimeFormat('en-CA', {
+  timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+}).format(time * 1000);
+export function observeIndex(symbol: string, meta: {
+  currency?: string; regularMarketTime?: number; exchangeTimezoneName?: string;
+  currentTradingPeriod?: { regular: { start: number; end: number } };
+}, retrievedAt: number): IndexObservation | undefined {
+  const zone = indexZone(symbol);
+  if (!zone) return undefined;
+  const regular = meta.currentTradingPeriod?.regular;
+  const valid = regular && meta.exchangeTimezoneName === zone && timestamp(regular.start) && timestamp(regular.end) && regular.start < regular.end
+    && regular.end - regular.start < 86400 && day(regular.start, zone) === day(regular.end, zone)
+    && day(regular.start, zone) === day(retrievedAt, zone);
+  return {
+    ...(meta.currency && /^[A-Z]{3}$/.test(meta.currency) ? { currency: meta.currency } : {}),
+    ...(timestamp(meta.regularMarketTime) && meta.regularMarketTime <= retrievedAt + 300 ? { asOf: meta.regularMarketTime } : {}),
+    ...(valid ? { regular } : {}),
+  };
+}
+export function indexUnit(symbol: string, observation?: IndexObservation) {
+  if (!indexZone(symbol)) return undefined;
+  return observation?.currency && /^[A-Z]{3}$/.test(observation.currency) ? `指數點（${observation.currency}）` : '指數點';
+}
+export function indexStatus(symbol: string, observation: IndexObservation | undefined, now: number) {
+  const zone = indexZone(symbol);
+  if (!zone) return undefined;
+  const regular = observation?.regular;
+  const time = observation?.asOf;
+  let status = '交易時段未確認';
+  if (regular && timestamp(regular.start) && timestamp(regular.end) && regular.start < regular.end
+      && regular.end - regular.start < 86400 && day(regular.start, zone) === day(regular.end, zone) && day(regular.start, zone) === day(now, zone)) {
+    status = now >= regular.end ? '已收盤' : now >= regular.start ? '盤中（延遲）' : '尚未開盤';
+  }
+  const stamp = timestamp(time) && time <= now + 300 ? new Intl.DateTimeFormat('zh-TW', {
+    timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(time * 1000).replace(/[,\s]+/g, ' ') + ' 台北' : '—';
+  return `${status} · 指數報價 ${stamp}`;
+}
