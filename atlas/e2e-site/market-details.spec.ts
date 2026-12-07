@@ -465,3 +465,19 @@ test('market tabs follow keyboard focus, change the active panel and leave one t
   await expect(page.getByRole('tabpanel', { name: '韓國' })).toBeVisible();
   await expect(page).toHaveURL(/market=kr/);
 });
+
+test('mainland stock deep links explain the unsupported market without loading another chart', async ({ page }) => {
+  await mockSite(page);
+  const stockRequests: string[] = [];
+  page.on('request', request => {
+    if (/market-chart|financials\/(?:600519|000001)/.test(decodeURIComponent(request.url()))) stockRequests.push(request.url());
+  });
+  for (const [view, symbol] of [['chart', '600519.SS'], ['financials', '000001.SZ']]) {
+    await page.goto(`./?page=${view}&symbol=${symbol}`);
+    await expect(page.getByText(`${symbol}：不支援陸股個股；世界指數仍可查看。`)).toBeVisible();
+    await expect(page.locator('.chart-page-layout')).toHaveCount(0);
+  }
+  expect(stockRequests).toEqual([]);
+  await page.getByRole('button', { name: '查看世界指數' }).click();
+  await expect(page).toHaveURL(/page=world&view=indices/);
+});

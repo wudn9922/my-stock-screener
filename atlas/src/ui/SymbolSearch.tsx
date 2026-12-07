@@ -4,7 +4,7 @@ import { IpoDetails } from './IpoDetails';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowUpRight, Clock, Search, X } from 'lucide-react';
 import { sitePreferences, type RecentSearch } from '../app/sitePreferences';
-import { isCanonicalSymbol } from '../market-data/MarketProfile';
+import { isCanonicalSymbol, isIndexSymbol, MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { displayTicker } from './format';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { matchLocalSymbols, type LocalSymbol } from './searchRanking';
@@ -40,7 +40,7 @@ function exchangeBadge(exchange: string, market: 'TW' | 'US') {
 function localBadge(symbol: string) {
   const asset = worldAssetFor(symbol);
   if (asset) return asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料';
-  return symbol.startsWith('^') ? '指數' : symbol.match(/\.TWO?$/) ? '台股' : '美股';
+  return isIndexSymbol(symbol) ? '指數' : symbol.match(/\.TWO?$/) ? '台股' : '美股';
 }
 
 /**
@@ -86,7 +86,7 @@ export function SymbolSearch({
   }, [open]);
   const trimmed = query.trim();
   useEffect(() => {
-    if (!trimmed) return;
+    if (!trimmed || unsupportedMainlandSymbol(trimmed)) return;
     let active = true;
     const timer = setTimeout(() => {
       void dataSources()
@@ -115,28 +115,29 @@ export function SymbolSearch({
   }, [trimmed]);
   const results = useMemo<SearchResult[]>(() => {
     const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: 'IPO 申報', kind: 'ipo', ipo }));
-    if (!trimmed) return [...recent.map((item) => ({ ...item, badge: '最近', kind: 'recent' as const })), ...ipoResults];
+    if (unsupportedMainlandSymbol(trimmed)) return [];
+    if (!trimmed) return [...recent.filter(item => !unsupportedMainlandSymbol(item.symbol)).map((item) => ({ ...item, badge: '最近', kind: 'recent' as const })), ...ipoResults];
     const local = matchLocalSymbols(trimmed, localSymbols).map((item) => ({
       symbol: item.symbol,
       name: item.name,
       badge: localBadge(item.symbol),
-      kind: item.symbol.startsWith('^') ? ('index' as const) : ('stock' as const),
+      kind: isIndexSymbol(item.symbol) ? ('index' as const) : ('stock' as const),
     }));
     const seen = new Set<string>();
     const merged: SearchResult[] = [...ipoResults];
     const remoteResults = remote.query === trimmed ? remote.results : [];
     // Indices from the report first, then the full stock directory.
     for (const item of [...local.filter((r) => r.kind === 'index'), ...remoteResults, ...local])
-      if (!seen.has(item.symbol)) {
+      if (!unsupportedMainlandSymbol(item.symbol) && !seen.has(item.symbol)) {
         seen.add(item.symbol);
         merged.push(item);
       }
     const upper = trimmed.toUpperCase();
     if (!ipoResults.some(item => item.symbol.toUpperCase() === upper) && !seen.has(upper) && isCanonicalSymbol(upper) && !/^\d+$/.test(upper))
-      merged.push({ symbol: upper, name: '直接開啟代號', badge: '代號', kind: 'direct' });
+      merged.push({ symbol: upper, name: '直接開啟代號', badge: isIndexSymbol(upper) ? '指數' : '代號', kind: 'direct' });
     return merged.slice(0, 20);
   }, [trimmed, recent, localSymbols, remote, ipos]);
-  const pending = !!trimmed && remote.query !== trimmed;
+  const pending = !!trimmed && !unsupportedMainlandSymbol(trimmed) && remote.query !== trimmed;
   const activeIndex = Math.min(active, Math.max(0, results.length - 1));
   useEffect(() => {
     rootRef.current
@@ -279,7 +280,7 @@ export function SymbolSearch({
           </ul>
           {trimmed && !results.length && !pending && (
             <p className="search-empty">
-              {remote.failed ? '股票清單暫時無法載入，請輸入完整代號（例如 2330.TW、NVDA）。' : `找不到「${trimmed}」相關的股票`}
+              {unsupportedMainlandSymbol(trimmed) ? MAINLAND_UNSUPPORTED_MESSAGE : remote.failed ? '股票清單暫時無法載入，請輸入完整代號（例如 2330.TW、NVDA）。' : `找不到「${trimmed}」相關的股票`}
             </p>
           )}
           {pending && !results.length && <p className="search-empty">搜尋中…</p>}
