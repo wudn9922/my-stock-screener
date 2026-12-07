@@ -91,6 +91,42 @@ async function openFold(section: Locator) {
   if (!(await section.evaluate((node) => (node as HTMLDetailsElement).open))) await section.locator(':scope > summary').click();
 }
 
+test('a long financial history does not badge an EPS-only latest quarter as complete', async ({ page }) => {
+  const file = JSON.parse(fixtures.AAPL!);
+  file.symbol = 'NVDA';
+  for (const values of Object.values(file.quarterly.values) as (number | null)[][]) values[values.length - 1] = null;
+  file.quarterly.values.epsDiluted[file.quarterly.end.length - 1] = 2.70;
+  await mockFinancials(page, {}, { NVDA: JSON.stringify(file) });
+  await page.goto('./?page=financials&symbol=NVDA');
+  const strip = page.getByRole('region', { name: '當季財報' });
+  await expect(strip).toContainText('本季主要欄位可用 1/4；目前缺：營收、毛利率、淨利率');
+  await expect(strip.locator('.fin-quarter-value')).toHaveText(['2.70', '—', '—', '—']);
+  await strip.getByText('當季資料來源', { exact: true }).click();
+  await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/06/28 · 資料來源：Yahoo');
+  await page.getByRole('button', { name: '歷史品質佳' }).click();
+  await expect(page.locator('.fin-quality-panel')).toContainText('這項評級不代表當季欄位齊全');
+});
+
+test('when the latest fiscal quarter contains only equity the strip shows the previous usable quarter', async ({ page }) => {
+  const file = JSON.parse(fixtures.AAPL!);
+  const last = file.quarterly.end.length - 1;
+  const equity = file.quarterly.values.equity[last];
+  for (const values of Object.values(file.quarterly.values) as (number | null)[][]) values[last] = null;
+  file.quarterly.values.equity[last] = equity;
+  file.quarterly.src[last - 1] = 'sec';
+  file.quarterly.fieldSrc = file.quarterly.end.map((_: string, i: number) => i === last - 1 ? { revenue: 'yahoo' } : null);
+  file.quarterly.secEnd = file.quarterly.end.map((_: string, i: number) => i === last - 1 ? '2025-03-30' : null);
+  await mockFinancials(page, {}, { AAPL: JSON.stringify(file) });
+  await page.goto('./?page=financials&symbol=AAPL');
+  const strip = page.getByRole('region', { name: '當季財報' });
+  await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
+  await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
+  await expect(strip).toContainText('最新期無主要欄位，顯示最近可用季度；');
+  await expect(strip).toContainText('本季主要欄位可用 4/4');
+  await strip.getByText('當季資料來源', { exact: true }).click();
+  await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/03/30 · 資料來源：SEC ＋ Yahoo 欄位回補');
+});
+
 test('financial controls stay compact and the header scrolls away from the figures', async ({ page }) => {
   await mockFinancials(page);
   await page.goto('./?page=financials&symbol=AAPL&p=a');
@@ -373,6 +409,50 @@ test('missing, garbled and index symbols', async ({ page }) => {
   await expect(page.getByRole('link', { name: '在富途 App 開啟' })).toHaveCount(0);
   await page.goto('./?page=financials');
   await expect(page.getByText('選擇一檔股票', { exact: true })).toBeVisible();
+});
+
+test('retry is one-shot for its symbol, even if the user leaves before the response', async ({ page }) => {
+  await mockFinancials(page);
+  let aaplRequests = 0;
+  let nvdaRequests = 0;
+  let releaseRetry!: () => void;
+  const retryMayFinish = new Promise<void>((resolve) => { releaseRetry = resolve; });
+  await page.route('**/report/financials/AAPL.json', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: ++aaplRequests === 1 ? fixtures.AAPL : '[]',
+  }));
+  await page.route('**/report/financials/NVDA.json', async (route) => {
+    if (++nvdaRequests === 1) return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    await retryMayFinish;
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...JSON.parse(fixtures.AAPL!), symbol: 'NVDA' }) });
+  });
+  const pick = async (symbol: string) => {
+    await page.getByRole('button', { name: '搜尋其他股票' }).click();
+    await page.locator('.fin-search input').fill(symbol);
+    await page.locator('.fin-search .search-results li').filter({ hasText: symbol }).first().click();
+    await expect(page).toHaveURL(new RegExp(`symbol=${symbol}`));
+  };
+  await page.goto('./?page=financials&symbol=AAPL');
+  await expect(page.locator('.fin-quarter')).toBeVisible();
+  await pick('NVDA');
+  await expect(page.getByText('財報資料無法辨識', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '重新載入' }).click();
+  await expect.poll(() => nvdaRequests).toBe(2);
+  const retryResponse = page.waitForResponse('**/report/financials/NVDA.json');
+  try {
+    await pick('AAPL');
+    await expect(page.locator('.fin-quarter')).toBeVisible();
+    expect(aaplRequests).toBe(1);
+  } finally {
+    releaseRetry();
+    await (await retryResponse).finished();
+  }
+  await settleLayout(page);
+  await expect(page.locator('.fin-title')).toContainText('AAPL');
+  await page.locator('.fin-quality').click();
+  await expect(page.locator('.fin-quality-panel')).toBeVisible();
+  await pick('NVDA');
+  await expect(page.locator('.fin-quarter')).toBeVisible();
+  expect(nvdaRequests).toBe(2);
 });
 
 test('back to the chart and switching stocks preserves the selected quarterly period', async ({ page }) => {

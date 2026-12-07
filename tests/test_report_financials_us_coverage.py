@@ -1,14 +1,12 @@
 """Offline coverage checks for the tracked US financial history report generator."""
 import os
 import json
-import sys
 import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import report_financials_us_coverage as coverage  # noqa: E402
 

@@ -30,6 +30,7 @@ from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import jsonio  # noqa: E402
 import rates_analytics as ra  # noqa: E402
 from rates_config import ETFS  # noqa: E402
 from output_guard import OutputRejected, retain_count  # noqa: E402
@@ -433,28 +434,12 @@ def check_history_retention(history, previous):
 
 
 def read_json(path):
-    try:
-        with open(path, encoding="utf-8") as file:
-            value = json.load(file)
-    except (OSError, ValueError):
-        return None
+    value = jsonio.read_json(path, None)
     return value if isinstance(value, dict) else None
 
 
 def write_atomic(path, value):
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-    body = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
-    tmp = path + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as file:
-            file.write(body)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-    return len(body.encode("utf-8"))
+    return jsonio.write_json_atomic(path, value, compact=True, newline=True, mode=0o666)
 
 
 def run(out_dir, http_get=None, api_key=None, today=None, now=None, sleep=time.sleep, etfs=None):

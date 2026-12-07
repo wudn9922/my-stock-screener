@@ -18,7 +18,7 @@ from group_config import (
 from line_messaging import send_line_messages_combined
 from ticker_lists import get_tw_tickers, get_us_tickers
 from market_scan import (
-    scan_market,
+    scan_candidate_dates,
     collect_market_frames,
     _market_scan_report,
     report_rs_rank_of,
@@ -148,9 +148,13 @@ def main():
 
     us_tickers = get_us_tickers()
 
-    us_all = scan_market(
-        us_tickers
-    )
+    us_frames = collect_market_frames(us_tickers)
+    scan_candidates = {
+        "TW": scan_candidate_dates(tw_tickers, tw_frames, latent_rules=True),
+        "US": scan_candidate_dates(us_tickers, us_frames),
+    }
+    us_all = _market_scan_report(us_tickers, us_frames)
+    del us_frames
 
     # -----------------------------------------------------------------
     # 選用：補齊歷史不足 240 根的 CSV（52 週高點需要 252 根）
@@ -591,6 +595,7 @@ def main():
                 "sectors": sectors_message,
                 "stocks": line_message_stocks
             },
+            scan_candidates=scan_candidates,
             metrics_lookup=metrics_lookup,
             unmatched_by_group=unmatched_by_group
         )

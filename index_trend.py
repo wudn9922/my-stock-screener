@@ -1,6 +1,6 @@
 import pandas as pd
 
-from dow_states import (
+from stock_screener.market.dow_states import (
     DOW_SWING_PIVOT_BARS, DOW_TREND_PIVOT_BARS, DOW_TREND_NEW_HIGH_BARS, compute_dow_states,
 )
 from index_history import download_index_history
