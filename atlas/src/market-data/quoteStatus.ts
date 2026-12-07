@@ -1,5 +1,5 @@
 import { indexStatus } from './foreignIndex';
-import { getMarketProfile } from './MarketProfile';
+import { getMarketProfile, marketDateTime, sessionDate } from './MarketProfile';
 import { formatLiveTime, inRegularSession } from './LiveQuotes';
 import type { Quote } from './MarketDataProvider';
 
@@ -16,5 +16,9 @@ export function quoteStatus(symbol: string, quote: Pick<Quote, 'asOf' | 'dataSta
   const time = trade && Number.isFinite(trade) && trade * 1000 <= nowMs + 300_000
     ? new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(trade * 1000).replace(/[,\s]+/g, ' ')
     : '—';
+  if (time !== '—' && trade && quote?.dataState === 'delayed' && getMarketProfile(symbol).market === 'TW') {
+    const profile = getMarketProfile(symbol), date = sessionDate(trade, profile);
+    if (trade < marketDateTime(date, profile.sessionCloseMinutes, profile)) return `已收盤 · 延遲來源最後報價 ${time} 台北`;
+  }
   return `已收盤 · 最後成交 ${time}${time === '—' ? '' : ' 台北'}`;
 }
