@@ -120,6 +120,42 @@ test('market tabs switch between the US and Taiwan themes and reset the view', a
   expect(errors).toEqual([]);
 });
 
+test('theme market tabs follow arrow, Home and End keys with one tab stop', async ({ page }) => {
+  await mockThemes(page);
+  await page.goto('./?page=themes');
+  const tabs = page.getByRole('tablist', { name: '市場' });
+  const us = tabs.getByRole('tab', { name: '美股' });
+  const tw = tabs.getByRole('tab', { name: '台股' });
+
+  await expect(us).toHaveAttribute('tabindex', '0');
+  await expect(tw).toHaveAttribute('tabindex', '-1');
+  await us.focus();
+
+  async function confirmMarket(market: 'us' | 'tw') {
+    const [selected, inactive] = market === 'tw' ? [tw, us] : [us, tw];
+    await expect(selected).toBeFocused();
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    await expect(selected).toHaveAttribute('tabindex', '0');
+    await expect(inactive).toHaveAttribute('aria-selected', 'false');
+    await expect(inactive).toHaveAttribute('tabindex', '-1');
+    await expect(page).toHaveURL(market === 'tw' ? /page=themes&market=tw$/ : /page=themes$/);
+    const panel = page.getByRole('tabpanel', { name: market === 'tw' ? '台股' : '美股' });
+    await expect(panel).toHaveAttribute('id', 'themes-market-panel');
+    await expect(panel.locator('.theme-tile')).toHaveCount(market === 'tw' ? 8 : 30);
+  }
+
+  await page.keyboard.press('ArrowRight');
+  await confirmMarket('tw');
+  await page.keyboard.press('ArrowRight');
+  await confirmMarket('us');
+  await page.keyboard.press('End');
+  await confirmMarket('tw');
+  await page.keyboard.press('Home');
+  await confirmMarket('us');
+  await page.keyboard.press('ArrowLeft');
+  await confirmMarket('tw');
+});
+
 test('Taiwan deep link opens a theme sheet whose constituents chart with .TW symbols', async ({ page }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockThemes(page);

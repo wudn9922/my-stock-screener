@@ -1,7 +1,7 @@
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { userStorage } from '../auth/storage';
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { ArrowDown, ArrowUp, ChevronRight } from 'lucide-react';
 import { ThemeRotationCard } from '../ui/ThemeRotationCard';
 import { IndustryRotationPanel } from '../ui/IndustryRotationPanel';
@@ -494,6 +494,26 @@ export default function ThemesPage({
 }: PageProps & { theme?: string; market?: ThemesMarket; view?: ThemesViewKey }) {
   const { state, reload } = useThemes(market);
   const meta = THEMES_MARKET_META[market];
+  const tabRefs = useRef<Partial<Record<ThemesMarket, HTMLButtonElement | null>>>({});
+  function selectMarket(next: ThemesMarket) {
+    if (next !== market) navigate(themesRoute(next, view));
+  }
+
+  function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    let next: ThemesMarket;
+    switch (event.key) {
+      case 'ArrowRight': next = THEMES_MARKETS[(index + 1) % THEMES_MARKETS.length]; break;
+      case 'ArrowLeft': next = THEMES_MARKETS[(index + THEMES_MARKETS.length - 1) % THEMES_MARKETS.length]; break;
+      case 'Home': next = THEMES_MARKETS[0]; break;
+      case 'End': next = THEMES_MARKETS[THEMES_MARKETS.length - 1]; break;
+      default: return;
+    }
+    event.preventDefault();
+    tabRefs.current[next]?.focus();
+    selectMarket(next);
+  }
+
   return (
     <div className="page themes-page">
       <div className="page-head">
@@ -509,14 +529,19 @@ export default function ThemesPage({
         </div>
       </div>
       <div className="tabs market-tabs themes-market" role="tablist" aria-label="市場">
-        {THEMES_MARKETS.map((key) => (
+        {THEMES_MARKETS.map((key, index) => (
           <button
             key={key}
             type="button"
             role="tab"
+            ref={(button) => { tabRefs.current[key] = button; }}
+            id={`themes-market-tab-${key}`}
+            aria-controls="themes-market-panel"
             aria-selected={market === key}
+            tabIndex={market === key ? 0 : -1}
             className={market === key ? 'active' : ''}
-            onClick={() => market !== key && navigate(themesRoute(key, view))}
+            onClick={() => selectMarket(key)}
+            onKeyDown={(event) => moveTab(event, index)}
           >
             <span aria-hidden="true" className="flag">
               {THEMES_MARKET_META[key].flag}
@@ -525,25 +550,27 @@ export default function ThemesPage({
           </button>
         ))}
       </div>
-      <details className="themes-help">
-        <summary>這頁怎麼看？</summary>
-        {HELP[market]}
-        <p>3 月相對強弱表示題材近 3 個月報酬比基準多（少）多少；「站上 50 日線」表示成分股中股價高於 50 日均線的比例。動能綜合 1 週、1 月、3 月報酬與相對基準的分數，用於題材排名。</p>
-        {MAP_HELP}
-      </details>
-      {state.status === 'loading' ? (
-        <PageState kind="loading" title="載入題材資料…" />
-      ) : state.status === 'ok' ? (
-        // Keyed by market so the parent filter and sort order start over when the market changes.
-        <ThemesView key={market} data={state.data} theme={theme} view={view} navigate={navigate} openChart={openChart} />
-      ) : (
-        <PageState
-          kind={state.status === 'error' ? 'error' : 'empty'}
-          title={state.status === 'error' ? '題材資料暫時無法顯示' : '題材資料尚未產生'}
-          message={state.message}
-          onRetry={reload}
-        />
-      )}
+      <div role="tabpanel" id="themes-market-panel" aria-labelledby={`themes-market-tab-${market}`}>
+        <details className="themes-help">
+          <summary>這頁怎麼看？</summary>
+          {HELP[market]}
+          <p>3 月相對強弱表示題材近 3 個月報酬比基準多（少）多少；「站上 50 日線」表示成分股中股價高於 50 日均線的比例。動能綜合 1 週、1 月、3 月報酬與相對基準的分數，用於題材排名。</p>
+          {MAP_HELP}
+        </details>
+        {state.status === 'loading' ? (
+          <PageState kind="loading" title="載入題材資料…" />
+        ) : state.status === 'ok' ? (
+          // Keyed by market so the parent filter and sort order start over when the market changes.
+          <ThemesView key={market} data={state.data} theme={theme} view={view} navigate={navigate} openChart={openChart} />
+        ) : (
+          <PageState
+            kind={state.status === 'error' ? 'error' : 'empty'}
+            title={state.status === 'error' ? '題材資料暫時無法顯示' : '題材資料尚未產生'}
+            message={state.message}
+            onRetry={reload}
+          />
+        )}
+      </div>
     </div>
   );
 }

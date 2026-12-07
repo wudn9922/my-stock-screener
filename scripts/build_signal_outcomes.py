@@ -452,6 +452,14 @@ def summarize(records):
             "mae": statistics.mean(r["mae"] for r in complete) if complete else None}
 
 
+def window_summary(results, cutoff):
+    """Use the same inclusive signal-date cutoff for scored and excluded signals."""
+    rows = [(stamp, r) for stamp, r in results if stamp >= cutoff]
+    return {**summarize([r for _, r in rows if isinstance(r, dict)]),
+            "unavailable": sum(r is None or r is ZERO_VOLUME for _, r in rows),
+            "pendingVerification": pending_summary(rows)}
+
+
 def months_before(value, months):
     # Calendar-month rolling cohort, not a fixed number of trading days.
     from calendar import monthrange
@@ -512,13 +520,10 @@ def build(root, archive):
                 for symbol, _observed_close in rows:
                     results.append((stamp, evaluate(stamp, symbol, dates, through, bars, benchmark)))
             check_availability(market, kind, results)
-            unavailable = [stamp for stamp, r in results if r is None or r is ZERO_VOLUME]
+            windows = {m: window_summary(results, cutoff) for m, cutoff in cutoffs.items()}
             types[kind] = {"startDate": batches[0][0], "lastSignalDate": batches[-1][0],
-                           "capturedSessions": len(batches), "pendingVerification": pending_summary(results),
-                           "windows": {m: dict(summarize([r for stamp, r in results if stamp >= cutoff
-                                                           and isinstance(r, dict)]),
-                                               unavailable=sum(stamp >= cutoff for stamp in unavailable))
-                                       for m, cutoff in cutoffs.items()}}
+                           "capturedSessions": len(batches), "pendingVerification": windows["6"]["pendingVerification"],
+                           "windows": windows}
         markets[market] = {"observedThrough": through, "asOf": anchor, "benchmark": benchmark, "signals": types}
         markets[market]["missingDailyScanDates"] = missing_daily_scan_dates(
             dates, max(min(stamps), cutoffs["6"]), anchor, cohorts.get((market, "daily-scan-v1"), []))
