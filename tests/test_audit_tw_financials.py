@@ -3,11 +3,10 @@ import contextlib
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "atlas/scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import audit_tw_financials as audit
 
 

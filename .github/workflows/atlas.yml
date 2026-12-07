@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'atlas/**'
+      - 'scripts/retain_atlas_assets.py'
       - '.github/workflows/atlas.yml'
 
 env:
@@ -224,6 +225,8 @@ jobs:
               echo "::warning::建置結果缺少 ${file}（搜尋或本益比會降級顯示）"
             fi
           done
+          # Already-open tabs may lazily import immutable files from a prior build.
+          python scripts/retain_atlas_assets.py --previous docs/atlas --incoming atlas/dist-pages
           # 根目錄是 LINE 設定的 primary endpoint；不可在 LIFF init 前 redirect。
           rm -rf docs/atlas
           mkdir -p docs/atlas

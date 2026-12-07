@@ -1,3 +1,5 @@
+import { requireDigestTrigger, runEventDigest } from './eventDigest.ts';
+import { eventDigestStore, eventPreference } from './eventDigestStore.ts';
 import { findStorageAccounts } from './adminAccountSearch.ts';
 import { sendLinePush } from "./linePush.ts";
 import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount, handleAccountAction, resolveLineRecipient } from "../_shared/accountIdentity.ts";
@@ -293,6 +295,17 @@ Deno.serve(async (request: Request) => {
     ).then((result) => new Response(JSON.stringify(result.body), { status: result.status, headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } }));
     const pushDeps = (db: PushDeps["db"]): PushDeps => ({ db, env: (name) => Deno.env.get(name), fetch: (input, init) => fetch(input, init) });
 
+    // The scheduled digest token is deliberately not a Supabase or LINE credential.
+    if (action === "push.eventDigest.run") return pushResponse(async () => {
+      await requireDigestTrigger(request.headers.get("x-atlas-event-digest"), Deno.env.get("ATLAS_EVENT_DIGEST_TRIGGER_SECRET"));
+      const url = Deno.env.get("SUPABASE_URL"), secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+      if (!url || !secret) throw new WebPushError(503, "事件通知服務尚未就緒。", "event_state");
+      const database = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
+      const result = await runEventDigest(eventDigestStore(database, pushDeps(database), adminLineId(Deno.env.get("ADMIN_LINE_USER_ID"))));
+      if (result.unavailable || result.partial) console.warn("Atlas event digest incomplete", result.unavailable, result.partial);
+      return result;
+    });
+
     // Scheduled notification services authenticate with their existing service-role key.
     if (action === "push.notify" || action === "push.lineRecipient") {
       return pushResponse(async () => {
@@ -395,6 +408,14 @@ Deno.serve(async (request: Request) => {
     // This gate also covers legacy clients and reads of former cloud data after revocation.
     // It is intentionally checked on every request, not cached at login.
     await requireCloudStorage(supabase, accountKey, adminId);
+
+    if (action === "push.eventDigest.status") return pushResponse(() => eventPreference(supabase, accountKey));
+    if (action === "push.eventDigest.save") {
+      return pushResponse(async () => {
+        if (typeof body.enabled !== "boolean") throw new WebPushError(400, "無效的提醒設定。", "event_preference");
+        return eventPreference(supabase, accountKey, body.enabled);
+      });
+    }
 
     if (action.startsWith("push.")) {
       return pushResponse(() => handlePushAction(action, accountKey, body, pushDeps(supabase)));

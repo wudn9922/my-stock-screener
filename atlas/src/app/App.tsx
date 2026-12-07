@@ -1291,11 +1291,14 @@ export function App({
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
   const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote, headerQuoteReceivedAt) : null;
-  // The data-state word already leads the line, so it shows the short form (「更新於 12:20:31」, 「11/13 收盤」);
-  // the full status stays in the document for assistive tech.
+  // Keep the date-only label where no US extended session is shown, so the
+  // valuation stays on the same row. When New York quotes can sit beside it,
+  // make the Taipei timestamp explicit. Assistive tech gets the full status.
+  const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactLiveShort = compactLiveStatus
     ?.replace(/^(即時|延遲|模擬)報價 · /, '')
-    .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) \d{2}:\d{2}$/, '$1 收盤');
+    .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
+      showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const compactHeader = (
     <header className="ws-header ws-header-compact" inert={inertBackground} aria-hidden={inertBackground}>
       <div className="ws-title-row">
@@ -1425,7 +1428,7 @@ export function App({
               </span>
             )}
           </div>
-          {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
@@ -1471,7 +1474,7 @@ export function App({
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote, headerQuoteReceivedAt)}</small>}
         </div>
-        {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
         {!isIndex && providerId !== 'demo' && (
           <div className="ws-stock-statistics">

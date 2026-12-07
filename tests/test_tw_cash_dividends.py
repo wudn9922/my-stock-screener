@@ -1,11 +1,10 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_tw_cash_dividends as cash
 
 NOW = datetime(2026, 11, 28, 12, tzinfo=timezone.utc)

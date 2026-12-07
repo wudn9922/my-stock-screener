@@ -260,6 +260,8 @@ function Row({
   const shownPills = compact
     ? [...metricPills.filter(({ pill }) => pill.growth), ...metricPills.filter(({ pill }) => !pill.growth)].slice(0, 2)
     : metricPills;
+  const peEligible = status !== 'failed' && !item.symbol.startsWith('^');
+  const pePending = peEligible && pe === undefined;
   const ttmMissing = pe?.peTtmMissing;
   const hasPe = !!pe && (ttmMissing || pe.pe !== null || pe.peTtm !== null || pe.peTtmLoss || pe.peLoss);
   const peBasis = ttmMissing || pe?.peTtmLoss || pe?.peTtm != null ? '近四季' : '年度';
@@ -267,6 +269,7 @@ function Row({
     `近四季本益比：${pe.peTtmLoss ? '虧損，不適用' : pe.peTtm === null ? '暫無資料' : formatRatio(pe.peTtm)}`,
     `${pe.fiscalYear == null ? '' : `${pe.fiscalYear} `}年度本益比：${pe.peLoss ? '虧損，不適用' : pe.pe === null ? '暫無資料' : formatRatio(pe.pe)}`,
   ].join('；') : pe.reason);
+  const unresolvedPeText = pePending ? '本益比載入中' : peEligible && !hasPe ? peDescription ?? '本益比暫無資料' : null;
   const compactTitle = compact
     ? [distances.length ? `距 ${distances.map(({ period, distance }) => `MA${period} ${formatPercent(distance, 1)}`).join('、')}` : '', note]
       .filter(Boolean)
@@ -339,7 +342,7 @@ function Row({
         {/* Repeats the close and MA pills, so it is hidden; search still reads the note. */}
         {note && <span className="row-note">{note}</span>}
       </span>
-      <span className="row-pe" title={peDescription ?? undefined}>
+      <span className="row-pe" title={unresolvedPeText ?? peDescription ?? undefined}>
         {hasPe && pe ? (
           <>
             <span className="sr-only">{peDescription}</span>
@@ -354,6 +357,11 @@ function Row({
             {pe.peTtm !== null && pe.peLoss && (
               <small className="pe-other-basis" aria-hidden="true">年度虧損</small>
             )}
+          </>
+        ) : unresolvedPeText ? (
+          <>
+            <span className="sr-only">{unresolvedPeText}</span>
+            <span className="row-pe-none" aria-hidden="true">{pePending ? '…' : '—'}</span>
           </>
         ) : compact ? (
           <span className="row-pe-none">—</span>

@@ -4,13 +4,11 @@ from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from scripts import build_signal_outcomes as so
 from scripts.output_guard import OutputRejected
 
@@ -362,6 +360,88 @@ class SignalOutcomesTests(unittest.TestCase):
                     OutputRejected, r"US ambush-v2 2/20 .*2/20 archive gaps over 5%"):
                 so.build(root, archive)
             self.assertEqual(before, output.read_bytes())
+
+    def test_pending_counts_distinct_symbols_and_excludes_from_coverage_denominator(self):
+        day = "2026-12-04"
+        pending = [(day, so.PendingVerification(f"S{i % 40:02}", frozenset({"archiveAdjustmentBlocked"})))
+                   for i in range(100)]
+        unknown = [(day, None)]
+        valid = [(day, {})]
+        # 113 unavailable among 2236, but only 13/2136 (0.61%) are unknown.
+        cohort = pending + unknown * 13 + valid * 2123
+        so.check_availability("US", "daily-scan-v1", cohort)
+        self.assertEqual(so.pending_summary(cohort), {
+            "count": 100, "symbols": [f"S{i:02}" for i in range(30)], "reasons": {"archiveAdjustmentBlocked": 40}})
+        for kind in ("ambush-v1", "daily-scan-v1"):
+            with self.assertRaisesRegex(OutputRejected, "11/100 pending verification over 10%"):
+                so.check_availability("US", kind, pending[:11] + valid * 89)
+        with self.assertRaisesRegex(OutputRejected, "6/100 archive gaps over 5%"):
+            so.check_availability("US", "daily-scan-v1", unknown * 6 + valid * 94)
+        # The known 10% must not dilute an unknown gap: 5/90 is greater than 5%.
+        with self.assertRaisesRegex(OutputRejected, "5/90 archive gaps over 5%"):
+            so.check_availability("US", "daily-scan-v1", pending[:10] + unknown * 5 + valid * 85)
+        so.check_availability("US", "daily-scan-v1", pending[:10] + unknown * 4 + valid * 86)
+
+    def test_dated_rejections_and_live_adjustment_block_rejoin_after_recovery(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            report, archive = root / "docs/report", root / "archive"
+            kind = "daily-scan-v1"
+            dates = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]
+            stamp = dates[0]
+            symbols = ["KMB", "AES"] + [f"S{i:02}" for i in range(20)]
+            dump(report / f"signal-ledger/US-{stamp}-{kind}.json", {
+                "version": 1, "market": "US", "signalType": kind, "triggerDate": stamp, "rows": [[s, 100] for s in symbols]})
+            cache = root / ".cache/universe-full/state.json"
+            journal = {"version": 1, "quarantined": [], "events": [{
+                "symbol": "AES", "date": dates[-1], "status": "rejected",
+                "reason": "nonpositive-or-nonfinite-price; alpaca:no-bar"}]}
+            dump(archive / so.LOG, journal)
+            dump(cache, {"version": 1, "symbols": {"KMB": {"archiveAdjustmentBlocked": True}}})
+
+            def bars(symbol, days, volume=100):
+                path = archive / "us" / symbol / "2026.csv"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("Date,Open,High,Low,Close,Volume\n" + "".join(
+                    f"{d},50.0000,55.0000,49.0000,50.0000,{volume}\n" for d in days))
+
+            def build():
+                return so.build(root, archive)["markets"]["US"]["signals"][kind]
+
+            for symbol in [*symbols, "^GSPC"]:
+                bars(symbol, dates[:-1] if symbol in {"KMB", "AES"} else dates)
+            observed = build()
+            self.assertEqual(observed["pendingVerification"], {
+                "count": 2, "symbols": ["AES", "KMB"], "reasons": {
+                    "archiveAdjustmentBlocked": 1, "nonpositive-or-nonfinite-price": 1, "alpaca:no-bar": 1}})
+            window = observed["windows"]["1"]
+            self.assertEqual((window["samples"], window["unavailable"], window["horizons"]["1"]["mature"]), (20, 0, 20))
+
+            # A matching archive index may explicitly record a block too; age alone cannot.
+            dump(cache, {"version": 1, "symbols": {}})
+            archive_index = archive / "index/us/KMB.json"
+            dump(archive_index, {"version": 1, "symbol": "KMB", "lastDate": dates[-2], "archiveAdjustmentBlocked": True})
+            self.assertEqual(build()["pendingVerification"]["count"], 2)
+            dump(archive_index, {"version": 1, "symbol": "KMB", "lastDate": dates[-2]})
+            self.assertEqual(build()["pendingVerification"]["count"], 1)
+            dump(cache, {"version": 1, "symbols": {"KMB": {"archiveAdjustmentBlocked": True}}})
+
+            # An unexplained internal hole isn't excused by a current symbol-level block.
+            bars("KMB", [dates[0], dates[2]])
+            self.assertEqual(build()["windows"]["1"]["unavailable"], 1)
+            bars("KMB", dates)
+            # A later corrected journal supersedes an old tagged rejection; no forever exemptions.
+            journal["events"].append({"symbol": "AES", "date": dates[-1], "status": "corrected", "reason": "source-refresh"})
+            dump(archive / so.LOG, journal)
+            self.assertEqual(build()["windows"]["3"]["unavailable"], 1)
+            # Even if an old rejection is still recorded, a usable bar wins (no manual reset).
+            journal["events"].pop()
+            dump(archive / so.LOG, journal)
+            dump(cache, {"version": 1, "symbols": {"KMB": {}}})
+            bars("AES", dates)
+            recovered = build()
+            self.assertEqual(recovered["pendingVerification"], {"count": 0, "symbols": [], "reasons": {}})
+            self.assertEqual(recovered["windows"]["1"]["horizons"]["1"]["mature"], 22)
 
     def test_taiwan_volume_is_average_not_daily_volume(self):
         stamp = "2026-07-02"

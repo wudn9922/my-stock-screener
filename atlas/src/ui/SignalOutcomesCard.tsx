@@ -43,6 +43,10 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
             <h3>{NAMES[kind]}</h3>
             <p className="bo-note">自 {signal.startDate} 開始累積 · 最近紀錄 {signal.lastSignalDate} · {signal.capturedSessions} 個已記錄交易日</p>
             <p className="bo-ratio"><strong>{result.samples.toLocaleString()}</strong> 筆訊號</p>
+            {!!signal.pendingVerification?.count && <p className="bo-note" role="note" aria-label="近六月待查證訊號">
+              近六月共 {signal.pendingVerification.count.toLocaleString()} 筆訊號因除息／資料待查證，暫不計入
+              （{signal.pendingVerification.symbols.join('、')}）。
+            </p>}
             {!!result.unavailable && <p className="bo-note">另有 {result.unavailable.toLocaleString()} 筆因停牌、零成交或缺少 K 線而未計入。</p>}
             {HORIZONS.map(n => {
               const h = result.horizons[n];
