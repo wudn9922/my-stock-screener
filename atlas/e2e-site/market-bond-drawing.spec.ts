@@ -26,6 +26,23 @@ async function bondSources(page: Page, brokenJapan = false) {
   await page.route('**/report/yield-band-params.json', route => route.fulfill({ json: parameters }));
 }
 
+test('Japan bonds distinguish the trading date, Atlas snapshot time and official release timing', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-07T04:09:00Z'));
+  await bondSources(page);
+  await page.route('**/report/jp-rates.json', route => route.fulfill({ json: {
+    ...japan,
+    asOf: '2026-12-03',
+    generatedAt: '2026-12-06T15:06:17Z',
+    tenYear: { ...japan.tenYear, date: '2026-12-03', value: 2.81 },
+  } }));
+  await page.goto('./?page=world&view=jp-bonds');
+  await expect(page.getByText('資料日 2026/12/03', { exact: false })).toBeVisible();
+  await expect(page.locator('.japan-rates-view time')).toHaveText('2026/12/06 23:06');
+  await expect(page.locator('.japan-rates-view time')).toHaveAttribute('datetime', '2026-12-06T15:06:17Z');
+  await expect(page.getByRole('link', { name: /下一營業日台灣 08:30/ })).toHaveAttribute('href', 'https://www.mof.go.jp/faq/jgbs/04hf.htm');
+  await expect(page.getByText('Atlas 隨每日報告更新，不是即時報價。', { exact: false })).toBeVisible();
+});
+
 test('global includes Japanese spreads and both countries use the attached reasonable-band formulas without a daily report', async ({ page }, testInfo) => {
   await bondSources(page);
   const sourceRequests: string[] = [];
