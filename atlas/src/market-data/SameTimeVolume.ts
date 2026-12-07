@@ -1,5 +1,6 @@
 import type { BarResult } from "./MarketDataProvider";
 import { getMarketProfile, sessionDate } from "./MarketProfile";
+import type { MarketCalendarStore } from "./MarketCalendar";
 import { worldAssetFor } from "./worldAssets";
 
 export type SameTimeVolume =
@@ -11,6 +12,7 @@ export type SameTimeVolume =
       previousVolume: number;
       date: string;
       previousDate: string;
+      previousSessionVerified?: boolean;
       cutoff: string;
       source: string;
       stale: boolean;
@@ -20,6 +22,7 @@ export function sameTimeVolume(
   result: BarResult,
   symbol: string,
   now = Date.now() / 1000,
+  calendar?: Pick<MarketCalendarStore, "recentSessions" | "session">,
 ): SameTimeVolume {
   const no = (reason: string): SameTimeVolume => ({
     status: "unavailable",
@@ -68,10 +71,18 @@ export function sameTimeVolume(
     byDay.set(date, day);
   }
   const dates = [...byDay.keys()].sort();
-  const date = dates.at(-1),
-    previousDate = dates.at(-2);
-  if (!date || !previousDate)
-    return no("需要最近兩個有成交交易日的完整 5 分鐘資料");
+  const date = dates.at(-1);
+  if (!date) return no("需要交易日的完整 5 分鐘資料");
+  const closed = new Set(result.closedSessions ?? []);
+  // UTC noon is on the same calendar date in New York and Taipei.
+  if (closed.has(date) || calendar?.session(profile, Date.parse(date + "T12:00:00Z")) === null)
+    return no(`交易日曆顯示 ${date} 休市，無法使用此日分時資料`);
+  const scheduled = calendar?.recentSessions(profile.market, date, 2, closed);
+  const expectedPrevious = scheduled?.at(-1) === date ? scheduled.at(-2) : undefined;
+  if (expectedPrevious && !byDay.has(expectedPrevious))
+    return no(`前一交易日 ${expectedPrevious} 缺少 5 分鐘資料，不以更早日期代替`);
+  const previousDate = expectedPrevious ?? dates.at(-2);
+  if (!previousDate) return no("需要最近兩個有成交交易日的完整 5 分鐘資料");
   const current = byDay.get(date)!,
     previous = byDay.get(previousDate)!;
   const offsets = [...current.keys()].sort((a, b) => a - b),
@@ -85,7 +96,7 @@ export function sameTimeVolume(
     previousVolume += previous.get(minute)!;
   }
   if (previousVolume <= 0)
-    return no("前一交易日同時間成交量為零，無法計算量比");
+    return no("對照交易日同時間成交量為零，無法計算量比");
   // An index always trades; zero means its source publishes no intraday volume today.
   if (currentVolume <= 0 && symbol.startsWith("^"))
     return no("此指數今日分時資料沒有成交量");
@@ -97,6 +108,7 @@ export function sameTimeVolume(
     previousVolume,
     date,
     previousDate,
+    previousSessionVerified: expectedPrevious !== undefined,
     cutoff: `${String(Math.floor(cutoffMinute / 60)).padStart(2, "0")}:${String(cutoffMinute % 60).padStart(2, "0")}`,
     source: result.source,
     stale: result.cacheStatus === "stale" || date !== sessionDate(now, profile),

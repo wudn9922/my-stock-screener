@@ -1,10 +1,13 @@
 import { test } from '../e2e-support/test';
+import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 
 // Thursday 2026-10-08 10:32 in Taipei: the fixture's last daily bar is today's, the session is open.
 const NOW = new Date('2026-10-08T02:32:00Z');
+const calendar = JSON.parse(readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8'));
+const mockCalendar = (page: Page) => page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
 const open = (date: string) => Date.parse(`${date}T01:00:00Z`) / 1000;
 type Session = { date: string; buckets: number; volume: (i: number) => number };
 
@@ -14,7 +17,8 @@ function fiveMinute(symbol: string, sessions: Session[]) {
   const data = payload.chart.result[0]!;
   const timestamp: number[] = [], volume: number[] = [];
   for (const s of sessions) for (let i = 0; i < s.buckets; i++) {
-    timestamp.push(open(s.date) + i * 300);
+    timestamp.push((symbol.endsWith('.TW') || symbol.endsWith('.TWO') || symbol === '^TWII' || symbol === '^TWOII'
+      ? open(s.date) : Date.parse(s.date + 'T14:30:00Z') / 1000) + i * 300);
     volume.push(s.volume(i));
   }
   const price = data.meta.regularMarketPrice;
@@ -29,6 +33,7 @@ function fiveMinute(symbol: string, sessions: Session[]) {
 async function chart(page: Page, symbol: string, sessions: Session[], todayDailyVolume?: number) {
   await page.clock.install({ time: NOW });
   await mockSite(page);
+  await mockCalendar(page);
   const intraday: string[] = [];
   await page.route('https://edge.test/functions/v1/market-chart**', (route) => {
     const params = new URL(route.request().url()).searchParams;
@@ -83,4 +88,41 @@ test('a live ^TWII bar says so when no same-unit intraday volume exists, with no
   await chart(page, '^TWII', twii(0), 0);
   await expect(page.getByTestId('index-volume-missing')).toHaveText('今日量：盤中來源未提供');
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+});
+
+for (const priorDayAvailable of [true, false]) test(`US same-time volume respects the actual prior session (available: ${priorDayAvailable})`, async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-07T14:46:00Z'));
+  await mockSite(page);
+  await mockCalendar(page);
+  const present = [
+    { date: '2026-12-03', buckets: 3, volume: () => 100 },
+    ...(priorDayAvailable ? [{ date: '2026-12-04', buckets: 3, volume: () => 200 }] : []),
+    { date: '2026-12-07', buckets: 3, volume: () => 200 },
+  ];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('symbol') !== 'AAPL' || url.searchParams.get('interval') !== '5m') return route.fallback();
+    return route.fulfill({ json: fiveMinute('AAPL', present) });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=5m');
+  await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
+  const chip = page.getByTestId('same-time-volume');
+  if (priorDayAvailable) {
+    await expect(chip).toHaveText('量比(同時間)1.00×');
+    await expect(chip).toHaveAttribute('title', /前一交易日 2026-12-04/);
+  } else {
+    await expect(chip).toHaveCount(0);
+  }
+  await page.getByTestId('stock-tab-volume').click();
+  const panel = page.getByRole('region', { name: '前一交易日同時間量比' });
+  if (priorDayAvailable) {
+    await expect(panel).toContainText('1.00 倍');
+    await expect(panel).toContainText('2026-12-04');
+  } else {
+    await expect(panel).toContainText('前一交易日 2026-12-04 缺少 5 分鐘資料');
+    await expect(panel).not.toContainText('2.00 倍');
+    await page.getByTestId('stock-tab-chart').click();
+    await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
+    await expect(chip).toHaveCount(0);
+  }
 });
