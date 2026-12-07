@@ -1,11 +1,11 @@
 import { test } from '../e2e-support/test';
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite } from './mocks';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { D5, intradayFilledPayload } from '../tests/fixtures/intraday-fill';
 
-test('C3 review: #224 filled TWII sessions stay current through consecutive daily quote batches', async ({ page }, info) => {
+async function indexSite(page: Page) {
   await page.clock.install({ time: new Date((D5+3600)*1000) });
   await mockMarketLogin(page); // the live quote batches need a LINE login
   await mockSite(page);
@@ -17,6 +17,11 @@ test('C3 review: #224 filled TWII sessions stay current through consecutive dail
     if(path==='tw/%5ETWII/2026.csv')return route.fulfill({contentType:'text/csv',body});
     return route.fulfill({status:404});
   });
+  return { files, fiveYears };
+}
+
+test('C3 review: #224 filled TWII sessions stay current through consecutive daily quote batches', async ({ page }, info) => {
+  const { files, fiveYears } = await indexSite(page);
   let batches=0;
   await page.route('https://edge.test/functions/v1/market-chart**',route=>{
     const params=new URL(route.request().url()).searchParams;
@@ -43,4 +48,21 @@ test('C3 review: #224 filled TWII sessions stay current through consecutive dail
   expect(files.filter(path=>path.includes('ETWII')).sort()).toEqual(['index/tw/%255ETWII.json','tw/%5ETWII/2026.csv']);
   await expect(page.getByTestId('chart')).toBeVisible();
   await page.screenshot({path:info.outputPath('twii-intraday-filled.png')});
+});
+
+test('quote-only TWII session keeps the previous dated candle until a real OHLC arrives', async ({ page }) => {
+  await indexSite(page);
+  let filled = false;
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    if (!new URL(route.request().url()).searchParams.has('quotes')) return route.fallback();
+    return route.fulfill({ json: { results: { '^TWII': intradayFilledPayload(filled) }, errors: {} } });
+  });
+  await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
+  const header = page.getByTestId('ohlc-header'), pending = page.getByTestId('pending-index-candle');
+  await expect(header).toContainText(/2026-11-04 日K.*C 42,?948\.91/);
+  await expect(pending).toContainText('報價日 2026-11-05 的日 K 尚未顯示');
+  filled = true;
+  await page.clock.fastForward(61_000);
+  await expect(header).toContainText(/2026-11-05 日K.*C 43,?250\.00/);
+  await expect(pending).toHaveCount(0);
 });

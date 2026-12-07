@@ -23,3 +23,36 @@ it.each(['2026-11-03','2026-11-04'])('merges #224 filled sessions by exchange da
   expect(next.bars.at(-1)?.close).toBe(43260);
   for(const bar of archived) expect(next.bars.find(b=>calendarDate(b.time,market)===calendarDate(bar.time,market))).toEqual(bar);
 });
+
+it('keeps the dated archive on a quote-only tick, then accepts actual session OHLC and never rolls it back to yesterday on the next quote-only tick', async () => {
+  const { mergeArchivedLive } = await import('../src/market-data/ArchiveFirstProvider');
+  const { normalizeLive } = await import('../src/market-data/LiveQuotes');
+  const { pendingIndexCandleDay } = await import('../src/market-data/indexCandleDay');
+  const now = D5 + 3600, symbol = '^TWII';
+  const full = normalizeLive(payload(true), symbol, now)!;
+  const partial = normalizeLive(payload(false), symbol, now)!;
+  const history = { ...normalizeYahooResponse(payload(true), now, '1D', symbol),
+    bars: full.bars.slice(0, 2), archive: { status: 'archive' as const, lastDate: '2026-11-04' } };
+  const archive = { getDaily: async () => history } as unknown as import('../src/market-data/KlineArchive').KlineArchive;
+  const last = history.bars.at(-1)!.time;
+  expect(pendingIndexCandleDay(symbol, '1D', last, undefined)).toBeNull();
+  expect(pendingIndexCandleDay(symbol, '1D', last, { ...partial.quote!, symbol: '^TWOII' })).toBeNull();
+  const waiting = await mergeArchivedLive(history, partial, '1D', archive);
+  expect(waiting.bars).toEqual(history.bars);
+  expect(waiting.quote?.price).toBe(43250);
+  expect(pendingIndexCandleDay(symbol, '1D', last, waiting.quote)).toBe('2026-11-05');
+  const arrived = await mergeArchivedLive(waiting, full, '1D', archive);
+  expect(arrived.bars.at(-1)).toEqual(full.bars.at(-1));
+  expect(pendingIndexCandleDay(symbol, '1D', arrived.bars.at(-1)!.time, arrived.quote)).toBeNull();
+  const newerQuote = { ...partial, quote: { ...partial.quote!, asOf: partial.quote!.asOf + 60, price: 43190 } };
+  const kept = await mergeArchivedLive(arrived, newerQuote, '1D', archive);
+  expect(kept.quote?.price).toBe(43190);
+  expect(kept.bars).toEqual(arrived.bars);
+  expect(history.bars).toHaveLength(2);
+  expect(kept.source).toContain('日 K 沿用上次收到的同日資料');
+  // A newly discovered incompatible overlapping price basis still withholds the session.
+  const incompatiblePartial = { ...partial, bars: partial.bars.map(bar => ({ ...bar, close: bar.close / 3 })) };
+  expect((await mergeArchivedLive(arrived, incompatiblePartial, '1D', archive)).bars).toEqual(history.bars);
+  const unsafe = { ...full, bars: full.bars.map((bar, i) => i === 1 ? { ...bar, close: bar.close * 2 } : bar) };
+  expect((await mergeArchivedLive(arrived, unsafe, '1D', archive)).bars).toEqual(history.bars);
+});
