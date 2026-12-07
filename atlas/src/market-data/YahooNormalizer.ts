@@ -14,6 +14,7 @@ import {
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketDataProvider';
 import { calendarDate, type MarketProfile } from './MarketProfile';
+import { isTaiwanNativeInterval, isTaiwanIntervalStamp } from './taiwanIntradayClock';
 import { isQuarantinedBar, validKline } from './KlineIntegrity';
 // Keep malformed cells distinct from missing ones so normalization can reject
 // their row without treating an invalid close or volume as a Yahoo null.
@@ -236,6 +237,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       }
     }
     const originalTime = result.timestamp[i];
+    if (isTaiwanNativeInterval(market, timeframe) && !isTaiwanIntervalStamp(originalTime, timeframe, market)) continue;
     if (!validKline({ time: originalTime, open, high: rowHigh, low: rowLow, close, volume })) {
       firstInvalidTime ??= originalTime;
       // Do not publish healing provenance for a row that was discarded.

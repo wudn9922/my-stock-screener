@@ -95,6 +95,7 @@ import { getWatchlistDailyResult } from './dataSources';
 import { usableBarResult } from '../market-data/KlineIntegrity';
 import { inRegularSession, isLiveSymbol, LIVE_INTERVAL_MS, liveQuotes, mergeDailyBars, mergePeriodBars, sameBars } from '../market-data/LiveQuotes';
 import { applyLiveQuoteMetadata } from '../market-data/YahooNormalizer';
+import { taiwanCandleCoverage, taiwanClosingReadKey } from '../market-data/taiwanIntradayClock';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import {
   getLoadedSymbolDirectory,
@@ -583,6 +584,9 @@ export function App({
   }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
   // When the open chart last received live data (shown next to the header price).
   const [liveAt, setLiveAt] = useState<{ key: string; at: number } | null>(null);
+  const closingRead = useRef(new Map<string, string>());
+  const intradayVisible = useRef(false);
+  intradayVisible.current = active && stockView === 'chart';
   const liveKey = `${symbol}:${tf}:${providerId}`;
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
@@ -673,7 +677,14 @@ export function App({
       pending = true;
       void marketCalendar.ensure(Date.now())
         .then(async () => {
-          if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
+          if (!live || document.hidden || !intradayVisible.current) return;
+          const now = Date.now(), profile = getMarketProfile(symbol);
+          if (!inRegularSession(profile, now)) {
+            const current = liveState.current.result;
+            const key = current && taiwanClosingReadKey(current, tf, symbol, now / 1000, marketCalendar.session(profile, now));
+            if (!key || closingRead.current.get(liveKey) === key) return;
+            closingRead.current.set(liveKey, key);
+          }
           const next = await provider.refreshBars!(symbol, tf, abort.signal);
           if (live) {
             setLiveAt({ key: `${symbol}:${tf}:${providerId}`, at: Date.now() });
@@ -691,7 +702,7 @@ export function App({
       abort.abort();
       clearInterval(timer);
     };
-  }, [liveChart, symbol, tf, providerId]);
+  }, [liveChart, liveKey, symbol, tf, providerId]);
   // A verified intraday index volume reaches the loaded daily bar too (live updates patch it in apply).
   useEffect(() => {
     const current = liveState.current.result, chart = engine.current;
@@ -1252,6 +1263,9 @@ export function App({
         : peFigures?.peTtmMissing && !ttm ? '暫無 EPS 資料' : peFigures?.reason ?? '暫無資料'}`;
   const ticker = asset?.ticker ?? symbol;
   const compactTicker = ticker.startsWith(displayTicker(symbol)) ? displayTicker(symbol) : ticker;
+  const clockNow = Date.now();
+  const intradayCoverage = currentSeries && result && !asset && providerId !== 'demo'
+    ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
   const showMarketLogin = loginRequired && !dataError;
   const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
@@ -1304,7 +1318,8 @@ export function App({
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
   const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactLiveShort = compactLiveStatus
-    ?.replace(/^(即時|延遲|模擬)報價 · /, '')
+    ?.replace(/^已收盤 · 延遲來源最後報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, '延遲 $1 $2 台北')
+    .replace(/^(即時|延遲|模擬)報價 · /, '')
     .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const compactHeader = (
@@ -1670,6 +1685,7 @@ export function App({
       </div>
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
         <div className="main-workspace">
+          {stockView === 'chart' && intradayCoverage && <p className="archive-availability" data-testid="tw-candle-coverage">{intradayCoverage}</p>}
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
           {result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤

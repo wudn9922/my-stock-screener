@@ -1,3 +1,4 @@
+import { isTaiwanNativeInterval } from './taiwanIntradayClock';
 import { storageName } from '../app/HostingMode';
 import { getStorageContextKey, persistentDatabaseName } from '../auth/storage';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
@@ -92,7 +93,9 @@ function makeIdentity(
   range: NormalizedRange,
 ): CacheIdentity {
   const symbol = normalizeSymbol(symbolInput);
-  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to]);
+  // Do not revive pre-fix Taiwan interval rows (including stale/offline fallbacks).
+  const version = kind === 'bars' && isTaiwanNativeInterval(getMarketProfile(symbol), timeframe) ? ['session-grid-v1'] : [];
+  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version]);
   return { key, providerId, symbol, kind, timeframe, range };
 }
 

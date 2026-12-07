@@ -282,3 +282,40 @@ test('[chart-resume] browser Back leaves fullscreen and Forward restores the inl
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
 });
+
+for (const closeReturned of [true, false]) test(
+  `[chart-resume] Yageo delayed 5m close is ${closeReturned ? 'observed' : 'still unavailable'} after one final read`, async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const at = (time: string) => Date.parse('2026-12-07T' + time + '+08:00');
+  await page.clock.install({ time: at('13:30:40') });
+  await page.clock.pauseAt(at('13:30:47'));
+  let finalAvailable = false, requests = 0;
+  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '2327.TW'
+    && url.searchParams.get('interval') === '5m', route => {
+    requests++;
+    const slots = ['13:00:00','13:05:00', ...(finalAvailable ? ['13:25:00','13:30:00'] : ['13:06:48'])];
+    return route.fulfill({ json: { chart:{result:[{
+      meta:{symbol:'2327.TW',currency:'TWD',exchangeTimezoneName:'Asia/Taipei',regularMarketTime:at(finalAvailable ? '13:30:00' : '13:10:00')/1000,regularMarketPrice:360.5},
+      timestamp:slots.map(t => at(t)/1000), indicators:{quote:[{
+        open: slots.map(() => 360.5), high: slots.map(() => 360.5), low: slots.map(() => 360.5), close: slots.map(() => 360.5), volume: slots.map((_,i) => i === slots.length - 1 ? 0 : 418782),
+      }]},
+    }]}}});
+  });
+  await page.goto('./?page=chart&symbol=2327.TW&tf=5m');
+  const coverage = page.getByTestId('tw-candle-coverage');
+  await expect(coverage).toBeVisible();
+  await expect(coverage).toHaveText('最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
+  const initial = requests;
+  await page.clock.fastForward(15 * 60_000);
+  await expect(coverage).toContainText('13:05–13:10');
+  finalAvailable = closeReturned;
+  const finalFetch = page.waitForResponse(r => r.url().includes('symbol=2327.TW') && r.url().includes('interval=5m'));
+  await page.clock.fastForward(7 * 60_000);
+  await finalFetch;
+  await expect(coverage).toHaveText(closeReturned
+    ? '收盤觀測點 12/07 13:30 台北'
+    : '最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
+  await page.clock.fastForward(5 * 60_000);
+  expect(requests).toBe(initial + 1);
+});
