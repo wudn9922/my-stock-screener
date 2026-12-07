@@ -1768,7 +1768,9 @@ export function App({
                       : <span>外資買賣超 · 等待日 K 線</span>}
                 </section>
               )}
-              <div className="chart-host" ref={hostRef} data-testid="chart" />
+              <div className="chart-host" ref={hostRef} tabIndex={-1} data-testid="chart" />
+              <button type="button" className="chart-return-latest ghost-button" onClick={() => { engine.current?.returnToLatest(); hostRef.current?.focus({ preventScroll: true }); }}
+                title="保留縮放，回到最後一根 K 棒">回到最新 K 棒</button>
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />
