@@ -43,7 +43,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
   const filtered = useMemo(() => invalidDateRange ? [] : filterWarrants(file?.warrants ?? [], type, from, to, today),
     [file, type, from, to, today, invalidDateRange]);
   const key = useMemo(() => filtered.map(row => row.symbol).join(','), [filtered]);
-  const { access, now, scan, autoRefresh, refresh } = useWarrantQuotes(active && !invalidDateRange, key);
+  const { access, now, scan, autoRefresh, refresh, continueScan } = useWarrantQuotes(active && !invalidDateRange, key);
   const quotes = useMemo(() => currentWarrantQuotes(scan?.samples ?? {}, now), [scan, now]);
   const comparable = useMemo(() => Object.values(quotes).filter(quote => spreadPercent(quote) !== null).length, [quotes]);
   const guest = access.status === 'signed-out';
@@ -83,13 +83,14 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
           {guest ? '登入後可查看買賣價與價差率。' : <>
             {scan ? <>
               <p>已查詢 {scan.attempted.toLocaleString()}／{filtered.length.toLocaleString()} 檔 · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較</p>
-              <p>{scan.loading ? '分批載入中，排序尚未完成' : scan.received < filtered.length ? '部分報價暫不可用，排序涵蓋已取得的結果' : '全部結果已查詢，依目前可用價差率排序'}</p>
+              <p>{scan.paused ? '連續兩批都未取得來源結果，已暫停報價查詢；這不代表權證沒有掛單。' : scan.loading ? '分批載入中，排序尚未完成' : scan.received < filtered.length ? '部分報價暫不可用，排序涵蓋已取得的結果' : '全部結果已查詢，依目前可用價差率排序'}</p>
             </> : access.status !== 'quota' && '載入最佳買賣價…'}
           </>}
         </div>
         {scan?.lastAsOf && <p className="muted">證交所 MIS · {scan.session === 'regular' ? '末批交易時段' : '末批非交易時段／收盤快照'} · 取得時間 {timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
         {access.status === 'ready' && scan && !scan.loading && !autoRefresh && <p className="muted">超過 {WARRANT_AUTO_REFRESH_MAX} 檔時只查詢一次，不自動更新；縮小篩選範圍或按「重新整理報價」取得最新價格。</p>}
-        {access.status === 'ready' && scan && !scan.loading && <button className="ghost-button" onClick={refresh}>重新整理報價</button>}
+        {access.status === 'ready' && scan?.paused && <button type="button" className="ghost-button" onClick={continueScan}>從下一批繼續查詢</button>}
+        {access.status === 'ready' && scan && (!scan.loading || scan.paused) && <button className="ghost-button" onClick={refresh}>重新整理報價</button>}
       </div>}
       <div className="warrant-paging">
         <button className="ghost-button" disabled={pageOffset === 0} onClick={() => setOffset(pageOffset - 1)}>上一頁</button>
