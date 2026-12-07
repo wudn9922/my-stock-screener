@@ -44,6 +44,11 @@ const responseSchema = z.object({
             chartPreviousClose: z.number().finite().positive().optional().catch(undefined),
             atlasLiveSource: z.literal('twse-mis').optional().catch(undefined),
             atlasOhlcSource: z.literal('twse-mis').optional().catch(undefined),
+            atlasFiveMinuteVolumeConflicts: z.array(z.object({ session: z.number().int().positive(),
+              suspectAt: z.number().int().positive().nullable() })).optional().catch(undefined),
+            // Older opt-in Edge versions used null volumes and separate legacy annotations.
+            atlasFiveMinuteVolumes: z.array(z.object({ session: z.number().int().positive(), restored: z.number().int().nonnegative(),
+              unknown: z.number().int().nonnegative() })).optional().catch(undefined),
             atlasHistoryUnavailable: z.boolean().optional().catch(undefined),
             // Optional extended metadata must never invalidate regular-session bars.
             preMarketPrice: z.number().finite().positive().optional().catch(undefined),
@@ -142,6 +147,12 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   }
   const byTime = new Map<number, Bar>();
   const missingVolumeAt = new Set<number>();
+  const volumeChecks = timeframe === '5m' && market.market === 'TW' ? result.meta?.atlasFiveMinuteVolumes ?? [] : [];
+  const conflictDates = new Set(volumeChecks.map(check => calendarDate(check.session, market)));
+  const checks = timeframe === '5m' && market.market === 'TW' ? result.meta?.atlasFiveMinuteVolumeConflicts ?? [] : [];
+  const suspectTimes = new Set(checks.flatMap(c => c.suspectAt !== null && calendarDate(c.suspectAt, market) === calendarDate(c.session, market)
+    ? [c.suspectAt] : []));
+  const volumeConflictDates = [...new Set(checks.map(c => calendarDate(c.session, market)))];
   const periodStarts = new Map<number, number>();
   if (timeframe === '1W' || timeframe === '1M') {
     for (const time of result.timestamp) {
@@ -258,6 +269,9 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       low: rowLow,
       close,
       volume,
+      ...(rawVolume != null && suspectTimes.has(time) ? { volumeSuspect: true as const } : {}),
+      ...(rawVolume == null && conflictDates.size && conflictDates.has(calendarDate(time, market))
+        ? { volumeUnknown: true as const } : {}),
     });
     sessionCloseEligibility.set(
       time,
@@ -302,8 +316,12 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     : meta?.atlasOhlcSource === 'twse-mis' && market.market === 'TW' ? `${historySource}${PARTIAL_SOURCE}${TWSE_MIS_SOURCE}；成交價沿用 Yahoo` : historySource;
   return {
     bars,
+    ...(volumeConflictDates.length ? { volumeConflictDates } : {}),
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
-    source: hasSessionCloseObservations ? `${source} · ${SESSION_CLOSE_SOURCE_QUALIFIER}` : source,
+    source: [source, ...(hasSessionCloseObservations ? [SESSION_CLOSE_SOURCE_QUALIFIER] : []),
+      ...checks.map(c => `${calendarDate(c.session, market)} ${c.suspectAt === null
+        ? '分 K 量與同場累計不符；無法定位單一量柱' : new Date(c.suspectAt * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) + ' 量柱與同場累計量不符，疑似來源異常'}，保留原量，不計該日同時間量比`),
+      ...volumeChecks.map(volumeCheck => `${calendarDate(volumeCheck.session, market)} 分 K 量與全場累計不符：${volumeCheck.restored} 根以分鐘量重算，${volumeCheck.unknown} 根量待查`)].join(' · '),
     session: 'regular',
     delayed: !mis,
     adjusted: verifiedBasis,

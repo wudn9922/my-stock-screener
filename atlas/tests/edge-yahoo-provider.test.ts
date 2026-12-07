@@ -56,6 +56,17 @@ describe('EdgeYahooProvider', () => {
     expect(result.latestBarAt).toBe(expected.bars.at(-1)!.time);
   });
 
+  it('only opts in to the verified-volume representation on Taiwan security 5m requests', () => {
+    const provider = new EdgeYahooProvider(PROXY);
+    for (const symbol of ['2454.TW', '6488.TWO', '00673R.TW']) {
+      expect(new URL(provider.requestUrl(symbol, '5m')).searchParams.get('twVolume')).toBe('v1');
+      for (const tf of ['15m', '1D', '1W'] as const)
+        expect(new URL(provider.requestUrl(symbol, tf)).searchParams.has('twVolume')).toBe(false);
+    }
+    for (const symbol of ['AAPL', '^TWII', '^TWOII'])
+      expect(new URL(provider.requestUrl(symbol, '5m')).searchParams.has('twVolume')).toBe(false);
+  });
+
   it('rebuilds the current week/month from verified daily rows (same as refresh-market)', async () => {
     const { fetcher, calls } = edgeFetch();
     const provider = new EdgeYahooProvider(PROXY, { fetcher, now: () => asOfMs });

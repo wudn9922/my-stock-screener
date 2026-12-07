@@ -12,6 +12,7 @@ import type {
   Quote,
   Timeframe,
 } from './MarketDataProvider';
+import { twVolumeCapability } from './YahooIntervals';
 import { normalizeSymbol } from './MarketDataProvider';
 import {
   getMarketProfile,
@@ -95,7 +96,9 @@ function makeIdentity(
   const symbol = normalizeSymbol(symbolInput);
   // Do not revive pre-fix Taiwan interval rows (including stale/offline fallbacks).
   const version = kind === 'bars' && isTaiwanNativeInterval(getMarketProfile(symbol), timeframe) ? ['session-grid-v1'] : [];
-  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version]);
+  // Old tabs treat unknown volume as zero. Never share their normalized TW 5m bars in IndexedDB.
+  const capability = kind === 'bars' ? twVolumeCapability(symbol, timeframe) : undefined;
+  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version, ...(capability ? [capability] : [])]);
   return { key, providerId, symbol, kind, timeframe, range };
 }
 

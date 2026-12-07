@@ -727,6 +727,10 @@ export class ChartEngine {
     const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time);
     this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
+    if (b.volumeSuspect) {
+      const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
+      this.header.textContent += ` · ${clock} 量柱與同場累計量不符，疑似來源異常，保留原量`;
+    }
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
   }

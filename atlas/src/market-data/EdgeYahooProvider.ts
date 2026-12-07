@@ -11,7 +11,7 @@ import {
   type Timeframe,
 } from './MarketDataProvider';
 import { MarketDataUnavailableError } from './ProviderErrors';
-import { isYahooTimeframe, yahooIntervals, type YahooTimeframe } from './YahooIntervals';
+import { isYahooTimeframe, twVolumeCapability, yahooIntervals, type YahooTimeframe } from './YahooIntervals';
 import {
   normalizeYahooCalendarResponse,
   normalizeYahooEvents,
@@ -173,7 +173,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
   requestUrl(symbol: string, timeframe: YahooTimeframe): string {
     const { interval, range } = yahooIntervals[timeframe];
     const separator = this.proxyUrl.includes('?') ? '&' : '?';
-    return `${this.proxyUrl}${separator}symbol=${encodeURIComponent(symbol)}&interval=${interval}&range=${range}&events=${timeframe === '1D' ? 1 : 0}`;
+    const capability = twVolumeCapability(symbol, timeframe);
+    return `${this.proxyUrl}${separator}symbol=${encodeURIComponent(symbol)}&interval=${interval}&range=${range}&events=${timeframe === '1D' ? 1 : 0}${capability ? '&' + capability : ''}`;
   }
 
   async getBars(symbol: string, timeframe: Timeframe, range?: MarketRange, signal?: AbortSignal): Promise<BarResult> {
