@@ -1,0 +1,2 @@
+-r archive-http.txt
+curl_cffi>=0.7,<1
