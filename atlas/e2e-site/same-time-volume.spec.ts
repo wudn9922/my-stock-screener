@@ -26,8 +26,8 @@ function fiveMinute(symbol: string, sessions: Session[]) {
   return payload;
 }
 
-async function chart(page: Page, symbol: string, sessions: Session[], todayDailyVolume?: number) {
-  await page.clock.install({ time: NOW });
+async function chart(page: Page, symbol: string, sessions: Session[], todayDailyVolume?: number, now = NOW) {
+  await page.clock.install({ time: now });
   await mockSite(page);
   const intraday: string[] = [];
   await page.route('https://edge.test/functions/v1/market-chart**', (route) => {
@@ -81,6 +81,16 @@ test('a live ^TWII bar without source volume takes the verified 5m volume', asyn
 
 test('a live ^TWII bar says so when no same-unit intraday volume exists, with no ratio', async ({ page }) => {
   await chart(page, '^TWII', twii(0), 0);
-  await expect(page.getByTestId('index-volume-missing')).toHaveText('今日量：盤中來源未提供');
+  const missing = page.getByTestId('index-volume-missing');
+  await expect(missing).toHaveText('今日量：盤中來源未提供');
+  await expect(missing).toHaveAttribute('title', /台灣交易所 MIS/);
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+});
+
+test('an unavailable DAX volume does not cite the Taiwan MIS', async ({ page }) => {
+  await chart(page, '^GDAXI', [], 0, new Date('2026-10-08T14:00:00Z'));
+  const missing = page.getByTestId('index-volume-missing');
+  await expect(missing).toHaveText('今日量：盤中來源未提供');
+  await expect(missing).toHaveAttribute('title', /缺少可驗證且與日線口徑一致的成交量/);
+  await expect(missing).not.toHaveAttribute('title', /MIS/);
 });
