@@ -1,4 +1,5 @@
 import { isTaiwanNativeInterval } from '../market-data/taiwanIntradayClock';
+import { indexCandleDay } from '../market-data/indexCandleDay';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { quoteStatus } from '../market-data/quoteStatus';
 import {
@@ -724,7 +725,8 @@ export class ChartEngine {
       previous = index > 0 ? this.bars[index - 1].close : b.open,
       change = b.close - previous;
     const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
-    this.header.textContent = `O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
+    const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time);
+    this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
   }
