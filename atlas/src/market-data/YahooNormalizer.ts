@@ -317,8 +317,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     ...(volumeConflictDates.length ? { volumeConflictDates } : {}),
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
     source: [source, ...(hasSessionCloseObservations ? [SESSION_CLOSE_SOURCE_QUALIFIER] : []),
-      ...checks.map(c => `${calendarDate(c.session, market)} 分 K 量與同場累計不符；${c.suspectAt === null
-        ? '無法定位單一量柱' : new Date(c.suspectAt * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) + ' 量柱疑似含鉅額交易或來源異常'}，保留原量，不計該日同時間量比`),
+      ...checks.map(c => `${calendarDate(c.session, market)} ${c.suspectAt === null
+        ? '分 K 量與同場累計不符；無法定位單一量柱' : new Date(c.suspectAt * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) + ' 量柱與同場累計量不符，疑似來源異常'}，保留原量，不計該日同時間量比`),
       ...volumeChecks.map(volumeCheck => `${calendarDate(volumeCheck.session, market)} 分 K 量與全場累計不符：${volumeCheck.restored} 根以分鐘量重算，${volumeCheck.unknown} 根量待查`)].join(' · '),
     session: 'regular',
     delayed: !mis,

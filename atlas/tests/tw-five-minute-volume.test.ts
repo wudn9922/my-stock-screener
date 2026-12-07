@@ -68,7 +68,7 @@ describe("Taiwan five-minute volume conflict attribution", () => {
       [time("12:15"), 93_836, false],
     ]);
     expect(normalized.missingVolumeAt).toBeUndefined();
-    expect(normalized.source).toContain("12:10 量柱疑似含鉅額交易或來源異常");
+    expect(normalized.source).toContain("12:10 量柱與同場累計量不符，疑似來源異常，保留原量");
     const points = coloredVolume(normalized.bars);
     expect(points.map((p) => p.value)).toEqual(
       original.chart.result[0].indicators.quote[0].volume,
