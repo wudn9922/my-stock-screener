@@ -42,6 +42,47 @@ function edgeFetch(payloads: Record<string, unknown> = smci) {
   return { fetcher: fetcher as unknown as typeof fetch, calls, mock: fetcher };
 }
 
+const us5mGrid = Date.parse('2026-12-07T15:00:00Z') / 1000;
+const us5mPrint = us5mGrid + 119;
+function us5mTail(volume: number | null = 0, price = 129.71, stamp = us5mPrint, grid = us5mGrid) {
+  return { chart: { result: [{
+    meta: { symbol: 'NVDA', currency: 'USD', exchangeTimezoneName: 'America/New_York',
+      regularMarketTime: stamp, regularMarketPrice: price },
+    timestamp: [us5mGrid - 300, grid, stamp],
+    indicators: { quote: [{ open: [129, 130, 129.71], high: [131, 131, 129.71],
+      low: [128, 129, 129.71], close: [130, 129.72, 129.71], volume: [2500, 1700, volume] }] },
+  }] } };
+}
+
+describe('US five-minute quote tails', () => {
+  it('separates the exact zero-size observation without changing either scheduled candle', async () => {
+    const { fetcher } = edgeFetch({ '5m': us5mTail() });
+    const provider = new EdgeYahooProvider(PROXY, { fetcher, now: () => (us5mPrint + 1) * 1000 });
+    const value = await provider.getBars('NVDA', '5m');
+    expect(value.bars).toEqual([
+      { time: us5mGrid - 300, open: 129, high: 131, low: 128, close: 130, volume: 2500 },
+      { time: us5mGrid, open: 130, high: 131, low: 129, close: 129.72, volume: 1700 },
+    ]);
+    expect(value.latestBarAt).toBe(us5mGrid);
+    expect(value.intradayQuoteObservation).toEqual({ time: us5mPrint, price: 129.71 });
+    const past = await provider.getBars('NVDA', '5m', { to: us5mGrid - 1 });
+    expect(past.intradayQuoteObservation).toBeUndefined();
+  });
+
+  it.each([
+    ['positive volume', us5mTail(30), '5m'],
+    ['unknown volume', us5mTail(null), '5m'],
+    ['different meta price', us5mTail(0, 129.72), '5m'],
+    ['without a scheduled candle in the same bucket', us5mTail(0, 129.71, us5mPrint, us5mGrid - 600), '5m'],
+    ['on the grid', us5mTail(0, 129.71, us5mGrid + 300), '5m'],
+    ['other period', us5mTail(), '15m'],
+  ] as const)('preserves the last source row for %s', (_, raw, timeframe) => {
+    const value = normalizeYahooResponse(raw, us5mGrid + 301, timeframe, 'NVDA');
+    expect(value.latestBarAt).toBe(raw.chart.result[0]!.timestamp.at(-1));
+    expect(value.intradayQuoteObservation).toBeUndefined();
+  });
+});
+
 describe('EdgeYahooProvider', () => {
   it('requests the function with the Atlas interval/range and normalizes 1D exactly like the backend', async () => {
     const { fetcher, calls } = edgeFetch();
