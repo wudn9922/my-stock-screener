@@ -71,6 +71,9 @@ export function sameTimeVolume(
   const dates = [...byDay.keys()].sort();
   const date = dates.at(-1),
     previousDate = dates.at(-2);
+  const conflict = [date, previousDate].find(d => d && result.volumeConflictDates?.includes(d));
+  if (conflict)
+    return { status: "unavailable", reason: `${conflict} 分 K 加總與同場累計不符，保留原量，不計該日同時間量比`, volumeUnverified: true };
   if (!date || !previousDate)
     return no("需要最近兩個有成交交易日的完整 5 分鐘資料");
   const current = byDay.get(date)!,

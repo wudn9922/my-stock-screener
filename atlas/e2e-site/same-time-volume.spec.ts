@@ -26,7 +26,7 @@ function fiveMinute(symbol: string, sessions: Session[]) {
   return payload;
 }
 
-async function chart(page: Page, symbol: string, sessions: Session[], todayDailyVolume?: number) {
+async function chart(page: Page, symbol: string, sessions: Session[], todayDailyVolume?: number, conflict?: { session:number; suspectAt:number | null }) {
   await page.clock.install({ time: NOW });
   await mockSite(page);
   const intraday: string[] = [];
@@ -35,14 +35,17 @@ async function chart(page: Page, symbol: string, sessions: Session[], todayDaily
     if (params.has('quotes') || params.get('symbol') !== symbol) return route.fallback();
     if (params.get('interval') === '5m') {
       intraday.push(symbol);
-      return route.fulfill({ json: fiveMinute(symbol, sessions) });
+      const payload = fiveMinute(symbol, sessions);
+      if (conflict && params.get('twVolume') === 'v1')
+        Object.assign(payload.chart.result[0]!.meta, { atlasFiveMinuteVolumeConflicts:[conflict] });
+      return route.fulfill({ json: payload });
     }
     const payload = yahooChart(symbol, params.get('interval') ?? '1d');
     const volume = payload.chart.result[0]!.indicators.quote[0]!.volume;
     if (todayDailyVolume !== undefined) volume[volume.length - 1] = todayDailyVolume;
     return route.fulfill({ json: payload });
   });
-  await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=1D`);
+  await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=${conflict ? '5m' : '1D'}`);
   await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
   return intraday;
 }
@@ -83,4 +86,20 @@ test('a live ^TWII bar says so when no same-unit intraday volume exists, with no
   await chart(page, '^TWII', twii(0), 0);
   await expect(page.getByTestId('index-volume-missing')).toHaveText('今日量：盤中來源未提供');
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+});
+
+
+test('conflicted TW five-minute chart keeps the suspect bar and the research panel explains the missing ratio', async ({ page }) => {
+  const date = '2026-10-08', time = open(date) + 17*300;
+  await chart(page, '2454.TW', [
+    { date:'2026-10-07', buckets:54, volume:() => 10_000 },
+    { date, buckets:18, volume:i => i === 17 ? 7_808_089 : 50_000 },
+  ], undefined, {session:open(date), suspectAt:time});
+  await expect(page.getByTestId('ohlc-header')).toContainText('疑似含鉅額交易或來源異常');
+  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('7,808 張');
+  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveAttribute('title', /7,808,089 股/);
+  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  await page.getByTestId('stock-tab-volume').click();
+  await expect(page.getByRole('region', { name:'前一交易日同時間量比' })).toContainText(
+    '2026-10-08 分 K 加總與同場累計不符，保留原量，不計該日同時間量比');
 });

@@ -1,6 +1,5 @@
-// A Yahoo chart's regularMarketVolume and native interval volumes are both shares, on the
-// same symbol and regular session (includePrePost=false). MIS's board-lot total does NOT
-// necessarily include odd lots; never use that different universe as a hard upper bound.
+// Native five-minute and daily volumes can cover different kinds of trades. A Yahoo
+// session bound proves a series discrepancy, not a bad trade or the size of a block.
 type Dict = Record<string, unknown>;
 const obj = (v: unknown): Dict | undefined =>
   v !== null && typeof v === "object" && !Array.isArray(v)
@@ -8,8 +7,6 @@ const obj = (v: unknown): Dict | undefined =>
     : undefined;
 const integer = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v);
-const positive = (v: unknown): v is number =>
-  typeof v === "number" && Number.isFinite(v) && v > 0;
 const columns = ["open", "high", "low", "close", "volume"] as const;
 function rows(raw: unknown, symbol: string, interval: string) {
   const results = obj(obj(raw)?.chart)?.result;
@@ -67,7 +64,6 @@ export async function reconcileTwFiveMinuteVolume(
   raw: unknown,
   symbol: string,
   now: number,
-  minuteChart: () => Promise<unknown>,
   dailyChart?: () => Promise<unknown>,
 ): Promise<unknown | null> {
   if (!/^\d[A-Z0-9]*\.TWO?$/.test(symbol)) return null;
@@ -80,6 +76,22 @@ export async function reconcileTwFiveMinuteVolume(
     const { start, end } = session(t),
       v = five.q.volume[i];
     if (t < start || t >= end || (t - start) % 300 || !integer(v) || v < 0)
+      continue;
+    const prices = [
+      five.q.open[i],
+      five.q.high[i],
+      five.q.low[i],
+      five.q.close[i],
+    ];
+    // Ignore unrenderable rows: a volume attached to an absent price bar cannot be attributed.
+    if (
+      !prices.every(
+        (p): p is number =>
+          typeof p === "number" && Number.isFinite(p) && p > 0,
+      ) ||
+      prices[1] < Math.max(prices[0], prices[3]) ||
+      prices[2] > Math.min(prices[0], prices[3])
+    )
       continue;
     const day = bySession.get(start) ?? new Map<number, number>();
     if (day.has(t)) duplicates.add(start);
@@ -131,99 +143,25 @@ export async function reconcileTwFiveMinuteVolume(
       }
     }
   }
-  const conflicts = [...bounds].filter(([start, { stamp, cap }]) => {
-    if (duplicates.has(start)) return false;
-    const day = bySession.get(start);
-    return (
-      day &&
-      [...day].reduce((sum, [t, v]) => sum + (t + 300 <= stamp ? v : 0), 0) >
-        cap
-    );
-  });
-  if (!conflicts.length) return null;
-  // Contradiction is session-wide: it doesn't tell us WHICH bucket was wrong.
-  let finer: ReturnType<typeof rows>;
-  try {
-    finer = rows(await minuteChart(), symbol, "1m");
-  } catch {
-    /* preserve price bars */
-  }
-  const out = structuredClone(raw),
-    output = rows(out, symbol, "5m")!;
+  // A disagreement is not proof of a bad trade. Never rewrite, rescale or drop Yahoo bars.
+  // Multiple different buckets could individually explain the same excess. In that case
+  // (or if no single bucket explains it), we know only that the session cannot be compared.
   const annotations = [];
-  for (const [start, { stamp, cap }] of conflicts) {
-    const end = session(start).end;
-    const within = (t: unknown): t is number =>
-      integer(t) && t >= start && t <= end;
-    const minuteRows = new Map<
-      number,
-      { o: number; h: number; l: number; c: number; v: number }
-    >();
-    let invalid = false,
-      sum = 0;
-    if (finer)
-      for (const [i, t] of finer.times.entries()) {
-        if (!within(t) || (t - start) % 60 || t + 60 > Math.min(end, stamp))
-          continue;
-        const [o, h, l, c, v] = columns.map((k) => finer!.q[k][i]);
-        if (minuteRows.has(t)) {
-          invalid = true;
-          break;
-        }
-        if (
-          !positive(o) ||
-          !positive(h) ||
-          !positive(l) ||
-          !positive(c) ||
-          h < Math.max(o, c) ||
-          l > Math.min(o, c) ||
-          !integer(v) ||
-          v < 0
-        )
-          continue;
-        minuteRows.set(t, { o, h, l, c, v });
-        sum += v;
-      }
-    let restored = 0,
-      unknown = 0;
-    for (const [i, t] of five.times.entries()) {
-      // A stale/in-progress quote cannot condemn a later bucket (or the closing auction).
-      // Only the completed prefix actually compared with the time-stamped total is in dispute.
-      if (!within(t) || (t - start) % 300 || t + 300 > Math.min(stamp, end))
-        continue;
-      output.q.volume[i] = null;
-      const bucket = Array.from({ length: 5 }, (_, j) =>
-        minuteRows.get(t + 60 * j),
-      );
-      if (
-        !invalid &&
-        sum <= cap &&
-        (t - start) % 300 === 0 &&
-        bucket.every((x) => x !== undefined)
-      ) {
-        const ohlc = [
-          bucket[0].o,
-          Math.max(...bucket.map((x) => x.h)),
-          Math.min(...bucket.map((x) => x.l)),
-          bucket[4].c,
-        ];
-        if (
-          ohlc.every((p, k) => {
-            const other = five.q[columns[k]][i];
-            return (
-              positive(other) && Math.abs(p - other) <= 1e-6 * Math.max(1, p)
-            );
-          })
-        ) {
-          output.q.volume[i] = bucket.reduce((n, x) => n + x.v, 0);
-          restored++;
-          continue;
-        }
-      }
-      unknown++;
-    }
-    annotations.push({ session: start, restored, unknown });
+  for (const [start, { stamp, cap }] of bounds) {
+    if (duplicates.has(start)) continue;
+    const completed = [...(bySession.get(start) ?? [])].filter(
+      ([t]) => t + 300 <= stamp,
+    );
+    const sum = completed.reduce((n, [, v]) => n + v, 0);
+    if (!Number.isSafeInteger(sum) || sum <= cap) continue;
+    const candidates = completed.filter(([, v]) => sum - v <= cap);
+    annotations.push({
+      session: start,
+      suspectAt: candidates.length === 1 ? candidates[0][0] : null,
+    });
   }
-  output.meta.atlasFiveMinuteVolumes = annotations;
+  if (!annotations.length) return null;
+  const out = structuredClone(raw);
+  rows(out, symbol, "5m")!.meta.atlasFiveMinuteVolumeConflicts = annotations;
   return out;
 }

@@ -723,6 +723,7 @@ export class ChartEngine {
       change = b.close - previous;
     const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
     this.header.textContent = `O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
+    if (b.volumeSuspect) this.header.textContent += ' · 量柱疑似含鉅額交易或來源異常（保留原量）';
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
   }

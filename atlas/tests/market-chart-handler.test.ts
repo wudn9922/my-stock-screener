@@ -308,7 +308,7 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     expect(await response.json()).toEqual(misYahoo('2330.TW', true)); expect(h.misCalls()).toHaveLength(0);
     expect(response.headers.get('Cache-Control')).toBe('private, max-age=600');
   });
-  it('uses the private minute witness for a contradictory TW 5m response without enabling public 1m access', async () => {
+  it('annotates a contradictory TW 5m bar without a private 1m lookup or public 1m access', async () => {
     const now = Date.parse('2026-12-07T12:28:00+08:00');
     const h = harness({ now, chartResponse(symbol, url) {
       const raw = misYahoo(symbol, true), r = raw.chart.result[0], minute = url.searchParams.get('interval') === '1m';
@@ -321,9 +321,9 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     const res=await h.request('symbol=2454.TW&interval=5m&range=1mo&twVolume=v1');
     expect(res.status).toBe(200);
     const result=(await res.json()).chart.result[0];
-    expect(result.indicators.quote[0].volume).toEqual([15]);
-    expect(result.meta.atlasFiveMinuteVolumes[0]).toMatchObject({restored:1,unknown:0});
-    expect(h.calls.filter(call=>call.searchParams.get('interval')==='1m')).toHaveLength(1);
+    expect(result.indicators.quote[0].volume).toEqual([7_808_089]);
+    expect(result.meta.atlasFiveMinuteVolumeConflicts[0].suspectAt).toBe(result.timestamp[0]);
+    expect(h.calls.filter(call=>call.searchParams.get('interval')==='1m')).toHaveLength(0);
     expect((await h.request('symbol=2454.TW&interval=1m&range=5d')).status).toBe(400);
   });
   it('negotiates TW 5m volume across independent Pages/Edge deployments without changing the legacy wire response', async () => {
@@ -356,12 +356,13 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
       const reader = new EdgeYahooProvider('https://offline.test/', { now: () => now, fetcher, access: session });
       const bars = await reader.getBars(symbol, '5m');
       expect(bars.bars.map(b => b.close)).toEqual([100, 100, 100]);
-      expect(coloredVolume(bars.bars).map(point => point.value)).toEqual(edge === 'new' ? [] : native);
-      if (edge === 'new') expect(bars.missingVolumeAt).toEqual(row.timestamp);
+      expect(coloredVolume(bars.bars).map(point => point.value)).toEqual(native);
+      expect(bars.missingVolumeAt).toBeUndefined();
+      expect(bars.bars.filter(b => b.volumeSuspect).map(b => b.time)).toEqual(edge === 'new' ? [row.timestamp[1]] : []);
     }
     // A legacy tab opened *after* a new one also sees the original bytes.
     expect(await (await h.request(legacy)).text()).toBe(bytes);
-    expect(h.calls.filter(u => u.searchParams.get('interval') === '1m')).toHaveLength(1);
+    expect(h.calls.filter(u => u.searchParams.get('interval') === '1m')).toHaveLength(0);
     expect(h.calls.some(u => u.searchParams.has('twVolume'))).toBe(false);
   });
 

@@ -35,10 +35,10 @@ function chart(
           indicators: {
             quote: [
               {
-                open: prices,
-                high: prices,
-                low: prices,
-                close: prices,
+                open: [...prices],
+                high: [...prices],
+                low: [...prices],
+                close: [...prices],
                 volume: volumes,
               },
             ],
@@ -49,162 +49,152 @@ function chart(
   };
 }
 const native = () => chart([41_645, 7_808_089, 93_836], time("12:05"), 300);
-describe("Taiwan volume: plausible cells alone do not prove a five-minute total", () => {
-  it("reconciles the 2454 12:10 shape from complete minute observations; never substitutes the session total or guesses", async () => {
+const output = (raw: unknown, now = time("12:30")) =>
+  normalizeYahooResponse(raw, now, "5m", name);
+const check = (raw: unknown) =>
+  reconcileTwFiveMinuteVolume(raw, name, time("12:30"));
+
+describe("Taiwan five-minute volume conflict attribution", () => {
+  it("marks the single possible 2454 12:10 bar, retaining its native volume and every chart point", async () => {
     const raw = native(),
-      witness = chart(
-        [10, 20, 30, 40, 50, 100, 200, 300, 400, 500, 1, 2, 3, 4, 5],
-        time("12:05"),
-        60,
-      );
-    const checked = await reconcileTwFiveMinuteVolume(
-      raw,
-      name,
-      time("12:30"),
-      async () => witness,
-    );
-    const bars = normalizeYahooResponse(checked, time("12:30"), "5m", name);
-    expect(bars.bars.map((b) => b.volume)).toEqual([150, 1500, 15]);
-    expect(bars.source).toContain("3 根以分鐘量重算");
-    expect(raw.chart.result[0].indicators.quote[0].volume[1]).toBe(7_808_089);
-  });
-  it("keeps OHLC and omits unknown points instead of drawing/calling them zero or computing a ratio from earlier sessions", async () => {
-    const checked = await reconcileTwFiveMinuteVolume(
-      native(),
-      name,
-      time("12:30"),
-      async () => null,
-    );
-    const bars = normalizeYahooResponse(checked, time("12:30"), "5m", name);
-    expect(bars.bars).toHaveLength(3);
-    expect(bars.bars.every((b) => b.close === 100 && b.volumeUnknown)).toBe(
-      true,
-    );
-    expect(bars.missingVolumeAt).toEqual(bars.bars.map((b) => b.time));
-    expect(coloredVolume(bars.bars)).toEqual([]);
-    expect(volume(bars.bars)).toEqual([]);
-    expect(volumeSma(bars.bars, 1)).toEqual([]);
-    const testBars = [3, 1].map((days) => ({
-      ...bars.bars[0]!,
-      time: time("09:00") - days * 86400,
-      volume: 123,
-      volumeUnknown: undefined,
-    }));
-    const today = { ...bars.bars[0]!, time: time("09:00") };
+      original = structuredClone(raw),
+      normalized = output(await check(raw));
+    expect(raw).toEqual(original);
     expect(
-      sameTimeVolume(
-        { ...bars, bars: [...testBars, today], missingVolumeAt: [today.time] },
-        name,
-        time("12:30"),
-      ),
-    ).toMatchObject({ status: "unavailable" });
+      normalized.bars.map((b) => [b.time, b.volume, !!b.volumeSuspect]),
+    ).toEqual([
+      [time("12:05"), 41_645, false],
+      [time("12:10"), 7_808_089, true],
+      [time("12:15"), 93_836, false],
+    ]);
+    expect(normalized.missingVolumeAt).toBeUndefined();
+    expect(normalized.source).toContain("12:10 量柱疑似含鉅額交易或來源異常");
+    const points = coloredVolume(normalized.bars);
+    expect(points.map((p) => p.value)).toEqual(
+      original.chart.result[0].indicators.quote[0].volume,
+    );
+    expect(points[0].color).toBe(points[2].color);
+    expect(points[1].color).not.toBe(points[0].color);
+    expect(volume(normalized.bars)).toEqual(volumeSma(normalized.bars, 1));
   });
-  it("large-but-possible genuine blocks, forming buckets, other symbols and unaligned clocks never trigger the minute lookup", async () => {
-    const lookup = vi.fn(async () => null);
-    for (const [raw, symbol] of [
-      [chart([8_000_000], time("12:10"), 300, 9_000_000), name],
-      [chart([8_000_000], time("12:10"), 300, 7_401_000, time("12:14")), name],
-      [
-        chart(
-          [8_000_000],
-          time("12:10"),
-          300,
-          7_401_000,
-          time("12:28") - 86400,
-        ),
-        name,
-      ],
-      [chart([8_000_000], time("12:10"), 300, 7_401_000, time("12:35")), name],
-      [chart([8_000_000], time("12:10") + 90, 300), name],
-      [chart([8_000_000], time("12:10"), 300, Number.NaN), name],
-      [native(), "2327.TW"],
-      [native(), "^TWII"],
-      [native(), "AAPL"],
-    ] as const)
-      expect(
-        await reconcileTwFiveMinuteVolume(raw, symbol, time("12:30"), lookup),
-      ).toBeNull();
-    expect(lookup).not.toHaveBeenCalled();
-  });
-  it("requires five distinct minutes, matching instrument/OHLC, and the independent volume series to fit the same cap", async () => {
-    const raw = native();
-    for (const witness of [
-      chart([20, 30, 40, 50], time("12:10"), 60),
-      chart(
-        [2_000_000, 2_000_000, 2_000_000, 2_000_000, 10],
-        time("12:10"),
-        60,
-      ),
-      chart([0, 0, 0, 0, 0], time("12:10"), 60, 100, time("12:28"), "2327.TW"),
-    ]) {
-      expect(
-        normalizeYahooResponse(
-          await reconcileTwFiveMinuteVolume(
-            raw,
-            name,
-            time("12:30"),
-            async () => witness,
-          ),
-          time("12:30"),
-          "5m",
-          name,
-        ).bars[1]?.volumeUnknown,
-      ).toBe(true);
+  it.each([
+    [6, 6, 1],
+    [9, 9, 9],
+  ])(
+    "retains all raw volumes, without attributing an ambiguous or non-localizable excess: %i/%i/%i",
+    async (a, b, c) => {
+      const raw = chart([a, b, c], time("12:05"), 300, 10);
+      const result = output(await check(raw));
+      expect(result.bars.map((b) => b.volume)).toEqual([a, b, c]);
+      expect(result.bars.some((b) => b.volumeSuspect || b.volumeUnknown)).toBe(
+        false,
+      );
+      expect(result.source).toContain("無法定位單一量柱");
+      expect(result.volumeConflictDates).toEqual(["2026-12-07"]);
+    },
+  );
+  it("excludes the conflicted date on either side of the ratio, including an ambiguous conflict; unaffected sessions retain the ratio", async () => {
+    const r = output(await check(chart([6, 6, 1], time("12:05"), 300, 10)));
+    const start = time("09:00");
+    for (const [days, blocked] of [
+      [[-3, 0], true],
+      [[0, 1], true],
+      [[1, 2], false],
+    ] as const) {
+      const bars = days.map((days) => ({
+        ...r.bars[0]!,
+        time: start + days * 86400,
+        volume: 42,
+      }));
+      const now = bars[1].time + 300;
+      const ratio = sameTimeVolume({ ...r, bars, asOf: now }, name, now);
+      if (blocked)
+        expect(ratio).toMatchObject({
+          status: "unavailable",
+          volumeUnverified: true,
+          reason: expect.stringContaining("2026-12-07"),
+        });
+      else expect(ratio).toMatchObject({ status: "ok", ratio: 1 });
     }
-    const witness = chart([0, 0, 0, 0, 0], time("12:10"), 60);
-    const response = () =>
-      reconcileTwFiveMinuteVolume(
-        raw,
-        name,
-        time("12:30"),
-        async () => witness,
-      );
-    expect(
-      normalizeYahooResponse(await response(), time("12:30"), "5m", name)
-        .bars[1],
-    ).toMatchObject({ volume: 0 });
-    expect(
-      normalizeYahooResponse(await response(), time("12:30"), "5m", name)
-        .bars[1]?.volumeUnknown,
-    ).toBeUndefined();
-    witness.chart.result[0].indicators.quote[0].high[2] = 110;
-    expect(
-      normalizeYahooResponse(await response(), time("12:30"), "5m", name)
-        .bars[1]?.volumeUnknown,
-    ).toBe(true);
+  });
+  it("only uses the complete, on-grid covered prefix; keeps forming and later bars, and accepts equality to the bound", async () => {
+    const raw = chart([7, 2, 20, 300], time("12:05"), 300, 5, time("12:17"));
+    const out = output(await check(raw));
+    expect(out.bars.map((b) => [b.volume, !!b.volumeSuspect])).toEqual([
+      [7, true],
+      [2, false],
+      [20, false],
+      [300, false],
+    ]);
+    // 7 + 2 after removing 2 is exactly the cap, so there are two candidates, not one.
+    raw.chart.result[0].meta.regularMarketVolume = 7;
+    expect(output(await check(raw)).bars.some((b) => b.volumeSuspect)).toBe(
+      false,
+    );
+    const badPrice = native();
+    badPrice.chart.result[0].indicators.quote[0].high[1] = 1;
+    expect(await check(badPrice)).toBeNull();
+    raw.chart.result[0].timestamp[1] = raw.chart.result[0].timestamp[0];
+    expect(await check(raw)).toBeNull();
   });
 });
+it("large-but-possible prints, forming buckets, other symbols and unaligned clocks never trigger a daily lookup", async () => {
+  const lookup = vi.fn(async () => null);
+  for (const [raw, symbol] of [
+    [chart([8_000_000], time("12:10"), 300, 9_000_000), name],
+    [chart([8_000_000], time("12:10"), 300, 7_401_000, time("12:14")), name],
+    [
+      chart([8_000_000], time("12:10"), 300, 7_401_000, time("12:28") - 86400),
+      name,
+    ],
+    [chart([8_000_000], time("12:10"), 300, 7_401_000, time("12:35")), name],
+    [chart([8_000_000], time("12:10") + 90, 300), name],
+    [chart([8_000_000], time("12:10"), 300, Number.NaN), name],
+    [native(), "2327.TW"],
+    [native(), "^TWII"],
+    [native(), "AAPL"],
+  ] as const)
+    expect(
+      await reconcileTwFiveMinuteVolume(raw, symbol, time("12:30"), lookup),
+    ).toBeNull();
+  expect(lookup).not.toHaveBeenCalled();
+});
 
-it("after daily rollover uses a completed native daily volume, never a previous day's cumulative for today's bars", async () => {
+it("uses historical daily volume after rollover, not a previous day's total for today's bars", async () => {
   const raw = native(),
     tomorrow = time("12:28") + 86400;
   raw.chart.result[0].meta.regularMarketTime = tomorrow;
   const d = chart([7_401_000], time("09:00"), 300, 1_000, tomorrow);
   d.chart.result[0].meta.dataGranularity = "1d";
-  const finer = vi.fn(async () => null),
-    history = vi.fn(async () => d);
-  const data = await reconcileTwFiveMinuteVolume(
-    raw,
-    name,
-    tomorrow,
-    finer,
-    history,
-  );
-  expect(history).toHaveBeenCalledTimes(1);
-  expect(finer).toHaveBeenCalledTimes(1);
-  expect(
-    normalizeYahooResponse(data, tomorrow, "5m", name).bars.every(
-      (b) => b.volumeUnknown,
-    ),
-  ).toBe(true);
+  const history = vi.fn(async () => d);
+  const data = await reconcileTwFiveMinuteVolume(raw, name, tomorrow, history);
+  expect(history).toHaveBeenCalledOnce();
+  expect(output(data, tomorrow).bars.map((b) => !!b.volumeSuspect)).toEqual([
+    false,
+    true,
+    false,
+  ]);
   d.chart.result[0].indicators.quote[0].volume = [15_000_000];
   expect(
-    await reconcileTwFiveMinuteVolume(raw, name, tomorrow, finer, history),
+    await reconcileTwFiveMinuteVolume(raw, name, tomorrow, history),
   ).toBeNull();
-  expect(finer).toHaveBeenCalledTimes(1);
 });
 
-it("explains a held volume instead of presenting 0 shares or a huge multiple in the chart legend", () => {
+it("doesn't invent volume if a previously deployed Edge actually sent unknown volumes", () => {
+  const raw = native();
+  Object.assign(raw.chart.result[0].meta, {
+    atlasFiveMinuteVolumes: [
+      { session: time("09:00"), restored: 0, unknown: 1 },
+    ],
+  });
+  Object.assign(raw.chart.result[0].indicators.quote[0].volume, { 1: null });
+  const r = output(raw);
+  expect(r.bars[1].volumeUnknown).toBe(true);
+  expect(coloredVolume(r.bars).map((p) => p.value)).toEqual([41_645, 93_836]);
+  expect(r.missingVolumeAt).toEqual([time("12:10")]);
+});
+
+it("explains the conflict in the legend without fabricating a ratio", () => {
   const text = renderToStaticMarkup(
     createElement(SameTimeVolumeChip, {
       symbol: name,
@@ -212,32 +202,13 @@ it("explains a held volume instead of presenting 0 shares or a huge multiple in 
       indexVolumeMissing: false,
       ratio: {
         status: "unavailable",
-        reason: "分時成交量待查證，暫不計算同期量比",
+        reason:
+          "2026-12-07 分 K 加總與同場累計不符，保留原量，不計該日同時間量比",
         volumeUnverified: true,
       },
     }),
   );
   expect(text).toContain("分時成交量待查，暫不計算量比");
+  expect(text).toContain("2026-12-07");
   expect(text).not.toContain("0 股");
-});
-
-it("a confirmed discrepancy in the covered prefix cannot reject a newer or forming bucket", async () => {
-  const raw = chart(
-    [8_000_000, 20, 30],
-    time("12:10"),
-    300,
-    7_401_000,
-    time("12:18"),
-  );
-  const out = await reconcileTwFiveMinuteVolume(
-    raw,
-    name,
-    time("12:25"),
-    async () => null,
-  );
-  expect(
-    normalizeYahooResponse(out, time("12:25"), "5m", name).bars.map((b) =>
-      b.volumeUnknown ? null : b.volume,
-    ),
-  ).toEqual([null, 20, 30]);
 });

@@ -24,7 +24,7 @@ export function coloredVolume(bars: readonly Bar[]): ColoredVolumeValue[] {
   return bars.filter(bar => !bar.volumeUnknown).map((bar) => ({
     time: bar.time,
     value: bar.volume,
-    color: bar.close >= bar.open ? volumePalette.up : volumePalette.down,
+    color: bar.volumeSuspect ? '#d99b28' : bar.close >= bar.open ? volumePalette.up : volumePalette.down,
   }));
 }
 

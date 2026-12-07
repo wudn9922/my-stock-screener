@@ -383,13 +383,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // A full-history chart request never answers with a lone MIS bar: a failed Yahoo history stays an
   // error so Atlas keeps its cached/archived history. Only the ?quotes= feed (merged) uses misOnlyChart.
   if (outcome.ok) {
-    // Old Pages readers turn a null volume into a real zero. Only serve this representation
-    // to readers that opt in; the URL also separates the private HTTP cache entries.
+    // Preserve the legacy wire shape; opt-in clients get annotations, never replacement volumes.
     const reconciled = request.interval === "5m" && params.get("twVolume") === "v1"
       ? await reconcileTwFiveMinuteVolume(outcome.payload, request.symbol, Math.floor(Date.now() / 1000), async () => {
-        const minute = await fetchChart({symbol: request.symbol, interval: "1m", range: "5d", events: false});
-        return minute.ok ? minute.payload : null;
-      }, async () => {
         const daily = await fetchChart({symbol: request.symbol, interval: "1d", range: "1mo", events: false});
         return daily.ok ? daily.payload : null;
       }) : null;
