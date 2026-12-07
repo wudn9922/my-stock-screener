@@ -13,11 +13,23 @@ const statusText: Record<WarrantQuote['status'], string> = {
   available: '有掛單', no_book: '無掛單', no_quote: '無報價', stale: '過期報價', source_unavailable: '來源暫不可用',
 };
 
+function ExpiryBound({ label, value, invalid, commit }: {
+  label: string; value: string; invalid: boolean; commit: (next: string) => void;
+}) {
+  // Let the native segmented editor keep its draft while the quote clock ticks.
+  // Pickers may commit on input, change, or when focus leaves the field.
+  const read = (input: HTMLInputElement) => { if (input.value !== value) commit(input.value); };
+  return <label>{label}<input type="date" defaultValue="" aria-invalid={invalid || undefined}
+    aria-describedby={invalid ? 'warrant-date-range-error' : undefined}
+    onInput={e => read(e.currentTarget)} onChange={e => read(e.currentTarget)} onBlur={e => read(e.currentTarget)} /></label>;
+}
+
 export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps & { symbol?: string }) {
   const active = usePageActive();
   const [loaded, setLoaded] = useState<WarrantListResult | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [type, setType] = useState<'' | 'call' | 'put'>('');
+  const [dateReset, setDateReset] = useState(0);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [offset, setOffset] = useState(0);
@@ -63,16 +75,12 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
         <label>認購／認售<select value={type} onChange={event => { setType(event.target.value as typeof type); setOffset(0); }}>
           <option value="">全部</option><option value="call">認購</option><option value="put">認售</option>
         </select></label>
-        <label>到期日自<input type="date" value={from} aria-invalid={invalidDateRange || undefined}
-          aria-describedby={invalidDateRange ? 'warrant-date-range-error' : undefined}
-          onChange={event => { setFrom(event.target.value); setOffset(0); }} /></label>
-        <label>到期日至<input type="date" value={to} aria-invalid={invalidDateRange || undefined}
-          aria-describedby={invalidDateRange ? 'warrant-date-range-error' : undefined}
-          onChange={event => { setTo(event.target.value); setOffset(0); }} /></label>
+        <ExpiryBound key={`from-${dateReset}`} label="到期日自" value={from} invalid={invalidDateRange} commit={next => { setFrom(next); setOffset(0); }} />
+        <ExpiryBound key={`to-${dateReset}`} label="到期日至" value={to} invalid={invalidDateRange} commit={next => { setTo(next); setOffset(0); }} />
       </div>
       {invalidDateRange && <>
         <p id="warrant-date-range-error" role="alert">開始日期不可晚於結束日期。</p>
-        <button type="button" className="ghost-button" onClick={() => { setFrom(''); setTo(''); setOffset(0); }}>清除到期日</button>
+        <button type="button" className="ghost-button" onClick={() => { setFrom(''); setTo(''); setDateReset(n => n + 1); setOffset(0); }}>清除到期日</button>
       </>}
     </section>
     {invalidDateRange ? null : !current ? <p role="status">載入官方權證清單…</p> : current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(value => nextWarrantListAttempt(value, attempt))}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>

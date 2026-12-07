@@ -491,3 +491,35 @@ test('failed warrant retry can be retried again, and switching underlying cancel
     old.resolve();
   }
 });
+
+test('a committed expiry bound survives quote clock ticks, leaving the field and paging', async ({ page }) => {
+  await site(page, REGULAR);
+  const warrants = Array.from({ length: 43 }, (_, i) =>
+    warrant(String(66186 + i).padStart(6, '0'), 'call', i < 21 ? '2026-12-07' : i === 21 ? '2027-01-31' : '2027-02-01'));
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', warrants) }));
+  await page.route('**/functions/v1/market-chart**', route => {
+    if (!new URL(route.request().url()).searchParams.has('warrantQuotes')) return route.fallback();
+    return route.fulfill({ json: reply(REGULAR / 1000, 'regular', {}) });
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  const to = page.getByLabel('到期日至', { exact: true });
+  await expect(page.getByText(/符合 43 檔/)).toBeVisible();
+  await to.fill('2026-12-07');
+  await to.press('Tab');
+  await expect(page.getByText(/符合 21 檔/)).toBeVisible();
+  // A picker or assistive editor may publish only an input notification before
+  // focus moves. Committing that value must not depend on a subsequent change.
+  await to.focus();
+  await to.evaluate(el => {
+    const input = el as HTMLInputElement;
+    input.value = '2027-01-31';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.clock.runFor(1_100);
+  await to.press('Tab');
+  await expect(to).toHaveValue('2027-01-31');
+  await expect(page.getByText(/符合 22 檔/)).toBeVisible();
+  await page.getByRole('button', { name: '下一頁' }).click();
+  await expect(list(page)).toHaveCount(2);
+  await expect(to).toHaveValue('2027-01-31');
+});
