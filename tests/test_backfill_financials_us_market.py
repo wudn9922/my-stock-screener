@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 import urllib.error
@@ -16,7 +15,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "atlas" / "scripts"
-sys.path.insert(0, str(SCRIPTS))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import backfill_financials_us_market as market  # noqa: E402
 import build_financials as financials  # noqa: E402

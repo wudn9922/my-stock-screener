@@ -2,7 +2,6 @@
 import copy
 import gzip
 import json
-import sys
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'atlas/scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import backfill_yahoo_annual as backfill
 import build_financials as fin
 import seed_financials_sec as sec

@@ -5,7 +5,6 @@ import io
 import json
 import math
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -13,7 +12,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_breadth as bb  # noqa: E402
 

@@ -5,15 +5,32 @@ import { reportUrl } from '../report/loadReport';
 import { filterBarsByRange, getMarketProfile, normalizeMarketRange, type Bar, type BarResult, type MarketDataProvider, type MarketRange, type Quote, type Timeframe } from './MarketDataProvider';
 import { worldAssetFor } from './worldAssets';
 
-export function worldAssetFreshness(asset: WorldAsset) {
+export function worldAssetFreshness(asset: WorldAsset, now = Date.now()) {
+  // Binance labels a completed 24/7 session by the UTC date on which it opened.
+  // An OK fetch (or today's fetchedAt) does not prove yesterday's bar was published.
+  if (asset.symbol === 'CRYPTO-BTCUSDT' && asset.asOf && (asset.status === 'ok' || asset.status === 'stale')) {
+    const dayMs = 86_400_000;
+    const lastCompleted = Math.floor(now / dayMs) - 1;
+    const published = Date.parse(asset.asOf + 'T00:00:00Z') / dayMs;
+    const lag = lastCompleted - published;
+    if (lag > 0) return `已落後 ${lag} 根 UTC 日 K，非即時報價`;
+  }
   if (asset.status === 'stale') return '沿用有效報價';
-  if (asset.asOf && Date.now() - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
+  if (asset.asOf && now - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
   return '';
 }
 
 function quoteSource(asset: WorldAsset) {
   const freshness = worldAssetFreshness(asset);
   return freshness ? `${asset.source}（${freshness}）` : asset.source;
+}
+
+function sourceRetrievedAt(asset: WorldAsset): number | undefined {
+  // The daily candle uses a noon UTC calendar anchor, not an acquisition timestamp.
+  const stamp = asset.fetchedAt;
+  if (!stamp || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(stamp)) return undefined;
+  const parsed = Date.parse(stamp);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed / 1000 : undefined;
 }
 
 export function validateWorldAsset(asset: WorldAsset, sourceSymbol: string) {
@@ -71,7 +88,8 @@ export class WorldAssetProvider implements MarketDataProvider {
     if (!bars.length) throw new Error('此區間沒有商品 K 線資料。');
     const quote = daily.length > 1 ? this.quote(symbol, daily, asset) : undefined;
     return { bars, quote, source: quoteSource(asset), session: 'regular', delayed: true, adjusted: false,
-      priceBasis: 'unknown', dataState: 'delayed', asOf: daily.at(-1)!.time, latestBarAt: bars.at(-1)!.time };
+      priceBasis: 'unknown', dataState: 'delayed', sourceStale: !!worldAssetFreshness(asset),
+      asOf: sourceRetrievedAt(asset), latestBarAt: bars.at(-1)!.time };
   }
 
   private quote(symbol: string, bars: Bar[], asset: WorldAsset): Quote {
@@ -80,7 +98,7 @@ export class WorldAssetProvider implements MarketDataProvider {
     // With only one source row there is no daily change; do not invent a previous close.
     if (previous === undefined) throw new Error('缺少前一日報價，暫無法計算漲跌。');
     return { symbol: worldAssetFor(symbol)!.symbol, price: last.close, change: last.close - previous, changePercent: (last.close / previous - 1) * 100,
-      asOf: last.time, source: quoteSource(asset), dataState: 'delayed' };
+      asOf: last.time, retrievedAt: sourceRetrievedAt(asset), source: quoteSource(asset), dataState: 'delayed' };
   }
   async getQuote(symbol: string, signal?: AbortSignal) {
     const loaded = await this.load(symbol, signal);

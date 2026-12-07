@@ -2,7 +2,6 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,7 +9,7 @@ from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import upstream_publication as upstream  # noqa: E402
 
