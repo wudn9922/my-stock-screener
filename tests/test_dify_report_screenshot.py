@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 # CI 不一定裝 playwright；本測試用假物件取代
 if "playwright.sync_api" not in sys.modules:

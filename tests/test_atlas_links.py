@@ -1,10 +1,8 @@
 import os
-import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 from breakout_alert import atlas_links as al  # noqa: E402
 from breakout_alert.discord_notifier import DiscordNotifier  # noqa: E402

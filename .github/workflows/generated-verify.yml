@@ -19,6 +19,8 @@ jobs:
       - run: git fetch --no-tags origin main
       - name: Test routing, retry, protected records, squash and rollback primitives
         run: python -m unittest discover -s tests -p test_generated_branch.py -v
+      - name: Verify Atlas asset rollover
+        run: python -m unittest discover -s tests -p test_retain_atlas_assets.py -v
       - name: Prove every current main docs byte and URL path survives assembly
         if: vars.GENERATED_BRANCH_MODE != '1'
         run: python scripts/generated_branch.py verify --ref origin/main --dest _verified_site

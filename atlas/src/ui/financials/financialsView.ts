@@ -458,6 +458,8 @@ const SOURCE_NAMES = {
 /** Short source name of one period (the statement table's 來源 row and the detail card). */
 export const SOURCE_LABEL: Record<PeriodSource, string> = { sec: 'SEC', finmind: 'FinMind', mops: 'MOPS', yahoo: 'Yahoo' };
 
+const FIELD_ORIGINS = ['yahoo', 'mops', 'sec', 'finmind'] as const;
+
 function fieldsFrom(series: FinancialHistory[PeriodKind], index: number, origin: PeriodSource): string[] {
   if (origin === series.src[index]) return [];
   return Object.entries(series.fieldSrc?.[index] ?? {}).filter(([field, source]) =>
@@ -468,7 +470,7 @@ function fieldsFrom(series: FinancialHistory[PeriodKind], index: number, origin:
 /** Supplemented fields have their own source. */
 export function periodSourceText(series: FinancialHistory[PeriodKind], index: number): string {
   const source = series.src[index] ?? 'yahoo';
-  const supplements = (['yahoo', 'mops'] as const).filter((origin) => fieldsFrom(series, index, origin).length)
+  const supplements = FIELD_ORIGINS.filter((origin) => fieldsFrom(series, index, origin).length)
     .map((origin) => ` ＋ ${SOURCE_LABEL[origin]} 欄位回補`);
   return SOURCE_LABEL[source] + supplements.join('');
 }
@@ -479,22 +481,15 @@ export function provenanceText(history: FinancialHistory, kind: PeriodKind): str
   if (!series.end.length) return '資料來源：—';
   const labels = periodLabels(history, kind);
   const labelOf = new Map(labels.map((label) => [label.end, label.long]));
-  const spans = provenance(series);
-  // Merge back-to-back spans of the same source by source name for a short sentence.
-  const bySource = new Map<string, { from: string; to: string }>();
-  for (const span of spans) {
-    const known = bySource.get(span.source);
-    if (known) known.to = span.to;
-    else bySource.set(span.source, { from: span.from, to: span.to });
-  }
-  const parts = [...bySource].map(([source, span]) => {
-    const name = SOURCE_NAMES[source as keyof typeof SOURCE_NAMES];
-    if (bySource.size === 1) return name;
+  const spans = provenance(series, labels.map(({ fy, fq }) => fq === null ? fy : fy * 4 + fq));
+  const parts = spans.map((span) => {
+    const name = SOURCE_NAMES[span.source];
+    if (spans.length === 1) return name;
     const from = labelOf.get(span.from) ?? span.from;
     const to = labelOf.get(span.to) ?? span.to;
     return `${name}（${from === to ? from : `${from}–${to}`}）`;
   });
-  const details = (['yahoo', 'mops'] as const).flatMap((origin) => {
+  const details = FIELD_ORIGINS.flatMap((origin) => {
     const overrides = series.end.flatMap((end, index) => {
       const fields = fieldsFrom(series, index, origin).map((field) => FIELD_LABELS[field as keyof typeof FIELD_LABELS] ?? field);
       return fields.length ? [`${labelOf.get(end) ?? end}：${fields.join('、')}`] : [];

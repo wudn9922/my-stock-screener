@@ -101,6 +101,8 @@ test('a long financial history does not badge an EPS-only latest quarter as comp
   const strip = page.getByRole('region', { name: '當季財報' });
   await expect(strip).toContainText('本季主要欄位可用 1/4；目前缺：營收、毛利率、淨利率');
   await expect(strip.locator('.fin-quarter-value')).toHaveText(['2.70', '—', '—', '—']);
+  await strip.getByText('當季資料來源', { exact: true }).click();
+  await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/06/28 · 資料來源：Yahoo');
   await page.getByRole('button', { name: '歷史品質佳' }).click();
   await expect(page.locator('.fin-quality-panel')).toContainText('這項評級不代表當季欄位齊全');
 });
@@ -111,6 +113,9 @@ test('when the latest fiscal quarter contains only equity the strip shows the pr
   const equity = file.quarterly.values.equity[last];
   for (const values of Object.values(file.quarterly.values) as (number | null)[][]) values[last] = null;
   file.quarterly.values.equity[last] = equity;
+  file.quarterly.src[last - 1] = 'sec';
+  file.quarterly.fieldSrc = file.quarterly.end.map((_: string, i: number) => i === last - 1 ? { revenue: 'yahoo' } : null);
+  file.quarterly.secEnd = file.quarterly.end.map((_: string, i: number) => i === last - 1 ? '2025-03-30' : null);
   await mockFinancials(page, {}, { AAPL: JSON.stringify(file) });
   await page.goto('./?page=financials&symbol=AAPL');
   const strip = page.getByRole('region', { name: '當季財報' });
@@ -118,6 +123,8 @@ test('when the latest fiscal quarter contains only equity the strip shows the pr
   await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
   await expect(strip).toContainText('最新期無主要欄位，顯示最近可用季度；');
   await expect(strip).toContainText('本季主要欄位可用 4/4');
+  await strip.getByText('當季資料來源', { exact: true }).click();
+  await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/03/30 · 資料來源：SEC ＋ Yahoo 欄位回補');
 });
 
 test('financial controls stay compact and the header scrolls away from the figures', async ({ page }) => {
