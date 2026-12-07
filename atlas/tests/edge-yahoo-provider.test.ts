@@ -55,6 +55,14 @@ function us5mTail(volume: number | null = 0, price = 129.71, stamp = us5mPrint, 
 }
 
 describe('US five-minute quote tails', () => {
+  it('separates the quote in the captured AAPL Yahoo response without rounding the grid candle', () => {
+    const raw = fixture('AAPL-5m-quote-tail-2026-12-07.json');
+    const collectedAt = Date.parse('2026-12-07T15:24:32.764Z') / 1000;
+    const value = normalizeYahooResponse(raw, collectedAt, '5m', 'AAPL');
+    expect(value.bars).toEqual([{ time: 1796656800, open: 348.31500244140625,
+      high: 348.51959228515625, low: 347.9200134277344, close: 348.5050048828125, volume: 277516 }]);
+    expect(value.intradayQuoteObservation).toEqual({ time: 1796657072, price: 348.41 });
+  });
   it('separates the exact zero-size observation without changing either scheduled candle', async () => {
     const { fetcher } = edgeFetch({ '5m': us5mTail() });
     const provider = new EdgeYahooProvider(PROXY, { fetcher, now: () => (us5mPrint + 1) * 1000 });

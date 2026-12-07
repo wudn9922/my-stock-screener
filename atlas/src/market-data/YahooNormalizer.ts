@@ -274,7 +274,9 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     // Yahoo sometimes appends the exact quote as a no-trade row between interval starts.
     // Never infer this from a missing volume, an off-grid stamp alone, or a rounded price match.
     if (tail.time % 300 !== 0 && explicitlyZeroVolume.has(tail.time)
-      && tail.time === meta.regularMarketTime && tail.close === meta.regularMarketPrice
+      && tail.time === meta.regularMarketTime && meta.regularMarketPrice !== undefined
+      // Yahoo's raw OHLC may carry the exact float32 expansion of the metadata price.
+      && (tail.close === meta.regularMarketPrice || tail.close === Math.fround(meta.regularMarketPrice))
       && tail.open === tail.close && tail.high === tail.close && tail.low === tail.close
       && tail.time <= asOf && asOf - tail.time <= 1800) {
       const day = sessionDate(tail.time, market);
@@ -282,7 +284,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       const close = marketDateTime(day, market.sessionCloseMinutes, market);
       if (tail.time >= open && tail.time < close && day === sessionDate(asOf, market)
         && bars.at(-2)!.time === tail.time - (tail.time % 300)) {
-        intradayQuoteObservation = { time: tail.time, price: tail.close };
+        intradayQuoteObservation = { time: tail.time, price: meta.regularMarketPrice };
         bars.pop();
         missingVolumeAt.delete(tail.time);
       }
