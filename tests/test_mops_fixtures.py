@@ -2,7 +2,6 @@
 import gzip
 import hashlib
 import json
-import sys
 import unittest
 from collections import Counter
 from html.parser import HTMLParser
@@ -10,8 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = str(ROOT / "atlas" / "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_fundamentals_tw as tw  # noqa: E402
 

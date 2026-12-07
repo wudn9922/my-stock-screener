@@ -283,6 +283,72 @@ test('[chart-resume] browser Back leaves fullscreen and Forward restores the inl
   await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
 });
 
+test('[chart-resume] intraday bars do not refresh the timestamp of an unchanged header quote', async ({ page }) => {
+  const start = new Date('2026-11-04T16:00:00Z'), t = start.getTime() / 1000;
+  await page.clock.install({ time: start });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  let generation = 0;
+  const refreshes: number[] = [];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    const interval = params.get('interval') ?? '1d';
+    if (params.get('symbol') !== 'AAPL' && !(params.get('quotes') || '').split(',').includes('AAPL')) return route.fallback();
+    const raw = yahooChart('AAPL', interval), row = raw.chart.result[0]!;
+    const intraday = interval === '5m', price = intraday && generation >= 1 ? 106 : 102;
+    row.timestamp = intraday ? [t - 1200, t - 900, t - 600] : [t - 86400 - 5400, t - 5400];
+    row.indicators.quote = [{
+      open: intraday ? [100, 101, 102] : [100, 101],
+      high: intraday ? [103, 103, Math.max(103, price)] : [103, 104],
+      low: intraday ? [99, 100, 99] : [99, 100],
+      close: intraday ? [101, 101, price] : [101, 102],
+      volume: intraday ? [1000, 1200, 1400] : [100, 200],
+    }];
+    if (intraday && generation >= 2) {
+      row.timestamp.push(t - 300);
+      const candle = row.indicators.quote[0]!;
+      candle.open.push(106); candle.high.push(109); candle.low.push(105);
+      candle.close.push(108); candle.volume.push(2000);
+    }
+    row.meta.regularMarketTime = intraday ? t - 600 : t - 900;
+    row.meta.regularMarketPrice = price;
+    if (intraday && params.has('_refresh')) refreshes.push(generation);
+    return route.fulfill({ json: params.has('quotes') ? { results: { AAPL: raw }, errors: {} } : raw });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=5m');
+  const header = page.getByTestId('header-quote'), stamp = page.getByTestId('live-time');
+  const candles = page.getByTestId('ohlc-header');
+  await expect(header).toContainText('102.00');
+  await expect(candles).toContainText('C 102.00');
+  await expect(stamp).toHaveText(/^延遲報價 · 更新於 00:00:\d{2}$/);
+  const originalTimestamp = (await stamp.innerText()).trim();
+  // Let the lazy workspace finish booting before freezing the refresh clock.
+  await page.clock.pauseAt(new Date(start.getTime() + 20_000));
+
+  generation = 1;
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => refreshes).toContain(1);
+  await expect(candles).toContainText('C 106.00');
+  await expect(header).toContainText('102.00');
+  await expect(stamp).toHaveText(originalTimestamp);
+
+  await page.clock.resume();
+  await chooseDrawingTool(page, '水平線');
+  generation = 2;
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => refreshes).toContain(2);
+  await expect(candles).toContainText('C 106.00');
+  await expect(stamp).toHaveText(originalTimestamp);
+
+  await page.keyboard.press('Escape');
+  generation = 3;
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => refreshes).toContain(3);
+  await expect(candles).toContainText('C 108.00');
+  await expect(header).toContainText('102.00');
+  await expect(stamp).toHaveText(originalTimestamp);
+});
+
 for (const interruption of ['background tab', 'Markets page'] as const) {
   test(`[chart-resume] a stale intraday chart refreshes once on return from the ${interruption}`, async ({ page }) => {
     // Friday, 11:00 New York. No real market data or device credentials.

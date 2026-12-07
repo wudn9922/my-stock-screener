@@ -25,7 +25,7 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header, sour
     ? route.fulfill({ json: { results: { AAPL: payload() }, errors: {} } }) : route.fulfill({ json: payload() }));
   await page.route('**/report/trending-stocks.json', route => route.fulfill({ json: { version: 1, source: 'line', fetchedAt: now, sentAt: now, symbols: ['AAPL'] } }));
   await page.goto('./?page=chart&symbol=AAPL');
-  const expected = phase === 'open' ? /^延遲報價 · 更新於 00:00:\d{2}$/ : '已收盤 · 最後成交 11/05 05:00';
+  const expected = phase === 'open' ? /^延遲報價 · 更新於 00:00:\d{2}$/ : '已收盤 · 最後成交 11/05 05:00 台北';
   await expect(page.getByTestId('live-time')).toHaveText(expected);
   await openStockMenu(page);
   await page.getByTestId('source-info-toggle').click();
