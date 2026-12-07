@@ -3,6 +3,7 @@ import fixture from './fixtures/market-calendar.json';
 import { calendarSessionOpen, MarketCalendarStore, parseMarketCalendar } from '../src/market-data/MarketCalendar';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { LiveQuoteFeed } from '../src/market-data/LiveQuotes';
+import { barEndTime, closedBars } from '../src/market-data/MarketTiming';
 import { marketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
 
 // These suites exercise a signed-in session; tests/market-proxy-access.test.ts covers the signed-out gate.
@@ -66,6 +67,46 @@ describe('published exchange calendar', () => {
     for (const fail of [async () => new Response('', { status: 404 }), async () => { throw new Error('offline'); }]) {
       const missing = new MarketCalendarStore({ fetcher: vi.fn(fail) });
       await missing.ensure(now); expect(missing.session(us, now)).toBeUndefined();
+    }
+  });
+});
+
+describe('US backtest on shortened sessions', () => {
+  const seconds = (value: string) => at(value) / 1000;
+  it('admits the real AAPL Nov. 27 daily bar after early close but never promotes a pre-close retrieval', async () => {
+    const calendar = store();
+    await calendar.ensure(at('2026-11-27T18:05:00Z'));
+    const time = seconds('2026-11-27T00:00:00Z');
+    const row = { time, open: 358.44, high: 359.5, low: 355.64, close: 358.54, volume: 22683910 };
+    const before = seconds('2026-11-27T17:59:59Z');
+    const after = seconds('2026-11-27T18:05:00Z');
+    expect(closedBars({ bars: [row], market: us, asOf: before }, '1D', after, calendar)).toEqual([]);
+    expect(closedBars({ bars: [row], market: us, asOf: after }, '1D', before, calendar)).toEqual([]);
+    expect(closedBars({ bars: [row], market: us, asOf: after }, '1D', after, calendar)).toEqual([row]);
+    expect(closedBars({ bars: [row], market: us, asOf: after }, '1D', after)).toEqual([]);
+  });
+
+  it('truncates the last hour, excludes after-hours, and completes the Christmas week on Thursday', async () => {
+    const calendar = store();
+    await calendar.ensure(at('2026-12-24T18:05:00Z'));
+    const close = seconds('2026-12-24T18:00:00Z');
+    expect(barEndTime(seconds('2026-12-24T17:30:00Z'), '1H', us, calendar)).toBe(close);
+    expect(barEndTime(seconds('2026-12-24T18:00:00Z'), '5m', us, calendar)).toBe(Infinity);
+    expect(barEndTime(seconds('2026-12-25T15:30:00Z'), '1H', us, calendar)).toBe(Infinity);
+    expect(barEndTime(seconds('2026-12-21T00:00:00Z'), '1W', us, calendar)).toBe(close);
+    expect(barEndTime(seconds('2026-12-25T00:00:00Z'), '1D', us, calendar)).toBe(Infinity);
+  });
+
+  it('keeps normal closes, monthly timing, Taiwan timing, and out-of-coverage fallbacks', async () => {
+    const calendar = store();
+    await calendar.ensure(at('2026-11-27T18:05:00Z'));
+    const day = seconds('2026-11-04T00:00:00Z');
+    expect(barEndTime(day, '1D', us, calendar)).toBe(seconds('2026-11-04T21:00:00Z'));
+    for (const [time, timeframe, market] of [
+      [day, '1M', us], [day, '1D', tw], [seconds('2028-01-05T00:00:00Z'), '1D', us],
+      [seconds('2028-01-05T15:30:00Z'), '1H', us],
+    ] as const) {
+      expect(barEndTime(time, timeframe, market, calendar)).toBe(barEndTime(time, timeframe, market));
     }
   });
 });

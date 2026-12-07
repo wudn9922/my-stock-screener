@@ -5,7 +5,7 @@ import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { mockMarketLogin } from './account-fixture';
 import { archives } from './archive-fixture';
-import { buildReport, mockSite } from './mocks';
+import { buildReport, mockSite, yahooChart } from './mocks';
 
 test.use({ screenshot: 'off' });
 
@@ -282,3 +282,181 @@ test('[chart-resume] browser Back leaves fullscreen and Forward restores the inl
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
 });
+
+const setPageHidden = (page: Page, hidden: boolean) => page.evaluate(value => {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value ? 'hidden' : 'visible' });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, hidden);
+
+for (const closeReturned of [true, false]) test(
+  `[chart-resume] Yageo delayed 5m close is ${closeReturned ? 'observed' : 'still unavailable'} after one final read`, async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const at = (time: string) => Date.parse('2026-12-07T' + time + '+08:00');
+  await page.clock.install({ time: at('13:30:40') });
+  let finalAvailable = false, requests = 0;
+  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '2327.TW'
+    && url.searchParams.get('interval') === '5m', route => {
+    requests++;
+    const slots = ['13:00:00','13:05:00', ...(finalAvailable ? ['13:25:00','13:30:00'] : ['13:06:48'])];
+    return route.fulfill({ json: { chart:{result:[{
+      meta:{symbol:'2327.TW',currency:'TWD',exchangeTimezoneName:'Asia/Taipei',regularMarketTime:at(finalAvailable ? '13:30:00' : '13:10:00')/1000,regularMarketPrice:360.5},
+      timestamp:slots.map(t => at(t)/1000), indicators:{quote:[{
+        open: slots.map(() => 360.5), high: slots.map(() => 360.5), low: slots.map(() => 360.5), close: slots.map(() => 360.5), volume: slots.map((_,i) => i === slots.length - 1 ? 0 : 418782),
+      }]},
+    }]}}});
+  });
+  await page.goto('./?page=chart&symbol=2327.TW&tf=5m');
+  const coverage = page.getByTestId('tw-candle-coverage');
+  await expect(coverage).toBeVisible();
+  await expect(coverage).toHaveText('最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
+  const waitForFiveMinuteResponse = () => page.waitForResponse(response => {
+    const params = new URL(response.url()).searchParams;
+    return params.get('symbol') === '2327.TW' && params.get('interval') === '5m';
+  });
+  // Pause only after startup and paint: pauseAt advances timers and can launch the
+  // ordinary close-grace poll. Wait for that response before counting the final read.
+  const readyAt = await page.evaluate(() => new Promise<number>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(Date.now())));
+  }));
+  const beforeGrace = requests;
+  const graceFetch = waitForFiveMinuteResponse();
+  await page.clock.pauseAt(readyAt + 60_001);
+  await (await graceFetch).finished();
+  expect(requests).toBe(beforeGrace + 1);
+  await expect(coverage.locator('..')).toHaveClass(/indicator-chips/);
+  await page.clock.fastForward(at('13:46:00') - await page.evaluate(() => Date.now()));
+  // Outside the ordinary grace period; the 13:51 final-read window has not opened.
+  expect(requests).toBe(beforeGrace + 1);
+  await expect(coverage).toContainText('13:05–13:10');
+  const initial = requests;
+  finalAvailable = closeReturned;
+  const finalFetch = waitForFiveMinuteResponse();
+  // If the final window opens in the background, do not consume its one permitted read.
+  if (closeReturned) await setPageHidden(page, true);
+  await page.clock.fastForward(6 * 60_000);
+  if (closeReturned) {
+    expect(requests).toBe(initial);
+    await setPageHidden(page, false);
+  }
+  await (await finalFetch).finished();
+  await expect(coverage).toHaveText(closeReturned
+    ? '收盤觀測點 12/07 13:30 台北'
+    : '最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
+  await page.clock.fastForward(5 * 60_000);
+  expect(requests).toBe(initial + 1);
+});
+
+test('[chart-resume] intraday bars do not refresh the timestamp of an unchanged header quote', async ({ page }) => {
+  const start = new Date('2026-11-04T16:00:00Z'), t = start.getTime() / 1000;
+  await page.clock.install({ time: start });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  let generation = 0;
+  const refreshes: number[] = [];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    const interval = params.get('interval') ?? '1d';
+    if (params.get('symbol') !== 'AAPL' && !(params.get('quotes') || '').split(',').includes('AAPL')) return route.fallback();
+    const raw = yahooChart('AAPL', interval), row = raw.chart.result[0]!;
+    const intraday = interval === '5m', price = intraday && generation >= 1 ? 106 : 102;
+    row.timestamp = intraday ? [t - 1200, t - 900, t - 600] : [t - 86400 - 5400, t - 5400];
+    row.indicators.quote = [{
+      open: intraday ? [100, 101, 102] : [100, 101],
+      high: intraday ? [103, 103, Math.max(103, price)] : [103, 104],
+      low: intraday ? [99, 100, 99] : [99, 100],
+      close: intraday ? [101, 101, price] : [101, 102],
+      volume: intraday ? [1000, 1200, 1400] : [100, 200],
+    }];
+    if (intraday && generation >= 2) {
+      row.timestamp.push(t - 300);
+      const candle = row.indicators.quote[0]!;
+      candle.open.push(106); candle.high.push(109); candle.low.push(105);
+      candle.close.push(108); candle.volume.push(2000);
+    }
+    row.meta.regularMarketTime = intraday ? t - 600 : t - 900;
+    row.meta.regularMarketPrice = price;
+    if (intraday && params.has('_refresh')) refreshes.push(generation);
+    return route.fulfill({ json: params.has('quotes') ? { results: { AAPL: raw }, errors: {} } : raw });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=5m');
+  const header = page.getByTestId('header-quote'), stamp = page.getByTestId('live-time');
+  const candles = page.getByTestId('ohlc-header');
+  await expect(header).toContainText('102.00');
+  await expect(candles).toContainText('C 102.00');
+  await expect(stamp).toHaveText(/^延遲報價 · 更新於 00:00:\d{2}$/);
+  const originalTimestamp = (await stamp.innerText()).trim();
+  // Let the lazy workspace finish booting before freezing the refresh clock.
+  await page.clock.pauseAt(new Date(start.getTime() + 20_000));
+
+  generation = 1;
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => refreshes).toContain(1);
+  await expect(candles).toContainText('C 106.00');
+  await expect(header).toContainText('102.00');
+  await expect(stamp).toHaveText(originalTimestamp);
+
+  await page.clock.resume();
+  await chooseDrawingTool(page, '水平線');
+  generation = 2;
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => refreshes).toContain(2);
+  await expect(candles).toContainText('C 106.00');
+  await expect(stamp).toHaveText(originalTimestamp);
+
+  await page.keyboard.press('Escape');
+  generation = 3;
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => refreshes).toContain(3);
+  await expect(candles).toContainText('C 108.00');
+  await expect(header).toContainText('102.00');
+  await expect(stamp).toHaveText(originalTimestamp);
+});
+
+for (const interruption of ['background tab', 'Markets page'] as const) {
+  test(`[chart-resume] a stale intraday chart refreshes once on return from the ${interruption}`, async ({ page }) => {
+    // Friday, 11:00 New York. No real market data or device credentials.
+    const start = Date.parse('2026-12-04T16:00:00Z');
+    await page.clock.install({ time: new Date(start - 5000) });
+    await page.clock.pauseAt(new Date(start));
+    await mockMarketLogin(page);
+    await mockSite(page);
+    let requests = 0, price = 201;
+    await page.route(url => url.pathname.endsWith('/market-chart')
+      && url.searchParams.get('symbol') === 'NVDA' && url.searchParams.get('interval') === '15m', route => {
+      requests++;
+      const payload = yahooChart('NVDA', '15m'), row = payload.chart.result[0]!;
+      const t = start / 1000 + (price === 201 ? 0 : 900);
+      row.timestamp = [t - 1800, t - 900, t];
+      row.indicators.quote = [{ open: [199, 200, 200], high: [202, 202, 204], low: [198, 198, 198],
+        close: [199, 200, price], volume: [1000, 1000, 1000] }];
+      row.meta.regularMarketPrice = price;
+      row.meta.regularMarketTime = t;
+      return route.fulfill({ json: payload });
+    });
+    await page.goto('./?page=chart&symbol=NVDA&tf=15m');
+    const header = page.getByTestId('ohlc-header');
+    await expect.poll(async () => {
+      await page.clock.runFor(200);
+      return (await header.allTextContents()).join('');
+    }).toContain('201.00');
+    const initial = requests;
+    if (interruption === 'background tab') await setPageHidden(page, true);
+    else {
+      await page.getByRole('navigation', { name: '主要頁面' }).getByRole('button', { name: '市場', exact: true }).dispatchEvent('click');
+      await expect(header).toBeHidden();
+    }
+    price = 203;
+    await page.clock.fastForward(900_000);
+    await page.clock.runFor(1000);
+    expect(requests).toBe(initial);
+
+    if (interruption === 'background tab') await setPageHidden(page, false);
+    else await page.goBack();
+    await expect(header).toContainText('203.00'); // clock still paused, before another minute tick
+    await setPageHidden(page, false);
+    await page.clock.runFor(1000);
+    expect(requests).toBe(initial + 1);
+  });
+}

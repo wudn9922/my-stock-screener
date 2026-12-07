@@ -494,6 +494,12 @@ def put_symbol(root, symbol, incoming, mode="daily", correction=None, fetched_at
     last = current[-1][0] if current else None
     counts = {"added": 0, "corrected": 0, "conflicts": 0, "blocked": False}
     if correction:
+        if "twOfficialRetainedSessions" in correction:
+            if __package__:
+                from . import tw_retained_official as official_gap
+            else:
+                import tw_retained_official as official_gap
+            official_gap.verify_transport(root, symbol, correction[official_gap.ATTR], by_date, incoming, normalize)
         witness = adjustment_comparison(correction.get("comparison", {}))
         new_close = witness["newClose"]
         source = {row[0]: row for row in incoming}
@@ -553,6 +559,11 @@ def put_symbol(root, symbol, incoming, mode="daily", correction=None, fetched_at
                           sourceUrl=correction.get("sourceUrl") or "https://query1.finance.yahoo.com/v8/finance/chart/" + symbol,
                           fetchedAt=fetched_at or correction.get("fetchedAt"),
                           reason="kline-archive/adjustment-year:" + correction["id"])
+            # The signed yearly audit names both sources instead of silently
+            # presenting an official OHLCV observation as supplied by Yahoo.
+            if "twOfficialRetainedSessions" in correction:
+                record["twOfficialRetainedSessions"] = [p for p in correction["twOfficialRetainedSessions"]
+                                                         if p["date"].startswith(year + "-")]
             record.update(id=digest(json.dumps(record, sort_keys=True).encode()), loggedAt=ki.utcnow())
             adjustment_event = record
             if _audit is None:
@@ -1143,6 +1154,8 @@ def stage_adjustment(cache, symbol, frame, comparison, now):
     receipt = {"version": 1, "symbol": symbol, "comparison": comparison,
                "sha256": digest(content.encode()), "fetchedAt": now.isoformat(),
                "sourceUrl": "https://query1.finance.yahoo.com/v8/finance/chart/" + symbol}
+    if "twOfficialRetainedSessions" in frame.attrs:
+        receipt["twOfficialRetainedSessions"] = frame.attrs["twOfficialRetainedSessions"]
     receipt["id"] = digest(json.dumps(receipt, sort_keys=True).encode())
     path = Path(cache) / "archive-adjustments" / (symbol + ".csv")
     atomic(path, content)
