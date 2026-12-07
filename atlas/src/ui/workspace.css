@@ -2405,6 +2405,16 @@
   .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
   .chart-overlay .manage-indicators { display: none; }
 
+  /* On a narrow index chart the candle date must not push C and the move behind an ellipsis. */
+  .chart-overlay[data-index-day] {
+    display: grid; grid-template: 'ohlc' auto 'indicators' 24px / minmax(0, 1fr);
+    height: auto; flex-basis: auto; row-gap: 0;
+  }
+  .chart-overlay[data-index-day] .ohlc-header {
+    white-space: normal; line-height: 15px; padding-block: 2px;
+  }
+  .chart-overlay[data-index-day] .indicator-chips { width: 100%; max-width: none; }
+
   /* Keep day/week/month outside the intraday scroller; tablets also expose full screen directly. */
   .app-shell > .chart-toolbar { order: 2; }
   .chart-toolbar {
