@@ -491,3 +491,35 @@ test('failed warrant retry can be retried again, and switching underlying cancel
     old.resolve();
   }
 });
+
+test('a warrant source outage pauses the scan in place without treating absent prices as zero', async ({ page }) => {
+  await site(page, REGULAR);
+  const warrants = Array.from({ length: 61 }, (_, i) => warrant(String(66186 + i).padStart(6, '0')));
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', warrants) }));
+  const requests: string[][] = [];
+  await page.route('**/functions/v1/market-chart**', async route => {
+    const query = new URL(route.request().url()).searchParams.get('warrantQuotes');
+    if (!query) return route.fallback();
+    const symbols = query.split(',');
+    requests.push(symbols);
+    if (requests.length === 1) return route.fulfill({ status: 502, body: 'unavailable' });
+    const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
+    return route.fulfill({ json: reply(now, 'regular', Object.fromEntries(symbols.map(symbol => [
+      symbol, requests.length === 2 ? book(null, null, null, 'source_unavailable')
+        : requests.length === 3 ? book(null, null, now, 'no_book') : book(0.68, 0.69, now),
+    ]))) });
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByText(/已查詢 20／61 檔/)).toBeVisible();
+  await page.clock.fastForward(4_100);
+  await expect(page.getByText(/連續兩批都未取得來源結果，已暫停/)).toBeVisible();
+  await expect(page.getByText(/已查詢 40／61 檔 · 0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '重新整理報價' })).toBeEnabled();
+  await page.clock.fastForward(90_000);
+  expect(requests.map(symbols => symbols.length)).toEqual([20, 20]);
+  await page.getByRole('button', { name: '從下一批繼續查詢' }).click();
+  await expect(page.getByText(/已查詢 60／61 檔 · 20 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await page.clock.fastForward(4_100);
+  await expect(page.getByText(/已查詢 61／61 檔 · 21 檔有來源結果 · 1 檔可比較/)).toBeVisible();
+  expect(requests.flat()).toEqual(warrants.map(w => w.symbol));
+});
