@@ -661,7 +661,9 @@ export class ChartEngine {
       this.maReturnSelectedTime = param.time;
     }
     const data = param.seriesData.get(this.candles);
-    this.ohlcBar = data && 'open' in data ? (data as unknown as Bar) : (this.bars.at(-1) ?? null);
+    // Missing point means the crosshair left the pane. A point with no candle is drawing space.
+    this.ohlcBar = !param.point ? (this.bars.at(-1) ?? null)
+      : data && 'open' in data ? (data as unknown as Bar) : null;
     this.scheduleVisualFrame();
   };
   private scheduleVisualFrame() {
@@ -714,7 +716,8 @@ export class ChartEngine {
     this.refreshStrokeWidths();
     const b = this.ohlcBar;
     if (!b) {
-      this.header.textContent = '';
+      this.header.textContent = this.bars.length ? '此處無 K 棒' : '';
+      this.header.style.color = '';
       this.renderLegend();
       return;
     }
@@ -728,7 +731,7 @@ export class ChartEngine {
   }
   private renderLegend() {
     if (!this.legend) return;
-    const bar = this.ohlcBar ?? this.bars.at(-1) ?? null;
+    const bar = this.ohlcBar;
     const taiwanLots = marketVolumeUnit(this.symbol) === '張';
     const setValue = (
       target: Element | null,
