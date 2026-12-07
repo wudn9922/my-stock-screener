@@ -11,6 +11,7 @@ import type {
   Quote,
   Timeframe,
 } from './MarketDataProvider';
+import { twVolumeCapability } from './YahooIntervals';
 import { normalizeSymbol } from './MarketDataProvider';
 import {
   getMarketProfile,
@@ -92,7 +93,9 @@ function makeIdentity(
   range: NormalizedRange,
 ): CacheIdentity {
   const symbol = normalizeSymbol(symbolInput);
-  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to]);
+  // Old tabs treat unknown volume as zero. Never share their normalized TW 5m bars in IndexedDB.
+  const capability = kind === 'bars' ? twVolumeCapability(symbol, timeframe) : undefined;
+  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...(capability ? [capability] : [])]);
   return { key, providerId, symbol, kind, timeframe, range };
 }
 

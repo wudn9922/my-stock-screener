@@ -5,6 +5,9 @@ import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import * as validation from '../../supabase/functions/market-chart/validate';
 import * as mexc from '../../supabase/functions/market-chart/mexc';
+import { EdgeYahooProvider } from '../src/market-data/EdgeYahooProvider';
+import { MarketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
+import { coloredVolume } from '../src/indicators/Volume';
 import * as verifiedVolume from '../../supabase/functions/market-chart/tw-five-minute-volume';
 import * as mis from '../../supabase/functions/market-chart/twse-mis';
 import * as access from '../../supabase/functions/market-chart/access';
@@ -315,7 +318,7 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
       r.indicators.quote[0].volume = minute ? [1,2,3,4,5] : [7_808_089];
       return Response.json(raw);
     }});
-    const res=await h.request('symbol=2454.TW&interval=5m&range=1mo');
+    const res=await h.request('symbol=2454.TW&interval=5m&range=1mo&twVolume=v1');
     expect(res.status).toBe(200);
     const result=(await res.json()).chart.result[0];
     expect(result.indicators.quote[0].volume).toEqual([15]);
@@ -323,6 +326,45 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     expect(h.calls.filter(call=>call.searchParams.get('interval')==='1m')).toHaveLength(1);
     expect((await h.request('symbol=2454.TW&interval=1m&range=5d')).status).toBe(400);
   });
+  it('negotiates TW 5m volume across independent Pages/Edge deployments without changing the legacy wire response', async () => {
+    const now = Date.parse('2026-12-07T12:28:00+08:00'), symbol = '2454.TW';
+    const raw = misYahoo(symbol), row = raw.chart.result[0]!, native = [41_645, 7_808_089, 93_836];
+    Object.assign(row.meta, { dataGranularity: '5m', regularMarketTime: now / 1000, regularMarketVolume: 7_401_000 });
+    row.timestamp = native.map((_, i) => now / 1000 - (23 - i * 5) * 60);
+    for (const field of ['open', 'high', 'low', 'close'] as const) row.indicators.quote[0]![field] = native.map(() => 100);
+    row.indicators.quote[0]!.volume = native;
+    const bytes = JSON.stringify(raw), h = harness({ now, chartResponse: (_, url) =>
+      url.searchParams.get('interval') === '5m' ? new Response(bytes) : new Response('', { status: 404 }) });
+    const legacy = 'symbol=2454.TW&interval=5m&range=1mo&events=0';
+    // Old Pages against old/new Edge: the unchanged upstream bytes guarantee old
+    // normalizers keep exactly their native volumes, not mandatory null -> zero.
+    for (const path of [legacy, legacy + '&twVolume=v2']) {
+      expect(await (await h.request(path)).text()).toBe(bytes);
+    }
+    expect(h.calls.filter(u => validation.YAHOO_HOSTS.some(host => host === u.hostname))
+      .map(u => u.searchParams.get('interval'))).toEqual(['5m', '5m']);
+    const session = new MarketProxyAccess(staticTokenSource('line-token-user-0001'));
+    for (const edge of ['old', 'new'] as const) {
+      const fetcher: typeof fetch = async input => {
+        const url = new URL(String(input));
+        expect(url.searchParams.get('twVolume')).toBe('v1');
+        if (edge === 'new') return h.request(url.search.slice(1));
+        // The existing unmodified validateChartRequest ignores unknown query keys.
+        expect(validation.validateChartRequest(url.searchParams)).toEqual(validation.validateChartRequest(new URLSearchParams(legacy)));
+        return new Response(bytes);
+      };
+      const reader = new EdgeYahooProvider('https://offline.test/', { now: () => now, fetcher, access: session });
+      const bars = await reader.getBars(symbol, '5m');
+      expect(bars.bars.map(b => b.close)).toEqual([100, 100, 100]);
+      expect(coloredVolume(bars.bars).map(point => point.value)).toEqual(edge === 'new' ? [] : native);
+      if (edge === 'new') expect(bars.missingVolumeAt).toEqual(row.timestamp);
+    }
+    // A legacy tab opened *after* a new one also sees the original bytes.
+    expect(await (await h.request(legacy)).text()).toBe(bytes);
+    expect(h.calls.filter(u => u.searchParams.get('interval') === '1m')).toHaveLength(1);
+    expect(h.calls.some(u => u.searchParams.has('twVolume'))).toBe(false);
+  });
+
   it('leaves US and intraday requests unchanged', async () => {
     const h = harness();
     for (const query of ['symbol=AAPL&interval=1d&range=5y', 'symbol=2330.TW&interval=5m&range=5d']) {
