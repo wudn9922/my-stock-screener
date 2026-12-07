@@ -10,6 +10,7 @@ on:
       - 'scripts/kline_instruments.py'
       - 'scripts/archive_tpex_index.py'
       - 'scripts/official_tw_quotes.py'
+      - 'scripts/tw_retained_official.py'
       - 'scripts/twii_volume.py'
       - 'scripts/repair_twii_volume.py'
       - 'scripts/check_data_freshness.py'
