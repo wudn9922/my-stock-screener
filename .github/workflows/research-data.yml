@@ -141,7 +141,7 @@ jobs:
           BTC_ONLY: ${{ matrix.module == 'btc' }}
         run: |
           if [[ "$BTC_ONLY" == true ]]; then
-            python -m pip install -c requirements.research-constraints.txt pandas
+            python -m pip install -r requirements.research-pandas.txt
           else
             python -m pip install -r requirements.research-collect.txt
           fi
@@ -264,7 +264,7 @@ jobs:
           BTC_ONLY: ${{ needs.plan.outputs.modules == '["btc"]' }}
         run: |
           if [[ "$BTC_ONLY" == true ]]; then
-            python -m pip install -c requirements.research-constraints.txt pandas
+            python -m pip install -r requirements.research-pandas.txt
           else
             python -m pip install -r requirements.research-collect.txt
           fi
