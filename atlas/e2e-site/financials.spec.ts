@@ -393,7 +393,11 @@ test('bank, loss-maker, Taiwan and short-history files', async ({ page }) => {
   await page.goto('./?page=financials&symbol=NVO&p=a');
   await expect(page.locator('.fin-quality')).toHaveText('資料有限');
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
-  await expect(page.locator('.fin-card[data-group="growth"] .fin-card-note')).toContainText('非每 ADR');
+  // The short-history Yahoo fixture carries no verified share denominator.
+  const foreignGrowth = page.locator('.fin-card[data-group="growth"]');
+  await foreignGrowth.getByRole('button', { name: 'EPS', exact: true }).click();
+  await expect(foreignGrowth.locator('.fin-chart-title')).toHaveText('EPS（DKK）');
+  await expect(foreignGrowth).not.toContainText('非每 ADR');
 });
 
 test('missing, garbled and index symbols', async ({ page }) => {
