@@ -87,3 +87,32 @@ test('an unconfigured market chart has volume and the display-only default MA20,
   await expect(missing.getByText('暫無圖表資料')).toBeVisible();
   await expect(missing.getByRole('button', { name: '放大圖表', exact: true })).toBeDisabled();
 });
+
+test('keyboard reader inspects real candles and leaves unrelated controls alone', async ({ page }) => {
+  await mockSite(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const summary = page.locator('summary', { hasText: '逐根讀取 K 線' });
+  await expect(summary).toBeVisible();
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  const slider = page.getByRole('slider', { name: '選擇 K 線' });
+  await expect(slider).toBeFocused();
+  const last = await slider.inputValue();
+  expect(Number(last)).toBeGreaterThan(1);
+  const latest = await slider.getAttribute('aria-valuetext');
+  expect(latest).toMatch(/開 .*高 .*低 .*收 .*成交量 .*股/);
+  await page.keyboard.press('ArrowLeft');
+  await expect(slider).toHaveValue(String(Number(last) - 1));
+  await expect(slider).not.toHaveAttribute('aria-valuetext', latest!);
+  await page.keyboard.press('Home');
+  await expect(slider).toHaveValue('0');
+  await page.keyboard.press('ArrowRight');
+  await expect(slider).toHaveValue('1');
+  await page.keyboard.press('End');
+  await expect(slider).toHaveAttribute('aria-valuetext', latest!);
+  await page.keyboard.press('Tab');
+  await expect(slider).not.toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(slider).toHaveValue(last);
+});

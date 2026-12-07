@@ -40,6 +40,7 @@ import { createChartRuntime, useChartWorkspaceState, type ProviderId } from './c
 import { initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import type { CloudSyncState } from '../cloud/startDrawingSync';
+import { CandleReader } from '../ui/CandleReader';
 import { ChartEngine } from '../chart/ChartEngine';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import {
@@ -1769,6 +1770,10 @@ export function App({
                 </section>
               )}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
+              {active && currentSeries && result && !dataError && !showMarketLogin && (
+                <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
+                  market={result.market ?? market} precision={asset?.precision} />
+              )}
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />
