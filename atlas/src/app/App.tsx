@@ -1681,7 +1681,7 @@ export function App({
           </p>}
           <div className="chart-workspace">
             <div className="chart-stage">
-              <div className="chart-overlay" role="group" aria-label={`${symbol} 圖例`}>
+              <div className="chart-overlay" data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined} role="group" aria-label={`${symbol} 圖例`}>
                 {!mobile && (
                   <div className="chart-heading">
                     <b>{displayTicker(symbol)}</b>

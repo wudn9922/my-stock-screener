@@ -65,4 +65,8 @@ test('quote-only TWII session keeps the previous dated candle until a real OHLC 
   await page.clock.fastForward(61_000);
   await expect(header).toContainText(/2026-11-05 日K.*C 43,?250\.00/);
   await expect(pending).toHaveCount(0);
+  if ((page.viewportSize()?.width ?? 0) <= 1099) {
+    // The longer dated readout must keep the close visible, not behind an ellipsis.
+    expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
 });
