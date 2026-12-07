@@ -1,6 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Locator } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
+import { archives, clock } from './archive-fixture';
 import { buildReport, mockSite } from './mocks';
 
 async function paintedSeries(chart: Locator) {
@@ -89,8 +90,11 @@ test('an unconfigured market chart has volume and the display-only default MA20,
 });
 
 test('keyboard reader inspects real candles and leaves unrelated controls alone', async ({ page }) => {
+  await page.clock.setFixedTime(clock);
   await mockSite(page);
+  await archives(page, ['2330.TW']);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   const summary = page.locator('summary', { hasText: '逐根讀取 K 線' });
   await expect(summary).toBeVisible();
   await summary.focus();
