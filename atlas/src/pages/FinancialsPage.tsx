@@ -243,7 +243,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const homeListing = twListingForAdr(symbol);
   const onHomeListing = (listing: { tw: string }) => navigateWithView({ page: 'financials', symbol: listing.tw, p });
   const onBack = (view: StockView = 'chart') => {
-    onStockView?.(view);
+    if (onStockView) { onStockView(view); return; }
     navigate(symbol ? { page: 'chart', symbol, ...(tf ? { tf } : {}) } : { page: 'chart' });
   };
 

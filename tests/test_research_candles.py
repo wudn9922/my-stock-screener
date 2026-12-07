@@ -119,6 +119,42 @@ class CandleSources(unittest.TestCase):
         self.assertEqual(meta["excludedInvalidOHLC"], 1)
         self.assertEqual(len(rows), 1)
 
+    def test_usdjpy_mismatch_reports_only_safe_tickers_and_keeps_last_good(self):
+        from unittest.mock import Mock
+
+        clock = datetime(2026, 10, 22, 18, tzinfo=timezone.utc)
+        http = Mock()
+        quote = payload("JPY=X")
+        quote["chart"]["result"][0]["meta"].update(currency="JPY", instrumentType="CURRENCY")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            ASSETS, {"usdjpy": ASSETS["usdjpy"]}, clear=True
+        ):
+            root = Path(tmp)
+            out, records = root / "world-assets.json", root / "records"
+            csv, snapshot = records / "FX-USDJPY.csv", root / "candles/usdjpy.json"
+            http.json.side_effect = lambda url: crypto_response(url) or quote
+            build_world_candles(out, records, http, now=clock)
+            original = read(out)["series"]["usdjpy"]
+            before = csv.read_bytes(), snapshot.read_bytes()
+            self.assertEqual(original["status"], "ok")
+            for reported, label in (
+                ("usdjpy=x", "USDJPY=X"), ("JPYUSD=X", "JPYUSD=X"),
+                ("GC=F", "GC=F"), (None, "<missing>"),
+                ("https://example.invalid/?key=private", "<unrecognized>"),
+                ("JPY=X\nprivate", "<unrecognized>"), ({"private": 1}, "<unrecognized>"),
+            ):
+                with self.subTest(reported=reported):
+                    quote["chart"]["result"][0]["meta"]["symbol"] = reported
+                    with patch("builtins.print") as logged:
+                        build_world_candles(out, records, http, now=clock)
+                    expected = f"World candle source symbol mismatch: expected=JPY=X, received={label}"
+                    logged.assert_any_call("usdjpy", expected, flush=True)
+                    kept = read(out)["series"]["usdjpy"]
+                    self.assertEqual((kept["status"], kept["missingReason"]), ("stale", expected))
+                    self.assertEqual(kept["asOf"], original["asOf"])
+                    self.assertEqual((csv.read_bytes(), snapshot.read_bytes()), before)
+
     def test_nonpositive_prices_are_rejected_under_the_positive_kline_policy(self):
         p = payload()
         q = p["chart"]["result"][0]["indicators"]["quote"][0]
