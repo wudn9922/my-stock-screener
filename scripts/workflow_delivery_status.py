@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from http.client import HTTPException
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 if __package__:
     from . import scheduled_workflow_guard as guard
@@ -35,6 +36,9 @@ def matured_slots(filename, now):
     clock = guard.clock_for(filename)
     expected = {}
     for cron in (*guard.SCHEDULES[filename][1], *guard.DISPATCH_SLOTS.get(filename, ())):
+        # The Sunday/Monday BTC-only run is a native cadence, not a cron-job.org delivery.
+        if filename == "research-data.yml" and cron == guard.RESEARCH_BTC_ONLY_CRON:
+            continue
         # One cron may encode multiple independent times, e.g. UTC 17:23
         # *and* 20:23. A single containing_slot(cron) would keep only one.
         schedule = guard.parse_cron(cron)
@@ -96,10 +100,6 @@ def _response(status, missing, dispatched, receipt):
 def observe(fetch, filename, now, previous=None):
     """Fixture-injectable/read-only; null API evidence must never raise an alarm."""
     publication, clock = guard.POLICIES[filename], guard.clock_for(filename)
-    expected = matured_slots(filename, now)
-    native_clock = guard.CronClock(guard.SCHEDULES[filename][1])
-    matured_logical = {slot for slot, _ in expected.values()}
-    earliest = min((slot for slot, _ in expected.values()), default=None)
     previous = previous if isinstance(previous, dict) else {}
     dispatched, receipt = _timestamp(previous.get("lastDispatchAt")), _timestamp(previous.get("lastReceiptSlot"))
     dispatch_slots, schedule_receipts = set(), set()
@@ -107,6 +107,10 @@ def observe(fetch, filename, now, previous=None):
     request_budget = ATTEMPT_BUDGET
     partial_history, checked_dispatches = False, set()
     try:
+        expected = matured_slots(filename, now)
+        native_clock = guard.CronClock(guard.SCHEDULES[filename][1])
+        matured_logical = {slot for slot, _ in expected.values()}
+        earliest = min((slot for slot, _ in expected.values()), default=None)
         for event in ("workflow_dispatch", "schedule"):
             external = event == "workflow_dispatch"
             query = urlencode({"branch": "main", "event": event, "per_page": RUN_LIMIT})
@@ -184,7 +188,7 @@ def observe(fetch, filename, now, previous=None):
                      if expected[planned][0] not in held_schedules and not expected[planned][1] & held_dispatches}
         status = "missing" if confirmed else "unknown" if missed else "ok"
         return _response(status, confirmed, dispatched, receipt)
-    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, HTTPException, RuntimeError):
         return _response("unknown" if filename in EXTERNALLY_EXPECTED else "not_expected", [],
                          dispatched, receipt)
 

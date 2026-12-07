@@ -2,14 +2,11 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import json
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "atlas/scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from scripts import build_upcoming_events as ue
 from scripts.output_guard import OutputRejected
 import build_events_us as eu

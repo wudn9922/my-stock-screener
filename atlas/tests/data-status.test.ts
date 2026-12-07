@@ -91,6 +91,14 @@ describe("data status contract", () => {
     expect(invalid.status).toBe("ok");
     if (invalid.status === "ok") expect(invalid.data.workflows[0].cadence).toBeUndefined();
   });
+  it("keeps an unsupported schedule visible without inventing an interval", () => {
+    const cadence = { cron: ["0 8 * * MON"], expectedIntervalMinutes: null,
+      status: "unknown", lastSuccessAt: null };
+    const parsed = parseDataStatus({ ...statusFixture,
+      workflows: [{ ...statusFixture.workflows[0], cadence }] });
+    expect(parsed.status).toBe("ok");
+    if (parsed.status === "ok") expect(parsed.data.workflows[0].cadence).toEqual(cadence);
+  });
   it("preserves date-only refresh precision", () => {
     const parsed = parseDataStatus({
       ...statusFixture,

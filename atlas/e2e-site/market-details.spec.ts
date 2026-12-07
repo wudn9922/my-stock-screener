@@ -1,5 +1,6 @@
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
+import { researchFixtureBody } from './research-fixtures';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from "./mocks";
 import { openStockMenu, closeStockMenu } from '../e2e/site-helpers';
@@ -13,10 +14,17 @@ test("ANT and Claude find the IPO record, open details and never open a fictitio
     route.fulfill({ status: 404, body: "missing" }),
   );
   await page.goto("./");
-  const mobile = await page.locator(".site-tabbar").isVisible();
-  if (mobile)
-    await page.getByRole("button", { name: "搜尋股票", exact: true }).click();
-  const input = page.getByRole("combobox", { name: "搜尋股票", exact: true });
+  // The initial welcome shell has neither search control. Wait for the app before choosing the entry.
+  const topbar = page.locator(".site-topbar");
+  const mobileSearch = topbar.getByRole("button", { name: "搜尋股票", exact: true });
+  const desktopSearch = topbar.getByRole("combobox", { name: "搜尋股票", exact: true });
+  await expect(mobileSearch.or(desktopSearch)).toBeVisible();
+  let input = desktopSearch;
+  if (await mobileSearch.isVisible()) {
+    await mobileSearch.click();
+    input = page.getByRole("dialog", { name: "搜尋股票", exact: true })
+      .getByRole("combobox", { name: "搜尋股票", exact: true });
+  }
   await input.fill("ANT");
   await page.getByRole("option", { name: /ANT.*Anthropic.*IPO/ }).click();
   const details = page.getByRole("region", { name: "IPO 公司資料" });
@@ -39,6 +47,15 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
 }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
+  // The retained AAPL research observation predates the mocked intraday feed.
+  await page.route("**/report/research/volume.json", route =>
+    route.fulfill({ contentType: "application/json", body: researchFixtureBody("volume.json") }));
+  await page.route("**/report/research/volume/US.json", route => {
+    const range = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range ?? "");
+    if (!range) throw new Error("Expected a single-stock volume range");
+    return route.fulfill({ status: 206, contentType: "application/json",
+      body: researchFixtureBody("volume/US.json").subarray(Number(range[1]), Number(range[2]) + 1) });
+  });
   await page.addInitScript((now) => {
     Date.now = () => now;
   }, at * 1000);
@@ -113,7 +130,9 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
   const volume = page.getByRole("region", { name: "前一交易日同時間量比" });
   await expect(volume).toContainText("2.00 倍");
   await expect(volume).toContainText("累計至 11:00");
-  await expect(volume).toContainText("2026-11-03／2026-11-02");
+  await expect(volume).toContainText("本次交易日 2026-11-03，對照交易日 2026-11-02");
+  const daily = page.getByRole("region", { name: "異常量", exact: true }).locator("dd");
+  await expect(daily.getByText("日 K 資料日 2026-10-21")).toBeVisible();
 });
 
 test("missing extended coverage and missing intraday history explain the cause", async ({
@@ -410,4 +429,39 @@ test('closing a pending screenshot keeps a late 404 out of the next viewer', asy
   await goodViewer.getByRole('button', { name: '關閉', exact: true }).click();
   await expect(goodViewer).toHaveCount(0);
   await expect(card.getByText('有內容的新聞正文', { exact: true })).toBeVisible();
+});
+
+test('market tabs follow keyboard focus, change the active panel and leave one tab stop', async ({ page }) => {
+  await mockSite(page);
+  await page.goto('./?page=markets&market=tw');
+  const tabs = page.getByRole('tablist', { name: '市場' });
+  const active = tabs.getByRole('tab', { selected: true });
+
+  async function expectMarket(name: string, market: string) {
+    await expect(active).toHaveAccessibleName(name);
+    await expect(active).toBeFocused();
+    await expect(tabs.locator('[role="tab"][tabindex="0"]')).toHaveCount(1);
+    await expect(active).toHaveAttribute('tabindex', '0');
+    await expect(page.getByRole('tabpanel', { name })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`[?&]market=${market}(?:&|$)`));
+  }
+
+  await active.focus();
+  await page.keyboard.press('ArrowRight');
+  await expectMarket('日本', 'jp');
+  await page.keyboard.press('ArrowLeft');
+  await expectMarket('台灣', 'tw');
+  await page.keyboard.press('ArrowLeft');
+  await expectMarket('美國', 'us');
+  await page.keyboard.press('ArrowRight');
+  await expectMarket('台灣', 'tw');
+  await page.keyboard.press('End');
+  await expectMarket('美國', 'us');
+  await page.keyboard.press('Home');
+  await expectMarket('台灣', 'tw');
+  await page.keyboard.press('Tab');
+  await expect(tabs.locator(':focus')).toHaveCount(0);
+  await tabs.getByRole('tab', { name: '韓國' }).click();
+  await expect(page.getByRole('tabpanel', { name: '韓國' })).toBeVisible();
+  await expect(page).toHaveURL(/market=kr/);
 });

@@ -5,7 +5,6 @@ import io
 import json
 import os
 import random
-import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -15,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_breakouts as bo  # noqa: E402
 

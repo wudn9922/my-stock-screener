@@ -1,3 +1,4 @@
+import { indexCandleDay } from '../market-data/indexCandleDay';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { quoteStatus } from '../market-data/quoteStatus';
 import {
@@ -387,13 +388,15 @@ export class ChartEngine {
   private renderSource(result: BarResult, market: MarketProfile) {
     const state = result.dataState ?? (result.delayed ? 'delayed' : 'simulated');
     const stateText = state === 'simulated' ? '模擬' : state === 'live' ? '即時' : '延遲';
-    const cacheText = { fresh: '最新', cached: '快取', stale: '舊資料' }[result.cacheStatus ?? 'fresh'];
+    const cacheText = { fresh: '最新', cached: '快取', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
     const basisText = { 'split-adjusted': '分割已調整', unadjusted: '未調整', unknown: '調整方式未知' }[result.priceBasis ?? 'unknown'];
     const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false });
     const asset = worldAssetFor(this.symbol);
+    const lastTime = result.bars.at(-1)!.time;
+    const lastCandle = asset ? new Date(lastTime * 1000).toISOString().slice(0, 10) : time(lastTime);
     const sessionText = asset ? asset.calendar === 'continuous-utc' ? '全天交易 UTC 日線' : '來源日 K（日曆標籤）' : result.session === 'regular' ? '一般交易時段' : '含盤前盤後';
     const status = asset ? stateText : quoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state }, result.asOf ? result.asOf * 1000 : undefined);
-    this.sourceLabel.textContent = `${asset ? '' : `${status} · `}${result.source} · ${asset?.unit ?? market.currency} · ${sessionText} · ${stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · 最後 K 棒 ${time(result.bars.at(-1)!.time)}`;
+    this.sourceLabel.textContent = `${asset ? '' : `${status} · `}${result.source} · ${asset?.unit ?? market.currency} · ${sessionText} · ${stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · 最後 K 棒 ${lastCandle}`;
     if (result.sessionCloseObservations?.length) this.sourceLabel.textContent += ` · ${result.sessionCloseObservations.length} 筆收盤競價觀測點（瞬時樣本）`;
     this.sourceLabel.title = this.sourceLabel.textContent;
   }
@@ -720,7 +723,8 @@ export class ChartEngine {
       previous = index > 0 ? this.bars[index - 1].close : b.open,
       change = b.close - previous;
     const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
-    this.header.textContent = `O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
+    const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time);
+    this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
   }

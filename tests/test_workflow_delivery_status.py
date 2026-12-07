@@ -1,11 +1,14 @@
 """Synthetic run/attempt metadata only. No GitHub, Discord, LINE, or external schedule."""
+from http.client import IncompleteRead
 from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import yaml
-from unittest import TestCase
 
-from scripts import scheduled_workflow_guard as guard, workflow_delivery_status as monitor
+from scripts import scheduled_workflow_guard as guard
+from scripts import workflow_delivery_status as monitor
 
 
 def stamp(value):
@@ -74,6 +77,32 @@ class DeliveryStatus(TestCase):
         after = monitor.observe(api_for(runs, {(1, 1): [earlier_receipt], (2, 1): [later_receipt]}),
                                 "research-data.yml", stamp("2026-12-04T16:00:00Z"))
         self.assertEqual((after["status"], after["missingSlots"], after["lastReceiptSlot"]), ("ok", [], late))
+
+    def test_research_btc_native_slot_does_not_page_for_external_delivery(self):
+        filename = "research-data.yml"
+        checked = stamp("2026-11-30T14:00:00Z")  # Monday after both market slots' deadlines.
+        native_btc = stamp("2026-11-30T05:23:00Z")
+        taiwan = stamp("2026-11-30T11:23:00Z")
+        us = stamp("2026-11-28T05:23:00Z")  # Saturday, the latest ordinary US delivery.
+        self.assertEqual(guard.clock_for(filename).containing_slot(native_btc), native_btc)
+        self.assertEqual(set(monitor.matured_slots(filename, checked)), {taiwan, us})
+        observed = monitor.observe(api_for(), filename, checked)
+        self.assertEqual(observed["missingSlots"], [us.isoformat(), taiwan.isoformat()])
+
+    def test_invalid_slot_or_interrupted_http_is_unknown_without_losing_last_receipt(self):
+        now = stamp("2026-12-04T16:00:00Z")
+        previous = {"lastReceiptSlot": "2026-12-04T11:23:00+00:00"}
+        def truncated(_):
+            raise IncompleteRead(b"fixture content must not appear")
+        with patch.dict(guard.SCHEDULES, {"research-data.yml": ("Research", ("0 11 * * MON",))}):
+            observed = monitor.observe(api_for(), "research-data.yml", now, previous)
+            self.assertEqual(observed, {"status": "unknown", "missingSlots": [],
+                                        "lastDispatchAt": None, **previous})
+        for name, expected in (("research-data.yml", "unknown"), ("market-calendar.yml", "not_expected")):
+            with self.subTest(name=name):
+                observed = monitor.observe(truncated, name, now, previous)
+                self.assertEqual(observed, {"status": expected, "missingSlots": [],
+                                            "lastDispatchAt": None, **previous})
 
     def test_ninety_minute_boundary_and_same_night_fundamentals_backup(self):
         backup = "2026-12-04T19:37:00+00:00"

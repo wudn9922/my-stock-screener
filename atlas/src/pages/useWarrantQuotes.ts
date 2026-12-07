@@ -1,9 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { inRegularSession } from '../market-data/LiveQuotes';
 import { getMarketProfile } from '../market-data/MarketProfile';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { loadWarrantQuotes, waitForWarrantRefresh, WARRANT_BATCH, type WarrantQuoteSample, type WarrantQuotes } from '../report/warrants';
 
+const EMPTY_BATCH_LIMIT = 2;
 const taiwan = getMarketProfile('^TWII');
 /**
  * Larger result sets are scanned once and then only on request: repeating a scan of hundreds of
@@ -19,6 +20,7 @@ const subscribeVisibility = (listener: () => void) => {
 type Scan = {
   key: string;
   loading: boolean;
+  paused: boolean;
   attempted: number;
   received: number;
   firstAsOf: number | null;
@@ -32,6 +34,7 @@ export function useWarrantQuotes(active: boolean, key: string) {
   const visible = useSyncExternalStore(subscribeVisibility, documentVisible, () => true);
   const [scan, setScan] = useState<Scan | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const continueScan = useRef<(() => void) | null>(null);
   const [now, setNow] = useState(Date.now);
   const signedIn = access.status === 'ready' || access.status === 'quota';
   const enabled = active && visible && signedIn && !!key;
@@ -54,11 +57,12 @@ export function useWarrantQuotes(active: boolean, key: string) {
 
     async function scanAll(): Promise<WarrantQuotes['session'] | null> {
       const snapshot: Scan = {
-        key, loading: true, attempted: 0, received: 0, firstAsOf: null, lastAsOf: null, session: null, samples: {},
+        key, loading: true, paused: false, attempted: 0, received: 0, firstAsOf: null, lastAsOf: null, session: null, samples: {},
       };
       const publish = () => {
         if (!signal.aborted) setScan({ ...snapshot, samples: { ...snapshot.samples } });
       };
+      let emptyBatches = 0;
       publish();
       while (snapshot.attempted < symbols.length && !signal.aborted) {
         const batch = symbols.slice(snapshot.attempted, snapshot.attempted + WARRANT_BATCH);
@@ -67,6 +71,7 @@ export function useWarrantQuotes(active: boolean, key: string) {
         signal.addEventListener('abort', abort, { once: true });
         const timeout = setTimeout(abort, 15_000);
         let resumeAt: number | undefined;
+        const receivedBefore = snapshot.received;
         try {
           const data = await loadWarrantQuotes(batch, request.signal);
           if (signal.aborted) return null;
@@ -97,6 +102,26 @@ export function useWarrantQuotes(active: boolean, key: string) {
         }
         snapshot.attempted += batch.length;
         snapshot.loading = snapshot.attempted < symbols.length;
+        emptyBatches = snapshot.received === receivedBefore ? emptyBatches + 1 : 0;
+        // Do not consume the rest of a large scan blindly when the source is
+        // unreachable. A genuine no_book/no_quote/stale response is a result,
+        // not an outage. Quota gates above always take precedence.
+        if (snapshot.loading && emptyBatches === EMPTY_BATCH_LIMIT) {
+          snapshot.paused = true;
+          publish();
+          await new Promise<void>(resolve => {
+            const resume = () => {
+              signal.removeEventListener('abort', resume);
+              continueScan.current = null;
+              resolve();
+            };
+            continueScan.current = resume;
+            signal.addEventListener('abort', resume, { once: true });
+          });
+          if (signal.aborted) return null;
+          snapshot.paused = false;
+          emptyBatches = 0;
+        }
         publish();
       }
       return snapshot.session;
@@ -123,5 +148,6 @@ export function useWarrantQuotes(active: boolean, key: string) {
     access, now, scan: enabled && scan?.key === key ? scan : null,
     autoRefresh: key.split(',').length <= WARRANT_AUTO_REFRESH_MAX,
     refresh: () => setAttempt(value => value + 1),
+    continueScan: () => continueScan.current?.(),
   };
 }

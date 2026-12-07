@@ -415,6 +415,15 @@ class WorkflowGuardTests(unittest.TestCase):
                 self.assertEqual(fields["skip"], "false")
                 self.assertEqual(fields["cron"], cron)
 
+    def test_research_weekend_slot_is_native_only_and_does_not_claim_weekday_receipts(self):
+        workflow = "research-data.yml"
+        now = stamp("2026-12-06T05:43:00Z")
+        native = guard.clock_for(workflow)
+        external = guard.clock_for(workflow, external=True)
+        self.assertEqual(native.containing_slot(now), stamp("2026-12-06T05:23:00Z"))
+        self.assertEqual(external.containing_slot(now), stamp("2026-12-05T05:23:00Z"))
+        self.assertEqual(guard.cron_for_slot(workflow, stamp("2026-12-07T05:23:00Z")), "23 5 * * 0,1")
+
     def test_later_intra_day_slots_do_not_suppress_a_delayed_earlier_slot(self):
         cases = {
             "conservative-pe-ai.yml": ("2026-12-04T03:17:00Z", "2026-12-04T15:43:00Z"),
