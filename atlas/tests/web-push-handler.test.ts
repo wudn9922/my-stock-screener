@@ -7,6 +7,7 @@ import * as policy from '../../supabase/functions/_shared/storageAccess';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff';
+import { sendDigestWeb } from '../../supabase/functions/user-settings/eventDigest';
 import * as webPush from '../../supabase/functions/user-settings/webPush';
 import { base64UrlDecode, base64UrlEncode } from '../../supabase/functions/user-settings/webPushCrypto';
 
@@ -92,6 +93,27 @@ const notify = (overrides: Row = {}) => ({
   action: 'push.notify', line_user_id: A, title: '🚨 2330.TW 台積電 向上突破 MA20', body: '現價 1,050.00｜量比 1.35', url: CHART, tag: '2330.TW:breakout_up:20', ...overrides,
 });
 const bearer = (key = SERVICE_KEY) => ({ authorization: `Bearer ${key}` });
+
+it('only classifies a Web Push failure as unknown after actually issuing a device POST', async () => {
+  const send = (offline: ReturnType<typeof fixture>) => sendDigestWeb(offline.deps, A, webPush.TEST_MESSAGE);
+  const early = fixture({ env: { WEB_PUSH_VAPID_PUBLIC_KEY: '' } });
+  expect(await send(early)).toBe('retryable');
+  expect(early.sent).toHaveLength(0);
+  const staleLease = fixture();
+  staleLease.devices.push({ id: 'synthetic', account: A, endpoint: subscription().endpoint, ...UA });
+  expect(await sendDigestWeb(staleLease.deps, A, webPush.TEST_MESSAGE, async () => { throw new Error('lease'); })).toBe('retryable');
+  expect(staleLease.sent).toHaveLength(0);
+  const rejected = fixture({ status: 500 });
+  rejected.devices.push({ id: 'test-device', account: A, endpoint: subscription().endpoint, ...UA });
+  expect(await send(rejected)).toBe('unknown');
+  expect(rejected.sent).toHaveLength(1);
+});
+
+it('rejects non-boolean event digest opt-in as HTTP 400 before any write', async () => {
+  const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }] });
+  const res = await offline.request({ action: 'push.eventDigest.save', idToken: 'line-token', enabled: 'true' });
+  expect(res).toMatchObject({ status: 400, body: { ok: false, code: 'event_preference' } });
+});
 
 describe('web push endpoint and payload validation', () => {
   it('accepts only https endpoints of the browsers push services', () => {

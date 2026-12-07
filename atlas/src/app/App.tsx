@@ -1,3 +1,4 @@
+import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
@@ -190,6 +191,8 @@ export interface ChartWorkspaceProps {
   /** 「K線｜價量｜研究」 view of the chart page; the tabs show these views only when onViewChange is provided. */
   view?: StockView;
   onViewChange?: (view: StockView) => void;
+  comparison?: ResearchComparison;
+  onComparisonChange?: (choice: ResearchComparison) => void;
   onShowPeChart?: () => void;
   /** Phone/tablet header back button: returns to the page the chart was opened from. */
   onBack?: () => void;
@@ -206,6 +209,8 @@ export function App({
   reportSymbols = [],
   view = 'chart',
   onViewChange,
+  comparison,
+  onComparisonChange,
   onShowPeChart,
   onManageLists,
   onBack,
@@ -309,7 +314,7 @@ export function App({
   const [symbolTimeframes, setSymbolTimeframes] = useState<{ key: string; values: readonly Timeframe[] } | null>(null);
   const market = getMarketProfile(symbol);
   const asset = worldAssetFor(symbol);
-  const isIndex = symbol.startsWith('^');
+  const isIndex = isIndexSymbol(symbol);
   const maReturnKey = `${symbol}:${tf}:${providerId}`;
   const [maReturnContexts, setMaReturnContexts] = useState<ReadonlySet<string>>(() => new Set());
   const showMaReturnControl = !isIndexSymbol(symbol) && !asset;
@@ -1271,7 +1276,10 @@ export function App({
   );
   const shareStock = async () => {
     // Only the canonical stock route: no list context, account or session identifiers.
-    const url = `${window.location.origin}${PUBLIC_BASE}${serializeRoute({ page: 'chart', symbol, tf })}`;
+    const url = `${window.location.origin}${PUBLIC_BASE}${serializeRoute({
+      page: 'chart', symbol, tf, ...(stockView !== 'chart' ? { view: stockView } : {}),
+      ...(stockView === 'research' ? { benchmark: comparison?.benchmark, sessions: comparison?.sessions } : {}),
+    })}`;
     const title = `${ticker}${companyName ? ` ${companyName}` : ''} · Atlas`;
     if (typeof navigator.share === 'function') {
       try {
@@ -1291,11 +1299,14 @@ export function App({
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
   const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote, headerQuoteReceivedAt) : null;
-  // The data-state word already leads the line, so it shows the short form (「更新於 12:20:31」, 「11/13 收盤」);
-  // the full status stays in the document for assistive tech.
+  // Keep the date-only label where no US extended session is shown, so the
+  // valuation stays on the same row. When New York quotes can sit beside it,
+  // make the Taipei timestamp explicit. Assistive tech gets the full status.
+  const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactLiveShort = compactLiveStatus
     ?.replace(/^(即時|延遲|模擬)報價 · /, '')
-    .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) \d{2}:\d{2}$/, '$1 收盤');
+    .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
+      showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const compactHeader = (
     <header className="ws-header ws-header-compact" inert={inertBackground} aria-hidden={inertBackground}>
       <div className="ws-title-row">
@@ -1425,7 +1436,7 @@ export function App({
               </span>
             )}
           </div>
-          {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
@@ -1471,7 +1482,7 @@ export function App({
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote, headerQuoteReceivedAt)}</small>}
         </div>
-        {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
         {!isIndex && providerId !== 'demo' && (
           <div className="ws-stock-statistics">
@@ -1578,7 +1589,7 @@ export function App({
       {stockViews && visitedViews.has('research') && (
         <section className="stock-view" aria-label="研究" hidden={stockView !== 'research'} inert={inertBackground} aria-hidden={inertBackground}>
           <div className="stock-view-card">
-            <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} /></Suspense>
+            <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} options={comparison} onChange={onComparisonChange} /></Suspense>
           </div>
           <div className="stock-view-card">
             <h2>{market.market === 'TW' ? '官方公告與處置' : 'SEC 重大事件'}</h2>

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_stock_digest as digest
 from artifact_outcomes import read_digest_outcome
 from research_store import MarketStore

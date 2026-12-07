@@ -1,13 +1,13 @@
+import sys
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import io
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json, WORKFLOWS
 from market_holds import archive_blocks
 

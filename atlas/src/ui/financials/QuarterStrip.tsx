@@ -1,6 +1,6 @@
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { formatDateTime } from '../format';
-import { provenanceText, quarterStrip, type FinancialsView } from './financialsView';
+import { periodSourceText, quarterStrip, type FinancialsView } from './financialsView';
 import { FinancialNote } from './FinancialNote';
 
 /**
@@ -11,6 +11,9 @@ import { FinancialNote } from './FinancialNote';
  */
 export function QuarterStrip({ history, quarterly }: { history: FinancialHistory; quarterly: FinancialsView }) {
   const strip = quarterStrip(quarterly, history.currency);
+  const series = history.quarterly;
+  const periodEnd = strip.index === null ? null
+    : (series.src[strip.index] === 'sec' && series.secEnd?.[strip.index]) || series.end[strip.index];
   const bank = history.quality.issues.includes('financial-sector-format');
   // A missing field in one quarter is not structural. Still count a usable margin
   // when it was derived from revenue and cost of revenue rather than a gross-profit row.
@@ -56,7 +59,7 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
       )}
       {strip.index !== null && (
         <FinancialNote className="fin-quarter-caption" label="當季資料來源"><p>
-          資料日 {history.checkedAt ? formatDateTime(history.checkedAt, false) : '—'} · {provenanceText(history, 'quarterly')}
+          期末日 {formatDateTime(periodEnd, false)} · 資料來源：{periodSourceText(series, strip.index)}
         </p></FinancialNote>
       )}
     </section>

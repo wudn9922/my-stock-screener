@@ -42,6 +42,7 @@ function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
     <section className="console-card" aria-label="品質檢查暫停項目">
       <h3>品質檢查暫停項目</h3>
       <p>這些數字只計入已觀測到的暫停項目，不代表整個市場停更。</p>
+      <p>訊號績效按市場與訊號版本檢查：有證據待查證的訊號不計入績效；占該組超過 10% 就保留舊績效。現役組樣本足夠時，扣除待查證與已知零量訊號後，原因不明的缺漏超過 5% 也會保留舊績效。</p>
       <ul className="data-status-list">
         {(Object.keys(heldLabels) as (keyof typeof heldLabels)[]).map(key => {
           const hold = holds?.[key];

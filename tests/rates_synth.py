@@ -15,7 +15,7 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 FIXTURE_DIR = os.path.join(ROOT, "tests", "fixtures", "rates")
 FIXTURE_NOTE = "synthetic test data (tests/rates_synth.py), not real market data"
