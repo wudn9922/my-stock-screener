@@ -144,17 +144,21 @@ test('US stock never shows chips and never requests the file', async ({ page }) 
   expect(requests).toEqual([]);
 });
 
-test('missing or garbled tw-chips.json does not break the page', async ({ page }) => {
-  const errors: string[] = [];
-  page.on('pageerror', (error) => errors.push(String(error)));
-  await mockChips(page, 'missing');
-  await page.goto('./?page=financials&symbol=2330.TW');
-  await expect(page.locator('.fin-chips-section .chip-empty')).toContainText('尚未產生');
-  await expect(page.locator('.fin-card').first()).toBeVisible();
-  await page.unroute('**/my-stock-screener/report/tw-chips.json');
-  await page.route('**/my-stock-screener/report/tw-chips.json', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>x</title>' }));
-  await page.goto('./?page=financials&symbol=2330.TW&p=q');
-  await expect(page.locator('.fin-chips-section .chip-empty')).toContainText('無法辨識');
-  await expect(page.locator('.fin-card').first()).toBeVisible();
-  expect(errors).toEqual([]);
-});
+// These are independent file failures, not a navigation scenario. A second
+// document load can cancel the first page's unrelated K-line provider reads
+// while WebKit is still intercepting them.
+for (const { mode, period, message } of [
+  { mode: 'missing', period: '', message: '尚未產生' },
+  { mode: 'garbled', period: '&p=q', message: '無法辨識' },
+] as const) {
+  test(`${mode} tw-chips.json does not break the page`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    const requests = await mockChips(page, mode);
+    await page.goto(`./?page=financials&symbol=2330.TW${period}`);
+    await expect(page.locator('.fin-chips-section .chip-empty')).toContainText(message);
+    await expect(page.locator('.fin-card').first()).toBeVisible();
+    expect(requests).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+}
