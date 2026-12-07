@@ -148,6 +148,15 @@ export function performanceRow(bars: readonly CloseBar[]): PerformanceRow {
   };
 }
 
+/** The price date belongs to its actual source, not the report build time or the archive
+ * used for longer returns. Daily bars carry their trading-session label as a UTC day. */
+export function worldIndexClose(report: { close: number | null; asOf: string | null }, perf: PerformanceRow | null, archiveDate?: string) {
+  if (!archiveDate && perf?.last != null && perf.asOf !== null) {
+    return { last: perf.last, stamp: '日 K ' + utcDate(perf.asOf).toISOString().slice(0, 10) };
+  }
+  return { last: report.close, stamp: report.close == null ? null : '日報 ' + (report.asOf || '日期不詳') };
+}
+
 export type SortKey = 'name' | 'last' | 'r1d' | 'r1w' | 'r1m' | 'ytd';
 
 /** Sorts rows by a numeric/text key; missing values always sort last regardless of direction. */
