@@ -24,6 +24,29 @@ async function setup(page: Page, data: ReturnType<typeof fixture>) {
   await page.route(`**/atlas/valuation/${data.valuation.market.toLowerCase()}.json`, route => route.fulfill({ json: data.valuation }));
 }
 
+test('a visible row distinguishes pending P/E from a confirmed missing value', async ({ page }) => {
+  const data = fixture('US');
+  await mockSite(page, { report: data.report });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/atlas/valuation/us.json', async route => {
+    await pending;
+    return route.fulfill({ json: data.valuation });
+  });
+  await page.goto(`./?page=screener&group=${data.group.key}`);
+  const available = page.locator('.screener-row', { hasText: 'PE0' }).locator('.row-pe');
+  const missing = page.locator('.screener-row', { hasText: 'PE4' }).locator('.row-pe');
+  try {
+    await expect(available).toHaveAttribute('title', '本益比載入中');
+    await expect(available.locator('.row-pe-none')).toHaveText('…');
+    await expect(available).toContainText('本益比載入中');
+  } finally {
+    release();
+  }
+  await expect(available.locator('.pe-value')).toHaveText('10.0');
+  await expect(missing).toHaveAttribute('title', '暫無 EPS 資料');
+  await expect(missing.locator('.row-pe-none')).toHaveText('—');
+});
 test('[VALUATION-BASIS] labels positive TTM beside an annual loss without changing P/E filtering', async ({ page }) => {
   await mockDeviceAccount(page);
   const data = fixture('US', 3);

@@ -4,13 +4,11 @@ Read-only classification of the US Q4 EPS rows that the acceptance step left blo
 Run: python -m unittest discover -s tests -p "test_classify_q4_eps_blocked.py" -v
 """
 import os
-import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import classify_q4_eps_blocked as classify  # noqa: E402
 

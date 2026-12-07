@@ -13,6 +13,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "financials")
 SYNTHETIC = "SYNTHETIC test data: made-up numbers in the shape of a Yahoo Finance response"
@@ -371,7 +372,6 @@ def load(name):
 
 def samples():
     """build_financials.py output for the frontend fixtures, from the synthetic payloads above."""
-    sys.path.insert(0, os.path.join(ROOT, "atlas", "scripts"))
     import build_financials as fin
 
     first, _ = fin.update_document(None, load("yahoo_us_prev.json"), "AAPL", datetime(2025, 8, 1, tzinfo=timezone.utc))

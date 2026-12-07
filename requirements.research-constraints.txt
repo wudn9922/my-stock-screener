@@ -1,0 +1,6 @@
+# Bounds shared by the research install profiles; -c constrains but never installs.
+pandas>=2,<4
+requests>=2,<3
+openpyxl>=3.1,<4
+xlrd>=2,<3
+lxml>=6,<7

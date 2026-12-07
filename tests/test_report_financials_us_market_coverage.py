@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "atlas" / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import report_financials_us_market_coverage as market_report  # noqa: E402
 

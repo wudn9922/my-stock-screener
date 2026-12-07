@@ -1,14 +1,13 @@
 """Offline tests for the provided OLS formula, MOF inputs and effective-date JP spreads."""
 import json
 import math
-import sys
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_bond_research as br
 
 MOF = '国債金利情報\n基準日,1年,10年,20年\nR8.10.27,1.0,2.830,3.0\nR8.10.28,1.0,2.867,3.0\n,,,,\n注意\n'
