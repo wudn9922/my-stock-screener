@@ -16,7 +16,8 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
 }) {
   const showRatio = ratio?.status === 'ok' && !ratio.stale;
   const showMissing = indexVolumeMissing && indexVolume?.status === 'unavailable';
-  if (!showRatio && !showMissing) return null;
+  const showUnverified = ratio?.status === 'unavailable' && ratio.volumeUnverified;
+  if (!showRatio && !showMissing && !showUnverified) return null;
   // The Taiwan MIS index rows are a different source/unit, not an explanation
   // for absent volume on a foreign index.
   const taiwanMisIndex = ['^TWII', '^TWOII'].includes(symbol.toUpperCase());
@@ -30,6 +31,9 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
         '只用已完成的正常交易時段 5 分 K；資料不足時不顯示。'}>
       <span className="indicator-name">量比(同時間)</span>
       <span className="indicator-value">{ratio.ratio.toFixed(2)}×</span>
+    </div>}
+    {showUnverified && <div className="volume-readout-chip muted" data-testid="same-time-volume-unverified" title={ratio.reason}>
+      <span className="indicator-name">分時成交量待查，暫不計算量比</span>
     </div>}
     {showMissing && <div className="volume-readout-chip muted" data-testid="index-volume-missing"
       title={`${indexVolume.reason}。${missingDetail}`}>

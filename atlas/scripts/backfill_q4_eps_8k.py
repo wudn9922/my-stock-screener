@@ -520,7 +520,20 @@ def table_eps(table, target, end, annual=None, s2=True, preceding=()):
     basic_row = _pick(rows, lambda label: is_eps(label, "basic"))
     basic = basic_row[j] if basic_row is not None and len(basic_row) == len(net_row) else None
     per_share_rows = [[label, values] for label, values in rows if "per share" in label or "earnings per" in label]
-    return {"epsDiluted": eps, "epsBasic": basic, "dilutedShares": diluted_shares, "scale": scale,
+    # Preserve the exact date only when the matched net-income column itself is
+    # unambiguously an interim period. Never guess it from a filename or a neighbouring column.
+    extra = {}
+    columns = _period_columns(table)
+    if columns and len(columns) == len(net_row):
+        header = normalize_header(columns[j])
+        dates = MONTH_MENTION.findall(header)
+        if VARIANT_QUARTER.search(header) and not YEAR_WORDING.search(header) and len(dates) == 1 and dates[0][2]:
+            month, day, year = dates[0]
+            try:
+                extra["reportedEnd"] = date(int(year), MONTH_NUMBER[month.lower()[:3]], int(day)).isoformat()
+            except ValueError:
+                pass
+    return {**extra, "epsDiluted": eps, "epsBasic": basic, "dilutedShares": diluted_shares, "scale": scale,
             "net": net, "netLabel": net_label, "epsLabel": eps_label, "perShareRows": per_share_rows[:8]}, None
 
 
@@ -791,6 +804,8 @@ class Sec:
                 self.sleep(wait)
         req = request.Request(url, headers={"User-Agent": self.user_agent, "Accept-Encoding": "identity"})
         for attempt in range(RETRIES):
+            if self.budget is not None and self.requests >= self.budget:
+                raise OutOfBudget(url)
             self.requests += 1
             self._last = self.clock()
             try:
@@ -817,7 +832,7 @@ class Sec:
         return None if body is None else body.decode("utf-8", "replace")
 
 
-def filing_rows(sec, cik):
+def filing_rows(sec, cik, *, windows=()):
     """Every filing of a CIK (recent block plus the older submission pages), newest first."""
     main = sec.get_json(SUBMISSIONS_URL.format(cik=int(cik)))
     if not main:
@@ -825,6 +840,12 @@ def filing_rows(sec, cik):
     filings = main.get("filings") or {}
     blocks = [filings.get("recent") or {}]
     for page in filings.get("files") or []:
+        # Targeted fill only needs the requested filing window and the following
+        # year's confirmation window. Missing shard bounds still use the old safe lookup.
+        start, stop = page.get("filingFrom"), page.get("filingTo")
+        if windows and isinstance(start, str) and isinstance(stop, str) and start <= stop:
+            if not any(start <= high and low <= stop for low, high in windows):
+                continue
         block = sec.get_json("https://data.sec.gov/submissions/" + page["name"])
         if block:
             blocks.append(block)
@@ -859,13 +880,13 @@ def is_release_exhibit(item):
         kind.startswith("EX-99") or re.search(r"(ex|exhibit)[-_ ]?99", name, re.I) is not None)
 
 
-def index_exhibits(page):
+def index_exhibits(page, kind_pattern=r"EX-99(\.\d+)?"):
     """EX-99 document names from the Type column of a filing's index page (the file names do not say it)."""
     names = []
     for table in tables_of(page or ""):
         for row in table:
             cells = [cell.strip() for cell in row]
-            kind = any(re.fullmatch(r"EX-99(\.\d+)?", cell, re.I) for cell in cells)
+            kind = any(re.fullmatch(kind_pattern, cell, re.I) for cell in cells)
             name = next((cell for cell in cells if re.fullmatch(r"[\w.-]+\.html?", cell, re.I)), None)
             if kind and name and name not in names:
                 names.append(name)
@@ -880,6 +901,9 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None):
         return None, "filing index not available"
     items = (index.get("directory") or {}).get("item") or []
     page = sec.get_text(base + accession + "-index.html") or sec.get_text(base + accession + "-index.htm")
+    confirmed_ex99_1 = set(index_exhibits(page, r"EX-99\.1")) | {
+        item.get("name") for item in items if (item.get("type") or "").upper() == "EX-99.1"
+    }
     by_name = [item["name"] for item in items if is_release_exhibit(item)]
     exhibits = list(dict.fromkeys(index_exhibits(page) + by_name))[:MAX_EXHIBITS]
     # when no EX-99 table shows the quarter, the release may sit in another document of the same filing
@@ -903,7 +927,7 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None):
         for table in tables_of(text):
             result, why = table_eps(table, target, end, annual=annual, preceding=tuple(reversed(recent)))
             if result is not None:
-                found.append(dict(result, accession=accession, url=url))
+                found.append(dict(result, accession=accession, url=url, confirmedEx991=name in confirmed_ex99_1))
             elif why:
                 reason = why
             elif debug is not None and period_named(table, end):
@@ -1735,19 +1759,26 @@ def q4_periods(doc):
             for i, end in enumerate(ends) if i < len(fq) and fq[i] == 4 and at("netIncome", i)]
 
 
-def process_ticker(sec, key, cik, doc, mode, rows):
+def process_ticker(sec, key, cik, doc, mode, rows, *, only_end=None, only_accession=None):
     """Appends one row per period to rows; True when every period of the ticker was looked at."""
-    periods = q4_periods(doc)
+    periods = [p for p in q4_periods(doc) if only_end is None or p["end"] == only_end]
     if mode == "backtest":
         periods = [p for p in periods if p["eps"] is not None]
     else:
         periods = [p for p in periods if p["eps"] is None]
     if not periods:
         return True
-    filings = filing_rows(sec, cik)
+    if only_end:
+        ref = date.fromisoformat(only_end)
+        windows = [tuple((ref + timedelta(days=offset + d)).isoformat() for d in FILING_DAYS)
+                   for offset in (0, 365)]
+        filings = filing_rows(sec, cik, windows=windows)
+    else:
+        filings = filing_rows(sec, cik)
+    primary = [f for f in filings if only_accession is None or f["accessionNumber"] == only_accession]
     for p in periods:
         debug = []
-        result, reason = find_quarter(sec, cik, filings, p["end"], p["target"], debug,
+        result, reason = find_quarter(sec, cik, primary, p["end"], p["target"], debug,
                                       annual=annual_net_income(doc, p["index"]))
         if result is not None:
             factor = split_factor(doc, result["filingDate"])

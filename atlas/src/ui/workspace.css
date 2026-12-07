@@ -213,6 +213,7 @@
   flex-wrap: nowrap;
   scrollbar-width: none;
 }
+.tw-candle-coverage { flex: none; white-space: nowrap; }
 .indicator-chips::-webkit-scrollbar {
   display: none;
 }
@@ -2268,6 +2269,10 @@
     color: var(--text-2);
     font-family: var(--font-ui);
   }
+  /* The delayed source timestamp already follows the delayed-quote badge. Keep the quote
+     time, Taipei zone and both valuation figures together without consuming a chart row. */
+  .ws-header-compact .ws-delayed-stamp .ws-meta-item::after,
+  .ws-header-compact .ws-delayed-stamp .ws-valuation div:not(:last-child)::after { margin-inline: 2px; }
   .ws-header-compact .ws-price-meta .demo-badge {
     margin: 0;
     padding: 0;
@@ -2404,6 +2409,16 @@
   .chart-overlay .indicator-chips { flex: 0 1 auto; max-width: 55%; height: 24px; gap: 8px; }
   .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
   .chart-overlay .manage-indicators { display: none; }
+
+  /* On a narrow index chart the candle date must not push C and the move behind an ellipsis. */
+  .chart-overlay[data-index-day] {
+    display: grid; grid-template: 'ohlc' auto 'indicators' 24px / minmax(0, 1fr);
+    height: auto; flex-basis: auto; row-gap: 0;
+  }
+  .chart-overlay[data-index-day] .ohlc-header {
+    white-space: normal; line-height: 15px; padding-block: 2px;
+  }
+  .chart-overlay[data-index-day] .indicator-chips { width: 100%; max-width: none; }
 
   /* Keep day/week/month outside the intraday scroller; tablets also expose full screen directly. */
   .app-shell > .chart-toolbar { order: 2; }
