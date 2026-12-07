@@ -164,3 +164,35 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
     await expect(header).toContainText(`O ${bar.open.toFixed(2)}`);
   }
 });
+
+test('[foreign-flow] a reconnect before the failed request settles is not lost or duplicated', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const symbol = '1240.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const [offset, length] = index.storage.markets.TWO.records[symbol];
+  const shard = researchFixtureBody('institutions/TWO.json');
+  let requests = 0;
+  let abortFirst: (() => Promise<void>) | undefined;
+  await page.route('**/research/institutions.json', route => {
+    if (++requests === 1) {
+      abortFirst = () => route.abort('internetdisconnected');
+      return;
+    }
+    return route.fulfill({ json: index });
+  });
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body: shard.subarray(offset, offset + length),
+  }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect.poll(() => !!abortFirst).toBe(true);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(requests).toBe(1); // Never replace a live request solely because connectivity returned.
+  await abortFirst!();
+  await expect(flow).toContainText('目前 K 線區間無資料');
+  expect(requests).toBe(2);
+});
