@@ -289,6 +289,7 @@ jobs:
           python -m unittest discover -s tests -p test_research.py -v
           python -m unittest discover -s tests -p test_research_candles.py -v
           python -m unittest discover -s tests -p test_research_crypto.py -v
+          python -m unittest discover -s tests -p test_research_btc_weekend.py -v
           python -m unittest discover -s tests -p test_research_operations.py -v
           python -m unittest discover -s tests -p test_tw_chips.py -v
           python -m unittest discover -s tests -p 'test_atlas_watchlists.py' -v
