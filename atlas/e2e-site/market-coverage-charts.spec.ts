@@ -34,7 +34,8 @@ test('world index archive restores guest period returns without replacing the da
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
   await expect(n225).toContainText('封存至 2026-12-02');
-  await expect(n225.locator('td')).toHaveText(['112.00', '+2.65%', '0.00%', '+5.77%', '+10.00%', /./]);
+  await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
+  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, '+2.65%', '0.00%', '+5.77%', '+10.00%', /./]);
   await expect(page.getByRole('row', { name: /英國富時100/ })).toContainText('暫無資料');
   const legend = page.getByRole('list', { name: '圖例（點選顯示或隱藏）' });
   const n225Toggle = legend.getByRole('button', { name: '日經225', exact: true });
