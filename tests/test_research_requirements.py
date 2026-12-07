@@ -3,6 +3,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -15,11 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/research-data.yml"
 BOUNDS = "requirements.research-constraints.txt"
 INSTALL_JOBS = {
-    "institutional": "http",
-    "refresh": "collect",
-    "recollect": "collect",
-    "publish": "pandas",
-    "publish-recollection": "pandas",
+    "institutional": ["http"],
+    "refresh": ["pandas", "collect"],
+    "recollect": ["pandas", "collect"],
+    "publish": ["pandas"],
+    "publish-recollection": ["pandas"],
 }
 DIRECT = {
     "http": ["pandas", "requests"],
@@ -34,21 +35,50 @@ class ResearchRequirementsTests(unittest.TestCase):
         installs = {}
         for job, definition in workflow["jobs"].items():
             for step in definition.get("steps", []):
+                profiles = []
                 for line in step.get("run", "").splitlines():
                     if not re.search(r"\bpip(?:3(?:\.[0-9]+)?)?\s+install\b", line):
                         continue
                     args = shlex.split(line)
                     self.assertEqual(args[:5], ["python", "-m", "pip", "install", "-r"])
                     self.assertEqual(len(args), 6)
+                    profiles.append(args[-1])
+                if profiles:
                     self.assertNotIn(job, installs, f"Multiple install steps for {job}")
-                    installs[job] = args[-1]
-        self.assertEqual(installs, {job: f"requirements.research-{profile}.txt"
-                                    for job, profile in INSTALL_JOBS.items()})
+                    installs[job] = profiles
+        self.assertEqual(installs, {
+            job: [f"requirements.research-{profile}.txt" for profile in profiles]
+            for job, profiles in INSTALL_JOBS.items()
+        })
         for profile, packages in DIRECT.items():
             filename = f"requirements.research-{profile}.txt"
             lines = (ROOT / filename).read_text(encoding="utf-8").splitlines()
             entries = [line for line in lines if line and not line.startswith("#")]
             self.assertEqual(entries, [f"-c {BOUNDS}", *packages])
+
+    def test_btc_only_uses_pandas_profile_in_both_collection_paths(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        conditions = {
+            "refresh": "${{ matrix.module == 'btc' }}",
+            "recollect": """${{ needs.plan.outputs.modules == '["btc"]' }}""",
+        }
+        for job, condition in conditions.items():
+            steps = [step for step in workflow["jobs"][job]["steps"]
+                     if "BTC_ONLY" in step.get("env", {})]
+            self.assertEqual(len(steps), 1, job)
+            self.assertEqual(steps[0]["env"]["BTC_ONLY"], condition)
+            for flag, expected in [("true", "pandas"), ("false", "collect")]:
+                with self.subTest(job=job, btc_only=flag):
+                    stub = 'python() { printf "%s\\n" "$*"; }\n'
+                    execution = subprocess.run(
+                        ["bash", "-eu", "-c", stub + steps[0]["run"]],
+                        env={"BTC_ONLY": flag},
+                        capture_output=True, text=True, check=True,
+                    )
+                    self.assertEqual(
+                        execution.stdout.strip(),
+                        f"-m pip install -r requirements.research-{expected}.txt",
+                    )
 
     def test_every_selected_package_has_an_explicit_nonempty_version_range(self):
         expected = {package for packages in DIRECT.values() for package in packages}
