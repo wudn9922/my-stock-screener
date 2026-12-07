@@ -109,6 +109,18 @@ class _Table(list):
     """
     spans = None
     rowspan = False
+    share_units = None
+
+
+UNIT_FACTOR = {"thousands": 1e3, "millions": 1e6, "billions": 1e9}
+# A release can state a different share scale next to the table, while rendering only “Diluted”
+# below its share-count heading. Interpret this explicit caption, never infer a scale from the EPS.
+SHARE_UNIT_CAPTION = re.compile(
+    r"\(in (thousands|millions|billions), except (?:the )?number of shares, which are "
+    r"reflected in (thousands|millions|billions), and per-share amounts\)\s*$",
+    re.I,
+)
+SHARES_USED_HEADING = re.compile(r"^shares used in computing earnings per share:?$", re.I)
 
 
 def _attr_count(attrs, name):
@@ -125,10 +137,14 @@ class _TableParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.tables, self._table, self._row, self._cell = [], None, None, None
         self._spans, self._row_spans, self._span, self._rowspan = None, None, 1, False
+        self._before_table, self._share_units = "", None
 
     def handle_starttag(self, tag, attrs):
         if tag == "table":
             self._table, self._spans, self._rowspan = [], [], False
+            caption = SHARE_UNIT_CAPTION.search(" ".join(self._before_table.split()))
+            self._share_units = tuple(UNIT_FACTOR[v.lower()] for v in caption.groups()) if caption else None
+            self._before_table = ""
         elif tag == "tr" and self._table is not None:
             self._row, self._row_spans = [], []
         elif tag in ("td", "th") and self._row is not None:
@@ -148,12 +164,15 @@ class _TableParser(HTMLParser):
         elif tag == "table" and self._table is not None:
             table = _Table(self._table)
             table.spans, table.rowspan = self._spans, self._rowspan
+            table.share_units = self._share_units
             self.tables.append(table)
             self._table = self._spans = None
 
     def handle_data(self, data):
         if self._cell is not None:
             self._cell.append(data)
+        elif self._table is None:
+            self._before_table = (self._before_table + " " + data)[-512:]
 
 
 def tables_of(text):
@@ -459,6 +478,23 @@ def _look_back(hit, end, preceding, annual, target):
     return True, None
 
 
+def _explicit_diluted_shares(table):
+    """Read a bare diluted share count only under a specific shares heading, not an EPS heading."""
+    heading_left = 0
+    for cells in table:
+        label, values = row_of(cells)
+        if not label:
+            continue
+        if SHARES_USED_HEADING.fullmatch(label) and all(value is None for value in values):
+            heading_left = 2
+            continue
+        if heading_left:
+            heading_left -= 1
+            if re.fullmatch(r"diluted[\s:]*", label, re.I):
+                return values
+    return None
+
+
 def table_eps(table, target, end, annual=None, s2=True, preceding=()):
     """
     One table → (result dict, None), (None, reason) when it is the quarter but fails a check, or (None, None)
@@ -485,12 +521,20 @@ def table_eps(table, target, end, annual=None, s2=True, preceding=()):
                 hits.append((j, scale, values, raw_label.lower()))
     if not hits:
         return None, None
-    if not period_named(table, end):                                  # S2b L1: read through the look-back only
+    if not period_named(table, end):
         if not s2 or len({(j, scale) for j, scale, _, _ in hits}) != 1:
             return None, None
-        ok, reason = _look_back(hits[0], end, preceding, annual, target)
-        if not ok:
-            return None, reason
+        j, _, values, _ = hits[0]
+        columns = _period_columns(table)
+        # SEC display markup may join text nodes as "September 26,2026". Allow
+        # the existing punctuation normalization only in the same quarter column.
+        raw_header = columns[j] if columns and len(columns) == len(values) else ""
+        header = re.sub(r"(?<=\d),(?=(?:19|20)\d{2}\b)", ", ", raw_header)
+        if not (header != raw_header and shows_period(header, end)
+                and QUARTER_WORDING.search(header) and not YEAR_WORDING.search(header)):
+            ok, reason = _look_back(hits[0], end, preceding, annual, target)
+            if not ok:
+                return None, reason
     if len({(j, scale) for j, scale, _, _ in hits}) != 1:
         return None, "net income matches more than one column or unit"
     j, scale, net_row, net_label = hits[0]
@@ -509,14 +553,25 @@ def table_eps(table, target, end, annual=None, s2=True, preceding=()):
     if (eps > 0) != (net > 0):
         return None, "EPS sign differs from net income"
     shares_row = _pick(rows, is_diluted_shares)
+    units = getattr(table, "share_units", None)
+    if units is not None:
+        income_unit, share_unit = units
+        if scale != income_unit:
+            return None, "net income does not match the explicit table unit"
+        if shares_row is None:
+            shares_row = _explicit_diluted_shares(table)
+        if shares_row is None or len(shares_row) != len(net_row) or shares_row[j] is None:
+            return None, "cannot align diluted shares with the net-income column"
+    else:
+        share_unit = scale
     diluted_shares = None
-    if shares_row is not None and len(shares_row) == len(net_row) and shares_row[j]:
+    if shares_row is not None and len(shares_row) == len(net_row) and (units is not None or shares_row[j]):
         if shares_row[j] <= 0:
             return None, "shares are not positive"
-        implied = net_row[j] / shares_row[j]          # both in the table's own unit, so the scale cancels
+        diluted_shares = shares_row[j] * share_unit
+        implied = net / diluted_shares
         if abs(implied - eps) > max(SHARES_TOLERANCE * abs(eps), EPS_FLOOR):
             return None, "net income divided by shares differs from EPS"
-        diluted_shares = shares_row[j] * scale
     basic_row = _pick(rows, lambda label: is_eps(label, "basic"))
     basic = basic_row[j] if basic_row is not None and len(basic_row) == len(net_row) else None
     per_share_rows = [[label, values] for label, values in rows if "per share" in label or "earnings per" in label]
@@ -893,7 +948,7 @@ def index_exhibits(page, kind_pattern=r"EX-99(\.\d+)?"):
     return names
 
 
-def from_filing(sec, cik, filing, target, end, debug=None, annual=None):
+def from_filing(sec, cik, filing, target, end, debug=None, annual=None, *, exact_ex991=False):
     accession = filing["accessionNumber"]
     base = ARCHIVE_URL.format(cik=int(cik), folder=accession.replace("-", ""))
     index = sec.get_json(base + "index.json")
@@ -905,17 +960,25 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None):
         item.get("name") for item in items if (item.get("type") or "").upper() == "EX-99.1"
     }
     by_name = [item["name"] for item in items if is_release_exhibit(item)]
-    exhibits = list(dict.fromkeys(index_exhibits(page) + by_name))[:MAX_EXHIBITS]
-    # when no EX-99 table shows the quarter, the release may sit in another document of the same filing
-    extra = [item["name"] for item in items if (item.get("name") or "").lower().endswith((".htm", ".html"))
-             and item["name"] not in exhibits][:EXTRA_DOCS]
+    exhibits = list(dict.fromkeys(index_exhibits(page) + by_name))
+    if exact_ex991:
+        exhibits = [name for name in exhibits if name in confirmed_ex99_1][:MAX_EXHIBITS]
+        if not exhibits:
+            return None, "filing index does not identify an EX-99.1 exhibit"
+        extra = []
+    else:
+        exhibits = exhibits[:MAX_EXHIBITS]
+        # Historical research can also inspect other documents; a controlled fill cannot.
+        extra = [item["name"] for item in items if (item.get("name") or "").lower().endswith((".htm", ".html"))
+                 and item["name"] not in exhibits][:EXTRA_DOCS]
     if not exhibits and not extra:
         if debug is not None:
             debug.append({"index_items": [item.get("name") for item in items][:12]})
         return None, "no EX-99 exhibit in the filing"
     found, shown = [], []
     orphans = {"net_tables_without_period": 0, "period_in_previous_table": 0, "sample": []}
-    reason = "no table shows this quarter's net income"
+    reason = GENERIC_REASON
+    downloaded, table_count = False, 0
     for position, name in enumerate(exhibits + extra):
         if position >= len(exhibits) and found:
             break
@@ -923,8 +986,11 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None):
         text = sec.get_text(url)
         if text is None:
             continue
+        downloaded = True
+        tables = tables_of(text)
+        table_count += len(tables)
         previous, recent = None, []         # recent: up to 3 non-empty tables before this one, in document order
-        for table in tables_of(text):
+        for table in tables:
             result, why = table_eps(table, target, end, annual=annual, preceding=tuple(reversed(recent)))
             if result is not None:
                 found.append(dict(result, accession=accession, url=url, confirmedEx991=name in confirmed_ex99_1))
@@ -945,6 +1011,12 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None):
             if table_is_nonempty(table):
                 recent = (recent + [table])[-3:]
     if not found:
+        if exact_ex991:
+            if not downloaded:
+                return None, "indexed EX-99.1 exhibit not available"
+            if not table_count:
+                return None, "downloaded EX-99.1 has no readable tables"
+            return None, reason
         if debug is not None:
             debug.append({"target": target, "period_net_rows": shown[:4], "orphans": orphans})
             text = sec.get_text(base + (exhibits + extra)[0]) or ""
@@ -955,7 +1027,7 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None):
     return found[0], None
 
 
-def find_quarter(sec, cik, filings, end, target, debug=None, annual=None):
+def find_quarter(sec, cik, filings, end, target, debug=None, annual=None, *, exact_ex991=False):
     """
     The first candidate filing that gives this quarter → (result, None), else (None, reason). The reason is the first
     specific reason across the filings; the generic one only when no filing has a specific reason (S2a-2 (f)).
@@ -963,7 +1035,8 @@ def find_quarter(sec, cik, filings, end, target, debug=None, annual=None):
     """
     specific = generic = None
     for filing in candidate_filings(filings, date.fromisoformat(end))[:MAX_FILINGS]:
-        result, why = from_filing(sec, cik, filing, target, end, debug, annual)
+        result, why = from_filing(sec, cik, filing, target, end, debug, annual,
+                                  **({"exact_ex991": True} if exact_ex991 else {}))
         if result is not None:
             return dict(result, end=end, filingDate=filing["filingDate"]), None
         if why and why != GENERIC_REASON:
@@ -1779,7 +1852,8 @@ def process_ticker(sec, key, cik, doc, mode, rows, *, only_end=None, only_access
     for p in periods:
         debug = []
         result, reason = find_quarter(sec, cik, primary, p["end"], p["target"], debug,
-                                      annual=annual_net_income(doc, p["index"]))
+                                      annual=annual_net_income(doc, p["index"]),
+                                      **({"exact_ex991": True} if only_accession else {}))
         if result is not None:
             factor = split_factor(doc, result["filingDate"])
             if factor != 1:
