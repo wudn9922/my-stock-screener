@@ -220,3 +220,24 @@ it("explains a held volume instead of presenting 0 shares or a huge multiple in 
   expect(text).toContain("分時成交量待查，暫不計算量比");
   expect(text).not.toContain("0 股");
 });
+
+it("a confirmed discrepancy in the covered prefix cannot reject a newer or forming bucket", async () => {
+  const raw = chart(
+    [8_000_000, 20, 30],
+    time("12:10"),
+    300,
+    7_401_000,
+    time("12:18"),
+  );
+  const out = await reconcileTwFiveMinuteVolume(
+    raw,
+    name,
+    time("12:25"),
+    async () => null,
+  );
+  expect(
+    normalizeYahooResponse(out, time("12:25"), "5m", name).bars.map((b) =>
+      b.volumeUnknown ? null : b.volume,
+    ),
+  ).toEqual([null, 20, 30]);
+});

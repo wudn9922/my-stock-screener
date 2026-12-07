@@ -187,7 +187,10 @@ export async function reconcileTwFiveMinuteVolume(
     let restored = 0,
       unknown = 0;
     for (const [i, t] of five.times.entries()) {
-      if (!within(t)) continue;
+      // A stale/in-progress quote cannot condemn a later bucket (or the closing auction).
+      // Only the completed prefix actually compared with the time-stamped total is in dispute.
+      if (!within(t) || (t - start) % 300 || t + 300 > Math.min(stamp, end))
+        continue;
       output.q.volume[i] = null;
       const bucket = Array.from({ length: 5 }, (_, j) =>
         minuteRows.get(t + 60 * j),
