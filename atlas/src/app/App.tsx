@@ -1318,7 +1318,7 @@ export function App({
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
   const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactLiveShort = compactLiveStatus
-    ?.replace(/^已收盤 · 延遲來源最後報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, '延遲 $1 $2 台北')
+    ?.replace(/^已收盤 · 延遲來源最後報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
     .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
@@ -1422,12 +1422,12 @@ export function App({
             </span>
             <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{asset?.unit ?? market.currency}</small>
           </div>
-          <div className="ws-price-meta">
+          <div className={compactLiveStatus?.startsWith('已收盤 · 延遲來源') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
             <span className="ws-meta-item">{compactQuoteBadge}</span>
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
                 <small className="ws-live-time sr-only" data-testid="live-time">{compactLiveStatus}</small>
-                <span className="ws-live-short" aria-hidden="true">{compactLiveShort}</span>
+                <span className="ws-live-short" title={compactLiveStatus} aria-hidden="true">{compactLiveShort}</span>
               </span>
             )}
             {!isIndex && providerId !== 'demo' && (
@@ -1685,7 +1685,6 @@ export function App({
       </div>
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
         <div className="main-workspace">
-          {stockView === 'chart' && intradayCoverage && <p className="archive-availability" data-testid="tw-candle-coverage">{intradayCoverage}</p>}
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
           {result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
@@ -1703,7 +1702,8 @@ export function App({
                 {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
                 <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
-                  {/* First, so the narrow mobile legend row shows it without scrolling. */}
+                  {stockView === 'chart' && intradayCoverage && <span className="volume-readout-chip tw-candle-coverage" role="status" data-testid="tw-candle-coverage">{intradayCoverage}</span>}
+                  {/* First for unverified index volume (no Taiwan coverage on that market). */}
                   {unverifiedChartVolume && (
                     <div className="volume-readout-chip muted" data-testid="rut-volume-unverified"
                       title="目前來源未能確認這是羅素 2000 專屬成交量；價格仍正常顯示，未用 ETF 或其他指數的量替代。">

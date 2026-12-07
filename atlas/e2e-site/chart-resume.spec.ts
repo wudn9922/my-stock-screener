@@ -289,7 +289,6 @@ for (const closeReturned of [true, false]) test(
   await mockSite(page);
   const at = (time: string) => Date.parse('2026-12-07T' + time + '+08:00');
   await page.clock.install({ time: at('13:30:40') });
-  await page.clock.pauseAt(at('13:30:47'));
   let finalAvailable = false, requests = 0;
   await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '2327.TW'
     && url.searchParams.get('interval') === '5m', route => {
@@ -306,8 +305,12 @@ for (const closeReturned of [true, false]) test(
   const coverage = page.getByTestId('tw-candle-coverage');
   await expect(coverage).toBeVisible();
   await expect(coverage).toHaveText('最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
+  // Let bootstrap, authentication and chart animation frames run before freezing timers.
+  // Pausing on about:blank can strand the startup screen in a real browser.
+  await page.clock.pauseAt(at('13:32:00'));
   const initial = requests;
-  await page.clock.fastForward(15 * 60_000);
+  await expect(coverage.locator('..')).toHaveClass(/indicator-chips/);
+  await page.clock.fastForward(13 * 60_000);
   await expect(coverage).toContainText('13:05–13:10');
   finalAvailable = closeReturned;
   const finalFetch = page.waitForResponse(r => r.url().includes('symbol=2327.TW') && r.url().includes('interval=5m'));
