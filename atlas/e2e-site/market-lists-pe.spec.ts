@@ -289,3 +289,30 @@ test('a currently loss-making stock keeps historical P/E and explicitly says cur
   await expect(section.locator('.chart-pe-heading')).toContainText('虧損');
   await expect(section.locator('.chart-pe-heading')).toContainText('目前本益比不適用');
 });
+
+test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E chart; unknown Taiwan listing keeps missing-data state', async ({ page }) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  const financialSymbols: string[] = [];
+  await page.route('**/my-stock-screener/report/financials/*.json', route => {
+    financialSymbols.push(decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)!));
+    return route.fulfill({ status: 404 });
+  });
+
+  await page.goto('./?page=chart&symbol=0050.TW&tf=1D');
+  const fund = page.getByRole('region', { name: '0050.TW 本益比走勢' });
+  await fund.scrollIntoViewIfNeeded();
+  await expect(fund).toContainText('ETF 不適用以單一公司歷史 EPS 計算的本益比走勢');
+  await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
+  await page.getByTestId('valuation-help-toggle').click();
+  await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '查看下方本益比圖表' })).toHaveCount(0);
+  expect(financialSymbols).not.toContain('0050.TW.json');
+
+  // No entry in the official catalog: even a leading zero is not proof of a fund.
+  await page.goto('./?page=chart&symbol=00999.TW&tf=1D');
+  const missing = page.getByRole('region', { name: '00999.TW 本益比走勢' });
+  await missing.scrollIntoViewIfNeeded();
+  await expect(missing.getByRole('button', { name: '重新載入本益比' })).toBeVisible();
+  expect(financialSymbols).toContain('00999.TW.json');
+});
