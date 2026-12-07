@@ -83,6 +83,7 @@ import { PUBLIC_BASE, SCREENER_HOSTING, STATIC_HOSTING } from './HostingMode';
 import { serializeRoute } from './routes';
 import { parseLaunchParams } from './LaunchParams';
 import { legacyVolumeEnabled } from '../storage/schema';
+import { pendingIndexCandleDay } from '../market-data/indexCandleDay';
 import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
 import { sameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
@@ -711,6 +712,7 @@ export function App({
   const loadingTaiwanQuote = useTaiwanQuoteFeed && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
   const headerQuote = loadingTaiwanQuote ? null : entryQuote?.quote ?? fallbackQuote;
+  const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
   const headerQuoteReceivedAt = entryQuote?.quote?.retrievedAt ? entryQuote.quote.retrievedAt * 1000
     : liveAt?.key === liveKey ? liveAt.at : result?.asOf ? result.asOf * 1000 : undefined;
   const headerPrice = headerQuote?.price ?? null;
@@ -1671,12 +1673,15 @@ export function App({
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
         <div className="main-workspace">
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
-          {result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
+          {pendingCandleDay && <p className="archive-availability" role="status" data-testid="pending-index-candle">
+            報價日 {pendingCandleDay} 的日 K 尚未顯示，圖例為較早交易日。
+          </p>}
+          {!pendingCandleDay && result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
           </p>}
           <div className="chart-workspace">
             <div className="chart-stage">
-              <div className="chart-overlay" role="group" aria-label={`${symbol} 圖例`}>
+              <div className="chart-overlay" data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined} role="group" aria-label={`${symbol} 圖例`}>
                 {!mobile && (
                   <div className="chart-heading">
                     <b>{displayTicker(symbol)}</b>

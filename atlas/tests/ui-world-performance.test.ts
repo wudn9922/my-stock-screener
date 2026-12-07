@@ -8,6 +8,7 @@ import {
   rebase,
   sortRows,
   windowStart,
+  worldIndexClose,
   yearStart,
   type CloseBar,
 } from '../src/pages/worldPerformance';
@@ -145,5 +146,20 @@ describe('table sorting and fetching', () => {
     expect(peak).toBe(3);
     expect(results.map((r) => (r.status === 'fulfilled' ? r.value : 'x'))).toEqual([10, 20, 30, 'x', 50, 60, 70]);
     expect(await mapWithConcurrency([], 4, async () => 1)).toEqual([]);
+  });
+});
+
+describe('世界指數最新欄的行情日期', () => {
+  const report = { close: 40963.46, asOf: '2026-12-04' };
+  const history = performanceRow(bars([['2026-12-03', 40000]]));
+  it('uses the actual daily bar session when the last price is from history', () => {
+    expect(worldIndexClose(report, history)).toEqual({ last: 40000, stamp: '日 K 2026-12-03' });
+  });
+  it('dates the report quote by its own session, not the archive date, report publish date or retrieval time', () => {
+    for (const perf of [null, history]) {
+      expect(worldIndexClose(report, perf, '2026-12-03')).toEqual({last: 40963.46, stamp: '日報 2026-12-04'});
+    }
+    expect(worldIndexClose({close: 42, asOf: null}, null)).toEqual({last: 42, stamp: '日報 日期不詳'});
+    expect(worldIndexClose({close: null, asOf: '2026-12-04'}, null)).toEqual({last: null, stamp: null});
   });
 });
