@@ -361,6 +361,87 @@ test('growth terms are typed in: periods, threshold and 成長佔比 P change th
   await expect(share).toHaveAttribute('aria-invalid', 'false');
 });
 
+test('invalid US quarterly EPS share blocks the P/E and EPS preview and cannot apply the stale rule', async ({ page }) => {
+  await mockSite(page, { report: buildReport(20), fundamentals: true });
+  const universe = screenerFixtures.universe();
+  await page.route('**/my-stock-screener/atlas/valuation/us.json', route => route.fulfill({ json: {
+    version: 1, market: 'US',
+    items: Object.fromEntries(universe.markets.US!.rows.filter(row => ['RIVN', 'MSFT'].includes(String(row[0]))).map(row =>
+      [String(row[0]), { epsTtm: Number(row[2]) / 8, epsAnnual: Number(row[2]) / 8, source: 'Yahoo Finance' }])),
+  } }));
+  await page.goto('./?page=screener&group=universe-us&f=pe:5:10');
+  const applied = page.getByRole('group', { name: '已套用的篩選條件' });
+  await expect(applied).toContainText('本益比');
+  const sheet = await openSheet(page);
+  const apply = sheet.getByRole('button', { name: /^套用/ });
+  const quarterly = sheet.getByRole('group', { name: '季度 EPS 成長', exact: true });
+  const share = quarterly.getByRole('textbox', { name: '季度 EPS 成長 · 成長佔比 P（%）' });
+
+  await quarterly.getByRole('textbox', { name: '季度 EPS 成長 · 幅度 X（%）' }).fill('10');
+  await expect(apply).toHaveText('套用（2 檔）');
+  await share.fill('101');
+  await expect(share).toHaveAttribute('aria-invalid', 'true');
+  await expect(share).toHaveAccessibleDescription(/請輸入 1–100/);
+  await expect(apply).toHaveText('套用（請修正輸入）');
+  await expect(apply).toBeDisabled();
+  await share.press('Enter');
+  await expect(sheet).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('f')).toBe('pe:5:10');
+
+  // Changing categories does not hide the error and permit applying the stale growth rule.
+  await sheet.getByRole('button', { name: /^行情與技術/ }).click();
+  await expect(apply).toBeDisabled();
+  await sheet.getByRole('button', { name: /^基本面/ }).click();
+  await expect(share).toHaveValue('101');
+  // The existing preset remains 100%; selecting it explicitly replaces the invalid input.
+  await quarterly.getByRole('button', { name: '100%', exact: true }).click();
+  await expect(share).toHaveValue('100');
+  await expect(share).toHaveAttribute('aria-invalid', 'false');
+  await expect(apply).toHaveText('套用（2 檔）');
+  await apply.click();
+  expect(new URL(page.url()).searchParams.get('f')?.split(';')).toEqual(expect.arrayContaining(['pe:5:10', 'eps:1:10']));
+  await expect(applied).toContainText('EPS YoY');
+});
+
+test('invalid stacked annual terms follow their rules when other conditions are removed', async ({ page }) => {
+  await mockSite(page, { report: buildReport(20), fundamentals: true });
+  await page.goto('./?page=screener&group=universe-tw&f=epsy:1:10;epsy:1:20;epsy:1:30');
+  const sheet = await openSheet(page);
+  const apply = sheet.getByRole('button', { name: /^套用/ });
+  const primary = sheet.getByRole('group', { name: '年度 EPS 成長', exact: true });
+  const second = sheet.getByRole('group', { name: '年度 EPS 成長 · 條件 2', exact: true });
+  const third = sheet.getByRole('group', { name: '年度 EPS 成長 · 條件 3', exact: true });
+  await second.getByRole('textbox', { name: /幅度 X/ }).fill('');
+  await third.getByRole('textbox', { name: '年度 EPS 成長 · 條件 3 · 期數（年）' }).fill('1.5');
+  await expect(second.getByRole('textbox', { name: /幅度 X/ })).toHaveAttribute('aria-invalid', 'true');
+  await expect(third.getByRole('textbox', { name: /期數（年）/ })).toHaveAccessibleDescription(/請輸入 1–10 的整數/);
+  await expect(apply).toBeDisabled();
+
+  await second.getByRole('button', { name: '移除年度 EPS 成長 · 條件 2' }).click();
+  await expect(third).toHaveCount(0);
+  await expect(second.getByRole('textbox', { name: /期數（年）/ })).toHaveValue('1.5');
+  await expect(apply).toBeDisabled();
+  await primary.getByRole('button', { name: '移除年度 EPS 成長', exact: true }).click();
+  await expect(primary.getByRole('textbox', { name: /幅度 X/ })).toHaveValue('30');
+  const periods = primary.getByRole('textbox', { name: /期數（年）/ });
+  await expect(periods).toHaveValue('1.5');
+  await expect(apply).toBeDisabled();
+
+  await periods.fill('1');
+  await expect(apply).toBeEnabled();
+  await primary.getByRole('textbox', { name: /幅度 X/ }).fill('-2.5');
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  expect(new URL(page.url()).searchParams.get('f')).toBe('epsy:1:-2.5');
+
+  const reopened = await openSheet(page);
+  await reopened.getByRole('group', { name: '年度 EPS 成長', exact: true }).getByRole('textbox', { name: /成長佔比/ }).fill('0');
+  await expect(reopened.getByRole('button', { name: /^套用/ })).toBeDisabled();
+  await reopened.getByRole('button', { name: '重設', exact: true }).click();
+  await expect(reopened.getByRole('button', { name: /^套用/ })).toBeEnabled();
+  await expect(reopened.getByRole('textbox', { name: '年度 EPS 成長 · 成長佔比 P（%）' })).toHaveValue('100');
+});
+
 test('the revenue block is a disclosure: closed by default with its conditions in the head, and it opens on a button', async ({ page }, info) => {
   await mockSite(page, { report: buildReport(20), fundamentals: true });
   await page.goto('./?page=screener&group=universe-tw&f=rev:4:10');
