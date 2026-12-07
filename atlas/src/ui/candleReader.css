@@ -1,10 +1,9 @@
 .candle-reader {
-  flex: 0 0 auto;
   padding: 0 8px;
   font-size: .8rem;
 }
-.candle-reader > summary { width: fit-content; padding: 3px 0; cursor: pointer; }
+.candle-reader > summary { width: fit-content; box-sizing: border-box; min-height: 44px; padding: 12px 0; cursor: pointer; }
 .candle-reader-body { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; padding-bottom: 4px; }
-.candle-reader input { max-width: 100%; min-height: 24px; }
+.candle-reader input { max-width: 100%; min-height: 44px; }
 .candle-reader-value { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .candle-reader :focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }

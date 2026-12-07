@@ -1166,7 +1166,13 @@ export function App({
       {panel === 'watchlist' ? (
         watchPanel
       ) : panel === 'indicators' ? (
-        indicatorPanel
+        <>
+          {active && currentSeries && result && !dataError && !showMarketLogin && (
+            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
+              market={result.market ?? market} precision={asset?.precision} />
+          )}
+          {indicatorPanel}
+        </>
       ) : panel === 'drawings' ? (
         <>
           {drawingPanel}
@@ -1770,10 +1776,6 @@ export function App({
                 </section>
               )}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
-              {active && currentSeries && result && !dataError && !showMarketLogin && (
-                <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
-                  market={result.market ?? market} precision={asset?.precision} />
-              )}
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />

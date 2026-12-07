@@ -95,13 +95,21 @@ test('keyboard reader inspects real candles and leaves unrelated controls alone'
   await archives(page, ['2330.TW']);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  // The reader lives in the chart's existing tool panel, never between plot and bottom toolbar.
   const summary = page.locator('summary', { hasText: '逐根讀取 K 線' });
+  // The desktop dock can already be open; its toolbar control is a toggle.
+  if (!await summary.isVisible()) {
+    const indicators = page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true });
+    await indicators.focus();
+    await page.keyboard.press('Enter');
+  }
   await expect(summary).toBeVisible();
   await summary.focus();
   await page.keyboard.press('Enter');
   await page.keyboard.press('Tab');
   const slider = page.getByRole('slider', { name: '選擇 K 線' });
   await expect(slider).toBeFocused();
+  await expect(slider).toBeInViewport();
   const last = await slider.inputValue();
   expect(Number(last)).toBeGreaterThan(1);
   const latest = await slider.getAttribute('aria-valuetext');
