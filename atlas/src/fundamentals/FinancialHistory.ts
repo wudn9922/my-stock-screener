@@ -512,12 +512,13 @@ export interface ProvenanceSpan {
   to: string;
   count: number;
 }
-export function provenance(series: FinancialSeries): ProvenanceSpan[] {
+/** When fiscal period numbers are available, do not bridge a missing fiscal year or quarter. */
+export function provenance(series: FinancialSeries, periodNumbers?: readonly number[]): ProvenanceSpan[] {
   const spans: ProvenanceSpan[] = [];
   series.end.forEach((end, index) => {
     const source = series.src[index] ?? 'yahoo';
     const last = spans[spans.length - 1];
-    if (last && last.source === source) {
+    if (last && last.source === source && (!periodNumbers || periodNumbers[index] === periodNumbers[index - 1]! + 1)) {
       last.to = end;
       last.count += 1;
     } else spans.push({ source, from: end, to: end, count: 1 });
