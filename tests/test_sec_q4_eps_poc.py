@@ -1,12 +1,11 @@
 """Unit tests for the isolated SEC Q4 EPS POC's conservative acceptance gates."""
 
 import json
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import sec_q4_eps_poc as poc  # noqa: E402
 
 

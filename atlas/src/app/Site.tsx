@@ -1,5 +1,5 @@
 import { MarketsPage, WorldPage, ThemesPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { takeConsoleListScroll } from './consoleListScroll';
 import { Plus, Search, Settings, X } from 'lucide-react';
 import { DEFAULT_PAGE, NAV, pageTitleOf } from './siteNavigation';
@@ -64,6 +64,24 @@ function reportSymbols(report: Report | null): LocalSymbol[] {
   return [...map].map(([symbol, name]) => ({ symbol, name }));
 }
 
+function keepDisplaySettingsFocus(event: ReactKeyboardEvent<HTMLDialogElement>) {
+  // Global shortcuts (search, drawing) belong to the inert background.
+  event.stopPropagation();
+  if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+  const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(
+    'button:not(:disabled),input:not(:disabled):not([type="hidden"]),a[href],summary,[tabindex]',
+  )].filter((node) => (
+    (node.tabIndex >= 0 || node.matches('summary:not([tabindex])')) && node.getClientRects().length > 0
+  ));
+  // Some browsers leave the document for browser chrome at a native modal's edges.
+  // Wrap explicitly while allowing the browser to handle native controls inside it.
+  const first = stops[0];
+  const last = stops.at(-1);
+  if (!first || !last || document.activeElement !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
+}
+
 export function Site() {
   const mobile = useSyncExternalStore(subscribeMobile, () => mobileQuery.matches);
   const { route, id: navId, source: navSource, state: historyState, navigate, syncRoute } = useRoute(DEFAULT_PAGE);
@@ -88,6 +106,22 @@ export function Site() {
   const report = reportState.status === 'ok' ? reportState.report : null;
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const settingsDialog = useRef<HTMLDialogElement>(null);
+  const settingsCloseButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!settingsOpen || !settingsDialog.current) return;
+    const dialog = settingsDialog.current;
+    const opener = settingsButton.current;
+    dialog.showModal();
+    // Native initial focus differs between browsers; enter at the close button.
+    settingsCloseButton.current?.focus({ preventScroll: true });
+    return () => {
+      dialog.close();
+      // WebKit doesn't always focus a button on click; restore the actual opener.
+      opener?.focus({ preventScroll: true });
+    };
+  }, [settingsOpen]);
   const preferences = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get);
   // The kept chart workspace must see the request in the same render that reactivates it.
   // Otherwise it can write the previous stock to the URL before the new request is applied.
@@ -353,7 +387,7 @@ export function Site() {
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
-          <button type="button" className="icon-button" aria-label="顯示設定" title="顯示設定" onClick={() => setSettingsOpen(true)}>
+          <button ref={settingsButton} type="button" className="icon-button" aria-label="顯示設定" aria-haspopup="dialog" title="顯示設定" onClick={() => setSettingsOpen(true)}>
             <Settings size={18} />
           </button>
         </div>
@@ -472,17 +506,29 @@ export function Site() {
         </div>
       )}
       {settingsOpen && (
-        <div className="dialog-backdrop site-pwa-backdrop" onClick={() => setSettingsOpen(false)}>
-          <div className="site-dialog site-pwa-dialog" role="dialog" aria-modal="true" aria-label="顯示設定" onClick={(event) => event.stopPropagation()}>
+        <dialog
+          ref={settingsDialog}
+          className="dialog-backdrop site-pwa-backdrop"
+          aria-label="顯示設定"
+          onKeyDown={keepDisplaySettingsFocus}
+          onCancel={(event) => {
+            event.preventDefault();
+            setSettingsOpen(false);
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setSettingsOpen(false);
+          }}
+        >
+          <div className="site-dialog site-pwa-dialog">
             <div className="dialog-head">
               <b>顯示設定</b>
-              <button type="button" className="icon-button" aria-label="關閉" onClick={() => setSettingsOpen(false)}>
+              <button ref={settingsCloseButton} type="button" className="icon-button" aria-label="關閉" onClick={() => setSettingsOpen(false)}>
                 <X size={18} />
               </button>
             </div>
             <DisplaySettings reportDate={reportDate} generatedAt={report?.generatedAt ?? null} />
           </div>
-        </div>
+        </dialog>
       )}
     </div>
   );
