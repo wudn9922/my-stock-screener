@@ -73,7 +73,8 @@ test('world index rows have native chart links and preserve comparison navigatio
     // Intercept only this new tab's chart document, not the original World page/data.
     await context.route(url => url.searchParams.get('page') === 'chart' && url.searchParams.get('symbol') === '^N225',
       route => route.fulfill({ contentType: 'text/html', body: '<title>chart destination</title>' }));
-    const popup = page.waitForEvent('popup');
+    // Native Ctrl+click creates a sibling tab; Chromium may not expose an opener.
+    const newTab = context.waitForEvent('page');
     // Click a price cell, not just the name: the entire row used to hijack Ctrl+click.
     await settleLayout(page);
     const price = row.locator('td').first();
@@ -86,7 +87,8 @@ test('world index rows have native chart links and preserve comparison navigatio
     } finally {
       await page.keyboard.up('Control');
     }
-    const chart = await popup;
+    const chart = await newTab;
+    expect(chart).not.toBe(page);
     await expect(chart).toHaveURL(isNikkeiChart);
     await chart.close();
     await expect(page).toHaveURL(/page=world&view=indices$/);
