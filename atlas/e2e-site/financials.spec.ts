@@ -871,6 +871,29 @@ test('foreign file with EPS on the ADR basis: the basis note replaces the per-or
   expect(errors).toEqual([]);
 });
 
+test('same FY2026 Q3 EPS keeps its own denominator on both the quarter strip and growth card', async ({ page }) => {
+  const tw = JSON.parse(fixtures['2330.TW']!);
+  tw.quarterly = { end: ['2026-09-30'], fy: [2026], fq: [3], src: ['mops'],
+    values: { epsDiluted: [29.40], revenue: [990000000000], netIncome: [150000000000] } };
+  const adr = { ...tw, market: 'US', symbol: 'TSM', foreignReporter: true, adrRatio: { epsFactor: 5, basis: 'ADR' },
+    quarterly: { ...tw.quarterly, src: ['sec'], values: { ...tw.quarterly.values, epsDiluted: [147] } } };
+  await mockFinancials(page, {}, { TSM: JSON.stringify(adr), '2330.TW': JSON.stringify(tw) });
+  for (const [symbol, value, unit] of [['TSM', '147', '元／ADR'], ['2330.TW', '29.4', '元／普通股']]) {
+    await page.goto(`./?page=financials&symbol=${symbol}&p=q`);
+    const strip = page.getByRole('region', { name: '當季財報' });
+    await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2026 Q3');
+    const cell = strip.locator('.fin-quarter-cell').first();
+    await expect(cell.locator('.fin-quarter-label')).toHaveText(`EPS·${unit}`);
+    await expect(cell.locator('.fin-quarter-value')).toHaveText(value!);
+    const growth = page.locator('[data-group="growth"]');
+    await growth.getByRole('button', { name: 'EPS', exact: true }).click();
+    await expect(growth.locator('.fin-headline .fin-big')).toHaveText(value!);
+    await expect(growth.locator('.fin-headline .fin-big-unit')).toHaveText(unit!);
+    await expect(growth.locator('.fin-headline .fin-period')).toHaveText('FY2026 Q3');
+    expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  }
+});
+
 test('layout: annual growth (EPS first) and profitability (ratios first), then folded sections', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));

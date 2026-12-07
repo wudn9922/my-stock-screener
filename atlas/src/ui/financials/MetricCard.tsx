@@ -11,6 +11,7 @@ import {
   cagrText,
   digitsFor,
   displayValues,
+  epsUnitText,
   formatExact,
   formatNumber,
   formatValue,
@@ -78,6 +79,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
   const selected = selectedState?.key === resetKey ? selectedState.index : latestInWindow ? data.latestIndex! : data.window.at(-1) ?? -1;
   const selectedPeriod = selected >= 0 ? selected : undefined;
   const unit = unitText(data.unit, history.currency, scale);
+  const unitAt = (index: number) => data.unit === 'eps' ? epsUnitText(history, view.kind, index) : unit;
   const latest = data.latestIndex === null ? null : data.results[data.latestIndex];
   const chip = yoyText(data.yoy, data.unit);
   const second = data.cagr ? cagrText(data.cagr) : averageText(data.average, data.unit, history.currency);
@@ -95,7 +97,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
     const change = growthMetric ? `，${yoyText(data.changes[index] ?? null, data.unit).text}` : '';
     const reported = data.results[index]?.reported;
     const original = reported !== undefined && reported !== null && reported !== value ? `（公告 ${formatNumber(reported, 2)}）` : '';
-    return `${view.labels[index]!.long} ${data.title} ${value === null ? '無資料' : `${formatValue(value, data.unit, scale)} ${unit}`}${original}${change}`;
+    return `${view.labels[index]!.long} ${data.title} ${value === null ? '無資料' : `${formatValue(value, data.unit, scale)} ${unitAt(index)}`}${original}${change}`;
   });
   const oiText = oiFieldText(latest ?? undefined);
   // Same scale and decimals as the chart labels, so the headline matches its bar.
@@ -116,7 +118,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
           <>
             <div className="fin-headline">
               <b className="fin-big">{headline(latest.value)}</b>
-              <span className="fin-big-unit">{unit}</span>
+              <span className="fin-big-unit">{unitAt(data.latestIndex!)}</span>
               {latestLabel && <span className="fin-period">{latestLabel.long}</span>}
             </div>
             <div className="fin-chips">
@@ -210,7 +212,7 @@ function Detail({
       </div>
       <div className="fin-detail-value">
         <b>
-          {formatValue(result.value, data.unit, valueScale)} {result.value === null ? '' : unitText(data.unit, history.currency, valueScale)}
+          {formatValue(result.value, data.unit, valueScale)} {result.value === null ? '' : data.unit === 'eps' ? epsUnitText(history, view.kind, period) : unitText(data.unit, history.currency, valueScale)}
         </b>
         {result.value !== null && data.unit === 'money' && <small>= {formatExact(result.value, data.unit)} {history.currency}</small>}
         {result.reported !== undefined && result.reported !== null && result.reported !== result.value && (
