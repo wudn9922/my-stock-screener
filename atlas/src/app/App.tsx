@@ -83,9 +83,11 @@ import { PUBLIC_BASE, SCREENER_HOSTING, STATIC_HOSTING } from './HostingMode';
 import { serializeRoute } from './routes';
 import { parseLaunchParams } from './LaunchParams';
 import { legacyVolumeEnabled } from '../storage/schema';
+import { pendingIndexCandleDay } from '../market-data/indexCandleDay';
 import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
 import { sameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
+import { watchIntradayRefresh } from '../market-data/intradayRefresh';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
 import { SameTimeVolumeChip } from '../ui/SameTimeVolumeChip';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from '../market-data/EdgeYahooProvider';
@@ -216,6 +218,7 @@ export function App({
   onBack,
 }: ChartWorkspaceProps = {}) {
   const { store, mobile, preferences, cloud, state, symbol, s, tf, providerId } = useChartWorkspaceState(chartRuntime);
+  const intradayClock = useRef<{ key: string; lastAttempt: number } | null>(null);
   const chartContext = `${symbol}:${tf}:${providerId}`;
   const parameters = useStockParameters(state.ready && providerId !== 'demo' && !symbol.startsWith('^'));
   const savedListStore = watchlistStore();
@@ -506,6 +509,7 @@ export function App({
         );
         setResult(result);
         liveState.current.result = result;
+        intradayClock.current = { key: chartContext, lastAttempt: Date.now() };
         setLoadedSeries({ context: chartContext, result });
         setLoading(false);
         if (result.archive && (tf === '1W' || tf === '1M') && provider.getOlderBars) {
@@ -581,21 +585,18 @@ export function App({
       onError: () => setTaiwanQuote({ symbol }),
     });
   }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
-  // When the open chart last received live data (shown next to the header price).
-  const [liveAt, setLiveAt] = useState<{ key: string; at: number } | null>(null);
-  const liveKey = `${symbol}:${tf}:${providerId}`;
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
   // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
-    state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
+    active && state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
   const sameTime = useMemo(() => volumeBars ? sameTimeVolume(volumeBars, symbol) : null, [volumeBars, symbol]);
   const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
   indexVolumeRef.current = indexVolume;
-  const liveChart = state.ready && providerId === 'market' && !!result
+  const liveChart = active && state.ready && providerId === 'market' && !!result
     && (result.archive || result.source.startsWith(EDGE_YAHOO_SOURCE) || getMarketProfile(symbol).market === 'TW') && isLiveSymbol(symbol);
   useEffect(() => {
     if (!liveChart) return;
@@ -633,7 +634,6 @@ export function App({
       const unsubscribe = liveQuotes().subscribe(symbol, (value) => {
         const current = liveState.current.result;
         if (!live || !current) return;
-        setLiveAt({ key: `${symbol}:${tf}:${providerId}`, at: value.retrievedAt * 1000 });
         if (value.quote) setQuote({ symbol, provider: providerId, quote: value.quote });
         if (current.archive) {
           void mergeArchivedLive(current, value, tf).then(next => {
@@ -666,30 +666,23 @@ export function App({
     }
     // Intraday: the open chart re-downloads its own interval once a minute in session.
     const provider = providers[providerId];
-    void marketCalendar.ensure(Date.now());
-    let pending = false;
-    const timer = setInterval(() => {
-      if (pending || document.hidden || !provider.refreshBars) return;
-      pending = true;
-      void marketCalendar.ensure(Date.now())
-        .then(async () => {
-          if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
-          const next = await provider.refreshBars!(symbol, tf, abort.signal);
-          if (live) {
-            setLiveAt({ key: `${symbol}:${tf}:${providerId}`, at: Date.now() });
-            apply(next);
-            if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          pending = false;
-        });
-    }, LIVE_INTERVAL_MS);
+    if (!provider.refreshBars) return;
+    // Warm session boundaries on open; the calendar store coalesces reads for this UTC day.
+    if (!document.hidden) void marketCalendar.ensure(Date.now());
+    const key = `${symbol}:${tf}:${providerId}`;
+    if (intradayClock.current?.key !== key) intradayClock.current = { key, lastAttempt: Date.now() };
+    const stop = watchIntradayRefresh(intradayClock.current, LIVE_INTERVAL_MS, async () => {
+      await marketCalendar.ensure(Date.now());
+      if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
+      const next = await provider.refreshBars!(symbol, tf, abort.signal);
+      if (!live) return;
+      apply(next);
+      if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });
+    });
     return () => {
       live = false;
+      stop();
       abort.abort();
-      clearInterval(timer);
     };
   }, [liveChart, symbol, tf, providerId]);
   // A verified intraday index volume reaches the loaded daily bar too (live updates patch it in apply).
@@ -711,8 +704,7 @@ export function App({
   const loadingTaiwanQuote = useTaiwanQuoteFeed && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
   const headerQuote = loadingTaiwanQuote ? null : entryQuote?.quote ?? fallbackQuote;
-  const headerQuoteReceivedAt = entryQuote?.quote?.retrievedAt ? entryQuote.quote.retrievedAt * 1000
-    : liveAt?.key === liveKey ? liveAt.at : result?.asOf ? result.asOf * 1000 : undefined;
+  const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
   const headerPrice = headerQuote?.price ?? null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
@@ -1298,7 +1290,7 @@ export function App({
   };
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
-  const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote, headerQuoteReceivedAt) : null;
+  const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote) : null;
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
@@ -1480,7 +1472,7 @@ export function App({
           </span>
           <small>{asset?.unit ?? market.currency}</small>
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
-          {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote, headerQuoteReceivedAt)}</small>}
+          {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
         </div>
         {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
@@ -1671,12 +1663,15 @@ export function App({
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
         <div className="main-workspace">
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
-          {result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
+          {pendingCandleDay && <p className="archive-availability" role="status" data-testid="pending-index-candle">
+            報價日 {pendingCandleDay} 的日 K 尚未顯示，圖例為較早交易日。
+          </p>}
+          {!pendingCandleDay && result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
           </p>}
           <div className="chart-workspace">
             <div className="chart-stage">
-              <div className="chart-overlay" role="group" aria-label={`${symbol} 圖例`}>
+              <div className="chart-overlay" data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined} role="group" aria-label={`${symbol} 圖例`}>
                 {!mobile && (
                   <div className="chart-heading">
                     <b>{displayTicker(symbol)}</b>

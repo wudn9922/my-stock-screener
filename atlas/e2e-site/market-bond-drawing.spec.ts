@@ -26,6 +26,17 @@ async function bondSources(page: Page, brokenJapan = false) {
   await page.route('**/report/yield-band-params.json', route => route.fulfill({ json: parameters }));
 }
 
+test('US and Japan monthly yield changes show basis points, not investment returns', async ({ page }) => {
+  await bondSources(page);
+  await page.goto('./?page=world&view=jp-bonds');
+  const numbers = page.getByLabel('重點數字');
+  await expect(numbers.locator('.rates-key-value')).toHaveText(['2.83%', '1.58%', '1.25%']);
+  await expect(numbers.locator('.rates-chg')).toHaveText(['近1月 +182 bp', '近1月 +182 bp', '近1月 0 bp']);
+  await page.getByRole('group', { name: '世界頁面' }).getByRole('button', { name: '美債', exact: true }).click();
+  await expect(numbers.locator('.rates-key-value').first()).toHaveText('4.99%');
+  await expect(numbers.locator('.rates-chg').first()).toHaveText('近1月 +89 bp');
+});
+
 test('Japan bonds distinguish the trading date, Atlas snapshot time and official release timing', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-07T04:09:00Z'));
   await bondSources(page);
