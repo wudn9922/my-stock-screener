@@ -1,3 +1,4 @@
+import { isTaiwanNativeInterval } from './taiwanIntradayClock';
 import { storageName } from '../app/HostingMode';
 import { getStorageContextKey, persistentDatabaseName } from '../auth/storage';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
@@ -93,9 +94,11 @@ function makeIdentity(
   range: NormalizedRange,
 ): CacheIdentity {
   const symbol = normalizeSymbol(symbolInput);
+  // Do not revive pre-fix Taiwan interval rows (including stale/offline fallbacks).
+  const version = kind === 'bars' && isTaiwanNativeInterval(getMarketProfile(symbol), timeframe) ? ['session-grid-v1'] : [];
   // Old tabs treat unknown volume as zero. Never share their normalized TW 5m bars in IndexedDB.
   const capability = kind === 'bars' ? twVolumeCapability(symbol, timeframe) : undefined;
-  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...(capability ? [capability] : [])]);
+  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version, ...(capability ? [capability] : [])]);
   return { key, providerId, symbol, kind, timeframe, range };
 }
 

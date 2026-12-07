@@ -97,6 +97,7 @@ import { getWatchlistDailyResult } from './dataSources';
 import { usableBarResult } from '../market-data/KlineIntegrity';
 import { inRegularSession, isLiveSymbol, LIVE_INTERVAL_MS, liveQuotes, mergeDailyBars, mergePeriodBars, sameBars } from '../market-data/LiveQuotes';
 import { applyLiveQuoteMetadata } from '../market-data/YahooNormalizer';
+import { taiwanCandleCoverage, taiwanClosingReadKey } from '../market-data/taiwanIntradayClock';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import {
   getLoadedSymbolDirectory,
@@ -585,6 +586,8 @@ export function App({
       onError: () => setTaiwanQuote({ symbol }),
     });
   }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
+  const closingRead = useRef(new Map<string, string>());
+  const intradayVisible = active && stockView === 'chart';
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
@@ -596,7 +599,7 @@ export function App({
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
   indexVolumeRef.current = indexVolume;
-  const liveChart = active && state.ready && providerId === 'market' && !!result
+  const liveChart = active && (tf === '1D' || tf === '1W' || tf === '1M' || intradayVisible) && state.ready && providerId === 'market' && !!result
     && (result.archive || result.source.startsWith(EDGE_YAHOO_SOURCE) || getMarketProfile(symbol).market === 'TW') && isLiveSymbol(symbol);
   useEffect(() => {
     if (!liveChart) return;
@@ -673,7 +676,14 @@ export function App({
     if (intradayClock.current?.key !== key) intradayClock.current = { key, lastAttempt: Date.now() };
     const stop = watchIntradayRefresh(intradayClock.current, LIVE_INTERVAL_MS, async () => {
       await marketCalendar.ensure(Date.now());
-      if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
+      if (!live || document.hidden) return;
+      const now = Date.now(), profile = getMarketProfile(symbol);
+      if (!inRegularSession(profile, now)) {
+        const current = liveState.current.result;
+        const closingKey = current && taiwanClosingReadKey(current, tf, symbol, now / 1000, marketCalendar.session(profile, now));
+        if (!closingKey || closingRead.current.get(key) === closingKey) return;
+        closingRead.current.set(key, closingKey);
+      }
       const next = await provider.refreshBars!(symbol, tf, abort.signal);
       if (!live) return;
       apply(next);
@@ -1244,6 +1254,9 @@ export function App({
         : peFigures?.peTtmMissing && !ttm ? '暫無 EPS 資料' : peFigures?.reason ?? '暫無資料'}`;
   const ticker = asset?.ticker ?? symbol;
   const compactTicker = ticker.startsWith(displayTicker(symbol)) ? displayTicker(symbol) : ticker;
+  const clockNow = Date.now();
+  const intradayCoverage = currentSeries && result && !asset && providerId !== 'demo'
+    ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
   const showMarketLogin = loginRequired && !dataError;
   const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
@@ -1296,7 +1309,8 @@ export function App({
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
   const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactLiveShort = compactLiveStatus
-    ?.replace(/^(即時|延遲|模擬)報價 · /, '')
+    ?.replace(/^已收盤 · 延遲來源最後報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, '$1 $2 台北')
+    .replace(/^(即時|延遲|模擬)報價 · /, '')
     .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const compactHeader = (
@@ -1399,12 +1413,12 @@ export function App({
             </span>
             <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{asset?.unit ?? market.currency}</small>
           </div>
-          <div className="ws-price-meta">
+          <div className={compactLiveStatus?.startsWith('已收盤 · 延遲來源') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
             <span className="ws-meta-item">{compactQuoteBadge}</span>
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
                 <small className="ws-live-time sr-only" data-testid="live-time">{compactLiveStatus}</small>
-                <span className="ws-live-short" aria-hidden="true">{compactLiveShort}</span>
+                <span className="ws-live-short" title={compactLiveStatus} aria-hidden="true">{compactLiveShort}</span>
               </span>
             )}
             {!isIndex && providerId !== 'demo' && (
@@ -1682,7 +1696,8 @@ export function App({
                 {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
                 <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
-                  {/* First, so the narrow mobile legend row shows it without scrolling. */}
+                  {stockView === 'chart' && intradayCoverage && <span className="volume-readout-chip tw-candle-coverage" role="status" data-testid="tw-candle-coverage">{intradayCoverage}</span>}
+                  {/* First for unverified index volume (no Taiwan coverage on that market). */}
                   {unverifiedChartVolume && (
                     <div className="volume-readout-chip muted" data-testid="rut-volume-unverified"
                       title="目前來源未能確認這是羅素 2000 專屬成交量；價格仍正常顯示，未用 ETF 或其他指數的量替代。">
