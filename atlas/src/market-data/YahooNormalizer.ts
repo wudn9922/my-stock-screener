@@ -43,6 +43,8 @@ const responseSchema = z.object({
             chartPreviousClose: z.number().finite().positive().optional().catch(undefined),
             atlasLiveSource: z.literal('twse-mis').optional().catch(undefined),
             atlasOhlcSource: z.literal('twse-mis').optional().catch(undefined),
+            atlasFiveMinuteVolumes: z.array(z.object({ session: z.number().int().positive(), restored: z.number().int().nonnegative(),
+              unknown: z.number().int().nonnegative() })).optional().catch(undefined),
             atlasHistoryUnavailable: z.boolean().optional().catch(undefined),
             // Optional extended metadata must never invalidate regular-session bars.
             preMarketPrice: z.number().finite().positive().optional().catch(undefined),
@@ -141,6 +143,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   }
   const byTime = new Map<number, Bar>();
   const missingVolumeAt = new Set<number>();
+  const volumeChecks = timeframe === '5m' && market.market === 'TW' ? result.meta?.atlasFiveMinuteVolumes ?? [] : [];
+  const conflictDates = new Set(volumeChecks.map(check => calendarDate(check.session, market)));
   const periodStarts = new Map<number, number>();
   if (timeframe === '1W' || timeframe === '1M') {
     for (const time of result.timestamp) {
@@ -256,6 +260,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       low: rowLow,
       close,
       volume,
+      ...(rawVolume == null && conflictDates.size && conflictDates.has(calendarDate(time, market))
+        ? { volumeUnknown: true as const } : {}),
     });
     sessionCloseEligibility.set(
       time,
@@ -301,7 +307,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   return {
     bars,
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
-    source: hasSessionCloseObservations ? `${source} · ${SESSION_CLOSE_SOURCE_QUALIFIER}` : source,
+    source: [source, ...(hasSessionCloseObservations ? [SESSION_CLOSE_SOURCE_QUALIFIER] : []),
+      ...volumeChecks.map(volumeCheck => `${calendarDate(volumeCheck.session, market)} 分 K 量與全場累計不符：${volumeCheck.restored} 根以分鐘量重算，${volumeCheck.unknown} 根量待查`)].join(' · '),
     session: 'regular',
     delayed: !mis,
     adjusted: verifiedBasis,

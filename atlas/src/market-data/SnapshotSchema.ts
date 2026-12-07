@@ -13,7 +13,7 @@ import {
 
 const number = z.number().finite();
 const timestamp = number.int().positive();
-const bar = z.object({ time: timestamp, open: number.nonnegative(), high: number.nonnegative(), low: number.nonnegative(), close: number.nonnegative(), volume: number.nonnegative() })
+const bar = z.object({ time: timestamp, open: number.nonnegative(), high: number.nonnegative(), low: number.nonnegative(), close: number.nonnegative(), volume: number.nonnegative(), volumeUnknown: z.literal(true).optional() })
   .refine(b => b.low <= Math.min(b.open, b.close) && b.high >= Math.max(b.open, b.close) && b.low <= b.high, 'Invalid OHLC');
 const extended = z.object({ pre: z.object({ price: number.positive(), asOf: timestamp }).optional(), post: z.object({ price: number.positive(), asOf: timestamp }).optional() }).optional();
 const quote = z.object({ extended, symbol: z.string().regex(CANONICAL_SYMBOL_REGEX), price: number.positive(), change: number, changePercent: number, asOf: timestamp, source: z.string(), dataState: z.literal('delayed'), retrievedAt: number.positive(), cacheStatus: z.enum(['fresh', 'cached', 'stale']).optional(), market: marketProfileSchema.optional() });

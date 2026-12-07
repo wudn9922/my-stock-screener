@@ -3,7 +3,7 @@ import { getMarketProfile, sessionDate } from "./MarketProfile";
 import { worldAssetFor } from "./worldAssets";
 
 export type SameTimeVolume =
-  | { status: "unavailable"; reason: string }
+  | { status: "unavailable"; reason: string; volumeUnverified?: true }
   | {
       status: "ok";
       ratio: number;
@@ -46,7 +46,8 @@ export function sameTimeVolume(
     return Number(p.hour) * 60 + Number(p.minute) + Number(p.second) / 60;
   };
   const missingVolume = new Set(result.missingVolumeAt ?? []);
-  const byDay = new Map<string, Map<number, number>>();
+  const unverified = new Map<string, number>();
+  const byDay = new Map<string, Map<number, number | null>>();
   const asOf = Math.min(now, result.asOf ?? now);
   for (const b of result.bars) {
     const minute = minutes(b.time);
@@ -59,12 +60,12 @@ export function sameTimeVolume(
     const offset = minute - profile.sessionOpenMinutes;
     if (offset % 5 !== 0 || !Number.isFinite(b.volume) || b.volume < 0)
       continue;
-    if (missingVolume.has(b.time)) continue;
     const date = sessionDate(b.time, profile),
-      day = byDay.get(date) ?? new Map<number, number>();
+      day = byDay.get(date) ?? new Map<number, number | null>();
+    if (b.volumeUnknown) unverified.set(date, Math.min(offset, unverified.get(date) ?? Infinity));
     // Reject duplicate bucket payloads rather than double-count volume.
     if (day.has(offset)) return no("分時資料有重複時段，無法可靠比較");
-    day.set(offset, b.volume);
+    day.set(offset, missingVolume.has(b.time) || b.volumeUnknown ? null : b.volume);
     byDay.set(date, day);
   }
   const dates = [...byDay.keys()].sort();
@@ -76,11 +77,15 @@ export function sameTimeVolume(
     previous = byDay.get(previousDate)!;
   const offsets = [...current.keys()].sort((a, b) => a - b),
     end = offsets.at(-1)!;
+  if (Math.min(unverified.get(date) ?? Infinity, unverified.get(previousDate) ?? Infinity) <= end)
+    return { status: "unavailable", reason: "分時成交量待查證，暫不計算同期量比", volumeUnverified: true };
   let currentVolume = 0,
     previousVolume = 0;
   for (let minute = 0; minute <= end; minute += 5) {
     if (!current.has(minute) || !previous.has(minute))
       return no("兩個交易日的同時間分時資料不完整（或前次為提早收盤日）");
+    if (current.get(minute) == null || previous.get(minute) == null)
+      return no("分時成交量缺漏或待查證，暫不計算同期量比");
     currentVolume += current.get(minute)!;
     previousVolume += previous.get(minute)!;
   }

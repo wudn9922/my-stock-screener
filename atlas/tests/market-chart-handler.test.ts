@@ -5,6 +5,7 @@ import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import * as validation from '../../supabase/functions/market-chart/validate';
 import * as mexc from '../../supabase/functions/market-chart/mexc';
+import * as verifiedVolume from '../../supabase/functions/market-chart/tw-five-minute-volume';
 import * as mis from '../../supabase/functions/market-chart/twse-mis';
 import * as access from '../../supabase/functions/market-chart/access';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
@@ -53,7 +54,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { now?: number; fail?: string; fill?: boolean; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response } = {}) {
+function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -84,6 +85,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; yahooSt
     const symbol = decodeURIComponent(url.pathname.split('/').at(-1)!);
     const yahooStatus = options.yahooStatus?.[symbol] ?? (symbol === '^TWOII' ? 404 : undefined);
     if (yahooStatus) return new Response('', { status: yahooStatus });
+    if (options.chartResponse) return options.chartResponse(symbol, url);
     const raw = misYahoo(symbol, true);
     if (options.fill && symbol === '^TWII') {
       const r = raw.chart.result[0]!, q = r.indicators.quote[0]!;
@@ -106,7 +108,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; yahooSt
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...mexc, ...mis, TwseMisClient: BoundMis,
+    ...validation, ...verifiedVolume, ...mexc, ...mis, TwseMisClient: BoundMis,
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
@@ -302,6 +304,24 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     const response = await h.request('symbol=2330.TW&interval=1d&range=5y');
     expect(await response.json()).toEqual(misYahoo('2330.TW', true)); expect(h.misCalls()).toHaveLength(0);
     expect(response.headers.get('Cache-Control')).toBe('private, max-age=600');
+  });
+  it('uses the private minute witness for a contradictory TW 5m response without enabling public 1m access', async () => {
+    const now = Date.parse('2026-12-07T12:28:00+08:00');
+    const h = harness({ now, chartResponse(symbol, url) {
+      const raw = misYahoo(symbol, true), r = raw.chart.result[0], minute = url.searchParams.get('interval') === '1m';
+      Object.assign(r.meta, { dataGranularity: minute ? '1m' : '5m', regularMarketTime: now/1000, regularMarketVolume: 7_401_000 });
+      r.timestamp = Array.from({length:minute ? 5 : 1}, (_,i)=>Date.parse('2026-12-07T12:10:00+08:00')/1000+i*60);
+      for (const key of ['open','high','low','close'] as const) r.indicators.quote[0][key] = r.timestamp.map(()=>100);
+      r.indicators.quote[0].volume = minute ? [1,2,3,4,5] : [7_808_089];
+      return Response.json(raw);
+    }});
+    const res=await h.request('symbol=2454.TW&interval=5m&range=1mo');
+    expect(res.status).toBe(200);
+    const result=(await res.json()).chart.result[0];
+    expect(result.indicators.quote[0].volume).toEqual([15]);
+    expect(result.meta.atlasFiveMinuteVolumes[0]).toMatchObject({restored:1,unknown:0});
+    expect(h.calls.filter(call=>call.searchParams.get('interval')==='1m')).toHaveLength(1);
+    expect((await h.request('symbol=2454.TW&interval=1m&range=5d')).status).toBe(400);
   });
   it('leaves US and intraday requests unchanged', async () => {
     const h = harness();
