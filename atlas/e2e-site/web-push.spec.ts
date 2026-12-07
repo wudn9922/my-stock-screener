@@ -65,11 +65,14 @@ const devices = (subscribed: boolean) => [
 async function cloudAccount(page: Page, subscribed: boolean) {
   await mockEmptyCloudDrawings(page);
   const actions: Record<string, unknown>[] = [];
+  let digestEnabled = false;
   await page.route('**/functions/v1/user-settings', route => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     actions.push(body);
+    if (body.action === 'push.eventDigest.save') digestEnabled = body.enabled === true;
     const data = body.action === 'access.get' ? accessEnvelope(DEVICE_USER_ID, 'cloud').data
-      : body.action === 'push.status' ? { devices: devices(subscribed && !actions.some(a => a.action === 'push.unsubscribe')), limit: 10, configured: true }
+      : body.action === 'push.eventDigest.status' || body.action === 'push.eventDigest.save' ? { available: true, enabled: digestEnabled }
+        : body.action === 'push.status' ? { devices: devices(subscribed && !actions.some(a => a.action === 'push.unsubscribe')), limit: 10, configured: true }
         : body.action === 'push.test' ? { devices: 2, sent: 2, removed: 0, failed: 0 }
           : body.action === 'push.unsubscribe' ? { removed: 1 } : [];
     return route.fulfill({ json: { ok: true, data } });
@@ -118,7 +121,7 @@ test('denied permission explains how to re-enable it in the system settings', as
   const panel = await openPanel(page);
   await expect(panel).toContainText('通知權限已被封鎖');
   await expect(panel).toContainText('「設定」→「通知」');
-  await expect(panel.getByRole('switch')).toHaveCount(0);
+  await expect(panel.getByRole('switch', { name: /在這台裝置接收通知/ })).toHaveCount(0);
 });
 
 test('installed app: device list, test notification and turning this device off', async ({ page }) => {
@@ -142,6 +145,25 @@ test('installed app: device list, test notification and turning this device off'
   await expect(panel.getByRole('status')).toContainText('已關閉');
   expect(actions.find(action => action.action === 'push.unsubscribe')).toMatchObject({ endpoint: ENDPOINT });
   expect(await page.evaluate(() => (window as unknown as { pushLog: string[] }).pushLog)).toEqual(['unsubscribe', 'unregister']);
+});
+
+test('account event digest defaults off and can be enabled without requesting browser permissions', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, push: false, remembered: true });
+  await mockSite(page, { report: buildReport(20) });
+  const actions = await cloudAccount(page, false);
+  const panel = await openPanel(page);
+  const digest = panel.getByRole('switch', { name: /持股／觀察清單事件提醒/ });
+  await expect(digest).toBeEnabled();
+  await expect(digest).not.toBeChecked();
+  await digest.click();
+  await expect(digest).toBeChecked();
+  expect(actions.find(action => action.action === 'push.eventDigest.save')).toMatchObject({ enabled: true, idToken: TOKEN });
+  await page.reload();
+  await expect(digest).toBeChecked();
+  await digest.click();
+  await expect(digest).not.toBeChecked();
+  expect(actions.filter(action => action.action === 'push.eventDigest.save').map(action => action.enabled)).toEqual([true, false]);
+  expect(await page.evaluate(() => (window as unknown as { pushLog: string[] }).pushLog)).toEqual([]);
 });
 
 test('tapping a notification moves the signed-in Home Screen app to the requested stock', async ({ page }) => {

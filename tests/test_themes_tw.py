@@ -1,12 +1,10 @@
 import json
 import os
-import sys
 import unittest
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
-sys.path.insert(0, os.path.join(ROOT, "tests"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_themes  # noqa: E402
 import themes_synth  # noqa: E402
