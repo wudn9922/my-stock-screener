@@ -2,6 +2,10 @@ name: Compare Yahoo and Alpaca US daily bars
 on:
   workflow_dispatch:
     inputs:
+      dividend_dry_run:
+        description: "Read-only dividend append diagnostic (PR #588 only)"
+        type: boolean
+        default: false
       samples:
         description: 'Number of US CSV symbols to sample'
         type: number
@@ -14,7 +18,7 @@ permissions:
   contents: read
 jobs:
   compare:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.dividend_dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -44,9 +48,75 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
+  dividend-dry-run:
+    if: >-
+      github.repository == 'wudn9922/my-stock-screener'
+      && github.event_name == 'workflow_dispatch'
+      && github.ref == 'refs/heads/dot/maint24-dividend-proof'
+      && inputs.dividend_dry_run
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: diagnostic
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: kline-archive
+          persist-credentials: false
+          path: archive-source
+          sparse-checkout: |
+            index/us/GPC.json
+            index/us/KMB.json
+            index/us/EXC.json
+            index/us/D.json
+            index/us/BAC.json
+            index/us/NTRS.json
+            index/us/PEP.json
+            index/us/WY.json
+            index/us/KIM.json
+            index/us/KHC.json
+            index/us/MOS.json
+            index/us/%5EGSPC.json
+            us/GPC/
+            us/KMB/
+            us/EXC/
+            us/D/
+            us/BAC/
+            us/NTRS/
+            us/PEP/
+            us/WY/
+            us/KIM/
+            us/KHC/
+            us/MOS/
+            us/^GSPC/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet pandas requests 'exchange-calendars>=4.5,<5.0'
+      - name: Diagnose only; never stage, publish, send notifications or upload artifacts
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          PYTHONDONTWRITEBYTECODE: '1'
+          GIT_OPTIONAL_LOCKS: '0'
+        run: |
+          set -euo pipefail
+          chmod -R a-w archive-source/index archive-source/us
+          {
+            printf 'Code: %s\n\nArchive: %s\n\n' "$(git -C diagnostic rev-parse HEAD)" "$(git -C archive-source rev-parse HEAD)"
+            python -u diagnostic/scripts/dry_run_us_dividend_archive.py --archive-dir archive-source
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          test -z "$(git -C diagnostic status --porcelain)"
+          test -z "$(git -C archive-source status --porcelain)"
   notify-system-failure:
     needs: [compare]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    if: ${{ always() && !inputs.dividend_dry_run && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
       actions: read
