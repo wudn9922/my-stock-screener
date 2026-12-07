@@ -349,7 +349,7 @@ export function Site() {
   };
 
   return (
-    <div className={`site ${route.page === 'chart' ? 'on-chart' : onFinancialStock ? 'on-financial-stock' : ''}`} data-page={route.page}
+    <div className={`site ${(route.page === 'chart' || route.page === 'mexc') ? 'on-chart' : onFinancialStock ? 'on-financial-stock' : ''}`} data-page={route.page}
       data-console-view={mobile && route.page === 'console' ? route.view : undefined}>
       <header className="site-topbar">
         <a
@@ -426,10 +426,9 @@ export function Site() {
         })}
         {route.page === 'mexc' && (
           <RouteBoundary key={`mexc:${route.market}:${route.pair}`}>
-            <button type="button" className="ghost-button" onClick={chartBack}>返回</button>
             {route.market && route.pair
-              ? <Suspense fallback={pageFallback}><MexcMarketChart market={route.market} pair={route.pair} /></Suspense>
-              : <p role="status">這個連結沒有有效的 MEXC 交易對，請返回持股重新選擇。</p>}
+              ? <Suspense fallback={pageFallback}><MexcMarketChart market={route.market} pair={route.pair} onBack={chartBack} /></Suspense>
+              : <><button type="button" className="ghost-button" onClick={chartBack}>返回</button><p role="status">這個連結沒有有效的 MEXC 交易對，請返回持股重新選擇。</p></>}
           </RouteBoundary>
         )}
         {route.page === 'financials' && (
