@@ -22,6 +22,11 @@ export interface MetricInput {
   value: number | null;
   unit: MetricUnit;
 }
+interface EpsDisclosure {
+  source: 'SEC 8-K EX-99.1';
+  end: string | null;
+}
+
 export interface MetricResult {
   value: number | null;
   basis: Basis;
@@ -40,6 +45,8 @@ export interface MetricResult {
   comparable?: number | null;
   /** EPS only, when `value` is the restated figure: the reported (公告) EPS behind it. */
   reported?: number | null;
+  /** Source of the directly used diluted EPS (of the original input when this metric is adjusted). */
+  epsDisclosure?: EpsDisclosure;
 }
 
 export interface MetricContext {
@@ -265,6 +272,7 @@ function result(
     ...(extra.oiField ? { oiField: extra.oiField } : {}),
     ...(extra.comparable !== undefined ? { comparable: extra.comparable } : {}),
     ...(extra.reported !== undefined ? { reported: extra.reported } : {}),
+    ...(extra.epsDisclosure ? { epsDisclosure: extra.epsDisclosure } : {}),
   };
 }
 const missing = (formula: string, inputs: MetricInput[], reason: string, extra: Partial<MetricResult> = {}) =>
@@ -384,7 +392,7 @@ export function eps(ctx: MetricContext, index: number): MetricResult {
     const formula = `還原全年 EPS ${year!.restated} − 還原前三季 (${quarters.map((part) => part.restated).join(' + ')}) = ${derived.restated}`;
     const detail = `公告第四季 EPS ${reported.value} 為全年 EPS ${year!.reported} 減前三季 ${quarters.map((part) => part.reported).join(' + ')} 推算，跨越股數變動${derived.events ? `（${derived.events}）` : ''}`;
     if (ctx.epsBasis === 'reported')
-      return { ...reported, comparable: derived.restated, notes: [...reported.notes, DERIVED_Q4_REPORTED_NOTE, `還原 EPS ${derived.restated}：${formula}`] };
+      return { ...reported, epsDisclosure: undefined, comparable: derived.restated, notes: [...reported.notes, DERIVED_Q4_REPORTED_NOTE, `還原 EPS ${derived.restated}：${formula}`] };
     return result(
       derived.restated,
       '還原全年 EPS − 還原前三季 EPS',
@@ -406,6 +414,7 @@ export function eps(ctx: MetricContext, index: number): MetricResult {
     notes: [...reported.notes, `公告 EPS ${reported.value} ÷ ${detail}`, RESTATED_EPS_HELP],
     comparable: restated,
     reported: reported.value,
+    epsDisclosure: reported.epsDisclosure,
   });
 }
 
@@ -416,7 +425,13 @@ export function epsReported(ctx: MetricContext, index: number): MetricResult {
 
 function reportedEps(ctx: MetricContext, index: number): MetricResult {
   const diluted = at(ctx, 'epsDiluted', index);
-  if (diluted !== null) return result(diluted, '稀釋 EPS', [input(FIELD_LABELS.epsDiluted, diluted, 'eps')]);
+  if (diluted !== null) {
+    const quality = ctx.kind === 'quarterly' && ctx.market === 'US' ? ctx.series.epsQuality?.[index] : null;
+    const epsDisclosure = quality?.epsDilutedSource
+      ? { source: quality.epsDilutedSource, end: quality.epsDilutedEnd ?? null }
+      : undefined;
+    return result(diluted, '稀釋 EPS', [input(FIELD_LABELS.epsDiluted, diluted, 'eps')], { epsDisclosure });
+  }
   const basic = at(ctx, 'epsBasic', index);
   if (basic !== null)
     return result(basic, '基本 EPS', [input(FIELD_LABELS.epsBasic, basic, 'eps')], {
