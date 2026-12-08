@@ -2,6 +2,10 @@ name: Compare Yahoo and Alpaca US daily bars
 on:
   workflow_dispatch:
     inputs:
+      revision_dry_run:
+        description: 'Inspect the pinned US source-revision cohort without applying or publishing anything'
+        type: boolean
+        default: false
       samples:
         description: 'Number of US CSV symbols to sample'
         type: number
@@ -14,7 +18,7 @@ permissions:
   contents: read
 jobs:
   compare:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.revision_dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -43,9 +47,51 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
+  revision-dry-run:
+    if: github.ref == 'refs/heads/dot/us-source-revision-dry-run' && inputs.revision_dry_run
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-deps
+        with:
+          group: archive-official
+      - id: cohort
+        name: Validate the immutable warning cohort and select only its US archive files
+        run: |
+          set -euo pipefail
+          {
+            echo 'paths<<COHORT_END'
+            python -m scripts.dry_run_us_source_revision --paths
+            echo 'COHORT_END'
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: 81180884253ba44a303345c92b1bfdddc59dd9fd
+          path: pinned-archive
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ steps.cohort.outputs.paths }}
+      - name: Read original archive and public Yahoo 1d quotes, never run archive writers
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-archive rev-parse HEAD)" = "81180884253ba44a303345c92b1bfdddc59dd9fd"
+          python -u -m scripts.dry_run_us_source_revision --archive pinned-archive --report "$RUNNER_TEMP/us-revision.json"
+          test -z "$(git -C pinned-archive status --porcelain)"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: us-revision-preview-${{ github.run_id }}
+          path: ${{ runner.temp }}/us-revision.json
+          if-no-files-found: error
+          retention-days: 30
   notify-system-failure:
-    needs: [compare]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    needs: [compare, revision-dry-run]
+    if: ${{ always() && !inputs.revision_dry_run && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
       actions: read

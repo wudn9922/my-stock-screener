@@ -19,7 +19,7 @@ GROUPS = {
     "archive-official": ["pandas", "requests", "exchange-calendars>=4.5,<5.0"],
 }
 CALLERS = {
-    "kline-alpaca-us-compare": {"compare": "archive-http"},
+    "kline-alpaca-us-compare": {"compare": "archive-http", "revision-dry-run": "archive-official"},
     "kline-alpaca-us-repair": {"prepare": "archive-http", "publish": "archive-base"},
     "kline-archive-backfill": {
         "initialize": "archive-base", "fetch": "archive-yahoo", "publish": "archive-base",
