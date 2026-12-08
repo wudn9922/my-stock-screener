@@ -19,6 +19,7 @@ on:
       - 'scripts/us_dividend_archive.py'
       - 'tests/test_us_dividend_archive.py'
       - 'scripts/dry_run_us_dividend_archive.py'
+      - 'scripts/us_dividend_diagnostic_detail.py'
       - 'tests/test_dry_run_us_dividend_archive.py'
       - 'scripts/universe_sources.py'
       - 'scripts/kline_journal.py'

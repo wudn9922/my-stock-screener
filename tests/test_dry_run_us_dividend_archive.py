@@ -34,7 +34,7 @@ def write_archive(root, symbol, rows):
 
 
 class DryRunTest(TestCase):
-    def trial(self, *, credentials=True, omit_action=False, corrupt_basis=False):
+    def trial(self, *, credentials=True, omit_action=False, corrupt_basis=False, missing_currency=False, details=None):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             archive = root / "archive"
@@ -54,6 +54,9 @@ class DryRunTest(TestCase):
                     "amount": "1.00", "currency": "USD"}}},
             }, ())
 
+            if missing_currency:
+                del fresh.attrs[dry.dividend.SOURCE_ATTR][0]["events"]["dividends"]["178"]["currency"]
+
             def witness(_, day, *, adjustment):
                 assert adjustment == "split"
                 row = next(r for r in [OLD[-1], NEW[-1]] if r[0] == day)
@@ -64,7 +67,7 @@ class DryRunTest(TestCase):
                   patch.object(dry.alpaca_bars, "alpaca_bar", side_effect=witness),
                   patch("requests.sessions.Session.request") as request):
                 results = list(dry.report(archive, scratch, SimpleNamespace(denied=None, last_failure=None), dry.BoundedAlpaca(),
-                                          symbols=("KMB",), now=NOW))
+                                          symbols=("KMB",), now=NOW, details=details))
                 request.assert_not_called()
             self.assertEqual({p: p.read_bytes() for p in archive.rglob("*") if p.is_file()}, before)
             self.assertEqual(set(root.iterdir()), {archive, scratch})
@@ -84,6 +87,59 @@ class DryRunTest(TestCase):
     def test_bad_basis_is_hold(self):
         self.assertEqual(self.trial(corrupt_basis=True),
                          [("KMB", "hold", "dividend-unverified:same-basis", 0)])
+
+    def test_event_currency_absence_is_visible_but_does_not_change_the_gate(self):
+        details = {}
+        self.assertEqual(self.trial(missing_currency=True, details=details),
+                         [("KMB", "hold", "dividend-unverified:events-ambiguous-or-invalid", 0)])
+        item = details["KMB"]
+        self.assertEqual((item["first_ex"], item["max_fresh"], item["changed_until"]),
+                         ("2026-12-04", "2026-12-04", "2026-12-03"))
+        self.assertEqual(item["meta"], {"symbol": "KMB", "currency": "USD", "exchangeTimezoneName": "America/New_York",
+                                        "dataGranularity": "1d"})
+        self.assertEqual(item["dividendCountInRange"], 1)
+        dividend = item["dividends"][0]
+        self.assertTrue(dividend["datePresent"] and dividend["amountPresent"])
+        self.assertFalse(dividend["currencyPresent"])
+        self.assertIsNone(dividend["currency"])
+        self.assertEqual(dividend["hypotheticalFactor"], "0.9900000000")
+        self.assertEqual([x["outsideGateTolerance"] for x in item["samples"]], [[], []])
+
+    def test_exc_shape_exposes_high_only_discrepancy_and_three_distinct_dates(self):
+        # Illustrative EXC shape, not a claim about any real archived value.
+        from us_dividend_diagnostic_detail import describe
+        days = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"]
+        old = [(day, 100, 110, 90, 100, 500) for day in days]
+        new = {day: (day, 99, 111 if i == 2 else 108.9, 89.1, 99, 500) for i, day in enumerate(days)}
+        new["2026-12-04"] = ("2026-12-04", 101, 105, 95, 103, 550)
+        ts = int(datetime.fromisoformat("2026-12-04T14:30:00+00:00").timestamp())
+        packet = {"meta": {"symbol": "EXC", "currency": "USD", "exchangeTimezoneName": "America/New_York",
+                           "dataGranularity": "1d", "private": "not-for-logs"},
+                  "events": {"dividends": {"a": {"date": ts - 86400, "amount": 200},
+                                           "b": {"date": ts, "amount": 1, "currency": "USD"},
+                                           "c": {"date": ts + 86400, "amount": 3}}}}
+        item = describe(packet, "2026-12-04", "2026-12-04", old, new, {})
+        self.assertEqual(item["changed_until"], "2026-12-03")
+        self.assertNotIn("not-for-logs", json.dumps(item))
+        self.assertEqual(item["dividendCountInRange"], 1)
+        samples = item["samples"]
+        self.assertEqual([x["date"] for x in samples], ["2026-11-30", "2026-12-02", "2026-12-03"])
+        self.assertEqual(samples[1]["outsideGateTolerance"], ["high"])
+        self.assertEqual(samples[1]["freshOverArchived"]["close"], samples[1]["expectedScale"])
+        self.assertEqual(samples[1]["freshOverArchived"]["high"], "1.0090909091")
+
+    def test_undated_entries_do_not_supply_currency_or_factor_from_other_metadata(self):
+        from us_dividend_diagnostic_detail import describe
+        ts = int(datetime.fromisoformat("2026-12-04T14:30:00+00:00").timestamp())
+        item = describe({"meta": {"currency": "USD"}, "events": {"dividends": {
+            str(ts): {"amount": 1}, "bad-key": {"amount": 2}}}},
+            "2026-12-04", "2026-12-04", OLD, {r[0]: r for r in NEW}, {})
+        self.assertEqual(item["undatedDividends"], 1)
+        self.assertEqual(item["dividendCountInRange"], 1)
+        self.assertEqual(item["dividends"][0]["locatedByKey"], "2026-12-04")
+        self.assertFalse(item["dividends"][0]["datePresent"])
+        self.assertIsNone(item["dividends"][0]["hypotheticalFactor"])
+        self.assertTrue(all(x["expectedScale"] is None for x in item["samples"]))
 
     def test_yahoo_request_does_not_retry_or_switch_after_429(self):
         net = dry.PublicYahoo()

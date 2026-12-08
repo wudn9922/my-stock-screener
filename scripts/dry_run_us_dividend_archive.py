@@ -1,5 +1,6 @@
 """Report evidence for #588 without executing the archive writer or publisher."""
 import argparse
+import json
 import os
 import time
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from us_dividend_diagnostic_detail import describe
 from build_universe_full import AdjustmentHold, Network, Run, dividend, kline, sessions
 
 alpaca_bars = kline.alpaca_bars
@@ -131,7 +133,7 @@ class BoundedAlpaca:
         return data
 
 
-def diagnose(run, symbol, alpaca):
+def diagnose(run, symbol, alpaca, details=None):
     import kline_archive as archive
 
     if not sessions.archive_reference(run.args.archive_dir, "us", symbol, run.now):
@@ -149,13 +151,24 @@ def diagnose(run, symbol, alpaca):
     real_same_basis = dividend.same_basis
     real_corroborates = dividend.corroborates
 
+    real_proved_split = dividend.proved_split
+
+    def watch_split(retained, fresh, splits):
+        # These are the final normalized rows, even if adjustment_source had to
+        # refetch a complete frame; do not couple evidence to the first download.
+        seen["rows"] = (retained, fresh)
+        return real_proved_split(retained, fresh, splits)
+
     def watch_events(*args, **kwargs):
+        packet, _, first, last = args
+        seen["packet"] = (packet, first, last)
         events = real_events(*args, **kwargs)
         seen["events"] = "valid" if len(events) == 1 and events[0] and events[0].currency == "USD" else (
             "missing" if not events else "ambiguous-or-invalid")
         return events
 
     def watch_append(symbol, retained, source, event, independent, expected):
+        seen["independent"] = independent
         tip = retained[-1][0]
         tail = [row[0] for row in source if row[0] > tip]
         if list(expected) != tail:
@@ -189,7 +202,8 @@ def diagnose(run, symbol, alpaca):
         frame = run.fetch_chart(symbol, (oldest - timedelta(days=1), run.now))
         if frame.empty:
             return "indeterminate", "empty-yahoo-frame", 0
-        with (patch.object(dividend, "events_for_tail", side_effect=watch_events),
+        with (patch.object(dividend, "proved_split", side_effect=watch_split),
+              patch.object(dividend, "events_for_tail", side_effect=watch_events),
               patch.object(dividend, "verified_append", side_effect=watch_append),
               patch.object(dividend, "corroborates", side_effect=watch_corroborates),
               patch.object(dividend, "same_basis", side_effect=watch_basis)):
@@ -212,6 +226,13 @@ def diagnose(run, symbol, alpaca):
         affected = exc.reason
         return "hold", affected + (f":{gate}" if gate else ""), 0
 
+    finally:
+        if details is not None and "packet" in seen and "rows" in seen:
+            try:
+                details.update(describe(*seen["packet"], *seen["rows"], seen.get("independent", {})))
+            except (ArithmeticError, KeyError, ValueError, TypeError, AttributeError, IndexError):
+                details["detailUnavailable"] = "invalid-diagnostic-input"
+
     if correction is not None:
         return "indeterminate", "correction-returned-not-append", 0
     if not seen.get("appended"):
@@ -223,7 +244,7 @@ def diagnose(run, symbol, alpaca):
     return "verified-append", "same-basis-and-independent-sip-verified", len(seen["appended"])
 
 
-def report(archive_dir, scratch, yahoo, alpaca, *, now=None, symbols=SYMBOLS):
+def report(archive_dir, scratch, yahoo, alpaca, *, now=None, symbols=SYMBOLS, details=None):
     args = SimpleNamespace(archive_dir=Path(archive_dir), cache_dir=scratch, budget=BUDGET_SECONDS,
                            markets=("US",), offline=False)
     with (patch.object(kline, "LOG_PATH", Path(scratch) / "kline-corrections.json"),
@@ -233,7 +254,8 @@ def report(archive_dir, scratch, yahoo, alpaca, *, now=None, symbols=SYMBOLS):
             if i in (4, 8) and not getattr(yahoo, "denied", None) and run.time_left() >= 70:
                 run.sleep(30)
             try:
-                yield (symbol, *diagnose(run, symbol, alpaca))
+                info = details.setdefault(symbol, {}) if details is not None else None
+                yield (symbol, *diagnose(run, symbol, alpaca, info))
             except Exception as exc:  # noqa: BLE001 - one broken source row must not stop the cohort
                 # No raw HTTP payload, credential, or exception message in public workflow logs.
                 yield symbol, "indeterminate", "unexpected:" + type(exc).__name__, 0
@@ -246,8 +268,14 @@ def main():
     print("| Symbol | Result | Reason | New bars |", flush=True)
     print("| --- | --- | --- | ---: |", flush=True)
     with TemporaryDirectory(prefix="kline-dividend-dry-run-") as scratch:
-        for row in report(args.archive_dir, scratch, PublicYahoo(), BoundedAlpaca()):
+        details = {}
+        for row in report(args.archive_dir, scratch, PublicYahoo(), BoundedAlpaca(), details=details):
             print("| " + " | ".join(map(str, row)) + " |", flush=True)
+        print("\nDiagnostic evidence (public chart fields only; hypothetical factors are not proof):\n\n```jsonl")
+        for symbol in SYMBOLS:
+            print(json.dumps({"symbol": symbol, **(details.get(symbol) or {"detailUnavailable": "event-gate-not-reached"})},
+                             ensure_ascii=True, allow_nan=False, separators=(",", ":")))
+        print("```")
 
 
 if __name__ == "__main__":
