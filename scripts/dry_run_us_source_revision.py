@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from scripts.universe_sources import US_SYMBOL
 from scripts.us_archive_source_revision import evaluate_revision
+from scripts.us_revision_append import evaluate_final
 
 NY = ZoneInfo("America/New_York")
 RUN = 47978253236
@@ -244,12 +245,25 @@ def run(symbols, root, fetch, *, clock=time.monotonic, sleep=time.sleep, read=ar
                 raw = fetch(symbol, first_day, expected[-1])
                 fresh, splits = chart_evidence(raw, symbol)
                 row = compare_rules(symbol, old, fresh, split_days=splits, completed_sessions=expected)
+                row["finalPolicy"] = evaluate_final(symbol, old, fresh, split_days=splits, completed_sessions=expected)
             except Unavailable as exc:
                 row["reason"] = exc.reason
                 if exc.stop:
                     stopped = exc.reason
         results.append(row)
-    return {"sourceRun": RUN, "sourceJob": JOB, "archiveCommit": ARCHIVE, "asOf": AS_OF.isoformat(),
+    final = [r.get("finalPolicy", r) for r in results]
+    return {"primaryPolicy": "finalPolicySummary: canonical archive OHLC + Decimal; raw AB retained as comparison",
+            "finalPolicySummary": {
+                "counts": dict(Counter(r["status"] for r in final)),
+                "byReason": dict(Counter(r["reason"] for r in final)),
+                "newVsRawAB": [r["symbol"] for r in results if r["status"] == "hold"
+                               and r["finalPolicy"]["status"] == "would-append"],
+                "heldVsRawAB": [r["symbol"] for r in results if r["status"] == "would-append"
+                                and r["finalPolicy"]["status"] == "hold"],
+                "unmeasured": sum(r["status"] == "unmeasured" for r in final),
+                "units": {"maxDifference": UNIT_MAP, "maxTicksWitness": "ticks of archived close per date",
+                          "maxUsdWitness": "USD; date can differ from maxTicksWitness"}},
+            "sourceRun": RUN, "sourceJob": JOB, "archiveCommit": ARCHIVE, "asOf": AS_OF.isoformat(),
             "cohortSha256": COHORT_DIGEST, "measuredAt": datetime.now(UTC).isoformat(),
             "yahooRequests": requests_sent, "stopReason": stopped, "counts": dict(Counter(x["status"] for x in results)),
             "byReason": {s: dict(Counter(x["reason"] for x in results if x["status"] == s))
