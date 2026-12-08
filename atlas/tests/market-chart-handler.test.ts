@@ -8,6 +8,7 @@ import * as mexc from '../../supabase/functions/market-chart/mexc';
 import { EdgeYahooProvider } from '../src/market-data/EdgeYahooProvider';
 import { MarketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
 import { coloredVolume } from '../src/indicators/Volume';
+import * as fugle from '../../supabase/functions/market-chart/fugle';
 import * as verifiedVolume from '../../supabase/functions/market-chart/tw-five-minute-volume';
 import * as mis from '../../supabase/functions/market-chart/twse-mis';
 import * as access from '../../supabase/functions/market-chart/access';
@@ -57,7 +58,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response } = {}) {
+function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -71,6 +72,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
       lineCalls.push(token);
       return LINE_TOKENS[token] ? Response.json({ sub: LINE_TOKENS[token] }) : Response.json({ error: 'invalid_request' }, { status: 400 });
     }
+    if (url.hostname === 'api.fugle.tw' && options.fugleResponse) return options.fugleResponse(url);
     if (url.hostname === 'api.mexc.com') {
       mexcCalls.push({ url, init });
       if (!options.mexcResponse) throw new Error('Unexpected MEXC call');
@@ -111,11 +113,21 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...verifiedVolume, ...mexc, ...mis, TwseMisClient: BoundMis,
+    ...validation, ...fugle, ...verifiedVolume, ...mexc, ...mis, TwseMisClient: BoundMis,
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
-    createClient: () => ({ rpc: quota.rpc, from: () => { throw new Error('storage table is faked below'); } }),
+    createClient: () => ({
+      auth: { getUser: async () => ({ data:{ user:{id:'11111111-1111-1111-1111-111111111111',email:'fixture@example.test',email_confirmed_at:'2026-01-01'} },error:null }) },
+      rpc: (name: string, args: Record<string, unknown>) => name === 'atlas_claim_fugle_request'
+        ? { abortSignal: () => Promise.resolve({ data: options.fugleAdmission, error: null }) } : quota.rpc(name, args),
+      from(name: string) {
+        if (name === 'atlas_account_links') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({
+          data: { account_key: 'E'+'1'.repeat(32), line_user_id: options.linkedLine ?? null }, error:null,
+        }) }) }) };
+        throw new Error('Unexpected table (storage is faked separately)');
+      },
+    }),
     getStorageAccess: async (_db: unknown, userId: string) => ({ storageMode: modes[userId] ?? 'none' }),
     Deno: { env: { get: (name: string) => env[name] }, serve: (handler: typeof serve) => { serve = handler; } },
     fetch: fetcher, Date: Clock, Request, Response, URL, URLSearchParams, AbortSignal, structuredClone,
@@ -133,6 +145,49 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
       .map(url => decodeURIComponent(url.pathname.split('/').at(-1)!)),
   };
 }
+
+describe('admin-only Taiwan realtime negotiation', () => {
+  const open = Date.parse('2026-12-08T09:00:00+08:00') / 1000;
+  const raw = { chart: { result: [{ meta: { symbol:'2330.TW', currency:'TWD', exchangeTimezoneName:'Asia/Taipei',
+    instrumentType:'EQUITY', dataGranularity:'5m', regularMarketTime:open+600,
+    currentTradingPeriod:{regular:{start:open,end:open+270*60}} },
+    timestamp:[open], indicators:{quote:[{open:[100],high:[100],low:[100],close:[100],volume:[1000]}]} }] } };
+  const path = 'symbol=2330.TW&interval=5m&range=1mo';
+  const response = (url: URL) => {
+    const base = { date:'2026-12-08', symbol:'2330', exchange:'TWSE', market:'TSE', type:'EQUITY' };
+    if (url.pathname.includes('/ticker/')) return Response.json({...base, boardLot:1000, tradingCurrency:'TWD', securityType:'01', securityStatus:'NORMAL'});
+    return Response.json({...base, timeframe:'5', data:[open,open+600].map(time => ({
+      date:new Date(time*1000).toISOString(),open:100,high:100,low:100,close:100,volume:1,
+    }))});
+  };
+  it('keeps both linked and unlinked non-admin email accounts on Yahoo with no diagnostics', async () => {
+    for (const lineId of [USER, null]) {
+      const h = harness({ now:(open+601)*1000, chartResponse:()=>Response.json(raw), linkedLine:lineId,
+        fugleResponse:response, fugleAdmission:true, env:{FUGLE_API_KEY:'fixture-only'} });
+      const r = await h.request(path+'&twRealtime=fugle-v1',null,{headers:{Authorization:'Bearer verified-test-bearer'}});
+      expect((await r.json()).chart.result[0].meta).toEqual({...raw.chart.result[0]!.meta, atlasRealtime:'unavailable'});
+      expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(0);
+    }
+  });
+  it('keeps legacy bytes, serves authorized warmed charts privately, never shares them with another signed-in account', async () => {
+    const h = harness({ now:(open+601)*1000, chartResponse:()=>Response.json(raw),
+      fugleResponse:response, fugleAdmission:true, env:{FUGLE_API_KEY:'fixture-only'} });
+    for (const q of [path,path+'&twRealtime=unknown']) expect(await (await h.request(q)).text()).toBe(JSON.stringify(raw));
+    expect(h.calls.some(u => u.hostname === 'api.fugle.tw')).toBe(false);
+    {
+      const r = await h.request(path+'&twRealtime=fugle-v1','line-token-admin-001');
+      expect((await r.json()).chart.result[0].meta.atlasRealtime).toBe('fugle');
+      expect(r.headers.get('Cache-Control')).toBe('private, max-age=15');
+      expect(r.headers.get('Vary')).toContain('Authorization');
+    }
+    for (const token of ['line-token-user-0001','line-token-cloud-001']) {
+      const denied = await h.request(path+'&twRealtime=fugle-v1&isAdmin=true', token);
+      expect((await denied.json()).chart.result[0].meta).toEqual({...raw.chart.result[0]!.meta,atlasRealtime:'unavailable'});
+      expect(denied.headers.get('Cache-Control')).toBe('private, no-store');
+    }
+    expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(2);
+  });
+});
 
 describe('market-chart warrant book endpoint', () => {
   const close = Date.parse('2026-11-26T13:30:00+08:00');

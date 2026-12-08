@@ -44,6 +44,7 @@ import {
   overlayMis,
   TwseMisClient,
 } from "./twse-mis.ts";
+import { createFugleIntraday, REALTIME_REQUEST_BUDGET_MS } from "./fugle.ts";
 import { reconcileTwFiveMinuteVolume } from "./tw-five-minute-volume.ts";
 import { fetchMexcCandles, validateMexcCandleRequest } from "./mexc.ts";
 
@@ -80,7 +81,15 @@ function createGate() {
     },
   });
   const channelId = Deno.env.get("LINE_LOGIN_CHANNEL_ID");
-  return createMarketChartGate({
+  const realtime = createFugleIntraday({
+    now: () => Date.now(), fetcher: (url, init) => fetch(url, init), key: () => Deno.env.get("FUGLE_API_KEY"),
+    claim: async (signal) => {
+      const { data, error } = await database.rpc("atlas_claim_fugle_request", {}).abortSignal(signal);
+      if (error) throw new Error("shared admission unavailable");
+      return data === true;
+    },
+  });
+  const auth = createMarketChartGate({
     resolveUser: async (token, bearer = false) =>
       requireAccountKey(await resolveAccount(
         database,
@@ -92,6 +101,7 @@ function createGate() {
     consumeQuota: (request) => consumeQuotaRpc(database, request),
     adminId,
   });
+  return { check: auth.check, realtime };
 }
 const gate = createGate();
 const GATE_UNAVAILABLE: GateFailure = {
@@ -375,6 +385,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
   const request = validation.value;
+  const chartDeadline = Date.now() + REALTIME_REQUEST_BUDGET_MS;
   const taiwan = request.interval === "1d"
     ? mis.get([request.symbol])
     : Promise.resolve(new Map());
@@ -389,7 +400,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
         const daily = await fetchChart({symbol: request.symbol, interval: "1d", range: "1mo", events: false});
         return daily.ok ? daily.payload : null;
       }) : null;
-    const payload = reconciled ?? (snapshot ? overlayMis(outcome.payload, snapshot) : null);
+    const base = reconciled ?? (snapshot ? overlayMis(outcome.payload, snapshot) : null);
+    const requested = params.get("twRealtime") === "fugle-v1";
+    const realtime = requested && gate ? await gate.realtime(base ?? outcome.payload, request.symbol, request.interval, access, chartDeadline) : null;
+    const payload = realtime?.payload ?? base;
     return new Response(
       payload ? JSON.stringify(payload) : outcome.text,
       {
@@ -397,7 +411,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
         headers: {
           ...corsHeaders(origin, allowedOrigins),
           "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control":
+          ...(requested ? { Vary: "X-Atlas-Token, Authorization, Origin" } : {}),
+          "Cache-Control": requested ? (realtime?.live ? "private, max-age=15" : "private, no-store") :
             request.interval === "1d" && misChannel(request.symbol) &&
               inMisSession(Date.now())
               ? "private, max-age=15"

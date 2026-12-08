@@ -1,3 +1,4 @@
+import { annotateRealtime, supportsTwRealtime, realtimeMeta } from './twRealtime';
 import { indexZone } from './foreignIndex';
 import {
   filterBarsByRange,
@@ -208,6 +209,21 @@ export class EdgeYahooProvider implements MarketDataProvider {
     };
   }
 
+  /** Deliberately bypass recent/inFlight, HTTP cache and IndexedDB. Re-authorize every read,
+   * including a previous refusal: grants can be revoked or added without a token change. */
+  async getTwChartBars(symbol: string, tf: Timeframe, signal: AbortSignal): Promise<BarResult> {
+    const normalized = normalizeSymbol(symbol);
+    if (!supportsTwRealtime(normalized, tf) || !isYahooTimeframe(tf)) throw new Error('即時台股不支援此商品或週期');
+    this.assertConfigured();
+    const token = await this.access.authorize();
+    signal.throwIfAborted();
+    const entry = await this.download(normalized, tf, signal, false, true);
+    signal.throwIfAborted();
+    if (token !== this.access.token()) throw new DOMException('Account changed', 'AbortError');
+    return this.validated(normalized, () => annotateRealtime(
+      normalizeYahooResponse(entry.raw, entry.retrievedAt, tf, normalized), entry.raw, normalized, tf));
+  }
+
   async getQuote(symbol: string, signal?: AbortSignal): Promise<Quote> {
     const normalizedSymbol = normalizeSymbol(symbol);
     const result = await this.getBars(normalizedSymbol, '1D', undefined, signal);
@@ -391,7 +407,7 @@ export class EdgeYahooProvider implements MarketDataProvider {
     });
   }
 
-  private async download(symbol: string, timeframe: YahooTimeframe, signal: AbortSignal, includeEvents = false): Promise<RawEntry> {
+  private async download(symbol: string, timeframe: YahooTimeframe, signal: AbortSignal, includeEvents = false, realtime = false): Promise<RawEntry> {
     // Signed out / over quota fails here, before the timeout starts and without any request.
     if (!this.access.canRequest()) {
       await this.access.authorize();
@@ -410,7 +426,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
       try {
         const url = this.requestUrl(symbol, timeframe);
         const eventUrl = includeEvents ? url.replace(/([?&])events=0(?=&|$)/, '$1events=1') : url;
-        response = await this.access.fetch(this.fetcher, eventUrl, {
+        response = await this.access.fetch(this.fetcher, realtime ? eventUrl + '&twRealtime=fugle-v1' : eventUrl, {
+          ...(realtime ? { cache: 'no-store' } : {}),
           signal: controller.signal,
           headers: { Accept: 'application/json' },
         });
@@ -433,6 +450,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
         if (signal.aborted && !timedOut) throw abortError(signal);
         throw new MarketDataUnavailableError(`${symbol} 行情來源回傳無效 JSON`, { cause: error });
       }
+      if (!realtime && realtimeMeta(raw)?.atlasRealtime === 'fugle')
+        throw new MarketDataUnavailableError('行情來源回傳了未要求的即時資料');
       const fetchedAtMs = this.now();
       return { raw: alignIndexCurrency(raw, symbol), retrievedAt: fetchedAtMs / 1000, fetchedAtMs };
     } finally {
