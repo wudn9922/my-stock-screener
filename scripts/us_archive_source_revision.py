@@ -4,9 +4,9 @@ Caller must bind the raw unadjusted Yahoo quote OHLCV and split evidence to
 the same validated symbol/1d response, and supply independently derived
 completed exchange sessions, not dates inferred from either price series.
 """
+import math
 from datetime import date
 from decimal import Decimal, InvalidOperation
-import math
 
 if __package__:
     from .universe_sources import US_SYMBOL
@@ -75,7 +75,8 @@ def _close_noise(archived, tick):
     return min(tick, ARCHIVE_QUANTUM / 2 + single_ulp)
 
 
-def evaluate_revision(symbol, archived, fresh, *, split_days, completed_sessions, tick=None):
+def evaluate_revision(symbol, archived, fresh, *, split_days, completed_sessions, tick=None,
+                      tail_splits_only=False, one_tick_policy=False, capture_deltas=False):
     """Classify one blocked symbol; receipt is a preview, never applied.
 
     Completed sessions cover the full retained span through the last settled
@@ -83,10 +84,14 @@ def evaluate_revision(symbol, archived, fresh, *, split_days, completed_sessions
     Split days must include *all* splits returned for that same covered span;
     None denotes missing evidence, while an empty collection means none found.
     tick is an optional verified USD price increment. Without one, the archive
-    quantum gives a stricter cap (never assume that every equity ticks in cents).
+    quantum gives a stricter cap. These defaults reproduce the first dry run.
+    In the second read-only experiment, A ignores splits on/before the archive tip;
+    B uses the archived close on EACH date to choose a USD tick and accepts a
+    one-tick close difference, inclusive. O/H/L bounds stay exactly as before.
+    Neither alters archive rows.
     """
-    report = dict(symbol=symbol, status="hold", reason=None, changedDays=None,
-                  maxDifference=None, appendCount=0, receipt=None)
+    report = {"symbol": symbol, "status": "hold", "reason": None, "changedDays": None,
+                  "maxDifference": None, "appendCount": 0, "receipt": None}
 
     def hold(reason):
         report["reason"] = reason
@@ -111,6 +116,7 @@ def evaluate_revision(symbol, archived, fresh, *, split_days, completed_sessions
         maxima = [Decimal(0)] * len(FIELDS)
         counts = [0] * len(FIELDS)
         changed = 0
+        witnesses = {}
         close_mismatch = ohl_mismatch = False
         for day in comparable:
             before, after = old[day], src[day]
@@ -125,16 +131,33 @@ def evaluate_revision(symbol, archived, fresh, *, split_days, completed_sessions
                 maxima[i] = max(maxima[i], amount)
                 counts[i] += int(amount != 0)
             changed += int(any(stored_delta))
-            close_mismatch |= delta[3] > _close_noise(before[3], tick)
+            row_tick = Decimal(".01") if before[3] >= 1 else Decimal(".0001")
+            close_limit = row_tick if one_tick_policy else _close_noise(before[3], tick)
+            close_mismatch |= delta[3] > close_limit
             ohl_mismatch |= any(delta[i] > max(tick, before[i] * Decimal(".01")) for i in range(3))
+            if capture_deltas:
+                for i, field in enumerate(FIELDS[:4]):
+                    ticks = delta[i] / row_tick
+                    if field not in witnesses or ticks > witnesses[field][0]:
+                        # Maximize in ticks, not dollars; ties stay on the earliest date.
+                        witnesses[field] = (ticks, {"date": day, "archivedUsd": float(before[i]),
+                            "sourceUsd": float(after[i]), "archivedCloseUsd": float(before[3]),
+                            "tickUsd": float(row_tick), "absoluteDeltaUsd": float(delta[i]),
+                            "ticks": float(ticks)})
         if comparable:
             report.update(changedDays=changed, comparedDays=len(comparable),
                           maxDifference={k: int(v) if k == "volume" else float(v)
                                          for k, v in zip(FIELDS, maxima, strict=True)},
                           changedByField=dict(zip(FIELDS, counts, strict=True)))
+        if capture_deltas and witnesses:
+            report["maxTicksWitness"] = {field: witness for field, (_, witness) in witnesses.items()}
         if split_days is None:
             return hold("missing-split-evidence")
-        if any(first <= d <= max(tip, max(src), end) for d in _days(split_days, ordered=False)):
+        splits = sorted(d for d in _days(split_days, ordered=False) if first <= d <= max(tip, max(src), end))
+        if capture_deltas:
+            report.update(archiveLastDate=tip, splitDaysInOverlap=[d for d in splits if d <= tip],
+                          splitDaysAfterArchive=[d for d in splits if d > tip])
+        if any(not tail_splits_only or d > tip for d in splits):
             return hold("split-in-range")
         if old.keys() - src.keys():
             return hold("source-missing-retained-session")

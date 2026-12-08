@@ -163,6 +163,62 @@ class PublicChart:
             raise Unavailable("invalid-yahoo-json") from exc
 
 
+SCENARIOS = {"baseline": (False, False), "A": (True, False), "B": (False, True), "AB": (True, True)}
+NEW_CATEGORIES = ("A-only", "B-only", "either-alone", "both-required")
+UNIT_MAP = {**{name: "USD" for name in PRICE_FIELDS[:4]}, "volume": "shares"}
+
+
+def compare_rules(symbol, archived, fresh, *, split_days, completed_sessions):
+    """All four counterfactuals use the same archived/fresh objects, event list and calendar."""
+    cases = {key: evaluate_revision(symbol, archived, fresh, split_days=split_days,
+                                    completed_sessions=completed_sessions, tail_splits_only=a,
+                                    one_tick_policy=b, capture_deltas=key == "AB")
+             for key, (a, b) in SCENARIOS.items()}
+    result = cases["AB"]
+    result["cases"] = {key: {"status": value["status"], "reason": value["reason"]}
+                       for key, value in cases.items()}
+    result["attribution"] = attribution(result["cases"])
+    return result
+
+
+def attribution(cases):
+    yes = {key: row["status"] == "would-append" for key, row in cases.items()}
+    if yes["baseline"]:
+        if not all(yes.values()):
+            raise ValueError("monotone replay unexpectedly made an eligible symbol ineligible")
+        return "already-eligible"
+    if not yes["AB"]:
+        if yes["A"] or yes["B"]:
+            raise ValueError("combined replay unexpectedly made an eligible symbol ineligible")
+        return "still-held"
+    return {(True, False): "A-only", (False, True): "B-only", (True, True): "either-alone",
+            (False, False): "both-required"}[yes["A"], yes["B"]]
+
+
+def comparison_summary(rows):
+    ordered = sorted((row for row in rows if "cases" in row), key=lambda row: row["symbol"])
+    examples = {}
+    for category in NEW_CATEGORIES:
+        examples[category] = [
+            {key: row[key] for key in ("symbol", "cases", "archiveLastDate", "splitDaysInOverlap",
+                                       "splitDaysAfterArchive", "changedDays", "maxTicksWitness")}
+            for row in ordered if row["attribution"] == category][:3]
+    return {
+        "rules": {"baseline": "first replay policy on today's same response",
+                  "A": "only consider splits after archive tip",
+                  "B": "inclusive 1 tick close only; original O/H/L bounds unchanged",
+                  "AB": "both A and B"},
+        "units": {"maxDifference": UNIT_MAP, "maxTicksWitness.ticks": "raw USD difference / tick from that date's archived close (diagnostic, not an O/H/L limit)",
+                  "maxTicksWitness.*Usd": "USD", "changedDays": "days at 4-decimal archive precision"},
+        "measured": len(ordered),
+        "caseCounts": {case: {status: sum(r["cases"][case]["status"] == status for r in ordered)
+                              for status in ("would-append", "hold")} for case in SCENARIOS},
+        "attributionCounts": {cat: sum(r["attribution"] == cat for r in ordered)
+                              for cat in ("already-eligible", *NEW_CATEGORIES, "still-held")},
+        "examplesUpToThreePerNewCategory": examples,
+    }
+
+
 def run(symbols, root, fetch, *, clock=time.monotonic, sleep=time.sleep, read=archived_rows, grid=session_grid):
     results, stopped, first, previous, requests_sent = [], None, clock(), None, 0
     for symbol in symbols:
@@ -187,7 +243,7 @@ def run(symbols, root, fetch, *, clock=time.monotonic, sleep=time.sleep, read=ar
                 requests_sent += 1
                 raw = fetch(symbol, first_day, expected[-1])
                 fresh, splits = chart_evidence(raw, symbol)
-                row = evaluate_revision(symbol, old, fresh, split_days=splits, completed_sessions=expected)
+                row = compare_rules(symbol, old, fresh, split_days=splits, completed_sessions=expected)
             except Unavailable as exc:
                 row["reason"] = exc.reason
                 if exc.stop:
@@ -198,7 +254,7 @@ def run(symbols, root, fetch, *, clock=time.monotonic, sleep=time.sleep, read=ar
             "yahooRequests": requests_sent, "stopReason": stopped, "counts": dict(Counter(x["status"] for x in results)),
             "byReason": {s: dict(Counter(x["reason"] for x in results if x["status"] == s))
                          for s in sorted({x["status"] for x in results})}, "results": results,
-            "distributions": distributions(results)}
+            "distributions": distributions(results), "comparison": comparison_summary(results)}
 
 
 def distributions(rows):
@@ -211,6 +267,8 @@ def distributions(rows):
                 "max": data[-1]}
     compared = [r for r in rows if r.get("maxDifference") is not None]
     return {"changedDays": stats([r["changedDays"] for r in compared]),
+            "maxRawDifferenceInTicks": {k: stats([r["maxTicksWitness"][k]["ticks"] for r in compared])
+                                        for k in PRICE_FIELDS[:4]},
             "maxDifference": {k: stats([r["maxDifference"][k] for r in compared]) for k in PRICE_FIELDS}}
 
 
