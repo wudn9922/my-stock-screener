@@ -161,7 +161,7 @@ class ScenarioTests(unittest.TestCase):
         message = session.post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
         self.assertNotIn("PRIVATE", message)
         self.assertNotIn("test-secret", message)
-        self.assertIn('"eps": 10', message)
+        self.assertEqual(json.loads(message.split("Input:\n", 1)[1])["company"]["baseline"]["eps"], 10)
         self.assertLessEqual(len(message.encode()), m.MAX_PROMPT_BYTES)
 
     def test_fourteen_day_cache_and_calculated_eps(self):

@@ -39,6 +39,10 @@ jobs:
     # 平常 15–40 分鐘；卡住時不要空等預設的 6 小時
     timeout-minutes: 75
     steps:
+      - name: External scheduled delivery received
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.delivery
+        run: echo 'An external delivery was explicitly requested.'
+
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
