@@ -84,6 +84,25 @@ describe('opt-in Fugle board-lot intraday overlay, all providers injected and of
     expect(result(r).meta).toMatchObject({atlasRealtimeVerified:false,atlasRealtimeCheck:{verified:false,overlapBars:0,maxPriceDiffTicks:null,
       volumeDelta:{samples:0,maxShares:null,medianShares:null,maxAbsShares:null,maxPct:null,medianPct:null}}});
   });
+  it.each(['stale-tail', 'interior-gap'] as const)('does not replace newer or fuller Yahoo candles after a valid overlap (%s)', async gap => {
+    const h = harness(), raw = yahoo('2330.TW'), row = raw.chart.result[0]!;
+    const slot = (i: number) => open + i * 300;
+    h.now(open + 7200);
+    row.meta.regularMarketTime = slot(21);
+    row.timestamp = Array.from({ length: 21 }, (_, i) => slot(i));
+    for (const k of ['open','high','low','close'] as const) row.indicators.quote[0]![k] = row.timestamp.map(() => 300);
+    row.indicators.quote[0]!.volume = row.timestamp.map(() => 2000);
+    h.candles.data = gap === 'stale-tail' ? [bar(slot(0)),bar(slot(1))]
+      : Array.from({ length: 25 }, (_, i) => bar(slot(i))).filter((_, i) => i !== 1);
+    const r = await h.read(raw);
+    expect(r.live).toBe(false);
+    expect(reason(r)).toBe('incomplete-coverage');
+    expect(result(r).timestamp).toEqual(row.timestamp);
+    expect(result(r).indicators).toEqual(row.indicators);
+    expect(result(r).meta).toMatchObject({atlasRealtimeVerified:false,atlasRealtimeCheck:{
+      verified:false,overlapBars:gap === 'stale-tail' ? 2 : 20,maxPriceDiffTicks:0,
+    }});
+  });
   it('a zero Fugle volume is a real share delta but no defined percentage', async () => {
     const h=harness(); h.candles.data[0]=bar(open,300,0); const r=await h.read();
     expect(reason(r)).toBe('fugle');

@@ -9,7 +9,7 @@ const fields = [...ohlc, "volume"] as const;
 type Field = typeof fields[number];
 type Bar = Record<Field, number> & { time: number };
 type Reason = "missing-key" | "outside-session" | "unsupported" |
-  "unavailable" | "timeout" | "rate-limit" | "invalid-data" | "wrong-date" | "cross-check";
+  "unavailable" | "timeout" | "rate-limit" | "invalid-data" | "wrong-date" | "cross-check" | "incomplete-coverage";
 export interface FugleRealtimeCheck {
   verified: boolean;
   overlapBars: number;
@@ -111,6 +111,7 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
   const source = new Map(snapshot.bars.map(b => [b.time, b]));
   const deltas: number[] = [], percentages: number[] = [];
   let overlapBars = 0, maxTicks = 0, pricesAgree = true;
+  const missingYahooSlots: number[] = [];
 
   // The delayed Yahoo 09:15 bucket may still be forming in a 09:37 wall-clock response.
   // A later source row or a timestamped last trade is evidence of completion, not wall time alone.
@@ -126,8 +127,11 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
     seen.add(t);
     if (Math.min(t + tf * 60, w.close) > Math.min(covered, snapshot.observed)) continue;
     const other = source.get(t);
-    if (!other) continue; // A comparison needs two completed bars at exactly the same slot.
     const priceRow = Object.fromEntries(ohlc.map(k => [k, columns[k][i]]));
+    if (!other) {
+      if (validPrices(priceRow)) missingYahooSlots.push(t);
+      continue;
+    }
     if (ohlc.every(k => priceRow[k] === null) && (columns.volume[i] === null || columns.volume[i] === 0)) continue;
     if (!validPrices(priceRow)) reject("cross-check");
     overlapBars++;
@@ -147,6 +151,11 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
     maxPriceDiffTicks: overlapBars ? maxTicks : null, volumeDelta: volumeSummary(deltas, percentages) };
   // Different scopes (Yahoo can include odd lots) are diagnostic, not grounds to discard real-time prices.
   if (!pricesAgree) throw new Rejected("cross-check", check);
+  // An agreeing overlap is not enough if replacing today's series would lose
+  // a completed Yahoo bar. Zero overlap with a newer Fugle tail remains usable.
+  if (missingYahooSlots.some(t => overlapBars > 0 || t > snapshot.bars[snapshot.bars.length - 1].time)) {
+    throw new Rejected("incomplete-coverage", { ...check, verified: false });
+  }
   meta.atlasRealtimeCheck = check;
   meta.atlasRealtimeVerified = check.verified;
   result.timestamp = [...kept.map(i => times[i]), ...snapshot.bars.map(b => b.time)];
