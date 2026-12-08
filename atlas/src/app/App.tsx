@@ -86,7 +86,7 @@ import { parseLaunchParams } from './LaunchParams';
 import { legacyVolumeEnabled } from '../storage/schema';
 import { pendingIndexCandleDay } from '../market-data/indexCandleDay';
 import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
-import { sameTimeVolume } from '../market-data/SameTimeVolume';
+import { sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
@@ -597,7 +597,19 @@ export function App({
   // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
     active && state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
-  const sameTime = useMemo(() => volumeBars ? sameTimeVolume(volumeBars, symbol) : null, [volumeBars, symbol]);
+  const [volumeComparison, setVolumeComparison] = useState<{ bars: BarResult; symbol: string; value: SameTimeVolume }>();
+  useEffect(() => {
+    if (!volumeBars) return;
+    let live = true;
+    const now = Date.now();
+    void marketCalendar.ensure(now).then(() => {
+      if (live) setVolumeComparison({ bars: volumeBars, symbol,
+        value: sameTimeVolume(volumeBars, symbol, now / 1000, marketCalendar) });
+    });
+    return () => { live = false; };
+  }, [volumeBars, symbol]);
+  const sameTime = volumeComparison?.bars === volumeBars && volumeComparison.symbol === symbol
+    ? volumeComparison.value : null;
   const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);

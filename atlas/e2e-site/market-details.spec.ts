@@ -1,4 +1,5 @@
 import { test } from '../e2e-support/test';
+import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
 import { mockMarketLogin } from './account-fixture';
@@ -47,6 +48,10 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
 }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
+  // The published calendar confirms both source dates are consecutive sessions.
+  await page.route("**/report/market-calendar.json", route => route.fulfill({
+    contentType: "application/json", body: readFileSync(new URL("../tests/fixtures/market-calendar.json", import.meta.url)),
+  }));
   // The retained AAPL research observation predates the mocked intraday feed.
   await page.route("**/report/research/volume.json", route =>
     route.fulfill({ contentType: "application/json", body: researchFixtureBody("volume.json") }));
