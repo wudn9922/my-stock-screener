@@ -174,7 +174,10 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
     return route.fulfill({ json:payload });
   });
   await page.goto('./?page=chart&symbol=NVDA&tf=5m');
-  await expect(page.getByTestId('ohlc-header')).toContainText('保留原量');
+  // A session mismatch is not proof of which bar is wrong: the OHLC header and volume
+  // legend still show prices and the unmodified final bar, not a fabricated single-bar warning.
+  await expect(page.getByTestId('ohlc-header')).toContainText(/O [\d,.]+.*C [\d,.]+/);
+  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('1,000,000 股');
   await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
   await page.getByTestId('stock-tab-volume').click();
