@@ -113,7 +113,7 @@ function periodSource(source: string, result: CalendarResult, bars: BarResult['b
  */
 export class EdgeYahooProvider implements MarketDataProvider {
   readonly id = 'edge-yahoo';
-  readonly cacheVersion = 'edge-yahoo-v1';
+  readonly cacheVersion = 'edge-yahoo-v1:us-5m-quote-v1';
   readonly supportedTimeframes = ['5m', '15m', '30m', '1H', '1D', '1W', '1M'] as const;
   readonly capabilities = { corporateEvents: 'available' } as const;
   private readonly fetcher: typeof fetch;
@@ -193,9 +193,13 @@ export class EdgeYahooProvider implements MarketDataProvider {
     if (result.sessionCloseObservations?.length && !sessionCloseObservations?.length) {
       source = source.replace(` · ${SESSION_CLOSE_SOURCE_QUALIFIER}`, '');
     }
+    const { intradayQuoteObservation, ...barData } = result;
+    const lastTime = bars.at(-1)!.time;
     return {
-      ...result,
+      ...barData,
       bars,
+      ...(intradayQuoteObservation && lastTime === intradayQuoteObservation.time - (intradayQuoteObservation.time % 300)
+        ? { intradayQuoteObservation } : {}),
       ...(result.sessionCloseObservations !== undefined ? { sessionCloseObservations } : {}),
       ...(result.quote ? { quote: { ...result.quote, source: relabel(result.quote.source ?? YAHOO_SOURCE) } } : {}),
       market: result.market ?? getMarketProfile(normalizedSymbol),
