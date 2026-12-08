@@ -19,6 +19,7 @@ import {
   getMarketProfile,
   isSessionCloseObservation,
   sameMarketProfile,
+  US_SYMBOL_REGEX,
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketProfile';
 import { MarketDataUnavailableError } from './ProviderErrors';
@@ -97,6 +98,9 @@ function makeIdentity(
   const symbol = normalizeSymbol(symbolInput);
   // Do not revive pre-fix Taiwan interval rows (including stale/offline fallbacks).
   const version = kind === 'bars' && isTaiwanNativeInterval(getMarketProfile(symbol), timeframe) ? ['session-grid-v1'] : [];
+  // Unchecked US 5m entries cannot be used for RVOL, even via the offline fallback.
+  if (kind === 'bars' && timeframe === '5m' && US_SYMBOL_REGEX.test(symbol) && getMarketProfile(symbol).market === 'US')
+    version.push('us-volume-bound-v1');
   // Old tabs treat unknown volume as zero. Never share their normalized TW 5m bars in IndexedDB.
   const capability = kind === 'bars' ? twVolumeCapability(symbol, timeframe) : undefined;
   const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version, ...(capability ? [capability] : []),

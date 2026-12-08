@@ -41,6 +41,9 @@ const responseSchema = z.object({
             exchangeName: z.string().optional(),
             exchangeTimezoneName: z.string().optional(),
             currentTradingPeriod: z.object({ regular: z.object({ start: z.number().int().positive().max(8.64e12), end: z.number().int().positive().max(8.64e12) }) }).optional().catch(undefined),
+            instrumentType: z.string().optional().catch(undefined),
+            dataGranularity: z.string().optional().catch(undefined),
+            regularMarketVolume: z.number().int().positive().safe().optional().catch(undefined),
             regularMarketPrice: z.number().finite().positive().optional(),
             regularMarketTime: z.number().int().positive().optional(),
             chartPreviousClose: z.number().finite().positive().optional().catch(undefined),
@@ -130,6 +133,27 @@ function nextCalendarPeriodStart(start: number, timeframe: '1W' | '1M', market: 
 
 function maximumTimestamp(times: readonly number[]): number {
   return times.reduce((max, time) => Math.max(max, time), 0);
+}
+
+/** A lower bound from completed US regular-session buckets may disprove comparability,
+ * never prove which feed/bar is wrong. Missing or stale-scope evidence changes nothing. */
+function conflictingUsVolumeDate(meta: YahooChartResult['meta'], bars: readonly Bar[],
+  asOf: number, market: MarketProfile): string | undefined {
+  if (!meta || market.market !== 'US' || !US_SYMBOL_REGEX.test(meta.symbol)
+    || meta.exchangeTimezoneName !== market.timezone || meta.currency !== 'USD'
+    || !['EQUITY', 'ETF'].includes(meta.instrumentType ?? '') || meta.dataGranularity !== '5m') return;
+  const period = meta.currentTradingPeriod?.regular, stamp = meta.regularMarketTime, cap = meta.regularMarketVolume;
+  if (!period || !stamp || cap === undefined || stamp > asOf || stamp < period.start || stamp > period.end) return;
+  const date = sessionDate(period.start, market);
+  if (period.start !== marketDateTime(date, market.sessionOpenMinutes, market)
+    || period.end <= period.start || period.end > marketDateTime(date, market.sessionCloseMinutes, market)) return;
+  let completedShares = 0;
+  for (const bar of bars) {
+    if (bar.time < period.start || bar.time + 300 > stamp || (bar.time - period.start) % 300 !== 0
+      || !Number.isSafeInteger(bar.volume) || bar.volume < 0) continue;
+    completedShares += bar.volume;
+    if (completedShares > cap) return date;
+  }
 }
 
 /** Unofficial response structure stays entirely inside the provider boundary. */
@@ -308,6 +332,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       }
     }
   }
+  const usConflict = timeframe === '5m' ? conflictingUsVolumeDate(meta, bars, asOf, market) : undefined;
+  if (usConflict) volumeConflictDates.push(usConflict);
   const sessionCloseObservations = bars
     .filter(bar => sessionCloseEligibility.get(bar.time))
     .map(bar => bar.time);
@@ -350,6 +376,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     ...(volumeConflictDates.length ? { volumeConflictDates } : {}),
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
     source: [source, ...(hasSessionCloseObservations ? [SESSION_CLOSE_SOURCE_QUALIFIER] : []),
+      ...(usConflict ? [`${usConflict} 已完成分 K 量超過 Yahoo 同場累計，保留原量，不計該日同時間量比`] : []),
       ...checks.map(c => `${calendarDate(c.session, market)} ${c.suspectAt === null
         ? '分 K 量與同場累計不符；無法定位單一量柱' : new Date(c.suspectAt * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) + ' 量柱與同場累計量不符，疑似來源異常'}，保留原量，不計該日同時間量比`),
       ...volumeChecks.map(volumeCheck => `${calendarDate(volumeCheck.session, market)} 分 K 量與全場累計不符：${volumeCheck.restored} 根以分鐘量重算，${volumeCheck.unknown} 根量待查`)].join(' · '),
