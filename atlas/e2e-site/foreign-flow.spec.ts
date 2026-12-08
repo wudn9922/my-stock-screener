@@ -16,6 +16,17 @@ async function switchStock(page: Page, symbol: string) {
 }
 
 test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and market isolation', async ({ page, isMobile }) => {
+  await page.addInitScript(() => {
+    const tracked = window as Window & { __foreignFlowOnlineListeners?: number };
+    tracked.__foreignFlowOnlineListeners = 0;
+    const add = window.addEventListener;
+    window.addEventListener = function (this: Window, ...args: Parameters<typeof add>) {
+      add.apply(this, args);
+      if (args[0] === 'online') tracked.__foreignFlowOnlineListeners!++;
+    } as typeof add;
+  });
+  const onlineListeners = () => page.evaluate(() =>
+    (window as Window & { __foreignFlowOnlineListeners?: number }).__foreignFlowOnlineListeners ?? 0);
   await mockMarketLogin(page);
   await mockSite(page);
   const symbol = '1240.TWO';
@@ -45,9 +56,14 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const body = JSON.stringify(record);
   spec.records[symbol] = [2, Buffer.byteLength(body), 0];
   let requests = 0;
-  await page.route('**/research/institutions.json', route => {
+  let listenersBeforeError = 0;
+  await page.route('**/research/institutions.json', async route => {
     requests++;
-    return requests === 1 ? route.abort('internetdisconnected') : route.fulfill({ json: index });
+    if (requests === 1) {
+      listenersBeforeError = await onlineListeners();
+      return route.abort('internetdisconnected');
+    }
+    return route.fulfill({ json: index });
   });
   await page.route('**/research/institutions/TWO.json', route => {
     expect(route.request().headers().range).toBe(`bytes=2-${1 + Buffer.byteLength(body)}`);
@@ -59,6 +75,8 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const header = page.getByTestId('ohlc-header');
   await expect(header).toContainText('O ');
   await expect(flow).toContainText('資料無法取得');
+  // The error can paint before React runs the effect that subscribes to online.
+  await expect.poll(onlineListeners).toBeGreaterThan(listenersBeforeError);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(flow).toContainText('75 日');
   const readout = flow.locator('.foreign-flow-value');

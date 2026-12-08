@@ -180,7 +180,7 @@ export function barEndTime(time: number, timeframe: Timeframe, market?: MarketPr
 
 /** Return bars with scheduled session ends no later than the supplied as-of time. */
 export function closedBars(
-  result: Pick<BarResult, 'bars' | 'market' | 'sessionCloseObservations' | 'asOf'>,
+  result: Pick<BarResult, 'bars' | 'market' | 'sessionCloseObservations' | 'asOf' | 'realtime'>,
   timeframe: Timeframe,
   asOf: number,
   calendar?: SessionCalendar,
@@ -189,10 +189,10 @@ export function closedBars(
   // An earlier retrieval may contain a still-forming bar even when the display clock has advanced.
   const cutoff = calendar && result.asOf !== undefined ? Math.min(asOf, result.asOf) : asOf;
   return result.bars.filter(
-    (bar) =>
+    (bar) => !(result.realtime?.kind === 'fugle' && result.realtime.formingAt === bar.time) && (
       (result.sessionCloseObservations?.includes(bar.time) &&
         isSessionCloseObservation(bar, market) &&
         cutoff >= bar.time) ||
-      barEndTime(bar.time, timeframe, market, calendar) <= cutoff,
+      barEndTime(bar.time, timeframe, market, calendar) <= cutoff),
   );
 }

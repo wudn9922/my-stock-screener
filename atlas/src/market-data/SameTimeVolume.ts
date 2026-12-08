@@ -57,6 +57,7 @@ export function sameTimeVolume(
     if (
       minute < profile.sessionOpenMinutes ||
       minute >= profile.sessionCloseMinutes ||
+      (result.realtime?.kind === "fugle" && result.realtime.formingAt === b.time) ||
       b.time + step > asOf
     )
       continue;
@@ -84,6 +85,8 @@ export function sameTimeVolume(
   const conflict = [date, previousDate].find(d => d && result.volumeConflictDates?.includes(d));
   if (conflict)
     return { status: "unavailable", reason: `${conflict} 分 K 加總與同場累計不符，保留原量，不計該日同時間量比`, volumeUnverified: true };
+  if (result.realtime?.kind === "fugle" && !result.realtime.comparableShares)
+    return { status: "unavailable", reason: "富果與 Yahoo 的成交量單位或交易範圍尚未確認一致，不計同時間量比", volumeUnverified: true };
   if (expectedPrevious && !byDay.has(expectedPrevious))
     return no(`前一交易日 ${expectedPrevious} 缺少 5 分鐘資料，不以更早日期代替`);
   if (!previousDate) return no("需要最近兩個有成交交易日的完整 5 分鐘資料");
