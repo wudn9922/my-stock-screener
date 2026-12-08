@@ -736,7 +736,8 @@ export class ChartEngine {
       previous = index > 0 ? this.bars[index - 1].close : b.open,
       change = b.close - previous;
     const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
-    const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time);
+    const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time)
+      ?? (this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, b.time) : null);
     this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
     if (b.volumeSuspect) {
       const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
