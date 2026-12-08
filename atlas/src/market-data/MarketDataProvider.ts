@@ -107,6 +107,8 @@ export interface BarResult {
   market?: MarketProfile;
   /** Actual Yahoo Taiwan 13:30 close-only rows; not regular interval OHLC bars. */
   sessionCloseObservations?: number[];
+  /** A verified USD quote snapshot returned as a trailing row, not a five-minute candle. */
+  intradayQuoteObservation?: { time: number; price: number };
 }
 export interface MarketDataProvider {
   /** Normalization changes must not reuse an older incompatible cache. */

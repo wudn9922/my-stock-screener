@@ -14,7 +14,7 @@ import {
   isSessionCloseObservation,
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketDataProvider';
-import { calendarDate, type MarketProfile } from './MarketProfile';
+import { calendarDate, marketDateTime, sessionDate, US_SYMBOL_REGEX, type MarketProfile } from './MarketProfile';
 import { isTaiwanNativeInterval, isTaiwanIntervalStamp } from './taiwanIntradayClock';
 import { isQuarantinedBar, validKline } from './KlineIntegrity';
 // Keep malformed cells distinct from missing ones so normalization can reject
@@ -163,6 +163,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     }
   }
   const sessionCloseEligibility = new Map<number, boolean>();
+  const explicitlyZeroVolume = new Set<number>();
   const canMarkSessionClose = market.market === 'TW' &&
     ['5m', '15m', '30m', '1H', '4H'].includes(timeframe ?? '');
   const latestDailyTime = timeframe === '1D' ? maximumTimestamp(result.timestamp) : 0;
@@ -264,6 +265,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     // single session as the whole period.
     if ((periodStarts.get(time) ?? originalTime) < originalTime) continue;
     if (q.volume?.[i] == null) missingVolumeAt.add(time); else missingVolumeAt.delete(time);
+    if (rawVolume === 0) explicitlyZeroVolume.add(time); else explicitlyZeroVolume.delete(time);
     byTime.set(time, {
       time,
       open,
@@ -282,13 +284,36 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   }
   const bars = [...byTime.values()].sort((a, b) => a.time - b.time);
   if (!bars.length) throw new Error(firstInvalidTime === undefined ? 'No valid bars' : `Invalid Yahoo OHLCV values at ${firstInvalidTime}`);
+  const meta = result.meta;
+  let intradayQuoteObservation: BarResult['intradayQuoteObservation'];
+  if (timeframe === '5m' && market.market === 'US' && canonicalSymbol && US_SYMBOL_REGEX.test(canonicalSymbol)
+    && meta?.exchangeTimezoneName === market.timezone && bars.length > 1) {
+    const tail = bars.at(-1)!;
+    // Yahoo sometimes appends the exact quote as a no-trade row between interval starts.
+    // Never infer this from a missing volume, an off-grid stamp alone, or a rounded price match.
+    if (tail.time % 300 !== 0 && explicitlyZeroVolume.has(tail.time)
+      && tail.time === meta.regularMarketTime && meta.regularMarketPrice !== undefined
+      // Yahoo's raw OHLC may carry the exact float32 expansion of the metadata price.
+      && (tail.close === meta.regularMarketPrice || tail.close === Math.fround(meta.regularMarketPrice))
+      && tail.open === tail.close && tail.high === tail.close && tail.low === tail.close
+      && tail.time <= asOf && asOf - tail.time <= 1800) {
+      const day = sessionDate(tail.time, market);
+      const open = marketDateTime(day, market.sessionOpenMinutes, market);
+      const close = marketDateTime(day, market.sessionCloseMinutes, market);
+      if (tail.time >= open && tail.time < close && day === sessionDate(asOf, market)
+        && bars.at(-2)!.time === tail.time - (tail.time % 300)) {
+        intradayQuoteObservation = { time: tail.time, price: meta.regularMarketPrice };
+        bars.pop();
+        missingVolumeAt.delete(tail.time);
+      }
+    }
+  }
   const sessionCloseObservations = bars
     .filter(bar => sessionCloseEligibility.get(bar.time))
     .map(bar => bar.time);
   // Yahoo's quote OHLC is already split-adjusted. adjclose also includes dividend
   // adjustment and is intentionally not used. Never divide by events.splits again.
-  const verifiedBasis = !!result.meta;
-  const meta = result.meta;
+  const verifiedBasis = !!meta;
   const observed = meta && canonicalSymbol ? observeIndex(canonicalSymbol, meta, asOf) : undefined;
   const provenance = observed ? { indexObservation: observed } : {};
   const latest = bars.at(-1)!;
@@ -342,6 +367,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     cacheStatus: 'fresh',
     market,
     ...(hasSessionCloseObservations ? { sessionCloseObservations } : {}),
+    ...(intradayQuoteObservation ? { intradayQuoteObservation } : {}),
   };
 }
 

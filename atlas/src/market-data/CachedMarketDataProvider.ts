@@ -203,6 +203,17 @@ function validateValue(
         }
       }
     }
+    if (value.intradayQuoteObservation !== undefined) {
+      const observation = value.intradayQuoteObservation;
+      const last = value.bars.at(-1);
+      if (!isObject(observation) || timeframe !== '5m' || getMarketProfile(expectedSymbol).market !== 'US'
+        || typeof observation.time !== 'number' || !Number.isSafeInteger(observation.time) || observation.time <= 0
+        || observation.time % 300 === 0 || !last || last.time !== observation.time - (observation.time % 300)
+        || typeof observation.price !== 'number' || !Number.isFinite(observation.price) || observation.price <= 0
+        || typeof value.asOf !== 'number' || observation.time > value.asOf) {
+        throw new MarketCacheCorruptionError('Cached intraday quote observation is invalid');
+      }
+    }
     if (
       (value.asOf !== undefined &&
         (typeof value.asOf !== 'number' || !Number.isFinite(value.asOf))) ||
