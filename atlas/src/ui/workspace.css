@@ -1598,9 +1598,9 @@
   .details-panel {
     width: 290px;
   }
-  .ws-header {
-    gap: 12px;
-  }
+}
+@media (min-width: 1100px) and (max-width: 1280px) {
+  .app-shell > .ws-header { gap: 12px; }
 }
 @media (max-width: 1099px) {
   .ws-header {
@@ -2185,7 +2185,8 @@
   .ws-header > .ws-price-block > .ws-quote { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
 }
 @media (min-width: 1100px) and (max-width: 1279px) {
-  .ws-header { gap: 8px; }
+  /* The shared workspace and stock header can load in separate lazy CSS chunks. */
+  .app-shell > .ws-header { gap: 8px; }
   .ws-header > .ws-symbol .ws-symbol-text small { max-width: 90px; }
 }
 /* Below 1180px the refresh button keeps only its icon (its name stays in aria-label and title). */
