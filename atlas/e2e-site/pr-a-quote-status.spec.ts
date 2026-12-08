@@ -40,3 +40,23 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header, sour
   expect(await page.locator('#main').evaluate(e => e.scrollWidth - e.clientWidth)).toBe(0);
   await page.screenshot({ path: info.outputPath(`a2-${phase}-board.png`) });
 });
+
+test('Nikkei quote can advance without an OHLC row for the new session', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-08T07:00:00Z'));
+  await mockSite(page);
+  const raw = yahooChart('^N225', '1d'), row = raw.chart.result[0]!;
+  Object.assign(row.meta, { currency: 'JPY', exchangeTimezoneName: 'Asia/Tokyo',
+    regularMarketTime: Date.parse('2026-12-08T06:45:00Z') / 1000, regularMarketPrice: 60012.33 });
+  row.timestamp = ['2026-12-04', '2026-12-07'].map(day => Date.parse(day + 'T00:00:00Z') / 1000);
+  row.indicators.quote = [{ open: [59000, 59200], high: [59700, 59900], low: [58000, 59100],
+    close: [59210, 59623.36], volume: [0, 0] }];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => new URL(route.request().url()).searchParams.has('quotes')
+    ? route.fulfill({ json: { results: { '^N225': raw }, errors: {} } }) : route.fulfill({ json: raw }));
+  await page.goto('./?page=chart&symbol=%5EN225&tf=1D');
+  await expect(page.getByTestId('pending-index-candle')).toContainText('報價日 2026-12-08 的日 K 尚未顯示');
+  await openStockMenu(page);
+  await page.getByTestId('source-info-toggle').click();
+  await expect(page.getByTestId('source-label')).toContainText('指數報價 12/08 14:45 台北');
+  await expect(page.getByTestId('source-label')).toContainText('最後 K 棒 2026-12-07');
+  await expect(page.getByTestId('source-label')).not.toContainText('最新');
+});
