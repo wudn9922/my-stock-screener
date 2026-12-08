@@ -78,6 +78,8 @@ export interface BarNormalization {
   };
 }
 export interface BarResult {
+  /** Server-authorized provenance of the visible Taiwan intraday chart. Never persisted on disk. */
+  realtime?: import('./twRealtimeStatus').RealtimeStatus;
   indexObservation?: IndexObservation;
   /** Derived market-wide closures excluded from this projection; raw CSV stays immutable. */
   closedSessions?: string[];
@@ -123,6 +125,8 @@ export interface MarketDataProvider {
     signal?: AbortSignal,
   ): Promise<BarResult>;
   getQuote(symbol: string, signal?: AbortSignal): Promise<Quote>;
+  /** Optional private, non-persisted intraday read. Only called from the visible chart. */
+  getTwChartBars?(symbol: string, timeframe: Timeframe, signal: AbortSignal): Promise<BarResult>;
   /** Optional background extension: keeps archive periods on screen while older data loads. */
   getOlderBars?(symbol: string, timeframe: Timeframe, current: BarResult, signal?: AbortSignal): Promise<BarResult>;
   /** Explicit single-symbol refresh; bypass caches and report failure instead of returning stale data. */

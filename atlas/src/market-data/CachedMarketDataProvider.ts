@@ -1,3 +1,4 @@
+import { supportsTwRealtime } from './twRealtime';
 import { isTaiwanNativeInterval } from './taiwanIntradayClock';
 import { storageName } from '../app/HostingMode';
 import { getStorageContextKey, persistentDatabaseName } from '../auth/storage';
@@ -98,7 +99,8 @@ function makeIdentity(
   const version = kind === 'bars' && isTaiwanNativeInterval(getMarketProfile(symbol), timeframe) ? ['session-grid-v1'] : [];
   // Old tabs treat unknown volume as zero. Never share their normalized TW 5m bars in IndexedDB.
   const capability = kind === 'bars' ? twVolumeCapability(symbol, timeframe) : undefined;
-  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version, ...(capability ? [capability] : [])]);
+  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version, ...(capability ? [capability] : []),
+    ...(kind === 'bars' && supportsTwRealtime(symbol, timeframe) ? ['twRealtime=off-v1'] : [])]);
   return { key, providerId, symbol, kind, timeframe, range };
 }
 

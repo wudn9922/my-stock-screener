@@ -1,3 +1,4 @@
+import { readWorkspaceBars } from '../market-data/twRealtime';
 import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
@@ -220,6 +221,8 @@ export function App({
   onBack,
 }: ChartWorkspaceProps = {}) {
   const { store, mobile, preferences, cloud, state, symbol, s, tf, providerId } = useChartWorkspaceState(chartRuntime);
+  const visibleChart = useRef(false);
+  visibleChart.current = active && view === 'chart';
   const intradayClock = useRef<{ key: string; lastAttempt: number } | null>(null);
   const chartContext = `${symbol}:${tf}:${providerId}`;
   const parameters = useStockParameters(state.ready && providerId !== 'demo' && !symbol.startsWith('^'));
@@ -288,7 +291,7 @@ export function App({
     engine.current?.controller?.cancel();
     engine.current?.flushView();
     try {
-      const refreshed = await provider.refreshBars(symbol, tf, abort.signal);
+      const refreshed = await readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current, true);
       if (abort.signal.aborted || !engine.current) return;
       const settings = store.symbol(symbol);
       engine.current.load(symbol, tf, refreshed, settings.drawings, chartEngineIndicators(settings, tf),
@@ -488,7 +491,7 @@ export function App({
       };
     }
     const stopHistory = loadHistory(
-      () => provider.getBars(symbol, tf, undefined, abort.signal),
+      () => readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current),
       (result) => {
         const settings = store.symbol(symbol);
         chart.load(
@@ -594,7 +597,7 @@ export function App({
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
   // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
-    active && state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
+    active && state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume, intradayVisible);
   const [volumeComparison, setVolumeComparison] = useState<{ bars: BarResult; symbol: string; value: SameTimeVolume }>();
   useEffect(() => {
     if (!volumeBars) return;
@@ -627,6 +630,13 @@ export function App({
       } catch {
         return;
       }
+      const revoked = current.realtime?.kind === 'fugle' && next.realtime?.kind === 'yahoo' && next.realtime.reason === 'not-authorized';
+      if (revoked) {
+        // A previous grant must not leave a live chart or backtest behind after the next server decision.
+        chart.controller?.cancel();
+        setTool('select'); setSelected(null);
+        setLoadedSeries({ context: chartContext, result: next });
+      }
       if (sameBars(current.bars, next.bars)) {
         chart.refreshSource(next);
         liveState.current.result = next;
@@ -635,7 +645,7 @@ export function App({
       }
       if (!chart.patchBars(next)) {
         // A new bar needs a full redraw; never while the user is drawing or editing a drawing.
-        if (chart.interacting || liveState.current.tool !== 'select' || liveState.current.selected) return;
+        if (!revoked && (chart.interacting || liveState.current.tool !== 'select' || liveState.current.selected)) return;
         chart.flushView();
         const settings = store.symbol(symbol);
         chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
@@ -697,7 +707,7 @@ export function App({
         if (!closingKey || closingRead.current.get(key) === closingKey) return;
         closingRead.current.set(key, closingKey);
       }
-      const next = await provider.refreshBars!(symbol, tf, abort.signal);
+      const next = await readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current, true);
       if (!live) return;
       apply(next);
       if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });
@@ -707,7 +717,7 @@ export function App({
       stop();
       abort.abort();
     };
-  }, [liveChart, symbol, tf, providerId]);
+  }, [liveChart, symbol, tf, providerId, chartContext]);
   // A verified intraday index volume reaches the loaded daily bar too (live updates patch it in apply).
   useEffect(() => {
     const current = liveState.current.result, chart = engine.current;
@@ -1400,7 +1410,7 @@ export function App({
                 <StockStatsMenu inline label="行情資料說明" testId="source-info-toggle" trigger="資料說明">
                   {(sourceOpen) => <div className="source-details">
                     <div ref={mountSourceLabel} className="data-source-slot" />
-                    {STATIC_HOSTING && <p className="static-hosting-note">{staticHostingText}</p>}
+                    {STATIC_HOSTING && <p className="static-hosting-note">{result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
                     {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
                     <div className="events-source">{eventsStatus}</div>
                     {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open && sourceOpen} />}
@@ -1584,7 +1594,7 @@ export function App({
           <StockStatsMenu label="行情資料說明" testId="source-info-toggle" trigger={<Info size={16} />}>
             {open => <div className="source-details">
               <div ref={mountSourceLabel} className="data-source-slot" />
-              {STATIC_HOSTING && <p className="static-hosting-note">{staticHostingText}</p>}
+              {STATIC_HOSTING && <p className="static-hosting-note">{result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
               <div className="events-source">{eventsStatus}</div>
               {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open} />}
