@@ -1,3 +1,4 @@
+import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
@@ -290,6 +291,12 @@ export function App({
     try {
       const refreshed = await provider.refreshBars(symbol, tf, abort.signal);
       if (abort.signal.aborted || !engine.current) return;
+      const prior = currentSeries ? liveState.current.result?.bars.at(-1) : undefined;
+      const feedback = chartRefreshFeedback(symbol, tf, prior, refreshed);
+      if (!feedback.display) {
+        setNotice(feedback.text);
+        return;
+      }
       const settings = store.symbol(symbol);
       engine.current.load(symbol, tf, refreshed, settings.drawings, chartEngineIndicators(settings, tf),
         settings.preferences.views[tf], legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
@@ -302,13 +309,13 @@ export function App({
       setLoadedSeries({ context: chartContext, result: refreshed });
       setDataError('');
       if (refreshed.quote) setQuote({ symbol, provider: providerId, quote: refreshed.quote });
-      setNotice(`已更新 ${symbol} 的 ${tf} K 線；${refreshed.source}。`);
+      setNotice(feedback.text);
       if (provider.getCorporateEvents) {
         const events = await provider.getCorporateEvents(symbol, undefined, abort.signal).catch(() => null);
         if (!abort.signal.aborted && events?.status === 'available') engine.current?.setCorporateEvents(events.events);
       }
     } catch (error) {
-      if (!abort.signal.aborted) setNotice(`${symbol} 更新失敗，保留原有 K 線。${error instanceof Error ? error.message : String(error)}`);
+      if (!abort.signal.aborted) setNotice(`${symbol} 更新失敗${currentSeries?.bars.length ? '，保留原有 K 線' : ''}。${error instanceof Error ? error.message : String(error)}`);
     } finally {
       if (refreshController.current === abort) {
         refreshController.current = null;

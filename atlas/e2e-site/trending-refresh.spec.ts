@@ -45,11 +45,12 @@ test('LINE stocks open a chart and repeated updates request only that stock; fai
     return route.fulfill({ json: body });
   });
   await update.click();
-  await expect(page.getByRole('status').filter({ hasText: '已更新 NVDA 的 1D K 線' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'NVDA 1D：最後一根價量已更新，尚無更新時段' })).toBeVisible();
   await expect(header).not.toHaveText(originalPrice);
   await expect(update).toBeEnabled();
   await update.click();
   await expect.poll(() => refreshed.length).toBe(2);
+  await expect(page.getByRole('status').filter({ hasText: 'NVDA 1D：已重新查詢，沒有較新的 K 線；最後一根' })).toBeVisible();
   expect(refreshed.every(url => url.searchParams.get('symbol') === 'NVDA')).toBe(true);
   const price = (await header.textContent())!;
   await expect(update).toBeEnabled();
@@ -61,6 +62,34 @@ test('LINE stocks open a chart and repeated updates request only that stock; fai
   await expect(page.locator('.chart-loading.error')).toHaveCount(0);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: testInfo.outputPath('single-stock-refresh.png') });
+});
+
+test('Yageo 5m manual refresh reports unchanged coverage, then a genuinely newer bucket', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.clock.setFixedTime(new Date('2026-12-08T04:20:38Z'));
+  let hasLater = false;
+  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '2327.TW'
+    && url.searchParams.get('interval') === '5m', route => {
+    const raw = yahooChart('2327.TW', '5m'), row = raw.chart.result[0]!;
+    const times = ['11:50', '11:55', ...(hasLater ? ['12:00'] : [])];
+    row.timestamp = times.map(t => Date.parse('2026-12-08T' + t + ':00+08:00') / 1000);
+    const prices = times.map(() => 100);
+    row.indicators.quote = [{ open: prices, high: prices, low: prices, close: prices, volume: times.map(() => 500) }];
+    row.meta.regularMarketTime = Date.parse('2026-12-08T04:20:00Z') / 1000;
+    row.meta.regularMarketPrice = 100;
+    return route.fulfill({ json: raw });
+  });
+  await page.goto('./?page=chart&symbol=2327.TW&tf=5m');
+  await expect(page.getByTestId('tw-candle-coverage')).toContainText('11:55–12:00');
+  await openStockMenu(page);
+  const refresh = page.getByRole('button', { name: '更新 2327.TW K 線', exact: true });
+  const status = page.getByRole('status');
+  await refresh.click();
+  await expect(status.filter({ hasText: /沒有較新的 K 線.*11:55–12:00 台北/ })).toBeVisible();
+  hasLater = true;
+  await refresh.click();
+  await expect(status.filter({ hasText: /已有較新的 K 線.*12:00–12:05 台北/ })).toBeVisible();
 });
 
 test('LINE group is US-only, next to full market, and retains LINE order, universe metrics and unmatched symbols', async ({ page }) => {
