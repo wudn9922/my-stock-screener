@@ -1,5 +1,6 @@
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
+import { asxQuoteFixture, asxSymbol } from '../tests/fixtures/asx-quote';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from './mocks';
 import { openStockMenu, closeStockMenu } from '../e2e/site-helpers';
@@ -39,4 +40,19 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header, sour
   await expect(page.locator('.wb-quote b')).toHaveText('102.00');
   expect(await page.locator('#main').evaluate(e => e.scrollWidth - e.clientWidth)).toBe(0);
   await page.screenshot({ path: info.outputPath(`a2-${phase}-board.png`) });
+});
+
+test('ASX daily header compares the Dec 4 Sydney quote with Dec 3, not its own candle', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-04T05:15:00Z'));
+  await mockSite(page);
+  const raw = asxQuoteFixture();
+  await page.route('**/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.has('quotes')) return route.fulfill({ json: { results: { [asxSymbol]: raw }, errors: {} } });
+    return query.get('symbol') === asxSymbol ? route.fulfill({ json: raw }) : route.fallback();
+  });
+  await page.goto('./?page=chart&symbol=%5EAXJO&tf=1D');
+  const header = page.getByTestId('header-quote').filter({ visible: true });
+  await expect(header).toContainText('9,161.90');
+  await expect(header).toContainText(/40\.30\d*.*0\.44%/);
 });
