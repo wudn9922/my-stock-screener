@@ -1,5 +1,8 @@
+import type { IndexObservation } from './foreignIndex';
 import {
   CANONICAL_SYMBOL_REGEX,
+  MAINLAND_UNSUPPORTED_MESSAGE,
+  unsupportedMainlandSymbol,
   getMarketProfile,
   isCanonicalSymbol,
   calendarPeriodStart,
@@ -33,8 +36,11 @@ export interface Bar {
   noTrade?: true;
   /** Display uses a zero sentinel; the underlying archive value was absent. */
   volumeUnknown?: true;
+  /** Unchanged native volume; the only completed bucket that could explain a session discrepancy. */
+  volumeSuspect?: true;
 }
 export interface Quote {
+  indexObservation?: IndexObservation;
   symbol: string;
   price: number;
   change: number;
@@ -72,12 +78,15 @@ export interface BarNormalization {
   };
 }
 export interface BarResult {
+  indexObservation?: IndexObservation;
   /** Derived market-wide closures excluded from this projection; raw CSV stays immutable. */
   closedSessions?: string[];
   /** Read-only permanent history provenance; live failures never discard these bars. */
   archive?: { lastDate: string; status: 'archive' | 'live' | 'unavailable' | 'split'; incomplete?: boolean };
   /** Unknown volume is distinct from an observed zero for intraday comparisons. */
   missingVolumeAt?: number[];
+  /** Exchange-local dates that cannot be used on either side of a same-time volume ratio. */
+  volumeConflictDates?: string[];
   bars: Bar[];
   source: string;
   session: 'regular' | 'extended';
@@ -160,6 +169,7 @@ export type CorporateEventsResult =
 
 export function normalizeSymbol(value: string): string {
   const symbol = value.trim().toUpperCase();
+  if (unsupportedMainlandSymbol(symbol)) throw new Error(MAINLAND_UNSUPPORTED_MESSAGE);
   if (!CANONICAL_SYMBOL_REGEX.test(symbol)) throw new Error('請輸入有效的股票或指數代號（例如 NVDA、BRK-B、2330.TW、6488.TWO、^TWII）');
   return symbol;
 }

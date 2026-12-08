@@ -1,4 +1,6 @@
+import { isTaiwanNativeInterval } from '../market-data/taiwanIntradayClock';
 import { indexCandleDay } from '../market-data/indexCandleDay';
+import { indexUnit } from '../market-data/foreignIndex';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { quoteStatus } from '../market-data/quoteStatus';
 import {
@@ -388,18 +390,20 @@ export class ChartEngine {
   private renderSource(result: BarResult, market: MarketProfile) {
     const state = result.dataState ?? (result.delayed ? 'delayed' : 'simulated');
     const stateText = state === 'simulated' ? '模擬' : state === 'live' ? '即時' : '延遲';
-    const cacheText = { fresh: '最新', cached: '快取', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
+    const twInterval = isTaiwanNativeInterval(market, this.timeframe);
+    const cacheText = { fresh: twInterval ? '本次取得' : '最新', cached: '快取', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
     const basisText = { 'split-adjusted': '分割已調整', unadjusted: '未調整', unknown: '調整方式未知' }[result.priceBasis ?? 'unknown'];
-    const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false });
+    const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false, ...(twInterval ? { timeZone: 'Asia/Taipei' } : {}) }) + (twInterval ? ' 台北' : '');
     const asset = worldAssetFor(this.symbol);
     const lastTime = result.bars.at(-1)!.time;
     const lastCandle = asset ? new Date(lastTime * 1000).toISOString().slice(0, 10) : time(lastTime);
-    const sessionText = asset ? asset.calendar === 'continuous-utc' ? '全天交易 UTC 日線' : '來源日 K（日曆標籤）' : result.session === 'regular' ? '一般交易時段' : '含盤前盤後';
-    const status = asset ? stateText : quoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state }, result.asOf ? result.asOf * 1000 : undefined);
+    const unit = indexUnit(this.symbol, result.quote?.indexObservation ?? result.indexObservation);
+    const sessionText = unit ? '指數行情' : asset ? asset.calendar === 'continuous-utc' ? '全天交易 UTC 日線' : '來源日 K（日曆標籤）' : result.session === 'regular' ? '一般交易時段' : '含盤前盤後';
+    const status = asset ? stateText : quoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state, indexObservation: result.indexObservation }, result.asOf ? result.asOf * 1000 : undefined);
     const uncertainUsTail = !asset && state !== 'simulated' && market.market === 'US'
       && this.timeframe === '5m' && lastTime % 300 !== 0;
     const lastLabel = uncertainUsTail ? '最後一筆（非 5 分鐘格點，未確認為 K 棒）' : '最後 K 棒';
-    this.sourceLabel.textContent = `${asset ? '' : `${status} · `}${result.source} · ${asset?.unit ?? market.currency} · ${sessionText} · ${stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
+    this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${result.source} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText} · ${stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
     const observation = result.intradayQuoteObservation;
     if (observation && observation.time - (observation.time % 300) === lastTime) {
       const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
@@ -733,6 +737,10 @@ export class ChartEngine {
     const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time);
     this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
+    if (b.volumeSuspect) {
+      const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
+      this.header.textContent += ` · ${clock} 量柱與同場累計量不符，疑似來源異常，保留原量`;
+    }
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
   }

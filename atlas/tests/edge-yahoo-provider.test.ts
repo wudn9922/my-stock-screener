@@ -105,6 +105,17 @@ describe('EdgeYahooProvider', () => {
     expect(result.latestBarAt).toBe(expected.bars.at(-1)!.time);
   });
 
+  it('only opts in to the verified-volume representation on Taiwan security 5m requests', () => {
+    const provider = new EdgeYahooProvider(PROXY);
+    for (const symbol of ['2454.TW', '6488.TWO', '00673R.TW']) {
+      expect(new URL(provider.requestUrl(symbol, '5m')).searchParams.get('twVolume')).toBe('v1');
+      for (const tf of ['15m', '1D', '1W'] as const)
+        expect(new URL(provider.requestUrl(symbol, tf)).searchParams.has('twVolume')).toBe(false);
+    }
+    for (const symbol of ['AAPL', '^TWII', '^TWOII'])
+      expect(new URL(provider.requestUrl(symbol, '5m')).searchParams.has('twVolume')).toBe(false);
+  });
+
   it('rebuilds the current week/month from verified daily rows (same as refresh-market)', async () => {
     const { fetcher, calls } = edgeFetch();
     const provider = new EdgeYahooProvider(PROXY, { fetcher, now: () => asOfMs });
@@ -267,7 +278,7 @@ describe('EdgeYahooProvider', () => {
     raw.chart.result[0]!.meta.symbol = '^N225';
     raw.chart.result[0]!.meta.currency = 'JPY';
     const aligned = alignIndexCurrency(raw, '^N225') as typeof raw;
-    expect(aligned.chart.result[0]!.meta.currency).toBe('USD');
+    expect(aligned.chart.result[0]!.meta.currency).toBe('JPY');
     expect(raw.chart.result[0]!.meta.currency).toBe('JPY');
     const provider = new EdgeYahooProvider(PROXY, { now: () => Date.parse('2026-10-07T20:05:00Z'), fetcher: (async () => json(raw)) as typeof fetch });
     await expect(provider.getBars('^N225', '1D')).resolves.toMatchObject({ market: { market: 'US' } });

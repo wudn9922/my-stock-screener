@@ -71,6 +71,9 @@ jobs:
           line-access-token: ${{ secrets.LINE_ACCESS_TOKEN }}
           line-user-id: ${{ secrets.LINE_USER_ID }}
           github-token: ${{ github.token }}
+      - name: External delivery notice accepted ${{ steps.health.outputs.delivery_notice_day }}
+        if: steps.health.outputs.delivery_notice_day != '' && steps.health_notice.outputs.delivered == 'true'
+        run: echo 'The combined external delivery notice was accepted.'
       - name: Commit notice state only after delivery or a healthy no-notice check
         id: commit_health_state
         continue-on-error: true
