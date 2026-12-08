@@ -47,6 +47,27 @@ def _hash(rows):
     return sha256(csv_text(rows).encode("utf-8")).hexdigest()
 
 
+def minor_overlap(archived, fresh):
+    """Only a current, complete, small-close OHLCV discrepancy is a minor revision.
+
+    Both mappings hold canonical archive rows, keyed by exchange date. History,
+    enrollment and transport state are deliberately not inputs.
+    """
+    from scripts.universe_cache import PRICE_TOLERANCE
+
+    limit = Decimal(str(PRICE_TOLERANCE))
+    changed = False
+    for day, old in archived.items():
+        new = fresh.get(day)
+        if new is None:
+            return False
+        base = Decimal(old[4])
+        if abs(Decimal(new[4]) - base) > base * limit:
+            return False
+        changed |= old != new
+    return changed
+
+
 def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions):
     """A final-rule preview receipt is returned only for complete, contiguous US evidence."""
     out = dict(symbol=symbol, status="hold", reason=None, changedDays=None, comparedDays=0,
@@ -129,6 +150,8 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions):
             return hold("ohl-outside-tolerance")
         if not tail:
             return hold("no-completed-new-sessions")
+        if not minor_overlap(old, src):
+            return hold("not-a-current-minor-revision")
         receipt = {k:out[k] for k in ("symbol", "changedDays", "comparedDays","changedByField",
                                          "maxDifference", "maxUsdWitness", "maxTicksWitness")}
         receipt.update(kind=KIND, preservedFrom=first, preservedThrough=tip, appendFrom=tail[0],

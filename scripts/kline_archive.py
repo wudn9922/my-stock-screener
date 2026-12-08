@@ -906,7 +906,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
     plan = {"version": 1, "mode": "daily", "symbols": [], "skipped": []}
     staged, observations, positive = [], {}, {}
     applied = [e for e in ki.read_log(Path(archive)/LOG)["events"] if e.get("reason") == us_revision.REASON]
-    proof_ids, applied_symbols = {e["proofSha256"] for e in applied}, {e["symbol"] for e in applied}
+    applied_ids = {e["proofSha256"]: e["symbol"] for e in applied}
     revisions, revision_locked = {}, {p.stem for p in (cache/us_revision.PROOF_DIR).glob("*.json")}
     policy = sessions.read_policy(cache / sessions.POLICY_FILE)
     references = {market:sessions.archive_primary(archive,market,now) for market in ('tw','us')}
@@ -929,13 +929,16 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         except ValueError as exc:
             plan["skipped"].append({"symbol": symbol, "reason": str(exc)})
             continue
-        if (entry.get(us_revision.STATE_KEY) or
-                (entry.get(us_revision.MARK) and symbol not in applied_symbols)):
+        has_file = symbol in revision_locked
+        claim_id = entry.get(us_revision.STATE_KEY)
+        acknowledged = False
+        if has_file or claim_id or entry.get(us_revision.MARK):
             revision_locked.add(symbol)
+            acknowledged = us_revision.acknowledged(cache, symbol, claim_id, has_file, applied_ids)
         if entry.get("archiveAdjustmentBlocked"):
             plan["skipped"].append({"symbol": symbol, "reason": "Pending verified daily adjustment source"})
             continue
-        if symbol in revision_locked and not entry.get(us_revision.STATE_KEY):
+        if symbol in revision_locked and not acknowledged and (not claim_id or claim_id in applied_ids):
             plan["skipped"].append({"symbol":symbol, "reason":"Pending US source revision proof/state reconciliation"})
             continue
         if not uc.is_complete(entry):
@@ -947,8 +950,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
             rows = read_rows(path)
             if not rows or rows[-1][0] != entry["last"]:
                 raise ValueError("Cache CSV/state checkpoint disagree")
-            claim_id = entry.get(us_revision.STATE_KEY)
-            if claim_id and claim_id not in proof_ids:
+            if claim_id and not acknowledged:
                 proof = json_read(us_revision.proof_path(cache,symbol), None)
                 if not proof or us_revision.object_id(proof) != claim_id or proof.get("symbol") != symbol:
                     raise ValueError("Missing or changed US source revision proof")

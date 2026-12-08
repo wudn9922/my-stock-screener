@@ -761,22 +761,20 @@ class Run:
                 entry = self.entry(symbol)
                 archive_dir = getattr(self.args, "archive_dir", None)
                 receipt_path = os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")
-                if archive_dir and symbol in orphan_candidates and not entry.get(us_revision.STATE_KEY):
-                    # A producer may have persisted the proof just before a process
-                    # interruption discarded its in-memory state. Force re-proof.
-                    entry[us_revision.MARK] = True
-                if archive_dir and (entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)):
-                    applied_ids, applied_symbols = self.applied_us_revisions()
-                    if (not entry.get(us_revision.STATE_KEY) and
-                            (us_revision.proof_path(self.cache_dir, symbol).exists() or symbol not in applied_symbols)):
-                        if uc.can_retry(entry, self.today):
-                            tasks["adjusted"].append(symbol)
-                        continue
-                if archive_dir and entry.get(us_revision.STATE_KEY):
-                    if entry[us_revision.STATE_KEY] in applied_ids:
+                has_proof = symbol in orphan_candidates
+                if archive_dir and (has_proof or entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)):
+                    if us_revision.acknowledged(self.cache_dir, symbol, entry.get(us_revision.STATE_KEY),
+                                                has_proof, self.applied_us_revisions()):
                         us_revision.proof_path(self.cache_dir, symbol).unlink(missing_ok=True)
                         entry.pop(us_revision.STATE_KEY, None)
+                        entry.pop(us_revision.MARK, None)
                     else:
+                        # A pending batch is sticky until that proof (not just the
+                        # same ticker's older receipt) has reached the archive.
+                        # A marker alone may be left by an older producer. Schedule
+                        # full verification, but never promote it into proof.
+                        if has_proof or entry.get(us_revision.STATE_KEY):
+                            entry[us_revision.MARK] = True
                         if uc.can_retry(entry, self.today):
                             tasks["adjusted"].append(symbol)
                         continue
@@ -998,12 +996,12 @@ class Run:
         return frame
 
     def applied_us_revisions(self):
-        """The immutable journal still identifies revision enrollments after rolling-cache eviction."""
+        """Exact proof IDs acknowledged by the archive checked out for this run."""
         import kline_archive as archive
         if not hasattr(self, "_applied_us_revisions"):
             records = [e for e in kline.read_log(Path(self.args.archive_dir) / archive.LOG)["events"]
                        if e.get("reason") == us_revision.REASON]
-            self._applied_us_revisions = ({e["proofSha256"] for e in records}, {e["symbol"] for e in records})
+            self._applied_us_revisions = {e["proofSha256"]: e["symbol"] for e in records}
         return self._applied_us_revisions
 
     def adjustment_source(self, symbol, frame):
@@ -1068,14 +1066,12 @@ class Run:
         day = max((d for d in archived if d in yahoo_dates), key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
         old, new = float(archived[day][4]), float(fresh[day][4])
         entry = self.entry(symbol)
-        minor_source = (market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol) and
-                        (entry.get(us_revision.MARK) or symbol in self.applied_us_revisions()[1]
-                         or (entry.get("archiveAdjustmentBlocked")
-                             and entry.get("failReason") == us_revision.OLD_WARNING)
-                         or (abs(new / old - 1) <= uc.PRICE_TOLERANCE
-                             and any(fresh[d] != row for d, row in archived.items()))))
+        us_equity = market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
+        minor_source = us_equity and us_revision.policy.minor_overlap(archived, fresh)
+        pending = us_equity and (entry.get(us_revision.STATE_KEY) or us_revision.proof_path(self.cache_dir,symbol).exists())
+        if pending and not minor_source:
+            raise AdjustmentHold("us-source-revision", "Pending US source revision: current overlap no longer qualifies")
         if minor_source:
-            entry[us_revision.MARK] = True  # failed minor proof can never fall through into a historical rewrite
             try:
                 proof, tail = us_revision.checked_candidate(symbol, retained, frame.attrs.get(us_revision.ATTR),
                                                            self.now, accepted=archive.frame_rows(frame))
@@ -1092,20 +1088,24 @@ class Run:
     def execute(self, queue):
         errors_in_row = 0
         done = 0
+        failed_minor = set()  # a rejected candidate cannot take another lane in this batch
 
         for index, (symbol, kind, reason) in enumerate(queue):
             if self.time_left() <= 0:
                 self.chart_stopped = f"時間預算用完，尚餘 {len(queue) - index} 檔下次繼續"
                 break
 
-            # Preserve the original reason before source/transport errors can replace failReason.
-            entry = self.entry(symbol)
-            if (market_of(symbol) == "US" and entry.get("archiveAdjustmentBlocked")
-                    and entry.get("failReason") == us_revision.OLD_WARNING):
-                entry[us_revision.MARK] = True
+            if symbol in failed_minor:
+                continue
             path = uc.bars_path(self.cache_dir, symbol)
             old = uc.read_bars(path)
-            requires_proof = reason == "adjusted"
+            entry = self.entry(symbol)
+            pending_minor = (entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY) or
+                             (market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
+                              and us_revision.proof_path(self.cache_dir,symbol).exists()))
+            requires_proof = reason == "adjusted" or pending_minor
+            if pending_minor:
+                kind = "full"  # a pending proof cannot take an ordinary incremental write
 
             try:
                 frame = self.fetch_chart(symbol, FULL_RANGE if kind == "full" else RECENT_RANGE)
@@ -1196,6 +1196,8 @@ class Run:
                         written = uc.write_bars(path, frame, now=self.now, verify_accepted=exact_rows,
                                                 exclude_dates=self.closed_dates(market_of(symbol)))
                 except (ValueError, RuntimeError, OSError) as exc:
+                    if isinstance(exc, AdjustmentHold) and exc.reason == "us-source-revision":
+                        failed_minor.add(symbol)
                     if not self.entry(symbol).get("archiveAdjustmentBlocked"):
                         self.entry(symbol)[block_age.BLOCKED_AT] = block_age.stamp(self.observed_at())
                     uc.record_failure(self.state, symbol, self.today, str(exc))
@@ -1224,9 +1226,12 @@ class Run:
             if minor:
                 archive.json_write(us_revision.proof_path(self.cache_dir, symbol), archive_adjustment)
                 self.entry(symbol)[us_revision.STATE_KEY] = us_revision.object_id(archive_adjustment)
+                self.entry(symbol)[us_revision.MARK] = True  # only after persisting the proof
             elif archive_adjustment:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
             if repairing:
+                if not minor:
+                    self.entry(symbol).pop(us_revision.MARK, None)  # fully revalidated marker-only residue
                 self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)
                 self.entry(symbol).pop("archiveAdjustmentBlockReason", None)

@@ -140,6 +140,24 @@ def proof_path(root, symbol):
     return Path(root) / PROOF_DIR / (symbol + ".json")
 
 
+def acknowledged(cache, symbol, state_id, has_file, receipts):
+    """Only the journal receipt for this exact pending proof may unlock a symbol."""
+    if state_id and receipts.get(state_id) != symbol:
+        return False
+    if not has_file:
+        return bool(state_id)  # its exact digest and symbol already matched the journal
+    try:
+        path = proof_path(cache, symbol)
+        if path.is_symlink():
+            return False
+        saved = json.loads(path.read_bytes())
+        digest = object_id(saved)
+        return (saved.get("symbol") == symbol and (not state_id or state_id == digest)
+                and receipts.get(digest) == symbol)
+    except (OSError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def make_record(proof):
     stamp = proof["fetchedAt"]
     r = proof["receipt"]

@@ -117,13 +117,33 @@ class USSourceRevisionIntegration(_ArchiveCase):
             ka.apply_operations(self.archive, self.payload, now=NOW)
         self.assertEqual(ka.symbol_rows(self.archive, self.symbol), self.prior)
 
-    def test_failures_do_not_reclassify_candidate_as_large_price_adjustment(self):
+    def test_failed_first_candidate_has_no_durable_lock_and_next_run_can_prove_split(self):
         self.collect(error=ValueError("source unavailable"))
-        self.assertTrue(self.job.entry(self.symbol).get(rev.MARK))
-        self.q["indicators"]["quote"][0]["close"][0] = 0.93
-        self.collect()
+        self.assertFalse(self.job.entry(self.symbol).get(rev.MARK))
+        self.q["indicators"]["quote"][0]["close"][0] = 0.9399  # within 0.5%, but > 1 tick
+        with patch.object(self.job.net, "chart", return_value=self.payload_data) as fetch:
+            self.job.execute([(self.symbol, "full", "adjusted"), (self.symbol, "recent", "verify")])
+        self.assertEqual(fetch.call_count, 1)  # no second route in the rejected batch
         self.assertIn("close-mismatch", self.job.entry(self.symbol)["failReason"])
-        self.assertTrue(self.job.entry(self.symbol)["archiveAdjustmentBlocked"])
+        self.assertFalse(self.job.entry(self.symbol).get(rev.MARK))
+        self.assertNotIn(rev.STATE_KEY, self.job.entry(self.symbol))
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+        self.split_packet()
+        self.job.now = NOW.replace(day=27)
+        self.collect()
+        self.assertTrue((self.cache / "archive-adjustments/BLRX.json").exists())
+
+    def test_produced_pending_proof_blocks_large_difference_even_from_incremental_lane(self):
+        self.collect()
+        e = self.job.entry(self.symbol)
+        proof_id = e[rev.STATE_KEY]
+        self.assertTrue(e[rev.MARK])
+        self.q["indicators"]["quote"][0]["close"][0] = 0.93
+        with patch.object(self.job.net, "chart", return_value=self.payload_data):
+            self.job.execute([(self.symbol, "recent", "verify")])
+        self.assertIn("Pending US source revision", e["failReason"])
+        self.assertTrue(e["archiveAdjustmentBlocked"])
+        self.assertEqual(e[rev.STATE_KEY], proof_id)
         self.assertFalse((self.cache / "archive-adjustments/BLRX.json").exists())
 
     def test_split_or_changed_yahoo_identity_or_corrupt_raw_bar_hold(self):
@@ -186,18 +206,74 @@ class USSourceRevisionIntegration(_ArchiveCase):
         with self.assertRaisesRegex(ValueError, "tail-session-gap"):
             rev.checked_candidate(self.symbol, self.prior[:1], packet, NOW)
 
-    def test_cold_cache_cannot_replace_historical_rows_of_previously_enrolled_symbol(self):
+    def split_packet(self):
+        # Independently evidenced 2:1 split after the last archived Friday.
+        stamp = int(datetime(2026, 10, 26, 9, 30, tzinfo=rev.NY).timestamp())
+        self.q["timestamp"].append(stamp)
+        self.q["events"] = {
+            "splits": {str(stamp): {"date": stamp, "numerator": 2, "denominator": 1, "splitRatio": "2:1"}}
+        }
+        for field, val in zip(rev.policy.FIELDS, [0.475, 0.48, 0.465, 0.475, 246], strict=True):
+            self.q["indicators"]["quote"][0][field].append(val)
+
+    def test_committed_append_unlocks_later_two_for_one_split(self):
         self.stage()
         ka.apply_operations(self.archive, self.payload, now=NOW)
-        # A new process after a rolling-cache eviction sees only the permanent journal.
-        fresh_job = bu.Run(self.job.args, now=NOW, sleep=lambda _: None, log=lambda _: None)
-        fresh_job.net = self.job.net
-        fresh_job.entry(self.symbol).clear()
+        first_append = self.checkpoint()
+        next_run = bu.Run(self.job.args, now=NOW.replace(day=27), sleep=lambda _: None, log=lambda _: None)
+        next_run.net, next_run.listing = self.job.net, self.job.listing
+        e = next_run.entry(self.symbol)
+        self.assertTrue(e[rev.MARK] and e[rev.STATE_KEY])
+        next_run.plan()
+        self.assertNotIn(rev.STATE_KEY, e)
+        self.assertNotIn(rev.MARK, e)
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+        self.split_packet()
+        with patch.object(next_run.net, "chart", return_value=self.payload_data):
+            next_run.execute([(self.symbol, "full", "adjusted")])
+        self.assertFalse(e.get("archiveAdjustmentBlocked"), e)
+        legacy = ka.json_read(self.cache / "archive-adjustments/BLRX.json", {})
+        self.assertAlmostEqual(legacy["comparison"]["worst"], 0.5, places=3)
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+        transport = self.root / "later-split"
+        plan = ka.stage_cache(self.cache, self.archive, transport, next_run.now)
+        [item] = plan["symbols"]
+        self.assertNotIn("revisionProofId", item)
+        self.assertTrue(item["correction"])
+        result = ka.apply_operations(self.archive, transport, now=next_run.now)
+        self.assertEqual((result["corrected"], result["added"]), (3, 1))
+        ka.verify(self.archive, first_append)
+
+    def test_older_same_symbol_receipt_does_not_unlock_new_missing_proof(self):
+        self.stage()
+        ka.apply_operations(self.archive, self.payload, now=NOW)
+        next_run = bu.Run(self.job.args, now=NOW, sleep=lambda _: None, log=lambda _: None)
+        next_run.net, next_run.listing = self.job.net, self.job.listing
+        e = next_run.entry(self.symbol)
+        next_run.plan()
+        e[rev.MARK] = True
+        e[rev.STATE_KEY] = "0" * 64  # new unarchived proof whose transport was lost
+        next_run.save()
+        locked = self.root / "locked"
+        self.assertFalse(ka.stage_cache(self.cache, self.archive, locked, NOW)["symbols"])
+        self.assertIn((self.symbol, "full", "adjusted"), next_run.plan())
+        self.assertTrue(e[rev.MARK])
         self.q["indicators"]["quote"][0]["close"][0] = 0.93
-        with patch.object(fresh_job.net, "chart", return_value=self.payload_data):
-            fresh_job.execute([(self.symbol, "full", "adjusted")])
-        self.assertIn("close-mismatch", fresh_job.entry(self.symbol)["failReason"])
+        with patch.object(next_run.net, "chart", return_value=self.payload_data):
+            next_run.execute([(self.symbol, "full", "adjusted")])
+        self.assertIn("Pending US source revision", e["failReason"])
         self.assertFalse((self.cache / "archive-adjustments/BLRX.json").exists())
+
+    def test_old_warning_and_stale_marker_without_any_proof_do_not_block_new_split(self):
+        self.job.entry(self.symbol)[rev.MARK] = True
+        self.assertNotIn(rev.STATE_KEY, self.job.entry(self.symbol))
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+        self.assertIn((self.symbol, "full", "adjusted"), self.job.plan())
+        self.split_packet()
+        self.job.now = NOW.replace(day=27)
+        self.collect()
+        self.assertFalse(self.job.entry(self.symbol).get(rev.MARK))
+        self.assertTrue((self.cache / "archive-adjustments/BLRX.json").exists())
 
     def test_final_quality_gate_cannot_replace_source_after_proof_or_touch_old_cache(self):
         from tests.test_kline_archive import uc

@@ -55,3 +55,15 @@ class CanonicalRevisionTests(unittest.TestCase):
         src[1][1] = .098999999
         self.assertEqual(evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])["status"],
                          "would-append")
+
+    def test_minor_route_needs_a_current_difference_within_close_ratio_even_if_one_tick(self):
+        dates = self.days[:2]
+        old = [[dates[0], 1, 1.1, .9, 1, 100]]
+        new = [old[0][:], [dates[1],1,1.1,.9,1,100]]
+        def check():
+            return evaluate_final("BLRX", old, new, completed_sessions=dates, split_days=[])
+        self.assertEqual(check()["reason"], "not-a-current-minor-revision")
+        new[0][4] = 1.01  # one grid tick but 1%, above the small-source route's 0.5% envelope
+        self.assertEqual(check()["reason"], "not-a-current-minor-revision")
+        new[0][4] = 1.005
+        self.assertEqual(check()["status"], "would-append")
