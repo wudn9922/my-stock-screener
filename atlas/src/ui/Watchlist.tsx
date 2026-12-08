@@ -1,7 +1,7 @@
 import { ChevronUp, ChevronDown, X, Plus, Search, Settings2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Quote } from '../market-data/MarketDataProvider';
-import { getMarketProfile } from '../market-data/MarketProfile';
+import { getMarketProfile, isIndexSymbol, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { resolveSymbolInput, type SymbolCatalogEntry } from '../market-data/SymbolCatalog';
 import { IconButton } from './IconButton';
 import { formatPercent, toneClass } from './format';
@@ -107,7 +107,8 @@ export function Watchlist({
       </div>
       <div ref={rowsRef} className={`watchlist-rows ${manage ? 'managing' : ''}`}>
         {symbols.map((symbol, index) => {
-          const quote = quotes[symbol];
+          const unsupported = unsupportedMainlandSymbol(symbol);
+          const quote = unsupported ? undefined : quotes[symbol];
           const profile = quote?.market ?? getMarketProfile(symbol);
           const entry = catalogEntries.find((item) => item.symbol === symbol);
           const exchange = entry?.market ?? profile.exchange;
@@ -116,23 +117,24 @@ export function Watchlist({
             companies[symbol] ??
             (profile.market === 'TW'
               ? `台股 · ${exchange === 'TWSE' ? '上市' : '上櫃'}`
-              : '美股');
+              : isIndexSymbol(symbol) ? '指數' : '美股');
           const companyLabel =
             entry && profile.market === 'TW'
               ? `${company} · ${exchange === 'TWSE' ? '上市' : '上櫃'}`
               : company;
 
           return (
-            <div key={symbol} data-watch-symbol={symbol} className={`watch-row ${symbol === active ? 'selected' : ''}`}>
+            <div key={symbol} data-watch-symbol={unsupported ? undefined : symbol} className={`watch-row ${symbol === active ? 'selected' : ''}`}>
               <button
                 className="watch-symbol"
                 aria-label={`選擇 ${symbol}`}
+                disabled={unsupported}
                 onClick={() => onSelect(symbol)}
               >
                 <span className={`ticker-icon ticker-${index % 4}`}>{symbol.slice(0, 1)}</span>
                 <span>
                   <b>{symbol}</b>
-                  <small>{companyLabel}</small>
+                  <small>{unsupported ? '陸股個股不支援' : companyLabel}</small>
                 </span>
                 {quote && (
                   <span
