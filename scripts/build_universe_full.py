@@ -38,6 +38,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from scripts import us_revision_evidence as us_revision  # noqa: E402
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
 import universe_cache as uc  # noqa: E402
@@ -759,6 +760,21 @@ class Run:
                 entry = self.entry(symbol)
                 archive_dir = getattr(self.args, "archive_dir", None)
                 receipt_path = os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")
+                if archive_dir and (entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)):
+                    applied_ids, applied_symbols = self.applied_us_revisions()
+                    if (not entry.get(us_revision.STATE_KEY) and
+                            (us_revision.proof_path(self.cache_dir, symbol).exists() or symbol not in applied_symbols)):
+                        if uc.can_retry(entry, self.today):
+                            tasks["adjusted"].append(symbol)
+                        continue
+                if archive_dir and entry.get(us_revision.STATE_KEY):
+                    if entry[us_revision.STATE_KEY] in applied_ids:
+                        us_revision.proof_path(self.cache_dir, symbol).unlink(missing_ok=True)
+                        entry.pop(us_revision.STATE_KEY, None)
+                    else:
+                        if uc.can_retry(entry, self.today):
+                            tasks["adjusted"].append(symbol)
+                        continue
                 if archive_dir and entry.get("archiveAdjustmentBlocked"):
                     # A normal snapshot append/verify must not bypass the failing symbol's cooldown.
                     if uc.can_retry(entry, self.today):
@@ -894,7 +910,10 @@ class Run:
             rows, applied = yahoo_splits.reassess_rows(rows, events)
             for day, new, old in applied:
                 self.log(f"Yahoo US split source: {symbol} {day} {new}:{old}, normalized pre-event prices")
-        return pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
+        frame = pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
+        if market_of(symbol) == "US" and range_ != RECENT_RANGE:
+            frame.attrs[us_revision.ATTR] = us_revision.source_packet(payload,symbol)
+        return frame
 
     def fetch_chart(self, symbol, range_, *, completed_market=None):
         """→ DataFrame；429 依 RATE_LIMIT_WAITS 退避重試，仍失敗丟 RateLimited。"""
@@ -925,7 +944,10 @@ class Run:
                     retained_path=uc.bars_path(self.cache_dir, symbol))
                 # CN is the exact Shanghai archive instrument, never a US stock cohort.
                 closed = () if market == 'CN' else self.closed_dates(market)
-                return sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
+                observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
+                if us_revision.ATTR in raw.attrs:
+                    observed.attrs[us_revision.ATTR] = raw.attrs[us_revision.ATTR]
+                return observed
             except RateLimited:
                 continue
 
@@ -969,6 +991,15 @@ class Run:
             return uc.append_row(frame, detail)
 
         return frame
+
+    def applied_us_revisions(self):
+        """The immutable journal still identifies revision enrollments after rolling-cache eviction."""
+        import kline_archive as archive
+        if not hasattr(self, "_applied_us_revisions"):
+            records = [e for e in kline.read_log(Path(self.args.archive_dir) / archive.LOG)["events"]
+                       if e.get("reason") == us_revision.REASON]
+            self._applied_us_revisions = ({e["proofSha256"] for e in records}, {e["symbol"] for e in records})
+        return self._applied_us_revisions
 
     def adjustment_source(self, symbol, frame):
         """Return a complete observed daily source and, only if proved, an archive correction."""
@@ -1031,6 +1062,22 @@ class Run:
         # close from permanent history and the replacement from the actual transport.
         day = max((d for d in archived if d in yahoo_dates), key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
         old, new = float(archived[day][4]), float(fresh[day][4])
+        entry = self.entry(symbol)
+        minor_source = (market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol) and
+                        (entry.get(us_revision.MARK) or symbol in self.applied_us_revisions()[1]
+                         or (entry.get("archiveAdjustmentBlocked")
+                             and entry.get("failReason") == us_revision.OLD_WARNING)
+                         or (abs(new / old - 1) <= uc.PRICE_TOLERANCE
+                             and any(fresh[d] != row for d, row in archived.items()))))
+        if minor_source:
+            entry[us_revision.MARK] = True  # failed minor proof can never fall through into a historical rewrite
+            try:
+                proof, tail = us_revision.checked_candidate(symbol, retained, frame.attrs.get(us_revision.ATTR),
+                                                           self.now, accepted=archive.frame_rows(frame))
+            except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
+                raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+            keep_earlier = [r for r in archive.frame_rows(frame) if r[0] < retained[0][0]]
+            return uc.frame_from_rows(keep_earlier + retained + tail), proof
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
             return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
         if any(fresh[d] != row for d, row in archived.items()):
@@ -1046,6 +1093,11 @@ class Run:
                 self.chart_stopped = f"時間預算用完，尚餘 {len(queue) - index} 檔下次繼續"
                 break
 
+            # Preserve the original reason before source/transport errors can replace failReason.
+            entry = self.entry(symbol)
+            if (market_of(symbol) == "US" and entry.get("archiveAdjustmentBlocked")
+                    and entry.get("failReason") == us_revision.OLD_WARNING):
+                entry[us_revision.MARK] = True
             path = uc.bars_path(self.cache_dir, symbol)
             old = uc.read_bars(path)
             requires_proof = reason == "adjusted"
@@ -1129,6 +1181,15 @@ class Run:
                 import kline_archive as archive
                 try:
                     frame, archive_adjustment = self.adjustment_source(symbol, frame)
+                    if archive_adjustment and "packet" in archive_adjustment:
+                        expected = archive.frame_rows(frame)[-uc.KEEP_BARS:]
+
+                        def exact_rows(accepted, expected=expected, serialize=archive.frame_rows):
+                            if serialize(accepted) != expected:
+                                raise AdjustmentHold("us-source-revision", "Verified source changed at cache acceptance")
+
+                        written = uc.write_bars(path, frame, now=self.now, verify_accepted=exact_rows,
+                                                exclude_dates=self.closed_dates(market_of(symbol)))
                 except (ValueError, RuntimeError, OSError) as exc:
                     if not self.entry(symbol).get("archiveAdjustmentBlocked"):
                         self.entry(symbol)[block_age.BLOCKED_AT] = block_age.stamp(self.observed_at())
@@ -1143,21 +1204,29 @@ class Run:
                         self.chart_stopped = "Yahoo 持續限流（永久封存歷史調整），停止逐檔請求"
                         break
                     continue
-            merged = uc.merge_full(old, frame) if kind == "full" else uc.merge_incremental(old, frame)
-            merged = self.apply_pending(symbol, merged)
-            written = uc.write_bars(path, merged, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
-                                    exclude_dates=self.closed_dates(market_of(symbol)))
+            minor = archive_adjustment and "packet" in archive_adjustment
+            if minor:
+                # Do not merge unverified pending/rolling rows into the tail or use another packet.
+                self.pending.pop(symbol, None)
+            else:
+                merged = uc.merge_full(old, frame) if kind == "full" else uc.merge_incremental(old, frame)
+                merged = self.apply_pending(symbol, merged)
+                written = uc.write_bars(path, merged, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
+                                        exclude_dates=self.closed_dates(market_of(symbol)))
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
             if reason == "quality":
                 self.entry(symbol)[us_quality.LAST_REVIEW] = self.today
-            if archive_adjustment:
+            if minor:
+                archive.json_write(us_revision.proof_path(self.cache_dir, symbol), archive_adjustment)
+                self.entry(symbol)[us_revision.STATE_KEY] = us_revision.object_id(archive_adjustment)
+            elif archive_adjustment:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
             if repairing:
                 self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)
                 self.entry(symbol).pop("archiveAdjustmentBlockReason", None)
                 self.entry(symbol)["archiveAdjustmentChecked"] = self.today
-                if not archive_adjustment and pending_receipt:
+                if (minor or not archive_adjustment) and pending_receipt:
                     receipt_path = Path(self.cache_dir) / "archive-adjustments" / (symbol + ".json")
                     receipt_path.unlink(missing_ok=True)
                     receipt_path.with_suffix(".csv").unlink(missing_ok=True)

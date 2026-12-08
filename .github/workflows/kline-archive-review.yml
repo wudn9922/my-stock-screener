@@ -18,6 +18,7 @@ on:
       - 'tests/test_data_freshness.py'
       - 'scripts/refresh_archive_instruments.py'
       - 'config/kline-archive-instruments.json'
+      - 'scripts/us_revision_*.py'
       - 'scripts/us_archive_staleness.py'
       - 'tests/test_us_archive_staleness.py'
       - 'scripts/build_universe_full.py'
