@@ -11,6 +11,7 @@ import type { Report } from '../report/schema';
 import { SymbolSearch, type LocalSymbol, type SearchResult } from '../ui/SymbolSearch';
 import { applyColorConvention, sitePreferences } from './sitePreferences';
 import { formatDateTime } from '../ui/format';
+import { MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { PageState } from '../ui/PageState';
 import type { ChartRequest } from './chartRequest';
 import { researchComparison, type ResearchComparison } from './stockResearchRoute';
@@ -126,6 +127,7 @@ export function Site() {
   // The kept chart workspace must see the request in the same render that reactivates it.
   // Otherwise it can write the previous stock to the URL before the new request is applied.
   const chartSymbol = route.page === 'chart' ? route.symbol : undefined;
+  const unsupportedStock = (route.page === 'chart' || route.page === 'financials') && route.symbol && unsupportedMainlandSymbol(route.symbol);
   const chartTimeframe = route.page === 'chart' ? route.tf : undefined;
   const chartRequest = useMemo<ChartRequest | null>(
     () => chartSymbol ? { id: navId, symbol: chartSymbol, timeframe: chartTimeframe, source: navSource } : null,
@@ -136,8 +138,8 @@ export function Site() {
   if (route.page === 'chart' && comparisonMemory.current?.symbol !== route.symbol) comparisonMemory.current = null;
   if (route.page === 'chart' && route.view === 'research')
     comparisonMemory.current = { symbol: route.symbol, options: researchComparison(route.symbol, route.benchmark, route.sessions) };
-  const chartVisited = useRef(route.page === 'chart');
-  if (route.page === 'chart') chartVisited.current = true;
+  const chartVisited = useRef(false);
+  if (route.page === 'chart' && !unsupportedStock) chartVisited.current = true;
   const localSymbols = useMemo(() => [...reportSymbols(report), ...WORLD_ASSETS.map(asset => ({ symbol: asset.symbol, name: `${asset.ticker} ${asset.name}` }))], [report]);
 
   useEffect(() => applyColorConvention(preferences.colors), [preferences.colors]);
@@ -431,7 +433,10 @@ export function Site() {
               : <><button type="button" className="ghost-button" onClick={chartBack}>返回</button><p role="status">這個連結沒有有效的 MEXC 交易對，請返回持股重新選擇。</p></>}
           </RouteBoundary>
         )}
-        {route.page === 'financials' && (
+        {unsupportedStock && <PageState kind="empty" title={`${stockSymbol}：${MAINLAND_UNSUPPORTED_MESSAGE}`}>
+          <button type="button" className="ghost-button" onClick={() => navigate({ page: 'world', view: 'indices' })}>查看世界指數</button>
+        </PageState>}
+        {route.page === 'financials' && !unsupportedStock && (
           <RouteBoundary key={route.page}>
             {listNav}
             <Suspense fallback={pageFallback}>
@@ -441,7 +446,7 @@ export function Site() {
             </Suspense>
           </RouteBoundary>
         )}
-        {chartVisited.current && (
+        {chartVisited.current && !unsupportedStock && (
           <div className="chart-page-host" hidden={route.page !== 'chart'}>
             <RouteBoundary>
               <Suspense fallback={route.page === 'chart' ? <PageState kind="loading" title="載入圖表工作台…" /> : null}>

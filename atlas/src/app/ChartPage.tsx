@@ -1,3 +1,5 @@
+import { MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol, isIndexSymbol } from '../market-data/MarketProfile';
+import { PageState } from '../ui/PageState';
 import { App, type ChartWorkspaceProps } from './App';
 import { useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { ChartViewport } from '../ui/ChartViewport';
@@ -12,8 +14,13 @@ export default function ChartPage({ listNav, ...props }: ChartWorkspaceProps & {
   const store = getChartStore();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const symbol = state.app.activeSymbol;
+  const unsupportedSelection = props.active !== false && !props.request && unsupportedMainlandSymbol(symbol);
   const pe = useRef<HTMLDivElement>(null);
-  const showPe = props.active !== false && state.app.provider !== 'demo' && !symbol.startsWith('^');
+  if (unsupportedSelection)
+    return <PageState kind="empty" title={`${symbol}：${MAINLAND_UNSUPPORTED_MESSAGE}`}>
+      <button className="ghost-button" type="button" onClick={props.onOpenSearch}>搜尋其他代號</button>
+    </PageState>;
+  const showPe = props.active !== false && state.app.provider !== 'demo' && !isIndexSymbol(symbol) && !unsupportedMainlandSymbol(symbol);
   return (
     <><ChartViewport active={props.active}>
       {listNav}

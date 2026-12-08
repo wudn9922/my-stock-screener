@@ -65,11 +65,14 @@ export class MarketCalendarStore {
   }
   /** undefined: unavailable/outside coverage (use old rules); null: known closed day. */
   session(profile: MarketProfile, nowMs: number): CalendarSession | null | undefined {
+    if (!this.document) return undefined;
+    return this.sessionForDate(profile.market, sessionDate(nowMs / 1000, profile));
+  }
+  /** Use a validated trading-date label, not midnight interpreted in the exchange timezone. */
+  sessionForDate(market: 'TW' | 'US', date: string): CalendarSession | null | undefined {
     const doc = this.document;
-    if (!doc) return undefined;
-    const date = sessionDate(nowMs / 1000, profile);
-    if (date < doc.validFrom || date > doc.validTo) return undefined;
-    return doc.markets[profile.market].sessions[date] ?? null;
+    if (!doc || date < doc.validFrom || date > doc.validTo) return undefined;
+    return doc.markets[market].sessions[date] ?? null;
   }
 }
 

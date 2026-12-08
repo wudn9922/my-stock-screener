@@ -311,23 +311,36 @@ for (const closeReturned of [true, false]) test(
   const coverage = page.getByTestId('tw-candle-coverage');
   await expect(coverage).toBeVisible();
   await expect(coverage).toHaveText('最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
-  // Let bootstrap, authentication and chart animation frames run before freezing timers.
-  // Pausing on about:blank can strand the startup screen in a real browser.
-  await page.clock.pauseAt(at('13:32:00'));
-  const initial = requests;
+  const waitForFiveMinuteResponse = () => page.waitForResponse(response => {
+    const params = new URL(response.url()).searchParams;
+    return params.get('symbol') === '2327.TW' && params.get('interval') === '5m';
+  });
+  // Pause only after startup and paint: pauseAt advances timers and can launch the
+  // ordinary close-grace poll. Wait for that response before counting the final read.
+  const readyAt = await page.evaluate(() => new Promise<number>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(Date.now())));
+  }));
+  const beforeGrace = requests;
+  const graceFetch = waitForFiveMinuteResponse();
+  await page.clock.pauseAt(readyAt + 60_001);
+  await (await graceFetch).finished();
+  expect(requests).toBe(beforeGrace + 1);
   await expect(coverage.locator('..')).toHaveClass(/indicator-chips/);
-  await page.clock.fastForward(13 * 60_000);
+  await page.clock.fastForward(at('13:46:00') - await page.evaluate(() => Date.now()));
+  // Outside the ordinary grace period; the 13:51 final-read window has not opened.
+  expect(requests).toBe(beforeGrace + 1);
   await expect(coverage).toContainText('13:05–13:10');
+  const initial = requests;
   finalAvailable = closeReturned;
-  const finalFetch = page.waitForResponse(r => r.url().includes('symbol=2327.TW') && r.url().includes('interval=5m'));
+  const finalFetch = waitForFiveMinuteResponse();
   // If the final window opens in the background, do not consume its one permitted read.
   if (closeReturned) await setPageHidden(page, true);
-  await page.clock.fastForward(7 * 60_000);
+  await page.clock.fastForward(6 * 60_000);
   if (closeReturned) {
     expect(requests).toBe(initial);
     await setPageHidden(page, false);
   }
-  await finalFetch;
+  await (await finalFetch).finished();
   await expect(coverage).toHaveText(closeReturned
     ? '收盤觀測點 12/07 13:30 台北'
     : '最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');

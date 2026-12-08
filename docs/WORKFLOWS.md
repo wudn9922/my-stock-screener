@@ -2,6 +2,12 @@
 
 排程以 UTC cron 表示，括號內是台灣時間（UTC+8）。「手動」指 `workflow_dispatch`。「失敗通知」欄記錄是否直接呼叫 [`notify-failure.yml`](../.github/workflows/notify-failure.yml)，通知規則與備援機制見 [系統故障與資料未更新通知](SYSTEM_FAILURE_NOTICES.md)。
 
+## 外部排程抵達狀態
+
+資料狀態頁用 Actions 唯讀紀錄顯示每支支援 `delivery` 的 workflow 最近一次明確加入的外部觸發時間、最後一筆成功收據時段。對已設定外部觸發的流程，每個固定時間各檢查最近一次已過 90 分鐘的時段（同一 cron 有多個時間也分開判定）；只有找不到該時段的外部觸發和 GitHub cron 收據，才顯示「外部觸發未抵達」。同夜 04:23 外部觸發亦可涵蓋 Official Fundamentals 的 03:37 GitHub 備援；01:23 與 04:23 仍各跑自己的外部時段。
+
+抵達不表示發布成功；驗證開始前的標記可以認出後來失敗或去重的外部觸發。GitHub 排程仍排隊／執行中而未取得收據時，該時段是「無法判定」，不報未抵達；不會抹掉其他已確定未抵達的時段。Actions API 不可用、外部 dispatch 仍排隊且無法辨識輸入、或近期紀錄不足時，也不據此通知。每日 watchdog 只針對已設定外部排程的 11 支 workflow 合併提示，依台灣日期最多一則，沿用 Discord／LINE fallback，純 GitHub 排程沒有對應的外部抵達要求，照常監看排程與收據，不顯示或通知「外部觸發未抵達」。
+
 ## 核心每日管線
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
