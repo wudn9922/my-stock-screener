@@ -969,6 +969,47 @@ test('Taiwan QuarterStrip on a 390px phone has one compact row without overflow'
   await strip.screenshot({ path: info.outputPath('financials-strip-390.png') });
 });
 
+test('quarterly chart attributes only the selected disclosed EPS to its 8-K filing', async ({ page }) => {
+  const q4 = {
+    epsDiluted: 'C',
+    epsDilutedSource: 'SEC 8-K EX-99.1',
+    epsDilutedEnd: '2026-09-26',
+    epsDilutedFiled: '2026-11-02',
+  };
+  await mockFinancials(page, {}, { AAPL: JSON.stringify({
+    version: 1, symbol: 'AAPL', market: 'US', currency: 'USD', fyEndMonth: 9,
+    quarterly: {
+      end: ['2026-06-30', '2026-09-30', '2026-12-31'],
+      fy: [2026, 2026, 2027], fq: [3, 4, 1], src: ['yahoo', 'yahoo', 'yahoo'],
+      epsQuality: [q4, q4, null],
+      values: { epsDiluted: [null, 2.10, 2.31], epsBasic: [1.65, null, null], revenue: [100e9, 114.477e9, 124e9] },
+    },
+    split: { adjusted: true, events: [] },
+  }) });
+  await page.goto('./?page=financials&symbol=AAPL&p=q');
+  const growth = page.locator('.fin-card[data-group="growth"]');
+  const detail = growth.locator('.fin-detail');
+  const source = detail.locator('.fin-source');
+  const head = detail.locator('.fin-detail-head');
+  const q4Bar = growth.locator('.fin-bar[aria-label^="FY2026 Q4 "]');
+  await expect(source).toHaveText('Yahoo');
+  await q4Bar.click();
+  await expect(source).toHaveText('SEC 8-K EX-99.1');
+  await expect(head).toContainText('公告期末 2026/09/26');
+  await expect(head).not.toContainText('2026/09/30');
+  await expect(detail).toContainText('2.10 美元');
+  await growth.getByRole('button', { name: '營收', exact: true }).click();
+  await q4Bar.click();
+  await expect(source).toHaveText('Yahoo');
+  await expect(head).toContainText('期末 2026/09/30');
+  await expect(head).not.toContainText('2026/09/26');
+  await growth.getByRole('button', { name: 'EPS', exact: true }).click();
+  await growth.locator('.fin-bar[aria-label^="FY2026 Q3 "]').click();
+  await expect(detail).toContainText('1.65 美元');
+  await expect(source).toHaveText('Yahoo');
+  await expect(head).not.toContainText('2026/09/26');
+});
+
 test('annual provenance identifies Yahoo fields inside official rows', async ({ page }) => {
   const data = JSON.parse(fixtures['AAPL']!);
   const count = data.annual.end.length;

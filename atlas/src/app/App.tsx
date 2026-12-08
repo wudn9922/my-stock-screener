@@ -4,7 +4,7 @@ import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
   BellRing,
@@ -123,6 +123,8 @@ import { MarketLoginPrompt } from '../ui/MarketLogin';
 import { ListPicker } from '../ui/ListPicker';
 import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
+
+const EntrySimulator = lazy(() => import('../risk/EntrySimulator').then(m => ({ default: m.EntrySimulator })));
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
 type DockTab = 'watchlist' | Panel;
@@ -1615,6 +1617,12 @@ export function App({
       )}
       {stockViews && visitedViews.has('research') && (
         <section className="stock-view" aria-label="研究" hidden={stockView !== 'research'} inert={inertBackground} aria-hidden={inertBackground}>
+          {!asset && !isIndex && stockView === 'research' && <div className="stock-view-card">
+            <Suspense fallback={<p>載入進場計算器…</p>}><EntrySimulator key={symbol + ':' + providerId} symbol={symbol}
+              provider={providers[providerId]} daily={tf === '1D' ? currentSeries : null} indicators={s.indicators}
+              drawings={s.drawings} quote={headerQuote} tickRule={market.market === 'TW' && catalogEntries.find(e => e.symbol === symbol)?.kind === 'stock' ? 'tw-stock' : 'unverified'} />
+            </Suspense>
+          </div>}
           <div className="stock-view-card">
             <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} options={comparison} onChange={onComparisonChange} /></Suspense>
           </div>

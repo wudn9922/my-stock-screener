@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeLive } from '../src/market-data/LiveQuotes';
 import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
-import { indexUnit } from '../src/market-data/foreignIndex';
+import { indexStatus, indexUnit, indexZone, observeIndex } from '../src/market-data/foreignIndex';
 import { quoteStatus } from '../src/market-data/quoteStatus';
 
 const epoch = (stamp: string) => Date.parse(stamp) / 1000;
@@ -41,5 +41,39 @@ describe('foreign index chart provenance', () => {
     expect(quoteStatus('^GDAXI', { asOf: start }, now * 1000, now * 1000)).toBe('交易時段未確認 · 指數報價 —');
     expect(indexUnit('^GSPC')).toBeUndefined();
     expect(indexUnit('^TWII')).toBeUndefined();
+  });
+});
+
+describe('source-verified foreign exchange zones', () => {
+  it.each([
+    ['^STOXX50E', 'Europe/Zurich'],
+    ['^FTSE', 'Europe/London'],
+    ['^N225', 'Asia/Tokyo'],
+    ['^HSI', 'Asia/Hong_Kong'],
+  ])('uses Yahoo’s exchangeTimezoneName for %s', (symbol, zone) => {
+    expect(indexZone(symbol)).toBe(zone);
+  });
+
+  it('only accepts the published Zurich session for the EURO STOXX 50', () => {
+    const regular = { start, end };
+    const observed = observeIndex('^STOXX50E', {
+      ...meta, exchangeTimezoneName: 'Europe/Zurich', currentTradingPeriod: { regular },
+    }, now);
+    expect(observed?.regular).toEqual(regular);
+    expect(indexStatus('^STOXX50E', observed, now)).toMatch(/^盤中（延遲）/);
+    const mismatched = observeIndex('^STOXX50E', { ...meta, exchangeTimezoneName: 'Europe/Berlin' }, now);
+    expect(mismatched?.regular).toBeUndefined();
+    expect(indexStatus('^STOXX50E', mismatched, now)).toMatch(/^交易時段未確認/);
+  });
+
+  it('does not treat a next-day Nikkei schedule as today’s after-close session', () => {
+    const lastPrint = epoch('2026-12-07T06:45:03Z');
+    const observed = observeIndex('^N225', {
+      exchangeTimezoneName: 'Asia/Tokyo', currency: 'JPY', regularMarketTime: lastPrint,
+      currentTradingPeriod: { regular: { start: epoch('2026-12-08T00:00:00Z'), end: epoch('2026-12-08T06:30:00Z') } },
+    }, now);
+    expect(observed?.asOf).toBe(lastPrint);
+    expect(observed?.regular).toBeUndefined();
+    expect(indexStatus('^N225', observed, now)).toMatch(/^交易時段未確認/);
   });
 });
