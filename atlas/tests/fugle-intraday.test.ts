@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createFugleIntraday } from '../../supabase/functions/market-chart/fugle';
+import { createFugleIntraday, type FugleRealtimeCheck } from '../../supabase/functions/market-chart/fugle';
 
 const open = Date.parse('2026-12-08T09:00:00+08:00') / 1000, close = open + 270 * 60;
 const user = { isAdmin: false, userId: 'fixture' }, admin = { ...user, isAdmin: true };
@@ -18,7 +18,7 @@ const result = (r: { payload: unknown }) => (r.payload as Raw).chart.result[0]!;
 const reason = (r: { payload: unknown }) => (result(r).meta as Record<string, unknown>).atlasRealtime;
 function harness(symbol = '2330.TW', tf = 5) {
   let now = open + 17 * 60;
-  const grants = vi.fn(async (_id: string) => true), claim = vi.fn(async () => true);
+  const claim = vi.fn(async () => true);
   const key = vi.fn((): string | undefined => 'offline-fixture');
   const ticker = { ...identity(symbol), tradingCurrency: 'TWD', securityType: symbol.startsWith('00') ? '24' : '01', boardLot: 1000, securityStatus: 'NORMAL' };
   const candles = { ...identity(symbol), timeframe: String(tf), data: [bar(open), bar(open + tf * 60), bar(open + 3 * tf * 60, 301)] };
@@ -33,9 +33,9 @@ function harness(symbol = '2330.TW', tf = 5) {
     expect(u.searchParams.has('type')).toBe(false);
     return Response.json(candles);
   });
-  const run = createFugleIntraday({ key, fetcher, granted: grants, claim, now: () => now * 1000 });
-  return { now: (s: number) => { now = s; }, ticker, candles, fetcher, grants, claim, key,
-    read: (raw = yahoo(symbol), who = user, deadline?: number) => run(raw, symbol, raw.chart.result[0]!.meta.dataGranularity, who, deadline) };
+  const run = createFugleIntraday({ key, fetcher, claim, now: () => now * 1000 });
+  return { now: (s: number) => { now = s; }, ticker, candles, fetcher, claim, key,
+    read: (raw = yahoo(symbol), who = admin, deadline?: number) => run(raw, symbol, raw.chart.result[0]!.meta.dataGranularity, who, deadline) };
 }
 describe('opt-in Fugle board-lot intraday overlay, all providers injected and offline', () => {
   it.each(['2330.TW','6488.TWO','0050.TW'])('keeps prior Yahoo and conflict flags, converts verified board lots, annotates forming %s', async symbol => {
@@ -46,24 +46,48 @@ describe('opt-in Fugle board-lot intraday overlay, all providers injected and of
     expect(result(r).meta).toMatchObject({ atlasRealtimeFormingAt: open + 900, atlasRealtimeVolumeUnit: 'shares', atlasRealtimeVolumeComparable: false,
       atlasFiveMinuteVolumeConflicts: raw.chart.result[0]!.meta.atlasFiveMinuteVolumeConflicts });
     expect(raw.chart.result[0]!.timestamp).toHaveLength(3);
-    expect(h.grants).toHaveBeenCalledWith(user.userId, expect.any(AbortSignal));
     expect(h.claim).toHaveBeenCalledTimes(2); // ticker reference and candles each share the same distributed cap
     expect(JSON.stringify(r.payload)).not.toContain('offline-fixture');
   });
-  it('authorizes before looking in a warm cache; admin bypasses grant, not distributed admission', async () => {
+  it('denies non-admins without reading the key, calling the limiter, or serving a warmed admin result', async () => {
     const h = harness();
-    await Promise.all([h.read(undefined, admin), h.read(undefined, admin)]);
-    expect(h.grants).not.toHaveBeenCalled(); expect(h.fetcher).toHaveBeenCalledTimes(2);
-    h.grants.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('details not public'));
-    for (let i=0;i<2;i++) {
-      const r = await h.read(); expect(reason(r)).toBe('not-authorized');
+    const denied = async () => {
+      const r = await h.read(undefined,user);
+      expect(reason(r)).toBe('unavailable');
+      expect(result(r).meta).not.toHaveProperty('atlasRealtimeCheck'); expect(result(r).meta).not.toHaveProperty('atlasRealtimeVerified');
       expect(result(r).timestamp).toEqual(yahoo('2330.TW').chart.result[0]!.timestamp);
-    }
-    expect(h.fetcher).toHaveBeenCalledTimes(2);
-    h.now(open + 17*60 + 14); await h.read();
-    expect(h.fetcher).toHaveBeenCalledTimes(2);
-    h.now(open + 17*60 + 15); await h.read();
-    expect(h.fetcher).toHaveBeenCalledTimes(3);
+    };
+    await denied(); expect(h.key).not.toHaveBeenCalled(); expect(h.claim).not.toHaveBeenCalled();
+    await Promise.all([h.read(),h.read()]); expect(h.fetcher).toHaveBeenCalledTimes(2);
+    await denied(); expect(h.claim).toHaveBeenCalledTimes(2);
+    h.now(open + 17*60 + 14); await h.read(); expect(h.fetcher).toHaveBeenCalledTimes(2);
+    h.now(open + 17*60 + 15); await h.read(); expect(h.fetcher).toHaveBeenCalledTimes(3);
+  });
+  it('keeps Fugle for 2454.TW regular-lot vs real-shaped Yahoo odd-volume examples and reports signed deltas without leaking raw packets', async () => {
+    const h = harness('2454.TW'), raw = yahoo('2454.TW'), row = raw.chart.result[0]!;
+    row.timestamp=[open-86400,open,open+300];
+    for (const k of ['open','high','low','close'] as const) row.indicators.quote[0]![k] = [290,300,300];
+    row.indicators.quote[0]!.volume=[822,41_645,93_836];
+    h.candles.data=[bar(open,300,40),bar(open+300,300,94),bar(open+600,301,1)];
+    const r = await h.read(raw), m=result(r).meta as { atlasRealtimeCheck?:FugleRealtimeCheck };
+    expect(reason(r)).toBe('fugle'); expect(result(r).meta).toHaveProperty('atlasRealtimeVerified', true); expect(result(r).indicators.quote[0]!.volume).toEqual([822,40_000,94_000,1000]);
+    expect(m.atlasRealtimeCheck).toMatchObject({verified:true,overlapBars:2,maxPriceDiffTicks:0,
+      volumeDelta:{samples:2,maxShares:1645,medianShares:740.5,maxAbsShares:1645,maxPct:4.1125}});
+    expect(m.atlasRealtimeCheck!.volumeDelta.medianPct).toBeCloseTo((4.1125 - 100*164/94000)/2);
+    expect(Object.keys(m.atlasRealtimeCheck!).sort()).toEqual(['maxPriceDiffTicks','overlapBars','verified','volumeDelta']);
+  });
+  it('shows an unverified realtime candle before the delayed Yahoo session overlaps (no invented zero difference)', async () => {
+    const h = harness(), raw = yahoo('2330.TW'), row = raw.chart.result[0]!;
+    row.timestamp = [open-86400]; row.meta.regularMarketTime = open-86400;
+    for (const k of Object.keys(row.indicators.quote[0]!) as (keyof typeof row.indicators.quote[0])[]) row.indicators.quote[0]![k]=[20];
+    const r=await h.read(raw); expect(reason(r)).toBe('fugle');
+    expect(result(r).meta).toMatchObject({atlasRealtimeVerified:false,atlasRealtimeCheck:{verified:false,overlapBars:0,maxPriceDiffTicks:null,
+      volumeDelta:{samples:0,maxShares:null,medianShares:null,maxAbsShares:null,maxPct:null,medianPct:null}}});
+  });
+  it('a zero Fugle volume is a real share delta but no defined percentage', async () => {
+    const h=harness(); h.candles.data[0]=bar(open,300,0); const r=await h.read();
+    expect(reason(r)).toBe('fugle');
+    expect(result(r).meta).toMatchObject({atlasRealtimeCheck:{verified:true,volumeDelta:{samples:1,maxShares:2000,maxPct:null,medianPct:null}}});
   });
   it('returns existing Yahoo in the remaining chart budget; a stalled shared admission never starts Fugle', async () => {
     vi.useFakeTimers();
@@ -97,21 +121,22 @@ describe('opt-in Fugle board-lot intraday overlay, all providers injected and of
     h.now(open + 18*60); h.candles.data[0] = bar(open,300.06);
     expect(reason(await h.read(raw))).toBe('cross-check');
   });
-  it.each(['not-authorized','missing-key','rate-limit','timeout','unavailable','wrong-date','cross-check','invalid-data'] as const)('returns the whole original Yahoo chart + only a safe reason on %s', async why => {
+  it.each(['missing-key','rate-limit','timeout','unavailable','wrong-date','cross-check','invalid-data'] as const)('returns the whole original Yahoo chart + only a safe reason on %s', async why => {
       const h = harness();
-      if (why === 'not-authorized') h.grants.mockRejectedValue(new Error('private identifier'));
       if (why === 'missing-key') h.key.mockReturnValue(undefined);
       if (why === 'rate-limit') h.claim.mockResolvedValue(false);
       if (why === 'timeout') h.fetcher.mockRejectedValue(new DOMException('private upstream detail', 'TimeoutError'));
       if (why === 'unavailable') h.fetcher.mockResolvedValue(Response.json({ secret: 'private error' }, { status: 503 }));
       if (why === 'wrong-date') h.candles.date = '2026-12-07';
-      if (why === 'cross-check') h.candles.data[0] = bar(open,300,3);
+      if (why === 'cross-check') h.candles.data[0] = bar(open,302,3);
       if (why === 'invalid-data') h.candles.data[1] = bar(open + 299);
       const raw = yahoo('2330.TW'), r = await h.read(raw);
       expect(r.live).toBe(false); expect(reason(r)).toBe(why);
       const copy = structuredClone(raw); Object.assign(copy.chart.result[0]!.meta, { atlasRealtime: why });
+      if (why === 'cross-check') Object.assign(copy.chart.result[0]!.meta, { atlasRealtimeVerified:false, atlasRealtimeCheck: { verified:false, overlapBars:1, maxPriceDiffTicks:4,
+        volumeDelta:{samples:1,maxShares:-1000,medianShares:-1000,maxAbsShares:1000,maxPct:-100/3,medianPct:-100/3} } });
       expect(r.payload).toEqual(copy);
-      if (['not-authorized','missing-key','rate-limit'].includes(why)) expect(h.fetcher).not.toHaveBeenCalled();
+      if (['missing-key','rate-limit'].includes(why)) expect(h.fetcher).not.toHaveBeenCalled();
     });
   it('rejects insecure identity/scope, out-of-session, non-eligible or non-trading-day requests before contacting candles', async () => {
     for (const sym of ['AAPL','^TWII','^TWOII','064123.TW','020001.TW']) {
@@ -135,6 +160,7 @@ describe('opt-in Fugle board-lot intraday overlay, all providers injected and of
   });
   it('does not compare the delayed Yahoo forming bar to a newer finalized update; once both are complete it must agree', async () => {
     const h = harness(), raw = yahoo('2330.TW'); h.now(open+36*60);
+    h.candles.data[2]=bar(open+900,310);
     expect(reason(await h.read(raw))).toBe('fugle');
     raw.chart.result[0]!.meta.regularMarketTime = open+20*60;
     expect(reason(await h.read(raw))).toBe('cross-check');

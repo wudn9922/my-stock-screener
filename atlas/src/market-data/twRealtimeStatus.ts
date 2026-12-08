@@ -1,15 +1,15 @@
 const reasons = {
-  'not-authorized': '未授權即時行情', 'missing-key': '未設定即時來源', 'outside-session': '非盤中讀取時段',
+  'missing-key': '未設定即時來源', 'outside-session': '非盤中讀取時段',
   unsupported: '不支援此商品或週期', unavailable: '即時來源暫不可用', timeout: '即時來源逾時',
   'rate-limit': '即時來源達流量上限', 'invalid-data': '即時資料未通過驗證', 'wrong-date': '非今日行情',
   'cross-check': '與已完成 K 棒交叉驗證不符', 'no-overlap': '尚無可比對的已完成 K 棒',
   legacy: '即時來源未啟用',
 } as const;
 
-export type RealtimeStatus = { kind: 'fugle'; formingAt: number | null; comparableShares: boolean }
+export type RealtimeStatus = { kind: 'fugle'; formingAt: number | null; crossVerified: boolean; comparableShares: boolean }
   | { kind: 'yahoo'; reason: keyof typeof reasons };
 
-export const twRealtimeLabel = (status: RealtimeStatus) => status.kind === 'fugle' ? '富果即時'
+export const twRealtimeLabel = (status: RealtimeStatus) => status.kind === 'fugle' ? (status.crossVerified ? '富果即時' : '富果即時（未交叉驗證）')
   : 'Yahoo 延遲約 20 分（' + reasons[status.reason] + '）';
 
 

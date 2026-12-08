@@ -58,7 +58,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; realtimeGranted?: string; fugleAdmission?: boolean; linkedLine?: string | null } = {}) {
+function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -125,10 +125,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
         if (name === 'atlas_account_links') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({
           data: { account_key: 'E'+'1'.repeat(32), line_user_id: options.linkedLine ?? null }, error:null,
         }) }) }) };
-        if (name !== 'atlas_realtime_grants') throw new Error('storage table is faked below');
-        return { select: () => ({ eq: (column: string, id: string) => ({ abortSignal: () => ({ maybeSingle: async () => ({
-          data: column === 'line_user_id' && id === options.realtimeGranted ? { line_user_id: id } : null, error: null,
-        }) }) }) }) };
+        throw new Error('Unexpected table (storage is faked separately)');
       },
     }),
     getStorageAccess: async (_db: unknown, userId: string) => ({ storageMode: modes[userId] ?? 'none' }),
@@ -149,7 +146,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
   };
 }
 
-describe('two-layer Taiwan realtime negotiation', () => {
+describe('admin-only Taiwan realtime negotiation', () => {
   const open = Date.parse('2026-12-08T09:00:00+08:00') / 1000;
   const raw = { chart: { result: [{ meta: { symbol:'2330.TW', currency:'TWD', exchangeTimezoneName:'Asia/Taipei',
     instrumentType:'EQUITY', dataGranularity:'5m', regularMarketTime:open+600,
@@ -163,29 +160,31 @@ describe('two-layer Taiwan realtime negotiation', () => {
       date:new Date(time*1000).toISOString(),open:100,high:100,low:100,close:100,volume:1,
     }))});
   };
-  it('resolves an email account to its verified LINE grant, never grants a bare email identity', async () => {
+  it('keeps both linked and unlinked non-admin email accounts on Yahoo with no diagnostics', async () => {
     for (const lineId of [USER, null]) {
       const h = harness({ now:(open+601)*1000, chartResponse:()=>Response.json(raw), linkedLine:lineId,
-        fugleResponse:response, fugleAdmission:true, realtimeGranted:USER, env:{FUGLE_API_KEY:'fixture-only'} });
+        fugleResponse:response, fugleAdmission:true, env:{FUGLE_API_KEY:'fixture-only'} });
       const r = await h.request(path+'&twRealtime=fugle-v1',null,{headers:{Authorization:'Bearer verified-test-bearer'}});
-      expect((await r.json()).chart.result[0].meta.atlasRealtime).toBe(lineId ? 'fugle':'not-authorized');
-      expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(lineId ? 2 : 0);
+      expect((await r.json()).chart.result[0].meta).toEqual({...raw.chart.result[0]!.meta, atlasRealtime:'unavailable'});
+      expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(0);
     }
   });
   it('keeps legacy bytes, serves authorized warmed charts privately, never shares them with another signed-in account', async () => {
     const h = harness({ now:(open+601)*1000, chartResponse:()=>Response.json(raw),
-      fugleResponse:response, fugleAdmission:true, realtimeGranted:USER, env:{FUGLE_API_KEY:'fixture-only'} });
+      fugleResponse:response, fugleAdmission:true, env:{FUGLE_API_KEY:'fixture-only'} });
     for (const q of [path,path+'&twRealtime=unknown']) expect(await (await h.request(q)).text()).toBe(JSON.stringify(raw));
     expect(h.calls.some(u => u.hostname === 'api.fugle.tw')).toBe(false);
-    for (const token of ['line-token-admin-001','line-token-user-0001']) {
-      const r = await h.request(path+'&twRealtime=fugle-v1',token);
+    {
+      const r = await h.request(path+'&twRealtime=fugle-v1','line-token-admin-001');
       expect((await r.json()).chart.result[0].meta.atlasRealtime).toBe('fugle');
       expect(r.headers.get('Cache-Control')).toBe('private, max-age=15');
       expect(r.headers.get('Vary')).toContain('Authorization');
     }
-    const denied = await h.request(path+'&twRealtime=fugle-v1', 'line-token-cloud-001');
-    expect((await denied.json()).chart.result[0].meta).toEqual({...raw.chart.result[0]!.meta,atlasRealtime:'not-authorized'});
-    expect(denied.headers.get('Cache-Control')).toBe('private, no-store');
+    for (const token of ['line-token-user-0001','line-token-cloud-001']) {
+      const denied = await h.request(path+'&twRealtime=fugle-v1&isAdmin=true', token);
+      expect((await denied.json()).chart.result[0].meta).toEqual({...raw.chart.result[0]!.meta,atlasRealtime:'unavailable'});
+      expect(denied.headers.get('Cache-Control')).toBe('private, no-store');
+    }
     expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(2);
   });
 });

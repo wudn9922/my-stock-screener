@@ -1,15 +1,6 @@
--- Atlas 台股日內行情（可重跑）：只建立權限與額度，不會授權任何帳號。
--- 未安裝時即時來源不可用，market-chart 沿用 Yahoo。
+-- Atlas 台股日內行情：只建立全站共用的富果請求額度，不建立或設定帳號授權。
+-- 可重跑；未安裝時即時來源不可用，market-chart 沿用 Yahoo。
 begin;
-
-create table if not exists public.atlas_realtime_grants (
-  line_user_id text primary key check (line_user_id ~ '^U[0-9a-f]{32}$'),
-  granted_at timestamptz not null default now()
-);
-alter table public.atlas_realtime_grants enable row level security;
-revoke all on table public.atlas_realtime_grants from public, anon, authenticated, service_role;
--- The Edge only checks grants; grant/revoke an account from SQL Editor, not a client RPC.
-grant select on table public.atlas_realtime_grants to service_role;
 
 -- One bounded, non-user-specific history shared by all Edge isolates, symbols and periods.
 create schema if not exists atlas_private;
@@ -46,7 +37,3 @@ revoke all on function public.atlas_claim_fugle_request() from public, anon, aut
 grant execute on function public.atlas_claim_fugle_request() to service_role;
 notify pgrst, 'reload schema';
 commit;
-
--- 以下僅是範例；需要時才替換為已驗證帳號的 LINE user ID，在 SQL Editor 個別執行。
--- 新增：insert into public.atlas_realtime_grants(line_user_id) values ('<VERIFIED_LINE_USER_ID>') on conflict (line_user_id) do nothing;
--- 移除：delete from public.atlas_realtime_grants where line_user_id = '<VERIFIED_LINE_USER_ID>';

@@ -19,7 +19,7 @@ const payload = (meta: Record<string, unknown>) => {
       close:timestamp.map(()=>108),volume:timestamp.map(()=>1000),
     }]}}] } };
 };
-const real = { atlasRealtime: 'fugle', atlasRealtimeVolumeUnit: 'shares', atlasRealtimeVolumeComparable: false, atlasRealtimeFormingAt: t };
+const real = { atlasRealtime: 'fugle', atlasRealtimeVerified: true, atlasRealtimeCheck: { verified: true, overlapBars: 2 }, atlasRealtimeVolumeUnit: 'shares', atlasRealtimeVolumeComparable: false, atlasRealtimeFormingAt: t };
 function edge(getMeta: () => Record<string,unknown>) {
   const access = new MarketProxyAccess(staticTokenSource('fixture'));
   const fetcher = vi.fn<typeof fetch>(async (url) => new Response(JSON.stringify(
@@ -51,8 +51,8 @@ describe('private Taiwan intraday chart capability', () => {
     expect(result.dataState).toBe('live'); expect(result.bars.at(-1)?.volume).toBe(1000);
     expect(taiwanCandleCoverage(result,'5m',getMarketProfile(code),now/1000)).toBe('富果即時 · 最後 K 棒 09:10–09:15 台北 · 區間尚未結束 · 尚未定稿');
     expect(sameTimeVolume(result,code,now/1000)).toMatchObject({status:'unavailable',volumeUnverified:true});
-    meta = { atlasRealtime:'not-authorized' };
-    expect((await readWorkspaceBars(cached,code,'5m',signal(),true,true)).source).toContain('Yahoo 延遲約 20 分（未授權即時行情）');
+    meta = { atlasRealtime:'unavailable' };
+    expect((await readWorkspaceBars(cached,code,'5m',signal(),true,true)).source).toContain('Yahoo 延遲約 20 分（即時來源暫不可用）');
     const publicAfter = await cached.getBars(code,'5m'); expect(publicAfter.realtime).toBeUndefined();
     const calls = fetcher.mock.calls.filter(([u])=>String(u).includes('twRealtime='));
     expect(calls).toHaveLength(2);
@@ -65,8 +65,21 @@ describe('private Taiwan intraday chart capability', () => {
   it('legacy Edge ignores opt-in; safe reasons cannot echo arbitrary upstream text', async () => {
     const { edge: e } = edge(()=>({}));
     expect((await e.getTwChartBars(code,'15m',signal())).realtime).toEqual({kind:'yahoo',reason:'legacy'});
+    const legacyDenied = edge(()=>({atlasRealtime:'not-authorized'}));
+    expect((await legacyDenied.edge.getTwChartBars(code,'5m',signal())).source).toContain('Yahoo 延遲約 20 分（即時來源暫不可用）');
     const other = edge(()=>({atlasRealtime:'sensitive-upstream-message'}));
     expect((await other.edge.getTwChartBars(code,'5m',signal())).source).not.toMatch(/sensitive|upstream/);
+  });
+
+  it.each([
+    {verified:false,check:{overlapBars:0}}, {verified:undefined,check:undefined}, {verified:undefined,check:{overlapBars:3}},
+    {verified:'true',check:{overlapBars:3}}, {verified:true,check:{overlapBars:0}}, {verified:true,check:{verified:false,overlapBars:2}},
+  ])('keeps uncorroborated Fugle bars visibly separate from verified bars', async ({verified,check}) => {
+    const {edge:e}=edge(()=>({...real, atlasRealtimeVerified:verified, atlasRealtimeCheck:check}));
+    const r=await e.getTwChartBars(code,'5m',signal());
+    expect(r.source).toContain('富果即時（未交叉驗證）');
+    expect(taiwanCandleCoverage(r,'5m',getMarketProfile(code),now/1000)).toContain('富果即時（未交叉驗證） · 最後 K 棒 09:10–09:15 台北');
+    expect(sameTimeVolume(r,code,now/1000).status).toBe('unavailable');
   });
 
   it('will not publish unsolicited real-time content to normal readers or use an account-switched response',async()=>{

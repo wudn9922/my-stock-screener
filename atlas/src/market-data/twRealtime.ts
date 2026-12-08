@@ -24,7 +24,12 @@ export function annotateRealtime(result: BarResult, raw: unknown, symbol: string
     if (!last || !result.asOf || !isTaiwanNativeInterval(market, timeframe) || !isTaiwanIntervalStamp(last, timeframe, market)
       || sessionDate(last, market) !== sessionDate(result.asOf, market) || !(forming === null || forming === last))
       throw new Error('即時行情的最後一根 K 棒未通過時段驗證');
-    state = { kind: 'fugle', formingAt: forming,
+    // Old/partial Edge metadata cannot prove agreement. Volume comparability is a separate contract.
+    const check = meta?.atlasRealtimeCheck;
+    const crossVerified = meta?.atlasRealtimeVerified === true && check != null && typeof check === 'object'
+      && (!('verified' in check) || check.verified === true)
+      && 'overlapBars' in check && typeof check.overlapBars === 'number' && Number.isSafeInteger(check.overlapBars) && check.overlapBars > 0;
+    state = { kind: 'fugle', formingAt: forming, crossVerified,
       comparableShares: meta?.atlasRealtimeVolumeUnit === 'shares' && meta?.atlasRealtimeVolumeComparable === true };
   } else {
     state = { kind: 'yahoo', reason: unknownRealtimeReason(code) };

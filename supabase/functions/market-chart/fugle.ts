@@ -8,9 +8,18 @@ const ohlc = ["open", "high", "low", "close"] as const;
 const fields = [...ohlc, "volume"] as const;
 type Field = typeof fields[number];
 type Bar = Record<Field, number> & { time: number };
-type Reason = "not-authorized" | "missing-key" | "outside-session" | "unsupported" |
+type Reason = "missing-key" | "outside-session" | "unsupported" |
   "unavailable" | "timeout" | "rate-limit" | "invalid-data" | "wrong-date" | "cross-check";
-class Rejected extends Error { constructor(readonly reason: Reason) { super(reason); } }
+export interface FugleRealtimeCheck {
+  verified: boolean;
+  overlapBars: number;
+  maxPriceDiffTicks: number | null;
+  volumeDelta: { samples: number; maxShares: number | null; medianShares: number | null;
+    maxAbsShares: number | null; maxPct: number | null; medianPct: number | null };
+}
+class Rejected extends Error {
+  constructor(readonly reason: Reason, readonly check?: FugleRealtimeCheck) { super(reason); }
+}
 function reject(reason: Reason): never { throw new Rejected(reason); }
 const quoteType = (meta: Dict, symbol: string) => meta.instrumentType === 'ETF' && /^00\d{2,4}[A-Z]?\.TWO?$/.test(symbol) ? 'etf'
   : meta.instrumentType === 'EQUITY' && /^[1-9]\d{3}\.TWO?$/.test(symbol) ? 'stock' : undefined;
@@ -39,9 +48,15 @@ function resultOf(payload: unknown): Dict | undefined {
   const results = obj(obj(payload)?.chart)?.result;
   return Array.isArray(results) && results.length === 1 ? obj(results[0]) : undefined;
 }
-function annotate(raw: unknown, reason: Reason) {
+function annotate(raw: unknown, reason: Reason, check?: FugleRealtimeCheck) {
   const copy = structuredClone(raw), r = resultOf(copy);
-  if (r && obj(r.meta)) (r.meta as Dict).atlasRealtime = reason;
+  const meta = obj(r?.meta);
+  if (meta) {
+    meta.atlasRealtime = reason;
+    delete meta.atlasRealtimeCheck;
+    delete meta.atlasRealtimeVerified;
+    if (check) { meta.atlasRealtimeCheck = check; meta.atlasRealtimeVerified = check.verified; }
+  }
   return { payload: copy, live: false };
 }
 function identity(row: Dict | undefined, symbol: string, w: Window) {
@@ -75,6 +90,16 @@ function parseBars(raw: unknown, symbol: string, tf: number, boardLot: number, w
   }
   return bars;
 }
+/** Per completed overlap, Yahoo shares minus Fugle board lots converted using the verified lot size.
+ * Percent is relative to that bar's Fugle shares. A zero denominator has no percentage. */
+function volumeSummary(deltas: number[], pcts: number[]): FugleRealtimeCheck["volumeDelta"] {
+  const sorted = (xs: number[]) => xs.sort((a,b) => a-b);
+  const median = (xs: number[]) => xs.length ? (xs[Math.floor((xs.length-1)/2)] + xs[Math.floor(xs.length/2)]) / 2 : null;
+  sorted(deltas); sorted(pcts);
+  return { samples: deltas.length, maxShares: deltas.at(-1) ?? null, medianShares: median(deltas),
+    maxAbsShares: deltas.length ? Math.max(Math.abs(deltas[0]), Math.abs(deltas[deltas.length-1])) : null,
+    maxPct: pcts.at(-1) ?? null, medianPct: median(pcts) };
+}
 type Witness = { bars: Bar[]; observed: number };
 function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witness) {
   const out = structuredClone(raw), result = resultOf(out)!, meta = obj(result.meta)!;
@@ -84,6 +109,8 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
   const columns = q as Record<Field, unknown[]>;
   const kept: number[] = [], seen = new Set<number>();
   const source = new Map(snapshot.bars.map(b => [b.time, b]));
+  const deltas: number[] = [], percentages: number[] = [];
+  let overlapBars = 0, maxTicks = 0, pricesAgree = true;
 
   // The delayed Yahoo 09:15 bucket may still be forming in a 09:37 wall-clock response.
   // A later source row or a timestamped last trade is evidence of completion, not wall time alone.
@@ -98,13 +125,30 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
     if (seen.has(t)) reject("cross-check");
     seen.add(t);
     if (Math.min(t + tf * 60, w.close) > Math.min(covered, snapshot.observed)) continue;
+    const other = source.get(t);
+    if (!other) continue; // A comparison needs two completed bars at exactly the same slot.
     const priceRow = Object.fromEntries(ohlc.map(k => [k, columns[k][i]]));
     if (ohlc.every(k => priceRow[k] === null) && (columns.volume[i] === null || columns.volume[i] === 0)) continue;
-    const other = source.get(t);
-    if (!other || !validPrices(priceRow) || !int(columns.volume[i]) || other.volume !== columns.volume[i] ||
-        ohlc.some(k => Math.abs((priceRow[k] as number) - other[k]) > tick(Math.min(priceRow[k] as number, other[k]), kind) + 1e-7)) reject("cross-check");
-
+    if (!validPrices(priceRow)) reject("cross-check");
+    overlapBars++;
+    for (const k of ohlc) {
+      const yahoo = priceRow[k] as number, diff = Math.abs(yahoo - other[k]), step = tick(Math.min(yahoo, other[k]), kind);
+      maxTicks = Math.max(maxTicks, diff / step);
+      if (diff > step + 1e-7) pricesAgree = false;
+    }
+    const yahooShares = columns.volume[i];
+    if (int(yahooShares) && yahooShares >= 0) {
+      const delta = yahooShares - other.volume;
+      deltas.push(delta);
+      if (other.volume > 0) percentages.push(100 * delta / other.volume);
+    }
   }
+  const check: FugleRealtimeCheck = { verified: overlapBars > 0 && pricesAgree, overlapBars,
+    maxPriceDiffTicks: overlapBars ? maxTicks : null, volumeDelta: volumeSummary(deltas, percentages) };
+  // Different scopes (Yahoo can include odd lots) are diagnostic, not grounds to discard real-time prices.
+  if (!pricesAgree) throw new Rejected("cross-check", check);
+  meta.atlasRealtimeCheck = check;
+  meta.atlasRealtimeVerified = check.verified;
   result.timestamp = [...kept.map(i => times[i]), ...snapshot.bars.map(b => b.time)];
   for (const k of fields) columns[k] = [...kept.map(i => columns[k][i]), ...snapshot.bars.map(b => b[k])];
   // Adjusted close and unfamiliar parallel columns must not retain indices from the original series.
@@ -122,9 +166,9 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
 // upstream I/O use the frontend's entire request timeout, including on a cold ticker cache.
 export const REALTIME_REQUEST_BUDGET_MS = 12_000;
 const OPTIONAL_BUDGET_MS = 4000;
-type Deps = { granted(user: string, signal: AbortSignal): Promise<boolean>; claim(signal: AbortSignal): Promise<boolean>; key(): string | undefined;
+type Deps = { claim(signal: AbortSignal): Promise<boolean>; key(): string | undefined;
   fetcher: typeof fetch; now: () => number };
-/** Isolate-local caches store validated market data, never account grants, credentials, or raw responses. */
+/** Isolate-local caches store validated market data, never identities, credentials, or raw responses. */
 export function createFugleIntraday(deps: Deps) {
   const lots = new Map<string, Promise<number>>(), candles = new Map<string, { expires: number; value: Promise<Witness> }>();
   function within<T>(deadline: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -154,15 +198,13 @@ export function createFugleIntraday(deps: Deps) {
       }
     });
   }
-  return async (raw: unknown, symbol: string, interval: string, access: { isAdmin: boolean; userId: string },
+  return async (raw: unknown, symbol: string, interval: string, access: { isAdmin: boolean },
     chartDeadline = Infinity) => {
     const deadline = Math.min(chartDeadline, deps.now() + OPTIONAL_BUDGET_MS);
     try {
-      if (!access.isAdmin) {
-        let granted = false;
-        try { granted = await within(deadline, signal => deps.granted(access.userId, signal)); } catch { /* Fail closed; Yahoo remains available. */ }
-        if (!granted) reject("not-authorized");
-      }
+      // Only the already authenticated gate sets this bit. Ignore query params, headers,
+      // cloud/storage permissions and any legacy grants. Never consult the cache or upstream for non-admins.
+      if (!access.isAdmin) reject("unavailable");
       const key = deps.key();
       if (!key) reject("missing-key");
       const meta = obj(resultOf(raw)?.meta), tf = minutes[interval];
@@ -194,6 +236,6 @@ export function createFugleIntraday(deps: Deps) {
       const { value } = entry;
       const snapshot = await within(deadline, () => value);
       return merge(raw, tf, kind, w, snapshot);
-    } catch (e) { return annotate(raw, e instanceof Rejected ? e.reason : "unavailable"); }
+    } catch (e) { return annotate(raw, e instanceof Rejected ? e.reason : "unavailable", access.isAdmin && e instanceof Rejected ? e.check : undefined); }
   };
 }

@@ -461,28 +461,30 @@ for (const interruption of ['background tab', 'Markets page'] as const) {
   });
 }
 
-test('[chart-resume] signed-in OTC intraday chart shows verified realtime forming slot, not the later quote timestamp', async ({ page }) => {
-  await mockMarketLogin(page);
-  await mockSite(page);
-  const stamp = Date.parse('2026-12-08T09:10:00+08:00') / 1000;
-  await page.clock.install({ time: new Date((stamp + 10) * 1000) });
-  let privateReads = 0;
-  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '6488.TWO'
-    && url.searchParams.get('interval') === '5m', route => {
-      const params = new URL(route.request().url()).searchParams;
-      expect(params.get('twRealtime')).toBe('fugle-v1');
-      expect(params.get('twVolume')).toBe('v1');
-      privateReads++;
-      return route.fulfill({ json: {chart:{result:[{meta:{
-        symbol:'6488.TWO',currency:'TWD',exchangeTimezoneName:'Asia/Taipei',regularMarketTime:stamp-590,
-        regularMarketPrice:106,atlasRealtime:'fugle',atlasRealtimeFormingAt:stamp,atlasRealtimeVolumeUnit:'shares',
-        atlasRealtimeVolumeComparable:false,
-      }, timestamp:[stamp-600,stamp-300,stamp], indicators:{quote:[{open:[105,105,106],high:[107,108,107],
-        low:[105,104,104],close:[106,107,105],volume:[4000,15000,2000]}]}}]}} });
-    });
-  await page.goto('./?page=chart&symbol=6488.TWO&tf=5m');
-  const chip = page.getByTestId('tw-candle-coverage');
-  await expect(chip).toContainText('富果即時 · 最後 K 棒 09:10–09:15 台北');
-  await expect(chip).toContainText('尚未定稿');
-  expect(privateReads).toBeGreaterThanOrEqual(1);
-});
+for (const verified of [true, false]) {
+  test(`[chart-resume] signed-in OTC intraday chart shows ${verified ? 'verified' : 'uncorroborated'} realtime forming slot, not the later quote timestamp`, async ({ page }) => {
+    await mockMarketLogin(page);
+    await mockSite(page);
+    const stamp = Date.parse('2026-12-08T09:10:00+08:00') / 1000;
+    await page.clock.install({ time: new Date((stamp + 10) * 1000) });
+    let privateReads = 0;
+    await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '6488.TWO'
+      && url.searchParams.get('interval') === '5m', route => {
+        const params = new URL(route.request().url()).searchParams;
+        expect(params.get('twRealtime')).toBe('fugle-v1');
+        expect(params.get('twVolume')).toBe('v1');
+        privateReads++;
+        return route.fulfill({ json: {chart:{result:[{meta:{
+          symbol:'6488.TWO',currency:'TWD',exchangeTimezoneName:'Asia/Taipei',regularMarketTime:stamp-590,
+          regularMarketPrice:106,atlasRealtime:'fugle',atlasRealtimeFormingAt:stamp,atlasRealtimeVolumeUnit:'shares',
+          atlasRealtimeVolumeComparable:false,atlasRealtimeVerified:verified,atlasRealtimeCheck:{verified,overlapBars:verified?2:0},
+        }, timestamp:[stamp-600,stamp-300,stamp], indicators:{quote:[{open:[105,105,106],high:[107,108,107],
+          low:[105,104,104],close:[106,107,105],volume:[4000,15000,2000]}]}}]}} });
+      });
+    await page.goto('./?page=chart&symbol=6488.TWO&tf=5m');
+    const chip = page.getByTestId('tw-candle-coverage');
+    await expect(chip).toContainText((verified ? '富果即時' : '富果即時（未交叉驗證）') + ' · 最後 K 棒 09:10–09:15 台北');
+    await expect(chip).toContainText('尚未定稿');
+    expect(privateReads).toBeGreaterThanOrEqual(1);
+  });
+}

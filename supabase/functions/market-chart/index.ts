@@ -8,7 +8,7 @@
 // and passes the per-user / site-wide usage quota in access.ts. Atlas normalizes and validates the
 // payload client-side.
 import { createClient } from "@supabase/supabase-js";
-import { readAccountCredential, requireAccountKey, resolveAccount, resolveLineRecipient } from "../_shared/accountIdentity.ts";
+import { readAccountCredential, requireAccountKey, resolveAccount } from "../_shared/accountIdentity.ts";
 import { verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
 import { adminLineId, getStorageAccess } from "../_shared/storageAccess.ts";
 import {
@@ -83,13 +83,6 @@ function createGate() {
   const channelId = Deno.env.get("LINE_LOGIN_CHANNEL_ID");
   const realtime = createFugleIntraday({
     now: () => Date.now(), fetcher: (url, init) => fetch(url, init), key: () => Deno.env.get("FUGLE_API_KEY"),
-    granted: async (userId, signal) => {
-      const lineId = await resolveLineRecipient(database, userId);
-      if (!lineId || signal.aborted) return false;
-      const { data, error } = await database.from("atlas_realtime_grants").select("line_user_id")
-        .eq("line_user_id", lineId).abortSignal(signal).maybeSingle();
-      return !error && data?.line_user_id === lineId;
-    },
     claim: async (signal) => {
       const { data, error } = await database.rpc("atlas_claim_fugle_request", {}).abortSignal(signal);
       if (error) throw new Error("shared admission unavailable");

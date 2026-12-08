@@ -1,10 +1,11 @@
 import { readWorkspaceBars } from '../market-data/twRealtime';
+import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
   BellRing,
@@ -123,6 +124,8 @@ import { MarketLoginPrompt } from '../ui/MarketLogin';
 import { ListPicker } from '../ui/ListPicker';
 import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
+
+const EntrySimulator = lazy(() => import('../risk/EntrySimulator').then(m => ({ default: m.EntrySimulator })));
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
 type DockTab = 'watchlist' | Panel;
@@ -293,6 +296,12 @@ export function App({
     try {
       const refreshed = await readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current, true);
       if (abort.signal.aborted || !engine.current) return;
+      const prior = currentSeries ? liveState.current.result?.bars.at(-1) : undefined;
+      const feedback = chartRefreshFeedback(symbol, tf, prior, refreshed);
+      if (!feedback.display) {
+        setNotice(feedback.text);
+        return;
+      }
       const settings = store.symbol(symbol);
       engine.current.load(symbol, tf, refreshed, settings.drawings, chartEngineIndicators(settings, tf),
         settings.preferences.views[tf], legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
@@ -305,13 +314,13 @@ export function App({
       setLoadedSeries({ context: chartContext, result: refreshed });
       setDataError('');
       if (refreshed.quote) setQuote({ symbol, provider: providerId, quote: refreshed.quote });
-      setNotice(`已更新 ${symbol} 的 ${tf} K 線；${refreshed.source}。`);
+      setNotice(feedback.text);
       if (provider.getCorporateEvents) {
         const events = await provider.getCorporateEvents(symbol, undefined, abort.signal).catch(() => null);
         if (!abort.signal.aborted && events?.status === 'available') engine.current?.setCorporateEvents(events.events);
       }
     } catch (error) {
-      if (!abort.signal.aborted) setNotice(`${symbol} 更新失敗，保留原有 K 線。${error instanceof Error ? error.message : String(error)}`);
+      if (!abort.signal.aborted) setNotice(`${symbol} 更新失敗${currentSeries?.bars.length ? '，保留原有 K 線' : ''}。${error instanceof Error ? error.message : String(error)}`);
     } finally {
       if (refreshController.current === abort) {
         refreshController.current = null;
@@ -630,9 +639,10 @@ export function App({
       } catch {
         return;
       }
-      const revoked = current.realtime?.kind === 'fugle' && next.realtime?.kind === 'yahoo' && next.realtime.reason === 'not-authorized';
-      if (revoked) {
-        // A previous grant must not leave a live chart or backtest behind after the next server decision.
+      // 'unavailable' intentionally does not distinguish access loss from source failure.
+      // Never retain the previous private bars/backtest across a downgrade, even with a drawing active.
+      const leavingPrivateBars = current.realtime?.kind === 'fugle' && next.realtime?.kind === 'yahoo';
+      if (leavingPrivateBars) {
         chart.controller?.cancel();
         setTool('select'); setSelected(null);
         setLoadedSeries({ context: chartContext, result: next });
@@ -645,7 +655,7 @@ export function App({
       }
       if (!chart.patchBars(next)) {
         // A new bar needs a full redraw; never while the user is drawing or editing a drawing.
-        if (!revoked && (chart.interacting || liveState.current.tool !== 'select' || liveState.current.selected)) return;
+        if (!leavingPrivateBars && (chart.interacting || liveState.current.tool !== 'select' || liveState.current.selected)) return;
         chart.flushView();
         const settings = store.symbol(symbol);
         chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
@@ -1618,6 +1628,12 @@ export function App({
       )}
       {stockViews && visitedViews.has('research') && (
         <section className="stock-view" aria-label="研究" hidden={stockView !== 'research'} inert={inertBackground} aria-hidden={inertBackground}>
+          {!asset && !isIndex && stockView === 'research' && <div className="stock-view-card">
+            <Suspense fallback={<p>載入進場計算器…</p>}><EntrySimulator key={symbol + ':' + providerId} symbol={symbol}
+              provider={providers[providerId]} daily={tf === '1D' ? currentSeries : null} indicators={s.indicators}
+              drawings={s.drawings} quote={headerQuote} tickRule={market.market === 'TW' && catalogEntries.find(e => e.symbol === symbol)?.kind === 'stock' ? 'tw-stock' : 'unverified'} />
+            </Suspense>
+          </div>}
           <div className="stock-view-card">
             <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} options={comparison} onChange={onComparisonChange} /></Suspense>
           </div>
