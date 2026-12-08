@@ -315,18 +315,26 @@ for (const closeReturned of [true, false]) test(
     const params = new URL(response.url()).searchParams;
     return params.get('symbol') === '2327.TW' && params.get('interval') === '5m';
   });
-  // Pause only after startup and paint: pauseAt advances timers and can launch the
-  // ordinary close-grace poll. Wait for that response before counting the final read.
+  const waitForAccessRefresh = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname.endsWith('/user-settings')
+    && response.request().method() === 'POST'
+    && response.request().postDataJSON()?.action === 'access.get');
+  // Virtual-time jumps can start access checks as well as market polling. Let
+  // the account response finish before advancing again past its 15s deadline.
+  // Otherwise the fake timeout remounts the chart and adds a fresh initial read.
   const readyAt = await page.evaluate(() => new Promise<number>(resolve => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve(Date.now())));
   }));
   const beforeGrace = requests;
   const graceFetch = waitForFiveMinuteResponse();
+  const graceAccess = waitForAccessRefresh();
   await page.clock.pauseAt(readyAt + 60_001);
-  await (await graceFetch).finished();
+  await Promise.all([graceFetch, graceAccess].map(async pending => (await pending).finished()));
   expect(requests).toBe(beforeGrace + 1);
   await expect(coverage.locator('..')).toHaveClass(/indicator-chips/);
+  const beforeWindowAccess = waitForAccessRefresh();
   await page.clock.fastForward(at('13:46:00') - await page.evaluate(() => Date.now()));
+  await (await beforeWindowAccess).finished();
   // Outside the ordinary grace period; the 13:51 final-read window has not opened.
   expect(requests).toBe(beforeGrace + 1);
   await expect(coverage).toContainText('13:05–13:10');
@@ -335,12 +343,13 @@ for (const closeReturned of [true, false]) test(
   const finalFetch = waitForFiveMinuteResponse();
   // If the final window opens in the background, do not consume its one permitted read.
   if (closeReturned) await setPageHidden(page, true);
+  const finalAccess = waitForAccessRefresh();
   await page.clock.fastForward(6 * 60_000);
   if (closeReturned) {
     expect(requests).toBe(initial);
     await setPageHidden(page, false);
   }
-  await (await finalFetch).finished();
+  await Promise.all([finalFetch, finalAccess].map(async pending => (await pending).finished()));
   await expect(coverage).toHaveText(closeReturned
     ? 'Yahoo 延遲約 20 分（即時來源未啟用） · 收盤觀測點 12/07 13:30 台北'
     : 'Yahoo 延遲約 20 分（即時來源未啟用） · 最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
