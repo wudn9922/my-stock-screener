@@ -1,6 +1,8 @@
 import type { IndexObservation } from './foreignIndex';
 import {
   CANONICAL_SYMBOL_REGEX,
+  MAINLAND_UNSUPPORTED_MESSAGE,
+  unsupportedMainlandSymbol,
   getMarketProfile,
   isCanonicalSymbol,
   calendarPeriodStart,
@@ -105,6 +107,8 @@ export interface BarResult {
   market?: MarketProfile;
   /** Actual Yahoo Taiwan 13:30 close-only rows; not regular interval OHLC bars. */
   sessionCloseObservations?: number[];
+  /** A verified USD quote snapshot returned as a trailing row, not a five-minute candle. */
+  intradayQuoteObservation?: { time: number; price: number };
 }
 export interface MarketDataProvider {
   /** Normalization changes must not reuse an older incompatible cache. */
@@ -165,6 +169,7 @@ export type CorporateEventsResult =
 
 export function normalizeSymbol(value: string): string {
   const symbol = value.trim().toUpperCase();
+  if (unsupportedMainlandSymbol(symbol)) throw new Error(MAINLAND_UNSUPPORTED_MESSAGE);
   if (!CANONICAL_SYMBOL_REGEX.test(symbol)) throw new Error('請輸入有效的股票或指數代號（例如 NVDA、BRK-B、2330.TW、6488.TWO、^TWII）');
   return symbol;
 }

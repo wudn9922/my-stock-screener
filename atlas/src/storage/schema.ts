@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { CANONICAL_SYMBOL_REGEX } from '../market-data/MarketProfile';
+import { CANONICAL_SYMBOL_REGEX, LEGACY_MAINLAND_SYMBOL } from '../market-data/MarketProfile';
 
-const symbol = z.string().regex(CANONICAL_SYMBOL_REGEX);
+// Legacy favorites, alerts, and drawings remain readable/exportable. This is not a chart eligibility check.
+const symbol = z.string().refine(value => CANONICAL_SYMBOL_REGEX.test(value) || LEGACY_MAINLAND_SYMBOL.test(value));
 const finite = z.number().finite();
 export const timeframes = ['5m', '15m', '30m', '1H', '4H', '1D', '1W', '1M'] as const;
 export const timeframeSchema = z.enum(timeframes);
