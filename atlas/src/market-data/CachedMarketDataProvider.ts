@@ -1,3 +1,4 @@
+import { isTaiwanNativeInterval } from './taiwanIntradayClock';
 import { storageName } from '../app/HostingMode';
 import { getStorageContextKey, persistentDatabaseName } from '../auth/storage';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
@@ -11,6 +12,7 @@ import type {
   Quote,
   Timeframe,
 } from './MarketDataProvider';
+import { twVolumeCapability } from './YahooIntervals';
 import { normalizeSymbol } from './MarketDataProvider';
 import {
   getMarketProfile,
@@ -92,7 +94,11 @@ function makeIdentity(
   range: NormalizedRange,
 ): CacheIdentity {
   const symbol = normalizeSymbol(symbolInput);
-  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to]);
+  // Do not revive pre-fix Taiwan interval rows (including stale/offline fallbacks).
+  const version = kind === 'bars' && isTaiwanNativeInterval(getMarketProfile(symbol), timeframe) ? ['session-grid-v1'] : [];
+  // Old tabs treat unknown volume as zero. Never share their normalized TW 5m bars in IndexedDB.
+  const capability = kind === 'bars' ? twVolumeCapability(symbol, timeframe) : undefined;
+  const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version, ...(capability ? [capability] : [])]);
   return { key, providerId, symbol, kind, timeframe, range };
 }
 
@@ -195,6 +201,17 @@ function validateValue(
             throw new MarketCacheCorruptionError('Cached session-close observation does not match a source bar');
           }
         }
+      }
+    }
+    if (value.intradayQuoteObservation !== undefined) {
+      const observation = value.intradayQuoteObservation;
+      const last = value.bars.at(-1);
+      if (!isObject(observation) || timeframe !== '5m' || getMarketProfile(expectedSymbol).market !== 'US'
+        || typeof observation.time !== 'number' || !Number.isSafeInteger(observation.time) || observation.time <= 0
+        || observation.time % 300 === 0 || !last || last.time !== observation.time - (observation.time % 300)
+        || typeof observation.price !== 'number' || !Number.isFinite(observation.price) || observation.price <= 0
+        || typeof value.asOf !== 'number' || observation.time > value.asOf) {
+        throw new MarketCacheCorruptionError('Cached intraday quote observation is invalid');
       }
     }
     if (

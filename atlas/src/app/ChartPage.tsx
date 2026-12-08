@@ -1,3 +1,5 @@
+import { MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol, isIndexSymbol } from '../market-data/MarketProfile';
+import { PageState } from '../ui/PageState';
 import { App, type ChartWorkspaceProps } from './App';
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { getChartStore } from './chartStore';
@@ -11,6 +13,7 @@ export default function ChartPage({ listNav, ...props }: ChartWorkspaceProps & {
   const store = getChartStore();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const symbol = state.app.activeSymbol;
+  const unsupportedSelection = props.active !== false && !props.request && unsupportedMainlandSymbol(symbol);
   const pe = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -28,8 +31,12 @@ export default function ChartPage({ listNav, ...props }: ChartWorkspaceProps & {
     if (account) observer.observe(account);
     resize();
     return () => observer.disconnect();
-  }, [props.active]);
-  const showPe = props.active !== false && state.app.provider !== 'demo' && !symbol.startsWith('^');
+  }, [props.active, unsupportedSelection]);
+  if (unsupportedSelection)
+    return <PageState kind="empty" title={`${symbol}：${MAINLAND_UNSUPPORTED_MESSAGE}`}>
+      <button className="ghost-button" type="button" onClick={props.onOpenSearch}>搜尋其他代號</button>
+    </PageState>;
+  const showPe = props.active !== false && state.app.provider !== 'demo' && !isIndexSymbol(symbol) && !unsupportedMainlandSymbol(symbol);
   return (
     <><div ref={viewport} className="chart-page-layout">
       {listNav}

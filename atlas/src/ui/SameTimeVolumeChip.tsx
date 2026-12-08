@@ -16,7 +16,14 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
 }) {
   const showRatio = ratio?.status === 'ok' && !ratio.stale;
   const showMissing = indexVolumeMissing && indexVolume?.status === 'unavailable';
-  if (!showRatio && !showMissing) return null;
+  const showUnverified = ratio?.status === 'unavailable' && ratio.volumeUnverified;
+  if (!showRatio && !showMissing && !showUnverified) return null;
+  // The Taiwan MIS index rows are a different source/unit, not an explanation
+  // for absent volume on a foreign index.
+  const taiwanMisIndex = ['^TWII', '^TWOII'].includes(symbol.toUpperCase());
+  const missingDetail = taiwanMisIndex
+    ? '台灣交易所 MIS 的指數列沒有與歷史日線同口徑的成交量（只有成交金額或空白）；單位不同不混用，待日線來源補上。'
+    : '缺少可驗證且與日線口徑一致的成交量，不以其他來源或單位代替。';
   return <>
     {showRatio && <div className="volume-readout-chip" data-testid="same-time-volume"
       title={`今日 ${ratio.date} 開盤至 ${ratio.cutoff}（交易所時間）累計 ${formatMarketVolumeDetail(ratio.currentVolume, symbol)}，` +
@@ -25,9 +32,11 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
       <span className="indicator-name">量比(同時間)</span>
       <span className="indicator-value">{ratio.ratio.toFixed(2)}×</span>
     </div>}
+    {showUnverified && <div className="volume-readout-chip muted" data-testid="same-time-volume-unverified" title={ratio.reason}>
+      <span className="indicator-name">分時成交量待查，暫不計算量比</span>
+    </div>}
     {showMissing && <div className="volume-readout-chip muted" data-testid="index-volume-missing"
-      title={`${indexVolume.reason}。盤中只有交易所 MIS 指數列，沒有與歷史日線同口徑的成交量（只有成交金額或空白）；` +
-        '單位不同不混用，因此今日 K 盤中不顯示量，待日線來源補上。'}>
+      title={`${indexVolume.reason}。${missingDetail}`}>
       <span className="indicator-name">今日量：盤中來源未提供</span>
     </div>}
   </>;

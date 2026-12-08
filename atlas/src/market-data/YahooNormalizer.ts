@@ -1,3 +1,4 @@
+import { observeIndex, indexZone } from './foreignIndex';
 import { z } from 'zod';
 import {
   normalizeSymbol,
@@ -13,7 +14,8 @@ import {
   isSessionCloseObservation,
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketDataProvider';
-import { calendarDate, type MarketProfile } from './MarketProfile';
+import { calendarDate, marketDateTime, sessionDate, US_SYMBOL_REGEX, type MarketProfile } from './MarketProfile';
+import { isTaiwanNativeInterval, isTaiwanIntervalStamp } from './taiwanIntradayClock';
 import { isQuarantinedBar, validKline } from './KlineIntegrity';
 // Keep malformed cells distinct from missing ones so normalization can reject
 // their row without treating an invalid close or volume as a Yahoo null.
@@ -38,11 +40,17 @@ const responseSchema = z.object({
             currency: z.string().optional(),
             exchangeName: z.string().optional(),
             exchangeTimezoneName: z.string().optional(),
+            currentTradingPeriod: z.object({ regular: z.object({ start: z.number().int().positive().max(8.64e12), end: z.number().int().positive().max(8.64e12) }) }).optional().catch(undefined),
             regularMarketPrice: z.number().finite().positive().optional(),
             regularMarketTime: z.number().int().positive().optional(),
             chartPreviousClose: z.number().finite().positive().optional().catch(undefined),
             atlasLiveSource: z.literal('twse-mis').optional().catch(undefined),
             atlasOhlcSource: z.literal('twse-mis').optional().catch(undefined),
+            atlasFiveMinuteVolumeConflicts: z.array(z.object({ session: z.number().int().positive(),
+              suspectAt: z.number().int().positive().nullable() })).optional().catch(undefined),
+            // Older opt-in Edge versions used null volumes and separate legacy annotations.
+            atlasFiveMinuteVolumes: z.array(z.object({ session: z.number().int().positive(), restored: z.number().int().nonnegative(),
+              unknown: z.number().int().nonnegative() })).optional().catch(undefined),
             atlasHistoryUnavailable: z.boolean().optional().catch(undefined),
             // Optional extended metadata must never invalidate regular-session bars.
             preMarketPrice: z.number().finite().positive().optional().catch(undefined),
@@ -136,11 +144,17 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   if (market.market === 'TW') {
     if (result.meta?.currency !== market.currency) throw new Error('Yahoo Taiwan response requires TWD currency metadata');
     if (result.meta?.exchangeTimezoneName !== market.timezone) throw new Error('Yahoo Taiwan response requires Asia/Taipei timezone metadata');
-  } else if (result.meta?.currency && result.meta.currency !== market.currency) {
+  } else if (!indexZone(canonicalSymbol) && result.meta?.currency && result.meta.currency !== market.currency) {
     throw new Error('Only USD market data is supported');
   }
   const byTime = new Map<number, Bar>();
   const missingVolumeAt = new Set<number>();
+  const volumeChecks = timeframe === '5m' && market.market === 'TW' ? result.meta?.atlasFiveMinuteVolumes ?? [] : [];
+  const conflictDates = new Set(volumeChecks.map(check => calendarDate(check.session, market)));
+  const checks = timeframe === '5m' && market.market === 'TW' ? result.meta?.atlasFiveMinuteVolumeConflicts ?? [] : [];
+  const suspectTimes = new Set(checks.flatMap(c => c.suspectAt !== null && calendarDate(c.suspectAt, market) === calendarDate(c.session, market)
+    ? [c.suspectAt] : []));
+  const volumeConflictDates = [...new Set(checks.map(c => calendarDate(c.session, market)))];
   const periodStarts = new Map<number, number>();
   if (timeframe === '1W' || timeframe === '1M') {
     for (const time of result.timestamp) {
@@ -149,6 +163,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     }
   }
   const sessionCloseEligibility = new Map<number, boolean>();
+  const explicitlyZeroVolume = new Set<number>();
   const canMarkSessionClose = market.market === 'TW' &&
     ['5m', '15m', '30m', '1H', '4H'].includes(timeframe ?? '');
   const latestDailyTime = timeframe === '1D' ? maximumTimestamp(result.timestamp) : 0;
@@ -236,6 +251,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       }
     }
     const originalTime = result.timestamp[i];
+    if (isTaiwanNativeInterval(market, timeframe) && !isTaiwanIntervalStamp(originalTime, timeframe, market)) continue;
     if (!validKline({ time: originalTime, open, high: rowHigh, low: rowLow, close, volume })) {
       firstInvalidTime ??= originalTime;
       // Do not publish healing provenance for a row that was discarded.
@@ -249,6 +265,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     // single session as the whole period.
     if ((periodStarts.get(time) ?? originalTime) < originalTime) continue;
     if (q.volume?.[i] == null) missingVolumeAt.add(time); else missingVolumeAt.delete(time);
+    if (rawVolume === 0) explicitlyZeroVolume.add(time); else explicitlyZeroVolume.delete(time);
     byTime.set(time, {
       time,
       open,
@@ -256,6 +273,9 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       low: rowLow,
       close,
       volume,
+      ...(rawVolume != null && suspectTimes.has(time) ? { volumeSuspect: true as const } : {}),
+      ...(rawVolume == null && conflictDates.size && conflictDates.has(calendarDate(time, market))
+        ? { volumeUnknown: true as const } : {}),
     });
     sessionCloseEligibility.set(
       time,
@@ -264,13 +284,38 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   }
   const bars = [...byTime.values()].sort((a, b) => a.time - b.time);
   if (!bars.length) throw new Error(firstInvalidTime === undefined ? 'No valid bars' : `Invalid Yahoo OHLCV values at ${firstInvalidTime}`);
+  const meta = result.meta;
+  let intradayQuoteObservation: BarResult['intradayQuoteObservation'];
+  if (timeframe === '5m' && market.market === 'US' && canonicalSymbol && US_SYMBOL_REGEX.test(canonicalSymbol)
+    && meta?.exchangeTimezoneName === market.timezone && bars.length > 1) {
+    const tail = bars.at(-1)!;
+    // Yahoo sometimes appends the exact quote as a no-trade row between interval starts.
+    // Never infer this from a missing volume, an off-grid stamp alone, or a rounded price match.
+    if (tail.time % 300 !== 0 && explicitlyZeroVolume.has(tail.time)
+      && tail.time === meta.regularMarketTime && meta.regularMarketPrice !== undefined
+      // Yahoo's raw OHLC may carry the exact float32 expansion of the metadata price.
+      && (tail.close === meta.regularMarketPrice || tail.close === Math.fround(meta.regularMarketPrice))
+      && tail.open === tail.close && tail.high === tail.close && tail.low === tail.close
+      && tail.time <= asOf && asOf - tail.time <= 1800) {
+      const day = sessionDate(tail.time, market);
+      const open = marketDateTime(day, market.sessionOpenMinutes, market);
+      const close = marketDateTime(day, market.sessionCloseMinutes, market);
+      if (tail.time >= open && tail.time < close && day === sessionDate(asOf, market)
+        && bars.at(-2)!.time === tail.time - (tail.time % 300)) {
+        intradayQuoteObservation = { time: tail.time, price: meta.regularMarketPrice };
+        bars.pop();
+        missingVolumeAt.delete(tail.time);
+      }
+    }
+  }
   const sessionCloseObservations = bars
     .filter(bar => sessionCloseEligibility.get(bar.time))
     .map(bar => bar.time);
   // Yahoo's quote OHLC is already split-adjusted. adjclose also includes dividend
   // adjustment and is intentionally not used. Never divide by events.splits again.
-  const verifiedBasis = !!result.meta;
-  const meta = result.meta;
+  const verifiedBasis = !!meta;
+  const observed = meta && canonicalSymbol ? observeIndex(canonicalSymbol, meta, asOf) : undefined;
+  const provenance = observed ? { indexObservation: observed } : {};
   const latest = bars.at(-1)!;
   const metaTime = meta?.regularMarketTime;
   const metaPrice = meta?.regularMarketPrice;
@@ -283,6 +328,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   const dataState = mis ? 'live' as const : 'delayed' as const;
   const previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
   const quote = meta && timeframe === '1D' && previous && previous > 0 ? {
+    ...(observed ? { indexObservation: { ...observed, asOf: useMeta ? observed.asOf : undefined } } : {}),
     symbol: canonicalSymbol ?? normalizeSymbol(meta.symbol), price: quotePrice, change: quotePrice - previous,
     changePercent: (quotePrice / previous - 1) * 100, asOf: quoteTime,
     source: mis ? TWSE_MIS_SOURCE : YAHOO_SOURCE, dataState, retrievedAt: asOf, cacheStatus: 'fresh' as const,
@@ -300,8 +346,13 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     : meta?.atlasOhlcSource === 'twse-mis' && market.market === 'TW' ? `${historySource}${PARTIAL_SOURCE}${TWSE_MIS_SOURCE}；成交價沿用 Yahoo` : historySource;
   return {
     bars,
+    ...provenance,
+    ...(volumeConflictDates.length ? { volumeConflictDates } : {}),
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
-    source: hasSessionCloseObservations ? `${source} · ${SESSION_CLOSE_SOURCE_QUALIFIER}` : source,
+    source: [source, ...(hasSessionCloseObservations ? [SESSION_CLOSE_SOURCE_QUALIFIER] : []),
+      ...checks.map(c => `${calendarDate(c.session, market)} ${c.suspectAt === null
+        ? '分 K 量與同場累計不符；無法定位單一量柱' : new Date(c.suspectAt * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) + ' 量柱與同場累計量不符，疑似來源異常'}，保留原量，不計該日同時間量比`),
+      ...volumeChecks.map(volumeCheck => `${calendarDate(volumeCheck.session, market)} 分 K 量與全場累計不符：${volumeCheck.restored} 根以分鐘量重算，${volumeCheck.unknown} 根量待查`)].join(' · '),
     session: 'regular',
     delayed: !mis,
     adjusted: verifiedBasis,
@@ -316,6 +367,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     cacheStatus: 'fresh',
     market,
     ...(hasSessionCloseObservations ? { sessionCloseObservations } : {}),
+    ...(intradayQuoteObservation ? { intradayQuoteObservation } : {}),
   };
 }
 
@@ -334,7 +386,7 @@ function verifyCurrentMeta(
 ): VerifiedCurrentMeta {
   const meta = result.meta;
   if (!meta || meta.symbol !== expectedSymbol) throw new Error(`Yahoo ${label} response symbol mismatch`);
-  if (meta.currency !== market.currency) throw new Error(`Yahoo current-period data requires ${market.currency} currency metadata`);
+  if (indexZone(expectedSymbol) ? !/^[A-Z]{3}$/.test(meta.currency ?? '') : meta.currency !== market.currency) throw new Error(`Yahoo current-period data requires ${market.currency} currency metadata`);
   if (market.market === 'TW' && meta.exchangeTimezoneName !== market.timezone) throw new Error('Yahoo current-period data requires Asia/Taipei timezone metadata');
   const time = meta.regularMarketTime,
     price = meta.regularMarketPrice,
@@ -378,6 +430,7 @@ export function normalizeYahooCalendarResponse(
   if (native.priceBasis !== 'split-adjusted' || daily.priceBasis !== 'split-adjusted') {
     throw new Error('Yahoo current-period data requires verified split-adjusted prices');
   }
+  if (indexZone(symbol) && nativeResult.meta?.currency !== dailyResult.meta?.currency) throw new Error('Index source currencies disagree');
   const nativeMeta = verifyCurrentMeta(nativeResult, symbol, asOf, 'native', market);
   const dailyMeta = verifyCurrentMeta(dailyResult, symbol, asOf, 'daily', market);
   if (dailyMeta.time < nativeMeta.time) {
@@ -576,7 +629,7 @@ export function normalizeYahooEvents(
   if (market.market === 'TW') {
     if (result.meta?.currency !== market.currency) throw new Error('Yahoo Taiwan events require TWD currency metadata');
     if (result.meta?.exchangeTimezoneName !== market.timezone) throw new Error('Yahoo Taiwan events require Asia/Taipei timezone metadata');
-  } else if (result.meta?.currency && result.meta.currency !== market.currency) {
+  } else if (!indexZone(normalizedSymbol) && result.meta?.currency && result.meta.currency !== market.currency) {
     throw new Error('Yahoo events currency does not match the US market');
   }
   const events: CorporateEvent[] = [];

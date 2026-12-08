@@ -140,3 +140,18 @@ describe("previous-session date verification", () => {
       .toMatchObject({ status: "ok", date: "2026-12-04", previousDate: "2026-12-03", stale: true });
   });
 });
+
+it("does not use an older volume-conflicted day when the verified TW comparator is missing", () => {
+  const now = t("2026-12-07T02:30:00Z");
+  const earlier = session("2026-12-03T01:00:00Z", 3, 100);
+  const current = session("2026-12-07T01:00:00Z", 3, 200);
+  const calendar = {
+    session: () => undefined,
+    recentSessions: () => ["2026-12-04", "2026-12-07"],
+  };
+  const bars = result([...earlier, ...current], now);
+  expect(sameTimeVolume({ ...bars, volumeConflictDates: ["2026-12-03"] }, "2454.TW", now, calendar))
+    .toMatchObject({ status: "unavailable", reason: expect.stringContaining("前一交易日 2026-12-04 缺少") });
+  expect(sameTimeVolume({ ...bars, volumeConflictDates: ["2026-12-07"] }, "2454.TW", now, calendar))
+    .toMatchObject({ status: "unavailable", volumeUnverified: true, reason: expect.stringContaining("2026-12-07 分 K") });
+});

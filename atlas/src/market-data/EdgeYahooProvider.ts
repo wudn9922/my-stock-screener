@@ -1,3 +1,4 @@
+import { indexZone } from './foreignIndex';
 import {
   filterBarsByRange,
   getMarketProfile,
@@ -11,7 +12,7 @@ import {
   type Timeframe,
 } from './MarketDataProvider';
 import { MarketDataUnavailableError } from './ProviderErrors';
-import { isYahooTimeframe, yahooIntervals, type YahooTimeframe } from './YahooIntervals';
+import { isYahooTimeframe, twVolumeCapability, yahooIntervals, type YahooTimeframe } from './YahooIntervals';
 import {
   normalizeYahooCalendarResponse,
   normalizeYahooEvents,
@@ -84,13 +85,12 @@ function relabel(source: string): string {
 }
 
 /**
- * World indices (^N225, ^FTSE, ^HSI…) are quoted in points; Yahoo still labels them with the home currency
- * (JPY, GBP…), which the USD/TWD-only normalizer would reject. For non-Taiwan `^` indices the currency label
- * is aligned with the symbol's profile before normalization. Stocks are never relabelled.
+ * Preserve the reported currency for supported overseas benchmarks. Other legacy caret symbols retain
+ * the dataset's US profile convention; ordinary stocks and TW indices must pass strict validation.
  */
 export function alignIndexCurrency(raw: unknown, symbol: string): unknown {
   const market = getMarketProfile(symbol);
-  if (!isIndexSymbol(symbol) || market.market !== 'US') return raw;
+  if (indexZone(symbol) || !isIndexSymbol(symbol) || market.market !== 'US') return raw;
   const meta = (raw as { chart?: { result?: { meta?: { currency?: unknown } }[] | null } })?.chart?.result?.[0]?.meta;
   if (!meta || meta.currency === undefined || meta.currency === market.currency) return raw;
   const copy = structuredClone(raw) as { chart: { result: { meta: { currency?: unknown } }[] } };
@@ -113,7 +113,7 @@ function periodSource(source: string, result: CalendarResult, bars: BarResult['b
  */
 export class EdgeYahooProvider implements MarketDataProvider {
   readonly id = 'edge-yahoo';
-  readonly cacheVersion = 'edge-yahoo-v1';
+  readonly cacheVersion = 'edge-yahoo-v1:us-5m-quote-v1';
   readonly supportedTimeframes = ['5m', '15m', '30m', '1H', '1D', '1W', '1M'] as const;
   readonly capabilities = { corporateEvents: 'available' } as const;
   private readonly fetcher: typeof fetch;
@@ -173,7 +173,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
   requestUrl(symbol: string, timeframe: YahooTimeframe): string {
     const { interval, range } = yahooIntervals[timeframe];
     const separator = this.proxyUrl.includes('?') ? '&' : '?';
-    return `${this.proxyUrl}${separator}symbol=${encodeURIComponent(symbol)}&interval=${interval}&range=${range}&events=${timeframe === '1D' ? 1 : 0}`;
+    const capability = twVolumeCapability(symbol, timeframe);
+    return `${this.proxyUrl}${separator}symbol=${encodeURIComponent(symbol)}&interval=${interval}&range=${range}&events=${timeframe === '1D' ? 1 : 0}${capability ? '&' + capability : ''}`;
   }
 
   async getBars(symbol: string, timeframe: Timeframe, range?: MarketRange, signal?: AbortSignal): Promise<BarResult> {
@@ -192,9 +193,13 @@ export class EdgeYahooProvider implements MarketDataProvider {
     if (result.sessionCloseObservations?.length && !sessionCloseObservations?.length) {
       source = source.replace(` · ${SESSION_CLOSE_SOURCE_QUALIFIER}`, '');
     }
+    const { intradayQuoteObservation, ...barData } = result;
+    const lastTime = bars.at(-1)!.time;
     return {
-      ...result,
+      ...barData,
       bars,
+      ...(intradayQuoteObservation && lastTime === intradayQuoteObservation.time - (intradayQuoteObservation.time % 300)
+        ? { intradayQuoteObservation } : {}),
       ...(result.sessionCloseObservations !== undefined ? { sessionCloseObservations } : {}),
       ...(result.quote ? { quote: { ...result.quote, source: relabel(result.quote.source ?? YAHOO_SOURCE) } } : {}),
       market: result.market ?? getMarketProfile(normalizedSymbol),

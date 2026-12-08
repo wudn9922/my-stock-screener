@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import { normalizeLive } from '../src/market-data/LiveQuotes';
+import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
+import { indexUnit } from '../src/market-data/foreignIndex';
+import { quoteStatus } from '../src/market-data/quoteStatus';
+
+const epoch = (stamp: string) => Date.parse(stamp) / 1000;
+const now = epoch('2026-12-07T09:00:27Z'); // Berlin 10:00, Taipei 17:00, New York before open.
+const start = epoch('2026-12-07T08:00:00Z');
+const end = epoch('2026-12-07T16:30:00Z');
+const meta = { symbol: '^GDAXI', currency: 'EUR', exchangeTimezoneName: 'Europe/Berlin',
+  regularMarketTime: epoch('2026-12-07T08:45:00Z'), regularMarketPrice: 100,
+  currentTradingPeriod: { regular: { start, end } } };
+const fixture = (overrides: Partial<typeof meta> = {}) => ({ chart: { result: [{
+  meta: { ...meta, ...overrides }, timestamp: [start - 3 * 86400, start],
+  indicators: { quote: [{ open: [98, 100], high: [99, 101], low: [97, 99], close: [98, 100], volume: [1, 2] }] },
+}] } });
+
+describe('foreign index chart provenance', () => {
+  it('renders the source index unit and regular print, not US hours, USD or retrieval time', () => {
+    const bars = normalizeYahooResponse(fixture(), now, '1D', '^GDAXI');
+    expect(indexUnit('^GDAXI', bars.indexObservation)).toBe('指數點（EUR）');
+    expect(quoteStatus('^GDAXI', bars.quote, now * 1000, now * 1000)).toBe('盤中（延遲） · 指數報價 12/07 16:45 台北');
+    expect(normalizeLive(fixture(), '^GDAXI', now)?.quote?.indexObservation).toEqual(bars.indexObservation);
+    expect(quoteStatus('^GDAXI', bars.quote, now * 1000, end * 1000)).toContain('已收盤');
+    expect(quoteStatus('^GDAXI', bars.quote, now * 1000, (now + 86400) * 1000)).toContain('交易時段未確認');
+  });
+  it.each([
+    { currentTradingPeriod: undefined },
+    { currentTradingPeriod: { regular: { start: end, end: start } } },
+    { currentTradingPeriod: { regular: { start: start - 86400, end: end - 86400 } } },
+    { exchangeTimezoneName: 'America/New_York' },
+  ])('never infers an exchange session from absent, stale or mismatched source metadata', patch => {
+    const result = normalizeYahooResponse(fixture(patch), now, '1D', '^GDAXI');
+    expect(quoteStatus('^GDAXI', result.quote, now * 1000, now * 1000)).toMatch(/^交易時段未確認/);
+  });
+  it('does not present a daily bar label as a print or infer a source currency in an older snapshot', () => {
+    const result = normalizeYahooResponse(fixture({ regularMarketTime: undefined, currency: undefined }), now, '1D', '^GDAXI');
+    expect(quoteStatus('^GDAXI', result.quote, now * 1000, now * 1000)).toContain('指數報價 —');
+    expect(indexUnit('^GDAXI', result.indexObservation)).toBe('指數點');
+    expect(quoteStatus('^GDAXI', { asOf: start }, now * 1000, now * 1000)).toBe('交易時段未確認 · 指數報價 —');
+    expect(indexUnit('^GSPC')).toBeUndefined();
+    expect(indexUnit('^TWII')).toBeUndefined();
+  });
+});
