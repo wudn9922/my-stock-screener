@@ -20,7 +20,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     const tracked = window as Window & { __foreignFlowOnlineListeners?: number };
     tracked.__foreignFlowOnlineListeners = 0;
     const add = window.addEventListener;
-    window.addEventListener = function (...args: Parameters<typeof add>) {
+    window.addEventListener = function (this: Window, ...args: Parameters<typeof add>) {
       add.apply(this, args);
       if (args[0] === 'online') tracked.__foreignFlowOnlineListeners!++;
     } as typeof add;
