@@ -18,6 +18,8 @@ on:
       - 'tests/test_data_freshness.py'
       - 'scripts/refresh_archive_instruments.py'
       - 'config/kline-archive-instruments.json'
+      - 'scripts/us_archive_staleness.py'
+      - 'tests/test_us_archive_staleness.py'
       - 'scripts/build_universe_full.py'
       - 'scripts/universe_cache.py'
       - 'scripts/universe_sources.py'
@@ -52,6 +54,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_setup_python_deps.py' -v
           python -m unittest discover -s tests -p 'test_kline_archive*.py' -v
+          python -m unittest discover -s tests -p 'test_us_archive_staleness.py' -v
           python -m unittest discover -s tests -p 'test_universe_full.py' -v
           python -m unittest discover -s tests -p 'test_alpaca_bars.py' -v
           python -m unittest discover -s tests -p 'test_twii_volume.py' -v

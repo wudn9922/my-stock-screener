@@ -1450,6 +1450,14 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
             job.load_tw_snapshot()
 
         job.load_lists()
+        if getattr(args, "archive_dir", None) and job.listing.get("US"):
+            from scripts.us_archive_staleness import report
+            try:
+                job.stats["archive.staleUS"] = report(
+                    args.archive_dir, job.listing["US"], job.state["symbols"],
+                    kline.read_log(), job.now, job.log, args.report_dir)
+            except (ImportError, OSError, ValueError) as exc:
+                job.log(f"::warning::US archive freshness unavailable ({type(exc).__name__})")
         job.connect_yahoo()
         job.load_quote_snapshots()
         # Form the full cohort before any benchmark/stock cache write.
