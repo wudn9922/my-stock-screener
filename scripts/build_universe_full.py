@@ -729,6 +729,7 @@ class Run:
     def plan(self):
         tasks = {"adjusted": [], "quality": [], "recent": [], "full": [], "verify": []}
         suspect_us = set()
+        orphan_candidates = {p.stem for p in (Path(self.cache_dir) / us_revision.PROOF_DIR).glob("*.json")}
         if "US" in self.markets:
             previous = report_metrics.read_universe_json(self.args.report_dir)
             candidates = us_quality.previous_candidates(previous, report_metrics.fields_of(previous))
@@ -760,6 +761,10 @@ class Run:
                 entry = self.entry(symbol)
                 archive_dir = getattr(self.args, "archive_dir", None)
                 receipt_path = os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")
+                if archive_dir and symbol in orphan_candidates and not entry.get(us_revision.STATE_KEY):
+                    # A producer may have persisted the proof just before a process
+                    # interruption discarded its in-memory state. Force re-proof.
+                    entry[us_revision.MARK] = True
                 if archive_dir and (entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)):
                     applied_ids, applied_symbols = self.applied_us_revisions()
                     if (not entry.get(us_revision.STATE_KEY) and

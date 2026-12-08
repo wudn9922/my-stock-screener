@@ -232,6 +232,9 @@ class USSourceRevisionIntegration(_ArchiveCase):
         self.assertNotIn("revisionProofId", ordinary["symbols"][0])
         self.collect()
         self.job.entry(self.symbol).pop(rev.STATE_KEY)
+        self.job.entry(self.symbol).pop(rev.MARK)
+        self.assertIn((self.symbol, "full", "adjusted"), self.job.plan())
+        self.assertTrue(self.job.entry(self.symbol)[rev.MARK])
         self.job.save()
         for n in (1, 2):
             if n == 2:
