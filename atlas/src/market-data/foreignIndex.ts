@@ -1,3 +1,5 @@
+import { MAINLAND_INDEX_REGEX } from '../../../supabase/functions/_shared/mainlandIndices';
+
 // World benchmarks supported by Atlas. These are exchange time zones, NOT trading calendars.
 // The US/TW bar storage profile does not establish hours or currency for a foreign index.
 const zones: Readonly<Record<string, string>> = {
@@ -7,7 +9,7 @@ const zones: Readonly<Record<string, string>> = {
   '^GSPTSE': 'America/Toronto', '^STOXX50E': 'Europe/Zurich',
 };
 export function indexZone(symbol = ''): string | undefined {
-  return /^\d{6}\.(SS|SZ)$/.test(symbol) ? 'Asia/Shanghai' : zones[symbol];
+  return MAINLAND_INDEX_REGEX.test(symbol) ? 'Asia/Shanghai' : zones[symbol];
 }
 export interface IndexObservation {
   currency?: string;

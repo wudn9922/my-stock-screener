@@ -1005,12 +1005,31 @@ class Run:
                 raise AdjustmentHold("inconsistent-history", "Daily history endpoints disagree or are stale")
             frame, fresh = complete, observed(complete)
         missing = archived.keys() - fresh.keys()
+        yahoo_dates = fresh.keys() & archived.keys()
+        if missing and market_of(symbol) == "TW":
+            import tw_retained_official as official_gap
+            if not hasattr(self, "_official_gap"):
+                self._official_gap = official_gap.Source(self.args.archive_dir,
+                    lambda url, **kw: self.net.get_json(url, **kw), self.time_left)
+            try:
+                extra, proofs = self._official_gap.recover(symbol, missing, archived, fresh, archive.normalize)
+            except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, OSError) as exc:
+                reason = str(exc) if isinstance(exc, official_gap.EvidenceError) else type(exc).__name__
+                raise AdjustmentHold("incomplete-history", f"Daily source missing {len(missing)} retained sessions "
+                                     f"(first {min(missing)}); official evidence: {reason}") from exc
+            if extra:
+                part = pd.DataFrame([[float(x) for x in r[1:]] for r in extra],
+                                    index=pd.to_datetime([r[0] for r in extra]), columns=uc.PRICE_COLUMNS)
+                frame = uc.clean(pd.concat([uc._volume_source_frame(frame), part]))
+                frame.attrs[official_gap.ATTR] = proofs
+                fresh = observed(frame)
+                missing = archived.keys() - fresh.keys()
         if missing:
             raise AdjustmentHold("incomplete-history", f"Daily source missing {len(missing)} retained sessions (first {min(missing)})")
 
         # Never reuse the old receipt's close or infer a split multiple. Read the original
         # close from permanent history and the replacement from the actual transport.
-        day = max(archived, key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
+        day = max((d for d in archived if d in yahoo_dates), key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
         old, new = float(archived[day][4]), float(fresh[day][4])
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
             return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
