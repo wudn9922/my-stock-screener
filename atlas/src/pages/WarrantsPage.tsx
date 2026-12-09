@@ -91,12 +91,12 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
           {guest ? '登入後可查看買賣價與價差率。' : <>
             {scan ? <>
               <p>已查詢 {scan.attempted.toLocaleString()}／{filtered.length.toLocaleString()} 檔 · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較</p>
-              <p>{scan.paused ? '連續兩批都未取得來源結果，已暫停報價查詢；這不代表權證沒有掛單。' : scan.loading ? '分批載入中，排序尚未完成' : scan.received < filtered.length ? '部分報價暫不可用，排序涵蓋已取得的結果' : '全部結果已查詢，依目前可用價差率排序'}</p>
+              <p>{scan.closedSample ? '非交易時段：已查樣本沒有可比較價差，其他權證尚未查價。可依代號瀏覽、縮小範圍，或等開盤更新。' : scan.paused ? '連續兩批都未取得來源結果，已暫停報價查詢；這不代表權證沒有掛單。' : scan.loading ? '分批載入中，排序尚未完成' : scan.received < filtered.length ? '部分報價暫不可用，排序涵蓋已取得的結果' : '全部結果已查詢，依目前可用價差率排序'}</p>
             </> : access.status !== 'quota' && '載入最佳買賣價…'}
           </>}
         </div>
         {scan?.lastAsOf && <p className="muted">證交所 MIS · {scan.session === 'regular' ? '末批交易時段' : '末批非交易時段／收盤快照'} · 取得時間 {timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
-        {access.status === 'ready' && scan && !scan.loading && !autoRefresh && <p className="muted">超過 {WARRANT_AUTO_REFRESH_MAX} 檔時只查詢一次，不自動更新；縮小篩選範圍或按「重新整理報價」取得最新價格。</p>}
+        {access.status === 'ready' && scan && !scan.closedSample && !scan.loading && !autoRefresh && <p className="muted">超過 {WARRANT_AUTO_REFRESH_MAX} 檔時只查詢一次，不自動更新；縮小篩選範圍或按「重新整理報價」取得最新價格。</p>}
         {access.status === 'ready' && scan?.paused && <button type="button" className="ghost-button" onClick={continueScan}>從下一批繼續查詢</button>}
         {access.status === 'ready' && scan && (!scan.loading || scan.paused) && <button className="ghost-button" onClick={refresh}>重新整理報價</button>}
       </div>}
