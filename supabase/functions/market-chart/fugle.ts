@@ -101,7 +101,7 @@ function volumeSummary(deltas: number[], pcts: number[]): FugleRealtimeCheck["vo
     maxPct: pcts.at(-1) ?? null, medianPct: median(pcts) };
 }
 type Witness = { bars: Bar[]; observed: number };
-function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witness) {
+function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witness, includeDiagnostics: boolean) {
   const out = structuredClone(raw), result = resultOf(out)!, meta = obj(result.meta)!;
   const times = result.timestamp, quotes = obj(result.indicators)?.quote;
   const q = Array.isArray(quotes) && quotes.length === 1 ? obj(quotes[0]) : undefined;
@@ -156,7 +156,8 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
   if (missingYahooSlots.some(t => overlapBars > 0 || t > snapshot.bars[snapshot.bars.length - 1].time)) {
     throw new Rejected("incomplete-coverage", { ...check, verified: false });
   }
-  meta.atlasRealtimeCheck = check;
+  delete meta.atlasRealtimeCheck;
+  if (includeDiagnostics) meta.atlasRealtimeCheck = check;
   meta.atlasRealtimeVerified = check.verified;
   result.timestamp = [...kept.map(i => times[i]), ...snapshot.bars.map(b => b.time)];
   for (const k of fields) columns[k] = [...kept.map(i => columns[k][i]), ...snapshot.bars.map(b => b[k])];
@@ -176,6 +177,7 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
 export const REALTIME_REQUEST_BUDGET_MS = 12_000;
 const OPTIONAL_BUDGET_MS = 4000;
 type Deps = { claim(signal: AbortSignal): Promise<boolean>; key(): string | undefined;
+  authorizeSecondary?(userId: string, signal: AbortSignal): Promise<boolean>;
   fetcher: typeof fetch; now: () => number };
 /** Isolate-local caches store validated market data, never identities, credentials, or raw responses. */
 export function createFugleIntraday(deps: Deps) {
@@ -207,21 +209,29 @@ export function createFugleIntraday(deps: Deps) {
       }
     });
   }
-  return async (raw: unknown, symbol: string, interval: string, access: { isAdmin: boolean },
+  return async (raw: unknown, symbol: string, interval: string, access: { isAdmin: boolean; userId?: string },
     chartDeadline = Infinity) => {
     const deadline = Math.min(chartDeadline, deps.now() + OPTIONAL_BUDGET_MS);
+    let authorized = access.isAdmin;
     try {
-      // Only the already authenticated gate sets this bit. Ignore query params, headers,
-      // cloud/storage permissions and any legacy grants. Never consult the cache or upstream for non-admins.
-      if (!access.isAdmin) reject("unavailable");
-      const key = deps.key();
-      if (!key) reject("missing-key");
+      const { userId } = access, authorize = deps.authorizeSecondary;
+      if (!authorized && (!authorize || !userId)) reject("unavailable");
+      const primaryKey = access.isAdmin ? deps.key() : undefined;
+      if (access.isAdmin && !primaryKey) reject("missing-key");
       const meta = obj(resultOf(raw)?.meta), tf = minutes[interval];
       if (!meta || !tf || meta.symbol !== symbol || meta.exchangeTimezoneName !== "Asia/Taipei" || meta.currency !== "TWD" ||
           !(meta.dataGranularity === interval || interval === "60m" && meta.dataGranularity === "1h")) reject("unsupported");
       const kind = quoteType(meta, symbol);
       if (!kind) reject("unsupported");
       const now = deps.now(), w = windowFor(Math.floor(now / 1000), meta);
+      // Use the verified server identity, not browser flags. Check every eligible
+      // secondary read before key/admission/cache so a revocation also blocks a warm cache.
+      if (!authorized && userId && authorize) {
+        authorized = await within(deadline, signal => authorize(userId, signal));
+        if (!authorized) reject("unavailable");
+      }
+      const key = primaryKey ?? deps.key();
+      if (!key) reject("missing-key");
       const id = symbol.split(".")[0], lotKey = w.date + ":" + symbol + ":" + kind, candleKey = lotKey + ":" + tf;
       let entry = candles.get(candleKey);
       if (!entry || now >= entry.expires) {
@@ -244,7 +254,7 @@ export function createFugleIntraday(deps: Deps) {
       }
       const { value } = entry;
       const snapshot = await within(deadline, () => value);
-      return merge(raw, tf, kind, w, snapshot);
-    } catch (e) { return annotate(raw, e instanceof Rejected ? e.reason : "unavailable", access.isAdmin && e instanceof Rejected ? e.check : undefined); }
+      return merge(raw, tf, kind, w, snapshot, access.isAdmin);
+    } catch (e) { return annotate(raw, authorized && e instanceof Rejected ? e.reason : "unavailable", access.isAdmin && e instanceof Rejected ? e.check : undefined); }
   };
 }

@@ -10,6 +10,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { readAccountCredential, requireAccountKey, resolveAccount } from "../_shared/accountIdentity.ts";
 import { verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
+import { mayUseFugleAsSecondary } from "../_shared/fugleSelfGrant.ts";
 import { adminLineId, getStorageAccess } from "../_shared/storageAccess.ts";
 import {
   ATLAS_TOKEN_HEADER,
@@ -82,6 +83,9 @@ function createGate() {
   });
   const channelId = Deno.env.get("LINE_LOGIN_CHANNEL_ID");
   const realtime = createFugleIntraday({
+    ...(Deno.env.get("FUGLE_SELF_ACCOUNT_GRANTS") === "true"
+      ? { authorizeSecondary: (account: string, signal: AbortSignal) => mayUseFugleAsSecondary(database, adminId, account, signal) }
+      : {}),
     now: () => Date.now(), fetcher: (url, init) => fetch(url, init), key: () => Deno.env.get("FUGLE_API_KEY"),
     claim: async (signal) => {
       const { data, error } = await database.rpc("atlas_claim_fugle_request", {}).abortSignal(signal);
