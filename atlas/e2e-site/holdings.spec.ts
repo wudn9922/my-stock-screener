@@ -696,17 +696,22 @@ test('holdings poll only visible positions in the active account and stop when b
 
 
 test('Taiwan dividend cashflow converts imported lots once and stays local', async ({ page }, info) => {
+  await page.clock.setFixedTime(new Date('2026-12-09T16:05:00Z')); // Taipei Dec 10, one day newer than the snapshot.
   await mockMarketLogin(page);
   const requests: string[] = [];
   await open(page, async () => {
     await page.route('**/report/tw-cash-dividends.json', route => {
       requests.push(route.request().url() + (route.request().postData() ?? ''));
-      const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.now());
-      return route.fulfill({ json: { version: 1, generatedAt: new Date().toISOString(), stocks: { '2330.TW': { checked: today, events: [{ exDate: today, paymentDate: null, perShare: 20, year: today }] }, '6488.TWO': { checked: today, events: [{ exDate: 'bad', perShare: 3 }] } } } });
+      const checked = '2026-12-09';
+      return route.fulfill({ json: { version: 1, generatedAt: '2026-12-09T01:27:32Z', stocks: {
+        '2330.TW': { checked, events: [{ exDate: '2026-12-10', paymentDate: null, perShare: 20, year: '2026' }] },
+        '6488.TWO': { checked, events: [] },
+        '2454.TW': { checked, events: [{ exDate: 'bad', perShare: 3 }] },
+      } } });
     });
   });
   await create(page);
-  await paste(page, '代號\t張數\t平均成本\n2330\t1\t812.34567');
+  await paste(page, '代號\t張數\t平均成本\n2330\t1\t812.34567\n6488\t1\t100\n2454\t1\t100');
   await expect(importer(page).getByRole('textbox', { name: '第 1 列股數' })).toHaveValue('1000');
   await save(page);
   await panel(page).locator('summary').filter({ hasText: '台股股息現金流' }).click();
@@ -714,8 +719,16 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
   await expect(card).toContainText('20,000.00');
   await expect(card).toContainText('422.00');
   await expect(card).toContainText('發放日未公告');
+  const yields = card.getByRole('region', { name: '個人殖利率' });
+  const emptyRecord = yields.getByRole('listitem').filter({ hasText: '6488.TWO' });
+  const missingRecord = yields.getByRole('listitem').filter({ hasText: '2454.TW' });
+  await expect(emptyRecord).toContainText('顯示期間（2025/12/07–2027/03/16）內無除息');
+  await expect(missingRecord).toContainText('股利資料未涵蓋');
+  await expect(missingRecord).not.toContainText('內無除息');
+  await expect(yields.getByRole('listitem').filter({ hasText: '2330.TW' })).not.toContainText('內無除息');
+  await expect(yields).toContainText('完整歷史另行保存。');
   expect(requests).toHaveLength(1);
-  expect(requests[0]).not.toMatch(/2330|812\.34567|PRIVATE-LOCAL-ONLY|quantity/);
+  expect(requests[0]).not.toMatch(/2330|2454|6488|812\.34567|PRIVATE-LOCAL-ONLY|quantity/);
   await layout(page);
   if (info.project.name === 'mobile-chromium' && page.viewportSize()?.width === 390) {
     await card.scrollIntoViewIfNeeded();
