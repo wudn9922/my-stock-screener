@@ -1,4 +1,5 @@
 import { MAINLAND_INDEX_REGEX } from '../../../supabase/functions/_shared/mainlandIndices';
+import { TAIWAN_INDEX_EXCHANGES } from './MarketProfile';
 
 // World benchmarks supported by Atlas. These are exchange time zones, NOT trading calendars.
 // The US/TW bar storage profile does not establish hours or currency for a foreign index.
@@ -37,6 +38,8 @@ export function observeIndex(symbol: string, meta: {
   };
 }
 export function indexUnit(symbol: string, observation?: IndexObservation) {
+  // Exchange currency still applies to the feed, not to the index level displayed on the chart.
+  if (Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol)) return '指數點';
   if (!indexZone(symbol)) return undefined;
   return observation?.currency && /^[A-Z]{3}$/.test(observation.currency) ? `指數點（${observation.currency}）` : '指數點';
 }
