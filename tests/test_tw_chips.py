@@ -449,11 +449,14 @@ NOW = datetime(2025, 10, 14, 12, 0, tzinfo=timezone.utc)  # 台北 20:00
 
 
 class RunTests(unittest.TestCase):
-    def run_main(self, root, fetch, now=NOW, **overrides):
+    def run_main(self, root, fetch, now=NOW, delivery_slot=None, **overrides):
         buffer = io.StringIO()
         summary = os.path.join(root, "summary.md")
+        env = {"GITHUB_STEP_SUMMARY": summary}
+        if delivery_slot is not None:
+            env.update(CHIPS_DELIVERY_SLOT=delivery_slot, GITHUB_OUTPUT=os.path.join(root, "outputs"))
         with contextlib.redirect_stdout(buffer):
-            code = chips.run(Args(root, **overrides), fetch=fetch, now=now, env={"GITHUB_STEP_SUMMARY": summary})
+            code = chips.run(Args(root, **overrides), fetch=fetch, now=now, env=env)
         summary_text = read_text(summary) if os.path.exists(summary) else ""
         return code, buffer.getvalue(), summary_text
 
@@ -543,6 +546,44 @@ class RunTests(unittest.TestCase):
             self.assertIn("foreign", payload["stocks"]["2330.TW"])
             self.assertIn("::warning::", out)
             self.assertIn("| 櫃買中心 | unavailable |", summary)
+
+    def test_partial_external_delivery_publishes_but_delayed_backup_can_complete_original_slot(self):
+        with tempfile.TemporaryDirectory() as root:
+            make_site(root)
+            slot = "2026-12-08T11:41:00+00:00"
+            self.run_main(root, fixture_fetch("2026-12-07"), now=datetime(2026, 12, 7, 12, tzinfo=timezone.utc))
+            code, out, summary = self.run_main(
+                root, fixture_fetch("2026-12-08", twse_ok=False),
+                now=datetime(2026, 12, 8, 11, 47, tzinfo=timezone.utc), delivery_slot=slot,
+            )
+            self.assertEqual(code, 0, out)
+            self.assertEqual(self.load(root)["axes"]["foreign"], {
+                "twse": ["2026-12-07"], "tpex": ["2026-12-07", "2026-12-08"],
+            })
+            receipt_output = os.path.join(root, "outputs")
+            self.assertFalse(os.path.exists(receipt_output))
+            self.assertIn("缺少證交所", summary)
+            # Same slot, delayed past Taipei midnight; the weekly TDCC being
+            # unavailable here must not prevent confirmation of daily coverage.
+            code, out, _ = self.run_main(
+                root, fixture_fetch("2026-12-08", tdcc_ok=False),
+                now=datetime(2026, 12, 8, 22, 36, tzinfo=timezone.utc), delivery_slot=slot,
+            )
+            self.assertEqual(code, 0, out)
+            self.assertEqual(read_text(receipt_output), "delivery_ready=true\n")
+            self.assertEqual(self.load(root)["sources"]["twse"]["asOf"], "2026-12-08")
+
+    def test_later_reports_do_not_prove_a_missing_slot_and_dry_run_cannot_prove_publication(self):
+        with tempfile.TemporaryDirectory() as root:
+            make_site(root)
+            self.run_main(root, fixture_fetch("2026-12-09"),
+                          now=datetime(2026, 12, 9, 12, tzinfo=timezone.utc),
+                          delivery_slot="2026-12-08T11:41:00+00:00")
+            self.assertFalse(os.path.exists(os.path.join(root, "outputs")))
+            self.run_main(root, fixture_fetch("2026-12-09"),
+                          now=datetime(2026, 12, 9, 12, tzinfo=timezone.utc),
+                          delivery_slot="2026-12-09T11:41:00+00:00", dry_run=True)
+            self.assertFalse(os.path.exists(os.path.join(root, "outputs")))
 
     def test_failing_source_keeps_previous_fields(self):
         with tempfile.TemporaryDirectory() as root:
