@@ -42,7 +42,7 @@ async function drawHorizontal(page: Page) {
 const SEARCH_KEY = 'E' + '5'.repeat(32);
 const SEARCH_EMAIL = 'atlas-admin-search@example.invalid';
 
-async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false) {
+async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false, fugleEnabled = false) {
   await installLineAccount(page, initial, `token-${initial}`);
   const policies = new Map<string, { storageMode: TestStorageMode; revision: string; label: string }>([
     [initial, { storageMode: 'device', revision: 'test-1', label: '本人' }],
@@ -52,6 +52,7 @@ async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false
   const adminSaves: Record<string, unknown>[] = [];
   const queries: string[] = [];
   let revision = 1;
+  let fugleKey: string | null = null;
   await page.route('**/functions/v1/**', async route => {
     if (route.request().method() === 'GET') return route.fallback();
     const body = route.request().postDataJSON() as Record<string, unknown>;
@@ -59,6 +60,12 @@ async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false
     const action = String(body.action ?? 'chart-drawings');
     const policy = policies.get(userId) ?? { storageMode: 'none' as const, revision: 'none-default', label: '' };
     if (action === 'access.get') return route.fulfill({ json: accessEnvelope(userId, policy.storageMode, admin && userId === OWNER_USER_ID, policy.revision) });
+    if (action === 'admin.fugle.get' && admin && userId === OWNER_USER_ID)
+      return route.fulfill({ json: { ok: true, data: { enabled: fugleEnabled, secondaryKey: fugleKey } } });
+    if (action === 'admin.fugle.save' && admin && userId === OWNER_USER_ID && fugleEnabled) {
+      fugleKey = typeof body.secondaryKey === 'string' ? body.secondaryKey : null;
+      return route.fulfill({ json: { ok: true, data: { enabled: true, secondaryKey: fugleKey } } });
+    }
     if (action === 'admin.access.list' && admin && userId === OWNER_USER_ID)
       return route.fulfill({ json: { ok: true, data: [...policies].map(([id, row]) => ({ userId: id, ...row })) } });
     if (action === 'admin.access.search' && admin && userId === OWNER_USER_ID) {
@@ -217,6 +224,27 @@ test('only the verified owner can manage per-account storage modes even while th
   await policy.switchAccount(SECOND_USER_ID);
   await expect(consoleEntry(page, 'admin')).toHaveCount(0);
   await expect(page.getByRole('region', { name: '管理員儲存權限' })).toHaveCount(0);
+  expect(policy.privateRequests).toEqual([]);
+});
+
+test('only the owner can grant and revoke Fugle for their separate Atlas account', async ({ page }) => {
+  const policy = await installPolicy(page, OWNER_USER_ID, true, true);
+  await mockSite(page);
+  await page.goto('./?page=console');
+  await openConsoleSection(page, 'admin');
+  const panel = page.getByRole('region', { name: '富果副帳號授權' });
+  const field = panel.getByRole('textbox', { name: '副帳號 key' });
+  const grant = panel.getByRole('button', { name: '授權副帳號', exact: true });
+  await field.fill(SEARCH_KEY);
+  await expect(grant).toBeDisabled();
+  await panel.getByRole('checkbox', { name: '我確認這是我本人使用的另一個帳號' }).check();
+  await grant.click();
+  await expect(panel.getByRole('status')).toContainText('已授權副帳號');
+  expect(policy.adminSaves).toEqual([]);
+  await panel.getByRole('button', { name: '撤銷富果副帳號' }).click();
+  await expect(panel.getByRole('status')).toContainText('已撤銷');
+  await policy.switchAccount(SECOND_USER_ID);
+  await expect(panel).toHaveCount(0);
   expect(policy.privateRequests).toEqual([]);
 });
 

@@ -77,7 +77,16 @@ export interface BarNormalization {
     native?: Bar;
   };
 }
+/** Yahoo session total observed at a known time; never a reconstructed daily volume. */
+export interface YahooVolumeBound {
+  symbol: string;
+  date: string;
+  start: number;
+  asOf: number;
+  shares: number;
+}
 export interface BarResult {
+  yahooVolumeBounds?: YahooVolumeBound[];
   /** Server-authorized provenance of the visible Taiwan intraday chart. Never persisted on disk. */
   realtime?: import('./twRealtimeStatus').RealtimeStatus;
   indexObservation?: IndexObservation;

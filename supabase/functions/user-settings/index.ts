@@ -13,6 +13,7 @@ import { validateWatchlist, watchlistId, watchlistVersion } from "./watchlists.t
 import { ALERT_SETTINGS_DEFAULT, validateAlertSettings } from "./alertSettings.ts";
 import { DeviceSessionError, createDeviceSession, revokeDeviceSession } from "../_shared/deviceSession.ts";
 import { WebPushError, handlePushAction, handlePushNotify, requirePushServerKey, type PushDeps } from "./webPush.ts";
+import { manageFugleSelfGrant } from "../_shared/fugleSelfGrant.ts";
 import { StorageAccessError, adminLineId, getStorageAccess, listStorageGrants, parseStorageUserId, requireCloudStorage, saveStorageGrant } from "../_shared/storageAccess.ts";
 import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
 
@@ -391,6 +392,13 @@ Deno.serve(async (request: Request) => {
     if (action === "access.get") {
       const data = await getStorageAccess(supabase, accountKey, adminId);
       return jsonResponse({ ok: true, data });
+    }
+    if (action === "admin.fugle.get" || action === "admin.fugle.save") {
+      const data = await manageFugleSelfGrant(supabase, accountKey, adminId,
+        Deno.env.get("FUGLE_SELF_ACCOUNT_GRANTS") === "true", action === "admin.fugle.save" ? body : undefined);
+      return new Response(JSON.stringify({ ok: true, data }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store" },
+      });
     }
     // Policy administration is independent of the owner's personal data storage mode.
     if (action === "admin.access.list") {

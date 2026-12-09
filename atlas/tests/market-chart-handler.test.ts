@@ -1,3 +1,4 @@
+import { mayUseFugleAsSecondary } from '../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -58,7 +59,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null } = {}) {
+function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; secondary?: { key: string | null; missingTable?: boolean } } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -113,7 +114,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...fugle, ...verifiedVolume, ...mexc, ...mis, TwseMisClient: BoundMis,
+    ...validation, ...fugle, mayUseFugleAsSecondary, ...verifiedVolume, ...mexc, ...mis, TwseMisClient: BoundMis,
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
@@ -122,6 +123,16 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
       rpc: (name: string, args: Record<string, unknown>) => name === 'atlas_claim_fugle_request'
         ? { abortSignal: () => Promise.resolve({ data: options.fugleAdmission, error: null }) } : quota.rpc(name, args),
       from(name: string) {
+        if (name === 'atlas_fugle_self_grant') {
+          const filters = new Map<string, string>();
+          const q = { eq: (column: string, value: string) => { filters.set(column, value); return q; },
+            abortSignal: () => q, maybeSingle: async () => {
+              if (options.secondary?.missingTable) return { data: null, error: { code: '42P01' } };
+              const key = options.secondary?.key;
+              return { data: key && filters.get('owner_key') === ADMIN && filters.get('secondary_key') === key ? { secondary_key: key } : null, error: null };
+            } };
+          return { select: () => q };
+        }
         if (name === 'atlas_account_links') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({
           data: { account_key: 'E'+'1'.repeat(32), line_user_id: options.linkedLine ?? null }, error:null,
         }) }) }) };
@@ -146,7 +157,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
   };
 }
 
-describe('admin-only Taiwan realtime negotiation', () => {
+describe('private Taiwan realtime negotiation', () => {
   const open = Date.parse('2026-12-08T09:00:00+08:00') / 1000;
   const raw = { chart: { result: [{ meta: { symbol:'2330.TW', currency:'TWD', exchangeTimezoneName:'Asia/Taipei',
     instrumentType:'EQUITY', dataGranularity:'5m', regularMarketTime:open+600,
@@ -168,6 +179,23 @@ describe('admin-only Taiwan realtime negotiation', () => {
       expect((await r.json()).chart.result[0].meta).toEqual({...raw.chart.result[0]!.meta, atlasRealtime:'unavailable'});
       expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(0);
     }
+  });
+  it('authorizes only the exact secondary identity and checks revocation before serving warmed data', async () => {
+    const secondary = { key: USER as string | null, missingTable: false };
+    const h = harness({ now: (open + 601) * 1000, chartResponse: () => Response.json(raw),
+      fugleResponse: response, fugleAdmission: true, secondary, env: { FUGLE_API_KEY: 'fixture-only', FUGLE_SELF_ACCOUNT_GRANTS: 'true' } });
+    const q = path + '&twRealtime=fugle-v1';
+    const read = async (token: string) => (await (await h.request(q + '&secondaryKey=' + USER, token)).json()).chart.result[0].meta;
+    const allowed = await read('line-token-user-0001');
+    expect(allowed).toMatchObject({ atlasRealtime: 'fugle', atlasRealtimeVerified: true });
+    expect(allowed).not.toHaveProperty('atlasRealtimeCheck');
+    expect(await read('line-token-cloud-001')).toMatchObject({ atlasRealtime: 'unavailable' });
+    secondary.key = null;
+    expect(await read('line-token-user-0001')).toMatchObject({ atlasRealtime: 'unavailable' });
+    secondary.missingTable = true;
+    expect(await read('line-token-user-0001')).toMatchObject({ atlasRealtime: 'unavailable' });
+    expect(await read('line-token-admin-001')).toHaveProperty('atlasRealtimeCheck');
+    expect(h.calls.filter(url => url.hostname === 'api.fugle.tw')).toHaveLength(2);
   });
   it('keeps legacy bytes, serves authorized warmed charts privately, never shares them with another signed-in account', async () => {
     const h = harness({ now:(open+601)*1000, chartResponse:()=>Response.json(raw),
