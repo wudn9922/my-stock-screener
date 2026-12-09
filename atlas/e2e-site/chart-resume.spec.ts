@@ -208,7 +208,7 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await openPanel(page, 'indicators');
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect(toggle).toHaveAccessibleName('穿越後收回距離');
-  await expect(toggle).toHaveAccessibleDescription('只看已收盤 K 棒：收盤往返標最遠收盤，每根影線越線又收回則按影線算。縮圖時淡化，點選可看完整幅度；不影響提醒。');
+  await expect(toggle).toHaveAccessibleDescription('只看已收盤 K 棒：收盤往返標最遠收盤，每根影線越線又收回則按影線算。預設顯示 1% 以上，輸入 0 可顯示全部。縮圖時淡化，點選可看完整幅度；不影響提醒。');
   const add = page.getByRole('button', { name: '新增 SMA', exact: true });
   for (const period of ['2', '3']) {
     await page.getByLabel('SMA 週期', { exact: true }).fill(period);
@@ -223,9 +223,17 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await activate();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   const threshold = page.getByRole('spinbutton', { name: '最小穿插幅度（%）' });
+  await expect(threshold).toHaveValue('1');
+  await expect(readout).toContainText('幅度 ≥ 1%');
   await threshold.fill('999');
   await expect(readout).toHaveText(/已完成 [1-9]\d* 次穿越後收回.*顯示 0 筆.*均低於顯示門檻/);
+  await threshold.fill('');
+  await threshold.blur();
+  await expect(threshold).toHaveValue('1');
+  await expect(readout).toContainText('幅度 ≥ 1%');
   await threshold.fill('0');
+  await expect(threshold).toHaveValue('0');
+  await expect(readout).not.toContainText('幅度 ≥');
   await closePanel(page);
   await expect(readout).toContainText(/已完成 [1-9]\d* 次穿越後收回/);
 
@@ -267,7 +275,7 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await activate();
   await closePanel(page);
   await expect(page.getByTestId('default-ma-chip')).toBeVisible();
-  await expect(readout).toHaveText('已完成 0 次穿越後收回 · 尚無符合區段。只分析本週期自行設定且顯示的均線；預設 EMA20 僅供顯示。');
+  await expect(readout).toHaveText('已完成 0 次穿越後收回 · 幅度 ≥ 1%：顯示 0 筆 · 尚無符合區段。只分析本週期自行設定且顯示的均線；預設 EMA20 僅供顯示。');
   await searchSymbol(page, 'NVDA');
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await expect(readout).toBeHidden();
@@ -284,6 +292,18 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await expect(readout).toBeHidden();
   await settleLayout(page);
   await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+
+  // This exact symbol/timeframe/provider has an explicit zero; a reload restores the default.
+  await openPanel(page, 'indicators');
+  await activate();
+  await threshold.fill('0');
+  await expect(threshold).toHaveValue('0');
+  await page.reload();
+  await expect(ohlc).toContainText('O ');
+  await openPanel(page, 'indicators');
+  await activate();
+  await expect(threshold).toHaveValue('1');
+  await expect(readout).toContainText('幅度 ≥ 1%');
 });
 
 test('[chart-resume] browser Back leaves fullscreen and Forward restores the inline chart', async ({ page }) => {

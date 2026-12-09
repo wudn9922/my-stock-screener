@@ -43,6 +43,7 @@ import { createChartRuntime, useChartWorkspaceState, type ProviderId } from './c
 import { initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import type { CloudSyncState } from '../cloud/startDrawingSync';
+import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { ChartEngine } from '../chart/ChartEngine';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import {
@@ -334,7 +335,7 @@ export function App({
   const isIndex = isIndexSymbol(symbol);
   const maReturnKey = `${symbol}:${tf}:${providerId}`;
   const [maReturnLimits, setMaReturnLimits] = useState<Record<string, number>>({});
-  const maReturnMin = maReturnLimits[maReturnKey] ?? 0;
+  const maReturnMin = maReturnLimits[maReturnKey] ?? DEFAULT_MA_RETURN_MIN_PERCENT;
   const [maReturnContexts, setMaReturnContexts] = useState<ReadonlySet<string>>(() => new Set());
   const showMaReturnControl = !isIndexSymbol(symbol) && !asset;
   const showMaReturns = showMaReturnControl && maReturnContexts.has(maReturnKey);

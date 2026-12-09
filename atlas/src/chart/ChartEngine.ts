@@ -26,7 +26,7 @@ import { DrawingStateMachine } from '../drawing/DrawingStateMachine';
 import { DrawingPrimitive } from '../drawing/DrawingPrimitive';
 import { DrawingController } from '../drawing/DrawingController';
 import { IndicatorEngine } from '../indicators/IndicatorEngine';
-import { collectMaReturnEvents, formatMaReturnDistance, visibleReturnDistance } from './MaReturnExcursions';
+import { DEFAULT_MA_RETURN_MIN_PERCENT, collectMaReturnEvents, formatMaReturnDistance, visibleReturnDistance } from './MaReturnExcursions';
 import { MaReturnMarks, type ReturnMark } from './MaReturnMarks';
 import { maReturnGaps } from './MaReturnCoverage';
 import { closedBars } from '../market-data/MarketTiming';
@@ -69,7 +69,7 @@ export class ChartEngine {
   private eventMarkers: SeriesMarker<Time>[] = [];
   private corporateMarkers: SeriesMarker<Time>[] = [];
   private maReturnMarks = new MaReturnMarks();
-  private maReturnMin = 0;
+  private maReturnMin = DEFAULT_MA_RETURN_MIN_PERCENT;
   private maReturnTotal = 0;
   private maReturnReadout: HTMLElement | null = null;
   private maReturnResult: BarResult | null = null;

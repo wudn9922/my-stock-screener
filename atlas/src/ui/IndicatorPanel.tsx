@@ -1,3 +1,4 @@
+import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { HelpDisclosure } from './HelpDisclosure';
 import { TimeframeStudyLock } from './TimeframeStudyLock';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -240,12 +241,12 @@ export function IndicatorPanel({
             <input type="number" min="0" step="any" defaultValue={maReturnOverlay.min} inputMode="decimal"
               onChange={e => {
                 const n = e.currentTarget.valueAsNumber;
-                if (e.currentTarget.value === '') maReturnOverlay.onMin(0);
+                if (e.currentTarget.value === '') maReturnOverlay.onMin(DEFAULT_MA_RETURN_MIN_PERCENT);
                 else if (Number.isFinite(n) && n >= 0) maReturnOverlay.onMin(n);
               }} onBlur={e => { e.currentTarget.value = String(maReturnOverlay.min); }} />
           </label>}
           <p id={maReturnHelpId} className="muted small ma-return-help">
-            只看已收盤 K 棒：收盤往返標最遠收盤，每根影線越線又收回則按影線算。縮圖時淡化，點選可看完整幅度；不影響提醒。
+            只看已收盤 K 棒：收盤往返標最遠收盤，每根影線越線又收回則按影線算。預設顯示 1% 以上，輸入 0 可顯示全部。縮圖時淡化，點選可看完整幅度；不影響提醒。
           </p>
         </div>
       )}

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { collectMaReturnEvents, formatMaReturnDistance, maReturnExcursions, visibleReturnDistance } from '../src/chart/MaReturnExcursions';
+import { collectMaReturnEvents, formatMaReturnDistance, maReturnExcursions, visibleReturnDistance, wickReturn } from '../src/chart/MaReturnExcursions';
 import { maReturnGaps } from '../src/chart/MaReturnCoverage';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { closedBars } from '../src/market-data/MarketTiming';
@@ -126,7 +126,14 @@ it('every consecutive closed wick piercing has its own signed high/low distance,
   expect(collectMaReturnEvents(bars, [indicator], 'AAPL', '1D', () => null)).toEqual([]);
 });
 
-it('compares absolute unrounded amplitude including the threshold and keeps the 0 default', () => {
+it('hides a 0.5% wick and shows an exact 1% wick by default; explicit zero shows both', () => {
+  const wicks = [100.5, 101].map(high => wickReturn({ time: 1, open: 99, close: 99.5, low: 98, high }, 100)!.distance);
+  expect(wicks).toEqual([0.5, 1]);
+  expect(wicks.filter(d => visibleReturnDistance(d))).toEqual([1]);
+  expect(wicks.filter(d => visibleReturnDistance(d, 0))).toEqual([0.5, 1]);
+});
+
+it('compares unrounded absolute amplitude including its boundary', () => {
   expect(visibleReturnDistance(0.001, 0)).toBe(true);
   expect(visibleReturnDistance(-(100.16 - 100), 0.16)).toBe(true);
   expect(visibleReturnDistance(-0.159999, 0.16)).toBe(false);

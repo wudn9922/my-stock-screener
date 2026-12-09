@@ -1,6 +1,8 @@
 import type { IndicatorInstance } from '../indicators/IndicatorRegistry';
 import type { Bar, Timeframe } from '../market-data/MarketDataProvider';
 
+export const DEFAULT_MA_RETURN_MIN_PERCENT = 1;
+
 export interface MaReturnExcursion {
   startTime: number;
   peakTime: number;
@@ -90,7 +92,7 @@ export function collectMaReturnEvents(
 }
 
 /** Keep an exactly-on-the-boundary percentage despite binary rounding of price arithmetic. */
-export function visibleReturnDistance(distance: number, min: number) {
+export function visibleReturnDistance(distance: number, min = DEFAULT_MA_RETURN_MIN_PERCENT) {
   return Math.abs(distance) + 32 * Number.EPSILON * Math.max(1, Math.abs(distance), min) >= min;
 }
 
