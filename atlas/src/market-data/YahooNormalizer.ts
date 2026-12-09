@@ -354,7 +354,20 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   const mis = market.market === 'TW' && timeframe === '1D' && meta?.atlasLiveSource === 'twse-mis'
     && useMeta && sameDay && calendarDate(quoteTime, market) === calendarDate(asOf, market);
   const dataState = mis ? 'live' as const : 'delayed' as const;
-  const previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
+  // Foreign-index daily rows and quote prints are native exchange timestamps. A Sydney
+  // summer opening row is still on the previous UTC date; it is not yesterday’s close.
+  const zone = timeframe === '1D' ? indexZone(canonicalSymbol) : undefined;
+  let previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
+  if (zone && meta?.exchangeTimezoneName === zone) {
+    const venueDate = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const printDate = venueDate.format(quoteTime * 1000);
+    // A separate same-session snapshot may follow the opening row. Neither is a prior close.
+    previous = undefined;
+    for (let i = bars.length - 1; i >= 0; i--) {
+      const bar = bars[i]!;
+      if (venueDate.format(bar.time * 1000) !== printDate) { previous = bar.close; break; }
+    }
+  }
   const quote = meta && timeframe === '1D' && previous && previous > 0 ? {
     ...(observed ? { indexObservation: { ...observed, asOf: useMeta ? observed.asOf : undefined } } : {}),
     symbol: canonicalSymbol ?? normalizeSymbol(meta.symbol), price: quotePrice, change: quotePrice - previous,
