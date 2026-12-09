@@ -43,6 +43,7 @@ import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
 import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
+from universe_eligibility_policy import STALE_TRADING_DAYS  # noqa: E402
 import us_universe_quality as us_quality  # noqa: E402
 import twii_volume  # noqa: E402
 import yahoo_splits  # noqa: E402
@@ -76,7 +77,6 @@ QUOTE_DELAY = 0.5
 VERIFY_PER_RUN = 400
 FULL_RANGE = "2y"
 RECENT_RANGE = "3mo"
-STALE_TRADING_DAYS = 5
 RATE_LIMIT_WAITS = (30, 60, 120)
 MAX_CONSECUTIVE_ERRORS = 25
 PRUNE_UNLISTED_DAYS = 30
