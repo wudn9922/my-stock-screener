@@ -1419,10 +1419,10 @@ export function App({
                 )}
                 <StockStatsMenu inline label="行情資料說明" testId="source-info-toggle" trigger="資料說明">
                   {(sourceOpen) => <div className="source-details">
-                    <div ref={mountSourceLabel} className="data-source-slot" />
-                    {STATIC_HOSTING && <p className="static-hosting-note">{result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
+                    {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
+                    {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
                     {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
-                    <div className="events-source">{eventsStatus}</div>
+                    {currentSeries && <div className="events-source">{eventsStatus}</div>}
                     {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open && sourceOpen} />}
                   </div>}
                 </StockStatsMenu>
@@ -1603,10 +1603,10 @@ export function App({
           )}
           <StockStatsMenu label="行情資料說明" testId="source-info-toggle" trigger={<Info size={16} />}>
             {open => <div className="source-details">
-              <div ref={mountSourceLabel} className="data-source-slot" />
-              {STATIC_HOSTING && <p className="static-hosting-note">{result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
+              {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
+              {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
-              <div className="events-source">{eventsStatus}</div>
+              {currentSeries && <div className="events-source">{eventsStatus}</div>}
               {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open} />}
               <button type="button" className="ghost-button ws-share-link" onClick={() => void shareStock()}>
                 <Share size={16} strokeWidth={1.8} aria-hidden="true" />分享個股連結
