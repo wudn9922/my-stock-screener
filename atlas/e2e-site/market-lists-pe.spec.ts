@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { dailyBars, mockSite } from './mocks';
 import { mockDeviceAccount, accountDatabase, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
 import { openPanel, closePanel } from '../e2e/site-helpers';
@@ -296,10 +296,23 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   const symbol = '1240.TWO';
   const index = JSON.parse(researchFixtureBody('institutions.json').toString());
   const shard = researchFixtureBody('institutions/TWO.json');
-  const [offset, length] = index.storage.markets.TWO.records[symbol];
+  const storage = index.storage.markets.TWO;
+  const [offset, length] = storage.records[symbol];
+  const record = JSON.parse(shard.subarray(offset, offset + length).toString()) as unknown[];
+  const field = (row: unknown[], name: string) => (storage.shapes[String(row[0])] as string[]).indexOf(name) + 1;
+  const rowsAt = field(record, 'rows');
+  const example = (record[rowsAt] as unknown[][])[1]!;
+  // The stock price fixture ends in October; align published foreign-flow sample dates to it.
+  record[rowsAt] = [null, ...dailyBars(symbol).slice(-15).map(bar => {
+    const row = structuredClone(example);
+    row[field(row, 'date')] = new Date(bar.time * 1000).toISOString().slice(0, 10);
+    return row;
+  })];
+  const body = JSON.stringify(record);
+  storage.records[symbol] = [2, Buffer.byteLength(body), 0];
   await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
   await page.route('**/research/institutions/TWO.json', route => route.fulfill({
-    status: 206, contentType: 'application/json', body: shard.subarray(offset, offset + length),
+    status: 206, contentType: 'application/json', body,
   }));
   await page.route(`**/report/financials/${symbol}.json`, route => route.fulfill({ json: {
     version: 1, symbol, market: 'TW', currency: 'TWD', split: { adjusted: false, events: [] },
