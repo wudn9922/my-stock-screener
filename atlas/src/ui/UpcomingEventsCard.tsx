@@ -3,7 +3,7 @@ import { accessState } from '../auth/access';
 import { usePageActive } from '../app/pageActivity';
 import { holdingsStore } from '../holdings/store';
 import type { SavedWatchlist } from '../watchlists/model';
-import { EVENTS_UNAVAILABLE, fetchUpcomingEvents, generatedDateTaipei, groupUpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
+import { EVENTS_UNAVAILABLE, fetchUpcomingEvents, generatedDateTaipei, fomcSource, fomcTime, groupUpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
 import { initialUpcomingEventsRefresh, refreshUpcomingEvents } from '../events/UpcomingEventsRefresh';
 import './upcoming-events.css';
 
@@ -40,7 +40,7 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
   return <details className="console-card upcoming-events" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>未來 14 天事件</summary>
     <div className="upcoming-events-body">
-      <p className="muted">自選清單及可用持股 · 市場事件另列 · 日期及倒數依交易所當地時間。</p>
+      <p className="muted">自選清單及可用持股 · 市場事件另列 · 有公告時刻的 FOMC 依台北日期分組；僅有日期的事件依交易所當地日期。</p>
       {snapshot.error && <p className="muted">持股資料暫時無法取得；仍顯示可用清單。</p>}
       {status === 'failed' && <>
         <p role="status">{data ? '事件更新失敗，以下保留上次成功資料。' : `${EVENTS_UNAVAILABLE}。尚無上次成功資料。`}</p>
@@ -55,9 +55,11 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
           <h3><time dateTime={group.date}>{group.date}</time></h3>
           <ul>{group.rows.map((row, i) => {
             const move = row.kind === 'earnings' && row.symbol ? data.moves[row.symbol] : undefined;
+            const link = fomcSource(row), time = fomcTime(row);
             return <li key={i}>
               <div className="upcoming-event-head"><b>{row.symbol ?? (row.market === 'TW' ? '台股' : '美股')} · {labels[row.kind]}</b><span>{row.days === 0 ? '今天' : row.days === 1 ? '明天' : row.days + ' 天後'}</span></div>
-              <p>{row.detail} · {row.source}</p>
+              {time && <p><time dateTime={row.startsAt}>{time}</time></p>}
+              <p>{row.detail} · {link ? <a href={link} target="_blank" rel="noopener noreferrer">聯準會官方日程</a> : row.source}</p>
               {row.kind === 'earnings' && <p className="upcoming-move">{move?.samples && move.gapPct !== null && move.dayPct !== null
                 ? `過去 ${move.samples} 次：開盤平均 ±${move.gapPct.toFixed(1)}% · 當日 ±${move.dayPct.toFixed(1)}%`
                 : '歷史財報波動：尚無可確認樣本'}</p>}

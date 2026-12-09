@@ -106,7 +106,9 @@ class UpcomingEventsTests(unittest.TestCase):
                                {"exDate": "2026-04-01", "perShare": 2}],
             }})
             put("config/fomc-decisions.json", {
-                "version": 1, "validThrough": "2027-12-31", "dates": ["2026-12-09"],
+                "version": 1, "validThrough": "2027-12-31", "dates": ["2026-12-09", "2026-12-10"],
+                "timedDecisions": {"2026-12-09": {"startsAt": "2026-12-09T14:00:00-05:00",
+                                                  "source": "https://www.federalreserve.gov/newsevents/2026-December.htm"}},
                 "source": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
             })
             put(str(Path("archive") / ue.LOG), {"version": 1, "quarantined": [], "events": []})
@@ -116,6 +118,9 @@ class UpcomingEventsTests(unittest.TestCase):
                              "2026-11-24,50.0000,52.0000,49.0000,50.0000,100\n"
                              "2026-11-25,55.0000,56.0000,52.0000,54.0000,100\n")
             doc = ue.build(root, archive, now)
+            decisions = {row["date"]: row for row in doc["events"] if row["kind"] == "fomc"}
+            self.assertEqual(decisions["2026-12-09"]["startsAt"], "2026-12-09T14:00:00-05:00")
+            self.assertNotIn("startsAt", decisions["2026-12-10"])
             self.assertEqual(doc["moves"]["AAPL"]["samples"], 1)
             self.assertEqual(doc["moves"]["AAPL"]["gapPct"], 10)
             self.assertEqual(doc["moves"]["AAPL"]["dayPct"], 8)
