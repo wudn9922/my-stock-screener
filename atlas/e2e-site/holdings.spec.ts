@@ -699,11 +699,14 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
   await page.clock.setFixedTime(new Date('2026-12-09T16:05:00Z')); // Taipei Dec 10, one day newer than the snapshot.
   await mockMarketLogin(page);
   const requests: string[] = [];
+  let publishWindow = true;
   await open(page, async () => {
     await page.route('**/report/tw-cash-dividends.json', route => {
       requests.push(route.request().url() + (route.request().postData() ?? ''));
       const checked = '2026-12-09';
-      return route.fulfill({ json: { version: 1, generatedAt: '2026-12-09T01:27:32Z', stocks: {
+      // Deliberately different from a re-derived offset window: use the reported dates verbatim.
+      const window = publishWindow ? { start: '2025-12-01', end: '2027-03-20' } : undefined;
+      return route.fulfill({ json: { version: 1, generatedAt: '2026-12-09T01:27:32Z', window, stocks: {
         '2330.TW': { checked, events: [{ exDate: '2026-12-10', paymentDate: null, perShare: 20, year: '2026' }] },
         '6488.TWO': { checked, events: [] },
         '2454.TW': { checked, events: [{ exDate: 'bad', perShare: 3 }] },
@@ -714,7 +717,8 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
   await paste(page, '代號\t張數\t平均成本\n2330\t1\t812.34567\n6488\t1\t100\n2454\t1\t100');
   await expect(importer(page).getByRole('textbox', { name: '第 1 列股數' })).toHaveValue('1000');
   await save(page);
-  await panel(page).locator('summary').filter({ hasText: '台股股息現金流' }).click();
+  const summary = panel(page).locator('summary').filter({ hasText: '台股股息現金流' });
+  await summary.click();
   const card = panel(page).locator('details').filter({ has: page.locator('summary', { hasText: '台股股息現金流' }) });
   await expect(card).toContainText('20,000.00');
   await expect(card).toContainText('422.00');
@@ -722,7 +726,7 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
   const yields = card.getByRole('region', { name: '個人殖利率' });
   const emptyRecord = yields.getByRole('listitem').filter({ hasText: '6488.TWO' });
   const missingRecord = yields.getByRole('listitem').filter({ hasText: '2454.TW' });
-  await expect(emptyRecord).toContainText('顯示期間（2025/12/07–2027/03/16）內無除息');
+  await expect(emptyRecord).toContainText('顯示期間（2025/12/01–2027/03/20）內無除息');
   await expect(missingRecord).toContainText('股利資料未涵蓋');
   await expect(missingRecord).not.toContainText('內無除息');
   await expect(yields.getByRole('listitem').filter({ hasText: '2330.TW' })).not.toContainText('內無除息');
@@ -734,4 +738,13 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
     await card.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath('dividend-cashflow-390.png') });
   }
+  publishWindow = false;
+  await summary.click();
+  await expect(yields).not.toBeVisible();
+  await summary.click();
+  await expect(emptyRecord).toContainText('本次快照未收錄除息事件（未提供顯示期間）');
+  await expect(emptyRecord).not.toContainText('顯示期間（');
+  await expect(card).toContainText('20,000.00');
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toBe(requests[0]);
 });
