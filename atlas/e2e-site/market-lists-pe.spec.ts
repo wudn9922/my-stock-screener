@@ -311,7 +311,8 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   const candles = page.getByTestId('ohlc-header');
   await expect(candles).toContainText('O ');
   const chart = page.getByTestId('chart');
-  const panes = chart.locator('tr:has(td:nth-child(2) canvas)');
+  // The final table row is the shared time axis, not a price/indicator pane.
+  const panes = chart.locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
   const valuation = page.getByTestId('pe-history-pane');
   await expect(panes).toHaveCount(2);
   await expect(valuation).toHaveCount(0);
@@ -339,4 +340,14 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await expect(valuation).toHaveCount(0);
   await expect(panes).toHaveCount(2);
   await expect(candles).toContainText('O ');
+  await page.getByRole('button', { name: '週期 1W' }).click();
+  await openPanel(page, 'indicators');
+  await control.check();
+  await closePanel(page);
+  await expect(valuation).toContainText(/週收盤.*2026-10-02/);
+  await expect(panes).toHaveCount(2);
+  await page.getByRole('button', { name: '週期 1M' }).click();
+  await expect(valuation).toHaveCount(0);
+  await openPanel(page, 'indicators');
+  await expect(control).toBeDisabled();
 });

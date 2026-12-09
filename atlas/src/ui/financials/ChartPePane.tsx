@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createTextWatermark, LineSeries, type IChartApi, type ISeriesApi, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { alignPePane } from '../../chart/PePaneData';
+import { alignPePane, tradedPeCandles } from '../../chart/PePaneData';
 import { loadFinancials, type FinancialsLoadResult } from '../../fundamentals/FinancialHistory';
 import { buildPeRiver } from '../../fundamentals/peRiver';
 import { marketCalendar } from '../../market-data/MarketCalendar';
-import type { BarResult } from '../../market-data/MarketDataProvider';
+import type { Bar, BarResult } from '../../market-data/MarketDataProvider';
 import { getMarketProfile } from '../../market-data/MarketProfile';
 import { loadWeeklyPrices, type PriceLoad } from './PeRiverCard';
 
@@ -12,29 +12,40 @@ const TITLE = '歷史本益比 · 週收盤（倍）';
 const COLOR = '#7baaf4';
 const MAX_SEGMENTS = 24;
 
+async function loadDailyEvidence(symbol: string): Promise<Bar[] | null> {
+  try {
+    const { getDailyBarResult } = await import('../../app/dataSources');
+    return tradedPeCandles((await getDailyBarResult(symbol)).bars);
+  } catch { return null; }
+}
+
 export default function ChartPePane({ symbol, timeframe, result, chart }: {
   symbol: string; timeframe: '1D' | '1W'; result: BarResult; chart: IChartApi;
 }) {
   const [attempt, setAttempt] = useState(0);
-  const [loaded, setLoaded] = useState<{ financials: FinancialsLoadResult; prices: PriceLoad }>();
+  const [loaded, setLoaded] = useState<{ financials: FinancialsLoadResult; prices: PriceLoad; dailyEvidence: readonly Bar[] | null }>();
   const [failed, setFailed] = useState(false);
   const readout = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const abort = new AbortController();
-    void Promise.all([loadFinancials(symbol, attempt > 0), loadWeeklyPrices(symbol, abort.signal), marketCalendar.ensure(Date.now())])
-      .then(([financials, prices]) => {
-        if (!abort.signal.aborted) setLoaded({ financials, prices });
-      }).catch(() => {
-        if (!abort.signal.aborted) setFailed(true);
-      });
+    void Promise.all([
+      loadFinancials(symbol, attempt > 0),
+      loadWeeklyPrices(symbol, abort.signal),
+      timeframe === '1W' ? loadDailyEvidence(symbol) : Promise.resolve([]),
+      marketCalendar.ensure(Date.now()),
+    ]).then(([financials, prices, dailyEvidence]) => {
+      if (!abort.signal.aborted) setLoaded({ financials, prices, dailyEvidence });
+    }).catch(() => {
+      if (!abort.signal.aborted) setFailed(true);
+    });
     return () => abort.abort();
-  }, [symbol, attempt]);
+  }, [symbol, timeframe, attempt]);
   const model = useMemo(() => loaded?.financials.status === 'ok' && loaded.prices.status === 'ok'
     ? buildPeRiver(loaded.financials.data, loaded.prices.bars, { asOfSec: loaded.prices.asOfSec, priceBasis: loaded.prices.priceBasis })
     : null, [loaded]);
   const segments = useMemo(() => model?.status === 'ok' && loaded?.prices.status === 'ok'
-    ? alignPePane(model.model.points, result.bars, timeframe, getMarketProfile(symbol),
-      Math.min(loaded.prices.asOfSec, result.asOf ?? Infinity, Date.now() / 1000), marketCalendar)
+    ? alignPePane(model.model.points, timeframe === '1D' ? tradedPeCandles(result.bars) : result.bars, timeframe, getMarketProfile(symbol),
+      Math.min(loaded.prices.asOfSec, result.asOf ?? Infinity, Date.now() / 1000), marketCalendar, loaded.dailyEvidence ?? undefined)
     : [], [model, loaded, result, timeframe, symbol]);
   const hasData = segments.length > 0;
   const paneRef = useRef<{
@@ -96,7 +107,7 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     };
   }, [chart, segments]);
   if (hasData) return <span className="sr-only" data-testid="pe-history-pane">{TITLE} <span ref={readout} /></span>;
-  const error = failed || (loaded?.financials.status === 'error' || loaded?.financials.status === 'invalid') || loaded?.prices.status === 'error';
+  const error = failed || loaded?.dailyEvidence === null || (loaded?.financials.status === 'error' || loaded?.financials.status === 'invalid') || loaded?.prices.status === 'error';
   const message = error ? '歷史本益比暫時無法載入。'
     : !loaded ? '載入歷史本益比…'
     : loaded.financials.status !== 'ok' || loaded.prices.status !== 'ok' ? '此標的尚無歷史本益比資料。'

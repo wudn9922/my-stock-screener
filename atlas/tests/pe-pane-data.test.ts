@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignPePane, pePaneTimeframe } from '../src/chart/PePaneData';
+import { alignPePane, pePaneTimeframe, tradedPeCandles } from '../src/chart/PePaneData';
 import { getMarketProfile, marketDateTime } from '../src/market-data/MarketProfile';
 
 const tw = getMarketProfile('1240.TWO');
@@ -15,7 +15,8 @@ describe('chart historical P/E alignment', () => {
     const bars = [{ time: monday }, { time: friday }];
     expect(alignPePane(samples, bars, '1D', tw, marketDateTime('2026-10-09', 810, tw) - 1, unknown)).toEqual([]);
     expect(alignPePane(samples, bars, '1D', tw, time('2026-10-10'), unknown)).toEqual([[{ time: friday, label: '2026-10-09', value: 21 }]]);
-    expect(alignPePane(samples, bars, '1W', tw, time('2026-10-10'), unknown)).toEqual([[{ time: monday, label: '週起始 2026-10-05', value: 21 }]]);
+    expect(alignPePane(samples, bars, '1W', tw, time('2026-10-10'), unknown)).toEqual([]);
+    expect(alignPePane(samples, bars, '1W', tw, time('2026-10-10'), unknown, [{ time: friday }])).toEqual([[{ time: monday, label: '2026-10-09', value: 21 }]]);
   });
 
   it('requires a matching actual Friday daily candle and does not extrapolate holiday-shortened weeks', () => {
@@ -25,20 +26,29 @@ describe('chart historical P/E alignment', () => {
     const samples = [{ time: monday, pe: 18 }];
     expect(alignPePane(samples, [{ time: thursday }], '1D', us, time('2026-04-11'), unknown)).toEqual([]);
     const closed = { sessionForDate: (_: string, date: string) => date === '2026-04-10' ? null : { open: thursday + 48600, close: thursday + 72000, earlyClose: false } };
-    expect(alignPePane(samples, [{ time: monday }, { time: friday }], '1W', us, time('2026-04-11'), closed)).toEqual([]);
+    expect(alignPePane(samples, [{ time: monday }, { time: friday }], '1W', us, time('2026-04-11'), closed, [{ time: friday }])).toEqual([]);
   });
 
   it('uses the actual exchange close, splits gaps, and rejects nonsensical multiples', () => {
     const days = ['2026-10-05', '2026-10-12', '2026-10-19', '2026-11-02'];
     const bars = days.map(date => ({ time: time(date) }));
     const samples = bars.map(({ time }, idx) => ({ time, pe: [22, null, 26, 28][idx]! }));
-    const result = alignPePane(samples, bars, '1W', us, time('2026-11-07'), unknown);
+    const daily = bars.map(bar => ({ time: bar.time + 4 * 86_400 }));
+    const result = alignPePane(samples, bars, '1W', us, time('2026-11-07'), unknown, daily);
     expect(result.map(group => group.map(point => point.value))).toEqual([[22], [26], [28]]);
     const session = { open: time('2026-11-06') + 52200, close: time('2026-11-06') + 64800, earlyClose: true };
     const calendar = { sessionForDate: () => session };
-    expect(alignPePane(samples.slice(-1), bars, '1W', us, session.close - 1, calendar)).toEqual([]);
-    expect(alignPePane(samples.slice(-1), bars, '1W', us, session.close, calendar)).toEqual([[{ time: bars[3]!.time, label: '2026-11-06', value: 28 }]]);
-    expect(alignPePane([{ time: bars[3]!.time, pe: -2 }], bars, '1W', us, session.close, calendar)).toEqual([]);
+    expect(alignPePane(samples.slice(-1), bars, '1W', us, session.close - 1, calendar, daily)).toEqual([]);
+    expect(alignPePane(samples.slice(-1), bars, '1W', us, session.close, calendar, daily)).toEqual([[{ time: bars[3]!.time, label: '2026-11-06', value: 28 }]]);
+    expect(alignPePane([{ time: bars[3]!.time, pe: -2 }], bars, '1W', us, session.close, calendar, daily)).toEqual([]);
+  });
+
+  it('does not use synthetic, absent-volume or no-trade daily bars as weekly evidence', () => {
+    const example = { time: time('2026-11-06'), open: 10, high: 11, low: 9, close: 10, volume: 400 };
+    expect(tradedPeCandles([
+      { ...example, noTrade: true }, { ...example, volumeUnknown: true },
+      { ...example, volume: 0 }, example,
+    ])).toEqual([example]);
   });
 
   it('does not display a weekly valuation as an intraday or monthly indicator', () => {
