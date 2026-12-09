@@ -14,6 +14,7 @@ on:
       - 'scripts/build_bond_research.py'
       - 'tests/test_bond_research.py'
       - 'scripts/build_data_status.py'
+      - 'scripts/universe_eligibility_policy.py'
       - 'scripts/build_screener_history.py'
       - 'scripts/build_industry_rotation.py'
       - 'tests/test_data_status.py'
