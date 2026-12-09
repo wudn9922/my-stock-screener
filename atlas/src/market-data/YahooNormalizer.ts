@@ -1,5 +1,5 @@
 import { YAHOO_SOURCE } from './YahooSource';
-import { observeIndex, indexZone } from './foreignIndex';
+import { foreignIndexDailyDate, foreignIndexPrintDate, observeIndex, indexZone } from './foreignIndex';
 import { z } from 'zod';
 import {
   normalizeSymbol,
@@ -192,6 +192,14 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   const explicitlyZeroVolume = new Set<number>();
   const canMarkSessionClose = market.market === 'TW' &&
     ['5m', '15m', '30m', '1H', '4H'].includes(timeframe ?? '');
+  function canRecoverDailySession(rowTime: number, printTime: number): boolean {
+    const zone = indexZone(canonicalSymbol);
+    if (!zone) return calendarDate(printTime, market) === calendarDate(rowTime, market);
+    if (!canonicalSymbol || result?.meta?.exchangeTimezoneName !== zone) return false;
+    // A bar can be a native session instant or a UTC date label; the quote is always an instant.
+    const barDate = foreignIndexDailyDate(canonicalSymbol, rowTime);
+    return barDate !== null && barDate === foreignIndexPrintDate(canonicalSymbol, { asOf: printTime });
+  }
   const latestDailyTime = timeframe === '1D' ? maximumTimestamp(result.timestamp) : 0;
   let latestDailyIndex = -1;
   if (timeframe === '1D') {
@@ -231,7 +239,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
         metaPrice > 0 &&
         metaTime >= rowTime &&
         metaTime <= asOf + 300 &&
-        calendarDate(metaTime, market) === calendarDate(rowTime, market) &&
+        canRecoverDailySession(rowTime, metaTime) &&
         Number.isFinite(open) &&
         Number.isFinite(high) &&
         Number.isFinite(low) &&
@@ -269,7 +277,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
         metaTime !== undefined &&
         metaTime >= rowTime &&
         metaTime <= asOf + 300 &&
-        calendarDate(metaTime, market) === calendarDate(rowTime, market)
+        canRecoverDailySession(rowTime, metaTime)
       ) {
         rowHigh = Math.max(rowHigh, open, close);
         rowLow = Math.min(rowLow, open, close);
