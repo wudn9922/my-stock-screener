@@ -1,7 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
-import { mockMarketLogin } from './account-fixture';
+import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 
 test.use({ screenshot: 'off' });
@@ -80,11 +80,26 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(flow).toContainText('75 日');
   const readout = flow.locator('.foreign-flow-value');
+  if (isMobile && await page.locator('.site-tabbar').isVisible()) {
+    // The legend must not sit between the plot and the docked timeframe toolbar.
+    await expect.poll(() => page.evaluate(() => Math.abs(
+      document.querySelector('.chart-host')!.getBoundingClientRect().bottom -
+      document.querySelector('.chart-toolbar')!.getBoundingClientRect().top,
+    ))).toBeLessThanOrEqual(2);
+  }
+  if (test.info().project.name === 'mobile-chromium') {
+    await test.info().attach('390px 外資日線副圖', { body: await page.screenshot(), contentType: 'image/png' });
+  }
   await expect(readout).toHaveText('2026-10-08 · 無資料');
   const plot = page.getByTestId('chart');
   await plot.scrollIntoViewIfNeeded();
-  const box = (await plot.boundingBox())!;
-  const y = box.y + box.height * .85;
+  // Use the actual foreign pane, not a fraction of the entire chart: on a short phone
+  // the shared time axis occupies a larger fraction and .85 can land on its date labels.
+  const foreignCanvas = plot.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(1)
+    .locator('td:nth-child(2) canvas').last();
+  await expect(foreignCanvas).toBeVisible();
+  const box = (await foreignCanvas.boundingBox())!;
+  const y = box.y + box.height / 2;
   const seen = new Set<string>();
   for (let x = box.x + box.width * .25; seen.size < 4 && x < box.x + box.width * .9; x += 3) {
     if (isMobile) await page.touchscreen.tap(x, y);
@@ -181,4 +196,40 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
     const bar = dailyBars(second).find(bar => new Date((bar.time + shift) * 1000).toISOString().slice(0, 10) === date)!;
     await expect(header).toContainText(`O ${bar.open.toFixed(2)}`);
   }
+});
+
+test('[foreign-flow] indicator can be hidden per stock and the latest holding reports its own date', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = researchFixtureBody('institutions/TWO.json');
+  const symbol = '1240.TWO';
+  const [offset, length] = index.storage.markets.TWO.records[symbol];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body: shard.subarray(offset, offset + length),
+  }));
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1, sources: { tpex: { status: 'stale' } }, stocks: {
+      [symbol]: { foreign: { pct: 0, asOf: '2026-10-06' } },
+    },
+  } }));
+  let listedFlowReads = 0;
+  await page.route('**/research/institutions/TW.json', route => { listedFlowReads++; return route.abort(); });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect(flow).toContainText('0.00%（2026-10-06，較舊快照）');
+  const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
+  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+  await expect(control).toBeChecked();
+  await control.uncheck();
+  await expect(flow).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect(flow).toHaveCount(0);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
+  await expect(flow.getByRole('link', { name: '查官方外資持股' })).toBeVisible();
+  await expect(flow).not.toContainText('0.00%');
+  expect(listedFlowReads).toBe(0);
 });

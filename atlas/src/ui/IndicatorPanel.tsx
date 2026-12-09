@@ -27,12 +27,14 @@ export function IndicatorPanel({
   symbol,
   timeframe,
   indicators,
+  foreignFlow,
   maReturnOverlay,
 }: {
   store: AppStore;
   symbol: string;
   timeframe: Timeframe;
   indicators: IndicatorInstance[];
+  foreignFlow?: { enabled: boolean; onToggle: () => void };
   maReturnOverlay?: { enabled: boolean; onToggle: () => void; min: number; onMin: (value: number) => void };
 }) {
   const periodId = useId();
@@ -229,6 +231,12 @@ export function IndicatorPanel({
           新增
         </button>
       </form>
+      {foreignFlow && (
+        <label className="foreign-flow-control">
+          <input type="checkbox" checked={foreignFlow.enabled} onChange={foreignFlow.onToggle} />
+          外資買賣超（日線副圖）
+        </label>
+      )}
       {maReturnOverlay && (
         <div className="ma-return-panel-control">
           <button type="button" className="ghost-button ma-return-toggle"

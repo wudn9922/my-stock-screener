@@ -1028,6 +1028,8 @@ export function App({
       setNotice(reportError('import', e));
     }
   };
+  const foreignFlowSupported = providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol);
+  const foreignFlowEnabled = s.preferences.dailyForeignFlow !== false;
   const indicatorPanel = (
     <IndicatorPanel
       key={`${symbol}:${tf}`}
@@ -1035,6 +1037,12 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
+      foreignFlow={foreignFlowSupported ? {
+        enabled: foreignFlowEnabled,
+        onToggle: () => store.updateSymbol(symbol, current => ({
+          ...current, preferences: { ...current.preferences, dailyForeignFlow: current.preferences.dailyForeignFlow === false },
+        })),
+      } : undefined}
       maReturnOverlay={showMaReturnControl ? {
         enabled: showMaReturns, min: maReturnMin,
         onMin: value => setMaReturnLimits(prev => ({ ...prev, [maReturnKey]: value })),
@@ -1809,11 +1817,12 @@ export function App({
                   data-testid="ma-return-readout" role="region" aria-label="均線穿越後收回距離明細"
                   tabIndex={0} aria-live="off" />
               )}
-              {active && providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol) && (
+              {active && foreignFlowSupported && foreignFlowEnabled && (
                 <section aria-label="外資買賣超" className="foreign-flow">
                   {symbol.endsWith('.TW') ? <>
-                    <span>上市外資買賣超 · 公開顯示授權待確認</span>
+                    <span title="上市買賣超尚未確認可於圖表公開轉載，並非零交易。">上市買賣超：授權待確認</span>
                     <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
+                    <a href="https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html" target="_blank" rel="noreferrer">查官方外資持股</a>
                   </> : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
                     : currentSeries && result && engine.current
                       ? <Suspense fallback={<span>載入外資買賣超…</span>}>
@@ -1823,6 +1832,7 @@ export function App({
                       : <span>外資買賣超 · 等待日 K 線</span>}
                 </section>
               )}
+              {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
               {(loading || !state.ready) && (
                 <div className="chart-loading">

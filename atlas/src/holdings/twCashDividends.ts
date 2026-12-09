@@ -15,6 +15,8 @@ export type CashDividends = Record<string, z.infer<typeof stock>>;
 export const cashDividendsSchema = z.object({
   version: z.literal(1),
   generatedAt: z.string().refine(s => Number.isFinite(Date.parse(s))),
+  // Older or malformed metadata cannot establish a range, but still has usable stock rows.
+  window: z.object({ start: day, end: day }).refine(range => range.start <= range.end).optional().catch(undefined),
   stocks: z.record(z.string(), z.unknown()),
 }).transform(doc => {
   const stocks: CashDividends = {};
