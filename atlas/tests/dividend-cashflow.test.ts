@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { dividendCashflow, supplementaryPremium, taipeiDay } from '../src/holdings/dividendCashflow';
+import { cashDividendSnapshotWindow, dividendCashflow, supplementaryPremium, taipeiDay } from '../src/holdings/dividendCashflow';
 import type { Holding } from '../src/holdings/model';
 import { cashDividendsSchema, fetchCashDividends } from '../src/holdings/twCashDividends';
 
@@ -47,6 +47,11 @@ describe('Taiwan dividend cashflow', () => {
     expect(cashDividendsSchema.safeParse({ ...source, stocks: null }).success).toBe(false);
     expect(taipeiDay(Date.parse('2026-11-27T16:00:00Z'))).toBe(today);
   });
+  it('uses the snapshot Taipei date for the published window, including a UTC day boundary', () => {
+    expect(cashDividendSnapshotWindow('2026-12-08T15:59:59Z')).toEqual({ start: '2025/12/06', end: '2027/03/15' });
+    expect(cashDividendSnapshotWindow('2026-12-08T16:00:00Z')).toEqual({ start: '2025/12/07', end: '2027/03/16' });
+  });
+
   it('uses the independent snapshot URL and rejects stale envelopes', async () => {
     const now = Date.now();
     const doc = { version: 1, generatedAt: new Date(now).toISOString(), stocks: {} };
@@ -54,7 +59,7 @@ describe('Taiwan dividend cashflow', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ ...doc, generatedAt: new Date(now - 5 * 86400000).toISOString() }) });
     vi.stubGlobal('fetch', fetcher);
     try {
-      await expect(fetchCashDividends()).resolves.toEqual({});
+      await expect(fetchCashDividends()).resolves.toEqual(doc);
       expect(String(fetcher.mock.calls[0]?.[0])).toMatch(/\/tw-cash-dividends\.json$/);
       await expect(fetchCashDividends()).rejects.toThrow('Cash dividends unavailable');
     } finally {
