@@ -65,7 +65,7 @@ test('daily SMAs are the stock parameters: add survives reload, delete removes b
   const cloud = await cloudParameters(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D'); await loaded(page);
   // Nothing configured: the display-only default MA20 is drawn and nothing is written.
-  await expect(defaultChip(page)).toContainText('SMA 20');
+  await expect(defaultChip(page)).toContainText('EMA 20');
   await expect(chips(page)).toHaveCount(0);
   await addSma(page, 30); await closePanel(page);
   await expect(chips(page)).toHaveText(['SMA 30']);
@@ -91,6 +91,27 @@ test('daily SMAs are the stock parameters: add survives reload, delete removes b
   await page.reload(); await loaded(page);
   await expect(chips(page)).toHaveCount(0);
   await expect(defaultChip(page)).toHaveCount(0);
+});
+
+test('reset restores display-only EMA20 and erases the saved moving averages for just that stock', async ({ page }) => {
+  const cloud = await cloudParameters(page, [stock('AAPL', 1, [25], { '1W': [50], '1M': [10] }),
+    stock('MSFT', 2, [30])]);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D'); await loaded(page);
+  await expect(chips(page)).toHaveText(['SMA 25']);
+  await openPanel(page, 'indicators');
+  const panel = page.locator('.indicator-panel').first();
+  await panel.getByRole('button', { name: '重設為預設 EMA20', exact: true }).click();
+  await panel.getByRole('button', { name: '取消', exact: true }).click();
+  expect(cloud.writes).toHaveLength(0);
+  await panel.getByRole('button', { name: '重設為預設 EMA20', exact: true }).click();
+  await panel.getByRole('button', { name: '確認重設', exact: true }).click();
+  await expect.poll(() => cloud.stocks).toEqual([stock('AAPL', 1, [], { resetDaily: true }), stock('MSFT', 2, [30])]);
+  await closePanel(page);
+  await expect(defaultChip(page)).toContainText('EMA 20');
+  await page.reload(); await loaded(page);
+  await expect(defaultChip(page)).toContainText('EMA 20');
+  await expect(chips(page)).toHaveCount(0);
+  expect(cloud.writes).toHaveLength(1);
 });
 
 test('weekly SMAs are a separate parameter set and intraday charts stay independent', async ({ page }) => {
@@ -155,10 +176,10 @@ test('an existing chart that differs asks once; both choices are honoured and do
 test('a chart with nothing configured shows MA20; deleting it keeps the chart empty after reload without saving', async ({ page }) => {
   const cloud = await cloudParameters(page);
   await page.goto('./?page=chart&symbol=AMZN&tf=1M'); await loaded(page);
-  await expect(defaultChip(page)).toContainText('SMA 20');
+  await expect(defaultChip(page)).toContainText('EMA 20');
   await expect(defaultChip(page).locator('[data-indicator-value]')).toHaveText(/\d/);
   await openPanel(page, 'indicators');
-  await page.locator('.indicator-panel').first().getByRole('button', { name: '移除預設 SMA 20', exact: true }).click();
+  await page.locator('.indicator-panel').first().getByRole('button', { name: '移除預設 EMA 20', exact: true }).click();
   await closePanel(page);
   await expect(defaultChip(page)).toHaveCount(0);
   await page.reload(); await loaded(page);

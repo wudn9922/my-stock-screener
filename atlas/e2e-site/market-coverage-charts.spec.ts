@@ -76,7 +76,7 @@ test('screener chart review follows filters and search, returns to the same rows
   await first.scrollIntoViewIfNeeded();
   await expect(first.locator('.mini-chart')).toHaveAttribute('data-status', 'ready');
   await expect(first.locator('.stock-chart-date')).toContainText('近 6 個月');
-  await expect(first.locator('.stock-chart-date')).toContainText('SMA 20');
+  await expect(first.locator('.stock-chart-date')).toContainText('EMA 20');
   await expect(first.getByText('日 K · 成交量', { exact: true })).toBeVisible();
   const search = page.getByRole('searchbox', { name: '在群組內篩選' });
   await search.fill(expected[0]!);

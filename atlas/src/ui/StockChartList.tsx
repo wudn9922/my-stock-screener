@@ -36,7 +36,7 @@ function StockChartCard({ row, periods, openChart }: { row: StockChartRow; perio
       }} /> : <span className="mini-chart-empty">捲動至此處時載入圖表</span>}
     </div>
     <small className="stock-chart-date">近 6 個月 · {quote ? `日 K 至 ${formatDateTime(quote.date, false)} · 延遲行情` : '日 K · 成交量'}
-      {periods.length > 0 ? ` · SMA ${periods.join(' / ')}` : ` · SMA ${DEFAULT_MA_PERIOD}（預設）`}</small>
+      {periods.length > 0 ? ` · SMA ${periods.join(' / ')}` : ` · EMA ${DEFAULT_MA_PERIOD}（預設）`}</small>
   </article>;
 }
 

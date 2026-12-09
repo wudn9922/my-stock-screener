@@ -87,7 +87,7 @@ test('the administrator edits ^TWII SMAs on the chart: the Markets mini chart fo
   // Weekly is its own set; the daily set is sent unchanged.
   await timeframe(page, '1W');
   await expect(chips(page)).toHaveCount(0);
-  await expect(defaultChip(page)).toContainText('SMA 20');
+  await expect(defaultChip(page)).toContainText('EMA 20');
   await addSma(page, 10); await closePanel(page);
   await expect.poll(() => cloud.writes.length).toBe(2);
   expect(cloud.writes[1]).toMatchObject({ mas: [20, 60, 120], timeframeMas: { '1W': [10] } });
@@ -187,9 +187,9 @@ test('signed-out visitors see the shared index MAs read-only, and an unconfigure
   await closePanel(page);
   await page.goto('./?page=chart&symbol=%5ETWOII&tf=1D'); await loaded(page);
   await expect(chips(page)).toHaveCount(0);
-  await expect(defaultChip(page)).toContainText('SMA 20');
+  await expect(defaultChip(page)).toContainText('EMA 20');
   await openPanel(page, 'indicators');
-  await page.locator('.indicator-panel').first().getByRole('button', { name: '移除預設 SMA 20', exact: true }).click();
+  await page.locator('.indicator-panel').first().getByRole('button', { name: '移除預設 EMA 20', exact: true }).click();
   await expect(page.locator('.indicator-panel').first().getByRole('alert')).toHaveText('指數均線由管理員設定');
   await closePanel(page);
   await expect(defaultChip(page)).toBeVisible();

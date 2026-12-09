@@ -105,6 +105,24 @@ class WatchlistMonitorTests(unittest.TestCase):
         configs = self.store.get_monitor_configs()
         self.assertEqual([(row['group_id'], row['ma_list']) for row in configs], [('us_g1', [13, 34])])
 
+    def test_explicit_ma_reset_blocks_legacy_group_and_list_fallback_for_that_stock(self):
+        reset = {'id': 1, 'ticker': 'NVDA', 'line_user_id': 'U-test', 'group_id': 'us_g1',
+                 'ma1': 0, 'timeframe_mas': {'resetDaily': True}}
+        untouched = dict(reset, id=2, ticker='AAPL', timeframe_mas=None)
+        legacy_copy = dict(untouched, id=3, ticker='NVDA', group_id='ungrouped', ma1=42)
+        group = {'id': 'us_g1', 'name': '美股', 'ma1': 50}
+        self.store.get_groups = Mock(return_value=[group])
+        self.store.get_user_stocks = Mock(return_value=[reset, untouched, legacy_copy])
+        self.store.get_index_monitor_configs = Mock(return_value=[])
+        self.store._request.return_value = [self.row()]
+        configs = self.store.get_monitor_configs()
+        self.assertEqual([(r['ticker'], r['ma_list']) for r in configs],
+                         [('AAPL', [50]), ('AAPL', [20, 50])])
+        self.assertEqual(fixed_parameter_map([reset, legacy_copy], 'U-test'), {})
+        self.assertEqual(fixed_parameter_map([dict(reset, ma1=25)], 'U-test'), {'NVDA': [25]})
+        self.assertEqual(fixed_parameter_map([dict(legacy_copy, line_user_id='U-other'), reset],
+                                             'U-other'), {'NVDA': [42]})
+
     def test_last_fixed_ungrouped_parameters_win_in_both_input_orders_and_are_owner_scoped(self):
         original = {'id': 2, 'ticker': '2330', 'line_user_id': 'U-test', 'group_id': 'tw_g1', 'ma1': 29, 'ma2': 34, 'ma3': 73}
         duplicate = dict(original, id=1, ticker='2330.TW', group_id='ungrouped', ma1=20, ma2=50, ma3=200)
