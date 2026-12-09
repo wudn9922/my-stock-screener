@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { collectMaReturnEvents, formatMaReturnDistance, maReturnExcursions } from '../src/chart/MaReturnExcursions';
+import { collectMaReturnEvents, formatMaReturnDistance, maReturnExcursions, visibleReturnDistance, wickReturn } from '../src/chart/MaReturnExcursions';
 import { maReturnGaps } from '../src/chart/MaReturnCoverage';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { closedBars } from '../src/market-data/MarketTiming';
@@ -102,4 +102,40 @@ it('an unfinished K bar cannot be the return confirmation', () => {
   expect(maReturnExcursions(beforeClose, constant)).toEqual([]);
   const afterClose = closedBars({ bars, market }, '1D', ts('2026-11-25T22:00:00Z'));
   expect(maReturnExcursions(afterClose, constant)).toHaveLength(1);
+});
+
+it('every consecutive closed wick piercing has its own signed high/low distance, without waiting another candle', () => {
+  const indicator: IndicatorInstance = { id: 'ma', symbol: 'AAPL', type: 'EMA', period: 20, source: 'close',
+    visible: true, locked: false, lineWidth: 2, color: '#ff9900', scope: { timeframe: '1D' } };
+  const bars = [
+    { time: 1, open: 99, close: 99.5, high: 100.63, low: 98 },
+    { time: 2, open: 98, close: 99, high: 100.16, low: 97 },
+    { time: 3, open: 101, close: 100.5, high: 102, low: 99.28 },
+    { time: 4, open: 102, close: 101, high: 103, low: 98.79 },
+    { time: 5, open: 100.2, close: 99.7, high: 102, low: 99 }, // body crossing, not a wick-only return
+    { time: 6, open: 99.5, close: 99.5, high: 100, low: 99 }, // touch only
+    { time: 7, open: 99, close: 99, high: 101, low: 99.5 }, // malformed candle
+  ];
+  const events = collectMaReturnEvents(bars, [indicator], 'AAPL', '1D', () => 100);
+  const wick = events.filter(e => e.kind === 'wick');
+  expect(wick.map(e => [e.peakTime, e.returnTime, formatMaReturnDistance(e.distance)]))
+    .toEqual([[1, 1, '+0.63%'], [2, 2, '+0.16%'], [3, 3, '-0.72%'], [4, 4, '-1.21%']]);
+  expect(events.filter(e => e.kind === 'close')).toEqual(expect.arrayContaining([
+    expect.objectContaining({ startTime: 3, peakTime: 4, returnTime: 5 })
+  ]));
+  expect(collectMaReturnEvents(bars, [indicator], 'AAPL', '1D', () => null)).toEqual([]);
+});
+
+it('hides a 0.5% wick and shows an exact 1% wick by default; explicit zero shows both', () => {
+  const wicks = [100.5, 101].map(high => wickReturn({ time: 1, open: 99, close: 99.5, low: 98, high }, 100)!.distance);
+  expect(wicks).toEqual([0.5, 1]);
+  expect(wicks.filter(d => visibleReturnDistance(d))).toEqual([1]);
+  expect(wicks.filter(d => visibleReturnDistance(d, 0))).toEqual([0.5, 1]);
+});
+
+it('compares unrounded absolute amplitude including its boundary', () => {
+  expect(visibleReturnDistance(0.001, 0)).toBe(true);
+  expect(visibleReturnDistance(-(100.16 - 100), 0.16)).toBe(true);
+  expect(visibleReturnDistance(-0.159999, 0.16)).toBe(false);
+  expect(visibleReturnDistance(0.161, 0.16)).toBe(true);
 });

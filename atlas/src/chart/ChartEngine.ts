@@ -27,7 +27,8 @@ import { DrawingStateMachine } from '../drawing/DrawingStateMachine';
 import { DrawingPrimitive } from '../drawing/DrawingPrimitive';
 import { DrawingController } from '../drawing/DrawingController';
 import { IndicatorEngine } from '../indicators/IndicatorEngine';
-import { collectMaReturnEvents, formatMaReturnDistance } from './MaReturnExcursions';
+import { DEFAULT_MA_RETURN_MIN_PERCENT, collectMaReturnEvents, formatMaReturnDistance, visibleReturnDistance } from './MaReturnExcursions';
+import { MaReturnMarks, type ReturnMark } from './MaReturnMarks';
 import { maReturnGaps } from './MaReturnCoverage';
 import { closedBars } from '../market-data/MarketTiming';
 import { marketCalendar } from '../market-data/MarketCalendar';
@@ -69,7 +70,9 @@ export class ChartEngine {
   private eventMarkers: SeriesMarker<Time>[] = [];
   private corporateActions: readonly ChartAction[] = [];
   private corporateRail?: CorporateEventRail;
-  private maReturnMarkers: SeriesMarker<Time>[] = [];
+  private maReturnMarks = new MaReturnMarks();
+  private maReturnMin = DEFAULT_MA_RETURN_MIN_PERCENT;
+  private maReturnTotal = 0;
   private maReturnReadout: HTMLElement | null = null;
   private maReturnResult: BarResult | null = null;
   private maReturnDetails = new Map<number, string[]>();
@@ -154,6 +157,7 @@ export class ChartEngine {
       priceLineColor: '#6b7587',
     });
     this.markers = createSeriesMarkers(this.candles, [], { autoScale: false });
+    this.candles.attachPrimitive(this.maReturnMarks);
     this.volume = this.chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
       priceScaleId: 'volume',
@@ -540,7 +544,8 @@ export class ChartEngine {
     const previous = this.maReturnReadout;
     if (previous) this.chart.unsubscribeClick(this.maReturnClick);
     this.maReturnReadout = readout;
-    this.maReturnMarkers = [];
+    this.maReturnMarks.set([]);
+    this.maReturnTotal = 0;
     this.maReturnDetails.clear();
     this.maReturnSignature = '';
     this.maReturnSelectedTime = null;
@@ -550,8 +555,12 @@ export class ChartEngine {
       this.renderMaReturnReadout();
     } else if (previous) {
       previous.textContent = '';
-      this.refreshMarkers();
     }
+  }
+  setMaReturnMin(percent: number) {
+    if (!Number.isFinite(percent) || percent < 0 || percent === this.maReturnMin) return;
+    this.maReturnMin = percent;
+    this.refreshMaReturnCoverage();
   }
   refreshMaReturnCoverage() {
     if (!this.maReturnReadout) return;
@@ -560,7 +569,8 @@ export class ChartEngine {
   }
   private clearMaReturnData() {
     this.maReturnResult = null;
-    this.maReturnMarkers = [];
+    this.maReturnMarks.set([]);
+    this.maReturnTotal = 0;
     this.maReturnDetails.clear();
     this.maReturnSelectedTime = null;
     this.maReturnSignature = '';
@@ -589,23 +599,25 @@ export class ChartEngine {
     });
     const formatTime = (time: number) => date.format(new Date(time * 1000));
     this.maReturnDetails.clear();
-    this.maReturnMarkers = events.map((event): SeriesMarker<Time> => {
+    this.maReturnTotal = events.length;
+    const marks: ReturnMark[] = [];
+    for (const event of events) {
+      if (!visibleReturnDistance(event.distance, this.maReturnMin)) continue;
+      const index = this.barIndices.get(event.peakTime);
+      if (index === undefined) continue;
+      const bar = this.bars[index];
       const distance = formatMaReturnDistance(event.distance);
       const details = this.maReturnDetails.get(event.peakTime) ?? [];
-      details.push(`${event.label} ${formatTime(event.peakTime)} ${distance}（穿越 ${formatTime(event.startTime)}，收回 ${formatTime(event.returnTime)}）`);
+      const basis = event.kind === 'wick' ? '影線越線、當根收回' :
+        `收盤穿越 ${formatTime(event.startTime)}，收回 ${formatTime(event.returnTime)}`;
+      details.push(`${event.label} ${formatTime(event.peakTime)} ${distance}（${basis}）`);
       this.maReturnDetails.set(event.peakTime, details);
-      return {
-        time: event.peakTime as UTCTimestamp,
-        position: event.distance > 0 ? 'aboveBar' : 'belowBar',
-        shape: 'circle',
-        color: event.color,
-        text: distance,
-        id: `ma-return-${event.indicatorId}-${event.startTime}`,
-      };
-    });
+      marks.push({ time: event.peakTime, price: event.distance > 0 ? bar.high : bar.low,
+        color: event.color, text: distance, distance: event.distance });
+    }
+    this.maReturnMarks.set(marks);
     if (this.maReturnSelectedTime !== null && !this.maReturnDetails.has(this.maReturnSelectedTime)) this.maReturnSelectedTime = null;
     this.maReturnSignature = signature;
-    this.refreshMarkers();
     this.renderMaReturnReadout();
   }
   private maReturnClick = (param: MouseEventParams) => {
@@ -616,16 +628,17 @@ export class ChartEngine {
   private renderMaReturnReadout() {
     const element = this.maReturnReadout;
     if (!element) return;
-    const count = this.maReturnMarkers.length;
+    const count = this.maReturnTotal;
+    const filter = this.maReturnMin > 0 ? ` · 幅度 ≥ ${this.maReturnMin}%：顯示 ${this.maReturnMarks.count} 筆` : '';
     const details = this.maReturnSelectedTime === null ? undefined : this.maReturnDetails.get(this.maReturnSelectedTime);
     const message = !this.maReturnResult ? '等待 K 線資料…' :
-      `已完成 ${count} 次穿越後收回${details ? ' · ' + details.join('；') :
-        count ? ' · 滑鼠移至或觸碰標記查看' : ' · 尚無符合區段，請確認本週期有啟用均線。'}`;
+      `已完成 ${count} 次穿越後收回${filter}${details ? ' · ' + details.join('；') :
+        this.maReturnMarks.count ? ' · 滑鼠移至或觸碰標記查看' : count ? ' · 均低於顯示門檻' : ' · 尚無符合區段。只分析本週期自行設定且顯示的均線；預設 EMA20 僅供顯示。'}`;
     if (element.textContent !== message) element.textContent = message;
   }
   private refreshMarkers() {
     this.markers.setMarkers(
-      [...this.eventMarkers, ...this.researchMarkers, ...this.maReturnMarkers].sort(
+      [...this.eventMarkers, ...this.researchMarkers].sort(
         (a, b) => Number(a.time) - Number(b.time),
       ),
     );
@@ -884,6 +897,7 @@ export class ChartEngine {
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().unsubscribeSizeChange(this.scaleSizeChanged);
     this.chart.unsubscribeCrosshairMove(this.crosshair);
+    this.candles.detachPrimitive(this.maReturnMarks);
     this.chart.remove();
   }
 }
