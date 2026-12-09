@@ -20,7 +20,11 @@ const moveSchema = z.object({
   : row.gapPct !== null && row.dayPct !== null && row.first !== null && row.last !== null && row.first <= row.last);
 export const upcomingEventsSchema = z.object({
   version: z.literal(1), generatedAt: z.string().refine(s => Number.isFinite(Date.parse(s))),
-  coverage: z.object({ earnings: nonnegative, alerts: nonnegative, dividends: nonnegative, cashDividends: nonnegative }),
+  coverage: z.object({
+    earnings: nonnegative, alerts: nonnegative, dividends: nonnegative, cashDividends: nonnegative,
+    retainedAlertHistories: nonnegative.int().optional(),
+  }),
+  retainedAlertHistoryThrough: day.optional(),
   events: z.array(eventSchema), moves: z.record(z.string(), moveSchema),
 });
 export type UpcomingEvents = z.infer<typeof upcomingEventsSchema>;

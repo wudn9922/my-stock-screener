@@ -1,7 +1,10 @@
 """Offline entry-point contract: accepted Yahoo packet → rolling cache → immutable transport → archive."""
 
+from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime, time
+import json
+import os
 from unittest.mock import Mock, patch
 
 from tests.test_kline_archive import _ArchiveCase, NOW, bu, ka
@@ -99,6 +102,97 @@ class USSourceRevisionIntegration(_ArchiveCase):
         ka.verify(self.archive, self.base)
         self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["added"], 0)
         self.assertEqual(ka.json_read(self.archive / ka.LOG, {})["events"], [event])
+
+    def test_adjustment_summary_counts_proof_after_write_and_plan_skip_reasons(self):
+        job = self.job
+        job.entry("COOL").update(archiveAdjustmentBlocked=True, retryAfter="2026-10-25")
+        job.entry("OUT").update(archiveAdjustmentBlocked=True, retryAfter=job.today)
+        job.entry("2330.TW").update(archiveAdjustmentBlocked=True)
+        job.listing["US"]["COOL"] = {}
+        queue = job.plan()
+        self.assertEqual(queue, [(self.symbol, "full", "adjusted")])
+        with patch.object(job.net, "chart", return_value=self.payload_data):
+            job.execute(queue)
+        self.assertEqual(job.adjustment_telemetry.summary(), {
+            "blockedAtStart": 3, "dueByToday": 2, "queued": 1, "dueNotQueued": 1,
+            "refetched": 1, "proofsWritten": 1, "revalidatedWithoutMinorProof": 0, "heldByReason": {}, "notReachedTimeBudget": 0,
+            "notReachedRateLimit": 0, "notReachedOther": 0})
+        plan = ka.stage_cache(self.cache, self.archive, self.payload, NOW)
+        self.assertEqual(plan["skippedByReason"], {"Pending verified daily adjustment source": 3})
+        self.assertEqual(ka.json_read(self.payload / "operations.json", {})["skippedByReason"],
+                         plan["skippedByReason"])
+        self.assertEqual([r["symbol"] for r in plan["symbols"]], [self.symbol])
+
+    def test_identical_ohlcv_clears_hold_without_minor_proof_and_reports_success(self):
+        job = self.job
+        quote = self.q["indicators"]["quote"][0]
+        quote["close"][0], quote["volume"][0] = 0.9401, 100  # now matches every archived OHLCV row
+        queue = job.plan()
+        with patch.object(job.net, "chart", return_value=self.payload_data):
+            job.execute(queue)
+        entry = bu.uc.load_state(str(self.cache))["symbols"][self.symbol]
+        self.assertFalse(entry.get("archiveAdjustmentBlocked"))
+        self.assertEqual(entry["archiveAdjustmentChecked"], job.today)
+        self.assertNotIn(rev.STATE_KEY, entry)
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+        counts = job.adjustment_telemetry.summary()
+        self.assertEqual((counts["refetched"], counts["revalidatedWithoutMinorProof"],
+                          counts["proofsWritten"], counts["heldByReason"]), (1, 1, 0, {}))
+
+    def test_adjustment_summary_does_not_count_unreached_as_429_attempts(self):
+        job = self.job
+        job.listing["US"]["ZZZ"] = {}
+        job.entry("ZZZ").update(archiveAdjustmentBlocked=True)
+        queue = job.plan()
+        with patch.object(job, "fetch_chart", side_effect=bu.RateLimited(429, self.symbol)) as fetch:
+            job.execute(queue)
+        self.assertEqual(fetch.call_count, 1)
+        summary = job.adjustment_telemetry.summary()
+        self.assertEqual((summary["queued"], summary["refetched"], summary["notReachedRateLimit"],
+                          summary["proofsWritten"], summary["heldByReason"]),
+                         (2, 1, 1, 0, {"rate-limit": 1}))
+
+    def test_build_summary_on_connection_429_reports_unreached_without_false_attempt(self):
+        self.job.save()
+        self.job.args.report_dir = str(self.root / "report")
+        self.job.net.connect_yahoo.side_effect = bu.RateLimited(429, "getcrumb")
+        step_summary = self.root / "step-summary.md"
+        messages = []
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(step_summary)}))
+            stack.enter_context(patch.object(bu.Run, "load_lists", lambda job: job.listing.update(self.job.listing)))
+            for name in ("load_benchmarks", "load_quote_snapshots"):
+                stack.enter_context(patch.object(bu.Run, name))
+            bu.run(self.job.args, net=self.job.net, now=NOW, sleep=lambda _: None, log=messages.append)
+        [line] = [m for m in messages if m.startswith("US archive adjustment (pre-run blocked cohort): ")]
+        self.assertIn(line, step_summary.read_text())
+        counts = json.loads(line.split(": ", 1)[1])
+        self.assertEqual((counts["queued"], counts["refetched"], counts["notReachedRateLimit"]), (1, 0, 1))
+        self.job.net.chart.assert_not_called()
+
+    def test_adjustment_summary_timeout_before_first_request(self):
+        job = self.job
+        queue = job.plan()
+        with patch.object(job, "time_left", return_value=0), patch.object(job, "fetch_chart") as fetch:
+            job.execute(queue)
+        fetch.assert_not_called()
+        summary = job.adjustment_telemetry.summary()
+        self.assertEqual((summary["refetched"], summary["notReachedTimeBudget"],
+                          summary["notReachedRateLimit"], summary["heldByReason"]), (0, 1, 0, {}))
+
+    def test_adjustment_summary_reports_specific_policy_hold(self):
+        job = self.job
+        queue = job.plan()
+        self.q["indicators"]["quote"][0]["open"][0] = 0.94
+        # A source high that exceeds the allowed OHL difference stays blocked.
+        self.q["indicators"]["quote"][0]["high"][0] = 0.98
+        with patch.object(job.net, "chart", return_value=self.payload_data):
+            job.execute(queue)
+        summary = job.adjustment_telemetry.summary()
+        self.assertEqual(summary["heldByReason"], {"us-source-revision:ohl-outside-tolerance": 1})
+        self.assertEqual(summary["revalidatedWithoutMinorProof"], 0)
+        self.assertEqual(summary["proofsWritten"], 0)
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
 
     def test_apply_rejects_concurrent_prefix_change(self):
         self.stage()
