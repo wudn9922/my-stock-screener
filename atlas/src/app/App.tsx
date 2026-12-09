@@ -1812,11 +1812,10 @@ export function App({
                   data-testid="ma-return-readout" role="region" aria-label="均線穿越後收回距離明細"
                   tabIndex={0} aria-live="off" />
               )}
-              <div className="chart-host" ref={hostRef} data-testid="chart" />
               {active && foreignFlowSupported && foreignFlowEnabled && (
                 <section aria-label="外資買賣超" className="foreign-flow">
                   {symbol.endsWith('.TW') ? <>
-                    <span>上市買賣超尚未確認可於圖表公開轉載，並非零交易。</span>
+                    <span title="上市買賣超尚未確認可於圖表公開轉載，並非零交易。">上市買賣超：授權待確認</span>
                     <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
                     <a href="https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html" target="_blank" rel="noreferrer">查官方外資持股</a>
                   </> : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
@@ -1828,6 +1827,8 @@ export function App({
                       : <span>外資買賣超 · 等待日 K 線</span>}
                 </section>
               )}
+              {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
+              <div className="chart-host" ref={hostRef} data-testid="chart" />
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />

@@ -80,6 +80,13 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(flow).toContainText('75 日');
   const readout = flow.locator('.foreign-flow-value');
+  if (isMobile && await page.locator('.site-tabbar').isVisible()) {
+    // The legend must not sit between the plot and the docked timeframe toolbar.
+    await expect.poll(() => page.evaluate(() => Math.abs(
+      document.querySelector('.chart-host')!.getBoundingClientRect().bottom -
+      document.querySelector('.chart-toolbar')!.getBoundingClientRect().top,
+    ))).toBeLessThanOrEqual(2);
+  }
   if (test.info().project.name === 'mobile-chromium') {
     await test.info().attach('390px 外資日線副圖', { body: await page.screenshot(), contentType: 'image/png' });
   }
