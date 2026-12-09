@@ -25,11 +25,13 @@ export const cashDividendsSchema = z.object({
   }
   return { ...doc, stocks };
 });
-export async function fetchCashDividends(signal?: AbortSignal): Promise<CashDividends> {
+export type CashDividendSnapshot = z.infer<typeof cashDividendsSchema>;
+
+export async function fetchCashDividends(signal?: AbortSignal): Promise<CashDividendSnapshot> {
   const response = await fetch(new URL('tw-cash-dividends.json', reportUrl()), { signal, cache: 'no-cache' });
   if (!response.ok) throw new Error('Cash dividends unavailable');
   const data = cashDividendsSchema.parse(await response.json());
   const age = Date.now() - Date.parse(data.generatedAt);
   if (age < -300000 || age > 4 * 86400000) throw new Error('Cash dividends unavailable');
-  return data.stocks;
+  return data;
 }
