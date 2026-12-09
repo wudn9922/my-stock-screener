@@ -365,6 +365,29 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems):
 # =========================================================================
 # 主流程
 # =========================================================================
+class AdjustmentTelemetry:
+    """One-run observation of the US equities blocked before planning. Never used as a gate."""
+    def __init__(self, entries, today):
+        self.blocked = {s for s, e in entries.items() if e.get("archiveAdjustmentBlocked")
+                        and src.US_SYMBOL.fullmatch(s)}
+        self.due = {s for s in self.blocked if uc.can_retry(entries[s], today)}
+        self.queued = set()
+        self.fetched = set()
+        self.proofs = set()
+        self.holds = {}
+        self.stop = None
+
+    def summary(self):
+        waiting = self.queued - self.fetched
+        return {"blockedAtStart": len(self.blocked), "dueByToday": len(self.due),
+                "queued": len(self.queued), "dueNotQueued": len(self.due - self.queued),
+                "refetched": len(self.fetched), "proofsWritten": len(self.proofs),
+                "heldByReason": dict(sorted(Counter(self.holds.values()).items())),
+                "notReachedTimeBudget": len(waiting) if self.stop == "time-budget" else 0,
+                "notReachedRateLimit": len(waiting) if self.stop == "rate-limit" else 0,
+                "notReachedOther": len(waiting) if self.stop not in ("time-budget", "rate-limit") else 0}
+
+
 class Run:
     def __init__(self, args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=print):
         self.args = args
@@ -399,7 +422,9 @@ class Run:
         self.pending = {}
         self.stats = Counter()
         self.yahoo_ready = False
+        self.yahoo_connect_stop = None
         self.chart_stopped = None
+        self.adjustment_telemetry = AdjustmentTelemetry({}, self.today)
         self.agreement = []
         self.closures = {}
 
@@ -622,6 +647,7 @@ class Run:
                 self.yahoo_ready = True
                 return True
             except Exception as exc:  # noqa: BLE001
+                self.yahoo_connect_stop = "rate-limit" if isinstance(exc, RateLimited) else "source-unavailable"
                 self.log(f"⚠️ Yahoo 連線失敗（{number + 1}）：{type(exc).__name__}: {exc}")
 
             if self.time_left() < 300:
@@ -728,6 +754,8 @@ class Run:
     # ---- 4. 套用當日行情、排出逐檔請求
     def plan(self):
         tasks = {"adjusted": [], "quality": [], "recent": [], "full": [], "verify": []}
+        if "US" in self.markets and getattr(self.args, "archive_dir", None):
+            self.adjustment_telemetry = AdjustmentTelemetry(self.state["symbols"], self.today)
         suspect_us = set()
         orphan_candidates = {p.stem for p in (Path(self.cache_dir) / us_revision.PROOF_DIR).glob("*.json")}
         if "US" in self.markets:
@@ -881,6 +909,8 @@ class Run:
             f"🧮 逐檔請求：調整 {len(tasks['adjusted'])}、指標異常查證 {len(tasks['quality'])}、補近期 {len(tasks['recent'])}、"
             f"建完整歷史 {len(tasks['full'])}、輪流驗證 {len(tasks['verify'])}"
         )
+        metrics = self.adjustment_telemetry
+        metrics.queued = metrics.due.intersection(s for s, _, _ in queue)
         self.save()
         return queue
 
@@ -1088,10 +1118,12 @@ class Run:
     def execute(self, queue):
         errors_in_row = 0
         done = 0
+        metrics = self.adjustment_telemetry
         failed_minor = set()  # a rejected candidate cannot take another lane in this batch
 
         for index, (symbol, kind, reason) in enumerate(queue):
             if self.time_left() <= 0:
+                metrics.stop = "time-budget"
                 self.chart_stopped = f"時間預算用完，尚餘 {len(queue) - index} 檔下次繼續"
                 break
 
@@ -1107,14 +1139,22 @@ class Run:
             if pending_minor:
                 kind = "full"  # a pending proof cannot take an ordinary incremental write
 
+            tracked = symbol in metrics.queued
+            if tracked:
+                metrics.fetched.add(symbol)
             try:
                 frame = self.fetch_chart(symbol, FULL_RANGE if kind == "full" else RECENT_RANGE)
                 errors_in_row = 0
             except RateLimited:
+                metrics.stop = "rate-limit"
+                if tracked:
+                    metrics.holds[symbol] = "rate-limit"
                 self.chart_stopped = f"Yahoo 持續限流（HTTP 429），尚餘 {len(queue) - index} 檔下次繼續"
                 break
             except Exception as exc:  # noqa: BLE001 - one bad symbol never stops the run
                 errors_in_row += 1
+                if tracked:
+                    metrics.holds[symbol] = "fetch-error"
                 uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
                 self.stats["chart.failed"] += 1
 
@@ -1128,6 +1168,8 @@ class Run:
             self.sleep(REQUEST_DELAY)
 
             if frame.empty:
+                if tracked:
+                    metrics.holds[symbol] = "empty-response"
                 uc.record_failure(self.state, symbol, self.today, "Yahoo 沒有日 K")
                 self.stats["chart.empty"] += 1
                 continue
@@ -1140,6 +1182,7 @@ class Run:
                 except Exception as exc:  # noqa: BLE001
                     uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
                     if isinstance(exc, RateLimited):
+                        metrics.stop = "rate-limit"
                         self.chart_stopped = "Yahoo 持續限流（HTTP 429）"
                         break
                     continue
@@ -1158,6 +1201,7 @@ class Run:
                     except Exception as exc:  # noqa: BLE001
                         uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
                         if isinstance(exc, RateLimited):
+                            metrics.stop = "rate-limit"
                             self.chart_stopped = "Yahoo 持續限流（HTTP 429）"
                             break
                         continue
@@ -1206,8 +1250,17 @@ class Run:
                         exc.reason if isinstance(exc, AdjustmentHold) else
                         "history-unavailable" if isinstance(exc, RateLimited) else "verification-required"
                     )
+                    if tracked:
+                        reason_code = self.entry(symbol)["archiveAdjustmentBlockReason"]
+                        detail = str(exc.__cause__ or "")
+                        if reason_code == "us-source-revision" and detail and all(
+                            ch in "abcdefghijklmnopqrstuvwxyz-" for ch in detail
+                        ):
+                            reason_code += ":" + detail
+                        metrics.holds[symbol] = reason_code
                     self.warnings.append(f"{symbol} 永久封存調整延後：{exc}")
                     if isinstance(exc, RateLimited):
+                        metrics.stop = "rate-limit"
                         self.chart_stopped = "Yahoo 持續限流（永久封存歷史調整），停止逐檔請求"
                         break
                     continue
@@ -1227,6 +1280,8 @@ class Run:
                 archive.json_write(us_revision.proof_path(self.cache_dir, symbol), archive_adjustment)
                 self.entry(symbol)[us_revision.STATE_KEY] = us_revision.object_id(archive_adjustment)
                 self.entry(symbol)[us_revision.MARK] = True  # only after persisting the proof
+                if tracked:
+                    metrics.proofs.add(symbol)
             elif archive_adjustment:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
             if repairing:
@@ -1546,6 +1601,7 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
         if job.yahoo_ready:
             job.execute(queue)
         else:
+            job.adjustment_telemetry.stop = job.yahoo_connect_stop
             job.save()
 
         job.prune()
@@ -1576,6 +1632,13 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
         if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(summary_path, "a", encoding="utf-8") as stream:
                 stream.write(block_age.markdown(ages))
+        if "US" in job.markets:
+            line = "US archive adjustment (pre-run blocked cohort): " + json.dumps(
+                job.adjustment_telemetry.summary(), sort_keys=True)
+            log(line)
+            if summary_path:
+                with open(summary_path, "a", encoding="utf-8") as stream:
+                    stream.write("\n" + line + "\n")
 
     if ages:
         write_markets(args.report_dir, built, job.today, ages=ages)
