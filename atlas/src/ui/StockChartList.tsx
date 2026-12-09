@@ -40,12 +40,12 @@ function StockChartCard({ row, periods, openChart }: { row: StockChartRow; perio
   </article>;
 }
 
-/** Read-only chart review: use saved stock settings before the selected group's defaults. */
+/** Read-only chart review: use saved stock settings (including a reset) before report or group settings. */
 export function StockChartList({ rows, parameters, groupPeriods = [], openChart }: {
   rows: readonly StockChartRow[]; parameters: readonly ParameterStock[]; groupPeriods?: readonly number[];
   openChart: (options: OpenChartOptions) => void;
 }) {
-  const configured = stockParameterMap(parameters);
+  const configured = stockParameterMap(parameters, { includeReset: true });
   const [limit, setLimit] = useState(20);
   const more = useRef<HTMLButtonElement>(null);
   useEffect(() => {
