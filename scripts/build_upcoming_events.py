@@ -185,7 +185,15 @@ def build(root, archive, now=None):
     fed = load(root / "config/fomc-decisions.json")
     require(fed["version"] == 1 and iso(fed["validThrough"]) >= end["US"], LABEL, "FOMC calendar needs review")
     for stamp in fed["dates"]:
-        rows.append(event(None, "US", "fomc", stamp, "預定利率決議（美東，日程可能調整）", fed["source"]))
+        info = fed.get("timedDecisions", {}).get(stamp)
+        if info is None:
+            rows.append(event(None, "US", "fomc", stamp, "預定利率決議（美東，日程可能調整）", fed["source"]))
+        else:
+            instant = aware(info["startsAt"])
+            require(instant.astimezone(ZoneInfo("America/New_York")).date().isoformat() == stamp
+                    and info["source"].startswith("https://www.federalreserve.gov/"), LABEL, "invalid FOMC timing evidence")
+            rows.append(event(None, "US", "fomc", stamp, "預定利率決議（日程可能調整）", info["source"],
+                              startsAt=instant.isoformat()))
     # Keep a slightly wider public window so client local dates and delayed deployments remain usable.
     result = {tuple(row[k] for k in ("symbol", "market", "kind", "date", "detail")): row
               for row in rows if (date.fromisoformat(today[row["market"]]) - timedelta(days=1)).isoformat()
