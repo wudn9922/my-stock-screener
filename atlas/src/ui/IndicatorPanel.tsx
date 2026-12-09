@@ -13,12 +13,12 @@ import {
   type PriceSource,
 } from '../indicators/IndicatorRegistry';
 import type { Timeframe } from '../market-data/MarketDataProvider';
-import { useStockMaSyncState } from '../app/useStockMaSync';
+import { stockMaSync, useStockMaSyncState } from '../app/useStockMaSync';
 import { canAddParameterSma, isForeignLockedSma, parameterChartPeriods } from '../app/stockMaSync';
 import {
   INDEX_DAILY_REQUIRED_MESSAGE, INDEX_READ_ONLY_MESSAGE, MA_PARAMETER_LABEL, MAX_PARAMETER_PERIOD, parameterLimitMessage, parameterRangeMessage,
 } from '../cloud/stockTimeframeParameters';
-import { DEFAULT_MA_PERIOD, showsDefaultMovingAverage } from '../app/defaultMovingAverage';
+import { DEFAULT_MA_PERIOD, DEFAULT_MA_TYPE, showsDefaultMovingAverage } from '../app/defaultMovingAverage';
 import { useIndexMaReadOnly } from '../app/useIndexMaSync';
 
 export function IndicatorPanel({
@@ -41,6 +41,8 @@ export function IndicatorPanel({
   const [indicatorType, setIndicatorType] = useState<IndicatorType>('SMA');
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [confirmReset, setConfirmReset] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
   const symbolState = store.symbol(symbol);
   const indicatorHome = symbolState.preferences.ownershipMigration?.indicatorHome;
   const isVolume = indicatorType === 'Volume';
@@ -50,6 +52,24 @@ export function IndicatorPanel({
   // Index MAs are set by the administrator: everyone else cannot add, remove or re-period an SMA here.
   const indexReadOnly = useIndexMaReadOnly(symbol, timeframe) && store.getSnapshot().app.provider !== 'demo';
   const showsDefault = showsDefaultMovingAverage(symbolState, timeframe);
+  const canReset = !symbol.startsWith('^') && !worldAssetFor(symbol) && !indexReadOnly
+    && stockMaSync.info(symbol, '1D')?.kind === 'stock'
+    && (symbolState.indicators.some(i => i.type !== 'Volume')
+      || (['1D', '1W', '1M'] as const).some(tf => (stockMaSync.parameters(symbol, tf)?.length ?? 0) > 0)
+      || !!symbolState.preferences.maEmpty?.length);
+  const reset = async () => {
+    setError('');
+    setResetting(true);
+    try {
+      await stockMaSync.resetStock(symbol);
+      setConfirmReset(null);
+      setEditing(null);
+    } catch (caught) {
+      setError(reportError('ui', caught));
+    } finally {
+      setResetting(false);
+    }
+  };
   const removeSma = (indicator: IndicatorInstance) => {
     setError('');
     if (indicator.type === 'SMA' && indexReadOnly) { setError(INDEX_READ_ONLY_MESSAGE); return; }
@@ -220,15 +240,24 @@ export function IndicatorPanel({
           </p>
         </div>
       )}
+      {canReset && (
+        confirmReset === symbol ? (
+          <div className="ma-reset-confirm" role="group" aria-label="確認重設個股均線">
+            <p className="muted small">清除 {symbol} 各週期的均線，恢復預設 EMA20 並停止均線提醒。畫線和清單不變。</p>
+            <button type="button" className="primary-button" disabled={resetting} onClick={() => void reset()}>確認重設</button>
+            <button type="button" className="ghost-button" disabled={resetting} onClick={() => setConfirmReset(null)}>取消</button>
+          </div>
+        ) : <button type="button" className="ghost-button" onClick={() => setConfirmReset(symbol)}>重設為預設 EMA20</button>
+      )}
       {showsDefault && (
         <div className="ma-card default-ma-card" data-testid="default-ma">
           <div className="ma-card-title">
             <span className="color-dot" style={{ background: indicatorColors[0] }} />
-            <b>SMA {DEFAULT_MA_PERIOD}</b>
+            <b>{DEFAULT_MA_TYPE} {DEFAULT_MA_PERIOD}</b>
             <span className="muted small">預設顯示，未儲存</span>
           </div>
           <div className="ma-actions">
-            <IconButton label={`移除預設 SMA ${DEFAULT_MA_PERIOD}`}
+            <IconButton label={`移除預設 ${DEFAULT_MA_TYPE} ${DEFAULT_MA_PERIOD}`}
               onClick={() => {
                 setError('');
                 if (indexReadOnly) { setError(INDEX_READ_ONLY_MESSAGE); return; }

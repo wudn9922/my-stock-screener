@@ -154,7 +154,7 @@ function parseTicker(value: unknown) {
 }
 
 const PARAMETER_TIMEFRAMES = ["1D", "1W", "1M"];
-type TimeframeMas = { "1W"?: number[]; "1M"?: number[]; empty?: string[] };
+type TimeframeMas = { "1W"?: number[]; "1M"?: number[]; empty?: string[]; resetDaily?: true };
 
 /**
  * stocks.timeframe_mas：週／月均線與「刻意清空」的週期（不再顯示預設 MA20）。
@@ -165,7 +165,7 @@ function parseTimeframeMas(value: unknown): TimeframeMas | null | undefined {
   if (value === null) return null;
   if (typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "週／月均線格式不正確");
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).some((key) => key !== "1W" && key !== "1M" && key !== "empty")) {
+  if (Object.keys(record).some((key) => key !== "1W" && key !== "1M" && key !== "empty" && key !== "resetDaily")) {
     throw new HttpError(400, "週／月均線格式不正確");
   }
   const result: TimeframeMas = {};
@@ -179,6 +179,8 @@ function parseTimeframeMas(value: unknown): TimeframeMas | null | undefined {
     }
     if (numbers.length) result[timeframe] = numbers;
   }
+  if (record.resetDaily !== undefined && record.resetDaily !== true) throw new HttpError(400, "均線重設格式不正確");
+  if (record.resetDaily === true) result.resetDaily = true;
   if (record.empty !== undefined) {
     const empty = record.empty;
     if (!Array.isArray(empty) || new Set(empty).size !== empty.length || empty.some((entry) => typeof entry !== "string" || !PARAMETER_TIMEFRAMES.includes(entry))) {
@@ -701,6 +703,13 @@ Deno.serve(async (request: Request) => {
       const groupId = String(body.groupId ?? "").trim();
       const timeframeMas = parseTimeframeMas(body.timeframeMas);
       const mas = parseMovingAverages(body.mas, !!timeframeMas);
+      if (timeframeMas?.resetDaily) {
+        if (mas.ma1 || mas.ma2 || mas.ma3 || mas.ma4) throw new HttpError(400, "重設後不能同時儲存日線均線");
+        // Deploy the MA alert consumer before allowing a reset that would otherwise fall back to group defaults.
+        if (Deno.env.get("ATLAS_STOCK_MA_RESET_ENABLED") !== "1") {
+          throw new HttpError(503, "均線重設尚未啟用；未變更原有均線和提醒");
+        }
+      }
       // Older monitor builds treat unknown groups as active. Enable only after both
       // consumers have been deployed with explicit dormant-row exclusion.
       if (groupId === FIXED_STOCK_GROUP_ID && Deno.env.get("ATLAS_FIXED_PARAMETERS_ENABLED") !== "1") {
@@ -826,6 +835,7 @@ Deno.serve(async (request: Request) => {
       // Daily stays 1–4 MAs: Python index charts, the report and breakout alerts read ma1–ma4.
       const mas = parseMovingAverages(body.mas);
       const timeframeMas = parseTimeframeMas(body.timeframeMas);
+      if (timeframeMas?.resetDaily) throw new HttpError(400, "指數不適用個股均線重設");
       if (timeframeMas?.empty?.includes("1D")) throw new HttpError(400, "指數日線至少需保留 1 條均線");
 
       const baseData = { ticker, name, ...mas };
