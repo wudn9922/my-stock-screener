@@ -25,6 +25,11 @@ export function fmtBp(value: number | null | undefined, signed = true): string {
 export function fmtNum(value: number | null | undefined, digits = 1): string {
   return finite(value) ? value.toFixed(digits) : '—';
 }
+export const taipeiSnapshotTime = new Intl.DateTimeFormat('zh-TW', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
 /** `2024-01-05` → `2024/01/05`. */
 export const slashDate = (date: string | null | undefined) => (date ? date.replaceAll('-', '/') : '—');
 /** `2024-01-05` → `2024/01`. */
