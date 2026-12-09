@@ -7,13 +7,8 @@ import { PageState } from '../ui/PageState';
 import { YieldBandCard } from '../ui/rates/YieldBandCard';
 import { RatesKeyNumbers, monthBefore } from '../ui/rates/KeyNumbers';
 import { TimeChart, type ChartLine } from '../ui/rates/TimeChart';
-import { Segmented, fmtYield, slashDate } from '../ui/rates/shared';
+import { Segmented, fmtYield, slashDate, taipeiSnapshotTime } from '../ui/rates/shared';
 import '../ui/rates.css';
-
-const taipeiSnapshotTime = new Intl.DateTimeFormat('zh-TW', {
-  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
 
 export default function JapanRatesView() {
   const [loaded, setLoaded] = useState<CachedResult<JapanRates> | null>(null);
