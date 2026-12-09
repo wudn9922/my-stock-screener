@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LineSeries, type IChartApi, type ISeriesApi, type MouseEventParams, type UTCTimestamp } from 'lightweight-charts';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
+import './foreignOwnershipTrend.css';
 import { foreignShareChipsForSymbol, formatCount, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const source = 'https://data.gov.tw/dataset/20214';
@@ -82,23 +83,31 @@ export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram }
   }, [chart, histogram, canPlot, enabled, points, segments]);
 
   const stale = holding && (report?.status !== 'ok' || report.data.sources.tpexShares?.status !== 'ok' || isForeignStale(holding.asOf));
+  const latest = holding && `${formatCount(holding.count)} 股（${holding.asOf}${stale ? '，較舊快照' : ''}）`;
+  // An invisible grid measuring cell reserves the widest real amount and full date before toggling.
+  // Switching to the hover/keyboard readout must not add a legend row and shrink the main chart.
+  const widestCount = useMemo(() => holding?.series.reduce<number>((max, value) => Math.max(max, value ?? 0), 0), [holding]);
+  const active = canPlot && enabled;
   return <span className="foreign-position">
     <a href={source} target="_blank" rel="noreferrer">櫃買中心 · {title}</a>
-    {' '}{holding ? <>{formatCount(holding.count)} 股（{holding.asOf}{stale ? '，較舊快照' : ''}）
-      {canPlot ? <>{' '}<button type="button" aria-pressed={enabled} title="藍線用總持股股數的獨立刻度"
+    {' '}{holding ? <>
+      <span className="foreign-ownership-value" data-measure={`${formatCount(widestCount ?? holding.count)} 股（${holding.asOf}，較舊快照）`}>
+        {active ? <output aria-label={title} ref={readout} tabIndex={0}
+          aria-description="按左右方向鍵切換已收錄日期" onKeyDown={event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            event.stopPropagation();
+            const index = selectedTime.current === undefined ? points.length - 1 : points.findIndex(point => Number(point.time) === selectedTime.current);
+            const point = points[Math.max(0, Math.min(points.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)))];
+            if (!point) return;
+            selectedTime.current = Number(point.time);
+            event.currentTarget.value = `${point.date} · ${formatCount(point.value)} 股`;
+          }} /> : <span>{latest}</span>}
+      </span>
+      {canPlot ? <>{' '}<button type="button" aria-pressed={active} title="藍線用總持股股數的獨立刻度"
         onClick={() => { selectedTime.current = undefined; setEnabled(value => !value); }}>
         總持股趨勢
-      </button>{enabled && <>{' '}<output aria-label={title} ref={readout} tabIndex={0}
-        aria-description="按左右方向鍵切換已收錄日期" onKeyDown={event => {
-          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-          event.preventDefault();
-          event.stopPropagation();
-          const index = selectedTime.current === undefined ? points.length - 1 : points.findIndex(point => Number(point.time) === selectedTime.current);
-          const point = points[Math.max(0, Math.min(points.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)))];
-          if (!point) return;
-          selectedTime.current = Number(point.time);
-          event.currentTarget.value = `${point.date} · ${formatCount(point.value)} 股`;
-        }} /></>}</>
+      </button></>
       : <>{' '}<small>{points.length < 2 ? '目前區間不足兩筆快照，尚無趨勢' : !hasTrend ? '快照之間有缺漏，尚無連續趨勢' : '買賣超圖表尚無資料'}</small></>}
     </> : report ? '尚無已收錄快照' : '讀取中…'}
   </span>;

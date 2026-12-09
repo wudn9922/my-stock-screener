@@ -273,7 +273,7 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   await expect(flow).toContainText('18.23%');
   await expect(flow).toContainText(`1,040,103 股（${dates[3]}，較舊快照）`);
   await expect(flow.locator('.foreign-flow-value')).toHaveText(/^\d{4}-\d{2}-\d{2} · /);
-  const rows = page.getByTestId('chart').locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)');
+  const rows = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
   const panes = await rows.count();
   expect(panes).toBeGreaterThan(1);
   const pricePane = rows.first().locator('td:nth-child(2)');
@@ -292,6 +292,9 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect(flow.getByLabel('外資及陸資總持股（股）')).toHaveCount(0);
+  await expect(flow).toContainText(`${dates[3]}，較舊快照`);
+  await expect(rows).toHaveCount(panes);
+  expect(await pricePane.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
 
   mode = 'single';
   await page.reload();
