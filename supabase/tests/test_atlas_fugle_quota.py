@@ -73,5 +73,43 @@ class FugleQuotaTests(_PostgresFixture):
         self.assertEqual(self.service_scalar(CLAIM), "f")
 
 
+class FugleSelfGrantTests(_PostgresFixture):
+    table = "public.atlas_fugle_self_grant"
+    migration = MIGRATION.with_name("atlas_fugle_self_grant.sql")
+    owner_key = "U" + "1" * 32
+    line_key = "U" + "2" * 32
+    email_key = "E" + "3" * 32
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.run_sql("alter default privileges grant all on tables to anon, authenticated;")
+        cls.run_sql(cls.migration.read_text(encoding="utf-8"))
+
+    def setUp(self):
+        self.run_sql(f"truncate {self.table}")
+
+    def test_service_role_owns_access_even_with_inherited_default_grants(self):
+        self.assertEqual(self.run_sql(f"select relrowsecurity from pg_class where oid='{self.table}'::regclass"), "t")
+        for role in ("anon", "authenticated"):
+            for stmt in (f"select * from {self.table}", f"delete from {self.table}",
+                         f"insert into {self.table}(owner_key, secondary_key) values ('{self.owner_key}', '{self.line_key}')"):
+                with self.subTest(role=role, statement=stmt):
+                    self.assertIn("permission denied", self.run_sql(f"set role {role}; {stmt}", success=False))
+
+    def test_one_secondary_and_idempotent_migration_preserve_existing_grant(self):
+        self.run_sql(f"set role service_role; insert into {self.table}(owner_key, secondary_key) values ('{self.owner_key}', '{self.line_key}')")
+        self.run_sql(self.migration.read_text(encoding="utf-8"))
+        self.assertEqual(self.run_sql(f"select secondary_key from {self.table}"), self.line_key)
+        duplicate = f"insert into {self.table}(owner_key, secondary_key) values ('{self.owner_key}', '{self.email_key}')"
+        self.assertIn("duplicate key", self.run_sql(f"set role service_role; {duplicate}", success=False))
+        self.assertIn("check constraint", self.run_sql(
+            f"set role service_role; update {self.table} set secondary_key=owner_key", success=False))
+        self.run_sql(f"set role service_role; {duplicate} on conflict (owner_key) do update set secondary_key=excluded.secondary_key")
+        self.assertEqual(self.run_sql(f"select secondary_key from {self.table}"), self.email_key)
+        self.run_sql(f"set role service_role; delete from {self.table} where owner_key='{self.owner_key}'")
+        self.assertEqual(self.run_sql(f"select count(*) from {self.table}"), "0")
+
+
 if __name__ == "__main__":
     unittest.main()
