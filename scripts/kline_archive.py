@@ -7,6 +7,7 @@ Ordinary imports retain all existing dates and unlisted symbols. The explicit TW
 """
 import argparse
 import csv
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
@@ -1054,6 +1055,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         baseline["symbols"] = retained
         json_write(baseline_path, baseline)
         plan["baseline"] = True
+    plan["skippedByReason"] = dict(sorted(Counter(item["reason"] for item in plan["skipped"]).items()))
     json_write(output / "operations.json", plan)
     return plan
 
@@ -1736,7 +1738,7 @@ def main():
         initialize(args.archive_dir)
     elif args.operation == "stage":
         plan = stage_cache(args.cache_dir, args.archive_dir, args.payload_dir, previous=args.previous_payload)
-        print(json.dumps({"staged": len(plan["symbols"]), "skipped": plan["skipped"]}))
+        print(json.dumps({"staged": len(plan["symbols"]), "skippedByReason": plan["skippedByReason"], "skipped": plan["skipped"]}))
     elif args.operation == "apply":
         print(json.dumps(apply_operations(args.archive_dir, args.payload_dir, args.main_log)))
     elif args.operation == "bootstrap":

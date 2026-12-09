@@ -159,6 +159,7 @@ class UpcomingEventsTests(unittest.TestCase):
             put("docs/report/research/alerts.json", alerts)
             partial = ue.build(root, archive, now)
             self.assertEqual(partial["coverage"]["retainedAlertHistories"], 1)
+            self.assertEqual(partial["retainedAlertHistoryThrough"], "2026-11-27")
             self.assertEqual(partial["events"], doc["events"])
             good = report.read_bytes()
             alerts["sources"]["TWO:disposal"].pop("latestWithRetainedHistory")

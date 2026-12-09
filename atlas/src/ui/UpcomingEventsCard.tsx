@@ -50,6 +50,9 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
       {data && <>
         <p className="muted">更新 <time dateTime={data.generatedAt}>{generatedDateTaipei(data.generatedAt)}</time> · 台股財報／法說會尚無預告來源；現金股利依既有約 30 天逐檔更新，可能尚未涵蓋新公告。</p>
         <p className="muted">財報日期涵蓋 {data.coverage.earnings.toLocaleString()} 檔 · 現金股利已讀取 {data.coverage.cashDividends.toLocaleString()} 檔。</p>
+        {(data.coverage.retainedAlertHistories ?? 0) > 0 && <p className="muted">櫃買處置歷史暫時無法更新，{data.retainedAlertHistoryThrough
+          ? <>已沿用截至 <time dateTime={data.retainedAlertHistoryThrough}>{data.retainedAlertHistoryThrough.replaceAll('-', '/')}</time> 的已驗證資料。</>
+          : '已沿用先前驗證的資料；這份報告未提供驗證截止日。'}</p>}
         {!groups.length && <p role="status">{status === 'ready' ? '已收錄的事件中' : '上次成功資料收錄的事件中'}，未來 14 天沒有符合的項目。</p>}
         {groups.map(group => <section key={group.date} className="upcoming-event-day" aria-label={group.date}>
           <h3><time dateTime={group.date}>{group.date}</time></h3>
