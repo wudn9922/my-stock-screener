@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeLive } from '../src/market-data/LiveQuotes';
 import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
 import { indexStatus, indexUnit, indexZone, observeIndex } from '../src/market-data/foreignIndex';
+import { asxQuoteFixture, asxSymbol } from './fixtures/asx-quote';
 import { pendingIndexCandleDay } from '../src/market-data/indexCandleDay';
 import { quoteStatus } from '../src/market-data/quoteStatus';
 
@@ -76,6 +77,27 @@ describe('source-verified foreign exchange zones', () => {
     expect(observed?.asOf).toBe(lastPrint);
     expect(observed?.regular).toBeUndefined();
     expect(indexStatus('^N225', observed, now)).toMatch(/^交易時段未確認/);
+  });
+});
+
+describe('Australian daily quote baseline', () => {
+  const read = (raw: ReturnType<typeof asxQuoteFixture>) =>
+    normalizeYahooResponse(raw, raw.chart.result[0]!.meta.regularMarketTime + 60, '1D', asxSymbol).quote;
+  it('compares a Dec 4 print to the Dec 3 close, not to its own opening-timestamped daily candle', () => {
+    const quote = read(asxQuoteFixture());
+    expect(quote?.change).toBeCloseTo(40.30078125, 8);
+    expect(quote?.changePercent).toBeCloseTo(0.44182, 4);
+  });
+  it('uses the latest row when the print belongs to a newer Sydney session', () => {
+    const raw = asxQuoteFixture(epoch('2026-12-07T00:00:00Z'));
+    raw.chart.result[0]!.meta.regularMarketPrice += 5;
+    expect(read(raw)?.change).toBe(5);
+  });
+  it('never uses a second same-session observation as the comparison close', () => {
+    const raw = asxQuoteFixture(), row = raw.chart.result[0]!;
+    row.timestamp.push(row.meta.regularMarketTime);
+    for (const column of Object.values(row.indicators.quote[0]!)) column.push(column[1]!);
+    expect(read(raw)?.change).toBeCloseTo(40.30078125, 8);
   });
 });
 
