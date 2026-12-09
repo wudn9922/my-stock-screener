@@ -111,6 +111,8 @@ export const preferencesSchema = z.object({
   views: z.record(z.string(), range),
   magnet: z.boolean(),
   legacyVolume: z.boolean().optional(),
+  /** Per-stock, daily foreign flow pane; absent preserves the existing chart default. */
+  dailyForeignFlow: z.boolean().optional(),
   volumeOverrides: z.partialRecord(tf, z.boolean()).optional(),
   ownershipMigration: ownershipMigrationSchema.optional(),
   /** Timeframes where the user deliberately removed every SMA/EMA: the display-only default MA20 stays off. */
