@@ -23,6 +23,7 @@ on:
       - 'tests/test_us_archive_staleness.py'
       - 'scripts/build_universe_full.py'
       - 'scripts/universe_cache.py'
+      - 'scripts/universe_eligibility_policy.py'
       - 'scripts/universe_sources.py'
       - 'scripts/kline_journal.py'
       - 'kline_integrity.py'
