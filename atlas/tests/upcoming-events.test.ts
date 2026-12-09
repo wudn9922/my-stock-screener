@@ -28,6 +28,14 @@ describe('upcoming events', () => {
     expect(groupUpcomingEvents([event], [], now)[0]).toMatchObject({ date: '2026-12-10', rows: [{ days: 1 }] });
     expect(groupUpcomingEvents([day], [], now)[0]).toMatchObject({ date: '2026-12-09', rows: [{ days: 0 }] });
   });
+  it('preserves optional retention evidence without inventing dates for older snapshots', () => {
+    const base = report([]);
+    const revised = { ...base, coverage: { ...base.coverage, retainedAlertHistories: 1 } };
+    expect(upcomingEventsSchema.parse(revised)).toEqual(revised);
+    expect(upcomingEventsSchema.parse({ ...revised, retainedAlertHistoryThrough: '2026-12-07' }))
+      .toMatchObject({ retainedAlertHistoryThrough: '2026-12-07' });
+    expect(upcomingEventsSchema.safeParse({ ...revised, retainedAlertHistoryThrough: '2026-02-30' }).success).toBe(false);
+  });
   it('rejects invalid dates and inconsistent sample metrics', () => {
     const doc = { version: 1, generatedAt: '2026-11-28T02:00:00Z',
       coverage: { earnings: 1, alerts: 1, dividends: 1, cashDividends: 0 }, events: [row('AAPL', '2026-02-30')],
