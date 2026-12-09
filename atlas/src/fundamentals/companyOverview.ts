@@ -14,7 +14,7 @@ interface CompanyBrief {
 const taiwanSemiconductor: CompanyBrief = {
   category: '半導體／晶圓代工',
   summary: '替其他公司製造它們設計的晶片，並提供先進封裝服務。製造的晶片用於手機、高效能運算和汽車等產品。',
-  source: { label: '台積電公司介紹', href: 'https://www.tsmc.com/chinese/aboutTSMC/company_profile' },
+  source: { label: '台積電 2025 年報', href: 'https://investor.tsmc.com/static/annualReports/2025/chinese/index.html' },
 };
 
 const briefs: Readonly<Record<string, CompanyBrief>> = {
@@ -43,7 +43,7 @@ const briefs: Readonly<Record<string, CompanyBrief>> = {
   NVDA: {
     category: '半導體／加速運算',
     summary: '設計 GPU 和加速運算平台，產品用於 AI 資料中心與遊戲，也提供連接設備和配套軟體。',
-    source: { label: 'NVIDIA 投資人關係', href: 'https://investor.nvidia.com/home/default.aspx' },
+    source: { label: 'NVIDIA 公司簡介（PDF）', href: 'https://www.nvidia.com/content/dam/en-zz/Solutions/about-nvidia/corporate-nvidia-in-brief.pdf' },
   },
   MSFT: {
     category: '軟體與雲端服務',
@@ -53,17 +53,17 @@ const briefs: Readonly<Record<string, CompanyBrief>> = {
   NFLX: {
     category: '影音串流與娛樂',
     summary: '經營影音串流平台，提供影集、電影和遊戲等娛樂內容。',
-    source: { label: 'Netflix 公司介紹', href: 'https://about.netflix.com/en' },
+    source: { label: 'Netflix 年報（Form 10-K）', href: 'https://www.sec.gov/Archives/edgar/data/1065280/000106528026000034/nflx-20251231.htm' },
   },
   JPM: {
     category: '銀行與金融服務',
     summary: '提供個人與企業銀行服務，並經營投資銀行、金融交易處理及資產管理業務。',
-    source: { label: 'JPMorganChase 公司簡介', href: 'https://www.jpmorganchase.com/ir/news/2026/jpmc-company-update-2026' },
+    source: { label: 'JPMorganChase 2026 公司說明會', href: 'https://www.jpmorganchase.com/ir/news/2026/jpmc-company-update-2026' },
   },
   ASML: {
     category: '半導體製造設備',
     summary: '製造晶片生產所用的微影設備，讓晶片廠能把電路圖案印到晶圓上。',
-    source: { label: 'ASML 公司介紹', href: 'https://www.asml.com/company/about-asml' },
+    source: { label: 'ASML 公司介紹', href: 'https://www.asml.com/en/company/about-asml' },
   },
 };
 

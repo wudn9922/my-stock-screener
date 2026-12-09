@@ -106,7 +106,7 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
   await page.goto('./?page=financials&symbol=NFLX');
   await expect(overview).toContainText('產業：電子影音零售（Nasdaq）');
   await expect(overview).toContainText('主要業務：影音串流與娛樂');
-  await expect(overview.getByRole('link', { name: 'Netflix 公司介紹' })).toHaveAttribute('href', 'https://about.netflix.com/en');
+  await expect(overview.getByRole('link', { name: 'Netflix 年報（Form 10-K）' })).toHaveAttribute('href', 'https://www.sec.gov/Archives/edgar/data/1065280/000106528026000034/nflx-20251231.htm');
 
   await page.goto('./?page=financials&symbol=NVO');
   await expect(overview).toContainText('產業：製藥（Nasdaq）');
