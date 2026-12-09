@@ -8,7 +8,19 @@ export interface MaReturnExcursion {
   distance: number;
 }
 
-type CloseBar = Pick<Bar, 'time' | 'close'>;
+type CloseBar = Pick<Bar, 'time' | 'close'> & Partial<Pick<Bar, 'open' | 'high' | 'low'>>;
+
+/** An already closed candle whose body stayed on one side but wick strictly pierced the MA.
+ * No prior candle or inferred intrabar OHLC path is needed; a touch/body crossing is not a wick return. */
+export function wickReturn(bar: CloseBar, ma: number | null | undefined): MaReturnExcursion | null {
+  const { open, high, low, close, time } = bar;
+  if (ma == null || open == null || high == null || low == null ||
+      ![ma, open, high, low, close].every(n => Number.isFinite(n) && n > 0) ||
+      high < Math.max(open, close) || low > Math.min(open, close)) return null;
+  const extreme = Math.max(open, close) < ma && high > ma ? high
+    : Math.min(open, close) > ma && low < ma ? low : null;
+  return extreme === null ? null : { startTime: time, peakTime: time, returnTime: time, distance: (extreme - ma) / ma * 100 };
+}
 type OpenExcursion = Omit<MaReturnExcursion, 'returnTime'>;
 
 /** Every strict opposite-side run with an observed entry AND return. Equality is neutral. */
@@ -45,6 +57,7 @@ export function maReturnExcursions(
 }
 
 export interface MaReturnEvent extends MaReturnExcursion {
+  kind: 'close' | 'wick';
   indicatorId: string;
   label: string;
   color: string;
@@ -65,9 +78,20 @@ export function collectMaReturnEvents(
     const name = names[index];
     const label = names.filter(n => n === name).length > 1
       ? `${name} #${names.slice(0, index + 1).filter(n => n === name).length}` : name;
-    return maReturnExcursions(bars, time => valueAt(i.id, time), gapBefore)
-      .map(event => ({ ...event, indicatorId: i.id, label, color: i.color }));
+    const meta = { indicatorId: i.id, label, color: i.color };
+    const closes = maReturnExcursions(bars, time => valueAt(i.id, time), gapBefore)
+      .map(event => ({ ...event, ...meta, kind: 'close' as const }));
+    const wicks = bars.flatMap(bar => {
+      const event = wickReturn(bar, valueAt(i.id, bar.time));
+      return event ? [{ ...event, ...meta, kind: 'wick' as const }] : [];
+    });
+    return [...closes, ...wicks];
   }).sort((a, b) => a.peakTime - b.peakTime);
+}
+
+/** Keep an exactly-on-the-boundary percentage despite binary rounding of price arithmetic. */
+export function visibleReturnDistance(distance: number, min: number) {
+  return Math.abs(distance) + 32 * Number.EPSILON * Math.max(1, Math.abs(distance), min) >= min;
 }
 
 export function formatMaReturnDistance(distance: number): string {

@@ -1,7 +1,7 @@
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
+import { chooseDrawingTool, clickDrawingUtility } from '../e2e/drawing-picker-helper';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { mockMarketLogin } from './account-fixture';
 import { archives } from './archive-fixture';
@@ -192,10 +192,23 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await expect(readout).toBeHidden();
   await settleLayout(page);
   await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+  // Observe actual paint sizes, never modify chart state. MA percentages are signed and carry two decimals.
+  await page.evaluate(() => {
+    const ctx = CanvasRenderingContext2D.prototype, arc = ctx.arc, text = ctx.fillText;
+    const lastRadius = new WeakMap<CanvasRenderingContext2D, number>();
+    const probe = window as Window & { maPaint?: { font: number; radius: number; opacity: number } };
+    ctx.arc = function (...args) { lastRadius.set(this, args[2]); return arc.apply(this, args); };
+    ctx.fillText = function (...args) {
+      if (/^[+-]\d+\.\d{2}%$/.test(args[0]) && this.textAlign === 'center' && lastRadius.has(this)) {
+        probe.maPaint = { font: parseFloat(this.font), radius: lastRadius.get(this)!, opacity: this.globalAlpha };
+      }
+      return text.apply(this, args);
+    };
+  });
   await openPanel(page, 'indicators');
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect(toggle).toHaveAccessibleName('穿越後收回距離');
-  await expect(toggle).toHaveAccessibleDescription('已收盤 K 棒回原側才標記；非交易訊號。');
+  await expect(toggle).toHaveAccessibleDescription('只看已收盤 K 棒：收盤往返標最遠收盤，每根影線越線又收回則按影線算。縮圖時淡化，點選可看完整幅度；不影響提醒。');
   const add = page.getByRole('button', { name: '新增 SMA', exact: true });
   for (const period of ['2', '3']) {
     await page.getByLabel('SMA 週期', { exact: true }).fill(period);
@@ -209,6 +222,10 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   };
   await activate();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const threshold = page.getByRole('spinbutton', { name: '最小穿插幅度（%）' });
+  await threshold.fill('999');
+  await expect(readout).toHaveText(/已完成 [1-9]\d* 次穿越後收回.*顯示 0 筆.*均低於顯示門檻/);
+  await threshold.fill('0');
   await closePanel(page);
   await expect(readout).toContainText(/已完成 [1-9]\d* 次穿越後收回/);
 
@@ -229,6 +246,18 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await expect(readout).toContainText(detail);
   await expect(readout).toContainText(/\d{4}\/\d{2}\/\d{2}/);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+
+  const painted = () => page.evaluate(() => (window as Window & { maPaint?: { font: number; radius: number; opacity: number } }).maPaint);
+  // Initial 190-bar range spans ~2px/bar on phones vs ~6px on desktops. Zoom until labels
+  // are comfortably readable, then compare the actual painted dot radius, font and opacity.
+  for (let j = 0; j < (isMobile ? 10 : 6); j++) await clickDrawingUtility(page, '放大圖表');
+  await expect.poll(async () => (await painted())?.font ?? 0).toBeGreaterThanOrEqual(10);
+  const wide = (await painted())!;
+  for (let j = 0; j < 4; j++) await clickDrawingUtility(page, '縮小圖表');
+  await expect.poll(async () => {
+    const small = await painted();
+    return !!small && small.radius < wide.radius && small.font < wide.font && small.opacity < wide.opacity;
+  }).toBe(true);
 
   await page.getByRole('button', { name: '週期 1W', exact: true }).click();
   await expect(readout).toBeHidden();

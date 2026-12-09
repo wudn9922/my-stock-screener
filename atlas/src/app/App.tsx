@@ -333,6 +333,8 @@ export function App({
   const asset = worldAssetFor(symbol);
   const isIndex = isIndexSymbol(symbol);
   const maReturnKey = `${symbol}:${tf}:${providerId}`;
+  const [maReturnLimits, setMaReturnLimits] = useState<Record<string, number>>({});
+  const maReturnMin = maReturnLimits[maReturnKey] ?? 0;
   const [maReturnContexts, setMaReturnContexts] = useState<ReadonlySet<string>>(() => new Set());
   const showMaReturnControl = !isIndexSymbol(symbol) && !asset;
   const showMaReturns = showMaReturnControl && maReturnContexts.has(maReturnKey);
@@ -773,6 +775,7 @@ export function App({
       legacyVolumeFor(symbol, s.preferences, tf),
     );
   }, [s.drawings, s.indicators, s.preferences.maEmpty, s.preferences.magnet, s.preferences.legacyVolume, s.preferences.volumeOverrides, tf, tool]);
+  useEffect(() => { engine.current?.setMaReturnMin(maReturnMin); }, [maReturnMin, maReturnKey, state.ready]);
   useEffect(() => {
     const chart = engine.current;
     if (!chart) return;
@@ -1032,7 +1035,8 @@ export function App({
       timeframe={tf}
       indicators={activeIndicators}
       maReturnOverlay={showMaReturnControl ? {
-        enabled: showMaReturns,
+        enabled: showMaReturns, min: maReturnMin,
+        onMin: value => setMaReturnLimits(prev => ({ ...prev, [maReturnKey]: value })),
         onToggle: () => setMaReturnContexts(current => {
           const next = new Set(current);
           if (next.has(maReturnKey)) next.delete(maReturnKey);
