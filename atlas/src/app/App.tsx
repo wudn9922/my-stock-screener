@@ -4,6 +4,7 @@ import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
+import { pePaneTimeframe } from '../chart/PePaneData';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -126,6 +127,7 @@ import { ListPicker } from '../ui/ListPicker';
 import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
 
+const ChartPePane = lazy(() => import('../ui/financials/ChartPePane'));
 const EntrySimulator = lazy(() => import('../risk/EntrySimulator').then(m => ({ default: m.EntrySimulator })));
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
@@ -1028,6 +1030,14 @@ export function App({
       setNotice(reportError('import', e));
     }
   };
+  const [pePaneSymbols, setPePaneSymbols] = useState<ReadonlySet<string>>(() => new Set());
+  const pePaneSupported = !isIndex && !asset && providerId !== 'demo';
+  const pePaneEnabled = pePaneSymbols.has(symbol);
+  const togglePePane = () => setPePaneSymbols(prior => {
+    const next = new Set(prior);
+    if (next.has(symbol)) next.delete(symbol); else next.add(symbol);
+    return next;
+  });
   const foreignFlowSupported = providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol);
   const foreignFlowEnabled = s.preferences.dailyForeignFlow !== false;
   const indicatorPanel = (
@@ -1037,6 +1047,7 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
+      peHistory={pePaneSupported ? { enabled: pePaneEnabled && pePaneTimeframe(tf), supportedTimeframe: pePaneTimeframe(tf), onToggle: togglePePane } : undefined}
       foreignFlow={foreignFlowSupported ? {
         enabled: foreignFlowEnabled,
         onToggle: () => store.updateSymbol(symbol, current => ({
@@ -1834,6 +1845,12 @@ export function App({
               )}
               {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
+              {active && pePaneSupported && pePaneEnabled && pePaneTimeframe(tf) && currentSeries && engine.current && (
+                <Suspense fallback={null}>
+                  <ChartPePane key={`${symbol}:${tf}`} symbol={symbol} timeframe={tf}
+                    result={currentSeries} chart={engine.current.chart} />
+                </Suspense>
+              )}
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />

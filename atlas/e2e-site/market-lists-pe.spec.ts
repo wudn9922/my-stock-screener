@@ -289,3 +289,55 @@ test('a currently loss-making stock keeps historical P/E and explicitly says cur
   await expect(section.locator('.chart-pe-heading')).toContainText('虧損');
   await expect(section.locator('.chart-pe-heading')).toContainText('目前本益比不適用');
 });
+
+test('historical P/E is opt-in below price and coexists with OTC foreign flow on a shared chart', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const symbol = '1240.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = researchFixtureBody('institutions/TWO.json');
+  const [offset, length] = index.storage.markets.TWO.records[symbol];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body: shard.subarray(offset, offset + length),
+  }));
+  await page.route(`**/report/financials/${symbol}.json`, route => route.fulfill({ json: {
+    version: 1, symbol, market: 'TW', currency: 'TWD', split: { adjusted: false, events: [] },
+    annual: { end: ['2022-12-31', '2023-12-31', '2024-12-31', '2025-12-31'], fy: [2022, 2023, 2024, 2025], fq: [null, null, null, null],
+      values: { epsDiluted: [9, 10, 11, 12] } },
+    quarterly: { end: [], fy: [], fq: [], values: {} },
+  } }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const candles = page.getByTestId('ohlc-header');
+  await expect(candles).toContainText('O ');
+  const chart = page.getByTestId('chart');
+  const panes = chart.locator('tr:has(td:nth-child(2) canvas)');
+  const valuation = page.getByTestId('pe-history-pane');
+  await expect(panes).toHaveCount(2);
+  await expect(valuation).toHaveCount(0);
+  await openPanel(page, 'indicators');
+  const control = page.getByRole('checkbox', { name: '歷史本益比（副圖）' });
+  const foreign = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
+  await expect(control).not.toBeChecked();
+  await control.check();
+  await closePanel(page);
+  await expect(valuation).toContainText(/週收盤.*\d+\.\d+ 倍/);
+  await expect(panes).toHaveCount(3);
+  await settleLayout(page);
+  const chartBox = (await chart.boundingBox())!;
+  const pricePaneBox = (await panes.first().boundingBox())!;
+  expect(pricePaneBox.height).toBeGreaterThan(chartBox.height * 0.55);
+  expect(await noOverflow(page)).toBeLessThanOrEqual(1);
+  await openPanel(page, 'indicators');
+  await foreign.uncheck();
+  await expect(panes).toHaveCount(2);
+  await expect(valuation).toHaveCount(1);
+  await foreign.check();
+  await expect(panes).toHaveCount(3);
+  await control.uncheck();
+  await closePanel(page);
+  await expect(valuation).toHaveCount(0);
+  await expect(panes).toHaveCount(2);
+  await expect(candles).toContainText('O ');
+});

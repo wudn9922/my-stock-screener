@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { alignPePane, pePaneTimeframe } from '../src/chart/PePaneData';
+import { getMarketProfile, marketDateTime } from '../src/market-data/MarketProfile';
+
+const tw = getMarketProfile('1240.TWO');
+const us = getMarketProfile('AAPL');
+const time = (date: string) => Date.parse(`${date}T00:00:00Z`) / 1000;
+const unknown = { sessionForDate: () => undefined };
+
+describe('chart historical P/E alignment', () => {
+  it('uses the actual Taiwan Friday candle on daily, never the weekly starting timestamp', () => {
+    const monday = marketDateTime('2026-10-05', 0, tw);
+    const friday = marketDateTime('2026-10-09', 0, tw);
+    const samples = [{ time: monday, pe: 21 }];
+    const bars = [{ time: monday }, { time: friday }];
+    expect(alignPePane(samples, bars, '1D', tw, marketDateTime('2026-10-09', 810, tw) - 1, unknown)).toEqual([]);
+    expect(alignPePane(samples, bars, '1D', tw, time('2026-10-10'), unknown)).toEqual([[{ time: friday, label: '2026-10-09', value: 21 }]]);
+    expect(alignPePane(samples, bars, '1W', tw, time('2026-10-10'), unknown)).toEqual([[{ time: monday, label: '週起始 2026-10-05', value: 21 }]]);
+  });
+
+  it('requires a matching actual Friday daily candle and does not extrapolate holiday-shortened weeks', () => {
+    const monday = time('2026-04-06');
+    const thursday = time('2026-04-09');
+    const friday = time('2026-04-10');
+    const samples = [{ time: monday, pe: 18 }];
+    expect(alignPePane(samples, [{ time: thursday }], '1D', us, time('2026-04-11'), unknown)).toEqual([]);
+    const closed = { sessionForDate: (_: string, date: string) => date === '2026-04-10' ? null : { open: thursday + 48600, close: thursday + 72000 } };
+    expect(alignPePane(samples, [{ time: monday }, { time: friday }], '1W', us, time('2026-04-11'), closed)).toEqual([]);
+  });
+
+  it('uses the actual exchange close, splits gaps, and rejects nonsensical multiples', () => {
+    const days = ['2026-10-05', '2026-10-12', '2026-10-19', '2026-11-02'];
+    const bars = days.map(date => ({ time: time(date) }));
+    const samples = bars.map(({ time }, idx) => ({ time, pe: [22, null, 26, 28][idx]! }));
+    const result = alignPePane(samples, bars, '1W', us, time('2026-11-07'), unknown);
+    expect(result.map(group => group.map(point => point.value))).toEqual([[22], [26], [28]]);
+    const session = { open: time('2026-11-06') + 52200, close: time('2026-11-06') + 64800 };
+    const calendar = { sessionForDate: () => session };
+    expect(alignPePane(samples.slice(-1), bars, '1W', us, session.close - 1, calendar)).toEqual([]);
+    expect(alignPePane(samples.slice(-1), bars, '1W', us, session.close, calendar)).toEqual([[{ time: bars[3]!.time, label: '2026-11-06', value: 28 }]]);
+    expect(alignPePane([{ time: bars[3]!.time, pe: -2 }], bars, '1W', us, session.close, calendar)).toEqual([]);
+  });
+
+  it('does not display a weekly valuation as an intraday or monthly indicator', () => {
+    expect([pePaneTimeframe('5m'), pePaneTimeframe('1M'), pePaneTimeframe('1D'), pePaneTimeframe('1W')]).toEqual([false, false, true, true]);
+  });
+});
