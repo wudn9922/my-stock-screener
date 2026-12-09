@@ -3,6 +3,7 @@ import { normalizeLive } from '../src/market-data/LiveQuotes';
 import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
 import { indexStatus, indexUnit, indexZone, observeIndex } from '../src/market-data/foreignIndex';
 import { asxQuoteFixture, asxSymbol } from './fixtures/asx-quote';
+import { pendingIndexCandleDay } from '../src/market-data/indexCandleDay';
 import { quoteStatus } from '../src/market-data/quoteStatus';
 
 const epoch = (stamp: string) => Date.parse(stamp) / 1000;
@@ -98,4 +99,25 @@ describe('Australian daily quote baseline', () => {
     for (const column of Object.values(row.indicators.quote[0]!)) column.push(column[1]!);
     expect(read(raw)?.change).toBeCloseTo(40.30078125, 8);
   });
+});
+
+it('compares the venue print day and actual daily candle, not the fetch time or a manufactured close', () => {
+  const print = epoch('2026-12-08T06:45:00Z');
+  const bar = epoch('2026-12-07T00:00:00Z');
+  const packet = fixture({ symbol: '^N225', currency: 'JPY', exchangeTimezoneName: 'Asia/Tokyo',
+    regularMarketTime: print, regularMarketPrice: 60012.33 });
+  const raw = packet.chart.result[0]!;
+  raw.timestamp = [bar - 3 * 86400, bar];
+  const bars = normalizeYahooResponse(packet, print + 60, '1D', '^N225');
+  expect(bars.bars.at(-1)!.time).toBe(bar);
+  expect(bars.quote?.price).toBe(60012.33);
+  expect(pendingIndexCandleDay('^N225', '1D', bar, bars.quote)).toBe('2026-12-08');
+  expect(pendingIndexCandleDay('^N225', '1W', bar, bars.quote)).toBeNull();
+  expect(pendingIndexCandleDay('^N225', '1D', bar + 86400, bars.quote)).toBeNull();
+  expect(pendingIndexCandleDay('^N225', '1D', bar, { ...bars.quote!, indexObservation: undefined })).toBeNull();
+  // Toronto's UTC-midnight archive row is a date label, not an evening trade the previous day.
+  expect(pendingIndexCandleDay('^GSPTSE', '1D', bar, { ...bars.quote!, symbol: '^GSPTSE',
+    indexObservation: { asOf: epoch('2026-12-08T00:30:00Z') } })).toBeNull();
+  // Native Sydney's session-open bar is Dec 8 locally despite its Dec 7 UTC stamp.
+  expect(pendingIndexCandleDay('^AXJO', '1D', epoch('2026-12-07T23:00:00Z'), { ...bars.quote!, symbol: '^AXJO' })).toBeNull();
 });
