@@ -80,6 +80,37 @@ async function mockFinancials(
   });
 }
 
+test('company overview shows sourced business, exact Taiwan industry, and no guessed text', async ({ page }) => {
+  await mockFinancials(page);
+  await page.route('**/my-stock-screener/report/universe.json', (route) => route.fulfill({
+    json: {
+      fields: ['symbol', 'name', 'close', 'sector', 'industry'],
+      markets: {
+        TW: { rows: [['6488.TWO', '環球晶', 325, null, '半導體業']] },
+        US: { rows: [['NVO', 'Novo Nordisk', 55, 'Health Care', 'Drug Manufacturers - General']] },
+      },
+    },
+  }));
+  const overview = page.getByRole('region', { name: '公司概況' });
+  await page.goto('./?page=chart&symbol=6488.TWO&tf=1D');
+  await page.getByRole('navigation', { name: '個股頁面' }).getByRole('button', { name: '財務', exact: true }).click();
+  await expect(page).toHaveURL(/page=financials&symbol=6488\.TWO/);
+  await expect(overview).toContainText('產業：半導體業（櫃買中心）');
+  await expect(overview).toContainText('矽晶圓');
+  await expect(overview.getByRole('link', { name: '環球晶圓公司簡介' })).toHaveAttribute('href', 'https://www.sas-globalwafers.com/profile-tw/');
+
+  await page.goto('./?page=financials&symbol=NVO');
+  await expect(overview).toContainText('產業：製藥（Nasdaq）');
+  await expect(overview).toContainText('目前沒有已核對來源的公司簡介。');
+  await expect(overview).not.toContainText('矽晶圓');
+  await expect(overview.getByRole('link')).toHaveCount(0);
+  await expect.poll(() => noHorizontalScroll(page)).toBeLessThanOrEqual(1);
+
+  await page.goto('./?page=financials&symbol=%5ETWII');
+  await expect(page.getByText('沒有個股財報')).toBeVisible();
+  await expect(overview).toHaveCount(0);
+});
+
 const noHorizontalScroll = (page: Page) =>
   page.evaluate(() => {
     const main = document.getElementById('main')!;
