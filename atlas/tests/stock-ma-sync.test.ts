@@ -189,6 +189,24 @@ describe('stock MA parameter sync controller', () => {
     expect(backend.stocks[0]).toMatchObject({ ma1: 25 });
   });
 
+  it('persists a reset for a saved EMA even when the stock has no parameter row', async () => {
+    const symbol = 'EMAONLY';
+    sync(symbol);
+    store.addIndicator({ ...sma('saved-ema', 50, '1D', { type: 'EMA' }), symbol });
+    expect(backend.stocks).toEqual([]);
+    backend.fail = true;
+    await expect(stockMaSync.resetStock(symbol)).rejects.toThrow('測試連線失敗');
+    expect(store.symbol(symbol).indicators.map(i => i.id)).toEqual(['saved-ema']);
+    backend.fail = false;
+    await stockMaSync.resetStock(symbol);
+    expect(backend.stocks).toEqual([expect.objectContaining({
+      ticker: symbol, group_id: 'ungrouped', ma1: 0, ma2: 0, ma3: 0, ma4: 0,
+      timeframe_mas: { resetDaily: true },
+    })]);
+    expect(store.symbol(symbol).indicators).toEqual([]);
+    expect(showsDefaultMovingAverage(store.symbol(symbol), '1D')).toBe(true);
+  });
+
   it('resets just one stock, keeps membership and volume, and never saves the display EMA', async () => {
     backend.stocks = [row('AAPL', [25], { group_id: 'us_g1', timeframe_mas: { '1W': [60], '1M': [10] } }),
       row('MSFT', [50], { id: 2 })];

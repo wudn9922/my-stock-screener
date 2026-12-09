@@ -286,9 +286,11 @@ class MaSyncController {
       if (this.key(symbol, '1D') !== dailyKey) throw new Error('帳號或儲存權限已變更，請重新操作。');
     };
     try {
-      const { row, fresh } = await source.fetch();
+      const { fresh } = await source.fetch();
       assertContext();
-      if (row) await source.write({ '1D': [], '1W': [], '1M': [], empty: [], resetDaily: true }, fresh);
+      // A watchlist can notify with its own MA defaults even without a stock row.
+      // Persist suppression before clearing any chart settings; normal stock limits still apply.
+      await source.write({ '1D': [], '1W': [], '1M': [], empty: [], resetDaily: true }, fresh);
       assertContext();
       for (const { tf, key, memory } of entries) {
         this.saved(key, memory, store, symbol, tf, [], null);

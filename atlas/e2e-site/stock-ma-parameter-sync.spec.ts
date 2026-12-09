@@ -114,6 +114,27 @@ test('reset restores display-only EMA20 and erases the saved moving averages for
   expect(cloud.writes).toHaveLength(1);
 });
 
+test('reset persists alert suppression for a saved EMA without a stock parameter row', async ({ page }) => {
+  const cloud = await cloudParameters(page);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D'); await loaded(page);
+  await openPanel(page, 'indicators');
+  const panel = page.locator('.indicator-panel').first();
+  await panel.getByRole('combobox', { name: '指標類型' }).selectOption('EMA');
+  await panel.getByRole('spinbutton', { name: 'EMA 週期' }).fill('50');
+  await panel.getByRole('button', { name: '新增 EMA', exact: true }).click();
+  await closePanel(page);
+  await expect(chips(page)).toHaveText(['EMA 50']);
+  await page.reload(); await loaded(page);
+  await expect(chips(page)).toHaveText(['EMA 50']);
+  expect(cloud.stocks).toEqual([]);
+  await openPanel(page, 'indicators');
+  await panel.getByRole('button', { name: '重設為預設 EMA20', exact: true }).click();
+  await panel.getByRole('button', { name: '確認重設', exact: true }).click();
+  await expect.poll(() => cloud.stocks).toEqual([stock('AAPL', 100, [], { resetDaily: true })]);
+  await expect(defaultChip(page)).toContainText('EMA 20');
+  expect(cloud.writes).toHaveLength(1);
+});
+
 test('weekly SMAs are a separate parameter set and intraday charts stay independent', async ({ page }) => {
   const cloud = await cloudParameters(page, [stock('NVDA', 7, [20, 60])]);
   await page.goto('./?page=chart&symbol=NVDA&tf=1D'); await loaded(page);
