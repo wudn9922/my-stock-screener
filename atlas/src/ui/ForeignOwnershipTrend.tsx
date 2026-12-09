@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LineSeries, type IChartApi, type ISeriesApi, type MouseEventParams, type UTCTimestamp } from 'lightweight-charts';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
@@ -32,11 +32,10 @@ type Props = {
   symbol: string;
   bars: Bar[];
   chart: IChartApi;
-  histogram: RefObject<ISeriesApi<'Histogram'> | null>;
-  hasFlow: boolean;
+  histogram: ISeriesApi<'Histogram'> | null;
 };
 
-export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram, hasFlow }: Props) {
+export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram }: Props) {
   const [report, setReport] = useState<TwChipsLoadResult>();
   const [enabled, setEnabled] = useState(false);
   const readout = useRef<HTMLOutputElement>(null);
@@ -49,9 +48,10 @@ export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram, 
   const holding = useMemo(() => report?.status === 'ok' ? foreignShareChipsForSymbol(report.data, symbol) : null, [report, symbol]);
   const segments = useMemo(() => holding ? ownershipSegments(bars, holding, symbol) : [], [bars, holding, symbol]);
   const points = useMemo(() => segments.flat(), [segments]);
-  const canPlot = hasFlow && points.length >= 2;
+  const hasTrend = segments.some(segment => segment.length >= 2);
+  const canPlot = Boolean(histogram) && hasTrend;
   useLayoutEffect(() => {
-    const pane = histogram.current?.getPane();
+    const pane = histogram?.getPane();
     if (!pane || !enabled || !canPlot) return;
     // Use a private overlay scale so neither the net-flow axis nor the main chart is rescaled.
     const lines = segments.map(segment => {
@@ -83,7 +83,7 @@ export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram, 
 
   const stale = holding && (report?.status !== 'ok' || report.data.sources.tpexShares?.status !== 'ok' || isForeignStale(holding.asOf));
   return <span className="foreign-position">
-    <a href={source} target="_blank" rel="noreferrer">{title}</a>
+    <a href={source} target="_blank" rel="noreferrer">櫃買中心 · {title}</a>
     {' '}{holding ? <>{formatCount(holding.count)} 股（{holding.asOf}{stale ? '，較舊快照' : ''}）
       {canPlot ? <>{' '}<button type="button" aria-pressed={enabled} title="藍線用總持股股數的獨立刻度"
         onClick={() => { selectedTime.current = undefined; setEnabled(value => !value); }}>
@@ -99,7 +99,7 @@ export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram, 
           selectedTime.current = Number(point.time);
           event.currentTarget.value = `${point.date} · ${formatCount(point.value)} 股`;
         }} /></>}</>
-      : <>{' '}<small>{points.length < 2 ? '目前區間不足兩筆快照，尚無趨勢' : '買賣超圖表尚無資料'}</small></>}
+      : <>{' '}<small>{points.length < 2 ? '目前區間不足兩筆快照，尚無趨勢' : !hasTrend ? '快照之間有缺漏，尚無連續趨勢' : '買賣超圖表尚無資料'}</small></>}
     </> : report ? '尚無已收錄快照' : '讀取中…'}
   </span>;
 }
