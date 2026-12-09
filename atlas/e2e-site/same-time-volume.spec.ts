@@ -174,8 +174,13 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
     Object.assign(payload.chart.result[0]!.meta, { currency:'USD', exchangeTimezoneName:'America/New_York',
       instrumentType:'EQUITY', dataGranularity:'5m', regularMarketTime:start + 4*3600 + 60,
       regularMarketVolume:144_253_361, currentTradingPeriod:{ regular:{ start, end:start + 390*60 } } });
-    if (nextSession) Object.assign(payload.chart.result[0]!.meta, { regularMarketTime:start + 86400 + 4600,
-      regularMarketVolume:50_000_000, currentTradingPeriod:{ regular:{ start:start + 86400, end:start + 86400 + 390*60 } } });
+    if (nextSession) {
+      // Quantity and time are unchanged; a one-cent Yahoo price correction does not resolve the contradiction.
+      const data = payload.chart.result[0]!;
+      data.indicators.quote[0]!.high[data.timestamp.indexOf(start + 13 * 300)] += 0.01;
+      Object.assign(data.meta, { regularMarketTime:start + 86400 + 4600,
+        regularMarketVolume:50_000_000, currentTradingPeriod:{ regular:{ start:start + 86400, end:start + 86400 + 390*60 } } });
+    }
     return route.fulfill({ json:payload });
   });
   await page.goto('./?page=chart&symbol=NVDA&tf=5m');

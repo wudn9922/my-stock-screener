@@ -84,3 +84,17 @@ it('does not invent a daily total on a cold device or borrow one across symbols,
   const rebased = {...fresh, bars:fresh.bars.map(b => ({...b, open:50, high:50, low:50, close:50}))};
   expect(carryYahooVolumeBound('NVDA', rebased, previousSession)).toBe(rebased);
 });
+
+it('keeps a witnessed volume contradiction through a one-cent price-only correction, but not a wholesale rebase', () => {
+  const nextDay = rollover();
+  const spikeTime = start + 13 * 300;
+  const revised = {...nextDay, bars:nextDay.bars.map(b => b.time === spikeTime ? {...b, high:b.high + 0.01} : b)};
+  const retained = carryYahooVolumeBound('NVDA', revised, previousSession);
+  expect(retained.bars).toEqual(revised.bars);
+  expect(sameTimeVolume(retained, 'NVDA', next+4600)).toMatchObject({status:'unavailable',volumeUnverified:true});
+  const newBasis = {...nextDay, bars:nextDay.bars.map(b => ({...b, open:b.open + 0.01,
+    high:b.high + 0.01, low:b.low + 0.01, close:b.close + 0.01}))};
+  expect(carryYahooVolumeBound('NVDA', newBasis, previousSession)).toBe(newBasis);
+  const largeRevision = {...nextDay, bars:nextDay.bars.map(b => b.time === spikeTime ? {...b, high:b.high + 0.02} : b)};
+  expect(carryYahooVolumeBound('NVDA', largeRevision, previousSession)).toBe(largeRevision);
+});
