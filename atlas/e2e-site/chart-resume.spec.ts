@@ -266,7 +266,8 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await activate();
   await closePanel(page);
-  await expect(readout).toContainText('已完成 0 次');
+  await expect(page.getByTestId('default-ma-chip')).toBeVisible();
+  await expect(readout).toHaveText('已完成 0 次穿越後收回 · 尚無符合區段。只分析本週期自行設定且顯示的均線；預設 EMA20 僅供顯示。');
   await searchSymbol(page, 'NVDA');
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await expect(readout).toBeHidden();

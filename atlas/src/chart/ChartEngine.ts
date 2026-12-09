@@ -642,7 +642,7 @@ export class ChartEngine {
     const details = this.maReturnSelectedTime === null ? undefined : this.maReturnDetails.get(this.maReturnSelectedTime);
     const message = !this.maReturnResult ? '等待 K 線資料…' :
       `已完成 ${count} 次穿越後收回${filter}${details ? ' · ' + details.join('；') :
-        this.maReturnMarks.count ? ' · 滑鼠移至或觸碰標記查看' : count ? ' · 均低於顯示門檻' : ' · 尚無符合區段，請確認本週期有啟用均線。'}`;
+        this.maReturnMarks.count ? ' · 滑鼠移至或觸碰標記查看' : count ? ' · 均低於顯示門檻' : ' · 尚無符合區段。只分析本週期自行設定且顯示的均線；預設 EMA20 僅供顯示。'}`;
     if (element.textContent !== message) element.textContent = message;
   }
   private refreshMarkers() {
