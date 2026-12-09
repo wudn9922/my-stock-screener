@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "../e2e-support/test";
 import { mockMarketLogin } from "./account-fixture";
-import { dailyBars, mockSite, yahooChart } from "./mocks";
+import { dailyBars, mockSite, weeklyBars, yahooChart } from "./mocks";
 
 async function zoom(page: Page, name: string) {
   const button = page.getByRole("button", { name, exact: true });
@@ -59,9 +59,6 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
     await zoom(page, "縮小圖表");
   const group = rail.locator('[data-density=dot][aria-label*="；"]').first();
   await expect(group.locator("i")).toHaveCSS("width", "4px");
-  if (page.viewportSize()?.width === 390 && test.info().project.name === "mobile-chromium") {
-    await page.screenshot({path: test.info().outputPath("dense-dividends-390.png"), scale: "css"});
-  }
   const parts = (await group.getAttribute("aria-label"))!.split("；");
   expect(parts.length).toBeGreaterThan(1);
   for (const part of parts)
@@ -101,4 +98,62 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
   await expect(rail.locator("[data-density=full]").first()).toContainText(
     "除息",
   );
+});
+
+test("five years of frequent distributions stay readable on the weekly chart with the original ex-dates", async ({
+  page,
+}) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const dates = weeklyBars("2330.TW")
+    .slice(-260)
+    .filter((_, i) => i % 4 === 0)
+    .map((monday) => monday.time + 3 * 86400); // Thursday distributions, chart bars start on Monday.
+  await page.route(
+    "https://edge.test/functions/v1/market-chart**",
+    async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get("symbol") !== "2330.TW" || params.has("quotes"))
+        return route.fallback();
+      const raw = yahooChart("2330.TW", params.get("interval") || "1d");
+      Object.assign(raw.chart.result[0]!, {
+        events: {
+          dividends: Object.fromEntries(
+            dates.map((date) => [date, { date, currency: "TWD", amount: 2.5 }]),
+          ),
+        },
+      });
+      await route.fulfill({ json: raw });
+    },
+  );
+  await page.goto("./?page=chart&symbol=2330.TW&tf=1W");
+  const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
+  await expect(rail.getByRole("button").first()).toBeVisible();
+  const sourceDay = (date: number) =>
+    new Date(date * 1000).toISOString().slice(0, 10);
+  const first = rail.getByRole("button", {
+    name: new RegExp(sourceDay(dates[0]!)),
+  });
+  for (let i = 0; i < 15 && !(await first.count()); i++)
+    await zoom(page, "縮小圖表");
+  await expect(first).toBeVisible();
+  const visible = (
+    await rail
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((b) => b.getAttribute("aria-label")),
+      )
+  ).join("；");
+  for (const date of dates)
+    expect(visible).toContain(sourceDay(date) + " 除息 2.5 TWD");
+  await expect(rail.locator("button[data-density=full]")).toHaveCount(0);
+  if (
+    page.viewportSize()?.width === 390 &&
+    test.info().project.name === "mobile-chromium"
+  ) {
+    await page.screenshot({
+      path: test.info().outputPath("dense-dividends-390.png"),
+      scale: "css",
+    });
+  }
 });
