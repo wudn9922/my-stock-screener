@@ -10,6 +10,8 @@
   font-size: 11px;
   line-height: 1.4;
 }
+.foreign-flow-control { display: flex; align-items: center; gap: .5rem; min-height: 36px; }
+.foreign-position { font-variant-numeric: tabular-nums; }
 .foreign-flow a { color: #aecaf1; }
 .foreign-flow-value { color: #f1f3f6; font-variant-numeric: tabular-nums; }
 .foreign-flow small { font-size: inherit; }
