@@ -69,9 +69,9 @@ export function maReturnExcursions(
       const price = nextSide === 'above' ? bar.high : bar.low;
       open = { startTime: bar.time, peakTime: bar.time, price, side: nextSide, ma };
     } else if (open) {
-      const price = open.side === 'above' ? bar.high : bar.low;
+      const price: number = open.side === 'above' ? bar.high : bar.low;
       if (open.side === 'above' ? price > open.price : price < open.price) {
-        open = { ...open, peakTime: bar.time, price, ma };
+        open = { startTime: open.startTime, peakTime: bar.time, price, side: open.side, ma };
       }
     }
     if (nextSide) side = nextSide;
