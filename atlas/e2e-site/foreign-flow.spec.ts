@@ -93,8 +93,13 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await expect(readout).toHaveText('2026-10-08 · 無資料');
   const plot = page.getByTestId('chart');
   await plot.scrollIntoViewIfNeeded();
-  const box = (await plot.boundingBox())!;
-  const y = box.y + box.height * .85;
+  // Use the actual foreign pane, not a fraction of the entire chart: on a short phone
+  // the shared time axis occupies a larger fraction and .85 can land on its date labels.
+  const foreignCanvas = plot.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(1)
+    .locator('td:nth-child(2) canvas').last();
+  await expect(foreignCanvas).toBeVisible();
+  const box = (await foreignCanvas.boundingBox())!;
+  const y = box.y + box.height / 2;
   const seen = new Set<string>();
   for (let x = box.x + box.width * .25; seen.size < 4 && x < box.x + box.width * .9; x += 3) {
     if (isMobile) await page.touchscreen.tap(x, y);
