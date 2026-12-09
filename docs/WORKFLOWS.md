@@ -75,7 +75,6 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 |---|---|---|---|---|---|
 | [`generated-squash.yml`](../.github/workflows/generated-squash.yml) | Squash generated snapshot | 維護 | cron `11 22 * * *`（每日 06:11，UTC 隔日）；手動 | 壓縮 `generated` 分支歷史並保留當前檔案樹。 | 是 |
 | [`generated-verify.yml`](../.github/workflows/generated-verify.yml) | Generated storage verification | 維護 | PR 至 `main`（無路徑篩選）；手動 | 驗證產出物分支的儲存規則、Pages 組裝內容與網址。 | 否 |
-
 | [`dependency-audit.yml`](../.github/workflows/dependency-audit.yml) | Dependency vulnerability audit | 維護 | cron `20 3 * * 0`（每週日 11:20 台北）；手動 | 稽核全部 Python requirements 與 Atlas 正式 npm 依賴；Python 已知漏洞（保守）或 npm high 以上漏洞使執行失敗。 | 是 |
 
 ## 一次性／手動回補
