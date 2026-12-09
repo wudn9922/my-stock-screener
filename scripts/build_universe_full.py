@@ -374,6 +374,7 @@ class AdjustmentTelemetry:
         self.queued = set()
         self.fetched = set()
         self.proofs = set()
+        self.revalidated_without_minor_proof = set()
         self.holds = {}
         self.stop = None
 
@@ -382,6 +383,7 @@ class AdjustmentTelemetry:
         return {"blockedAtStart": len(self.blocked), "dueByToday": len(self.due),
                 "queued": len(self.queued), "dueNotQueued": len(self.due - self.queued),
                 "refetched": len(self.fetched), "proofsWritten": len(self.proofs),
+                "revalidatedWithoutMinorProof": len(self.revalidated_without_minor_proof),
                 "heldByReason": dict(sorted(Counter(self.holds.values()).items())),
                 "notReachedTimeBudget": len(waiting) if self.stop == "time-budget" else 0,
                 "notReachedRateLimit": len(waiting) if self.stop == "rate-limit" else 0,
@@ -1295,6 +1297,9 @@ class Run:
                     receipt_path = Path(self.cache_dir) / "archive-adjustments" / (symbol + ".json")
                     receipt_path.unlink(missing_ok=True)
                     receipt_path.with_suffix(".csv").unlink(missing_ok=True)
+                if tracked and not minor:
+                    # The normal accept/clear path completed, possibly with a regular adjustment.
+                    metrics.revalidated_without_minor_proof.add(symbol)
             self.stats[f"chart.{reason}"] += 1
             done += 1
 

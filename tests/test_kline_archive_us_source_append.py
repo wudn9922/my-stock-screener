@@ -115,13 +115,29 @@ class USSourceRevisionIntegration(_ArchiveCase):
             job.execute(queue)
         self.assertEqual(job.adjustment_telemetry.summary(), {
             "blockedAtStart": 3, "dueByToday": 2, "queued": 1, "dueNotQueued": 1,
-            "refetched": 1, "proofsWritten": 1, "heldByReason": {}, "notReachedTimeBudget": 0,
+            "refetched": 1, "proofsWritten": 1, "revalidatedWithoutMinorProof": 0, "heldByReason": {}, "notReachedTimeBudget": 0,
             "notReachedRateLimit": 0, "notReachedOther": 0})
         plan = ka.stage_cache(self.cache, self.archive, self.payload, NOW)
         self.assertEqual(plan["skippedByReason"], {"Pending verified daily adjustment source": 3})
         self.assertEqual(ka.json_read(self.payload / "operations.json", {})["skippedByReason"],
                          plan["skippedByReason"])
         self.assertEqual([r["symbol"] for r in plan["symbols"]], [self.symbol])
+
+    def test_identical_ohlcv_clears_hold_without_minor_proof_and_reports_success(self):
+        job = self.job
+        quote = self.q["indicators"]["quote"][0]
+        quote["close"][0], quote["volume"][0] = 0.9401, 100  # now matches every archived OHLCV row
+        queue = job.plan()
+        with patch.object(job.net, "chart", return_value=self.payload_data):
+            job.execute(queue)
+        entry = bu.uc.load_state(str(self.cache))["symbols"][self.symbol]
+        self.assertFalse(entry.get("archiveAdjustmentBlocked"))
+        self.assertEqual(entry["archiveAdjustmentChecked"], job.today)
+        self.assertNotIn(rev.STATE_KEY, entry)
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+        counts = job.adjustment_telemetry.summary()
+        self.assertEqual((counts["refetched"], counts["revalidatedWithoutMinorProof"],
+                          counts["proofsWritten"], counts["heldByReason"]), (1, 1, 0, {}))
 
     def test_adjustment_summary_does_not_count_unreached_as_429_attempts(self):
         job = self.job
@@ -174,6 +190,7 @@ class USSourceRevisionIntegration(_ArchiveCase):
             job.execute(queue)
         summary = job.adjustment_telemetry.summary()
         self.assertEqual(summary["heldByReason"], {"us-source-revision:ohl-outside-tolerance": 1})
+        self.assertEqual(summary["revalidatedWithoutMinorProof"], 0)
         self.assertEqual(summary["proofsWritten"], 0)
         self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
 
