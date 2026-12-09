@@ -3,13 +3,12 @@ import { AlertTriangle } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { loadRates, loadRatesHistory, type CachedResult, type Rates } from '../report/rates';
 import { PageState } from '../ui/PageState';
-import { formatDateTime } from '../ui/format';
 import { KeyNumbers } from '../ui/rates/KeyNumbers';
 import { YieldBandCard } from '../ui/rates/YieldBandCard';
 import { SpreadCard } from '../ui/rates/SpreadCard';
 import { ScenarioCard } from '../ui/rates/ScenarioCard';
 import { EtfCompareCard } from '../ui/rates/EtfCompareCard';
-import { slashDate, type HistoryState } from '../ui/rates/shared';
+import { slashDate, taipeiSnapshotTime, type HistoryState } from '../ui/rates/shared';
 import '../ui/rates.css';
 
 export type RatesViewProps = Pick<PageProps, 'navigate' | 'openChart'>;
@@ -56,6 +55,7 @@ export default function RatesView({ openChart }: RatesViewProps) {
   if (rates.status !== 'ok') return <PageState kind="error" title="美債利率資料暫時無法顯示" message={rates.message} onRetry={retry} />;
 
   const data = rates.data;
+  const snapshotTime = data.generatedAt ? Date.parse(data.generatedAt) : NaN;
   const age = daysSince(data.asOf);
   const outdated = age !== null && age > STALE_DAYS;
   // Older published JSON may still describe the previous midpoint or use bp.
@@ -69,16 +69,19 @@ export default function RatesView({ openChart }: RatesViewProps) {
   return (
     <div className="rates-view">
       <p className="rates-meta">
-        資料日 {slashDate(data.asOf)}
-        {data.generatedAt && <> · 產生於 {formatDateTime(data.generatedAt)}</>}
+        美國 10 年期殖利率觀測日 {slashDate(data.asOf)}
+        {data.generatedAt && Number.isFinite(snapshotTime) && <> · Atlas 快照 <time dateTime={data.generatedAt}>{taipeiSnapshotTime.format(snapshotTime)}</time>（台北時間）</>}
         {data.sources.etfAsOf && data.sources.etfAsOf !== data.asOf && <> · ETF 資料日 {slashDate(data.sources.etfAsOf)}</>}
+      </p>
+      <p className="rates-meta">
+        <a href="https://www.federalreserve.gov/releases/h15/current/" target="_blank" rel="noreferrer">聯準會 H.15</a> 於美國營業日美東 16:15 發布。Atlas 隨日報讀取 <a href="https://fred.stlouisfed.org/series/DGS10" target="_blank" rel="noreferrer">FRED 10 年期利率</a>，不是即時報價。
       </p>
       {(rates.stale || outdated || data.missing.length > 0) && (
         <div className="rates-alert" role="status">
           <AlertTriangle size={15} aria-hidden="true" />
           <span>
             {rates.stale && <>重新載入失敗，顯示上次成功取得的資料（{rates.message}）。</>}
-            {outdated && <>資料已 {age} 天未更新。</>}
+            {outdated && <>10 年期殖利率觀測日距今已 {age} 天。</>}
             {data.missing.length > 0 && <>以下序列本次未能更新、沿用舊值：{data.missing.join('、')}。</>}
           </span>
         </div>
