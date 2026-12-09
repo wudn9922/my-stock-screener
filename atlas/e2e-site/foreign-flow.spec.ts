@@ -233,3 +233,59 @@ test('[foreign-flow] indicator can be hidden per stock and the latest holding re
   await expect(flow).not.toContainText('0.00%');
   expect(listedFlowReads).toBe(0);
 });
+
+test('[foreign-flow] official total shares use the existing pane and keep dates and units independent', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '1240.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = researchFixtureBody('institutions/TWO.json');
+  const [offset, length] = index.storage.markets.TWO.records[symbol];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body: shard.subarray(offset, offset + length),
+  }));
+  const dates = dailyBars(symbol).slice(-4).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+  let single = false;
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1,
+    axes: { foreignShares: dates },
+    sources: { tpex: { status: 'ok' }, tpexShares: { status: 'stale' } },
+    stocks: { [symbol]: {
+      foreign: { pct: 18.23, asOf: dates[2] },
+      foreignShares: { count: 1040103, asOf: dates[3], series: single ? [null, null, null, 1040103] : [0, null, 1000000, 1040103] },
+    } },
+  } }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect(flow).toContainText('18.23%');
+  await expect(flow).toContainText(`1,040,103 股（${dates[3]}，較舊快照）`);
+  await expect(flow.locator('.foreign-flow-value')).toContainText('股');
+  const rows = page.getByTestId('chart').locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)');
+  const panes = await rows.count();
+  expect(panes).toBeGreaterThan(1);
+  const pricePane = rows.first().locator('td:nth-child(2)');
+  const before = await pricePane.boundingBox();
+  const toggle = flow.getByRole('button', { name: '總持股趨勢' });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const readout = flow.getByLabel('外資及陸資總持股（股）');
+  await expect(readout).toHaveText(`${dates[3]} · 1,040,103 股`);
+  await readout.press('ArrowLeft');
+  await expect(readout).toHaveText(`${dates[2]} · 1,000,000 股`);
+  await readout.press('ArrowLeft');
+  await expect(readout).toHaveText(`${dates[0]} · 0 股`);
+  await expect(rows).toHaveCount(panes);
+  expect(await pricePane.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(flow.getByLabel('外資及陸資總持股（股）')).toHaveCount(0);
+
+  single = true;
+  await page.reload();
+  await expect(flow).toContainText('目前區間不足兩筆快照，尚無趨勢');
+  await expect(toggle).toHaveCount(0);
+  await switchStock(page, '2330.TW');
+  await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
+  await expect(flow).not.toContainText('1,040,103 股');
+});

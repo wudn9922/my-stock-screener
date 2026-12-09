@@ -171,6 +171,59 @@ class ParseQfiiTests(unittest.TestCase):
         self.assertEqual(result.rows, {"6488": 22.99})
 
 
+def official_shares_row(code="2745", date_rc="1151209", holding="1040103", issued="33808526"):
+    # 2745 / 2026-12-09 exact public TPEx shape and values confirmed against the OpenAPI.
+    return {"Date": date_rc, "SecuritiesCompanyCode": code, "NumberOfSharesIssued": issued,
+            "CurrentlySharesOC/FIHeld": holding, "PercentageOfSharesOC/FMIHeld": "3.07%"}
+
+
+class ForeignSharesTests(unittest.TestCase):
+    def test_exact_shares_zero_gap_and_same_day_correction(self):
+        history = chips.History()
+        today = date(2026, 12, 13)
+        fetch = lambda rows: chips.update_foreign_shares(history, lambda url: rows, today, {"2745", "6488"})  # noqa: E731
+        result = fetch([official_shares_row(), official_shares_row(code="6488", holding="0")])
+        self.assertEqual(result.added, ["2026-12-09"])  # report day, not fetch day
+        self.assertEqual(history.series("2745"), [1040103])
+        self.assertEqual(history.series("6488"), [0])
+        self.assertEqual(fetch([official_shares_row(date_rc="1151211", holding="1040444")]).added, ["2026-12-11"])
+        self.assertEqual(fetch([official_shares_row(date_rc="1151211", holding="1040555")]).added, [])
+        self.assertEqual(history.series("2745"), [1040103, 1040555])
+        self.assertEqual(history.series("6488"), [0, None])
+
+    def test_rejects_truncated_mixed_duplicate_future_and_invalid_shares(self):
+        history = chips.History()
+        today = date(2026, 12, 10)
+        good = official_shares_row()
+        rejected = [
+            [],
+            [good],  # under 50% coverage
+            [good, {**good, "SecuritiesCompanyCode": "6488", "Date": "1151211"}],
+            [good, good],
+            [official_shares_row(date_rc="1151211", code=code) for code in ("2745", "6488")],
+        ]
+        rejected += [[good, official_shares_row(code="6488", holding=value)] for value in
+                     ("", "-", "-1", "1.5", True, "9007199254740992", "33808527")]
+        for rows in rejected:
+            with self.subTest(rows=rows):
+                result = chips.update_foreign_shares(history, lambda _, rows=rows: rows, today, {"2745", "6488", "8069"})
+                self.assertEqual(result.status, "unavailable")
+                self.assertEqual(history.dates, [])
+
+    def test_bound_retains_history_on_source_failure_and_never_emits_listed_shares(self):
+        history = chips.History()
+        today = date(2026, 12, 10)
+        history.add("2026-12-09", {"2745": 1040103})
+        result = chips.update_foreign_shares(history, lambda _: b"<html>", today, {"2745"})
+        self.assertEqual(result.status, "stale")
+        payload = chips.build_payload(["2745.TWO", "2745.TW"], {"twse": chips.History(), "tpex": chips.History()},
+                                      chips.History(), {}, "2026-12-10", history)
+        self.assertEqual(chips.validate_payload(payload, 2), [])
+        self.assertEqual(payload["stocks"]["2745.TWO"]["foreignShares"]["count"], 1040103)
+        self.assertNotIn("2745.TW", payload["stocks"])
+        payload["stocks"]["2745.TWO"]["foreignShares"]["asOf"] = "2026-12-08"
+        self.assertIn("最後日期或股數不符", chips.validate_payload(payload, 2)[0])
+
 class ParseTdccTests(unittest.TestCase):
     def test_fixture_total_row_is_level_17(self):
         result = chips.parse_tdcc_holders(read_bytes("tdcc_1-5.csv"))
@@ -421,6 +474,11 @@ def fixture_fetch(day_iso="2025-10-14", twse_ok=True, tpex_ok=True, tdcc_ok=True
             if mutate:
                 mutate("twse", data)
             return json.dumps(data, ensure_ascii=False).encode()
+        if url == chips.TPEX_FOREIGN_SHARES_URL:
+            date_rc = roc.replace("/", "")
+            if not tpex_ok:
+                raise chips.FetchError("HTTP 503（模擬）", kind="network")
+            return json.dumps([official_shares_row(code=code, date_rc=date_rc) for code in ("6488", "8069")]).encode()
         if "qfii_result" in url:
             if not tpex_ok:
                 raise chips.FetchError("HTTP 404（模擬）", kind="http")
@@ -484,6 +542,9 @@ class RunTests(unittest.TestCase):
             self.assertEqual(tsmc["foreign"]["series"], [73.27])
             self.assertEqual(tsmc["holders"]["count"], 270100 * 20)
             self.assertEqual(payload["stocks"]["6488.TWO"]["foreign"]["pct"], 22.99)
+            self.assertEqual(payload["axes"]["foreignShares"], ["2025-10-14"])
+            self.assertEqual(payload["stocks"]["6488.TWO"]["foreignShares"],
+                             {"count": 1040103, "asOf": "2025-10-14", "series": [1040103]})
             self.assertNotIn("holders", payload["stocks"]["2317.TW"])  # TDCC fixture 沒有這檔
             self.assertNotIn("0050.TW", payload["stocks"])
             self.assertIn("| 證交所 | ok | 2025-10-14 |", summary)

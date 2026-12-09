@@ -5,6 +5,7 @@ import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
+import ForeignOwnershipTrend from './ForeignOwnershipTrend';
 import { chipsForSymbol, isForeignStale, loadTwChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention };
@@ -110,6 +111,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
     <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
     <span>每日淨買賣股數（不含外資自營商）</span>
     <ForeignOwnership key={symbol} symbol={symbol} />
+    <ForeignOwnershipTrend key={`shares:${symbol}`} symbol={symbol} bars={bars} chart={chart} histogram={histogram} hasFlow={hasValues} />
     {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={() => setAttempt(n => n + 1)}>重試</button></>
       : !data ? <span>載入中…</span> : available.length ? <>
         <span ref={label} className="foreign-flow-value" />
