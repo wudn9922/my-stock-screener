@@ -107,7 +107,7 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
   await expect.poll(() => noHorizontalScroll(page)).toBeLessThanOrEqual(1);
 
   await page.goto('./?page=financials&symbol=%5ETWII');
-  await expect(page.getByText('沒有個股財報')).toBeVisible();
+  await expect(page.getByText('沒有個股財報', { exact: true })).toBeVisible();
   await expect(overview).toHaveCount(0);
 });
 
