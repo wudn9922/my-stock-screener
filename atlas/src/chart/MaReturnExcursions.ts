@@ -8,52 +8,73 @@ export interface MaReturnExcursion {
   peakTime: number;
   returnTime: number;
   distance: number;
+  price: number;
+  side: 'above' | 'below';
 }
 
-type CloseBar = Pick<Bar, 'time' | 'close'> & Partial<Pick<Bar, 'open' | 'high' | 'low'>>;
+type Candle = Pick<Bar, 'time' | 'open' | 'high' | 'low' | 'close'>;
+type CloseBar = Pick<Candle, 'time' | 'close'> & Partial<Pick<Candle, 'open' | 'high' | 'low'>>;
+type OpenExcursion = Omit<MaReturnExcursion, 'returnTime' | 'distance'> & { ma: number };
+
+function validCandle(bar: CloseBar): bar is Candle {
+  const { open, high, low, close, time } = bar;
+  return open != null && high != null && low != null && Number.isFinite(time) &&
+    [open, high, low, close].every(n => Number.isFinite(n) && n > 0) &&
+    high >= Math.max(open, close) && low <= Math.min(open, close);
+}
+
+function validMa(ma: number | null | undefined): ma is number {
+  return ma != null && Number.isFinite(ma) && ma > 0;
+}
+
+function finish({ ma, ...open }: OpenExcursion, returnTime: number): MaReturnExcursion | null {
+  const distance = (open.price - ma) / ma * 100;
+  return Number.isFinite(distance) ? { ...open, returnTime, distance } : null;
+}
 
 /** An already closed candle whose body stayed on one side but wick strictly pierced the MA.
  * No prior candle or inferred intrabar OHLC path is needed; a touch/body crossing is not a wick return. */
 export function wickReturn(bar: CloseBar, ma: number | null | undefined): MaReturnExcursion | null {
+  if (!validMa(ma) || !validCandle(bar)) return null;
   const { open, high, low, close, time } = bar;
-  if (ma == null || open == null || high == null || low == null ||
-      ![ma, open, high, low, close].every(n => Number.isFinite(n) && n > 0) ||
-      high < Math.max(open, close) || low > Math.min(open, close)) return null;
-  const extreme = Math.max(open, close) < ma && high > ma ? high
-    : Math.min(open, close) > ma && low < ma ? low : null;
-  return extreme === null ? null : { startTime: time, peakTime: time, returnTime: time, distance: (extreme - ma) / ma * 100 };
+  const side = Math.max(open, close) < ma && high > ma ? 'above'
+    : Math.min(open, close) > ma && low < ma ? 'below' : null;
+  return side === null ? null : finish({ startTime: time, peakTime: time, price: side === 'above' ? high : low, side, ma }, time);
 }
-type OpenExcursion = Omit<MaReturnExcursion, 'returnTime'>;
 
-/** Every strict opposite-side run with an observed entry AND return. Equality is neutral. */
+/** Strict close crossings establish and confirm runs. Equal closes can contribute a
+ * high/low inside an open run but never open or close one. Use the winning bar's own MA. */
 export function maReturnExcursions(
   bars: readonly CloseBar[],
   valueAt: (time: number) => number | null | undefined,
   gapBefore: ReadonlySet<number> = new Set(),
 ): MaReturnExcursion[] {
   const events: MaReturnExcursion[] = [];
-  let side = 0;
+  let side: OpenExcursion['side'] | null = null;
   let open: OpenExcursion | null = null;
   for (const bar of bars) {
-    if (gapBefore.has(bar.time)) { side = 0; open = null; }
+    if (gapBefore.has(bar.time)) { side = null; open = null; }
     const ma = valueAt(bar.time);
-    if (ma == null || !Number.isFinite(ma) || ma <= 0 || !Number.isFinite(bar.close) || bar.close <= 0) {
-      side = 0; open = null;
+    if (!validMa(ma) || !validCandle(bar)) {
+      side = null; open = null;
       continue;
     }
-    const distance = (bar.close / ma - 1) * 100;
-    if (!Number.isFinite(distance)) { side = 0; open = null; continue; }
-    const nextSide = Math.sign(bar.close - ma);
-    if (nextSide === 0) continue;
-    if (side !== 0 && side !== nextSide) {
-      if (open) events.push({ ...open, returnTime: bar.time });
-      // The return bar is also the entry of the next opposite-side run.
-      open = { startTime: bar.time, peakTime: bar.time, distance };
-    } else if (open && Math.abs(distance) > Math.abs(open.distance)) {
-      open.peakTime = bar.time;
-      open.distance = distance;
+    const nextSide = bar.close === ma ? null : bar.close > ma ? 'above' : 'below';
+    if (nextSide && side && side !== nextSide) {
+      if (open) {
+        const event = finish(open, bar.time);
+        if (event) events.push(event);
+      }
+      // The return bar belongs to the next run only.
+      const price = nextSide === 'above' ? bar.high : bar.low;
+      open = { startTime: bar.time, peakTime: bar.time, price, side: nextSide, ma };
+    } else if (open) {
+      const price = open.side === 'above' ? bar.high : bar.low;
+      if (open.side === 'above' ? price > open.price : price < open.price) {
+        open = { ...open, peakTime: bar.time, price, ma };
+      }
     }
-    side = nextSide;
+    if (nextSide) side = nextSide;
   }
   return events;
 }

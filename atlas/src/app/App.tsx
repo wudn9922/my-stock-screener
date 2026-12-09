@@ -337,8 +337,10 @@ export function App({
   const [maReturnLimits, setMaReturnLimits] = useState<Record<string, number>>({});
   const maReturnMin = maReturnLimits[maReturnKey] ?? DEFAULT_MA_RETURN_MIN_PERCENT;
   const [maReturnContexts, setMaReturnContexts] = useState<ReadonlySet<string>>(() => new Set());
+  const excursionEnabled = maReturnContexts.has(maReturnKey + ':close');
+  const wickEnabled = maReturnContexts.has(maReturnKey + ':wick');
   const showMaReturnControl = !isIndexSymbol(symbol) && !asset;
-  const showMaReturns = showMaReturnControl && maReturnContexts.has(maReturnKey);
+  const showMaReturns = showMaReturnControl && (excursionEnabled || wickEnabled);
   // Indices and simulated data have no 價量／研究 views; the chart stays the only view there.
   const stockViews = !!onViewChange && !isIndex && providerId !== 'demo';
   const stockView: StockView = stockViews ? view : 'chart';
@@ -780,14 +782,14 @@ export function App({
   useEffect(() => {
     const chart = engine.current;
     if (!chart) return;
-    chart.setMaReturnOverlay(showMaReturns ? maReturnReadoutRef.current : null);
+    chart.setMaReturnOverlay(showMaReturns ? maReturnReadoutRef.current : null, excursionEnabled, wickEnabled);
     if (!showMaReturns) return;
     let live = true;
     void marketCalendar.ensure(Date.now()).then(() => {
       if (live && engine.current === chart) chart.refreshMaReturnCoverage();
     });
     return () => { live = false; };
-  }, [state.ready, showMaReturns, maReturnKey]);
+  }, [state.ready, showMaReturns, maReturnKey, excursionEnabled, wickEnabled]);
   useEffect(() => {
     if (!active) return;
     const keyboard = (e: KeyboardEvent) => {
@@ -1044,12 +1046,13 @@ export function App({
         })),
       } : undefined}
       maReturnOverlay={showMaReturnControl ? {
-        enabled: showMaReturns, min: maReturnMin,
+        excursionEnabled, wickEnabled, min: maReturnMin,
         onMin: value => setMaReturnLimits(prev => ({ ...prev, [maReturnKey]: value })),
-        onToggle: () => setMaReturnContexts(current => {
+        onToggle: kind => setMaReturnContexts(current => {
+          const key = maReturnKey + ':' + kind;
           const next = new Set(current);
-          if (next.has(maReturnKey)) next.delete(maReturnKey);
-          else next.add(maReturnKey);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
           return next;
         }),
       } : undefined}
@@ -1814,7 +1817,7 @@ export function App({
               </div>
               {showMaReturnControl && (
                 <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"
-                  data-testid="ma-return-readout" role="region" aria-label="均線穿越後收回距離明細"
+                  data-testid="ma-return-readout" role="region" aria-label="均線區段極值與影線穿插明細"
                   tabIndex={0} aria-live="off" />
               )}
               {active && foreignFlowSupported && foreignFlowEnabled && (
