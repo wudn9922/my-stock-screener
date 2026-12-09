@@ -228,6 +228,9 @@ def build(root, archive, now=None):
     payload = dict(version=1, generatedAt=now.isoformat(), coverage=coverage,
                    events=sorted(result.values(), key=lambda r: (r["date"], r["market"], r["symbol"] or "", r["kind"])),
                    moves=moves)
+    if coverage.get("retainedAlertHistories"):
+        # The producer validated this exact receipt above. Never substitute the snapshot build day.
+        payload["retainedAlertHistoryThrough"] = alerts["sources"]["TWO:disposal"]["latestWithRetainedHistory"]["through"]
     json.dumps(payload, allow_nan=False)
     write(output, payload)
     return payload
