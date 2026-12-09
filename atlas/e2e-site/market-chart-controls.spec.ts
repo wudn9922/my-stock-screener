@@ -67,7 +67,7 @@ test('market chart paints configured long MAs and volume, zooms independently an
   expect(errors).toEqual([]);
 });
 
-test('an unconfigured market chart has volume and the display-only default MA20, and unavailable data keeps controls disabled', async ({ page }) => {
+test('an unconfigured market chart has volume and the display-only default EMA20, and unavailable data keeps controls disabled', async ({ page }) => {
   const report = buildReport(3);
   const market = (report.markets as { key: string; indices: { maList: number[] }[] }[]).find(entry => entry.key === 'tw')!;
   market.indices[0]!.maList = [];
@@ -76,10 +76,10 @@ test('an unconfigured market chart has volume and the display-only default MA20,
   const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
   const chart = card.locator('.mini-chart');
   await expect(chart).toHaveAttribute('data-status', 'ready');
-  await expect(card.getByText('未設定均線（顯示預設 MA20）', { exact: true })).toBeVisible();
+  await expect(card.getByText('未設定均線（顯示預設 EMA20）', { exact: true })).toBeVisible();
   await expect(card.locator('.ma-chip')).toHaveCount(0);
   await expect.poll(async () => (await paintedSeries(chart)).volume).toBeGreaterThan(20);
-  // Only the one default SMA 20 is drawn (first MA colour); nothing is configured or saved.
+  // Only the one default EMA 20 is drawn (first MA colour); nothing is configured or saved.
   await expect.poll(async () => (await paintedSeries(chart)).firstMa).toBeGreaterThan(20);
   expect((await paintedSeries(chart)).secondMa).toBe(0);
   const missing = page.getByRole('article', { name: '台灣櫃買指數(OTC)', exact: true }).locator('.mini-chart');
