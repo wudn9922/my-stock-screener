@@ -1,0 +1,104 @@
+import { expect, type Page } from "@playwright/test";
+import { test } from "../e2e-support/test";
+import { mockMarketLogin } from "./account-fixture";
+import { dailyBars, mockSite, yahooChart } from "./mocks";
+
+async function zoom(page: Page, name: string) {
+  const button = page.getByRole("button", { name, exact: true });
+  if (!(await button.first().isVisible()))
+    await page.getByRole("button", { name: "繪圖工具", exact: true }).click();
+  await button.filter({ visible: true }).first().click();
+}
+test("dense dividend history shrinks on zoom-out, retains every clustered date and amount, then expands", async ({
+  page,
+}) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const dates = dailyBars("2330.TW")
+    .filter((_, i) => i % 12 === 0)
+    .map((bar) => bar.time);
+  await page.route(
+    "https://edge.test/functions/v1/market-chart**",
+    async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get("symbol") !== "2330.TW" || params.has("quotes"))
+        return route.fallback();
+      const raw = yahooChart("2330.TW", params.get("interval") || "1d");
+      Object.assign(raw.chart.result[0]!, {
+        events: {
+          dividends: Object.fromEntries(
+            dates.map((date, i) => [
+              date,
+              { date, amount: Number((i + 0.75).toFixed(2)), currency: "TWD" },
+            ]),
+          ),
+        },
+      });
+      await route.fulfill({ json: raw });
+    },
+  );
+  await page.goto("./?page=chart&symbol=2330.TW&tf=1D");
+  const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
+  await expect(rail.getByRole("button").first()).toBeVisible();
+  for (
+    let i = 0;
+    i < 8 && !(await rail.locator("[data-density=full]").count());
+    i++
+  )
+    await zoom(page, "放大圖表");
+  await expect(rail.locator("[data-density=full] i").first()).toHaveCSS(
+    "width",
+    "8px",
+  );
+  for (
+    let i = 0;
+    i < 16 &&
+    !(await rail.locator('[data-density=dot][aria-label*="；"]').count());
+    i++
+  )
+    await zoom(page, "縮小圖表");
+  const group = rail.locator('[data-density=dot][aria-label*="；"]').first();
+  await expect(group.locator("i")).toHaveCSS("width", "4px");
+  if (page.viewportSize()?.width === 390 && test.info().project.name === "mobile-chromium") {
+    await page.screenshot({path: test.info().outputPath("dense-dividends-390.png"), scale: "css"});
+  }
+  const parts = (await group.getAttribute("aria-label"))!.split("；");
+  expect(parts.length).toBeGreaterThan(1);
+  for (const part of parts)
+    expect(
+      dates.some(
+        (date, i) =>
+          part ===
+          new Date(date * 1000).toISOString().slice(0, 10) +
+            " 除息 " +
+            (i + 0.75) +
+            " TWD",
+      ),
+    ).toBe(true);
+  await group.click();
+  await expect(rail.getByRole("status")).toHaveText(parts.join("；"));
+  await group.press("Escape");
+  await expect(rail.getByRole("status")).toBeHidden();
+  const barBox = (await page.getByTestId("chart").boundingBox())!;
+  expect((await group.boundingBox())!.y).toBeGreaterThanOrEqual(
+    barBox.y + barBox.height - 1,
+  );
+  const boxes = await rail.getByRole("button").evaluateAll((els) =>
+    els
+      .map((e) => e.getBoundingClientRect())
+      .sort((a, b) => a.x - b.x)
+      .map((r) => [r.left, r.right]),
+  );
+  boxes
+    .slice(1)
+    .forEach((b, i) => expect(b[0]!).toBeGreaterThan(boxes[i]![1]!));
+  for (
+    let i = 0;
+    i < 16 && !(await rail.locator("[data-density=full]").count());
+    i++
+  )
+    await zoom(page, "放大圖表");
+  await expect(rail.locator("[data-density=full]").first()).toContainText(
+    "除息",
+  );
+});

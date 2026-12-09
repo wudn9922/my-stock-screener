@@ -19,6 +19,7 @@ import {
   type UTCTimestamp,
   type MouseEventParams,
 } from 'lightweight-charts';
+import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
 import { restoreViewRange, type ViewRange } from './ChartPreferences';
 import { TimeMapper, type SessionCalendar } from './TimeMapper';
 import { ChartTransform } from './ChartTransform';
@@ -66,7 +67,8 @@ export class ChartEngine {
   private markers: ISeriesMarkersPluginApi<Time>;
   private researchMarkers: SeriesMarker<Time>[] = [];
   private eventMarkers: SeriesMarker<Time>[] = [];
-  private corporateMarkers: SeriesMarker<Time>[] = [];
+  private corporateActions: readonly ChartAction[] = [];
+  private corporateRail?: CorporateEventRail;
   private maReturnMarkers: SeriesMarker<Time>[] = [];
   private maReturnReadout: HTMLElement | null = null;
   private maReturnResult: BarResult | null = null;
@@ -227,7 +229,8 @@ export class ChartEngine {
     this.suppressCrosshairReadout = false;
     this.researchMarkers = [];
     this.eventMarkers = [];
-    this.corporateMarkers = [];
+    this.corporateActions = [];
+    this.corporateRail?.set([]);
     this.clearMaReturnData();
     this.markers.setMarkers([]);
     this.candles.setData([]);
@@ -266,7 +269,8 @@ export class ChartEngine {
     this.indicators.clear();
     this.researchMarkers = [];
     this.eventMarkers = [];
-    this.corporateMarkers = [];
+    this.corporateActions = [];
+    this.corporateRail?.set([]);
     this.clearMaReturnData();
     this.markers.setMarkers([]);
     this.suppressCrosshairReadout = true;
@@ -375,12 +379,13 @@ export class ChartEngine {
     legacyVolume = true,
     calendar: SessionCalendar = 'regular',
   ) {
-    const kept = [this.researchMarkers, this.eventMarkers, this.corporateMarkers];
+    const kept = [this.researchMarkers, this.eventMarkers];
+    const actions = this.corporateActions;
     this.load(this.symbol, this.timeframe, result, drawings, indicators, range, legacyVolume, calendar);
     const valid = <T extends { time: unknown }>(markers: T[]) => markers.filter((marker) => this.barIndices.has(marker.time as number));
     this.researchMarkers = valid(kept[0]!);
     this.eventMarkers = valid(kept[1]!);
-    this.corporateMarkers = valid(kept[2]!);
+    this.setCorporateEvents(actions);
     this.refreshMarkers();
   }
   /** Refresh metadata even when the latest delayed OHLCV has not changed. */
@@ -523,25 +528,11 @@ export class ChartEngine {
     });
     this.refreshMarkers();
   }
-  setCorporateEvents(
-    events: readonly { time: number; type: 'dividend' | 'split'; value: number }[],
-  ) {
-    this.corporateMarkers = events.flatMap((event) => {
-      const time = this.eventBar(event.time);
-      return time === null
-        ? []
-        : [
-            {
-              time: time as UTCTimestamp,
-              position: 'belowBar' as const,
-              color: '#e4c987',
-              shape: 'square' as const,
-              text: event.type === 'split' ? `Split ×${event.value}` : `Dividend ${event.value}`,
-              id: `corporate-${event.type}-${event.time}`,
-            },
-          ];
-    });
-    this.refreshMarkers();
+  setCorporateEvents(events: readonly ChartAction[]) {
+    this.corporateActions = events;
+    if (!events.length && !this.corporateRail) return;
+    this.corporateRail ??= new CorporateEventRail(this.chart, this.host);
+    this.corporateRail.set(locateCorporateEvents(events, this.bars, this.timeframe, getMarketProfile(this.symbol)));
   }
   /** Optional, chart-local display. No alert, signal or preference mutation. */
   setMaReturnOverlay(readout: HTMLElement | null) {
@@ -634,7 +625,7 @@ export class ChartEngine {
   }
   private refreshMarkers() {
     this.markers.setMarkers(
-      [...this.eventMarkers, ...this.corporateMarkers, ...this.researchMarkers, ...this.maReturnMarkers].sort(
+      [...this.eventMarkers, ...this.researchMarkers, ...this.maReturnMarkers].sort(
         (a, b) => Number(a.time) - Number(b.time),
       ),
     );
@@ -857,6 +848,7 @@ export class ChartEngine {
     }
   }
   destroy() {
+    this.corporateRail?.destroy();
     this.setMaReturnOverlay(null);
     this.clearMaReturnData();
     this.flushView();
