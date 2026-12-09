@@ -292,7 +292,6 @@ test('a currently loss-making stock keeps historical P/E and explicitly says cur
 
 test('historical P/E is opt-in below price and coexists with OTC foreign flow on a shared chart', async ({ page }) => {
   await mockDeviceAccount(page);
-  await mockMarketLogin(page);
   await mockSite(page);
   const symbol = '1240.TWO';
   const index = JSON.parse(researchFixtureBody('institutions.json').toString());

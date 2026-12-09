@@ -24,7 +24,7 @@ describe('chart historical P/E alignment', () => {
     const friday = time('2026-04-10');
     const samples = [{ time: monday, pe: 18 }];
     expect(alignPePane(samples, [{ time: thursday }], '1D', us, time('2026-04-11'), unknown)).toEqual([]);
-    const closed = { sessionForDate: (_: string, date: string) => date === '2026-04-10' ? null : { open: thursday + 48600, close: thursday + 72000 } };
+    const closed = { sessionForDate: (_: string, date: string) => date === '2026-04-10' ? null : { open: thursday + 48600, close: thursday + 72000, earlyClose: false } };
     expect(alignPePane(samples, [{ time: monday }, { time: friday }], '1W', us, time('2026-04-11'), closed)).toEqual([]);
   });
 
@@ -34,7 +34,7 @@ describe('chart historical P/E alignment', () => {
     const samples = bars.map(({ time }, idx) => ({ time, pe: [22, null, 26, 28][idx]! }));
     const result = alignPePane(samples, bars, '1W', us, time('2026-11-07'), unknown);
     expect(result.map(group => group.map(point => point.value))).toEqual([[22], [26], [28]]);
-    const session = { open: time('2026-11-06') + 52200, close: time('2026-11-06') + 64800 };
+    const session = { open: time('2026-11-06') + 52200, close: time('2026-11-06') + 64800, earlyClose: true };
     const calendar = { sessionForDate: () => session };
     expect(alignPePane(samples.slice(-1), bars, '1W', us, session.close - 1, calendar)).toEqual([]);
     expect(alignPePane(samples.slice(-1), bars, '1W', us, session.close, calendar)).toEqual([[{ time: bars[3]!.time, label: '2026-11-06', value: 28 }]]);
