@@ -64,7 +64,7 @@ async function removeSma(page: Page, label: string) {
 test('daily SMAs are the stock parameters: add survives reload, delete removes both, and a fifth line is refused', async ({ page }) => {
   const cloud = await cloudParameters(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D'); await loaded(page);
-  // Nothing configured: the display-only default MA20 is drawn and nothing is written.
+  // Nothing configured: the display-only default EMA20 is drawn and nothing is written.
   await expect(defaultChip(page)).toContainText('EMA 20');
   await expect(chips(page)).toHaveCount(0);
   await addSma(page, 30); await closePanel(page);
@@ -85,7 +85,7 @@ test('daily SMAs are the stock parameters: add survives reload, delete removes b
 
   for (const label of ['SMA 5', 'SMA 10', 'SMA 60', 'SMA 30']) await removeSma(page, label);
   await expect(chips(page)).toHaveCount(0);
-  // Deleting every MA is an explicit empty choice: no default MA20, also after a reload.
+  // Deleting every MA is an explicit empty choice: no default EMA20, also after a reload.
   await expect(defaultChip(page)).toHaveCount(0);
   await expect.poll(() => cloud.stocks).toEqual([stock('AAPL', 100, [], { empty: ['1D'] })]);
   await page.reload(); await loaded(page);
@@ -173,7 +173,7 @@ test('an existing chart that differs asks once; both choices are honoured and do
   expect(cloud.writes).toHaveLength(1);
 });
 
-test('a chart with nothing configured shows MA20; deleting it keeps the chart empty after reload without saving', async ({ page }) => {
+test('a chart with nothing configured shows EMA20; deleting it keeps the chart empty after reload without saving', async ({ page }) => {
   const cloud = await cloudParameters(page);
   await page.goto('./?page=chart&symbol=AMZN&tf=1M'); await loaded(page);
   await expect(defaultChip(page)).toContainText('EMA 20');

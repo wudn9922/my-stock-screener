@@ -172,14 +172,14 @@ test('members cannot edit index SMAs: they see the shared set, local lines are r
   expect(cloud.writes).toEqual([]);
 });
 
-test('signed-out visitors see the shared index MAs read-only, and an unconfigured index shows the default MA20', async ({ page }) => {
+test('signed-out visitors see the shared index MAs read-only, and an unconfigured index shows the default EMA20', async ({ page }) => {
   const cloud = await indexConfigs(page, 'guest', [indexRow('^TWII', '台灣加權指數', [13, 34]), indexRow('^TWOII', '台灣櫃買指數(OTC)', [])]);
   await page.goto('./?page=markets&market=tw');
   await expect(twiiCard(page).locator('.mini-chart')).toHaveAttribute('data-ma-periods', '13,34');
   const otc = page.getByRole('article', { name: '台灣櫃買指數(OTC)', exact: true });
   await otc.scrollIntoViewIfNeeded();
   await expect(otc.locator('.mini-chart')).toHaveAttribute('data-ma-periods', '20');
-  await expect(otc.getByText('未設定均線（顯示預設 MA20）', { exact: true })).toBeVisible();
+  await expect(otc.getByText('未設定均線（顯示預設 EMA20）', { exact: true })).toBeVisible();
   await openTwiiFromMarkets(page);
   await expect(chips(page)).toHaveText(['SMA 13', 'SMA 34']);
   const panel = await addSma(page, 60);
