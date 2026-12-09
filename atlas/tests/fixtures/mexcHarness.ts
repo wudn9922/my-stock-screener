@@ -1,3 +1,4 @@
+import { manageFugleSelfGrant } from '../../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -426,6 +427,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
       'utf8',
     ).replace(/^import .*;\r?\n/gm, '');
     runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
+      manageFugleSelfGrant,
       ...policy,
       ...watchlists,
       ...lineHandoff,
