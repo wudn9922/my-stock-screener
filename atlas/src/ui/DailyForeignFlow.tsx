@@ -5,6 +5,7 @@ import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
+import { chipsForSymbol, isForeignStale, loadTwChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention };
 const source = 'https://data.gov.tw/dataset/11856';
@@ -18,6 +19,26 @@ function dailyFlow(bars: Bar[], rows: Institutions['rows'], symbol: string) {
     const date = sessionDate(time, market);
     return { time: time as UTCTimestamp, date, value: shares.get(date) };
   });
+}
+
+/** TPEx publishes per-security percentages under OGDL (dataset 20214).
+ * Never infer a position from trades or use the all-market TWSE ownership feed here. */
+function ForeignOwnership({ symbol }: { symbol: string }) {
+  const [report, setReport] = useState<TwChipsLoadResult>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void loadTwChips(attempt > 0).then(result => { if (active) setReport(result); });
+    return () => { active = false; };
+  }, [attempt]);
+  const stock = report?.status === 'ok' ? chipsForSymbol(report.data, symbol) : null;
+  const position = stock?.foreign;
+  const old = position && (stock?.foreignSource?.status !== 'ok' || isForeignStale(position.asOf));
+  return <span className="foreign-position">
+    <a href="https://data.gov.tw/dataset/20214" target="_blank" rel="noreferrer">外資及陸資持股比例</a>
+    {' '}{position ? <>{position.pct.toFixed(2)}%（{position.asOf}{old ? '，較舊快照' : ''}）</> : !report ? '讀取中…'
+      : report.status === 'ok' ? '未收錄' : <>暫無資料 <button type="button" onClick={() => setAttempt(n => n + 1)}>重讀持股比例</button></>}
+  </span>;
 }
 
 export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props) {
@@ -87,10 +108,12 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   }, [chart, colors, points, available]);
   return <>
     <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
-    <span>外陸資現股買進－賣出（不含外資自營商）</span>
+    <span>每日淨買賣股數（不含外資自營商）</span>
+    <ForeignOwnership key={symbol} symbol={symbol} />
     {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={() => setAttempt(n => n + 1)}>重試</button></>
       : !data ? <span>載入中…</span> : available.length ? <>
         <span ref={label} className="foreign-flow-value" />
+        {points.at(-1)?.value === undefined && <span>最近有紀錄：{available.at(-1)!.date} · {signed.format(available.at(-1)!.value)} 股</span>}
         <small>{available[0]!.date} 至 {available.at(-1)!.date} · {available.length} 日{data.status !== 'ok' && ' · 沿用快照'}</small>
       </> : <span>目前 K 線區間無資料</span>}
   </>;
