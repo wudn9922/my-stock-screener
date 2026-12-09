@@ -19,10 +19,12 @@ import exchange_calendars as xcals
 
 if __package__:
     from . import market_holds, workflow_cadence, workflow_delivery_status
+    from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
     import market_holds
     import workflow_cadence
     import workflow_delivery_status
+    from universe_eligibility_policy import STALE_TRADING_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "late", "stale", "missing")
@@ -282,7 +284,13 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
                 if document.get("rosterValidated") is not True:
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}
-            result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
+            if source.id in ("universe-tw", "universe-us"):
+                result["reason"] += (
+                    f"未列入選股名單：近 {STALE_TRADING_DAYS} 個交易日無日 K {counts.get('stale', '未知')} 檔、"
+                    f"歷史日 K 不完整 {counts.get('missing', '未知')} 檔。這兩項不含已列入、但資料日較早的股票。"
+                )
+            else:
+                result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         result["status"], result["reason"] = "missing", f"無法判定：{exc}。"
     return result
