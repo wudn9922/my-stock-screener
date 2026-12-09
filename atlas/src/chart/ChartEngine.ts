@@ -237,6 +237,8 @@ export class ChartEngine {
     this.renderHeader();
     this.clearLegendReadouts();
     this.header.textContent = '載入行情…';
+    this.sourceLabel.textContent = '';
+    this.sourceLabel.removeAttribute('title');
   }
   load(
     symbol: string,
