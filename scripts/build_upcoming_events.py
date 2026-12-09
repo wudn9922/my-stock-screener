@@ -40,6 +40,32 @@ def event(symbol, market, kind, day, detail, source, **extra):
     return dict(symbol=symbol, market=market, kind=kind, date=iso(day), detail=detail, source=source, **extra)
 
 
+def alert_coverage(sources, today):
+    retained = False
+    for market in ("TW", "TWO"):
+        for kind in ("notice", "disposal"):
+            row = sources.get(f"{market}:{kind}", {})
+            if row.get("status") == "ok":
+                continue
+            require((market, kind) == ("TWO", "disposal") and row.get("status") == "stale",
+                    LABEL, "official alert source unavailable")
+            proof = row.get("latestWithRetainedHistory")
+            require(isinstance(proof, dict), LABEL, "official alert source unavailable")
+            checked, latest, through = (
+                date.fromisoformat(iso(proof.get(key)))
+                for key in ("checkedOn", "latestAsOf", "through")
+            )
+            age = date.fromisoformat(today) - checked
+            require(timedelta(0) <= age <= timedelta(days=1)
+                    and timedelta(0) <= checked - latest <= timedelta(days=1)
+                    and timedelta(0) <= checked - through <= timedelta(days=2)
+                    and date.fromisoformat(today) - latest <= timedelta(days=1)
+                    and date.fromisoformat(today) - through <= timedelta(days=2),
+                    LABEL, "official alert source unavailable")
+            retained = True
+    return retained
+
+
 def earnings_moves(history, bars, sessions, today):
     """Only observed, non-estimated bmo/amc dates. No assumed date-only session."""
     results = []
@@ -141,8 +167,9 @@ def build(root, archive, now=None):
     alerts = load(report / "research/alerts.json")
     require(alerts["version"] == 1 and timedelta(0) <= now - aware(alerts["generatedAt"]) <= timedelta(days=7),
             LABEL, "alerts invalid or stale")
-    require(all(alerts["sources"].get(f"{m}:{k}", {}).get("status") == "ok"
-                for m in ("TW", "TWO") for k in ("notice", "disposal")), LABEL, "official alert source unavailable")
+    if alert_coverage(alerts["sources"], today["TW"]):
+        coverage["retainedAlertHistories"] = 1
+        print("::warning::Upcoming events include retained TPEx disposal history and current official announcements")
     coverage["alerts"] = len(alerts["events"])
     retain_count(coverage["alerts"], previous.get("coverage", {}).get("alerts", 0),
                  LABEL + " alerts", min_share=.5, minimum=0)

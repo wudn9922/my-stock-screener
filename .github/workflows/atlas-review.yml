@@ -18,6 +18,8 @@ on:
       - 'scripts/build_screener_history.py'
       - 'scripts/build_industry_rotation.py'
       - 'tests/test_data_status.py'
+      - 'scripts/build_upcoming_events.py'
+      - 'tests/test_upcoming_events.py'
       - 'tests/test_screener_history.py'
       - 'tests/test_industry_rotation.py'
       - '.github/workflows/data-status.yml'
@@ -289,6 +291,7 @@ jobs:
           python -m unittest discover -s tests -p test_bond_research.py -v
           python -m unittest discover -s tests -p test_rates.py -v
           python -m unittest discover -s tests -p test_data_status.py -v
+          python -m unittest discover -s tests -p test_upcoming_events.py -v
           python -m unittest discover -s tests -p test_screener_history.py -v
           python -m unittest discover -s tests -p test_industry_rotation.py -v
           python -m unittest discover -s tests -p test_research.py -v

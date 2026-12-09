@@ -14,6 +14,25 @@ import tw_stock_dividends as dividends
 
 
 class UpcomingEventsTests(unittest.TestCase):
+    def test_only_recent_proven_tpex_disposal_history_can_be_retained(self):
+        key = "TWO:disposal"
+        normal = {f"{m}:{k}": {"status": "ok"}
+                  for m in ("TW", "TWO") for k in ("notice", "disposal")}
+        proof = {"checkedOn": "2026-12-08", "latestAsOf": "2026-12-08", "through": "2026-12-07"}
+        retained = {**normal, key: {"status": "stale", "latestWithRetainedHistory": proof}}
+        self.assertFalse(ue.alert_coverage(normal, "2026-12-09"))
+        self.assertTrue(ue.alert_coverage(retained, "2026-12-09"))
+        for data, day in (
+            (retained, "2026-12-10"),
+            (retained, "2026-12-07"),
+            ({**normal, key: {"status": "stale"}}, "2026-12-09"),
+            ({**retained, "TW:disposal": retained[key]}, "2026-12-09"),
+            ({**normal, key: {"status": "stale", "latestWithRetainedHistory":
+               {**proof, "latestAsOf": "2026-12-10"}}}, "2026-12-09"),
+        ):
+            with self.subTest(data=data, day=day), self.assertRaises(OutputRejected):
+                ue.alert_coverage(data, day)
+
     def test_bmo_amc_and_holiday(self):
         start, end = "2026-07-01", "2026-07-10"
         sessions = sorted(d for d in ue.exchange_sessions("us", start, end) if start <= d <= end)
@@ -125,6 +144,25 @@ class UpcomingEventsTests(unittest.TestCase):
             self.assertEqual(set(doc), {"version", "generatedAt", "coverage", "events", "moves"})
             self.assertFalse((root / "docs/report/tw-cash-dividends.json").exists())
             report = root / "docs/report/upcoming-events.json"
+            alerts_path = root / "docs/report/research/alerts.json"
+            alerts = json.loads(alerts_path.read_text())
+            alerts["sources"]["TWO:disposal"] = {
+                "status": "stale", "latestWithRetainedHistory": {
+                    "through": "2026-11-27", "latestAsOf": "2026-11-27", "checkedOn": "2026-11-28",
+                },
+            }
+            put("docs/report/research/alerts.json", alerts)
+            partial = ue.build(root, archive, now)
+            self.assertEqual(partial["coverage"]["retainedAlertHistories"], 1)
+            self.assertEqual(partial["events"], doc["events"])
+            good = report.read_bytes()
+            alerts["sources"]["TWO:disposal"].pop("latestWithRetainedHistory")
+            put("docs/report/research/alerts.json", alerts)
+            with self.assertRaisesRegex(OutputRejected, "official alert source unavailable"):
+                ue.build(root, archive, now)
+            self.assertEqual(report.read_bytes(), good)
+            alerts["sources"]["TWO:disposal"] = {"status": "ok"}
+            put("docs/report/research/alerts.json", alerts)
             old = report.read_bytes()
             price.write_text("Date,Open,High,Low,Close,Volume\n"
                              "2026-11-24,50.0000,52.0000,49.0000,50.0000,100\n")
