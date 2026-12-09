@@ -1,3 +1,4 @@
+import { carryYahooVolumeBound } from './YahooVolumeCarry';
 import { supportsTwRealtime } from './twRealtime';
 import { isTaiwanNativeInterval } from './taiwanIntradayClock';
 import { storageName } from '../app/HostingMode';
@@ -19,6 +20,7 @@ import {
   getMarketProfile,
   isSessionCloseObservation,
   sameMarketProfile,
+  US_SYMBOL_REGEX,
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketProfile';
 import { MarketDataUnavailableError } from './ProviderErrors';
@@ -97,6 +99,9 @@ function makeIdentity(
   const symbol = normalizeSymbol(symbolInput);
   // Do not revive pre-fix Taiwan interval rows (including stale/offline fallbacks).
   const version = kind === 'bars' && isTaiwanNativeInterval(getMarketProfile(symbol), timeframe) ? ['session-grid-v1'] : [];
+  // Unchecked US 5m entries cannot be used for RVOL, even via the offline fallback.
+  if (kind === 'bars' && timeframe === '5m' && US_SYMBOL_REGEX.test(symbol) && getMarketProfile(symbol).market === 'US')
+    version.push('us-volume-bound-v1');
   // Old tabs treat unknown volume as zero. Never share their normalized TW 5m bars in IndexedDB.
   const capability = kind === 'bars' ? twVolumeCapability(symbol, timeframe) : undefined;
   const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version, ...(capability ? [capability] : []),
@@ -410,6 +415,11 @@ export class CachedMarketDataProvider implements MarketDataProvider {
     for (const [key] of this.inFlight) {
       if (JSON.parse(key)[1] === identity.symbol) this.inFlight.delete(key);
     }
+    // Read the old witness even when manually replacing an expired entry.
+    const previous = timeframe === '5m' && getMarketProfile(identity.symbol).market === 'US'
+      ? await this.read(identity, context).catch(() => undefined) : undefined;
+    signal?.throwIfAborted();
+    this.assertContext(context);
     const raw = this.provider.refreshBars
       ? await this.provider.refreshBars(identity.symbol, timeframe, signal)
       : await this.provider.getBars(identity.symbol, timeframe, undefined, signal);
@@ -417,7 +427,8 @@ export class CachedMarketDataProvider implements MarketDataProvider {
     this.assertContext(context);
     if (this.revisions.get(identity.symbol) !== revision) throw new DOMException('Superseded refresh', 'AbortError');
     validateValue('bars', raw, identity.symbol, timeframe);
-    const fresh = labelValue(usableBarResult(raw, identity.symbol, timeframe), 'fresh');
+    const prior = previous?.value;
+    const fresh = labelValue(usableBarResult(carryYahooVolumeBound(identity.symbol, raw, prior && 'bars' in prior ? prior : undefined), identity.symbol, timeframe), 'fresh');
     try {
       await this.write(identity, fresh, context);
       if (fresh.quote && !incompleteArchive(fresh)) {
@@ -499,7 +510,9 @@ export class CachedMarketDataProvider implements MarketDataProvider {
         const raw = await load();
         this.assertContext(context);
         validateValue(identity.kind, raw, identity.symbol, identity.timeframe);
-        const fresh = labelValue(raw, 'fresh');
+        const prior = cached?.value;
+        const fresh = labelValue(identity.timeframe === '5m' && 'bars' in raw && prior && 'bars' in prior
+          ? carryYahooVolumeBound(identity.symbol, raw, prior) : raw, 'fresh');
         try {
           if ((this.revisions.get(identity.symbol) ?? 0) === revision) await this.write(identity, fresh, context);
         } catch {
