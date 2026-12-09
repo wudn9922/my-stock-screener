@@ -7,7 +7,16 @@ async function zoom(page: Page, name: string) {
   const button = page.getByRole("button", { name, exact: true });
   if (!(await button.first().isVisible()))
     await page.getByRole("button", { name: "繪圖工具", exact: true }).click();
+  // setVisibleLogicalRange and the corporate-event rail paint run on separate
+  // animation frames. Observe the new marker positions before issuing another zoom.
+  const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
+  const positions = () =>
+    rail.getByRole("button").evaluateAll((buttons) =>
+      buttons.map((b) => (b as HTMLElement).style.left),
+    );
+  const before = await positions();
   await button.filter({ visible: true }).first().click();
+  await expect.poll(positions).not.toEqual(before);
 }
 test("dense dividend history shrinks on zoom-out, retains every clustered date and amount, then expands", async ({
   page,
@@ -57,9 +66,14 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
     i++
   )
     await zoom(page, "縮小圖表");
-  const group = rail.locator('[data-density=dot][aria-label*="；"]').first();
+  const clusterName = (await rail
+    .locator('[data-density=dot][aria-label*="；"]')
+    .first().getAttribute("aria-label"))!;
+  // A positional first() is not an identity: other clusters can enter from
+  // the left after a redraw. Click and dismiss this exact set of source events.
+  const group = rail.getByRole("button", { name: clusterName, exact: true });
   await expect(group.locator("i")).toHaveCSS("width", "4px");
-  const parts = (await group.getAttribute("aria-label"))!.split("；");
+  const parts = clusterName.split("；");
   expect(parts.length).toBeGreaterThan(1);
   for (const part of parts)
     expect(
