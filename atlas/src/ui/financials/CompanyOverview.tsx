@@ -23,12 +23,14 @@ export function CompanyOverview({ symbol, market }: { symbol: string; market: Un
   return (
     <section className="fin-company-overview" aria-label="公司概況">
       <h2>公司概況</h2>
-      <p className="fin-company-industry">
-        <strong>{industry ? (industry.sectorOnly ? '產業大類' : '產業') : '業務分類'}：</strong>
-        {industry ? industry.value : brief?.category}
-        <small>{industry ? `（${industry.source}）` : '（依公司資料整理）'}</small>
-      </p>
+      {industry && <p className="fin-company-industry">
+        <strong>{industry.sectorOnly ? '產業大類' : '產業'}：</strong>
+        {industry.value}<small>（{industry.source}）</small>
+      </p>}
       {brief ? <>
+        <p className="fin-company-industry">
+          <strong>主要業務：</strong>{brief.category}
+        </p>
         <p>{brief.summary}</p>
         <a href={brief.source.href} target="_blank" rel="noreferrer">{brief.source.label} ↗</a>
       </> : <p className="muted">目前沒有已核對來源的公司簡介。</p>}

@@ -87,7 +87,10 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
       fields: ['symbol', 'name', 'close', 'sector', 'industry'],
       markets: {
         TW: { rows: [['6488.TWO', '環球晶', 325, null, '半導體業']] },
-        US: { rows: [['NVO', 'Novo Nordisk', 55, 'Health Care', 'Drug Manufacturers - General']] },
+        US: { rows: [
+          ['NVO', 'Novo Nordisk', 55, 'Health Care', 'Drug Manufacturers - General'],
+          ['NFLX', 'Netflix', 59, 'Consumer Discretionary', 'Consumer Electronics/Video Chains'],
+        ] },
       },
     },
   }));
@@ -98,6 +101,12 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
   await expect(overview).toContainText('產業：半導體業（櫃買中心）');
   await expect(overview).toContainText('矽晶圓');
   await expect(overview.getByRole('link', { name: '環球晶圓公司簡介' })).toHaveAttribute('href', 'https://www.sas-globalwafers.com/profile-tw/');
+
+  // Nasdaq's published industry is not a substitute for the company's actual business.
+  await page.goto('./?page=financials&symbol=NFLX');
+  await expect(overview).toContainText('產業：電子影音零售（Nasdaq）');
+  await expect(overview).toContainText('主要業務：影音串流與娛樂');
+  await expect(overview.getByRole('link', { name: 'Netflix 公司介紹' })).toHaveAttribute('href', 'https://about.netflix.com/en');
 
   await page.goto('./?page=financials&symbol=NVO');
   await expect(overview).toContainText('產業：製藥（Nasdaq）');
