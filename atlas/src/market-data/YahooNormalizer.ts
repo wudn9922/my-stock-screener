@@ -1,8 +1,10 @@
+import { YAHOO_SOURCE } from './YahooSource';
 import { observeIndex, indexZone } from './foreignIndex';
 import { z } from 'zod';
 import {
   normalizeSymbol,
   type BarNormalization,
+  type YahooVolumeBound,
   type Bar,
   type BarResult,
   type CorporateEvent,
@@ -101,7 +103,7 @@ const eventsResponseSchema = z.object({
       .nullable(),
   }),
 });
-export const YAHOO_SOURCE = 'Yahoo unofficial prototype · delayed / as-of data';
+export { YAHOO_SOURCE } from './YahooSource';
 export const TWSE_MIS_SOURCE = '證交所即時（非官方 API）';
 const TODAY_SOURCE = ' · 今日來源：';
 const PARTIAL_SOURCE = ' · 今日開高低／量：';
@@ -137,8 +139,8 @@ function maximumTimestamp(times: readonly number[]): number {
 
 /** A lower bound from completed US regular-session buckets may disprove comparability,
  * never prove which feed/bar is wrong. Missing or stale-scope evidence changes nothing. */
-function conflictingUsVolumeDate(meta: YahooChartResult['meta'], bars: readonly Bar[],
-  asOf: number, market: MarketProfile): string | undefined {
+function conflictingUsVolumeBound(meta: YahooChartResult['meta'], bars: readonly Bar[],
+  asOf: number, market: MarketProfile): YahooVolumeBound | undefined {
   if (!meta || market.market !== 'US' || !US_SYMBOL_REGEX.test(meta.symbol)
     || meta.exchangeTimezoneName !== market.timezone || meta.currency !== 'USD'
     || !['EQUITY', 'ETF'].includes(meta.instrumentType ?? '') || meta.dataGranularity !== '5m') return;
@@ -152,7 +154,7 @@ function conflictingUsVolumeDate(meta: YahooChartResult['meta'], bars: readonly 
     if (bar.time < period.start || bar.time + 300 > stamp || (bar.time - period.start) % 300 !== 0
       || !Number.isSafeInteger(bar.volume) || bar.volume < 0) continue;
     completedShares += bar.volume;
-    if (completedShares > cap) return date;
+    if (completedShares > cap) return { symbol: meta.symbol, date, start: period.start, asOf: stamp, shares: cap };
   }
 }
 
@@ -332,8 +334,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       }
     }
   }
-  const usConflict = timeframe === '5m' ? conflictingUsVolumeDate(meta, bars, asOf, market) : undefined;
-  if (usConflict) volumeConflictDates.push(usConflict);
+  const usConflict = timeframe === '5m' ? conflictingUsVolumeBound(meta, bars, asOf, market) : undefined;
+  if (usConflict) volumeConflictDates.push(usConflict.date);
   const sessionCloseObservations = bars
     .filter(bar => sessionCloseEligibility.get(bar.time))
     .map(bar => bar.time);
@@ -373,10 +375,11 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   return {
     bars,
     ...provenance,
+    ...(usConflict ? { yahooVolumeBounds: [usConflict] } : {}),
     ...(volumeConflictDates.length ? { volumeConflictDates } : {}),
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
     source: [source, ...(hasSessionCloseObservations ? [SESSION_CLOSE_SOURCE_QUALIFIER] : []),
-      ...(usConflict ? [`${usConflict} 已完成分 K 量超過 Yahoo 同場累計，保留原量，不計該日同時間量比`] : []),
+      ...(usConflict ? [`${usConflict.date} 已完成分 K 量超過 Yahoo 同場累計，保留原量，不計該日同時間量比`] : []),
       ...checks.map(c => `${calendarDate(c.session, market)} ${c.suspectAt === null
         ? '分 K 量與同場累計不符；無法定位單一量柱' : new Date(c.suspectAt * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) + ' 量柱與同場累計量不符，疑似來源異常'}，保留原量，不計該日同時間量比`),
       ...volumeChecks.map(volumeCheck => `${calendarDate(volumeCheck.session, market)} 分 K 量與全場累計不符：${volumeCheck.restored} 根以分鐘量重算，${volumeCheck.unknown} 根量待查`)].join(' · '),

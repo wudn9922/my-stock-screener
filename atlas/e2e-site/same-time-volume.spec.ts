@@ -1,7 +1,7 @@
 import { test } from '../e2e-support/test';
 import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
-import { mockMarketLogin } from './account-fixture';
+import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 
 // Thursday 2026-10-08 10:32 in Taipei: the fixture's last daily bar is today's, the session is open.
@@ -156,10 +156,12 @@ for (const priorDayAvailable of [true, false]) test(`US same-time volume respect
 });
 
 test('NVDA keeps the raw five-minute volume bars but hides the contradictory same-time ratio', async ({ page }) => {
+  await mockDeviceAccount(page); // A device grant also exercises IndexedDB across a chart reload.
   await page.clock.setFixedTime(new Date('2026-12-08T18:31:00Z'));
   await mockSite(page);
   await mockCalendar(page);
   const start = Date.parse('2026-12-08T14:30:00Z') / 1000;
+  let nextSession = false;
   await page.route('https://edge.test/functions/v1/market-chart**', route => {
     const p = new URL(route.request().url()).searchParams;
     if (p.get('symbol') !== 'NVDA' || p.get('interval') !== '5m') return route.fallback();
@@ -167,10 +169,13 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
     const payload = fiveMinute('NVDA', [
       { date:'2026-12-07', buckets:48, volume:() => 1_000_000 },
       { date:'2026-12-08', buckets:48, volume:i => i === 13 ? 205_352_208 : 1_000_000 },
+      ...(nextSession ? [{ date:'2026-12-09', buckets:15, volume:() => 3_000_000 }] : []),
     ]);
     Object.assign(payload.chart.result[0]!.meta, { currency:'USD', exchangeTimezoneName:'America/New_York',
       instrumentType:'EQUITY', dataGranularity:'5m', regularMarketTime:start + 4*3600 + 60,
       regularMarketVolume:144_253_361, currentTradingPeriod:{ regular:{ start, end:start + 390*60 } } });
+    if (nextSession) Object.assign(payload.chart.result[0]!.meta, { regularMarketTime:start + 86400 + 4600,
+      regularMarketVolume:50_000_000, currentTradingPeriod:{ regular:{ start:start + 86400, end:start + 86400 + 390*60 } } });
     return route.fulfill({ json:payload });
   });
   await page.goto('./?page=chart&symbol=NVDA&tf=5m');
@@ -178,6 +183,17 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   // legend still show prices and the unmodified final bar, not a fabricated single-bar warning.
   await expect(page.getByTestId('ohlc-header')).toContainText(/O [\d,.]+.*C [\d,.]+/);
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('1,000,000 股');
+  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  await page.getByTestId('stock-tab-volume').click();
+  await expect(page.getByRole('region', {name:'前一交易日同時間量比'})).toContainText('2026-12-08 分 K 加總與同場累計不符');
+
+  // A new response knows only today's total; yesterday's unchanged contradictory bars
+  // are now the denominator. Reloading through the normal signed-in chart must keep the evidence.
+  nextSession = true;
+  await page.clock.setFixedTime(new Date((start + 86400 + 4600) * 1000));
+  await page.goto('./?page=chart&symbol=NVDA&tf=5m');
+  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('3,000,000 股');
   await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
   await page.getByTestId('stock-tab-volume').click();

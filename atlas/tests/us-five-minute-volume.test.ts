@@ -1,3 +1,6 @@
+import 'fake-indexeddb/auto';
+import { CachedMarketDataProvider } from '../src/market-data/CachedMarketDataProvider';
+import { carryYahooVolumeBound } from '../src/market-data/YahooVolumeCarry';
 import { describe, expect, it } from 'vitest';
 import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
 import { sameTimeVolume } from '../src/market-data/SameTimeVolume';
@@ -48,4 +51,36 @@ describe('US equity native five-minute session volume', () => {
     expect(check([[open, 101]], short, close).volumeConflictDates).toEqual(['2026-07-02']);
     expect(check([[close, 999]], short, close).volumeConflictDates).toBeUndefined();
   });
+});
+
+const next = start + 86400;
+const sessions = (spike = 205_352_208): Row[] => Array.from({length:15}, (_, i): Row =>
+  [start + i * 300, i === 13 ? spike : 3_000_000]);
+const previousSession = check(sessions());
+const rollover = (spike?: number) => check([...sessions(spike), ...sessions(3_000_000).map(([t, v]): Row => [t + 86400, v])],
+  {regularMarketTime:next + 4600, regularMarketVolume:50_000_000, currentTradingPeriod:{regular:{start:next, end:next + 23400}}}, next + 4600);
+
+it.each(['manual', 'automatic'])('carries the session-specific contradiction across %s chart refresh and releases a corrected bar', async (mode) => {
+  let payload = previousSession;
+  const cache = new CachedMarketDataProvider({ id:'yahoo', supportedTimeframes:['5m'], getBars:async () => payload,
+    getQuote:async () => { throw Error('no quote expected'); } }, {ttlMs:0, dbName:'volume-rollover-' + mode});
+  await cache.getBars('NVDA', '5m');
+  payload = rollover();
+  const fetchBars = () => mode === 'manual' ? cache.refreshBars('NVDA','5m') : cache.getBars('NVDA','5m');
+  const held = await fetchBars();
+  expect(held.bars).toEqual(payload.bars);
+  expect(sameTimeVolume(held, 'NVDA', next + 4600)).toMatchObject({status:'unavailable',volumeUnverified:true});
+  expect(held.volumeConflictDates).toEqual(['2026-12-08']);
+  payload = rollover(3_000_000);
+  expect(sameTimeVolume(await fetchBars(), 'NVDA', next+4600)).toMatchObject({status:'ok',ratio:1});
+});
+
+it('does not invent a daily total on a cold device or borrow one across symbols, sources, or rebased prices', () => {
+  const fresh = rollover();
+  expect(carryYahooVolumeBound('NVDA', fresh)).toBe(fresh);
+  expect(carryYahooVolumeBound('AAPL', fresh, previousSession)).toBe(fresh);
+  const another = {...fresh,source:'different feed'};
+  expect(carryYahooVolumeBound('NVDA', another, previousSession)).toBe(another);
+  const rebased = {...fresh, bars:fresh.bars.map(b => ({...b, open:50, high:50, low:50, close:50}))};
+  expect(carryYahooVolumeBound('NVDA', rebased, previousSession)).toBe(rebased);
 });
