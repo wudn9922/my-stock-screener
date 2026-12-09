@@ -8,13 +8,6 @@ export function taipeiDay(now: number): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
-/** Version 1 of scripts/build_tw_cash_dividends.py clips events to this inclusive Taipei-date window. */
-export function cashDividendSnapshotWindow(generatedAt: string): { start: string; end: string } {
-  const snapshotDay = Date.parse(taipeiDay(Date.parse(generatedAt)));
-  const dateAt = (offset: number) => new Date(snapshotDay + offset * DAY).toISOString().slice(0, 10).replaceAll('-', '/');
-  return { start: dateAt(-367), end: dateAt(97) };
-}
-
 export function supplementaryPremium(amount: string): string {
   const value = new Money(amount);
   if (value.lt(20000)) return '0';

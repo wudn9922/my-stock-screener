@@ -300,6 +300,7 @@ jobs:
           python -m unittest discover -s tests -p test_research_btc_weekend.py -v
           python -m unittest discover -s tests -p test_research_operations.py -v
           python -m unittest discover -s tests -p test_tw_chips.py -v
+          python -m unittest discover -s tests -p test_tw_cash_dividends.py -v
           python -m unittest discover -s tests -p 'test_atlas_watchlists.py' -v
           python -m unittest discover -s tests -p 'test_account_permissions.py' -v
           python -m unittest discover -s tests -p 'test_market_sessions.py' -v

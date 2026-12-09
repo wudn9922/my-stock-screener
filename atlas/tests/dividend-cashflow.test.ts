@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cashDividendSnapshotWindow, dividendCashflow, supplementaryPremium, taipeiDay } from '../src/holdings/dividendCashflow';
+import { dividendCashflow, supplementaryPremium, taipeiDay } from '../src/holdings/dividendCashflow';
 import type { Holding } from '../src/holdings/model';
 import { cashDividendsSchema, fetchCashDividends } from '../src/holdings/twCashDividends';
 
@@ -47,9 +47,21 @@ describe('Taiwan dividend cashflow', () => {
     expect(cashDividendsSchema.safeParse({ ...source, stocks: null }).success).toBe(false);
     expect(taipeiDay(Date.parse('2026-11-27T16:00:00Z'))).toBe(today);
   });
-  it('uses the snapshot Taipei date for the published window, including a UTC day boundary', () => {
-    expect(cashDividendSnapshotWindow('2026-12-08T15:59:59Z')).toEqual({ start: '2025/12/06', end: '2027/03/15' });
-    expect(cashDividendSnapshotWindow('2026-12-08T16:00:00Z')).toEqual({ start: '2025/12/07', end: '2027/03/16' });
+  it('preserves published bounds, treating missing or invalid bounds as unknown without dropping stocks', () => {
+    const stocks = { '2330.TW': { checked: today, events: [] } };
+    const doc = { version: 1, generatedAt: '2026-11-28T00:00:00Z', stocks };
+    const window = { start: '2025-11-20', end: '2027-03-10' };
+    expect(cashDividendsSchema.parse({ ...doc, window }).window).toEqual(window);
+    expect(cashDividendsSchema.parse(doc).window).toBeUndefined();
+    for (const invalid of [
+      { start: '2027-03-10', end: '2025-11-20' },
+      { start: '2026-02-30', end: '2027-03-10' },
+      { start: '2025-11-20' },
+    ]) {
+      const parsed = cashDividendsSchema.parse({ ...doc, window: invalid });
+      expect(parsed.window).toBeUndefined();
+      expect(parsed.stocks).toEqual(stocks);
+    }
   });
 
   it('uses the independent snapshot URL and rejects stale envelopes', async () => {
