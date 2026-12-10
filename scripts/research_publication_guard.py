@@ -7,6 +7,8 @@ IMPLEMENTATION = (
     "scripts/*research*.py", "scripts/research_publish_current.sh", "kline_integrity.py", "scripts/kline_journal.py",
     "scripts/build_sec_radar.py", "scripts/build_world_assets.py", "atlas/src/report/research*.ts",
     ".github/workflows/research-data.yml", ".github/generated-paths.json", "scripts/generated_branch.py",
+    # Publish against the same research selectors and research-only bounds as the collector.
+    "requirements.research-*.txt",
 )
 
 

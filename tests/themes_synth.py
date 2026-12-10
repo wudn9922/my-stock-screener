@@ -15,7 +15,7 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 # Approximate six-month drift (percent) per theme, to spread the heat map.
 THEME_DRIFT = {

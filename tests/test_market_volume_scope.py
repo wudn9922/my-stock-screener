@@ -1,14 +1,13 @@
 """Daily collection must not skip a stock because of its traded share count."""
 import io
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import market_scan
 import screener_config
 import ticker_lists

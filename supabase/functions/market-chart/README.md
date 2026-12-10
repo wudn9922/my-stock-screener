@@ -72,7 +72,7 @@ GET /functions/v1/market-chart?symbol=2330.TW&interval=1d&range=5y&events=1
 
 | Parameter | Rule |
 | --- | --- |
-| `symbol` | US ticker (`NVDA`, `BRK-B`), Taiwan `\d{4,6}[A-Z]?.(TW|TWO)`, Yahoo index `^XXX`, or `000001.SS` / `399001.SZ`. Upper-cased; anything else → 400. |
+| `symbol` | US ticker (`NVDA`, `BRK-B`), Taiwan `\d{4,6}[A-Z]?.(TW|TWO)`, Yahoo index `^XXX`, or one of the four mainland indices (`000001.SS`, `000300.SS`, `399001.SZ`, `399006.SZ`). Mainland stocks are unsupported. Upper-cased; anything else → 400. |
 | `interval` / `range` | Whitelisted pairs (see `validate.ts`): `5m`/`15m`/`30m` → `1d`,`5d`,`1mo`; `60m` → `5d`,`1mo`,`3mo`; `1d` → `1mo`…`10y`; `1wk`/`1mo` → `1y`…`max`. |
 | `events` | `1` (default) adds `events=div,splits`; `0` omits them. |
 

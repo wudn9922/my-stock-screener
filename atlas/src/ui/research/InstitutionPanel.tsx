@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { institutionsSchema } from "../../report/research";
-import { formatMarketVolume, marketVolumeUnit } from "../format";
+import { formatMarketVolume, formatMarketVolumeDetail } from "../format";
 import {
   HistoryPlot,
   num,
   pct,
   Provenance,
+  ReadingValue,
   ResearchDisclosure,
   ResearchNote,
   Stat,
@@ -36,9 +37,14 @@ function InstitutionData({ symbol }: { symbol: string }) {
   const [role, setRole] = useState<keyof typeof roles>("foreign"),
     [window, setWindow] = useState("20");
   if (!data) return <Status error={error} />;
-  const label = marketVolumeUnit(symbol),
-    divisor = label === "張" ? 1000 : 1,
-    last = data.rows.at(-1),
+  const pointReading = (shares: number) => {
+    const text = formatMarketVolume(shares, symbol);
+    const exact = formatMarketVolumeDetail(shares, symbol);
+    return { text, detail: text !== exact ? `原始股數：${exact}` : undefined };
+  };
+  const amount = (shares: number | null | undefined) =>
+    shares == null ? "N/A" : <ReadingValue {...pointReading(shares)} />;
+  const last = data.rows.at(-1),
     summary = data.summary[role],
     cost = data.costs[role][window];
   return (
@@ -49,6 +55,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
         <label>
           法人
           <select
+            aria-label="法人"
             value={role}
             onChange={(e) => setRole(e.target.value as keyof typeof roles)}
           >
@@ -60,31 +67,17 @@ function InstitutionData({ symbol }: { symbol: string }) {
           </select>
         </label>
       </div>
+      <p className="source-note">股數以絕對值判斷單位：滿 1 張四捨五入至整張，不足 1 張以股顯示；估計與圖形仍使用原始股數。</p>
       <dl className="research-stats">
-        <Stat
-          label={`資料日買進（${label}）`}
-          value={num(
-            last ? last[role].buy / divisor : null,
-            label === "張" ? 3 : 0,
-          )}
-        />
-        <Stat
-          label={`資料日賣出（${label}）`}
-          value={num(
-            last ? last[role].sell / divisor : null,
-            label === "張" ? 3 : 0,
-          )}
-        />
+        <Stat label="資料日買進" value={amount(last?.[role].buy)} />
+        <Stat label="資料日賣出" value={amount(last?.[role].sell)} />
         {[1, 5, 10, 20, 60].map((w) => {
           const v = summary.windows[w];
           return (
             <Stat
               key={w}
-              label={`${w === 1 ? "資料日" : `近 ${w} 日`}買賣超（${label}）`}
-              value={num(
-                v?.net == null ? null : v.net / divisor,
-                label === "張" ? 3 : 0,
-              )}
+              label={`${w === 1 ? "資料日" : `近 ${w} 日`}買賣超`}
+              value={amount(v?.net)}
               note={`${v?.observations ?? 0}/${w} 筆${v?.complete ? "" : " · 歷史不足"}`}
             />
           );
@@ -102,10 +95,10 @@ function InstitutionData({ symbol }: { symbol: string }) {
         )}
       </dl>
       <HistoryPlot
-        points={data.rows.map((r) => [r.date, r[role].net / divisor])}
+        points={data.rows.map((r) => [r.date, r[role].net])}
         secondary={data.rows.map((r) => [r.date, r.close])}
         label={`${roles[role]}買賣超柱狀圖／收盤價`}
-        unit={` ${label}`}
+        pointReading={pointReading}
         bars
       />
       <details>
@@ -115,9 +108,9 @@ function InstitutionData({ symbol }: { symbol: string }) {
             <thead>
               <tr>
                 <th>日期</th>
-                <th>買進（{label}）</th>
-                <th>賣出（{label}）</th>
-                <th>淨買超（{label}）</th>
+                <th>買進</th>
+                <th>賣出</th>
+                <th>淨買超</th>
                 <th>收盤 TWD</th>
               </tr>
             </thead>
@@ -125,9 +118,9 @@ function InstitutionData({ symbol }: { symbol: string }) {
               {[...data.rows].reverse().map((r) => (
                 <tr key={r.date}>
                   <td>{r.date}</td>
-                  <td>{num(r[role].buy / divisor, 3)}</td>
-                  <td>{num(r[role].sell / divisor, 3)}</td>
-                  <td>{num(r[role].net / divisor, 3)}</td>
+                  <td>{amount(r[role].buy)}</td>
+                  <td>{amount(r[role].sell)}</td>
+                  <td>{amount(r[role].net)}</td>
                   <td>{num(r.close)}</td>
                 </tr>
               ))}
@@ -136,9 +129,9 @@ function InstitutionData({ symbol }: { symbol: string }) {
         </div>
         <p className="source-note">
           外資＝不含外資自營商之外陸資＋外資自營商；投信獨立；自營商＝自行買賣＋避險。各分項依官方股數核對合計，不由外資持股比率變動推算。淨額占量比優先使用同日官方成交股數，缺少時才採既有日K量。最新外資自營商淨額{" "}
-          {formatMarketVolume(last?.foreignDealer.net, symbol, 3)}
-          ，自營商自行買賣 {formatMarketVolume(last?.dealerOwn.net, symbol, 3)}
-          、避險 {formatMarketVolume(last?.dealerHedge.net, symbol, 3)}。
+          {amount(last?.foreignDealer.net)}
+          ，自營商自行買賣 {amount(last?.dealerOwn.net)}
+          、避險 {amount(last?.dealerHedge.net)}。
         </p>
       </details>
       <h3>法人買超日價格區間（估計）</h3>
@@ -186,7 +179,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
                 <thead>
                   <tr>
                     <th>日期</th>
-                    <th>正向淨買超（{label}）</th>
+                    <th>正向淨買超</th>
                     <th>市場日均價／收盤代理 TWD</th>
                     <th>收盤 TWD</th>
                   </tr>
@@ -195,7 +188,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
                   {cost.days.map((d) => (
                     <tr key={d.date}>
                       <td>{d.date}</td>
-                      <td>{num(d.net / divisor, label === "張" ? 3 : 0)}</td>
+                      <td>{amount(d.net)}</td>
                       <td>{num(d.marketAverage)}</td>
                       <td>{num(d.close)}</td>
                     </tr>

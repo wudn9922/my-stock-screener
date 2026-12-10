@@ -53,7 +53,7 @@
 .bw-detail, .bw-stat-section, .bw-groups, .bw-episodes { min-width: 0; max-width: 100%; }
 .bw-status { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .bw-status .bw-label { overflow-wrap: anywhere; }
-.bw-today-rank { font-size: 12px; color: var(--text-muted, #939cab); }
+.bw-snapshot-rank { font-size: 12px; color: var(--text-muted, #939cab); }
 .bw-context { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border, #29303b); border-radius: 8px; font-size: 12px; }
 .bw-context > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 3px 0; }
 .bw-context dt { flex: 0 0 60px; color: var(--text-muted, #939cab); }

@@ -3,10 +3,14 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'requirements/archive-*.txt'
+      - '.github/actions/setup-python-deps/**'
+      - 'tests/test_setup_python_deps.py'
       - 'scripts/*kline_archive*.py'
       - 'scripts/kline_instruments.py'
       - 'scripts/archive_tpex_index.py'
       - 'scripts/official_tw_quotes.py'
+      - 'scripts/tw_retained_official.py'
       - 'scripts/twii_volume.py'
       - 'scripts/repair_twii_volume.py'
       - 'scripts/check_data_freshness.py'
@@ -14,8 +18,13 @@ on:
       - 'tests/test_data_freshness.py'
       - 'scripts/refresh_archive_instruments.py'
       - 'config/kline-archive-instruments.json'
+      - 'scripts/us_revision_*.py'
+      - 'scripts/us_archive_staleness.py'
+      - 'scripts/archive_block_snapshot.py'
+      - 'tests/test_us_archive_staleness.py'
       - 'scripts/build_universe_full.py'
       - 'scripts/universe_cache.py'
+      - 'scripts/universe_eligibility_policy.py'
       - 'scripts/universe_sources.py'
       - 'scripts/kline_journal.py'
       - 'kline_integrity.py'
@@ -39,15 +48,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: ./.github/actions/setup-python-deps
         with:
-          python-version: '3.12'
-      - run: pip install --quiet pandas requests pyyaml yfinance 'exchange-calendars>=4.5,<5.0'
+          group: archive-review
       - name: Offline append, correction, retention, resume and Git retry contracts
         env:
           KLINE_CORRECTIONS_LOG: /tmp/archive-test-corrections.json
         run: |
+          python -m unittest discover -s tests -p 'test_setup_python_deps.py' -v
           python -m unittest discover -s tests -p 'test_kline_archive*.py' -v
+          python -m unittest discover -s tests -p 'test_us_archive_staleness.py' -v
           python -m unittest discover -s tests -p 'test_universe_full.py' -v
           python -m unittest discover -s tests -p 'test_alpaca_bars.py' -v
           python -m unittest discover -s tests -p 'test_twii_volume.py' -v
@@ -90,10 +100,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: ./.github/actions/setup-python-deps
         with:
-          python-version: '3.12'
-      - run: pip install --quiet pandas
+          group: archive-base
       - name: Apply 2.24 million overlapping-source conflicts and verify the daily append
         env:
           KLINE_ARCHIVE_PERFORMANCE: '1'

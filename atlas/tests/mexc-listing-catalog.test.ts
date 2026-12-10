@@ -40,6 +40,9 @@ describe('charts opened from the MEXC holdings catalog', () => {
     expect(mexcChartTarget('futures', 'FLNCSTOCK_USDT')).toEqual({ kind: 'chart', symbol: 'FLNC' });
   });
   it.each([
+    ['BBSTOCK_USDT', 'BB'], ['LUNRSTOCK_USDT', 'LUNR'], ['AALSTOCK_USDT', 'AAL'],
+    ['KLACSTOCK_USDT', 'KLAC'], ['RTXSTOCK_USDT', 'RTX'], ['SMRSTOCK_USDT', 'SMR'],
+    ['AEHRSTOCK_USDT', 'AEHR'],
     ['TUCSTOCK_USDT', '6274.TWO'], ['KINSUSSTOCK_USDT', '3189.TW'],
     ['INNOLUXSTOCK_USDT', '3481.TW'], ['EOGSTOCK_USDT', 'EOG'], ['DIASTOCK_USDT', '^DJI'],
     ['PAYCSTOCK_USDT', 'PAYC'], ['HTZSTOCK_USDT', 'HTZ'], ['CLSTOCK_USDT', 'CL'],
@@ -59,6 +62,8 @@ describe('charts opened from the MEXC holdings catalog', () => {
     expect(mexcChartTarget('spot', pair)).toEqual({ kind: 'chart', symbol });
   });
   it.each([
+    ['futures', 'BB_USDT'], ['spot', 'BB/USDT'], ['spot', 'BBSTOCK/USDT'],
+    ['futures', 'LUNR_USDT'], ['spot', 'LUNRSTOCK/USDT'],
     ['futures', 'BABAHKSTOCK_USDT'], ['futures', 'USDE_USDT'], ['spot', 'STX/USDT'],
     ['futures', 'EOG_USDT'], ['futures', 'PAYC_USDT'], ['futures', 'NOTREALSTOCK_USDT'],
     ['spot', 'EOGSTOCK/USDT'], ['spot', 'CVX/USDT'], ['spot', 'SOON/USDT'], ['spot', 'SATS/USDT'],
