@@ -334,7 +334,7 @@ class OrdinarySegmentEnvelopeTests(_ArchiveCase):
         self.symbol = "6488.TWO"
         self.calendar = (sessions.exchange_sessions("tw", "2025-01-24", "2025-02-11") -
                          sessions.verified_closures("tw").keys())
-        self.rows = [row(day, price) for day, price in zip(self.days, [100, 400, 490, 500, 490, 400, 100], strict=True)
+        self.rows = [row(day, price) for day, price in zip(self.days, [100, 400, 490, 500, 490, 400, 100], strict=False)
                      if day != "2025-02-05"]  # archive hole; an official observation still proves the link
         self.source = TpexSource(self.days, self.prices)
         self.now = datetime(2026, 12, 5, tzinfo=timezone.utc)

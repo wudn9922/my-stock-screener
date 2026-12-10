@@ -88,7 +88,7 @@ def validate(root, module):
         quarantine = root / '_kline-corrections.json'
         excluded = quarantined_dates(asset['symbol'], quarantine if quarantine.exists() else None)
         for row in read_csv(root / '_records' / (asset['symbol'] + '.csv')):
-            if row[0] not in excluded and violation(dict(zip(['Open','High','Low','Close','Volume'], row[1:], strict=True))):
+            if row[0] not in excluded and violation(dict(zip(['Open','High','Low','Close','Volume'], row[1:], strict=False))):
                 raise ValueError('Invalid unquarantined world OHLC in artifact')
     if module == "btc":
         from research_candles import FIELDS

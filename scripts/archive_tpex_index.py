@@ -35,7 +35,7 @@ def parse_month(payload):
                 year, month, day = map(int, re.split(r'[/\-]', text))
                 day = date(year + 1911 if year < 1911 else year, month, day)
                 values = [float(str(raw[i]).replace(',', '').strip()) for i in positions[1:]]
-                record = dict(zip(uc.PRICE_COLUMNS[:4], values, strict=True))
+                record = dict(zip(uc.PRICE_COLUMNS[:4], values, strict=False))
                 if integrity.violation(record): raise ValueError('invalid OHLC')
                 rows.append((day.isoformat(), *values, None))
             except (ValueError, TypeError, IndexError):

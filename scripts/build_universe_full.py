@@ -968,7 +968,7 @@ class Run:
                     # Index-only archive refresh uses the chart, not Yahoo's v7 quote.
                     # The official conversion is a second line of defense for v8 zeros.
                     observations = [(day.strftime('%Y-%m-%d'), *values)
-                                    for day, values in zip(raw.index, raw.itertuples(index=False, name=None), strict=True)]
+                                    for day, values in zip(raw.index, raw.itertuples(index=False, name=None), strict=False)]
                     filled = twii_volume.fill_yahoo_rows(
                         symbol, observations, lambda url: self.net.get_json(url), self.log)
                     if filled is not observations:

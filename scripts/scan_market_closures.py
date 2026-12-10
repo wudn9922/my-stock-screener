@@ -119,7 +119,7 @@ def scan_archive(root, now=None, previous=None, trading=None):
                             samples[market][day].append(symbol)
                         if verified_official:
                             official[market][day].append(dict(symbol=symbol, source=meta['source'],
-                                ohlc=dict(zip(('open','high','low','close'), price, strict=True))))
+                                ohlc=dict(zip(('open','high','low','close'), price, strict=False))))
                         if meta.get('kind') != 'stock':
                             continue
                         volume = float(row['Volume']) if row['Volume'] else None

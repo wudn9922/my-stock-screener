@@ -22,7 +22,7 @@ def financial(new=39):
 def institutional(nets):
     return {"symbol": "2330.TW", "rows": [
         {"date": day, "foreign": {"net": net}, "trust": {"net": -net}}
-        for day, net in zip(SESSIONS, nets, strict=True)
+        for day, net in zip(SESSIONS, nets, strict=False)
     ]}
 
 

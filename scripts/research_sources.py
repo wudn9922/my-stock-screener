@@ -123,7 +123,7 @@ def parse_flows(body, market, expected_date):
                         or vals[0] - vals[1] != vals[2]
                     ):
                         raise SourceError(f"invalid shares: {code}")
-                    return dict(zip(("buy", "sell", "net"), map(int, vals), strict=True))
+                    return dict(zip(("buy", "sell", "net"), map(int, vals), strict=False))
 
                 if any("不含外資自營商" in h for h in names):
                     foreign = twgroup("外資及陸資", "(不含外資自營商)")

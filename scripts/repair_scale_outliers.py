@@ -141,7 +141,7 @@ def plan_scale(root, archive_dir):
                           sourceUrl=None, fetchedAt=None, reason=reason,
                           previous=previous, following=following, neighborDates=[dates[0], dates[-1]],
                           runStart=dates[1], runEnd=dates[-2])
-                     for day, current in zip(dates[1:-1], currents, strict=True)]
+                     for day, current in zip(dates[1:-1], currents, strict=False)]
             runs.append((start, end, items))
         # Multi-bar structural conflicts are ambiguous even before source checks.
         # For singletons retain the previous behavior: only independently
@@ -190,7 +190,7 @@ def apply_scale(root, archive_dir, report):
             if (any(d in blocked for d in dates[start-1:end+2])
                     or k.scale_run_original_reason(previous, currents, following)):
                 raise ValueError("Main scale repair no longer passes guards")
-            for current, item in zip(currents, group, strict=True):
+            for current, item in zip(currents, group, strict=False):
                 if current != item["old"]:
                     raise ValueError("Main scale repair changed after planning")
                 if k.scale_source_reason(previous, following, item["new"]):

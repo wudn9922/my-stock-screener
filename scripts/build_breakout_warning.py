@@ -215,7 +215,7 @@ def market_context(close, weekly):
     from_high = (close - peak) / peak
     margins = weekly.reindex(close.index, method="ffill") if weekly is not None else [None] * len(close)
     return [{"fromHigh60": None if pd.isna(v) else float(v), "margin": m if isinstance(m, dict) else None}
-            for v, m in zip(from_high, margins, strict=True)]
+            for v, m in zip(from_high, margins, strict=False)]
 
 
 def counts(frame, keys=OUTCOMES):

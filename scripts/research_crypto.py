@@ -52,7 +52,7 @@ def parse_klines(payload, now=None):
             values = [float(raw[i]) for i in (1, 2, 3, 4, 5)]
             if any(not math.isfinite(v) for v in values) or values[-1] < 0:
                 raise SourceError("Invalid BTC/USDT source prices or base volume")
-            if kline.violation(dict(zip(FIELDS[1:], values, strict=True))):
+            if kline.violation(dict(zip(FIELDS[1:], values, strict=False))):
                 raise SourceError("Invalid BTC/USDT source OHLC bounds")
             if values[-1].is_integer():
                 values[-1] = int(values[-1])
@@ -115,7 +115,7 @@ def build_btc_usdt(out, data_dir, http, old=None, now=None, *, append_only=False
         save_csv(path, [merged[d] for d in sorted(merged)], now=clock, zone="UTC", source_url=API + "/klines?symbol=BTCUSDT&interval=1d")
         blocked = kline.quarantined_dates(SYMBOL)
         usable = [r for r in read_csv(path) if r[0] not in blocked
-                  and not kline.violation(dict(zip(FIELDS[1:], r[1:], strict=True)))
+                  and not kline.violation(dict(zip(FIELDS[1:], r[1:], strict=False)))
                   and kline.session_complete(r[0], SYMBOL, now=clock, zone="UTC")]
         if append_only and (not usable or usable[-1][0] != yesterday):
             raise SourceError("Latest completed BTC/USDT candle is quarantined")

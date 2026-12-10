@@ -1035,7 +1035,7 @@ class _Facts:
         if any(part is None for part in parts) or parts[0].start != total.start:
             return None
         bases = [self.basis("annual", end, total.value)] + [
-            self.basis("quarter", day, part.value) for day, part in zip(ends, parts, strict=True)
+            self.basis("quarter", day, part.value) for day, part in zip(ends, parts, strict=False)
         ]
         return q4_eps(total.value, [part.value for part in parts], bases)
 

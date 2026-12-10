@@ -1546,7 +1546,7 @@ def document_period_rows(doc, ticker, cik, company, sic, sic_description, path):
             })
 
     sec_q_by_fy_q = defaultdict(list)
-    for index, (year, quarter) in enumerate(zip(fy, fq, strict=True)):
+    for index, (year, quarter) in enumerate(zip(fy, fq, strict=False)):
         if qsrc[index] == "sec" and quarter in (1, 2, 3, 4):
             sec_q_by_fy_q[(year, quarter)].append(index)
 
@@ -1554,7 +1554,7 @@ def document_period_rows(doc, ticker, cik, company, sic, sic_description, path):
     split_events = split.get("events") if isinstance(split.get("events"), list) else []
     quality = doc.get("quality") if isinstance(doc.get("quality"), dict) else {}
     out = []
-    for index, (end, year, quarter, source, eps) in enumerate(zip(qends, fy, fq, qsrc, qeps, strict=True)):
+    for index, (end, year, quarter, source, eps) in enumerate(zip(qends, fy, fq, qsrc, qeps, strict=False)):
         if quarter != 4 or source != "sec" or eps is not None:
             continue
         try:
@@ -1614,7 +1614,7 @@ def median_sec_revenue(doc):
     revenue = col(values, "revenue", len(ends))
     src = col(annual, "src", len(ends), "yahoo")
     years = col(annual, "fy", len(ends))
-    selected = [value for year, source, value in zip(years, src, revenue, strict=True)
+    selected = [value for year, source, value in zip(years, src, revenue, strict=False)
                 if source == "sec" and value is not None and 2019 <= int(year) <= 2025]
     return statistics.median(selected) if selected else None
 

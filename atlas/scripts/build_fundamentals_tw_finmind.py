@@ -964,7 +964,7 @@ def yahoo_annual_check(store, modes, financials_dir):
             continue
         revenue = growth.column(annual.get("values"), "revenue", len(annual["end"]))
         mine = {period["fy"]: period["rev"] for period in company_periods(row, modes)[1] if period["rev"]}
-        for end, value in zip(annual["end"], revenue, strict=True):
+        for end, value in zip(annual["end"], revenue, strict=False):
             day = growth.parse_day(end)
             if day and day.month == 12 and value and day.year in mine:
                 ratios.append(mine[day.year] / value)

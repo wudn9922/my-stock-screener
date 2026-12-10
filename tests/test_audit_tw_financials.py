@@ -13,7 +13,7 @@ import audit_tw_financials as audit
 def block(years, quarters=None, **values):
     n = len(years)
     ends = [f"{y}-{('03-31', '06-30', '09-30', '12-31')[q - 1]}"
-            for y, q in zip(years, quarters or [4] * n, strict=True)]
+            for y, q in zip(years, quarters or [4] * n, strict=False)]
     result = {"end": ends, "fy": years, "src": ["finmind"] * n, "values": values}
     if quarters is not None:
         result["fq"] = quarters

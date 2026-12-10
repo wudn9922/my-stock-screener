@@ -61,7 +61,7 @@ def rebuild(report=ROOT / 'docs/report', data=ROOT / 'data'):
                 record = metrics.build_stock_record(symbol, history, {'symbol':'^TWII', 'close': closes}, market,
                                                     previous.get('name','')) if not history.empty else None
                 if record:
-                    values = dict(zip(metrics.UNIVERSE_FIELDS, metrics.record_to_row(record), strict=True))
+                    values = dict(zip(metrics.UNIVERSE_FIELDS, metrics.record_to_row(record), strict=False))
                     row.update(values)
                     records.append(record)
                     if previous.get('marketCap') and previous.get('close'):

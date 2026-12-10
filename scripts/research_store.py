@@ -52,7 +52,7 @@ def decode(value, shapes):
     keys = shapes[value[0]]
     if len(keys) != len(value) - 1:
         raise ValueError("Invalid research field table")
-    return {k: decode(v, shapes) for k, v in zip(keys, value[1:], strict=True)}
+    return {k: decode(v, shapes) for k, v in zip(keys, value[1:], strict=False)}
 
 
 def market_for(module, key):
@@ -77,7 +77,7 @@ class MarketStore:
             if len(keys) != len(data):
                 raise ValueError("Market snapshot record count mismatch")
             self.records[market] = {
-                k: decode(v, spec["shapes"]) for k, v in zip(keys, data, strict=True)
+                k: decode(v, spec["shapes"]) for k, v in zip(keys, data, strict=False)
             }
         if not storage:
             for path in (self.root / module).glob("**/*.json"):

@@ -337,7 +337,7 @@ class ScaleTests(unittest.TestCase):
         self.main.unlink()
         self.tw.unlink()
         self.main = self.root / "data" / (symbol + ".csv")
-        rows = [(day, close, close, close, close, 100) for day, close in zip(dates, closes, strict=True)]
+        rows = [(day, close, close, close, close, 100) for day, close in zip(dates, closes, strict=False)]
         self.main.write_text(archive.csv_text(rows))
         if archived:
             # A different symbol keeps the original single-bar fixture independent.

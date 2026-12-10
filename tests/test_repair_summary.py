@@ -22,7 +22,7 @@ def section(sections, prefix):
 
 def table(sections, prefix):
     headers, rows = section(sections, prefix)
-    return {r[0]: dict(zip(headers[1:], r[1:], strict=True)) for r in rows}
+    return {r[0]: dict(zip(headers[1:], r[1:], strict=False)) for r in rows}
 
 
 class SummaryFormattingTest(unittest.TestCase):

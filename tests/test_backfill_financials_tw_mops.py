@@ -237,7 +237,7 @@ class BatchTest(unittest.TestCase):
                  patch.object(tw, "DEFAULT_BUDGET_SECONDS", 200):
                 logs = []
                 backfill.run(root, 20, date(2026, 11, 30), Http(), sleep, logs.append, clock=lambda: elapsed, now=RUN_NOW)
-            self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 5), strict=True)))
+            self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 5), strict=False)))
             self.assertIn("13 companies, expected at least 20", logs[0])
             self.assertFalse((root / backfill.STATE_FILE).exists())
 

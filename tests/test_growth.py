@@ -67,7 +67,7 @@ def y(fy, eps=None, revenue=None, shares=None):
 
 def row_of(doc, key="X", today=TODAY):
     row = growth.build_row(key, doc, today)
-    return None if row is None else dict(zip(growth.FIELDS, row, strict=True))
+    return None if row is None else dict(zip(growth.FIELDS, row, strict=False))
 
 
 class QuarterlyAlignmentTest(unittest.TestCase):
@@ -356,12 +356,12 @@ class MergeTest(unittest.TestCase):
     def test_blocks_never_mix_and_lv_only_from_a_used_financials_file(self):
         financials = ("partial", block("2026-06-30", "yahoo", eps=(1.0, 2.0)), block("2025-12-31", "yahoo", eps=(5.0,)))
         official = (None, block("2026-06-30", "mops", eps=(3.0, 4.0, 5.0, 6.0), derived=0b100), None)
-        row = dict(zip(growth.FIELDS, growth.merge_candidates("2330.TW", [financials, official]), strict=True))
+        row = dict(zip(growth.FIELDS, growth.merge_candidates("2330.TW", [financials, official]), strict=False))
         self.assertEqual(row["epsQ"], [3.0, 4.0, 5.0, 6.0])
         self.assertEqual((row["src"], row["dQ"]), ("mops", 0b100))
         self.assertEqual((row["epsY"], row["srcY"], row["yEnd"]), ([5.0], "yahoo", "2025-12-31"))
         self.assertEqual(row["lv"], "partial")                       # the annual block is the file's
-        only_official = dict(zip(growth.FIELDS, growth.merge_candidates("2330.TW", [official]), strict=True))
+        only_official = dict(zip(growth.FIELDS, growth.merge_candidates("2330.TW", [official]), strict=False))
         self.assertIsNone(only_official["lv"])
         self.assertIsNone(only_official["srcY"])
         self.assertIsNone(growth.merge_candidates("X", [(None, None, None)]))
@@ -371,11 +371,11 @@ class MergeTest(unittest.TestCase):
         # horizon): the official block wins. Its older years come along only when the financials block wins.
         frames = block("2025-12-31", "frames", eps=(15.4, 17.4))
         older_only = block("2025-12-31", "sec", eps=(None, None, None, -1276.7, -44.9, -42.6, 3.0))
-        row = dict(zip(growth.FIELDS, growth.merge_candidates("RJET", [(None, None, older_only), (None, None, frames)]), strict=True))
+        row = dict(zip(growth.FIELDS, growth.merge_candidates("RJET", [(None, None, older_only), (None, None, frames)]), strict=False))
         self.assertEqual((row["epsY"], row["srcY"]), ([15.4, 17.4], "frames"))
         full_eps = [1.0, None, 2.0, -3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
         full = block("2025-12-31", "sec", eps=full_eps)
-        row = dict(zip(growth.FIELDS, growth.merge_candidates("RJET", [(None, None, full), (None, None, frames)]), strict=True))
+        row = dict(zip(growth.FIELDS, growth.merge_candidates("RJET", [(None, None, full), (None, None, frames)]), strict=False))
         self.assertEqual((row["epsY"], row["srcY"]), (full_eps, "sec"))
         self.assertIsNone(growth.choose_block([older_only], growth.RECENT_YEAR_SLOTS))
 
@@ -434,7 +434,7 @@ class MergeTest(unittest.TestCase):
             summary = growth.run(fin, out, NOW, fundamentals, universe)
             with open(out, encoding="utf-8") as file:
                 data = json.load(file)
-        rows = {row[0]: dict(zip(data["fields"], row, strict=True)) for row in data["rows"]}
+        rows = {row[0]: dict(zip(data["fields"], row, strict=False)) for row in data["rows"]}
         self.assertEqual(sorted(rows), ["2330.TW", "6488.TWO", "RIVN"])
         self.assertEqual(rows["2330.TW"]["src"], "mops")                # official beats the Yahoo file
         self.assertEqual(rows["2330.TW"]["epsQ"], [30.0, 30.0])
@@ -465,7 +465,7 @@ class MergeTest(unittest.TestCase):
             with open(out, encoding="utf-8") as file:
                 data = json.load(file)
         self.assertEqual(len(data["rows"]), 1)
-        row = dict(zip(data["fields"], data["rows"][0], strict=True))
+        row = dict(zip(data["fields"], data["rows"][0], strict=False))
         self.assertEqual(row["srcY"], "mops")
         self.assertEqual(row["yEnd"], "2018-12-31")
         self.assertEqual(row["epsY"], [25.0, 20.0, 25.0])

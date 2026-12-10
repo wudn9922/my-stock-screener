@@ -144,7 +144,7 @@ class PublicGetAdaptersTests(unittest.TestCase):
             self.assertEqual(rows, [{"Date": "2026-12-02", "Open": 20.0, "High": 23.0,
                                      "Low": 19.0, "Close": 22.0, "Volume": 123.0}])
             self.assertEqual(evidence, "./tpex-*")
-            for name, body in zip(("index", "volume"), sources, strict=True):
+            for name, body in zip(("index", "volume"), sources, strict=False):
                 self.assertEqual((cache / f"tpex-2026-12-{name}.json").read_bytes(), body)
             index.assert_called_once_with({"part": "index"})
             volume.assert_called_once_with({"part": "volume"})

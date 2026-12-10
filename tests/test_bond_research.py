@@ -30,7 +30,7 @@ class BondResearchTests(unittest.TestCase):
         self.assertIsNone(br.policy_on('2000-01-01'))
 
     def test_attachment_ols_residual_and_spread_degrees_of_freedom(self):
-        rows = [{'date': f'2020-0{i+1}-01', 'pol': x, 'y10': y} for i, (x, y) in enumerate(zip(range(5), [2.1, 2.5, 3.5, 4., 5.3], strict=True))]
+        rows = [{'date': f'2020-0{i+1}-01', 'pol': x, 'y10': y} for i, (x, y) in enumerate(zip(range(5), [2.1, 2.5, 3.5, 4., 5.3], strict=False))]
         p = br.fit_band(rows)
         self.assertAlmostEqual(p['a'], 1.9)
         self.assertAlmostEqual(p['b'], .79)

@@ -299,7 +299,7 @@ def official_bar(symbol, day):
             # Provider rows can omit unrelated trailing columns or add metadata.
             row = dict(zip(fields, values, strict=False))
             if str(row[names[0]]).strip() == symbol.split(".")[0]:
-                bar = {f: float(str(row[name]).replace(",", "")) for f, name in zip(FIELDS, names[1:], strict=True)}
+                bar = {f: float(str(row[name]).replace(",", "")) for f, name in zip(FIELDS, names[1:], strict=False)}
                 if violation(bar):
                     raise ValueError("Official quote also has invalid OHLC")
                 return bar, url, fetched

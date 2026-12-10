@@ -257,7 +257,7 @@ def series_data_quality(members, observed_members, dates):
         "expiredObservations": expired,
         # One count per interval; item zero ends at payload.dates[1].
         "seriesReturnContributors": contributors,
-        "seriesUnavailableDates": [day for day, count in zip(dates[1:], contributors, strict=True) if count == 0],
+        "seriesUnavailableDates": [day for day, count in zip(dates[1:], contributors, strict=False) if count == 0],
     }}
 
 

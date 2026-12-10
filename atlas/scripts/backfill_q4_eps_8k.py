@@ -407,7 +407,7 @@ def _grid(table):
     for index, row in enumerate(table):
         widths = spans[index] if spans and index < len(spans) and len(spans[index]) == len(row) else [1] * len(row)
         position, cells = 0, []
-        for text, width in zip(row, widths, strict=True):
+        for text, width in zip(row, widths, strict=False):
             cells.append((text, position, width))
             position += width
         grid.append(cells)

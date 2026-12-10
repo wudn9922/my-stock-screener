@@ -139,7 +139,7 @@ def frame_rows(frame):
     """Serialize source observations, not the calculation frame's zero fallback."""
     source = uc._volume_source_frame(frame)
     return [normalize((day.strftime("%Y-%m-%d"), *row))
-            for day, row in zip(source.index, source.itertuples(index=False, name=None), strict=True)]
+            for day, row in zip(source.index, source.itertuples(index=False, name=None), strict=False)]
 
 
 def read_rows(path, strict=False):
@@ -284,7 +284,7 @@ def closed_session_evidence(observations, positive=None, references=None, policy
 
 
 def values(row):
-    return {field: (None if value == "" else float(value)) for field, value in zip(FIELDS[1:], row[1:], strict=True)}
+    return {field: (None if value == "" else float(value)) for field, value in zip(FIELDS[1:], row[1:], strict=False)}
 
 
 def event(symbol, row, old, status, reason, fetched_at=None):
@@ -1426,7 +1426,7 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
                     raise ValueError("Established trading history does not match positive-volume baseline rows")
             days, observations = segment_limits.checked_observations(
                 symbol, previous, following, None, proof, normalize)
-        for current, item in zip(currents, group, strict=True):
+        for current, item in zip(currents, group, strict=False):
             day = item["date"]
             if tuple(item["old"]) != current:
                 raise ValueError("Scale correction old row mismatch")

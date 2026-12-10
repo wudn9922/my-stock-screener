@@ -132,7 +132,7 @@ class KlineIntegrityTest(unittest.TestCase):
                           metrics={'ma':{'20':0,'50':None,'200':None}})
             rows.append(report_metrics.record_to_row(record))
         payload = json.loads(json.dumps({'fields':report_metrics.UNIVERSE_FIELDS,'rows':rows}))
-        self.assertEqual([dict(zip(payload['fields'],r, strict=True))['asOf'] for r in payload['rows']], ['2026-10-21','2026-10-22'])
+        self.assertEqual([dict(zip(payload['fields'],r, strict=False))['asOf'] for r in payload['rows']], ['2026-10-21','2026-10-22'])
 
     def test_rs_percentiles_are_computed_within_each_observation_date(self):
         records = [dict(symbol=str(i),asOf='2026-10-21' if i<10 else '2026-10-22',

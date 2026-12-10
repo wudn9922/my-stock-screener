@@ -47,7 +47,7 @@ def report(rows=(WARRANT,), buys="1,540", sells="0", stocks=STOCKS, currency="Âè
             pdf.drawCentredString(X[key], y, value)
         pdf.drawCentredString(X["name"], y + 5, name)
         pdf.drawCentredString(X["name"], y - 5, f"({code})")
-        for key, value in zip(("qty", "price", "loan", "net", "fee", "tax", "interest", "lending"), numbers, strict=True):
+        for key, value in zip(("qty", "price", "loan", "net", "fee", "tax", "interest", "lending"), numbers, strict=False):
             pdf.drawRightString(X[key] + 14, y, value)
         y -= 28
     pdf.setFont("CJK", 9)

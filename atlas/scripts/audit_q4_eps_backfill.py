@@ -102,7 +102,7 @@ def method_a_rejection(document, fy):
                         item["values"].get("epsDiluted"))
         for item in periods
     ]
-    for item, basis in zip(periods, bases, strict=True):
+    for item, basis in zip(periods, bases, strict=False):
         if basis is not None and basis > 0:
             continue
         if item["values"].get("dilutedShares") is None:

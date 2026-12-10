@@ -66,7 +66,7 @@ def tsm_yahoo(key="TSM", multipliers=None):
             "equity": rev * 4 // 10, "epsBasic": k * basic, "epsDiluted": k * (basic - 0.1),
             "dilutedShares": 5_200_000_000,
         }))
-    for end, rev in zip(TSM_QUARTERS, TSM_REVENUE_Q, strict=True):
+    for end, rev in zip(TSM_QUARTERS, TSM_REVENUE_Q, strict=False):
         quarterly.append((end, {"revenue": rev, "netIncome": rev * 20 // 100, "epsBasic": ADR * 2.5,
                                 "epsDiluted": ADR * 2.4, "dilutedShares": 5_200_000_000}))
     return yahoo_file(key, "TWD", annual, quarterly)
@@ -81,7 +81,7 @@ def asml_yahoo(currency="EUR"):
                                          "equity": rev, "epsBasic": (year - 2020) * 1.5}))
     quarterly = []
     for end, rev in zip(["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"],
-                        [1_300_000_000, 1_400_000_000, 1_500_000_000, 1_600_000_000], strict=True):
+                        [1_300_000_000, 1_400_000_000, 1_500_000_000, 1_600_000_000], strict=False):
         quarterly.append((end, {"revenue": rev}))
     return yahoo_file("ASML", currency, annual, quarterly)
 

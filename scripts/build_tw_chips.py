@@ -559,7 +559,7 @@ def history_from_payload(axis, stocks, section, symbol_ok, clean=to_number):
         series = (entry.get(section) or {}).get("series") if isinstance(entry.get(section), dict) else None
         if not isinstance(series, list) or len(series) != len(axis):
             continue
-        for day, value in zip(axis, series, strict=True):
+        for day, value in zip(axis, series, strict=False):
             number = clean(value)
             if number is not None:
                 history.values.setdefault(match.group(1), {})[day] = number

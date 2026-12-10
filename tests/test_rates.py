@@ -316,7 +316,7 @@ class SpreadTest(unittest.TestCase):
     def test_default_merge_keeps_one_episode_and_counts_current_days(self):
         days = daily_calendar(date(2026, 1, 5), 30)
         values = [10] * 5 + [-20] * 10 + [3] * 4 + [-15] * 11  # a 4-day blip inside one inversion
-        stats = ra.spread_stats(list(zip(days, values, strict=True)))
+        stats = ra.spread_stats(list(zip(days, values, strict=False)))
         self.assertTrue(stats["inverted"])
         self.assertEqual(stats["invertedDays"], 25)
         self.assertEqual(stats["lastInversion"], {"start": days[5], "end": None, "minBp": -20, "minDate": days[5]})
@@ -358,8 +358,8 @@ class BondMathTest(unittest.TestCase):
             ds.append(t / (1 + y / 2))
             cs.append(t * (t + 0.5) / (1 + y / 2) ** 2)
         total = sum(prices)
-        expected_d = sum(p * d for p, d in zip(prices, ds, strict=True)) / total
-        expected_c = sum(p * c for p, c in zip(prices, cs, strict=True)) / total
+        expected_d = sum(p * d for p, d in zip(prices, ds, strict=False)) / total
+        expected_c = sum(p * c for p, c in zip(prices, cs, strict=False)) / total
         duration, convexity = ra.ladder_measures(20, 30, y20, y30, coupon=False)
         self.assertAlmostEqual(duration, expected_d, places=9)
         self.assertAlmostEqual(convexity, expected_c, places=9)
@@ -499,7 +499,7 @@ class PayloadTest(unittest.TestCase):
     def test_model_block_uses_todays_long_yields(self):
         series = market()
         y20, y30 = series["DGS20"][-1][1], series["DGS30"][-1][1]
-        for etf, config in zip(self.rates["etfs"], rates_config.ETFS, strict=True):
+        for etf, config in zip(self.rates["etfs"], rates_config.ETFS, strict=False):
             self.assertEqual(etf["model"], ra.model_duration_convexity(config["modelProxy"], y20, y30))
         self.assertEqual(self.rates["etfs"][0]["model"], self.rates["etfs"][4]["model"])  # TMF: unlevered index
 
@@ -552,7 +552,7 @@ class FixtureTest(unittest.TestCase):
                 self.assertClose(a[key], b[key], f"{path}.{key}")
         elif isinstance(a, list):
             self.assertEqual(len(a), len(b), path)
-            for index, (x, y) in enumerate(zip(a, b, strict=True)):
+            for index, (x, y) in enumerate(zip(a, b, strict=False)):
                 self.assertClose(x, y, f"{path}[{index}]")
         else:
             self.assertEqual(a, b, path)

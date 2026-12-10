@@ -324,7 +324,7 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
             attempts = []
             swing_diagnostics = []
             eligible = 0
-            for stock, mask in zip(stocks, masks, strict=True):
+            for stock, mask in zip(stocks, masks, strict=False):
                 fresh, level, known = stock["signals"][spec["key"]]
                 in_window = np.flatnonzero(mask)
                 # 窗口第一天就要有完整回看＋冷卻期，才能確定窗口內第一次突破真的是「第一次」

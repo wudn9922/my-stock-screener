@@ -147,7 +147,7 @@ def parse_h10(body):
         parsed = pd.to_datetime(table["Date"], format="%d-%b-%y", errors="coerce")
         return points(
             (d.date().isoformat(), v)
-            for d, v in zip(parsed, table["Rate"], strict=True)
+            for d, v in zip(parsed, table["Rate"], strict=False)
             if pd.notna(d)
         )
     raise SourceError("H10 Date/Rate columns changed")

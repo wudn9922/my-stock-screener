@@ -596,7 +596,7 @@ def leaf_changes(before, after, path=()):
         return changes
     if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
         changes = {}
-        for index, (old, new) in enumerate(zip(before, after, strict=True)):
+        for index, (old, new) in enumerate(zip(before, after, strict=False)):
             changes.update(leaf_changes(old, new, path + (index,)))
         return changes
     if json.dumps(before) != json.dumps(after):

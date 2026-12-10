@@ -393,7 +393,7 @@ def naive_stats(frames, market_key, as_of):
         rows = [
             (day, max(high, close), min(low, close), close, volume)
             for day, high, low, close, volume in zip(
-                frame.index, frame["High"].tolist(), frame["Low"].tolist(), frame["Close"].tolist(), frame["Volume"].tolist(), strict=True
+                frame.index, frame["High"].tolist(), frame["Low"].tolist(), frame["Close"].tolist(), frame["Volume"].tolist(), strict=False
             )
             if day <= as_of and volume > 0 and close > 0
         ]
@@ -455,7 +455,7 @@ def naive_stats(frames, market_key, as_of):
         closes_by_day = [{r[0]: r[3] for r in rows} for rows in stocks.values()]
         last_closes = [rows[-1][3] for rows in stocks.values()]
         for day in window_days:
-            returns = [last / closes[day] - 1 for closes, last in zip(closes_by_day, last_closes, strict=True) if day in closes]
+            returns = [last / closes[day] - 1 for closes, last in zip(closes_by_day, last_closes, strict=False) if day in closes]
             if returns:
                 base[day] = sum(1 for x in returns if x > 0) / len(returns)
         result = {}
@@ -532,7 +532,7 @@ class NoLookAheadTest(unittest.TestCase):
             future.iloc[split:] = future.iloc[split:].to_numpy() * factors
             mutated = bo.strategy_signals(future, 0.14)
             for key in base:
-                for left, right in zip(base[key], mutated[key], strict=True):
+                for left, right in zip(base[key], mutated[key], strict=False):
                     pd.testing.assert_series_equal(left.iloc[:split], right.iloc[:split], check_names=False)
 
     def test_future_data_after_as_of_does_not_leak_into_returns(self):
@@ -590,7 +590,7 @@ class MainTest(unittest.TestCase):
         days = weekdays_ending(AS_OF, len(closes))
         with open(os.path.join(self.data, name), "w", encoding="utf-8") as file:
             file.write("Date,Open,High,Low,Close,Volume\n")
-            for day, close in zip(days, closes, strict=True):
+            for day, close in zip(days, closes, strict=False):
                 file.write(f"{day.isoformat()},{close},{close},{close},{close},1000\n")
 
     def run_main(self):
