@@ -6,7 +6,7 @@ import { mergeArchiveDaily } from '../market-data/KlineArchive';
 import type { Bar, Quote } from '../market-data/MarketDataProvider';
 import { liveQuotes, mergeDailyBars } from '../market-data/LiveQuotes';
 import { ExtendedQuoteLine } from './ExtendedQuotes';
-import { calendarDate, getMarketProfile } from '../market-data/MarketProfile';
+import { calendarDate, getMarketProfile, isIndexSymbol, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { quoteStatus } from '../market-data/quoteStatus';
 import { fetchTrendingStocks, type TrendingStocksResult } from '../report/trendingStocks';
 import type { SavedWatchlist } from '../watchlists/model';
@@ -84,7 +84,14 @@ function useNear<T extends Element>() {
   return { ref, near, visible };
 }
 
-function QuoteRow({ row, onOpen, onLoginRequired }: { row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void }) {
+type QuoteRowProps = { row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void };
+function QuoteRow(props: QuoteRowProps) {
+  if (unsupportedMainlandSymbol(props.row.symbol)) return <li><span className="wb-row">
+    <span className="wb-name"><b>{props.row.symbol}</b><small>陸股個股不支援</small></span>
+  </span></li>;
+  return <SupportedQuoteRow {...props} />;
+}
+function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   const { ref, near, visible } = useNear<HTMLLIElement>();
   const [bars, setBars] = useState<readonly Bar[] | null>(null);
   const barsRef = useRef<readonly Bar[] | null>(null);
@@ -192,7 +199,7 @@ function QuoteRow({ row, onOpen, onLoginRequired }: { row: BoardRow; onOpen: (ro
               {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct)}`}
             </small>
           </span>
-          {profile.market === 'US' && !row.symbol.startsWith('^') && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} active={live} compact />}
+          {profile.market === 'US' && !isIndexSymbol(row.symbol) && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
       </a>

@@ -202,13 +202,17 @@ function Detail({
   const label = view.labels[period]!;
   // Same comparison as the bars' YoY line (EPS: restated values, whatever basis is shown).
   const changeChip = yoyText(data.changes[period] ?? null, data.unit);
+  const disclosure = result.epsDisclosure;
+  const directDisclosure = result.basis === 'reported' ? disclosure : undefined;
   const valueScale = data.unit === 'money' ? moneyScale([result.value]) : scale;
   return (
     <div className="fin-detail" aria-live="polite">
       <div className="fin-detail-head">
         <b>{label.long}</b>
-        <span>期末 {formatDateTime(label.end, false)}</span>
-        <span className={`fin-source ${source}`}>{periodSourceText(history[view.kind], period)}</span>
+        <span>{directDisclosure?.end ? '公告期末' : '期末'} {formatDateTime(directDisclosure?.end ?? label.end, false)}</span>
+        <span className={`fin-source ${directDisclosure ? 'sec' : source}`}>
+          {directDisclosure?.source ?? periodSourceText(history[view.kind], period)}
+        </span>
       </div>
       <div className="fin-detail-value">
         <b>
@@ -216,7 +220,10 @@ function Detail({
         </b>
         {result.value !== null && data.unit === 'money' && <small>= {formatExact(result.value, data.unit)} {history.currency}</small>}
         {result.reported !== undefined && result.reported !== null && result.reported !== result.value && (
-          <small className="fin-reported" data-testid="fin-reported-eps">公告 {formatExact(result.reported, 'eps')}</small>
+          <small className="fin-reported" data-testid="fin-reported-eps">
+            公告 {formatExact(result.reported, 'eps')}
+            {disclosure && <>（{disclosure.source}{disclosure.end && `，公告期末 ${formatDateTime(disclosure.end, false)}`}）</>}
+          </small>
         )}
         <span className={`fin-chip ${changeChip.tone}`}>{changeChip.text}</span>
       </div>

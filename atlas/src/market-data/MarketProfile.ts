@@ -1,14 +1,22 @@
 import { z } from 'zod';
+import { MAINLAND_INDEX_PATTERN, MAINLAND_INDEX_REGEX } from '../../../supabase/functions/_shared/mainlandIndices';
 
 /** Existing US ticker grammar plus explicit Taiwan listed/OTC Yahoo symbols and Yahoo `^` indices. */
 export const US_SYMBOL_REGEX = /^[A-Z][A-Z0-9.^-]{0,14}$/;
 export const TAIWAN_SYMBOL_REGEX = /^[0-9]{4,6}[A-Z]?\.(?:TW|TWO)$/;
 /** Yahoo index symbols such as ^TWII, ^TWOII, ^GSPC, ^SOX (my-stock-screener integration). */
 export const INDEX_SYMBOL_REGEX = /^\^[A-Z0-9][A-Z0-9.-]{0,14}$/;
-/** Shanghai/Shenzhen index codes as Yahoo quotes them (000001.SS 上證, 399001.SZ 深證), used by the world-index page. */
-export const CHINA_INDEX_SYMBOL_REGEX = /^[0-9]{6}\.(?:SS|SZ)$/;
-export const CANONICAL_SYMBOL_REGEX =
-  /^(?:[A-Z][A-Z0-9.^-]{0,14}|[0-9]{4,6}[A-Z]?\.(?:TW|TWO)|\^[A-Z0-9][A-Z0-9.-]{0,14}|[0-9]{6}\.(?:SS|SZ))$/;
+export const CHINA_INDEX_SYMBOL_REGEX = MAINLAND_INDEX_REGEX;
+export const CANONICAL_SYMBOL_REGEX = new RegExp(
+  `^(?:[A-Z][A-Z0-9.^-]{0,14}|[0-9]{4,6}[A-Z]?\\.(?:TW|TWO)|\\^[A-Z0-9][A-Z0-9.-]{0,14}|${MAINLAND_INDEX_PATTERN})$`,
+);
+/** Keep stored user records readable even after support for mainland-stock charts was removed. */
+export const LEGACY_MAINLAND_SYMBOL = /^[0-9]{6}\.(?:SS|SZ)$/;
+export function unsupportedMainlandSymbol(value: string): boolean {
+  const symbol = value.trim().toUpperCase();
+  return LEGACY_MAINLAND_SYMBOL.test(symbol) && !MAINLAND_INDEX_REGEX.test(symbol);
+}
+export const MAINLAND_UNSUPPORTED_MESSAGE = '不支援陸股個股；世界指數仍可查看。';
 /**
  * Taiwan indices quoted by Yahoo in TWD on Asia/Taipei session time. Every other `^` index keeps the
  * US profile; an index whose Yahoo metadata disagrees with its profile is rejected, never relabelled.
