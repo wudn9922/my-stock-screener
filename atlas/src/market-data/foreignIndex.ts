@@ -1,4 +1,5 @@
 import { MAINLAND_INDEX_REGEX } from '../../../supabase/functions/_shared/mainlandIndices';
+import { TAIWAN_INDEX_EXCHANGES } from './MarketProfile';
 
 // World benchmarks supported by Atlas. These are exchange time zones, NOT trading calendars.
 // The US/TW bar storage profile does not establish hours or currency for a foreign index.
@@ -20,6 +21,18 @@ const timestamp = (n: unknown): n is number => typeof n === 'number' && Number.i
 const day = (time: number, timezone: string) => new Intl.DateTimeFormat('en-CA', {
   timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
 }).format(time * 1000);
+// Global archive daily rows encode a venue date at UTC midnight; native Yahoo
+// daily rows are session instants (Sydney can open on the prior UTC date).
+export function foreignIndexDailyDate(symbol: string, time?: number) {
+  const zone = indexZone(symbol);
+  return zone && timestamp(time) ? day(time, time % 86400 === 0 ? 'UTC' : zone) : null;
+}
+
+export function foreignIndexPrintDate(symbol: string, observation?: IndexObservation) {
+  const zone = indexZone(symbol);
+  return zone && timestamp(observation?.asOf) ? day(observation.asOf, zone) : null;
+}
+
 export function observeIndex(symbol: string, meta: {
   currency?: string; regularMarketTime?: number; exchangeTimezoneName?: string;
   currentTradingPeriod?: { regular: { start: number; end: number } };
@@ -37,6 +50,8 @@ export function observeIndex(symbol: string, meta: {
   };
 }
 export function indexUnit(symbol: string, observation?: IndexObservation) {
+  // Exchange currency still applies to the feed, not to the index level displayed on the chart.
+  if (Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol)) return '指數點';
   if (!indexZone(symbol)) return undefined;
   return observation?.currency && /^[A-Z]{3}$/.test(observation.currency) ? `指數點（${observation.currency}）` : '指數點';
 }

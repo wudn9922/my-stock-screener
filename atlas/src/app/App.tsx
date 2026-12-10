@@ -4,6 +4,7 @@ import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
+import { pePaneTimeframe } from '../chart/PePaneData';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -43,6 +44,7 @@ import { createChartRuntime, useChartWorkspaceState, type ProviderId } from './c
 import { initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import type { CloudSyncState } from '../cloud/startDrawingSync';
+import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { ChartEngine } from '../chart/ChartEngine';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import {
@@ -118,6 +120,7 @@ import { worldAssetFor } from '../market-data/worldAssets';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
+import { ForeignFlowRegion } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
@@ -125,6 +128,7 @@ import { ListPicker } from '../ui/ListPicker';
 import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
 
+const ChartPePane = lazy(() => import('../ui/financials/ChartPePane'));
 const EntrySimulator = lazy(() => import('../risk/EntrySimulator').then(m => ({ default: m.EntrySimulator })));
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
@@ -333,9 +337,13 @@ export function App({
   const asset = worldAssetFor(symbol);
   const isIndex = isIndexSymbol(symbol);
   const maReturnKey = `${symbol}:${tf}:${providerId}`;
+  const [maReturnLimits, setMaReturnLimits] = useState<Record<string, number>>({});
+  const maReturnMin = maReturnLimits[maReturnKey] ?? DEFAULT_MA_RETURN_MIN_PERCENT;
   const [maReturnContexts, setMaReturnContexts] = useState<ReadonlySet<string>>(() => new Set());
+  const excursionEnabled = maReturnContexts.has(maReturnKey + ':close');
+  const wickEnabled = maReturnContexts.has(maReturnKey + ':wick');
   const showMaReturnControl = !isIndexSymbol(symbol) && !asset;
-  const showMaReturns = showMaReturnControl && maReturnContexts.has(maReturnKey);
+  const showMaReturns = showMaReturnControl && (excursionEnabled || wickEnabled);
   // Indices and simulated data have no 價量／研究 views; the chart stays the only view there.
   const stockViews = !!onViewChange && !isIndex && providerId !== 'demo';
   const stockView: StockView = stockViews ? view : 'chart';
@@ -773,17 +781,18 @@ export function App({
       legacyVolumeFor(symbol, s.preferences, tf),
     );
   }, [s.drawings, s.indicators, s.preferences.maEmpty, s.preferences.magnet, s.preferences.legacyVolume, s.preferences.volumeOverrides, tf, tool]);
+  useEffect(() => { engine.current?.setMaReturnMin(maReturnMin); }, [maReturnMin, maReturnKey, state.ready]);
   useEffect(() => {
     const chart = engine.current;
     if (!chart) return;
-    chart.setMaReturnOverlay(showMaReturns ? maReturnReadoutRef.current : null);
+    chart.setMaReturnOverlay(showMaReturns ? maReturnReadoutRef.current : null, excursionEnabled, wickEnabled);
     if (!showMaReturns) return;
     let live = true;
     void marketCalendar.ensure(Date.now()).then(() => {
       if (live && engine.current === chart) chart.refreshMaReturnCoverage();
     });
     return () => { live = false; };
-  }, [state.ready, showMaReturns, maReturnKey]);
+  }, [state.ready, showMaReturns, maReturnKey, excursionEnabled, wickEnabled]);
   useEffect(() => {
     if (!active) return;
     const keyboard = (e: KeyboardEvent) => {
@@ -1024,6 +1033,13 @@ export function App({
       setNotice(reportError('import', e));
     }
   };
+  const pePaneSupported = !isIndex && !asset && providerId !== 'demo';
+  const pePaneEnabled = s.preferences.pePane === true;
+  const togglePePane = () => store.updateSymbol(symbol, current => ({
+    ...current, preferences: { ...current.preferences, pePane: current.preferences.pePane !== true },
+  }));
+  const foreignFlowSupported = providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol);
+  const foreignFlowEnabled = s.preferences.dailyForeignFlow !== false;
   const indicatorPanel = (
     <IndicatorPanel
       key={`${symbol}:${tf}`}
@@ -1031,12 +1047,21 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
+      peHistory={pePaneSupported ? { enabled: pePaneEnabled && pePaneTimeframe(tf), supportedTimeframe: pePaneTimeframe(tf), onToggle: togglePePane } : undefined}
+      foreignFlow={foreignFlowSupported ? {
+        enabled: foreignFlowEnabled,
+        onToggle: () => store.updateSymbol(symbol, current => ({
+          ...current, preferences: { ...current.preferences, dailyForeignFlow: current.preferences.dailyForeignFlow === false },
+        })),
+      } : undefined}
       maReturnOverlay={showMaReturnControl ? {
-        enabled: showMaReturns,
-        onToggle: () => setMaReturnContexts(current => {
+        excursionEnabled, wickEnabled, min: maReturnMin,
+        onMin: value => setMaReturnLimits(prev => ({ ...prev, [maReturnKey]: value })),
+        onToggle: kind => setMaReturnContexts(current => {
+          const key = maReturnKey + ':' + kind;
           const next = new Set(current);
-          if (next.has(maReturnKey)) next.delete(maReturnKey);
-          else next.add(maReturnKey);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
           return next;
         }),
       } : undefined}
@@ -1419,10 +1444,10 @@ export function App({
                 )}
                 <StockStatsMenu inline label="行情資料說明" testId="source-info-toggle" trigger="資料說明">
                   {(sourceOpen) => <div className="source-details">
-                    <div ref={mountSourceLabel} className="data-source-slot" />
-                    {STATIC_HOSTING && <p className="static-hosting-note">{result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
+                    {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
+                    {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
                     {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
-                    <div className="events-source">{eventsStatus}</div>
+                    {currentSeries && <div className="events-source">{eventsStatus}</div>}
                     {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open && sourceOpen} />}
                   </div>}
                 </StockStatsMenu>
@@ -1603,10 +1628,10 @@ export function App({
           )}
           <StockStatsMenu label="行情資料說明" testId="source-info-toggle" trigger={<Info size={16} />}>
             {open => <div className="source-details">
-              <div ref={mountSourceLabel} className="data-source-slot" />
-              {STATIC_HOSTING && <p className="static-hosting-note">{result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
+              {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
+              {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
-              <div className="events-source">{eventsStatus}</div>
+              {currentSeries && <div className="events-source">{eventsStatus}</div>}
               {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open} />}
               <button type="button" className="ghost-button ws-share-link" onClick={() => void shareStock()}>
                 <Share size={16} strokeWidth={1.8} aria-hidden="true" />分享個股連結
@@ -1779,7 +1804,7 @@ export function App({
                   {showsDefaultMovingAverage(s, tf) && (
                     <div className="default-ma-chip" data-default-indicator-id={defaultMovingAverage(symbol, tf).id} data-testid="default-ma-chip"
                       title="尚未設定均線時預設顯示，不會儲存為個股均線">
-                      <span className="indicator-name" style={{ color: defaultMovingAverage(symbol, tf).color }}>SMA {defaultMovingAverage(symbol, tf).period}</span>
+                      <span className="indicator-name" style={{ color: defaultMovingAverage(symbol, tf).color }}>{defaultMovingAverage(symbol, tf).type} {defaultMovingAverage(symbol, tf).period}</span>
                       <small>預設</small>
                       <span className="indicator-value" data-indicator-value />
                     </div>
@@ -1801,14 +1826,15 @@ export function App({
               </div>
               {showMaReturnControl && (
                 <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"
-                  data-testid="ma-return-readout" role="region" aria-label="均線穿越後收回距離明細"
+                  data-testid="ma-return-readout" role="region" aria-label="均線區段極值與影線穿插明細"
                   tabIndex={0} aria-live="off" />
               )}
-              {active && providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol) && (
-                <section aria-label="外資買賣超" className="foreign-flow">
+              {active && foreignFlowSupported && foreignFlowEnabled && (
+                <ForeignFlowRegion>
                   {symbol.endsWith('.TW') ? <>
-                    <span>上市外資買賣超 · 公開顯示授權待確認</span>
+                    <span title="上市買賣超尚未確認可於圖表公開轉載，並非零交易。">上市買賣超：授權待確認</span>
                     <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
+                    <a href="https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html" target="_blank" rel="noreferrer">查官方外資持股</a>
                   </> : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
                     : currentSeries && result && engine.current
                       ? <Suspense fallback={<span>載入外資買賣超…</span>}>
@@ -1816,9 +1842,16 @@ export function App({
                             chart={engine.current.chart} colors={colorConvention} />
                         </Suspense>
                       : <span>外資買賣超 · 等待日 K 線</span>}
-                </section>
+                </ForeignFlowRegion>
               )}
+              {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
+              {active && state.ready && pePaneSupported && pePaneEnabled && pePaneTimeframe(tf) && currentSeries && engine.current && (
+                <Suspense fallback={null}>
+                  <ChartPePane key={`${symbol}:${tf}`} symbol={symbol} timeframe={tf}
+                    result={currentSeries} chart={engine.current.chart} />
+                </Suspense>
+              )}
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />

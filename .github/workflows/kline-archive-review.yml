@@ -20,6 +20,7 @@ on:
       - 'config/kline-archive-instruments.json'
       - 'scripts/us_revision_*.py'
       - 'scripts/us_archive_staleness.py'
+      - 'scripts/archive_block_snapshot.py'
       - 'tests/test_us_archive_staleness.py'
       - 'scripts/build_universe_full.py'
       - 'scripts/universe_cache.py'

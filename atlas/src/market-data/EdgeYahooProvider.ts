@@ -20,11 +20,12 @@ import {
   normalizeYahooResponse,
   YAHOO_SOURCE,
 } from './YahooNormalizer';
+import { EDGE_YAHOO_SOURCE } from './YahooSource';
 import { isIndexSymbol, SESSION_CLOSE_SOURCE_QUALIFIER } from './MarketProfile';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type MarketProxyAccess } from './marketProxyAccess';
 
 /** User-facing provenance of every result served through the Supabase `market-chart` function. */
-export const EDGE_YAHOO_SOURCE = 'Yahoo 延遲行情（Supabase 代理，非即時）';
+export { EDGE_YAHOO_SOURCE } from './YahooSource';
 
 export const EDGE_PROXY_NOT_CONFIGURED =
   '尚未設定行情代理網址（VITE_MARKET_PROXY_URL），無法載入 Yahoo 延遲行情。';

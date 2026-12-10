@@ -1,10 +1,11 @@
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
+import { chooseDrawingTool, clickDrawingUtility } from '../e2e/drawing-picker-helper';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { mockMarketLogin } from './account-fixture';
 import { archives } from './archive-fixture';
+import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { buildReport, mockSite, yahooChart } from './mocks';
 
 test.use({ screenshot: 'off' });
@@ -187,30 +188,70 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   const ohlc = page.getByTestId('ohlc-header');
   await expect(ohlc).toContainText('O ');
-  const toggle = page.getByTestId('ma-return-toggle');
+  const toggle = page.getByTestId('ma-return-excursion-toggle');
+  const wick = page.getByTestId('ma-return-wick-toggle');
+  const off = async () => {
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(wick).toHaveAttribute('aria-pressed', 'false');
+  };
   const readout = page.getByTestId('ma-return-readout');
   await expect(readout).toBeHidden();
   await settleLayout(page);
   await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+  // Observe actual paint sizes, never modify chart state. MA percentages are signed and carry two decimals.
+  await page.evaluate(() => {
+    const ctx = CanvasRenderingContext2D.prototype, arc = ctx.arc, text = ctx.fillText;
+    const lastRadius = new WeakMap<CanvasRenderingContext2D, number>();
+    const probe = window as Window & { maPaint?: { font: number; radius: number; opacity: number } };
+    ctx.arc = function (...args) { lastRadius.set(this, args[2]); return arc.apply(this, args); };
+    ctx.fillText = function (...args) {
+      if (/^[+-]\d+\.\d{2}%$/.test(args[0]) && this.textAlign === 'center' && lastRadius.has(this)) {
+        probe.maPaint = { font: parseFloat(this.font), radius: lastRadius.get(this)!, opacity: this.globalAlpha };
+      }
+      return text.apply(this, args);
+    };
+  });
   await openPanel(page, 'indicators');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await expect(toggle).toHaveAccessibleName('穿越後收回距離');
-  await expect(toggle).toHaveAccessibleDescription('已收盤 K 棒回原側才標記；非交易訊號。');
+  await off();
+  await expect(toggle).toHaveAccessibleName('突破／跌破後的區段極值');
+  await expect(wick).toHaveAccessibleName('當根影線假突破／假跌破');
+  await expect(toggle).toHaveAccessibleDescription(/不影響提醒/);
+  await expect(wick).toHaveAccessibleDescription(/不影響提醒/);
   const add = page.getByRole('button', { name: '新增 SMA', exact: true });
   for (const period of ['2', '3']) {
     await page.getByLabel('SMA 週期', { exact: true }).fill(period);
     await add.click();
   }
   await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 2', 'SMA 3']);
-  const activate = async () => {
-    await toggle.scrollIntoViewIfNeeded();
-    await expect(toggle).toBeInViewport({ ratio: 1 });
-    if (isMobile) await toggle.tap(); else await toggle.click();
+  const activate = async (control = toggle) => {
+    await control.scrollIntoViewIfNeeded();
+    await expect(control).toBeInViewport({ ratio: 1 });
+    if (isMobile) await control.tap(); else await control.click();
   };
+  await activate(wick);
+  await expect(wick).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  const currentCount = async () => Number((await readout.textContent())?.match(/已完成 (\d+) 筆標記/)?.[1]);
+  await expect.poll(currentCount).toBeGreaterThan(0);
+  const wickCount = await currentCount();
   await activate();
+  await expect(wick).toHaveAttribute('aria-pressed', 'true');
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(currentCount).toBeGreaterThan(wickCount);
+  const threshold = page.getByRole('spinbutton', { name: '最小穿插幅度（%）' });
+  await expect(threshold).toHaveValue('1');
+  await expect(readout).toContainText('幅度 ≥ 1%');
+  await threshold.fill('999');
+  await expect(readout).toHaveText(/已完成 [1-9]\d* 筆標記.*顯示 0 筆.*均低於顯示門檻/);
+  await threshold.fill('');
+  await threshold.blur();
+  await expect(threshold).toHaveValue('1');
+  await expect(readout).toContainText('幅度 ≥ 1%');
+  await threshold.fill('0');
+  await expect(threshold).toHaveValue('0');
+  await expect(readout).not.toContainText('幅度 ≥');
   await closePanel(page);
-  await expect(readout).toContainText(/已完成 [1-9]\d* 次穿越後收回/);
+  await expect(readout).toContainText(/已完成 [1-9]\d* 筆標記/);
 
   // Inspect real price-pane bars, not an injected readout or a simulated application callback.
   const plot = await page.getByTestId('chart').evaluate(el => {
@@ -230,23 +271,37 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await expect(readout).toContainText(/\d{4}\/\d{2}\/\d{2}/);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
+  const painted = () => page.evaluate(() => (window as Window & { maPaint?: { font: number; radius: number; opacity: number } }).maPaint);
+  // Initial 190-bar range spans ~2px/bar on phones vs ~6px on desktops. Zoom until labels
+  // are comfortably readable, then compare the actual painted dot radius, font and opacity.
+  for (let j = 0; j < (isMobile ? 10 : 6); j++) await clickDrawingUtility(page, '放大圖表');
+  await expect.poll(async () => (await painted())?.font ?? 0).toBeGreaterThanOrEqual(10);
+  const wide = (await painted())!;
+  for (let j = 0; j < 4; j++) await clickDrawingUtility(page, '縮小圖表');
+  await expect.poll(async () => {
+    const small = await painted();
+    return !!small && small.radius < wide.radius && small.font < wide.font && small.opacity < wide.opacity;
+  }).toBe(true);
+
   await page.getByRole('button', { name: '週期 1W', exact: true }).click();
   await expect(readout).toBeHidden();
   await expect(ohlc).toContainText('O ');
   await openPanel(page, 'indicators');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await off();
   await activate();
   await closePanel(page);
-  await expect(readout).toContainText('已完成 0 次');
+  await expect(page.getByTestId('default-ma-chip')).toBeVisible();
+  await expect(readout).toContainText('已完成 0 筆標記');
+  await expect(readout).toContainText('預設 EMA20 僅供顯示');
   await searchSymbol(page, 'NVDA');
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await expect(readout).toBeHidden();
   await expect(ohlc).toContainText('O ');
   await openPanel(page, 'indicators');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await off();
   await activate();
   await closePanel(page);
-  await expect(readout).toContainText('已完成 0 次');
+  await expect(readout).toContainText('已完成 0 筆標記');
   await openPanel(page, 'indicators');
   await activate();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
@@ -254,6 +309,168 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await expect(readout).toBeHidden();
   await settleLayout(page);
   await expect.poll(() => readout.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+
+  // This exact symbol/timeframe/provider has an explicit zero; a reload restores the default.
+  await openPanel(page, 'indicators');
+  await activate();
+  await threshold.fill('0');
+  await expect(threshold).toHaveValue('0');
+  await page.reload();
+  await expect(ohlc).toContainText('O ');
+  await openPanel(page, 'indicators');
+  await off();
+  await activate();
+  await expect(threshold).toHaveValue('1');
+  await expect(readout).toContainText('幅度 ≥ 1%');
+});
+
+test('[chart-resume] MA return overlay keeps same-candle colors and values separate at maximum zoom', async ({ page, isMobile }) => {
+  await mockSite(page);
+  // Positive completed excursions and negative failed-downward wicks for two different
+  // MAs all land on the same completed K. Place it in the centre of the initial view.
+  const packet = yahooChart('AAPL', '1d');
+  const row = packet.chart.result[0];
+  const candles = row.indicators.quote[0];
+  const target = row.timestamp.length - 1 - 55;
+  for (const key of ['open', 'high', 'low', 'close'] as const) candles[key].fill(100);
+  for (const [offset, price] of [[-2, 98], [-1, 104], [0, 106], [1, 104]] as const) {
+    for (const key of ['open', 'high', 'low', 'close'] as const) candles[key][target + offset] = price;
+  }
+  candles.high[target] = 109;
+  candles.low[target] = 97;
+  // A neutral candle has no marker and leaves room near both pane edges at maximum zoom.
+  candles.high[target - 3] = 117;
+  candles.low[target - 3] = 89;
+  row.meta.regularMarketPrice = row.meta.chartPreviousClose = 100;
+  await page.route(url => url.hostname === 'edge.test' && url.pathname.endsWith('/market-chart') &&
+    url.searchParams.get('symbol') === 'AAPL' && url.searchParams.get('interval') === '1d',
+    route => route.fulfill({ json: packet }));
+  // Serve the same data from the archive to follow the regular guest daily-chart route.
+  const archive = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
+  const files: Record<number, string> = {};
+  row.timestamp.forEach((time, i) => {
+    const date = new Date(time * 1000).toISOString().slice(0, 10);
+    const year = Number(date.slice(0, 4));
+    files[year] ??= 'Date,Open,High,Low,Close,Volume\n';
+    files[year] += [date, candles.open[i], candles.high[i], candles.low[i], candles.close[i], candles.volume[i]].join(',') + '\n';
+  });
+  await page.route(archive + '**', route => {
+    const path = route.request().url().slice(archive.length);
+    if (path === 'index/us/AAPL.json') return route.fulfill({ json: archiveIndexFixture('AAPL', files) });
+    const year = Number(path.match(/^us\/AAPL\/(\d{4})\.csv$/)?.[1]);
+    if (files[year]) return route.fulfill({ contentType: 'text/csv', body: files[year] });
+    return route.fallback();
+  });
+
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  // Passively record percentage labels and the actual circle/diamond preceding each
+  // one. Keep the latest drawing per canvas, including coordinates and text dimensions.
+  type Paint = { text: string; x: number; y: number; font: number; width: number; opacity: number;
+    color: string; shape: string; glyphX: number; left: number; top: number; height: number };
+  await page.evaluate(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const { arc, beginPath, fillText, moveTo, lineTo, save, restore } = proto;
+    type Path = { shape: string; x: number };
+    const shapes = new WeakMap<CanvasRenderingContext2D, Path>();
+    const frames = new Map<HTMLCanvasElement, Paint[]>();
+    (window as Window & { maOverlapFrame?: () => Paint[] }).maOverlapFrame = () =>
+      [...frames.values()].flat();
+    const paintStack = new WeakMap<CanvasRenderingContext2D, Paint[][]>();
+    proto.save = function () {
+      const stack = paintStack.get(this) ?? [];
+      stack.push([]);
+      paintStack.set(this, stack);
+      return save.call(this);
+    };
+    proto.restore = function () {
+      // LWC can clear with a pixel-space context before the media pass begins.
+      // Match save/restore to observe only the latest primitive drawing.
+      const labels = paintStack.get(this)?.pop();
+      if (labels?.length) frames.set(this.canvas, labels);
+      return restore.call(this);
+    };
+    proto.beginPath = function () { shapes.delete(this); return beginPath.call(this); };
+    proto.arc = function (...args) { shapes.set(this, { shape: 'circle', x: args[0] }); return arc.apply(this, args); };
+    proto.moveTo = function (...args) { shapes.set(this, { shape: 'path', x: args[0] }); return moveTo.apply(this, args); };
+    proto.lineTo = function (...args) {
+      const path = shapes.get(this);
+      if (path?.shape === 'path') path.shape = 'diamond';
+      return lineTo.apply(this, args);
+    };
+    proto.fillText = function (...args) {
+      const glyph = shapes.get(this);
+      if (glyph && /^[+-]\d+\.\d{2}%$/.test(args[0]) && this.textAlign === 'center') {
+        const { left, top, height } = this.canvas.getBoundingClientRect();
+        const labels = paintStack.get(this)?.at(-1);
+        labels?.push({ text: args[0], x: args[1], y: args[2], font: parseFloat(this.font),
+          width: this.measureText(args[0]).width, opacity: this.globalAlpha, color: String(this.fillStyle),
+          shape: glyph.shape, glyphX: glyph.x, left, top, height });
+      }
+      return fillText.apply(this, args);
+    };
+  });
+
+  await openPanel(page, 'indicators');
+  for (const period of ['2', '3']) {
+    await page.getByLabel('SMA 週期', { exact: true }).fill(period);
+    await page.getByRole('button', { name: '新增 SMA', exact: true }).click();
+  }
+  const closeRun = page.getByTestId('ma-return-excursion-toggle');
+  const wick = page.getByTestId('ma-return-wick-toggle');
+  const readout = page.getByTestId('ma-return-readout');
+  const click = async (control: typeof closeRun) => {
+    await control.scrollIntoViewIfNeeded();
+    if (isMobile) await control.tap(); else await control.click();
+  };
+  await click(closeRun);
+  await expect(readout).toContainText('已完成 2 筆標記');
+  await click(wick);
+  await expect(readout).toContainText('已完成 4 筆標記');
+  await click(closeRun);
+  await expect(readout).toContainText('已完成 2 筆標記');
+  await expect(wick).toHaveAttribute('aria-pressed', 'true');
+  await click(closeRun);
+  await expect(readout).toContainText('已完成 4 筆標記');
+  await closePanel(page);
+
+  // Repeatedly use the public zoom control until the primitive reaches its widest
+  // label style; both colors must be actually painted, not merely in the data model.
+  for (let i = 0; i < 15; i++) await clickDrawingUtility(page, '放大圖表');
+  const expected = ['+3.81%', '+6.17%', '-5.52%', '-7.62%'];
+  const frame = () => page.evaluate(() => (window as Window & { maOverlapFrame?: () => Paint[] }).maOverlapFrame?.() ?? []);
+  const painted = async () => (await frame()).filter(p => expected.includes(p.text));
+  await expect.poll(async () => [...new Set((await painted()).filter(p => p.font === 12).map(p => p.text))].sort()).toEqual(expected);
+  const labels = (await painted()).filter((p, i, all) => i === all.findIndex(other => p.text === other.text));
+  for (const label of labels) {
+    expect(label.font).toBe(12);
+    expect(label.shape).toBe(label.text.startsWith('+') ? 'diamond' : 'circle');
+    expect(label.glyphX).toBeCloseTo(labels[0].glyphX);
+    for (const other of labels.filter(other => other !== label)) {
+      const overlap = Math.abs(label.x - other.x) < (label.width + other.width) / 2 &&
+        Math.abs(label.y - other.y) < (label.font + other.font) / 2;
+      expect(overlap, label.text + ' vs ' + other.text).toBe(false);
+    }
+  }
+  expect(new Set(labels.map(p => p.color)).size).toBe(2);
+  expect(labels.find(p => p.text === '+3.81%')?.color).toBe(labels.find(p => p.text === '-7.62%')?.color);
+  expect(labels.find(p => p.text === '+6.17%')?.color).toBe(labels.find(p => p.text === '-5.52%')?.color);
+  const inspect = async (p: Paint) => {
+    const x = p.left + p.glyphX, y = p.top + p.height / 2;
+    if (isMobile) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+    for (const value of expected) await expect(readout).toContainText(value);
+    await expect(readout).toContainText('突破後最高點');
+    await expect(readout).toContainText('影線假跌破');
+  };
+  await inspect(labels[0]);
+  const compactLabel = async () => (await painted()).find(p => p.font < 12 && p.opacity < 1);
+  for (let i = 0; i < 15 && !await compactLabel(); i++) {
+    await clickDrawingUtility(page, '縮小圖表');
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  }
+  await expect.poll(async () => !!await compactLabel()).toBe(true);
+  await inspect((await compactLabel())!);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
 
 test('[chart-resume] browser Back leaves fullscreen and Forward restores the inline chart', async ({ page }) => {

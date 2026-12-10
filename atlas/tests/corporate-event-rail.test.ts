@@ -1,0 +1,72 @@
+import { expect, it } from "vitest";
+import {
+  eventGroups,
+  locateCorporateEvents,
+  type ChartAction,
+} from "../src/chart/CorporateEventRail";
+import { getMarketProfile } from "../src/market-data/MarketProfile";
+const cash = (time: number): ChartAction => ({
+  time,
+  type: "dividend",
+  value: 2.25,
+  currency: "TWD",
+});
+const t = (s: string) => Date.parse(s) / 1000;
+it("shrinks by available screen space, groups colliding targets, never invents or discards visible events", () => {
+  const events = Array.from({ length: 14 }, (_, i) =>
+    cash(1700000000 + i * 86400),
+  );
+  for (const spacing of [2, 7, 18, 45, 100]) {
+    const rows = events.map((event, i) => ({ x: i * spacing, event }));
+    const groups = eventGroups(rows, 390);
+    expect(groups.flatMap((g) => g.entries)).toEqual(
+      rows.filter((r) => r.x <= 390).map((r) => r.event),
+    );
+    for (let i = 1; i < groups.length; i++)
+      expect(groups[i - 1]!.x + groups[i - 1]!.width / 2).toBeLessThan(
+        groups[i]!.x - groups[i]!.width / 2,
+      );
+    if (spacing === 2) expect(groups[0]!.mode).toBe("dot");
+    if (spacing === 45) expect(groups[2]!.mode).toBe("short");
+    if (spacing === 100) expect(groups[1]!.mode).toBe("full");
+  }
+});
+it("preserves mixed actions, originals and distinct local dates on one Taiwan weekly/monthly candle", () => {
+  const bars = [
+    { time: t("2025-05-04T16:00Z") },
+    { time: t("2025-05-11T16:00Z") },
+  ];
+  const events = [
+    cash(t("2025-05-05T01:00Z")),
+    cash(t("2025-05-06T01:00Z")),
+    { ...cash(t("2025-05-06T01:00Z")), type: "split" as const },
+  ];
+  for (const tf of ["1W", "1M"] as const) {
+    const mapped = locateCorporateEvents(
+      events,
+      bars,
+      tf,
+      getMarketProfile("2330.TW"),
+    );
+    expect(mapped.map((e) => e.time)).toEqual(events.map(() => bars[0]!.time));
+    expect(mapped.map((e) => e.date)).toEqual([
+      "2025-05-05",
+      "2025-05-06",
+      "2025-05-06",
+    ]);
+    expect(
+      eventGroups(
+        mapped.map((e) => ({ x: 60, event: e.event })),
+        200,
+      )[0]!.entries,
+    ).toEqual(events);
+  }
+  expect(
+    locateCorporateEvents(
+      events.slice(1),
+      bars,
+      "1D",
+      getMarketProfile("2330.TW"),
+    ),
+  ).toEqual([]);
+});

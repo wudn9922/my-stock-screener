@@ -1,8 +1,10 @@
-import { observeIndex, indexZone } from './foreignIndex';
+import { YAHOO_SOURCE } from './YahooSource';
+import { foreignIndexDailyDate, foreignIndexPrintDate, observeIndex, indexZone } from './foreignIndex';
 import { z } from 'zod';
 import {
   normalizeSymbol,
   type BarNormalization,
+  type YahooVolumeBound,
   type Bar,
   type BarResult,
   type CorporateEvent,
@@ -41,6 +43,9 @@ const responseSchema = z.object({
             exchangeName: z.string().optional(),
             exchangeTimezoneName: z.string().optional(),
             currentTradingPeriod: z.object({ regular: z.object({ start: z.number().int().positive().max(8.64e12), end: z.number().int().positive().max(8.64e12) }) }).optional().catch(undefined),
+            instrumentType: z.string().optional().catch(undefined),
+            dataGranularity: z.string().optional().catch(undefined),
+            regularMarketVolume: z.number().int().positive().safe().optional().catch(undefined),
             regularMarketPrice: z.number().finite().positive().optional(),
             regularMarketTime: z.number().int().positive().optional(),
             chartPreviousClose: z.number().finite().positive().optional().catch(undefined),
@@ -98,7 +103,7 @@ const eventsResponseSchema = z.object({
       .nullable(),
   }),
 });
-export const YAHOO_SOURCE = 'Yahoo unofficial prototype · delayed / as-of data';
+export { YAHOO_SOURCE } from './YahooSource';
 export const TWSE_MIS_SOURCE = '證交所即時（非官方 API）';
 const TODAY_SOURCE = ' · 今日來源：';
 const PARTIAL_SOURCE = ' · 今日開高低／量：';
@@ -130,6 +135,27 @@ function nextCalendarPeriodStart(start: number, timeframe: '1W' | '1M', market: 
 
 function maximumTimestamp(times: readonly number[]): number {
   return times.reduce((max, time) => Math.max(max, time), 0);
+}
+
+/** A lower bound from completed US regular-session buckets may disprove comparability,
+ * never prove which feed/bar is wrong. Missing or stale-scope evidence changes nothing. */
+function conflictingUsVolumeBound(meta: YahooChartResult['meta'], bars: readonly Bar[],
+  asOf: number, market: MarketProfile): YahooVolumeBound | undefined {
+  if (!meta || market.market !== 'US' || !US_SYMBOL_REGEX.test(meta.symbol)
+    || meta.exchangeTimezoneName !== market.timezone || meta.currency !== 'USD'
+    || !['EQUITY', 'ETF'].includes(meta.instrumentType ?? '') || meta.dataGranularity !== '5m') return;
+  const period = meta.currentTradingPeriod?.regular, stamp = meta.regularMarketTime, cap = meta.regularMarketVolume;
+  if (!period || !stamp || cap === undefined || stamp > asOf || stamp < period.start || stamp > period.end) return;
+  const date = sessionDate(period.start, market);
+  if (period.start !== marketDateTime(date, market.sessionOpenMinutes, market)
+    || period.end <= period.start || period.end > marketDateTime(date, market.sessionCloseMinutes, market)) return;
+  let completedShares = 0;
+  for (const bar of bars) {
+    if (bar.time < period.start || bar.time + 300 > stamp || (bar.time - period.start) % 300 !== 0
+      || !Number.isSafeInteger(bar.volume) || bar.volume < 0) continue;
+    completedShares += bar.volume;
+    if (completedShares > cap) return { symbol: meta.symbol, date, start: period.start, asOf: stamp, shares: cap };
+  }
 }
 
 /** Unofficial response structure stays entirely inside the provider boundary. */
@@ -166,6 +192,14 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   const explicitlyZeroVolume = new Set<number>();
   const canMarkSessionClose = market.market === 'TW' &&
     ['5m', '15m', '30m', '1H', '4H'].includes(timeframe ?? '');
+  function canRecoverDailySession(rowTime: number, printTime: number): boolean {
+    const zone = indexZone(canonicalSymbol);
+    if (!zone) return calendarDate(printTime, market) === calendarDate(rowTime, market);
+    if (!canonicalSymbol || result?.meta?.exchangeTimezoneName !== zone) return false;
+    // A bar can be a native session instant or a UTC date label; the quote is always an instant.
+    const barDate = foreignIndexDailyDate(canonicalSymbol, rowTime);
+    return barDate !== null && barDate === foreignIndexPrintDate(canonicalSymbol, { asOf: printTime });
+  }
   const latestDailyTime = timeframe === '1D' ? maximumTimestamp(result.timestamp) : 0;
   let latestDailyIndex = -1;
   if (timeframe === '1D') {
@@ -205,7 +239,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
         metaPrice > 0 &&
         metaTime >= rowTime &&
         metaTime <= asOf + 300 &&
-        calendarDate(metaTime, market) === calendarDate(rowTime, market) &&
+        canRecoverDailySession(rowTime, metaTime) &&
         Number.isFinite(open) &&
         Number.isFinite(high) &&
         Number.isFinite(low) &&
@@ -243,7 +277,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
         metaTime !== undefined &&
         metaTime >= rowTime &&
         metaTime <= asOf + 300 &&
-        calendarDate(metaTime, market) === calendarDate(rowTime, market)
+        canRecoverDailySession(rowTime, metaTime)
       ) {
         rowHigh = Math.max(rowHigh, open, close);
         rowLow = Math.min(rowLow, open, close);
@@ -308,6 +342,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       }
     }
   }
+  const usConflict = timeframe === '5m' ? conflictingUsVolumeBound(meta, bars, asOf, market) : undefined;
+  if (usConflict) volumeConflictDates.push(usConflict.date);
   const sessionCloseObservations = bars
     .filter(bar => sessionCloseEligibility.get(bar.time))
     .map(bar => bar.time);
@@ -326,7 +362,20 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   const mis = market.market === 'TW' && timeframe === '1D' && meta?.atlasLiveSource === 'twse-mis'
     && useMeta && sameDay && calendarDate(quoteTime, market) === calendarDate(asOf, market);
   const dataState = mis ? 'live' as const : 'delayed' as const;
-  const previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
+  // Foreign-index daily rows and quote prints are native exchange timestamps. A Sydney
+  // summer opening row is still on the previous UTC date; it is not yesterday’s close.
+  const zone = timeframe === '1D' ? indexZone(canonicalSymbol) : undefined;
+  let previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
+  if (zone && meta?.exchangeTimezoneName === zone) {
+    const venueDate = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const printDate = venueDate.format(quoteTime * 1000);
+    // A separate same-session snapshot may follow the opening row. Neither is a prior close.
+    previous = undefined;
+    for (let i = bars.length - 1; i >= 0; i--) {
+      const bar = bars[i]!;
+      if (venueDate.format(bar.time * 1000) !== printDate) { previous = bar.close; break; }
+    }
+  }
   const quote = meta && timeframe === '1D' && previous && previous > 0 ? {
     ...(observed ? { indexObservation: { ...observed, asOf: useMeta ? observed.asOf : undefined } } : {}),
     symbol: canonicalSymbol ?? normalizeSymbol(meta.symbol), price: quotePrice, change: quotePrice - previous,
@@ -347,9 +396,11 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   return {
     bars,
     ...provenance,
+    ...(usConflict ? { yahooVolumeBounds: [usConflict] } : {}),
     ...(volumeConflictDates.length ? { volumeConflictDates } : {}),
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
     source: [source, ...(hasSessionCloseObservations ? [SESSION_CLOSE_SOURCE_QUALIFIER] : []),
+      ...(usConflict ? [`${usConflict.date} 已完成分 K 量超過 Yahoo 同場累計，保留原量，不計該日同時間量比`] : []),
       ...checks.map(c => `${calendarDate(c.session, market)} ${c.suspectAt === null
         ? '分 K 量與同場累計不符；無法定位單一量柱' : new Date(c.suspectAt * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) + ' 量柱與同場累計量不符，疑似來源異常'}，保留原量，不計該日同時間量比`),
       ...volumeChecks.map(volumeCheck => `${calendarDate(volumeCheck.session, market)} 分 K 量與全場累計不符：${volumeCheck.restored} 根以分鐘量重算，${volumeCheck.unknown} 根量待查`)].join(' · '),
