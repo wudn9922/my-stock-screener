@@ -119,6 +119,7 @@ import { worldAssetFor } from '../market-data/worldAssets';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
+import { ForeignFlowRegion } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
@@ -1821,7 +1822,7 @@ export function App({
                   tabIndex={0} aria-live="off" />
               )}
               {active && foreignFlowSupported && foreignFlowEnabled && (
-                <section aria-label="外資買賣超" className="foreign-flow">
+                <ForeignFlowRegion>
                   {symbol.endsWith('.TW') ? <>
                     <span title="上市買賣超尚未確認可於圖表公開轉載，並非零交易。">上市買賣超：授權待確認</span>
                     <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
@@ -1833,7 +1834,7 @@ export function App({
                             chart={engine.current.chart} colors={colorConvention} />
                         </Suspense>
                       : <span>外資買賣超 · 等待日 K 線</span>}
-                </section>
+                </ForeignFlowRegion>
               )}
               {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
