@@ -59,6 +59,7 @@ from build_breadth import (  # noqa: E402
     write_json_atomic,
 )
 from swing_breakouts import ATR_PERIOD, REVERSAL_ATR, SWING_KEY, SWING_METHOD, swing_high_signals, wilder_atr  # noqa: E402
+from breakout_regimes import group_outcomes, regime  # noqa: E402
 from breakout_outcomes import GATE_ATR_PERIOD, OBSERVATION_DAYS, evaluate_attempt, summarize_attempts, success_params  # noqa: E402
 from swing_cohort import COUNTING_MODEL, diagnostics, included, swing_attempts  # noqa: E402
 from market_sessions import market_prices, REMOVED_WEEKENDS  # noqa: E402
@@ -247,7 +248,7 @@ def summarize(events, eligible, base_by_day, mature_days=MATURE_DAYS):
     return out
 
 
-def build_market(frames, universe_label, market_key, as_of=None, *, strategy_specs=None, window_specs=None):
+def build_market(frames, universe_label, market_key, as_of=None, *, strategy_specs=None, window_specs=None, breadth=None):
     """
     單一市場的突破統計（純計算，不讀檔）。
     frames：{symbol: DataFrame（index 為日期，欄位 High、Low、Close、Volume）}
@@ -358,6 +359,8 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
             strategies[spec["key"]] = summarize(events, eligible, base_by_day)
             if spec['key'] in (SWING_KEY, 'box20', 'ema20'):
                 strategies[spec['key']]['comparison'] = summarize_attempts(attempts)
+                if breadth is not None:
+                    strategies[spec['key']]['byRegime'] = group_outcomes(events, attempts, breadth, MATURE_DAYS)
             if spec["kind"] == "swing":
                 strategies[spec["key"]]["swingCounting"] = diagnostics(swing_diagnostics)
 
@@ -397,6 +400,7 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
             ],
         },
         "windows": windows,
+        **({"currentRegime": regime(breadth.get(as_of.date().isoformat()))} if breadth is not None else {}),
     }
 
 
@@ -429,7 +433,7 @@ def build_breakouts_payload(inputs, generated_at):
     """inputs：與 build_breadth.load_market_inputs 相同格式；沒有股票的市場略過。"""
     markets = {}
     for key, spec in inputs.items():
-        market = build_market(spec["frames"], spec["universe"], key) if spec["frames"] else None
+        market = build_market(spec["frames"], spec["universe"], key, breadth=spec.get("regimeBreadth")) if spec["frames"] else None
         if market is not None:
             markets[key] = market
     return {

@@ -625,6 +625,9 @@ test('[chart-resume] intraday bars do not refresh the timestamp of an unchanged 
 
   await page.clock.resume();
   await chooseDrawingTool(page, '水平線');
+  // Park the pointer off the plot: Chromium can replay hover after a layout change, and a cursor
+  // left over the empty future area reads 「此處無 K 棒」 instead of the latest candle.
+  await page.mouse.move(0, 0);
   generation = 2;
   await page.clock.fastForward(61_000);
   await expect.poll(() => refreshes).toContain(2);
