@@ -152,13 +152,18 @@ export function ChipsSection({ symbol }: { symbol: string }) {
   }, [attempt]);
 
   const chips = result?.status === 'ok' ? chipsForSymbol(result.data, symbol) : null;
+  const reserve = result === null || !!(chips?.foreign || chips?.holders);
+  const unavailable = chips ? [
+    chips.foreignSource?.status === 'unavailable' && FOREIGN_SOURCE_NAMES[chips.foreignSourceKey] + '外資持股',
+    chips.holdersSource?.status === 'unavailable' && '集保股東人數',
+  ].filter(Boolean).join('、') : '';
   return (
-    <section className="fin-chips-section" aria-label="籌碼" aria-busy={result === null}>
+    <section className="fin-chips-section" data-compact={!reserve || undefined} aria-label="籌碼" aria-busy={result === null}>
       <div className="chip-section-head">
         <h2>籌碼</h2>
         <FinancialNote label="籌碼說明"><p>外資持股比例與總股東人數；官方公開資料，僅呈現數字與走勢。</p></FinancialNote>
       </div>
-      <div className="chip-report-slot">
+      <div className="chip-report-slot" data-reserve={reserve || undefined}>
         {result === null ? (
           <div className="chip-report-pending">
             <p className="chip-empty" role="status">載入籌碼資料中…</p>
@@ -175,9 +180,9 @@ export function ChipsSection({ symbol }: { symbol: string }) {
               )}
             </p>
           </div>
-        ) : !chips.foreign && !chips.holders && chips.foreignSource?.status !== 'unavailable' && chips.holdersSource?.status !== 'unavailable' ? (
+        ) : !chips.foreign && !chips.holders ? (
           <div className="card chip-card chip-card-wide" role="status">
-            <p className="chip-empty">這檔股票目前沒有籌碼資料（新上市、剛加入名單，或不在更新名單內；ETF 與指數不收錄）。</p>
+            <p className="chip-empty">{unavailable ? `${unavailable}資料暫時無法取得。` : '這檔股票目前沒有籌碼資料（新上市、剛加入名單，或不在更新名單內）。'}</p>
           </div>
         ) : (
           <>

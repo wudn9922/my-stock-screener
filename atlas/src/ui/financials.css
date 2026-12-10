@@ -1214,7 +1214,7 @@
 
 /* Keep the reading position below asynchronous Taiwan reports. These are
    minimums: zoomed text and disclosures opened by the reader may still grow. */
-.fin-monthly-card {
+.fin-monthly-card[data-reserve] {
   min-block-size: 30.5rem;
 }
 .fin-report-skeleton {

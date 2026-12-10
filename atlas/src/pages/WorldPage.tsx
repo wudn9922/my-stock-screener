@@ -1,5 +1,6 @@
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { chartList } from '../app/listContext';
+import { serializeRoute } from '../app/routes';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
@@ -351,18 +352,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
             </thead>
             <tbody>
               {rows.map((row) => (
-                <tr
-                  key={row.index.symbol}
-                  tabIndex={0}
-                  onClick={() => openChart({ symbol: row.index.symbol, name: row.name, tf: '1D', maList: row.index.maList, list: indexList })}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      openChart({ symbol: row.index.symbol, name: row.name, tf: '1D', maList: row.index.maList, list: indexList });
-                    }
-                  }}
-                  aria-label={`${row.name}，開啟圖表`}
-                >
+                <tr key={row.index.symbol}>
                   <th scope="row">
                     <span className="row-name">
                       <i style={{ background: seriesStyle(row.position).color }} aria-hidden="true" />
@@ -391,6 +381,15 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   )}
                   <td>
                     <TrendBadge trend={row.index.trend} label={row.index.trendLabel} />
+                    <a className="world-chart-link"
+                      href={serializeRoute({ page: 'chart', symbol: row.index.symbol, tf: '1D' })}
+                      aria-label={`${row.name}，開啟圖表`}
+                      onClick={event => {
+                        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault();
+                        openChart({ symbol: row.index.symbol, name: row.name, tf: '1D', maList: row.index.maList, list: indexList });
+                      }}
+                    />
                   </td>
                 </tr>
               ))}
