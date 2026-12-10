@@ -1,9 +1,11 @@
 {
   "required": [
+    "entry-risk.spec.ts",
     "foreign-flow.spec.ts",
     "rut-volume.spec.ts",
     "chart-resume.spec.ts",
     "chart-mobile-recovery.spec.ts",
+    "chart-corporate-events.spec.ts",
     "market-closures.spec.ts",
     "market-calendar.spec.ts",
     "archive-intraday-fill.spec.ts",

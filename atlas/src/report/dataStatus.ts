@@ -81,6 +81,20 @@ const workflowCadence = z.union([knownCadence, knownCadence.extend({
   status: z.literal("unknown"),
 })]).optional().catch(undefined);
 
+const workflowDelivery = z.object({
+  status: z.enum(["ok", "missing", "unknown", "not_expected"]),
+  lastDispatchAt: timestamp.nullable(),
+  lastReceiptSlot: timestamp.nullable(),
+  missingSlots: z.array(timestamp).max(12),
+}).optional().catch(undefined);
+
+export const WORKFLOW_DELIVERY_LABELS = {
+  ok: "外部觸發或排程已抵達",
+  missing: "外部觸發未抵達",
+  unknown: "無法判定",
+  not_expected: "未設定外部觸發",
+} as const;
+
 export const WORKFLOW_CADENCE_LABELS = {
   ok: "排程正常",
   late: "排程延遲",
@@ -155,6 +169,7 @@ const schema = z.object({
           ),
         reason: z.string().optional(),
         cadence: workflowCadence,
+        delivery: workflowDelivery,
       }),
     )
     .max(30),

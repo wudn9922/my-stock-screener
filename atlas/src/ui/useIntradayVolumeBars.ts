@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { BarResult, MarketDataProvider, Timeframe } from '../market-data/MarketDataProvider';
 import { getMarketProfile } from '../market-data/MarketProfile';
 import { inRegularSession, LIVE_INTERVAL_MS } from '../market-data/LiveQuotes';
+import { readWorkspaceBars } from '../market-data/twRealtime';
 import { marketCalendar } from '../market-data/MarketCalendar';
 
 /**
@@ -16,9 +17,11 @@ export function useIntradayVolumeBars(
   provider: MarketDataProvider,
   chartResult: BarResult | null,
   enabled: boolean,
+  visibleIntradayChart = false,
 ): BarResult | null {
   const [loaded, setLoaded] = useState<{ key: string; result: BarResult | null }>();
-  const key = `${provider.id}:${symbol}`;
+  const privateRead = visibleIntradayChart && !!chartResult?.realtime;
+  const key = `${provider.id}:${symbol}:${privateRead ? 'twRealtime=fugle-v1' : 'public'}`;
   // Wait for the chart's own load: its timeframe is settled and it never competes with this request.
   const fetchOwn = enabled && timeframe !== '5m' && chartResult !== null;
   useEffect(() => {
@@ -35,7 +38,7 @@ export function useIntradayVolumeBars(
           abort.abort();
           return;
         }
-        const result = await provider.getBars(symbol, '5m', undefined, abort.signal);
+        const result = await readWorkspaceBars(provider, symbol, '5m', abort.signal, privateRead);
         if (!abort.signal.aborted) setLoaded({ key, result });
       } catch {
         if (!abort.signal.aborted) setLoaded((value) => value?.key === key ? value : { key, result: null });
@@ -54,7 +57,7 @@ export function useIntradayVolumeBars(
       abort.abort();
       clearInterval(timer);
     };
-  }, [fetchOwn, key, provider, symbol]);
+  }, [fetchOwn, key, provider, symbol, privateRead]);
   if (!enabled) return null;
   if (timeframe === '5m') return chartResult;
   return loaded?.key === key ? loaded.result : null;

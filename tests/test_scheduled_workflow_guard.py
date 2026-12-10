@@ -39,7 +39,8 @@ def external_marker(**kwargs):
 
 class WorkflowGuardTests(unittest.TestCase):
     def decide(self, current, runs, jobs, attempt=1,
-               workflow="schedule.yml", clock=guard.DAILY, publication=guard.DAILY_PUBLICATION, event_schedule=None):
+               workflow="schedule.yml", clock=guard.DAILY, publication=guard.DAILY_PUBLICATION, event_schedule=None,
+               *, opted_in_dispatch=False, created_since=None):
         def rest(path):
             raw = urlsplit(path)
             if raw.path == "actions/runs/10":
@@ -49,10 +50,13 @@ class WorkflowGuardTests(unittest.TestCase):
                 self.assertEqual(query["branch"], ["main"])
                 self.assertEqual(query["per_page"], ["100"])
                 self.assertRegex(query["created"][0], r"^>=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+                if created_since is not None:
+                    self.assertEqual(query["created"], [f">={created_since}"])
                 return {"workflow_runs": runs}
             return {"jobs": jobs[raw.path]}
 
-        return guard.published_run(rest, workflow, clock, publication, 10, attempt, event_schedule)
+        return guard.published_run(rest, workflow, clock, publication, 10, attempt, event_schedule,
+                                   opted_in_dispatch=opted_in_dispatch)
 
     def test_external_and_a_delayed_cron_share_slot_across_midnight(self):
         expected = stamp("2026-12-04T08:47:00Z")
@@ -122,6 +126,56 @@ class WorkflowGuardTests(unittest.TestCase):
             for tick in ticks:
                 self.assertEqual(clock.containing_slot(tick + timedelta(minutes=45)),
                                  clock.containing_slot(tick), (workflow, tick))
+
+    def test_opted_in_dispatch_rounds_into_next_slot_only_in_its_three_minute_window(self):
+        cases = (
+            ("schedule.yml", "2026-12-04T08:47:00Z"),
+            ("research-data.yml", "2026-12-04T05:23:00Z"),
+            ("research-data.yml", "2026-12-04T11:23:00Z"),
+            ("fundamentals.yml", "2026-12-04T17:23:00Z"),
+            ("fundamentals.yml", "2026-12-04T20:23:00Z"),
+        )
+        for workflow, value in cases:
+            clock, policy = guard.clock_for(workflow), guard.POLICIES[workflow]
+            slot = stamp(value)
+            prior = clock.containing_slot(slot - timedelta(seconds=1))
+            self.assertLess(prior, slot)
+            for lead in (timedelta(seconds=1), timedelta(minutes=3), timedelta(minutes=3, seconds=1),
+                         timedelta(minutes=10)):
+                when = (slot - lead).isoformat()
+                for opted_in in (False, True):
+                    with self.subTest(workflow=workflow, slot=slot, lead=lead, opted_in=opted_in):
+                        chosen, seen = self.decide(when, [], {}, workflow=workflow, clock=clock, publication=policy,
+                                                   opted_in_dispatch=opted_in)
+                        self.assertEqual(chosen, slot if opted_in and lead <= guard.EARLY_DISPATCH else prior)
+                        self.assertIsNone(seen)
+            cron = guard.cron_for_slot(workflow, slot)
+            if cron:
+                event_time = (slot - timedelta(seconds=1)).isoformat()
+                prior_same_cron = guard.CronClock((cron,)).containing_slot(stamp(event_time))
+                chosen, _ = self.decide(event_time, [], {}, workflow=workflow, clock=clock, publication=policy,
+                                        event_schedule=cron)
+                self.assertEqual(chosen, prior_same_cron)
+
+    def test_preslot_receipt_is_credited_for_opted_in_dispatch_only(self):
+        expected = stamp("2026-12-04T08:47:00Z")
+        search_start = "2026-12-04T08:44:00Z"
+        complete = "2026-12-04T08:46:59Z"
+        for created in (search_start, complete):
+            evidence = [external_marker(completed_at=created), receipt(expected.isoformat(), completed_at=complete)]
+            for event, opted_in, tested_evidence, result in (
+                ("workflow_dispatch", True, evidence, 9),
+                # A later native cron must see a valid early dispatch receipt.
+                ("workflow_dispatch", False, evidence, 9),
+                ("workflow_dispatch", False, evidence[1:], None),
+                ("schedule", False, evidence, None),
+            ):
+                with self.subTest(created=created, event=event, opted_in=opted_in, result=result):
+                    _, seen = self.decide("2026-12-04T08:49:00Z", [run(9, created, event=event)],
+                                          {"actions/runs/9/attempts/1/jobs": tested_evidence},
+                                          event_schedule=None if opted_in else guard.cron_for_slot("schedule.yml", expected),
+                                          opted_in_dispatch=opted_in, created_since=search_start)
+                    self.assertEqual(seen, result)
 
     def test_previous_delivery_does_not_block_new_slot(self):
         _, seen = self.decide("2026-12-06T09:00:00Z", [run(9, "2026-12-04T09:00:00Z")], {})
@@ -337,7 +391,23 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertEqual(seen, 9)
         directory = Path(__file__).resolve().parents[1] / ".github/workflows"
         workflow = yaml.safe_load((directory / file).read_text())
-        self.assertIn("steps.build_chips.outputs.ready == 'true'", workflow["jobs"]["build"]["steps"][-1]["if"])
+        self.assertIn("steps.build_chips.outputs.delivery_ready == 'true'", workflow["jobs"]["build"]["steps"][-1]["if"])
+
+    def test_late_chips_cron_does_not_skip_partial_external_publication(self):
+        workflow = "tw-chips.yml"
+        scheduled = "2026-12-08T11:41:00+00:00"
+        original = "2026-12-08T11:46:10Z"
+        completed = "2026-12-08T11:48:00Z"
+        for result, expected in (("skipped", None), ("success", 9)):
+            with self.subTest(result=result):
+                final = receipt(scheduled, completed_at=completed, conclusion=result)
+                final["steps"].append(publication_step(name=guard.PUBLISH, completed_at=completed))
+                slot, seen = self.decide(
+                    "2026-12-08T22:36:40Z", [run(9, original, event="workflow_dispatch")],
+                    {"actions/runs/9/attempts/1/jobs": [external_marker(completed_at=completed), final]},
+                    workflow=workflow, clock=guard.clock_for(workflow), publication=guard.POLICIES[workflow],
+                )
+                self.assertEqual((slot, seen), (stamp(scheduled), expected))
 
     def test_opted_in_recipe_outputs_follow_resolved_cron_window(self):
         from tempfile import TemporaryDirectory
@@ -360,6 +430,15 @@ class WorkflowGuardTests(unittest.TestCase):
                 fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual(fields["skip"], "false")
                 self.assertEqual(fields["cron"], cron)
+
+    def test_research_weekend_slot_is_native_only_and_does_not_claim_weekday_receipts(self):
+        workflow = "research-data.yml"
+        now = stamp("2026-12-06T05:43:00Z")
+        native = guard.clock_for(workflow)
+        external = guard.clock_for(workflow, external=True)
+        self.assertEqual(native.containing_slot(now), stamp("2026-12-06T05:23:00Z"))
+        self.assertEqual(external.containing_slot(now), stamp("2026-12-05T05:23:00Z"))
+        self.assertEqual(guard.cron_for_slot(workflow, stamp("2026-12-07T05:23:00Z")), "23 5 * * 0,1")
 
     def test_later_intra_day_slots_do_not_suppress_a_delayed_earlier_slot(self):
         cases = {
