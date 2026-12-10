@@ -75,6 +75,7 @@ GET /functions/v1/market-chart?symbol=2330.TW&interval=1d&range=5y&events=1
 | `symbol` | US ticker (`NVDA`, `BRK-B`), Taiwan `\d{4,6}[A-Z]?.(TW|TWO)`, Yahoo index `^XXX`, or one of the four mainland indices (`000001.SS`, `000300.SS`, `399001.SZ`, `399006.SZ`). Mainland stocks are unsupported. Upper-cased; anything else → 400. |
 | `interval` / `range` | Whitelisted pairs (see `validate.ts`): `5m`/`15m`/`30m` → `1d`,`5d`,`1mo`; `60m` → `5d`,`1mo`,`3mo`; `1d` → `1mo`…`10y`; `1wk`/`1mo` → `1y`…`max`. |
 | `events` | `1` (default) adds `events=div,splits`; `0` omits them. |
+| `prepost` | Optional `1`: Yahoo `includePrePost=true` and `Cache-Control: private, max-age=20`. Honored only for `interval=1m` and `1d`; ignored on every other interval. `interval=1m` is accepted only with `prepost=1`, a US ticker and `range=1d` (Atlas polls it once a minute for the open US chart's pre/post-market price, `atlas/src/market-data/liveExtendedQuotes.ts`). |
 
 Batch live quotes (the site's once-a-minute refresh of the stocks on screen, `atlas/src/market-data/LiveQuotes.ts`):
 
@@ -93,12 +94,14 @@ GET /functions/v1/market-chart?quotes=AAPL,2330.TW,^GSPC
 Behaviour:
 
 - Upstream: `https://query2.finance.yahoo.com/v8/finance/chart/<symbol>?interval=..&range=..&events=div%2Csplits&includePrePost=false`
+  (`includePrePost=true` only for `prepost=1` on `1m`/`1d`)
   with a browser-like User-Agent and an 8 s timeout; on timeout/5xx/429 it retries `query1`.
 - CORS: `Access-Control-Allow-Origin` is echoed only for `https://wudn9922.github.io` and
   `http://localhost:*` / `http://127.0.0.1:*`. Requests carrying any other `Origin` get 403. `OPTIONS` → 204
   (allows `X-Atlas-Token`, `Access-Control-Max-Age: 86400`). Requests without an `Origin` still need a token.
   Optional env `ALLOWED_ORIGINS` (comma list) replaces the default origin list (localhost stays allowed).
-- Caching: `Cache-Control: private, max-age=60` for intraday intervals, `max-age=600` for `1d`/`1wk`/`1mo`.
+- Caching: `Cache-Control: private, max-age=60` for intraday intervals, `max-age=600` for `1d`/`1wk`/`1mo`,
+  `max-age=20` for `prepost=1`.
 - Errors are sanitized JSON `{"error":{"code","message"}}` with `Cache-Control: private, no-store`:
   400 `invalid_symbol|invalid_interval|invalid_range|invalid_events`, 403 `origin_not_allowed`,
   404 `not_found`, 405 `method_not_allowed`, 502 `upstream_error`, 503 `rate_limited`.
