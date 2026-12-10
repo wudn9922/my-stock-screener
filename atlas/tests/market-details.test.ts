@@ -57,6 +57,10 @@ it("searches ANT/Claude as IPO metadata with no invented listing date or price, 
     price: null,
   });
   expect(matchIpos(INITIAL_IPOS, "claude")).toHaveLength(1);
+  // Once ANT trades and enters the US directory, the stock row replaces the filing.
+  expect(matchIpos(INITIAL_IPOS, "ant", new Set(["ANT"]))).toEqual([]);
+  expect(matchIpos(INITIAL_IPOS, "", new Set(["ANT"]))).toEqual([]);
+  expect(matchIpos(INITIAL_IPOS, "ant", new Set(["NVDA"]))).toHaveLength(1);
   expect(
     ipoSchema.safeParse({
       ...INITIAL_IPOS[0],
