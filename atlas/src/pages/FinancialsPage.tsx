@@ -31,6 +31,7 @@ import { InstitutionPanel } from '../ui/research/InstitutionPanel';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
 import { ChipsSection } from '../ui/financials/ChipsCard';
+import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
@@ -105,6 +106,8 @@ function cardNote(group: MetricGroupId, issues: readonly string[], foreignReport
 export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onStockView }: FinancialsPageProps) {
   const isTaiwanSymbol = !!symbol && (TAIWAN_SYMBOL_REGEX.test(symbol) || /^\d{4,6}[A-Z]?$/.test(symbol));
   const key = financialsKey(symbol);
+  // Company reports exclude 00-prefixed Taiwan funds; indices do not have a financials key.
+  const showTwCompanyReports = !!key && isChipsPageSymbol(symbol) && !key.startsWith('00');
   const showQuarterly = key !== null || isTaiwanSymbol;
   const kind: PeriodKind = p === 'a' ? 'annual' : p === 'q' || !isTaiwanSymbol ? 'quarterly' : 'annual';
   const [preferredMode, setPreferredMode] = useState(readMode);
@@ -243,7 +246,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const homeListing = twListingForAdr(symbol);
   const onHomeListing = (listing: { tw: string }) => navigateWithView({ page: 'financials', symbol: listing.tw, p });
   const onBack = (view: StockView = 'chart') => {
-    onStockView?.(view);
+    if (onStockView) { onStockView(view); return; }
     navigate(symbol ? { page: 'chart', symbol, ...(tf ? { tf } : {}) } : { page: 'chart' });
   };
 
@@ -365,10 +368,11 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         onHomeListing={onHomeListing}
       />
       <div className="page financials-page-body">
+        {symbol && key && <CompanyOverview key={symbol} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />}
         {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
-        {symbol && /\.(TW|TWO)$/.test(symbol) && <MonthlyRevenueCard key={symbol} symbol={symbol} />}
-        {symbol && isChipsPageSymbol(symbol) && <><ChipsSection symbol={symbol} /><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
+        {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
+        {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
         {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
         {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}

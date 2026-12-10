@@ -9,7 +9,6 @@ are the synthetic ones of tests/financials_synth.py. Run: python3 -m unittest di
 import copy
 import json
 import os
-import sys
 import tempfile
 from pathlib import Path
 import unittest
@@ -20,9 +19,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 TESTS = os.path.join(ROOT, "tests")
-for path in (SCRIPTS, TESTS):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_financials as fin  # noqa: E402
 import build_financials_tw_finmind as ftw  # noqa: E402

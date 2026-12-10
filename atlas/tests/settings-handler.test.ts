@@ -1,3 +1,4 @@
+import { manageFugleSelfGrant } from '../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -13,7 +14,7 @@ import * as alertSettings from '../../supabase/functions/user-settings/alertSett
 type Row = Record<string, unknown>;
 /** Exercise the deployed handler's validation and ownership predicates with an offline database. */
 function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, tableName = 'stocks', email = false,
-  options: { missingTimeframeColumn?: boolean; lineSub?: string } = {}) {
+  options: { missingTimeframeColumn?: boolean; lineSub?: string; stockResetEnabled?: boolean } = {}) {
   const rows = structuredClone(seed);
   const fetches: string[] = [];
   let handler!: (request: Request) => Promise<Response>;
@@ -100,9 +101,10 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     format: 'cjs',
   }).code;
   runInNewContext(code, {
+      manageFugleSelfGrant,
     Deno: {
       env: {
-        get: (name: string) => name === 'ADMIN_LINE_USER_ID' ? storageAccess.DEFAULT_ADMIN_LINE_ID : (name === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? (enabled ? '1' : '0') : 'configured-test-value'),
+        get: (name: string) => name === 'ADMIN_LINE_USER_ID' ? storageAccess.DEFAULT_ADMIN_LINE_ID : (name === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? (enabled ? '1' : '0') : name === 'ATLAS_STOCK_MA_RESET_ENABLED' ? (options.stockResetEnabled ? '1' : '0') : 'configured-test-value'),
       },
       serve: (callback: typeof handler) => {
         handler = callback;
@@ -338,6 +340,21 @@ describe('user-settings stock parameters', () => {
     expect(fixture.rows).toHaveLength(1);
     expect(fixture.rows[0].group_id).toBe('ungrouped');
   });
+  it('requires explicit deployment enablement for a stock MA reset and does not remove its row', async () => {
+    const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
+    const saved = [{ id: 1, line_user_id: owner, ticker: 'NVDA', group_id: 'ungrouped', ma1: 20 }];
+    const payload = { action: 'stocks.save', id: 1, ticker: 'NVDA', groupId: 'ungrouped',
+      mas: [], timeframeMas: { resetDaily: true } };
+    const closed = handlerFixture(saved);
+    expect((await closed.request(payload)).status).toBe(503);
+    expect(closed.rows).toEqual(saved);
+    const ready = handlerFixture(saved, 1, true, 'stocks', false, { stockResetEnabled: true });
+    expect((await ready.request(payload)).status).toBe(200);
+    expect(ready.rows).toEqual([expect.objectContaining({ id: 1, ma1: 0, ma4: 0,
+      timeframe_mas: { resetDaily: true } })]);
+    expect((await ready.request({ ...payload, mas: [20] })).status).toBe(400);
+  });
+
   it('stores weekly/monthly MAs and explicit empties in timeframe_mas, keeps them when omitted and rejects invalid shapes', async () => {
     const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
     const fixture = handlerFixture();

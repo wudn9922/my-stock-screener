@@ -149,40 +149,59 @@ const toCount = (value: unknown) => {
   return number !== null && number > 0 ? Math.floor(number) : 0;
 };
 
-/** Tolerant metrics parser: anything but an object becomes null; bad fields become null (counts 0). */
+// One decoder owns every usual stock metric for both report formats. The caller only translates
+// where each field lives; adding or normalizing a metric here affects both sources together.
+function decodeStockMetrics(read: (field: keyof StockMetrics) => unknown): StockMetrics {
+  const maInput = read('ma');
+  const ma = maInput && typeof maInput === 'object' && !Array.isArray(maInput) ? maInput as Record<string, unknown> : {};
+  const trendInput = read('trend');
+  const trendText = typeof trendInput === 'string' ? trendInput.trim().toLowerCase() : '';
+  const benchmark = read('rsBench');
+  const bench = typeof benchmark === 'string' ? benchmark.trim().toUpperCase() : '';
+  const rank = toFinite(read('rsRank'));
+  const fromHi = toFinite(read('fromHi52'));
+  return {
+    bars: toCount(read('bars')),
+    r5: toFinite(read('r5')),
+    r21: toFinite(read('r21')),
+    r63: toFinite(read('r63')),
+    ma: { '20': toFinite(ma['20']), '50': toFinite(ma['50']), '200': toFinite(ma['200']) },
+    ema20: toFinite(read('ema20')),
+    ma20Slope5: toFinite(read('ma20Slope5')),
+    trend: trendText === 'up' || trendText === 'down' || trendText === 'mixed' ? trendText : null,
+    hi52: toFinite(read('hi52')),
+    // The close can never be above the window high; clamp rounding noise.
+    fromHi52: fromHi === null ? null : Math.min(0, fromHi),
+    hiBars: toCount(read('hiBars')),
+    rs21: toFinite(read('rs21')),
+    rs63: toFinite(read('rs63')),
+    rsBench: bench === 'SPY' || bench === '^TWII' ? bench : null,
+    rsRank: rank === null ? null : Math.min(99, Math.max(1, Math.round(rank))),
+    rsScore: toFinite(read('rsScore')),
+    atrPct: toFinite(read('atrPct')),
+    range20: toFinite(read('range20')),
+    volVsPrev: toFinite(read('volVsPrev')),
+    turnover20: toFinite(read('turnover20')),
+    volumeAvg20: toFinite(read('volumeAvg20')),
+  };
+}
+
+/** Tolerant grouped report parser: bad fields become null (counts 0); a missing block stays null. */
 export function parseMetrics(value: unknown): StockMetrics | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
-  const maRaw = raw.ma && typeof raw.ma === 'object' && !Array.isArray(raw.ma) ? (raw.ma as Record<string, unknown>) : {};
-  const trendText = typeof raw.trend === 'string' ? raw.trend.trim().toLowerCase() : '';
-  const bench = typeof raw.rsBench === 'string' ? raw.rsBench.trim().toUpperCase() : '';
-  const rank = toFinite(raw.rsRank);
-  const fromHi = toFinite(raw.fromHi52);
-  const metrics: StockMetrics = {
-    bars: toCount(raw.bars),
-    r5: toFinite(raw.r5),
-    r21: toFinite(raw.r21),
-    r63: toFinite(raw.r63),
-    ma: { '20': toFinite(maRaw['20']), '50': toFinite(maRaw['50']), '200': toFinite(maRaw['200']) },
-    ema20: toFinite(raw.ema20),
-    ma20Slope5: toFinite(raw.ma20Slope5),
-    trend: trendText === 'up' || trendText === 'down' || trendText === 'mixed' ? trendText : null,
-    hi52: toFinite(raw.hi52),
-    // The close can never be above the window high; clamp rounding noise.
-    fromHi52: fromHi === null ? null : Math.min(0, fromHi),
-    hiBars: toCount(raw.hiBars),
-    rs21: toFinite(raw.rs21),
-    rs63: toFinite(raw.rs63),
-    rsBench: bench === 'SPY' || bench === '^TWII' ? bench : null,
-    rsRank: rank === null ? null : Math.min(99, Math.max(1, Math.round(rank))),
-    rsScore: toFinite(raw.rsScore),
-    atrPct: toFinite(raw.atrPct),
-    range20: toFinite(raw.range20),
-    volVsPrev: toFinite(raw.volVsPrev),
-    turnover20: toFinite(raw.turnover20),
-    volumeAvg20: toFinite(raw.volumeAvg20),
-  };
-  return metrics;
+  return decodeStockMetrics(field => raw[field]);
+}
+
+/** Compact rows use the same metric names except MA distances, history length and benchmark. */
+export function parseCompactStockMetrics(readColumn: (field: string) => unknown, benchmark: string): StockMetrics {
+  return decodeStockMetrics(field => {
+    if (field === 'ma') return Object.fromEntries(METRIC_MAS.map(period => [period, readColumn(`ma${period}`)]));
+    // A compact row does not publish the full history length; use the high window as the lower bound.
+    if (field === 'bars') return readColumn('hiBars');
+    if (field === 'rsBench') return benchmark;
+    return readColumn(field);
+  });
 }
 const metrics = z.unknown().optional().transform(parseMetrics);
 
@@ -352,6 +371,7 @@ const indexWarningSchema = z.object({
 const warningMarketSchema = z.object({
   asOf: warningDate, universeCount: z.number().int().positive(), evaluated: z.number().int().nonnegative(),
   listingAsOf: warningDate, series: z.array(marketWarningPoint).min(1).refine(ordered), latest: marketWarningPoint,
+  countP30PriorSamples: z.number().int().nonnegative().optional(),
   indices: z.record(z.string(), indexWarningSchema), limitations: z.array(z.string()),
   update: warningUpdate.optional(),
 }).refine(value => value.latest.date === value.asOf && JSON.stringify(value.latest) === JSON.stringify(value.series.at(-1)) && value.evaluated <= value.universeCount);

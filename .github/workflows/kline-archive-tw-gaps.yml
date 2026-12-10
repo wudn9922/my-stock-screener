@@ -110,7 +110,13 @@ jobs:
           git -C "$archive_dir" config user.name 'github-actions[bot]'
           git -C "$archive_dir" config user.email 'github-actions[bot]@users.noreply.github.com'
           git -C "$archive_dir" add -A
-          git -C "$archive_dir" commit -m "Restore source-verified Taiwan archive gaps"
+          message="Restore source-verified Taiwan archive gaps"
+          # verify can regenerate manifest.totalBytes after a receipt-only edit.
+          if ! git -C "$archive_dir" diff --cached --quiet -- tw-gap-no-bars.json &&
+             git -C "$archive_dir" diff --cached --quiet -- . ':(exclude)tw-gap-no-bars.json' ':(exclude)manifest.json'; then
+            message="Update Taiwan no-trade receipts only (no K-line bars changed)"
+          fi
+          git -C "$archive_dir" commit -m "$message"
           git -C "$archive_dir" push origin HEAD:refs/heads/kline-archive
   notify-system-failure:
     needs: [prepare, publish]

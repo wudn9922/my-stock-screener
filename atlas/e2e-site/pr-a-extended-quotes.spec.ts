@@ -44,6 +44,10 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   await expect(page.getByTestId('valuation')).toContainText('41.4');
   // Phone/tablet: 資料說明 is a row of the header's 更多 (⋯) menu, so its toggle takes that place in the header.
   const compact = await page.getByTestId('stock-more-toggle').isVisible();
+  // This is one New York session: its regular close lands on the next calendar date in Taipei.
+  const regularClose = compact ? page.locator('.ws-live-short') : page.getByTestId('live-time');
+  await expect(regularClose).toBeVisible();
+  await expect(regularClose).toHaveText(compact ? '收盤 11/05 05:00 台北' : '已收盤 · 最後成交 11/05 05:00 台北');
   const headerParts = [page.getByTestId('valuation').locator('div').nth(0), page.getByTestId('valuation').locator('div').nth(1), page.getByTestId('valuation-help-toggle'), ...await page.locator('.ws-header-actions > button').all(), page.getByTestId(compact ? 'stock-more-toggle' : 'source-info-toggle'), line];
   await settleLayout(page);
   await separate(headerParts);
@@ -100,7 +104,7 @@ test('closed intraday chart distinguishes the header trade from its last candle'
   await setup(page, false);
   await page.goto('./?page=chart&symbol=AAPL&tf=5m');
   await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
-  await expect(page.getByTestId('live-time')).toHaveText('已收盤 · 最後成交 11/05 05:00');
+  await expect(page.getByTestId('live-time')).toHaveText('已收盤 · 最後成交 11/05 05:00 台北');
   await openStockMenu(page);
   await page.getByTestId('source-info-toggle').click();
   const source = page.getByRole('region', { name: '行情資料說明', exact: true }).locator('.data-source');

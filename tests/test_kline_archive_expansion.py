@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 import yaml
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import backfill_kline_archive as bf
 import build_universe_full as bu
 import kline_archive as ka
