@@ -42,8 +42,18 @@ describe('foreign index chart provenance', () => {
     expect(indexUnit('^GDAXI', result.indexObservation)).toBe('指數點');
     expect(quoteStatus('^GDAXI', { asOf: start }, now * 1000, now * 1000)).toBe('交易時段未確認 · 指數報價 —');
     expect(indexUnit('^GSPC')).toBeUndefined();
-    expect(indexUnit('^TWII')).toBeUndefined();
   });
+});
+
+it.each(['^TWII', '^TWOII'])('shows %s as points without altering session or feed metadata', symbol => {
+  expect(indexUnit(symbol)).toBe('指數點');
+  expect(indexUnit(symbol, { currency: 'TWD' })).toBe('指數點');
+  expect(indexZone(symbol)).toBeUndefined();
+  expect(indexStatus(symbol, { currency: 'TWD' }, now)).toBeUndefined();
+});
+
+it.each(['2330.TW', '6488.TWO'])('does not override the price currency of %s', symbol => {
+  expect(indexUnit(symbol, { currency: 'TWD' })).toBeUndefined();
 });
 
 describe('source-verified foreign exchange zones', () => {
