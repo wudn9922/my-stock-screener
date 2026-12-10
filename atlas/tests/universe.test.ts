@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { parseMetrics } from '../src/report/schema';
+import { groupItemSchema, parseMetrics } from '../src/report/schema';
 import {
   UNIVERSE_EXTRA_METRIC_FIELDS,
   UNIVERSE_FIELDS,
@@ -60,6 +60,54 @@ describe('universe.json', () => {
     if (result.status !== 'ok') return;
     expect(result.universe.markets.US!.items[0]).toMatchObject({ symbol: 'AAPL', close: row.close, metrics: { rsRank: row.rsRank } });
     expect(result.universe.markets.TW).toBeUndefined();
+  });
+
+  it('decodes the same named metrics in a grouped report and a reordered compact row', () => {
+    const shared = {
+      r5: 0, r21: '1.5', r63: -4, ema20: 0, ma20Slope5: '0',
+      trend: ' UP ', hi52: 100, fromHi52: 0.004, hiBars: '252.7',
+      rs21: '0', rs63: 3.25, rsRank: 105, rsScore: 0, atrPct: '1.25', range20: '0',
+      volVsPrev: 0, turnover20: '0', volumeAvg20: '40000.5',
+    };
+    const quote = { symbol: ' msft ', name: ' Microsoft ', close: '100', changePct: '0', volume: 0, asOf: '2026-12-03' };
+    const reportItem = groupItemSchema.parse({
+      ...quote,
+      metrics: { ...shared, bars: 401, rsBench: 'SPY', ma: { 20: 0, 50: '5', 200: 'missing' }, peTtm: 30 },
+    });
+    const columns = {
+      ...quote, ...shared, ma20: 0, ma50: '5', ma200: 'missing', peTtm: 45,
+    };
+    const fields = Object.keys(columns).reverse() as (keyof typeof columns)[];
+    const result = parseUniverse({ fields, markets: { US: { rows: [fields.map(field => columns[field])] } } });
+    if (result.status !== 'ok') throw new Error('reordered compact row must parse');
+    const [item] = result.universe.markets.US!.items;
+    expect(item).toMatchObject({
+      symbol: reportItem.symbol, name: reportItem.name, close: reportItem.close, changePct: 0, volume: 0, asOf: reportItem.asOf,
+    });
+    // These really are different measures: the compact file has the window length, not full history.
+    expect(reportItem.metrics).toMatchObject({ bars: 401, hiBars: 252, rsBench: 'SPY' });
+    expect(item?.metrics).toEqual({ ...reportItem.metrics, bars: 252 });
+    expect(item?.metrics).toMatchObject({ ma: { 20: 0, 50: 5, 200: null }, volVsPrev: 0, rs21: 0, turnover20: 0 });
+    expect(item?.maValues['20']).toBe(100);
+    // P/E belongs to the valuation/growth providers, not either price-metric format.
+    expect(reportItem.metrics).not.toHaveProperty('peTtm');
+    expect(item?.metrics).not.toHaveProperty('peTtm');
+  });
+
+  it('retains absent metrics as null and does not alias old volume ratio or copy an explicit blank date', () => {
+    const report = groupItemSchema.parse({ symbol: 'aapl', name: ' ', close: null, metrics: { volRatio: 9, rsScore: 0 } });
+    const universe = parseUniverse({
+      fields: ['volRatio', 'name', 'symbol', 'rsScore', 'volume', 'r21', 'asOf'],
+      markets: { US: { asOf: '2026-12-03', rows: [[9, ' ', 'aapl', 0]] } },
+    });
+    if (universe.status !== 'ok') throw new Error('short legacy row must parse');
+    const [item] = universe.universe.markets.US!.items;
+    for (const row of [report, item]) expect(row).toMatchObject({
+      symbol: 'AAPL', name: 'AAPL', volume: null, close: null, asOf: null,
+      metrics: { r21: null, volVsPrev: null, rsScore: 0, volumeAvg20: null },
+    });
+    expect(report.metrics?.rsBench).toBeNull();
+    expect(item?.metrics?.rsBench).toBe('SPY');
   });
 
   it('does not expose quarantined US rows to screener sorting, filters or rule lists', () => {
