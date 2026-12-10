@@ -6,6 +6,7 @@ import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
+import ForeignOwnershipTrend from './ForeignOwnershipTrend';
 import { chipsForSymbol, isForeignStale, loadTwChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention };
@@ -57,6 +58,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   const label = useRef<HTMLSpanElement>(null);
   const selectedTime = useRef<number | undefined>(undefined);
   const histogram = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const [ownershipHistogram, setOwnershipHistogram] = useState<{ chart: IChartApi; series: ISeriesApi<'Histogram'> } | null>(null);
   useEffect(() => {
     const abort = new AbortController();
     setError('');
@@ -109,7 +111,10 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
     if (narrow && hasValues) return retainForeignTimeWindow(chart);
   }, [chart, narrow, hasValues]);
   useLayoutEffect(() => {
-    if (!hasValues) return;
+    if (!hasValues) {
+      setOwnershipHistogram(null);
+      return;
+    }
     const series = chart.addSeries(HistogramSeries, {
       base: 0, priceLineVisible: false, lastValueVisible: false,
       priceFormat: { type: 'volume' },
@@ -118,6 +123,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
     series.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: '#8491a3', lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     histogram.current = series;
+    setOwnershipHistogram({ chart, series });
     return () => {
       chart.removeSeries(series);
       histogram.current = null;
@@ -151,6 +157,8 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
       <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
       <span>每日淨買賣股數（不含外資自營商）</span>
       <ForeignOwnership {...ownership} />
+      <ForeignOwnershipTrend key={`shares:${symbol}`} symbol={symbol} bars={bars} chart={chart}
+        histogram={hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null} />
       {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={() => setAttempt(n => n + 1)}>重試</button></>
         : !data ? <span>載入中…</span> : available.length ? <>
           <span ref={label} className="foreign-flow-value" />

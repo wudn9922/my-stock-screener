@@ -554,3 +554,80 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     }
   }
 });
+
+test('[foreign-flow] official total shares use the existing pane and keep dates and units independent', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '1240.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = JSON.parse(researchFixtureBody('institutions/TWO.json').toString());
+  const spec = index.storage.markets.TWO;
+  const record = shard[0]!;
+  const field = (row: unknown[], name: string) => spec.shapes[String(row[0])].indexOf(name) + 1;
+  const rowsAt = field(record, 'rows');
+  const example = record[rowsAt][1];
+  const dates = dailyBars(symbol).slice(-4).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+  record[rowsAt] = [null, ...dates.map(date => {
+    const row = structuredClone(example);
+    row[field(row, 'date')] = date;
+    return row;
+  })];
+  const body = JSON.stringify(record);
+  spec.records[symbol] = [2, Buffer.byteLength(body), 0];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body,
+  }));
+  let mode: 'consecutive' | 'single' | 'isolated' = 'consecutive';
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1,
+    axes: { foreignShares: dates },
+    sources: { tpex: { status: 'ok' }, tpexShares: { status: 'stale' } },
+    stocks: { [symbol]: {
+      foreign: { pct: 18.23, asOf: dates[2] },
+      foreignShares: { count: 1040103, asOf: dates[3], series: mode === 'single' ? [null, null, null, 1040103]
+        : mode === 'isolated' ? [0, null, null, 1040103] : [0, null, 1000000, 1040103] },
+    } },
+  } }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  const disclosure = flow.getByRole('button', { name: /外資明細/ });
+  await expect(flow).toContainText('18.23%');
+  if (await disclosure.isVisible()) await disclosure.click();
+  await expect(flow).toContainText(`1,040,103 股（${dates[3]}，較舊快照）`);
+  await expect(flow.locator('.foreign-flow-value')).toHaveText(/^\d{4}-\d{2}-\d{2} · /);
+  const rows = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+  const panes = await rows.count();
+  expect(panes).toBeGreaterThan(1);
+  const pricePane = rows.first().locator('td:nth-child(2)');
+  const before = await pricePane.boundingBox();
+  const toggle = flow.getByRole('button', { name: '總持股趨勢' });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const readout = flow.getByLabel('外資及陸資總持股（股）');
+  await expect(readout).toHaveText(`${dates[3]} · 1,040,103 股`);
+  await readout.press('ArrowLeft');
+  await expect(readout).toHaveText(`${dates[2]} · 1,000,000 股`);
+  await readout.press('ArrowLeft');
+  await expect(readout).toHaveText(`${dates[0]} · 0 股`);
+  await expect(rows).toHaveCount(panes);
+  expect(await pricePane.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(flow.getByLabel('外資及陸資總持股（股）')).toHaveCount(0);
+  await expect(flow).toContainText(`${dates[3]}，較舊快照`);
+  await expect(rows).toHaveCount(panes);
+  expect(await pricePane.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
+
+  mode = 'single';
+  await page.reload();
+  await expect(flow).toContainText('目前區間不足兩筆快照，尚無趨勢');
+  await expect(toggle).toHaveCount(0);
+  mode = 'isolated';
+  await page.reload();
+  await expect(flow).toContainText('快照之間有缺漏，尚無連續趨勢');
+  await expect(toggle).toHaveCount(0);
+  await switchStock(page, '2330.TW');
+  await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
+  await expect(flow).not.toContainText('1,040,103 股');
+});
