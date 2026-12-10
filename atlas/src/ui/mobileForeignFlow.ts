@@ -35,6 +35,10 @@ export function reserveForeignFlowSpace(chart: IChartApi, series: ISeriesApi<'Hi
   measure();
   const observer = new ResizeObserver(measure);
   observer.observe(host);
+  // Native indicator panes can split the price pane without resizing the host.
+  // Observe both so late indicator data and pane cleanup release excess reserve.
+  const pricePane = chart.panes()[0]?.getHTMLElement();
+  if (pricePane && pricePane !== host) observer.observe(pricePane);
   return () => {
     observer.disconnect();
     viewport.style.removeProperty('--foreign-pane-space');

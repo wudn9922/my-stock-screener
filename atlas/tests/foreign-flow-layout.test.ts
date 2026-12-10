@@ -7,9 +7,11 @@ afterEach(() => vi.unstubAllGlobals());
 function setup(otherWeights: number[] = [1]) {
   let resize = () => {};
   const disconnect = vi.fn();
+  const observe = vi.fn();
+  const pricePane = {};
   vi.stubGlobal('ResizeObserver', class {
     constructor(update: () => void) { resize = update; }
-    observe() {}
+    observe = observe;
     disconnect = disconnect;
   });
   let paneSpace = 0, baseline = 420, focus = false;
@@ -24,15 +26,17 @@ function setup(otherWeights: number[] = [1]) {
     get clientHeight() { return baseline + paneSpace; },
     closest: (selector: string) => selector === '.chart-page-layout' ? viewport : focus ? {} : null,
   };
-  const panes = [...otherWeights, 0.27].map((weight, index) => ({
-    getStretchFactor: () => weight, paneIndex: () => index,
-  }));
+  const pane = (weight: number, index: number) => ({
+    getStretchFactor: () => weight, paneIndex: () => index, getHTMLElement: () => index === 0 ? pricePane : null,
+  });
+  let panes = [...otherWeights, 0.27].map(pane);
   const chart = { chartElement: () => ({ closest: () => host }), panes: () => panes,
     timeScale: () => ({ height: () => 20 }) } as unknown as IChartApi;
   const series = { getPane: () => panes.at(-1) } as unknown as ISeriesApi<'Histogram'>;
   const cleanup = reserveForeignFlowSpace(chart, series);
   return { resize: () => resize(), setBase: (n: number) => { baseline = n; }, setFocus: (v: boolean) => { focus = v; },
-    size: () => paneSpace, cleanup, disconnect };
+    size: () => paneSpace, cleanup, disconnect, host, observe, pricePane,
+    setExtraPane: (on: boolean) => { panes = [1, ...(on ? [0.3] : []), 0.27].map(pane); } };
 }
 
 it('adds only the new pane and its separator, without compounding on resize; cleanup restores the initial height', () => {
@@ -55,6 +59,20 @@ it('preserves the existing distribution with another pane and does not extend a 
   expect(view.size()).toBe(0);
   view.setFocus(false); view.resize(); view.resize();
   expect(view.size()).toBe(73);
+});
+
+it('remeasures when a native indicator pane changes the price pane without resizing the host', () => {
+  const view = setup();
+  expect(view.observe.mock.calls).toEqual([[view.host], [view.pricePane]]);
+  expect(view.size()).toBe(109);
+  view.setExtraPane(true);
+  view.resize(); // Only the observed price pane changed; the host did not.
+  expect(view.size()).toBe(84);
+  view.setExtraPane(false);
+  view.resize();
+  expect(view.size()).toBe(109);
+  view.cleanup?.();
+  expect(view.disconnect).toHaveBeenCalledOnce();
 });
 
 it('holds only width-to-spacing protection through the deferred native redraw and does not replay an older zoom', () => {
