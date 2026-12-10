@@ -460,6 +460,46 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
   });
 });
 
+describe('market-chart prepost=1 (live US extended quotes)', () => {
+  const yahooCalls = (h: ReturnType<typeof harness>) => h.calls.filter(url => validation.YAHOO_HOSTS.includes(url.hostname as never));
+
+  it('asks Yahoo for pre/post bars on 1m and 1d only, with a 20-second private cache', async () => {
+    const h = harness();
+    const minute = await h.request('symbol=AAPL&interval=1m&range=1d&prepost=1&events=0');
+    expect(minute.status).toBe(200);
+    expect(minute.headers.get('Cache-Control')).toBe('private, max-age=20');
+    expect(minute.headers.get('Vary')).toBe('X-Atlas-Token, Origin');
+    expect(yahooCalls(h).at(-1)!.searchParams.get('includePrePost')).toBe('true');
+    expect(yahooCalls(h).at(-1)!.searchParams.get('interval')).toBe('1m');
+    const daily = await h.request('symbol=AAPL&interval=1d&range=1mo&prepost=1');
+    expect(daily.status).toBe(200);
+    expect(daily.headers.get('Cache-Control')).toBe('private, max-age=20');
+    expect(yahooCalls(h).filter(url => url.searchParams.get('interval') === '1d').at(-1)!.searchParams.get('includePrePost')).toBe('true');
+    // Each request passes the same sign-in and quota gate as any chart.
+    expect(h.quota.rpcCalls).toHaveLength(2);
+  });
+
+  it('ignores prepost on other intervals and keeps 1m closed without it', async () => {
+    const h = harness();
+    const intraday = await h.request('symbol=AAPL&interval=5m&range=1mo&prepost=1');
+    expect(intraday.status).toBe(200);
+    expect(intraday.headers.get('Cache-Control')).toBe('private, max-age=60');
+    expect(yahooCalls(h).every(url => url.searchParams.get('includePrePost') === 'false')).toBe(true);
+    const before = yahooCalls(h).length;
+    expect((await h.request('symbol=AAPL&interval=1m&range=1d')).status).toBe(400);
+    expect((await h.request('symbol=2330.TW&interval=1m&range=1d&prepost=1')).status).toBe(400);
+    expect(yahooCalls(h)).toHaveLength(before);
+  });
+
+  it('still requires sign-in and an allowed origin before contacting Yahoo', async () => {
+    const h = harness();
+    expect((await h.request('symbol=AAPL&interval=1m&range=1d&prepost=1', null)).status).toBe(401);
+    const foreign = await h.request('symbol=AAPL&interval=1m&range=1d&prepost=1', 'line-token-user-0001', { headers: { Origin: 'https://example.com' } });
+    expect(foreign.status).toBe(403);
+    expect(yahooCalls(h)).toHaveLength(0);
+  });
+});
+
 describe('market-chart sign-in and usage quota (LINE, device sessions and the quota RPC are fake)', () => {
   const small = (overrides: Partial<QuotaLimits> = {}): QuotaLimits => ({ user: { window: 1000, daily: 1000 }, cloud: { window: 1000, daily: 1000 }, siteDaily: 1000, ...overrides });
   const QUERY = 'symbol=AAPL&interval=1d&range=5y';

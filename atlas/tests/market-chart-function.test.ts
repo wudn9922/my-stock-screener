@@ -61,6 +61,40 @@ describe('market-chart Edge Function request validation', () => {
     );
   });
 
+  it('honors prepost=1 only for 1m and 1d, and accepts 1m only that way for one US ticker', () => {
+    const minute = validateChartRequest(params('symbol=nvda&interval=1m&range=1d&prepost=1&events=0'));
+    const daily = validateChartRequest(params('symbol=NVDA&interval=1d&range=1mo&prepost=1'));
+    if (!minute.ok || !daily.ok) throw new Error('expected valid requests');
+    expect(minute.value).toEqual({ symbol: 'NVDA', interval: '1m', range: '1d', events: false, prepost: true });
+    expect(buildYahooChartUrl('query2.finance.yahoo.com', minute.value)).toBe(
+      'https://query2.finance.yahoo.com/v8/finance/chart/NVDA?interval=1m&range=1d&includePrePost=true',
+    );
+    expect(buildYahooChartUrl('query1.finance.yahoo.com', daily.value)).toBe(
+      'https://query1.finance.yahoo.com/v8/finance/chart/NVDA?interval=1d&range=1mo&events=div%2Csplits&includePrePost=true',
+    );
+    // Ignored (not rejected) on every other interval: includePrePost stays false.
+    for (const query of ['interval=5m&range=1mo', 'interval=15m&range=5d', 'interval=30m&range=1d', 'interval=60m&range=3mo', 'interval=1wk&range=10y', 'interval=1mo&range=max']) {
+      const result = validateChartRequest(params(`symbol=NVDA&${query}&prepost=1`));
+      if (!result.ok) throw new Error(`expected ${query} to stay valid`);
+      expect(result.value.prepost).toBeUndefined();
+      expect(buildYahooChartUrl('query2.finance.yahoo.com', result.value)).toMatch(/&includePrePost=false$/);
+    }
+    // Only the exact value 1 opts in.
+    for (const value of ['0', 'true', '', 'yes']) {
+      const result = validateChartRequest(params(`symbol=NVDA&interval=1d&range=1mo&prepost=${value}`));
+      expect(result.ok && result.value.prepost).toBeFalsy();
+      expect(validateChartRequest(params(`symbol=NVDA&interval=1m&range=1d&prepost=${value}`))).toMatchObject({ ok: false, code: 'invalid_interval' });
+    }
+    // 1m stays closed for Taiwan, indices and mainland symbols, and for any longer range.
+    for (const symbol of ['2330.TW', '6488.TWO', '%5EGSPC', '000001.SS']) {
+      expect(validateChartRequest(params(`symbol=${symbol}&interval=1m&range=1d&prepost=1`))).toMatchObject({ ok: false, code: 'invalid_interval' });
+    }
+    expect(validateChartRequest(params('symbol=NVDA&interval=1m&range=5d&prepost=1'))).toMatchObject({ ok: false, code: 'invalid_range' });
+    expect(cacheControlFor('1m', true)).toBe('private, max-age=20');
+    expect(cacheControlFor('1d', true)).toBe('private, max-age=20');
+    expect(cacheControlFor('1d', false)).toBe('private, max-age=600');
+  });
+
   it('sets private cache lifetimes by interval (responses are per signed-in user)', () => {
     expect(cacheControlFor('5m')).toBe('private, max-age=60');
     expect(cacheControlFor('60m')).toBe('private, max-age=60');
