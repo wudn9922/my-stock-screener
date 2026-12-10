@@ -501,6 +501,18 @@ test('DAX uses the source-reported European session and index currency', async (
   await expect(details).not.toContainText('USD');
 });
 
+test('Taiwan benchmark quote headers use points while Taiwan equities keep TWD', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  for (const [symbol, unit] of [['^TWII', '指數點'], ['^TWOII', '指數點'], ['2330.TW', 'TWD']]) {
+    await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=1D`);
+    await expect(page.getByTestId('ohlc-header')).toContainText('C ');
+    const header = page.getByTestId('header-quote').filter({ visible: true });
+    await expect(header).toContainText(unit);
+    await expect(header).not.toContainText(unit === 'TWD' ? '指數點' : 'TWD');
+  }
+});
+
 test('mainland stock deep links explain the unsupported market without loading another chart', async ({ page }) => {
   await mockSite(page);
   const stockRequests: string[] = [];
