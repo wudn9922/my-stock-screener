@@ -53,6 +53,8 @@ MAX_PROMPT_BYTES = 6200
 CHAT_OVERHEAD_TOKENS = 128
 GROQ_DAILY_TOKENS = 200_000
 GROQ_MINUTE_TOKENS = 8_000
+PROVIDER_MAX_WAIT = 60
+GROQ_RECEIPTED_MIN_GAP = 2  # Without a complete minute receipt keep the configured 60s pacing.
 NEWS_INTERVAL = 2
 RUN_SECONDS = 45 * 60
 MIN_REMAINING = 180  # Do not start another stock late in the analysis window.
@@ -784,6 +786,8 @@ GROQ_RESET = re.compile(r"(?:(?P<h>[0-9]{1,3})h)?(?:(?P<m>[0-9]{1,4})m)?"
 def rate_reset_seconds(value):
     if not isinstance(value, str) or not value or len(value) > 40:
         return None
+    if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,9})?", value):
+        return float(value)
     match = GROQ_RESET.fullmatch(value)
     if match is None:
         return None
@@ -950,7 +954,7 @@ def build_prompt(public, news, segments, row=None):
         included["riskFactors"] = list(segments.get("riskFactors", []))
     evidence = dict(company=company, news=list(news), segments=included)
     while True:
-        candidate = prompt + json.dumps(evidence, ensure_ascii=False)
+        candidate = prompt + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
         if (len(candidate.encode("utf-8")) <= MAX_PROMPT_BYTES
                 and (row is None or row["secret"] != "GROQ_API_KEY"
                      or request_tokens(row, candidate) <= GROQ_MINUTE_TOKENS)):
@@ -997,6 +1001,9 @@ class Providers:
         self.used = {}
         self.failures = {}
         self.retries = {}
+        self.groq_windows = {}
+        self.tpm_wait_count = 0
+        self.tpm_wait_seconds = 0.
         for row in load_providers() if config is None else config:
             if not env.get(row["secret"]):
                 continue
@@ -1011,7 +1018,8 @@ class Providers:
         if current.date().isoformat() != self.state["day"] or self.deadline - self.clock() < MIN_REMAINING:
             raise StopRun()
         candidates = [key for key, row in self.rows.items()
-                      if key not in self.disabled and provider_available(self.state, row, current, prompt)]
+                      if key not in self.disabled and self.fits_groq_bucket(key, prompt)
+                      and provider_available(self.state, row, current, prompt)]
         if self.slow_flash:
             # Stable across the rest of this run, even with a different config order.
             candidates.sort(key=lambda key: key == "gemini-flash")
@@ -1026,10 +1034,54 @@ class Providers:
         earliest = min(candidates, key=lambda key: self.cooling[key])
         delay = max(0, self.cooling[earliest] - self.clock())
         required = MIN_REMAINING
-        if self.deadline - self.clock() < delay + required:
-            return []
-        self.sleep(delay)
+        # A long cooldown (including Groq) is not exhaustion. Wait for the
+        # earliest viable provider in bounded chunks, preserving headroom and
+        # checking the UTC accounting day before each sleep.
+        while delay > 0:
+            if self.current().date().isoformat() != self.state["day"] or self.deadline - self.clock() < delay + required:
+                return []
+            interval = min(delay, PROVIDER_MAX_WAIT)
+            self.sleep(interval)
+            delay -= interval
         return [key for key in self.candidates(prompt) if self.cooling.get(key, 0) <= self.clock()]
+
+    def fits_groq_bucket(self, provider, prompt):
+        window = self.groq_windows.get(provider)
+        return window is None or request_tokens(self.rows[provider], prompt or "") <= window[0]
+
+    def groq_preflight(self, provider, prompt):
+        window = self.groq_windows.get(provider)
+        if window is None:
+            return 0
+        _, remaining, reset_at = window
+        return max(0., reset_at - self.clock()) if request_tokens(self.rows[provider], prompt) > remaining else 0
+
+    def remember_groq(self, provider, headers, started):
+        # Groq documents the request headers as RPD, token headers as TPM.
+        request_balance = headers.get("x-ratelimit-remaining-requests")
+        if request_balance is not None and int(request_balance) == 0:
+            self.disabled.add(provider)
+        limit = headers.get("x-ratelimit-limit-tokens")
+        remaining = headers.get("x-ratelimit-remaining-tokens")
+        reset = rate_reset_seconds(headers.get("x-ratelimit-reset-tokens"))
+        if (limit is None or remaining is None or reset is None
+                or not 0 <= int(remaining) <= int(limit) or not int(limit)
+                or reset > PROVIDER_MAX_WAIT):
+            # Do not trust a previous balance after another request consumed it.
+            self.groq_windows.pop(provider, None)
+            return None
+        self.groq_windows[provider] = (min(GROQ_MINUTE_TOKENS, int(limit)), int(remaining), self.clock() + reset)
+        self.next[provider] = started + GROQ_RECEIPTED_MIN_GAP
+        return reset
+
+    def wait_for_request(self, seconds, token_wait):
+        started = self.clock()
+        self.sleep(seconds)
+        if token_wait > 0 and seconds > 0:
+            self.tpm_wait_count += 1
+            # Retry-After, standard pacing, and token waits overlap. Credit
+            # at most the token component, never the whole wall-clock sleep.
+            self.tpm_wait_seconds += min(token_wait, max(0., self.clock() - started))
 
     def cool_down(self, provider, symbol):
         if symbol != self.last_failed_symbol.get(provider):
@@ -1083,13 +1135,15 @@ class Providers:
                 body["reasoning_format"] = "hidden"
         self.latency[provider] = 0.
         delay = 0
+        retry_token_wait = 0
         last_error = None
         transient_failures = 0
         retried_rate_limit = False
         for attempt in range(4):  # up to two transient retries and one rate-limit retry
             # A Retry-After/backoff never overrides the provider's rate-limit pacing.
-            remaining = max(0, delay, self.next.get(provider, 0) - self.clock())
-            if remaining > 120:
+            token_wait = max(retry_token_wait, self.groq_preflight(provider, prompt))
+            remaining = max(0, delay, token_wait, self.next.get(provider, 0) - self.clock())
+            if remaining > PROVIDER_MAX_WAIT:
                 if last_error:
                     self.cool_down(provider, symbol)
                 raise last_error or ProviderTransient("deferred")
@@ -1097,11 +1151,12 @@ class Providers:
                 if last_error:
                     self.cool_down(provider, symbol)
                 raise last_error or StopRun()
-            if not provider_available(self.state, row, self.current(), prompt):
+            if not self.fits_groq_bucket(provider, prompt) or not provider_available(self.state, row, self.current(), prompt):
                 if last_error:
                     self.cool_down(provider, symbol)
                 raise last_error or Exhausted("Provider unavailable")
-            self.sleep(remaining)
+            self.wait_for_request(remaining, token_wait)
+            retry_token_wait = 0
             if (self.deadline - self.clock() < minimum_budget
                     or self.current().date().isoformat() != self.state["day"]):
                 raise last_error or StopRun()
@@ -1126,6 +1181,7 @@ class Providers:
             reason, retry_after = None, None
             status = "connection"
             retryable = False
+            rate_headers, token_reset = {}, None
             try:
                 response = self.session.post(url, json=body, headers=headers, timeout=timeout, allow_redirects=False)
             except requests.Timeout:
@@ -1139,6 +1195,9 @@ class Providers:
                 retryable = True
             else:
                 status = f"http-{response.status_code}"
+                if row["secret"] == "GROQ_API_KEY":
+                    rate_headers = groq_rate_headers(response.headers, self.current(), self.env[row["secret"]])
+                    token_reset = self.remember_groq(provider, rate_headers, started)
                 if response.status_code == 200:
                     self.transient_streak.pop(provider, None)
                     self.last_failed_symbol.pop(provider, None)
@@ -1158,21 +1217,28 @@ class Providers:
                       f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt)).lower()}", flush=True)
             last_error = self.failure(provider, reason, ProviderTransient)
             if reason == "http-429" and row["secret"] == "GROQ_API_KEY":
-                rate_headers = groq_rate_headers(response.headers, self.current(), self.env[row["secret"]])
                 print(f"provider_rate_limit provider={provider} symbol={normalize(symbol) or '-'} "
                       f"headers={json.dumps(rate_headers, sort_keys=True)}", flush=True)
-                wait = retry_seconds(rate_headers.get("retry-after"), self.current())
-                token_left = rate_headers.get("x-ratelimit-remaining-tokens")
-                token_reset = rate_reset_seconds(rate_headers.get("x-ratelimit-reset-tokens"))
-                # Let the reported minute bucket refill before sending the same
-                # estimated request; never lower the existing local token guard.
-                token_wait = token_reset if token_left is not None and token_reset is not None and (
-                    int(token_left) < request_tokens(row, prompt)) else 0
-                if wait is not None and max(wait, token_wait) <= 60 and not retried_rate_limit:
-                    delay = max(wait, token_wait)
+                if provider in self.disabled:
+                    # Definitive daily request exhaustion; no minute wait can repair it.
+                    raise last_error
+                retry_after = retry_seconds(rate_headers.get("retry-after"), self.current())
+                # A complete minute receipt can justify one bounded retry even
+                # without Retry-After and even if our request estimate fits.
+                # A nonzero RPD balance is not proof of the exact cause (e.g. TPD).
+                reported_reset = rate_reset_seconds(rate_headers.get("x-ratelimit-reset-tokens"))
+                # A partial receipt is not enough to authorize a same-stock
+                # retry by itself, but its reset is still a cooldown floor.
+                wait = max(retry_after or 0, reported_reset or 0)
+                has_hint = retry_after is not None or token_reset is not None
+                if (has_hint and wait <= PROVIDER_MAX_WAIT and not retried_rate_limit
+                        and self.fits_groq_bucket(provider, prompt)
+                        and provider_available(self.state, row, self.current(), prompt)):
+                    delay = wait
+                    retry_token_wait = reported_reset or 0
                     retried_rate_limit = True
                     continue
-                self.cooling[provider] = self.clock() + max(row["min_interval_seconds"], wait or 0, token_wait)
+                self.cooling[provider] = self.clock() + max(row["min_interval_seconds"], wait)
                 raise last_error
             if not retryable:
                 self.disabled.add(provider)
@@ -1674,6 +1740,8 @@ def main():
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:
         content += f'| {key} | {providers.used.get(key, 0)} | {providers.retries.get(key, 0)} | {state["providers"].get(key, 0)} |\n'
+    content += (f'\nGroq TPM waits: {providers.tpm_wait_count} | '
+                f'{providers.tpm_wait_seconds:.1f} seconds slept on minute-token pacing.\n')
     summary(env, content + "\n" + segment_coverage(chosen[:counts["attempted"]], sec, current.date())
             + "\n\n" + provider_failure_summary(providers))
     if output := env.get("GITHUB_OUTPUT"):

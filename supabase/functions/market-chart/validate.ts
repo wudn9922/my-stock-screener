@@ -2,6 +2,8 @@
 // No Deno or browser globals beyond URLSearchParams, so Atlas unit-tests this file under Vitest
 // (atlas/tests/market-chart-function.test.ts) and the Deno entrypoint (index.ts) imports it.
 
+import { MAINLAND_INDEX_REGEX } from '../_shared/mainlandIndices.ts';
+
 /** US tickers incl. share classes (BRK-B, BF-B, BRK.B); one or two letter class suffix. */
 export const US_TICKER_REGEX = /^[A-Z][A-Z0-9]{0,6}(?:[.-][A-Z0-9]{1,2})?$/;
 /** Taiwan listed (.TW) and OTC (.TWO) codes, e.g. 2330.TW, 6488.TWO, 00632R.TW. */
@@ -9,7 +11,7 @@ export const TAIWAN_TICKER_REGEX = /^[0-9]{4,6}[A-Z]?\.(?:TW|TWO)$/;
 /** Yahoo index symbols such as ^TWII, ^TWOII, ^GSPC, ^SOX, ^N225, ^STOXX50E. */
 export const INDEX_TICKER_REGEX = /^\^[A-Z0-9][A-Z0-9.-]{0,14}$/;
 /** Shanghai / Shenzhen index codes as Yahoo spells them (000001.SS, 399001.SZ). */
-export const CHINA_INDEX_REGEX = /^[0-9]{6}\.(?:SS|SZ)$/;
+export const CHINA_INDEX_REGEX = MAINLAND_INDEX_REGEX;
 
 /**
  * Interval → allowed ranges. Atlas uses exactly one range per interval (src/market-data/YahooIntervals.ts:
