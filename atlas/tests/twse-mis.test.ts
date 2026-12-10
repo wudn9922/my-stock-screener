@@ -185,3 +185,32 @@ describe('TWSE MIS per-instance batching, caching and fallback', () => {
     expect(await client.get(['^TWII'])).toEqual(new Map()); expect(fetcher).not.toHaveBeenCalled();
   });
 });
+
+it('serves fresh warrant books during queue contention without reviving expired prices or fetching misses out of turn', async () => {
+  vi.useFakeTimers({ now: MIS_NOW });
+  const existing = '066186.TW', absent = '066188.TW';
+  let unblock!: (r: Response) => void;
+  const delayed = new Promise<Response>(resolve => { unblock = resolve; });
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ rtcode: '0000', msgArray: [
+      { ex: 'tse', c: '066186', rch: '2330', d: '20261105', t: '09:46:55', b: '1.00', a: '1.05' },
+    ] }))
+    .mockReturnValueOnce(delayed);
+  const client = new TwseMisClient({ fetcher, sleep: async () => undefined });
+  const seed = (await client.getWarrantQuotes([existing])).results[existing];
+  expect(seed.status).toBe('available');
+  const busy = client.getWarrantQuotes(['066187.TW']);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect((await client.getWarrantQuotes([existing])).results[existing]).toEqual(seed);
+  const mixed = client.getWarrantQuotes([existing, absent]);
+  await vi.advanceTimersByTimeAsync(2501);
+  expect((await mixed).results).toMatchObject({ [existing]: seed, [absent]: { status: 'source_unavailable' } });
+  await vi.advanceTimersByTimeAsync(15_000);
+  const expired = client.getWarrantQuotes([existing]);
+  await vi.advanceTimersByTimeAsync(2501);
+  expect((await expired).results[existing]).toMatchObject({ status: 'source_unavailable', bid: null, ask: null });
+  unblock(Response.json({ rtcode: '0000', msgArray: [] }));
+  await busy;
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

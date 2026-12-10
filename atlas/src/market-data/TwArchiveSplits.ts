@@ -46,11 +46,14 @@ export function loadTwArchiveSplits(fetcher: typeof fetch, now: number): Promise
   return entry.request;
 }
 
-export function adjustTwArchiveBars(bars: Bar[], symbol: string, factors: readonly Proof[] | undefined): Bar[] {
+export function adjustTwArchiveBars(bars: Bar[], symbol: string, factors: readonly Proof[] | undefined,
+  witnessBars: readonly Bar[] = []): Bar[] {
   if (!twSymbol.test(symbol) || !factors?.length) return bars;
   const market = getMarketProfile(symbol);
   const dated = bars.map(bar => [calendarDate(bar.time, market), bar] as const);
-  const byDay = new Map(dated);
+  // Proof-only bars must not appear in the projection or take precedence over requested rows.
+  const byDay = new Map(witnessBars.map(bar => [calendarDate(bar.time, market), bar] as const));
+  for (const [day, bar] of dated) byDay.set(day, bar);
   const chosen = factors.filter(s => {
     const before = byDay.get(s.preDate), after = byDay.get(s.effectiveDate);
     return before && after && before.volume > 0 && after.volume > 0

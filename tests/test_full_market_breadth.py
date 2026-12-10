@@ -3,14 +3,13 @@ import contextlib
 import io
 import json
 import os
-import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_full_market_breadth as breadth  # noqa: E402
 from test_breakouts import AS_OF, make_bars  # noqa: E402

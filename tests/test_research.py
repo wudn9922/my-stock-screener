@@ -4,13 +4,12 @@ import csv
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 import urllib.error
 from datetime import date
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from research_io import SourceError, retain, read, write, market_paths, Http
 from research_store import MarketStore
 from unittest.mock import patch
@@ -683,6 +682,61 @@ class WorldBankCurrentRelease(unittest.TestCase):
 
 
 class AlertHistoryCorrections(unittest.TestCase):
+    def test_current_tpex_disposals_bridge_verified_history_during_520(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from build_research import ALERT_URLS, alerts
+
+        url = ALERT_URLS["TWO:disposal"]
+        history_url = ("https://www.tpex.org.tw/www/zh-tw/bulletin/disposal"
+                       "?startDate=2026/09/03&endDate=2026/12/07&response=json")
+
+        def record(day, code):
+            return {"Date": day, "SecuritiesCompanyCode": code, "CompanyName": "Fixture",
+                    "DispositionPeriod": "2026/12/09～2026/12/15", "DisposalCondition": "官方公告"}
+
+        old_row = record("2026-12-04", "3264")
+        new_row = record("2026-12-08", "6488")
+        kept_row = record("2026-11-30", "3293")
+        primary = [old_row, new_row]
+
+        class FakeHttp:
+            receipts = []
+
+            def __init__(self, **kwargs):
+                pass
+
+            def json(self, requested):
+                if requested == url:
+                    return primary
+                raise SourceError("HTTP 520")
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / "alerts.json"
+            prior = dict(sources={"TWO:disposal": {"status": "ok", "asOf": "2026-12-04",
+                         "historyFrom": "2026-09-03", "historyUrl": history_url}},
+                         events=parse_alerts([old_row, kept_row], "TWO", "disposal", url, "fixture"))
+            write(state, prior)
+            args = SimpleNamespace(out=root, as_of=date(2026, 12, 8), days=95)
+            with patch("build_research.Http", FakeHttp), patch("build_research.ALERT_URLS", {"TWO:disposal": url}):
+                alerts(args)
+                current = read(state)
+                source = current["sources"]["TWO:disposal"]
+                self.assertEqual(source["status"], "stale")
+                self.assertIn("520", source["missingReason"])
+                self.assertEqual(source["latestWithRetainedHistory"],
+                                 {"through": "2026-12-07", "latestAsOf": "2026-12-08", "checkedOn": "2026-12-08"})
+                self.assertEqual({row["symbol"] for row in current["events"]},
+                                 {"3264.TWO", "3293.TWO", "6488.TWO"})
+                primary[:] = [new_row]  # fresh response without a bridge cannot establish coverage
+                alerts(args)
+                self.assertNotIn("latestWithRetainedHistory", read(state)["sources"]["TWO:disposal"])
+                primary[:] = [old_row, record("2026-12-10", "6488")]
+                args.as_of = date(2026, 12, 10)  # never renew the last successful history date
+                alerts(args)
+                self.assertNotIn("latestWithRetainedHistory", read(state)["sources"]["TWO:disposal"])
+
     def test_reingest_repairs_period_and_preserves_this_runs_latest_text(self):
         from unittest.mock import patch
         from types import SimpleNamespace

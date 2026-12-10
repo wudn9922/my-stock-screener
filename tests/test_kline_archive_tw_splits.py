@@ -12,7 +12,7 @@ import report_metrics
 from scripts import kline_archive as ka
 from scripts import scan_tw_archive_splits as scanner
 from scripts import tw_archive_split_basis as basis
-from scripts.build_signal_outcomes import archive_reader, ZERO_VOLUME
+from scripts.build_signal_outcomes import archive_reader, PendingVerification, ZERO_VOLUME
 
 FIX = Path(__file__).parent / "fixtures/kline-daily-tw-split-witness.json"
 CASES = {
@@ -177,6 +177,20 @@ class AnalysisWitnessTests(unittest.TestCase):
                              {"2026-01-12": (50.,) * 4})
             bars = archive_reader(self.root, date(2026, 1, 1), date(2026, 1, 31), factors_journal=self.proof_path)
             self.assertEqual(bars("AAPL"), {})
+
+    def test_signal_witness_rows_cannot_change_window_or_coverage_classification(self):
+        prior = self.folder / "2025.csv"
+        prior.write_text(ka.csv_text([ka.normalize([stamp, *([price] * 4), volume])
+                                      for stamp, price, volume in (("2025-12-23", 96, 100),
+                                                                  ("2025-12-29", 98, ""),
+                                                                  ("2025-12-30", 100, 1000))]))
+        reader = archive_reader(self.root, date(2025, 12, 29), date(2025, 12, 31),
+                                factors_journal=self.proof_path, adjustment_blocks={self.symbol})
+        self.assertEqual(reader(self.symbol), {"2025-12-30": (50.,) * 4})
+        self.assertEqual(reader.classify(self.symbol, ["2025-12-31"]),
+                         PendingVerification(self.symbol, frozenset({"archiveAdjustmentBlocked"})))
+        self.assertIsNone(reader.classify(self.symbol, ["2025-12-29"]))
+        self.assertIsNone(reader.classify(self.symbol, ["2025-12-29", "2025-12-31"]))
 
     def test_signal_reader_corrupt_or_missing_extra_year_does_not_drop_requested_rows(self):
         path = self.folder / "2026.csv"

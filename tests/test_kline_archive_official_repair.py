@@ -5,7 +5,6 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,7 +13,7 @@ import pandas as pd
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT/'scripts'), str(ROOT/'tests')]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import kline_archive as ka
 import repair_kline_archive as repair
 import official_tw_quotes as official
@@ -107,6 +106,17 @@ class OfficialParsingTest(unittest.TestCase):
             cached=official.OfficialClient(folder,True)
             cached.get('twse',DAY)
             self.assertEqual(cached.records[f'twse-{DAY}']['url'],record['url'])
+            recorded = client.collection_times[f'twse-{DAY}']
+            recorded_dt = datetime.fromisoformat(recorded)
+            self.assertIsNotNone(recorded_dt.utcoffset())
+            self.assertEqual(cached.collection_times[f'twse-{DAY}'], recorded)
+            metadata = Path(folder) / f'twse-{DAY}.source.json'
+            old = json.loads(metadata.read_text())
+            del old['fetchedAt']
+            metadata.write_text(json.dumps(old))
+            legacy = official.OfficialClient(folder, True)
+            legacy.get('twse', DAY)
+            self.assertNotIn(f'twse-{DAY}', legacy.collection_times)
         with tempfile.TemporaryDirectory() as folder, patch('requests.get',return_value=Response(429,b'')):
             with self.assertRaisesRegex(ValueError,'HTTP 429'):
                 official.OfficialClient(folder).get('twse',DAY)

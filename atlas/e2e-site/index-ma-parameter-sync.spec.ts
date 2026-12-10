@@ -87,7 +87,7 @@ test('the administrator edits ^TWII SMAs on the chart: the Markets mini chart fo
   // Weekly is its own set; the daily set is sent unchanged.
   await timeframe(page, '1W');
   await expect(chips(page)).toHaveCount(0);
-  await expect(defaultChip(page)).toContainText('SMA 20');
+  await expect(defaultChip(page)).toContainText('EMA 20');
   await addSma(page, 10); await closePanel(page);
   await expect.poll(() => cloud.writes.length).toBe(2);
   expect(cloud.writes[1]).toMatchObject({ mas: [20, 60, 120], timeframeMas: { '1W': [10] } });
@@ -172,14 +172,14 @@ test('members cannot edit index SMAs: they see the shared set, local lines are r
   expect(cloud.writes).toEqual([]);
 });
 
-test('signed-out visitors see the shared index MAs read-only, and an unconfigured index shows the default MA20', async ({ page }) => {
+test('signed-out visitors see the shared index MAs read-only, and an unconfigured index shows the default EMA20', async ({ page }) => {
   const cloud = await indexConfigs(page, 'guest', [indexRow('^TWII', '台灣加權指數', [13, 34]), indexRow('^TWOII', '台灣櫃買指數(OTC)', [])]);
   await page.goto('./?page=markets&market=tw');
   await expect(twiiCard(page).locator('.mini-chart')).toHaveAttribute('data-ma-periods', '13,34');
   const otc = page.getByRole('article', { name: '台灣櫃買指數(OTC)', exact: true });
   await otc.scrollIntoViewIfNeeded();
   await expect(otc.locator('.mini-chart')).toHaveAttribute('data-ma-periods', '20');
-  await expect(otc.getByText('未設定均線（顯示預設 MA20）', { exact: true })).toBeVisible();
+  await expect(otc.getByText('未設定均線（顯示預設 EMA20）', { exact: true })).toBeVisible();
   await openTwiiFromMarkets(page);
   await expect(chips(page)).toHaveText(['SMA 13', 'SMA 34']);
   const panel = await addSma(page, 60);
@@ -187,9 +187,9 @@ test('signed-out visitors see the shared index MAs read-only, and an unconfigure
   await closePanel(page);
   await page.goto('./?page=chart&symbol=%5ETWOII&tf=1D'); await loaded(page);
   await expect(chips(page)).toHaveCount(0);
-  await expect(defaultChip(page)).toContainText('SMA 20');
+  await expect(defaultChip(page)).toContainText('EMA 20');
   await openPanel(page, 'indicators');
-  await page.locator('.indicator-panel').first().getByRole('button', { name: '移除預設 SMA 20', exact: true }).click();
+  await page.locator('.indicator-panel').first().getByRole('button', { name: '移除預設 EMA 20', exact: true }).click();
   await expect(page.locator('.indicator-panel').first().getByRole('alert')).toHaveText('指數均線由管理員設定');
   await closePanel(page);
   await expect(defaultChip(page)).toBeVisible();

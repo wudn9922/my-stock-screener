@@ -2,6 +2,9 @@
 """Immutable public signal cohorts and split-consistent forward returns, offline."""
 import argparse
 from collections import defaultdict
+from itertools import chain
+from dataclasses import dataclass
+from functools import cache as memoize
 from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -15,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from scripts.output_guard import require, finite, unique_keys
 from scripts.market_sessions import exchange_sessions as calendar_sessions, verified_closures, read_policy
-from scripts.kline_archive import symbol_rows, indexed_witness_rows, market_of, LOG
+from scripts.kline_archive import symbol_rows, indexed_witness_rows, market_of, instrument_url_path, LOG
 from scripts import tw_archive_split_basis as tw_split_basis
 import kline_integrity as ki
 from scripts.build_screener_history import write
@@ -31,6 +34,7 @@ MIN_SAMPLE = 20
 # Missing, quarantined or unknown-volume bars indicate an archive gap. Explicitly zero-volume
 # stock bars are present but unusable; keep the two coverage gates distinct.
 MAX_UNAVAILABLE_SHARE = .05
+MAX_VERIFICATION_SHARE = .10
 ZERO_VOLUME_WARN_SHARE = .05
 MAX_ZERO_VOLUME_SHARE = .15
 ZERO_VOLUME = object()
@@ -243,31 +247,90 @@ def read_ledger(folder, prior):
     return cohorts, sorted(names)
 
 
-def archive_reader(archive, start, end, *, factors_journal=None, policy=None):
+@dataclass(frozen=True)
+class PendingVerification:
+    symbol: str
+    reasons: frozenset
+
+
+# Only machine-readable, positive evidence of a rejected price/no bar.
+# Arbitrary quarantine labels, transport exceptions and unknown volume are not exemptions.
+JOURNAL_REASONS = frozenset({"nonpositive-or-nonfinite-price", "alpaca:no-bar"})
+
+
+def rejected_dates(journal, start, end):
+    evidence = {}
+    for row in chain(journal["quarantined"], journal["events"]):
+        key = row["symbol"], row["date"]
+        if not start <= key[1] <= end:
+            continue
+        parts = set((row.get("reason") or "").split("; "))
+        codes = JOURNAL_REASONS.intersection(parts) if "alpaca:retained-valid-bar" not in parts else frozenset()
+        if row.get("status", "quarantined") in {"rejected", "quarantined"} and codes:
+            evidence[key] = codes
+        else:
+            evidence[key] = frozenset()  # A correction or later unrelated rejection cancels this proof.
+    return evidence
+
+
+def current_adjustment_blocks(path):
+    if not path.is_file():
+        return set()  # No cache snapshot: no exemption.
+    state = load(path)
+    if not isinstance(state, dict) or state.get("version") != 1 or not isinstance(state.get("symbols"), dict):
+        return set()
+    return {s for s, e in state["symbols"].items() if isinstance(e, dict) and e.get("archiveAdjustmentBlocked") is True}
+
+
+def pending_summary(results):
+    symbols, reasons, count = set(), defaultdict(set), 0
+    for _, result in results:
+        if isinstance(result, PendingVerification):
+            count += 1
+            symbols.add(result.symbol)
+            for reason in result.reasons:
+                reasons[reason].add(result.symbol)
+    return {"count": count, "symbols": sorted(symbols)[:30],
+            "reasons": {key: len(items) for key, items in sorted(reasons.items())}}
+
+
+def archive_reader(archive, start, end, *, factors_journal=None, adjustment_blocks=(), policy=None):
     """One coherent archive revision for all dates, including the trigger close."""
     journal = archive / LOG
     require(journal.is_file(), LABEL, "archive quarantine journal missing")
     blocked = defaultdict(set)
-    for row in ki.read_log(journal)["quarantined"]:
+    archive_log = ki.read_log(journal)
+    first, last = start.isoformat(), end.isoformat()
+    evidence = rejected_dates(archive_log, first, last)
+    if factors_journal is not None:
+        # Neither branch may resurrect a closed or contradictory same-day proof.
+        for key, reasons in rejected_dates(ki.read_log(factors_journal), first, last).items():
+            evidence[key] = evidence[key] & reasons if key in evidence else reasons
+    raw_ends, unknown_volume = {}, {}
+    for row in archive_log["quarantined"]:
         blocked[row["symbol"]].add(row["date"])
     years = {str(y) for y in range(start.year, end.year + 1)}
     factors = ki.tw_price_factors(factors_journal) if factors_journal is not None else {}
-    start_day, end_day = start.isoformat(), end.isoformat()
     closed_tw = set(verified_closures("tw")) | set((policy or {}).get("tw", {}))
     cache = {}
 
     def bars(symbol):
         if symbol not in cache:
-            raw = [row for row in symbol_rows(archive, symbol, years=years) if row[0] not in blocked[symbol]]
+            archived = symbol_rows(archive, symbol, years=years)
+            # Coverage and missing-volume classification use only the originally requested years.
+            raw_ends[symbol] = archived[-1][0] if archived else None
+            unknown_volume[symbol] = {row[0] for row in archived if row[5] == ""}
+            raw = [row for row in archived if row[0] not in blocked[symbol]]
             proofs = factors.get(symbol)
+            rows = raw
             if proofs:
                 raw = [row for row in raw if row[0] not in closed_tw]
-                first = next((row[0] for row in raw if start_day <= row[0] <= end_day), None)
-                relevant = [f for f in proofs if first is not None and first <= f["throughDate"]]
-                extra = {f[k][:4] for f in relevant for k in ("preDate", "effectiveDate")} - years
-                evidence = indexed_witness_rows(archive, symbol, extra) if extra else []
-                raw.extend(row for row in evidence if row[0] not in blocked[symbol] and row[0] not in closed_tw)
-                raw = tw_split_basis.apply_rows(raw, relevant)
+                first_day = next((row[0] for row in raw if first <= row[0] <= last), None)
+                relevant = [f for f in proofs if first_day is not None and first_day <= f["throughDate"]]
+                extra = {f[key][:4] for f in relevant for key in ("preDate", "effectiveDate")} - years
+                witnesses = (row for row in indexed_witness_rows(archive, symbol, extra)
+                             if row[0] not in blocked[symbol] and row[0] not in closed_tw) if extra else ()
+                rows = tw_split_basis.apply_rows(raw, relevant, witness_rows=witnesses)
             # The archive preserves source-null volume as a blank, not a 0. An OHLC
             # bar alone is insufficient to establish trading in a stock. The market
             # benchmarks only supply a reference price, so their volume is immaterial.
@@ -275,9 +338,34 @@ def archive_reader(archive, start, end, *, factors_journal=None, policy=None):
             cache[symbol] = {
                 row[0]: ZERO_VOLUME if tw_split_basis.number(row[5]) == 0 and not is_benchmark
                 else tuple(float(v) for v in row[1:5])
-                for row in raw if start_day <= row[0] <= end_day and (is_benchmark or row[5] != "")
+                for row in rows if first <= row[0] <= last and (is_benchmark or row[5] != "")
             }
         return cache[symbol]
+
+    @memoize
+    def tail_blocked(symbol):
+        if symbol in adjustment_blocks:
+            return True
+        # Current archive indexes normally have no hold field. Never infer one from staleness.
+        path = archive / "index" / (instrument_url_path(symbol) + ".json")
+        index = load(path) if path.is_file() else {}
+        return (index.get("version") == 1 and index.get("symbol") == symbol
+                and index.get("lastDate") == raw_ends[symbol] and index.get("archiveAdjustmentBlocked") is True)
+
+    def classify(symbol, missing):
+        reasons = set()
+        for stamp in missing:
+            if stamp in unknown_volume[symbol]:
+                return None
+            if raw_ends[symbol] and stamp > raw_ends[symbol] and tail_blocked(symbol):
+                reasons.add("archiveAdjustmentBlocked")
+            elif evidence.get((symbol, stamp)):
+                reasons.update(evidence[(symbol, stamp)])
+            else:
+                return None  # Never mask a second, unexplained gap in the same signal.
+        return PendingVerification(symbol, frozenset(reasons))
+
+    bars.classify = classify
     return bars
 
 
@@ -290,8 +378,9 @@ def evaluate(stamp, symbol, dates, through, bars, benchmark):
     stock, index = bars(symbol), bars(benchmark)
     needed = [stamp, *due]
     require(all(d in index for d in needed), LABEL, f"{benchmark} missing bars for {stamp}")
-    if not all(d in stock for d in needed):
-        return None  # missing/quarantined/unknown wins even if another required bar has zero volume
+    missing = [d for d in needed if d not in stock]
+    if missing:
+        return bars.classify(symbol, missing) if hasattr(bars, "classify") else None
     if any(stock[d] is ZERO_VOLUME for d in needed):
         return ZERO_VOLUME  # no outcome without trades at every needed session
     base, ref = stock[stamp][3], index[stamp][3]
@@ -309,7 +398,11 @@ def evaluate(stamp, symbol, dates, through, bars, benchmark):
 
 def check_availability(market, kind, results):
     """Keep retired history visible without pooling its defects into an active cohort."""
-    evaluated = len(results)
+    total = len(results)
+    pending = sum(isinstance(r, PendingVerification) for _, r in results)
+    require(pending <= MAX_VERIFICATION_SHARE * total, LABEL,
+            f"{market} {kind} {pending}/{total} pending verification over {MAX_VERIFICATION_SHARE:.0%}")
+    evaluated = total - pending
     archive_missing = sum(r is None for _, r in results)
     zero_volume_only = sum(r is ZERO_VOLUME for _, r in results)
     if not (archive_missing or zero_volume_only):
@@ -332,7 +425,7 @@ def check_availability(market, kind, results):
         else:
             print(f"{detail} (retired cohort; diagnostic only)")
         return
-    if evaluated < MIN_SAMPLE:
+    if total < MIN_SAMPLE:
         # A handful of signals cannot establish a source problem; one stale listing in a
         # small new cohort must not freeze every market's report.
         reasons = [message for over, message in ((archive_over, archive_message), (zero_over, zero_message)) if over]
@@ -370,6 +463,14 @@ def summarize(records):
             "mae": statistics.mean(r["mae"] for r in complete) if complete else None}
 
 
+def window_summary(results, cutoff):
+    """Use the same inclusive signal-date cutoff for scored and excluded signals."""
+    rows = [(stamp, r) for stamp, r in results if stamp >= cutoff]
+    return {**summarize([r for _, r in rows if isinstance(r, dict)]),
+            "unavailable": sum(r is None or r is ZERO_VOLUME for _, r in rows),
+            "pendingVerification": pending_summary(rows)}
+
+
 def months_before(value, months):
     # Calendar-month rolling cohort, not a fixed number of trading days.
     from calendar import monthrange
@@ -394,7 +495,8 @@ def build(root, archive):
     earliest = max(start, months_before(latest, 6) - timedelta(days=14))
     end = datetime.now(timezone.utc).date() + timedelta(days=40)
     policy = read_policy(report / "market-closures.json")
-    bars = archive_reader(archive, earliest, end, factors_journal=root / LOG, policy=policy)
+    bars = archive_reader(archive, earliest, end, factors_journal=root / LOG, policy=policy,
+                          adjustment_blocks=current_adjustment_blocks(root / ".cache/universe-full/state.json"))
     markets = {}
     for market, benchmark in MARKETS.items():
         stamps = [stamp for (m, _), rows in cohorts.items() if m == market for stamp, _ in rows]
@@ -429,13 +531,10 @@ def build(root, archive):
                 for symbol, _observed_close in rows:
                     results.append((stamp, evaluate(stamp, symbol, dates, through, bars, benchmark)))
             check_availability(market, kind, results)
-            unavailable = [stamp for stamp, r in results if r is None or r is ZERO_VOLUME]
+            windows = {m: window_summary(results, cutoff) for m, cutoff in cutoffs.items()}
             types[kind] = {"startDate": batches[0][0], "lastSignalDate": batches[-1][0],
-                           "capturedSessions": len(batches),
-                           "windows": {m: dict(summarize([r for stamp, r in results if stamp >= cutoff
-                                                           and r is not None and r is not ZERO_VOLUME]),
-                                               unavailable=sum(stamp >= cutoff for stamp in unavailable))
-                                       for m, cutoff in cutoffs.items()}}
+                           "capturedSessions": len(batches), "pendingVerification": windows["6"]["pendingVerification"],
+                           "windows": windows}
         markets[market] = {"observedThrough": through, "asOf": anchor, "benchmark": benchmark, "signals": types}
         markets[market]["missingDailyScanDates"] = missing_daily_scan_dates(
             dates, max(min(stamps), cutoffs["6"]), anchor, cohorts.get((market, "daily-scan-v1"), []))

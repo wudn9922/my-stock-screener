@@ -21,6 +21,14 @@ describe('market warnings strict contract', () => {
     expect(tw.latest.warning_complete).toBe(false);
     expect(tw.indices['^TWII']!.series).toHaveLength(126);
   });
+  it('keeps prior sample counts optional, including a known zero distinct from unknown', () => {
+    expect(available(marketWarningsSchema.parse(sample).markets.tw).countP30PriorSamples).toBeUndefined();
+    const withCount = (count: number) => ({
+      ...sample, markets: { ...sample.markets, tw: { ...sample.markets.tw, countP30PriorSamples: count } },
+    });
+    expect(available(marketWarningsSchema.parse(withCount(0)).markets.tw).countP30PriorSamples).toBe(0);
+    for (const count of [-1, 1.5]) expect(parseMarketWarnings(withCount(count)).error).toContain('格式無效');
+  });
   it('accepts versioned ratios and explicit nulls without inventing a normal light', () => {
     const data = marketWarningsSchema.parse(sample);
     expect(available(data.markets.tw).latest.warning_level).toBe(2);

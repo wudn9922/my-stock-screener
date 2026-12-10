@@ -148,11 +148,12 @@ def factors_of(journal):
     return result
 
 
-def apply_rows(rows, factors, *, analysis_placeholders=False):
-    """Scale only a proven raw history. Missing witness / already-adjusted input is unchanged."""
+def apply_rows(rows, factors, *, analysis_placeholders=False, witness_rows=()):
+    """Scale only proved raw history; extra evidence never becomes an output row."""
     if not factors:
         return rows
-    by_day = {row[0]: row for row in rows}
+    by_day = {row[0]: row for row in witness_rows}
+    by_day.update((row[0], row) for row in rows)
     chosen = []
     for f in factors:
         before, after = by_day.get(f["preDate"]), by_day.get(f["effectiveDate"])

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, dailyBars, mockSite } from './mocks';
-import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { accessEnvelope, installLineAccount, mockDeviceAccount, mockEmptyCloudDrawings, mockMarketLogin } from './account-fixture';
 import { formatMarketVolume } from '../src/ui/format';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 
@@ -34,8 +34,26 @@ test('world index archive restores guest period returns without replacing the da
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
   await expect(n225).toContainText('封存至 2026-12-02');
-  await expect(n225.locator('td')).toHaveText(['112.00', '+2.65%', '0.00%', '+5.77%', '+10.00%', /./]);
+  await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
+  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, '+2.65%', '0.00%', '+5.77%', '+10.00%', /./]);
   await expect(page.getByRole('row', { name: /英國富時100/ })).toContainText('暫無資料');
+  const legend = page.getByRole('list', { name: '圖例（點選顯示或隱藏）' });
+  const n225Toggle = legend.getByRole('button', { name: '日經225', exact: true });
+  const missing = legend.getByRole('button', { name: '英國富時100', exact: true });
+  await expect(n225Toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(n225Toggle).toHaveAccessibleDescription('+10.0%');
+  await expect(missing).toBeDisabled();
+  await expect(missing).toContainText('暫無資料');
+  await expect(missing).toHaveAccessibleDescription('暫無資料');
+  await n225Toggle.click();
+  await expect(n225Toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(n225Toggle).toBeEnabled();
+  await expect(n225Toggle).toContainText('已隱藏');
+  await expect(n225Toggle).toHaveAccessibleDescription('已隱藏');
+  await n225Toggle.click();
+  await expect(n225Toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(n225Toggle).toHaveAccessibleDescription('+10.0%');
+  await expect(page).toHaveURL(/\?page=world&view=indices$/);
   expect(archivePaths.filter(path => path.includes('N225')).sort()).toEqual(['global/%5EN225/2025.csv', 'global/%5EN225/2026.csv', 'index/global/%255EN225.json']);
   expect(requested).not.toContain('^N225');
 });
@@ -83,6 +101,29 @@ test('screener chart review follows filters and search, returns to the same rows
   await page.screenshot({ path: info.outputPath('screener-chart-review.png') });
   await last.getByRole('button', { name: '開啟個股', exact: true }).click();
   await expect(page.getByTestId('active-symbol')).toBeVisible();
+});
+
+test('a stock MA reset uses display-only EMA20 in the screener chart even with an older report SMA', async ({ page }) => {
+  const report = buildReport(2);
+  const [reset, unchanged] = (report.groups as Array<{ key: string; items: Array<{ symbol: string; name: string }> }>)
+    .find(group => group.key === 'tw_all')!.items;
+  await mockSite(page, { report });
+  await installLineAccount(page);
+  await mockEmptyCloudDrawings(page);
+  await page.route('**/functions/v1/user-settings', route => {
+    const action = route.request().postDataJSON().action;
+    if (action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
+    const data = action === 'stocks.list' ? [{
+      id: 1, ticker: reset!.symbol, group_id: 'ungrouped', ma1: 0, ma2: 0, ma3: 0, ma4: 0, timeframe_mas: { resetDaily: true },
+    }] : [];
+    return route.fulfill({ json: { ok: true, data } });
+  });
+  await page.goto('./?page=screener&group=tw_all');
+  await page.locator('.screener-chart-toggle').click();
+  const resetCard = page.getByRole('article', { name: `${reset!.name} ${reset!.symbol} 圖表`, exact: true });
+  const unchangedCard = page.getByRole('article', { name: `${unchanged!.name} ${unchanged!.symbol} 圖表`, exact: true });
+  await expect(resetCard.locator('.stock-chart-date')).toContainText('EMA 20（預設）');
+  await expect(unchangedCard.locator('.stock-chart-date')).toContainText('SMA 20');
 });
 
 test('published whole-market RS leads comparison and stays independent of comparison controls', async ({ page }, info) => {

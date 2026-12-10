@@ -15,13 +15,12 @@ import os
 from pathlib import Path
 import tempfile
 import urllib.parse
-import urllib.request
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 import alpaca_bars
-from scripts import kline_journal
+from scripts import http_fetch, kline_journal
 
 from scripts.kline_instruments import SHANGHAI_INDEX, shanghai_session_done
 from scripts.kline_journal import dump_journal, fact, prune_main_journal
@@ -263,6 +262,9 @@ def session_complete(day, symbol, now=None, zone=None):
     return local.weekday() < 5 and local.time() >= (time(14, 45) if tw else time(16, 30))
 
 
+_OFFICIAL_DAILY_MAX_BYTES = 64 * 1024 * 1024
+
+
 @lru_cache(maxsize=16)
 def _official_payload(market, day):
     if market == "TW":
@@ -271,10 +273,9 @@ def _official_payload(market, day):
     else:
         url = "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?" + urllib.parse.urlencode(
             dict(date=day.replace("-", "/"), id="", response="json"))
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        payload = json.load(response)
-    return payload, url, utcnow()
+    body = http_fetch.get_bytes(url, timeout=30, max_bytes=_OFFICIAL_DAILY_MAX_BYTES,
+                                user_agent="Mozilla/5.0")
+    return json.loads(body), url, utcnow()
 
 
 def official_bar(symbol, day):

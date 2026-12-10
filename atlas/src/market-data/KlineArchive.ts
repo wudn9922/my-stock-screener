@@ -242,8 +242,10 @@ export class KlineArchive {
     if (!valid.length) throw new Error('此代號的封存年度檔暫時無法讀取');
     signal?.throwIfAborted();
     const { witnesses, closed, proofs } = results;
-    const all = valid.flatMap(result => result.bars).concat(witnesses.flatMap(year => year.status === 'fulfilled' ? year.value.bars : []));
-    const projected = adjustTwArchiveBars(withoutClosedDates(all,symbol,closed), symbol, proofs);
+    const all = valid.flatMap(result => result.bars);
+    const evidence = witnesses.flatMap(year => year.status === 'fulfilled' ? year.value.bars : []);
+    const projected = adjustTwArchiveBars(withoutClosedDates(all,symbol,closed), symbol, proofs,
+      withoutClosedDates(evidence,symbol,closed));
     const bars = projected.filter(inRange);
     if (!bars.length) throw new Error('此區間沒有有效封存資料');
     const missing = valid.flatMap(result => result.missingVolumeAt ?? []).filter(time => bars.some(bar => bar.time === time));
