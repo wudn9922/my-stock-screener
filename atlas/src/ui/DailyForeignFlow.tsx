@@ -13,6 +13,12 @@ type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConve
 const source = 'https://data.gov.tw/dataset/11856';
 const signed = new Intl.NumberFormat('zh-TW', { signDisplay: 'exceptZero' });
 
+// PaneApi.moveTo checks painted widgets; on reload a newly mounted P/E pane can
+// exist in the chart model before the first paint. Keep ordering in that model.
+export function placeForeignPane(chart: Pick<IChartApi, 'swapPanes'>, paneIndex: number) {
+  for (let i = paneIndex; i > 1; i--) chart.swapPanes(i, i - 1);
+}
+
 function dailyFlow(bars: Bar[], rows: Institutions['rows'], symbol: string) {
   const market = getMarketProfile(symbol);
   const shares = new Map(rows.flatMap(({ date, foreignExDealer: { buy, sell, net } }) =>
@@ -120,8 +126,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
       base: 0, priceLineVisible: false, lastValueVisible: false,
       priceFormat: { type: 'volume' },
     }, pane.paneIndex());
-    // Keep foreign flow above other opt-in panes regardless of activation order.
-    if (pane.paneIndex() !== 1) pane.moveTo(1);
+    placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
     series.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: '#8491a3', lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
