@@ -147,6 +147,14 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   ['USDESTOCK', 'USDE'], ['VICRSTOCK', 'VICR'], ['VIKSTOCK', 'VIK'], ['VKTXSTOCK', 'VKTX'],
   ['VRSKSTOCK', 'VRSK'], ['VRTSTOCK', 'VRT'], ['WATSTOCK', 'WAT'], ['WENSTOCK', 'WEN'],
   ['WPMSTOCK', 'WPM'], ['XLF', 'XLF'], ['XPSTOCK', 'XP'], ['XYZSTOCK', 'XYZ'],
+  // Official trading-pair hrefs, not the short labels shown in MEXC's stocks UI.
+  // https://www.mexc.com/announcements/article/new-stock-futures-listings-17827791535827
+  // Bare BB_USDT is BounceBit; only BBSTOCK_USDT tracks BlackBerry.
+  ['BBSTOCK', 'BB'], ['LUNRSTOCK', 'LUNR'],
+  // https://www.mexc.com/announcements/article/new-stock-futures-listings-17827791536357
+  ['AALSTOCK', 'AAL'], ['KLACSTOCK', 'KLAC'],
+  // https://www.mexc.com/announcements/article/new-stock-futures-listings-17827791536542
+  ['RTXSTOCK', 'RTX'], ['SMRSTOCK', 'SMR'], ['AEHRSTOCK', 'AEHR'],
   // May 27, 2026: NOK is the US-listed Nokia ADR; INFQ was delisted Nov 13 (do not add).
   // https://www.mexc.com/announcements/article/new-stock-futures-listings-17827791535710
   ['NOKSTOCK', 'NOK'], ['AAOISTOCK', 'AAOI'],

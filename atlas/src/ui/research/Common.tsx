@@ -142,6 +142,10 @@ export function Stat({
     </div>
   );
 }
+type Reading = { text: string; detail?: string };
+export function ReadingValue({ text, detail }: Reading) {
+  return detail ? <span title={detail}>{text}<span className="sr-only">（{detail}）</span></span> : text;
+}
 /** Independent SVG summaries like the financial cards; no gestures/overlays on the stock chart. */
 export function HistoryPlot({
   points,
@@ -149,12 +153,14 @@ export function HistoryPlot({
   secondary,
   unit = "",
   bars = false,
+  pointReading,
 }: {
   points: [string, number | null][];
   label: string;
   secondary?: [string, number | null][];
   unit?: string;
   bars?: boolean;
+  pointReading?: (value: number) => Reading;
 }) {
   const [position, setPosition] = useState<number | null>(null);
   const selected =
@@ -183,11 +189,15 @@ export function HistoryPlot({
       })
       .join(" ");
   };
+  const reading = selected?.[1] != null ? pointReading?.(selected[1]) : undefined;
+  const pointTitle = (value: number) => {
+    const r = pointReading?.(value);
+    return r ? `${r.text}${r.detail ? `（${r.detail}）` : ""}` : `${num(value)}${unit}`;
+  };
   return (
     <figure className="research-plot">
       <figcaption>
-        {label} · {selected?.[0]} · {num(selected?.[1])}
-        {unit}
+        {label} · {selected?.[0]} · {reading ? <ReadingValue {...reading} /> : `${num(selected?.[1])}${unit}`}
         {secondary &&
           ` · 對照 ${num(secondary.find((p) => p[0] === selected?.[0])?.[1])}`}
       </figcaption>
@@ -203,10 +213,7 @@ export function HistoryPlot({
                 height={Math.max(1, Math.abs(y(v) - y(0)))}
                 fill={v >= 0 ? "#e67c73" : "#45b69c"}
               >
-                <title>
-                  {d} {num(v)}
-                  {unit}
-                </title>
+                <title>{d} {pointTitle(v)}</title>
               </rect>
             ),
           )

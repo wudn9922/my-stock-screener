@@ -1,4 +1,6 @@
 import {
+  type ReactNode,
+  type ComponentProps,
   useEffect,
   useMemo,
   useRef,
@@ -19,9 +21,22 @@ import { toolNames, type ActiveTool } from "../drawing/DrawingModel";
 import "./drawableCandles.css";
 import { researchDrawingSymbol } from "../report/researchCandles";
 import { formatMarketVolume } from './format';
+import type { DrawingToolPicker } from './DrawingToolPicker';
+
+export type CandleWorkspaceParts = {
+  identity: string;
+  symbol: string;
+  calendar: string;
+  ohlc: ReactNode;
+  plot: ReactNode;
+  status: ReactNode;
+  selectedActions: ReactNode;
+  drawing: Omit<ComponentProps<typeof DrawingToolPicker>, 'mode' | 'onClose'>;
+};
 
 export function DrawableCandleChart({
   identity,
+  renderWorkspace,
   bars,
   source,
   unit,
@@ -38,6 +53,7 @@ export function DrawableCandleChart({
   error,
 }: {
   identity: string;
+  renderWorkspace?: (parts: CandleWorkspaceParts) => ReactNode;
   bars: Bar[];
   source: string;
   unit: string;
@@ -208,6 +224,52 @@ export function DrawableCandleChart({
     );
     if (remove) setSelected(null);
   };
+  const selectedActions = selectedDrawing && (
+    <>
+      <button onClick={() => mutate(false)}>
+        {selectedDrawing.locked ? "解鎖" : "鎖定"}
+      </button>
+      <button
+        disabled={selectedDrawing.locked}
+        onClick={() => mutate(true)}
+      >
+        刪除畫線
+      </button>
+    </>
+  );
+  const ohlc = <div ref={header} className={renderWorkspace ? 'candle-ohlc ohlc-header' : 'candle-ohlc'} aria-live="off" />;
+  const plot = <>
+    <div
+      ref={host}
+      className={renderWorkspace ? 'candle-host chart-host' : 'candle-host'}
+      role={plotLabel ? 'img' : undefined}
+      aria-label={plotLabel}
+      data-testid="research-candle-host"
+    />
+    <div ref={hiddenSource} hidden />
+  </>;
+  const status = <p className="source-note">
+    {source} · {unit} · {shown.length} 根K線 · 最後日K{" "}
+    {bars.at(-1)
+      ? new Intl.DateTimeFormat("sv-SE", {
+          timeZone: marketSymbol ? market.timezone : "UTC",
+        }).format(new Date(bars.at(-1)!.time * 1000))
+      : "—"}{" "}
+    · 畫線
+    {!canPersist() ? '僅本次瀏覽暫存' : state.storageError
+      ? `儲存失敗：${state.storageError}`
+      : state.saving
+        ? "儲存中…"
+        : "已儲存"}
+    {tool !== "select" && ` · ${toolNames[tool]}：依原圖表操作方式畫線`}
+  </p>;
+  if (renderWorkspace) return renderWorkspace({ identity, symbol, calendar, ohlc, plot, status, selectedActions, drawing: {
+    activeTool: tool, canUndo: store.history(symbol, timeframe).canUndo, canRedo: store.history(symbol, timeframe).canRedo, magnetEnabled: saved.preferences.magnet,
+    onChooseTool: setTool, onUndo: () => store.undo(symbol, timeframe), onRedo: () => store.redo(symbol, timeframe),
+    onToggleMagnet: () => store.updateSymbol(symbol, s => ({ ...s, preferences: { ...s.preferences, magnet: !s.preferences.magnet } })),
+    onZoomIn: () => engine.current?.zoom(0.8), onZoomOut: () => engine.current?.zoom(1.25),
+    onResetView: () => engine.current?.resetView(), onShowFuture: () => engine.current?.futureArea(),
+  } });
   return (
     <section
       className="drawable-candles"
@@ -271,29 +333,9 @@ export function DrawableCandleChart({
           磁吸
         </button>
         <button onClick={() => engine.current?.resetView()}>重設視圖</button>
-        {selectedDrawing && (
-          <>
-            <button onClick={() => mutate(false)}>
-              {selectedDrawing.locked ? "解鎖" : "鎖定"}
-            </button>
-            <button
-              disabled={selectedDrawing.locked}
-              onClick={() => mutate(true)}
-            >
-              刪除畫線
-            </button>
-          </>
-        )}
+        {selectedActions}
       </div>
-      <div ref={header} className="candle-ohlc" aria-live="off" />
-      <div
-        ref={host}
-        className="candle-host"
-        role={plotLabel ? 'img' : undefined}
-        aria-label={plotLabel}
-        data-testid="research-candle-host"
-      />
-      <div ref={hiddenSource} hidden />
+      {ohlc}{plot}
       {(loading || error || !bars.length) && (
         <p role="status">
           {error ??
@@ -302,21 +344,7 @@ export function DrawableCandleChart({
               : "暫無有效K線資料；不以單一價格推造開高低收。")}
         </p>
       )}
-      <p className="source-note">
-        {source} · {unit} · {shown.length} 根K線 · 最後日K{" "}
-        {bars.at(-1)
-          ? new Intl.DateTimeFormat("sv-SE", {
-              timeZone: marketSymbol ? market.timezone : "UTC",
-            }).format(new Date(bars.at(-1)!.time * 1000))
-          : "—"}{" "}
-        · 畫線
-        {!canPersist() ? '僅本次瀏覽暫存' : state.storageError
-          ? `儲存失敗：${state.storageError}`
-          : state.saving
-            ? "儲存中…"
-            : "已儲存"}
-        {tool !== "select" && ` · ${toolNames[tool]}：依原圖表操作方式畫線`}
-      </p>
+      {status}
       {showVolume && <p className="source-note" data-testid="research-volume-value">
         {shown.some(bar => bar.volume > 0) ? `成交量 ${formatMarketVolume(shown.at(-1)!.volume, marketSymbol ?? symbol)} · 隨 K 線週期加總` : '無成交量資料'}
       </p>}
