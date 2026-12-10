@@ -8,9 +8,12 @@ import { openStockMenu } from '../e2e/site-helpers';
 const INITIAL_IPOS = JSON.parse(readFileSync(new URL('../../config/ipo-watch.json', import.meta.url), 'utf8'));
 const now = '2026-11-04T22:30:00Z';
 const snapshot = { version: 1, symbol: 'AAPL', checkedAt: now, source: 'Nasdaq 公開快照（非即時）', pre: { status: 'ok', price: 99, asOf: '2026-11-04T14:00:00Z' }, post: { status: 'ok', price: 102, asOf: '2026-11-04T21:45:00Z' } };
-async function setup(page: Page, inline: boolean) {
-  await page.clock.install({ time: new Date(now) });
+async function setup(page: Page, inline: boolean, clockTime = now) {
+  await page.clock.install({ time: new Date(clockTime) });
   await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({
+    contentType: 'application/json', body: readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url)),
+  }));
   await page.route('**/atlas/valuation/us.json', route => route.fulfill({ json: { version: 1, market: 'US', items: { AAPL: { epsAnnual: 100 / 77.6, epsTtm: 100 / 41.4, fiscalYear: 2025, source: 'SEC frames' } } } }));
   const raw = (batch = false) => {
     const value = yahooChart('AAPL', '1d'), row = value.chart.result[0]!;
@@ -131,4 +134,56 @@ test('returning to the visible chart picks up a newer published extended trade w
   await expect(line).toContainText('盤後 107.00', { timeout: 5000 });
   await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
   expect(requests).toBe(2);
+});
+
+
+test('ANT retained November trade is not a current quote in either the chart header or watchlist on December 10', async ({ page }) => {
+  await setup(page, false);
+  const checkedAt = '2026-12-10T12:10:00Z';
+  await page.clock.setSystemTime(new Date(checkedAt));
+  await page.route('**/report/trending-stocks.json', route => route.fulfill({ json: {
+    version: 1, source: 'line', fetchedAt: checkedAt, sentAt: checkedAt, symbols: ['ANT'],
+  } }));
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const raw = yahooChart('ANT', '1d');
+    const row = raw.chart.result[0]!;
+    row.timestamp = ['2026-12-08T14:30:00Z', '2026-12-09T14:30:00Z'].map(t => Date.parse(t) / 1000);
+    row.indicators.quote = [{ open: [116, 117], high: [118, 119], low: [115, 116], close: [117, 118], volume: [100, 200] }];
+    Object.assign(row.meta, { regularMarketPrice: 118, regularMarketTime: Date.parse('2026-12-09T21:00:00Z') / 1000 });
+    return route.fulfill({ json: new URL(route.request().url()).searchParams.has('quotes') ? { results: { ANT: raw }, errors: {} } : raw });
+  });
+  await page.route('**/report/extended-quotes/ANT.json', route => route.fulfill({ json: {
+    ...snapshot, symbol: 'ANT', checkedAt: '2026-11-26T04:20:29Z', pre: { status: 'unavailable' },
+    post: { status: 'ok', price: 84.2681, asOf: '2026-11-26T00:59:58Z' },
+  } }));
+  for (const [route, regular, extended] of [
+    ['chart&symbol=ANT', '[data-testid="header-quote"] b', 'extended-quotes-toggle'],
+    ['watchlist', '.wb-row .wb-quote b', 'board-extended-quote'],
+  ] as const) {
+    const loaded = Promise.all(['**/report/market-calendar.json', '**/report/extended-quotes/ANT.json']
+      .map(url => page.waitForResponse(url)));
+    await page.goto('./?page=' + route);
+    await loaded;
+    await expect(page.locator(regular).first()).toHaveText('118.00');
+    await settleLayout(page);
+    await expect(page.getByTestId(extended)).toHaveCount(0);
+    await expect(page.getByText('84.27', { exact: true })).toHaveCount(0);
+  }
+});
+
+
+test('premarket line expires at the regular open even without a new extended quote', async ({ page }) => {
+  await setup(page, false, '2026-11-04T14:29:50Z');
+  await page.clock.pauseAt(new Date('2026-11-04T14:29:55Z'));
+  let requests = 0;
+  await page.route('**/report/extended-quotes/AAPL.json', route => {
+    requests++;
+    return route.fulfill({ json: { ...snapshot, post: { status: 'unavailable' }, pre: { status: 'ok', price: 99, asOf: '2026-11-04T14:20:00Z' } } });
+  });
+  await page.goto('./?page=chart&symbol=AAPL');
+  const line = page.getByTestId('extended-quotes-toggle');
+  await expect(line).toContainText('盤前 99.00');
+  await page.clock.fastForward(5000);
+  await expect(line).toHaveCount(0);
+  expect(requests).toBe(1);
 });

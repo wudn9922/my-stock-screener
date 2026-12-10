@@ -108,8 +108,10 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
         symbol: "AAPL",
         checkedAt: "2026-11-03T14:00Z",
         source: "Nasdaq 公開快照（非即時）",
-        pre: { status: "ok", price: 123.45, asOf: "2026-11-03T14:20:00Z" },
-        post: {
+        // At 11:02 New York, the current premarket quote is no longer eligible.
+        // The prior postmarket print is still newer than the last completed regular close.
+        post: { status: "ok", price: 123.45, asOf: "2026-11-02T22:20:00Z" },
+        pre: {
           status: "unavailable",
           price: null,
           asOf: null,

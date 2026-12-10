@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   loadExtendedSnapshot,
   selectExtendedQuote,
   type SelectedExtendedPrice,
   type ExtendedSnapshot,
 } from "../market-data/extendedQuotes";
+import { extendedCalendarVersion, subscribeExtendedCalendar } from '../market-data/extendedQuoteSession';
 import type { Quote } from "../market-data/MarketDataProvider";
 import { formatPercent, formatPrice } from "./format";
 function useSnapshot(symbol: string, active: boolean, attempt = 0) {
@@ -47,10 +48,13 @@ export function extendedLineText(value: SelectedExtendedPrice, compact = false, 
   return `${value.mode === 'pre' ? '盤前' : '盤後'} ${formatPrice(value.price)}${value.changePercent === undefined ? '' : ` ${formatPercent(value.changePercent)}`}${compact ? ` · ${time}紐約` : `（${time} 紐約）`}`;
 }
 
+const noCalendarSubscription = () => () => {};
+
 /** Visible price, not a popup trigger. No valid trade means no placeholder or reserved height. */
 export function ExtendedQuoteLine({ symbol, quote, active = true, compact = false, expanded = false, onToggle }: {
   symbol: string; quote: Quote | null | undefined; active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void;
 }) {
+  useSyncExternalStore(active ? subscribeExtendedCalendar : noCalendarSubscription, extendedCalendarVersion, extendedCalendarVersion);
   const state = useSnapshot(symbol, active);
   const value = selectExtendedQuote(symbol, quote, state?.data);
   if (!value) return null;
