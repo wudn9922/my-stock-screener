@@ -31,7 +31,25 @@ for (const mode of ['guest', 'none', 'device', 'cloud'] as const) test(`A5 ${mod
   const panel = page.locator('.alert-panel').filter({ visible: true });
   await expect(panel).toContainText('瀏覽器提醒：只在開著此圖表時檢查');
   await expect(panel).toContainText('Discord 推播：由伺服器監控');
-  await panel.getByLabel('提醒價格', { exact: true }).fill('123.45');
+  const priceInput = panel.getByLabel('提醒價格', { exact: true });
+  const create = panel.getByRole('button', { name: '建立提醒', exact: true });
+  await expect(create).toBeDisabled();
+  for (const invalid of ['-10', '0']) {
+    await priceInput.fill(invalid);
+    await expect(create).toBeDisabled();
+    await expect(priceInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(priceInput).toHaveAccessibleDescription('請輸入大於零的有效提醒價格。');
+    expect(await priceInput.evaluate(node => (node as HTMLInputElement).checkValidity())).toBe(false);
+    await priceInput.press('Enter');
+    await expect(panel.locator('.alert-card')).toHaveCount(0);
+  }
+  await panel.getByLabel('提醒條件').selectOption('ma');
+  await expect(create).toBeEnabled();
+  await panel.getByLabel('提醒條件').selectOption('level');
+  await priceInput.fill('0.000001');
+  await expect(create).toBeEnabled();
+  expect(await priceInput.evaluate(node => (node as HTMLInputElement).checkValidity())).toBe(true);
+  await priceInput.fill('123.45');
   await panel.getByRole('button', { name: '建立提醒', exact: true }).click();
   const button = panel.getByRole('button', { name: '推播到 Discord', exact: true });
   if (mode === 'cloud') {

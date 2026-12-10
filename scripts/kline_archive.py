@@ -167,6 +167,38 @@ def _read_rows(stream, path, strict=False):
     return result
 
 
+def indexed_witness_rows(root, symbol, years):
+    """Additional split evidence only: the strict parser sees the exact bytes that matched the pinned index."""
+    if not years:
+        return []
+    market = market_of(symbol)
+    try:
+        index = json.loads((root / "index" / (instrument_url_path(symbol) + ".json")).read_bytes())
+        if (not isinstance(index, dict) or index.get("version") != 1 or index.get("symbol") != symbol
+                or index.get("market") != market or index.get("path") != instrument_url_path(symbol)
+                or not isinstance(index.get("years"), dict)):
+            return []
+    except (OSError, ValueError):
+        return []
+    witnesses = []
+    for year in sorted(years):
+        try:
+            meta = index["years"].get(year)
+            if not isinstance(meta, dict):
+                continue
+            path = root / market / symbol / f"{year}.csv"
+            body = path.read_bytes()
+            if digest(body) != meta.get("sha256"):
+                continue
+            rows = _read_rows(io.StringIO(body.decode("utf-8")), path, strict=True)
+            if all(row[0][:4] == year for row in rows):
+                witnesses.extend(rows)
+        except (OSError, ValueError, IndexError, csv.Error):
+            # A damaged witness cannot authorize a projection or hide requested bars.
+            continue
+    return witnesses
+
+
 def archive_files(root):
     root = Path(root)
     result = []
