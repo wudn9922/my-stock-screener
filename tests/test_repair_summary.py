@@ -2,12 +2,11 @@
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT/'scripts')]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import repair_kline_archive as repair
 
 REPORTS = ROOT/'docs/research-verification'

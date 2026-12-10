@@ -62,7 +62,12 @@ def build(report, now):
             skipped += 1
     if not financial_count or (not stocks and skipped):
         raise ValueError("Missing financial inputs or all available cash records invalid")
-    return dict(version=1, generatedAt=now.replace(microsecond=0).isoformat(), stocks=stocks), skipped
+    return dict(
+        version=1,
+        generatedAt=now.replace(microsecond=0).isoformat(),
+        window={"start": start, "end": end},
+        stocks=stocks,
+    ), skipped
 
 
 def run(report, now, dry_run=False):

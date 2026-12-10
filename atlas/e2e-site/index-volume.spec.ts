@@ -86,6 +86,26 @@ test('three warning charts replace short-window volume ratios, default to 60 day
   await card.screenshot({ path: info.outputPath('market-warnings.png') });
   expect(errors).toEqual([]);
 });
+test('breadth light explains a missing percentile only when its prior sample count is known', async ({ page }) => {
+  const raw = structuredClone(sample);
+  const tw = raw.markets.tw;
+  Object.assign(tw.latest, { breakout_count_per_1000: 29.27, count_p30: null, breadth_divergence: null, warning_complete: false });
+  tw.latest.warning_level = [tw.latest.vol60_weak, tw.latest.leader_lag].filter(Boolean).length;
+  tw.series[tw.series.length - 1] = tw.latest;
+  tw.countP30PriorSamples = 305;
+  await fixtures(page, raw);
+  await page.goto('./?page=markets&market=tw');
+  await openWarnings(page);
+  const light = panel(page).getByRole('listitem').filter({ hasText: '突破家數背離' });
+  await expect(light).toContainText('歷史不足：已有 305/400 個有效交易日（不含當日）');
+  await expect(light).toHaveAttribute('data-state', 'na');
+  delete tw.countP30PriorSamples;
+  await page.reload();
+  await openWarnings(page);
+  await expect(light).toContainText('資料不足');
+  await expect(light).not.toContainText('/400');
+});
+
 test('US volume warning is grey and SOX uses labelled SOXX volume while other index values stay separate', async ({ page }) => {
   await fixtures(page); await page.goto('./?page=markets&market=us');
   const card = panel(page);

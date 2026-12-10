@@ -30,6 +30,20 @@ async function mockRates(page: Page, mode: Mode = 'ok') {
 
 const card = (page: Page, title: string | RegExp) => page.locator('section.rates-card', { has: page.getByRole('heading', { name: title }) });
 
+test.describe('US yield provenance outside Taiwan', () => {
+  test.use({ timezoneId: 'America/New_York' });
+  test('separates FRED observation date from the Taiwan snapshot clock', async ({ page }) => {
+    await mockRates(page);
+    await page.goto('./?page=world');
+    const meta = page.locator('.rates-meta').first();
+    await expect(meta).toContainText('美國 10 年期殖利率觀測日 2026/10/09');
+    await expect(meta.locator('time')).toHaveAttribute('datetime', '2026-10-10T22:15:00Z');
+    await expect(meta).toContainText('Atlas 快照 2026/10/11 06:15（台北時間）');
+    await expect(page.getByRole('link', { name: '聯準會 H.15' })).toHaveAttribute('href', 'https://www.federalreserve.gov/releases/h15/current/');
+    await expect(page.getByRole('link', { name: 'FRED 10 年期利率' })).toHaveAttribute('href', 'https://fred.stlouisfed.org/series/DGS10');
+  });
+});
+
 test('rates view renders every section without the daily report', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
