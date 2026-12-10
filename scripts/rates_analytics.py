@@ -45,7 +45,8 @@ class Series:
         return len(self.dates)
 
     def points(self):
-        return list(zip(self.dates, self.values))
+        # Treat only paired entries as points even when a Series is manually edited.
+        return list(zip(self.dates, self.values, strict=False))
 
     def last(self):
         return (self.dates[-1], self.values[-1]) if self.dates else None
@@ -149,15 +150,16 @@ def snapshot_curve(series_map, ids, anchor, target, lookback=SNAPSHOT_LOOKBACK_D
 def spread_points(long, short):
     """(date, long - short in bp) on dates where both series have a value."""
     long, short = as_series(long), as_series(short)
-    lookup = dict(zip(short.dates, short.values))
-    return [(day, (value - lookup[day]) * 100) for day, value in zip(long.dates, long.values) if day in lookup]
+    # Only the paired date/value prefix participates in the spread.
+    lookup = dict(zip(short.dates, short.values, strict=False))
+    return [(day, (value - lookup[day]) * 100) for day, value in zip(long.dates, long.values, strict=False) if day in lookup]
 
 
 def _runs(points, merge_gap):
     runs = []
     current = None
     gap = 0
-    for index, (day, value) in enumerate(points):
+    for index, (_day, value) in enumerate(points):
         if value < 0:
             if current is not None and gap <= merge_gap:
                 current["endIndex"] = index

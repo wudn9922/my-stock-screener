@@ -85,7 +85,8 @@ def snapshot_cohorts(snapshot, market, stamp, *, ambush_type="ambush-v1"):
     if field is not None:
         required.add(field)
     require(required <= set(fields), LABEL, "snapshot missing preset columns")
-    rows = [dict(zip(fields, row)) for row in source["rows"]]
+    # Packed snapshots can predate trailing fields, which remain absent.
+    rows = [dict(zip(fields, row, strict=False)) for row in source["rows"]]
     require(bool(rows), LABEL, "empty full universe")
     counts = source.get("counts")
     if counts is not None:
@@ -567,4 +568,4 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except Exception as error:
         print(f"::error::Signal outcomes not updated: {error}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None

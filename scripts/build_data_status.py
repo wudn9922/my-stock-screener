@@ -18,9 +18,10 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import market_holds, workflow_cadence, workflow_delivery_status
+    from . import artifact_outcomes, market_holds, workflow_cadence, workflow_delivery_status
     from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
+    import artifact_outcomes
     import market_holds
     import workflow_cadence
     import workflow_delivery_status
@@ -86,6 +87,8 @@ SOURCES = (
            kind="weekly", generated_field="", source_status_field="sources.tdcc.status", weekly_observation=True),
     Source("growth", "成長財務彙整", "無", "growth.json", "generatedAt", 1, 3),
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
+    Source("us-insider-buys", "美股內部人買進（SEC Form 4）", "US", "insider-buys-us.json", "asOf",
+           1, 3, calendar="XNYS", publish_minutes=18 * 60),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
     Source("tw-finmind", "台股財報（FinMind）", "TW", "fundamentals/tw-finmind.json", "fetch.*.0", 65, 85, "quarterly", generated_field="fetch.*.0"),
     Source("extended-quotes", "美股延長盤報價", "US", "extended-quotes-status.json", "generatedAt",
@@ -473,6 +476,7 @@ def main():
     parser.add_argument("--archive-ref", help="Read local git ref:manifest.json; never checkout or mutate the archive")
     parser.add_argument("--now", help="ISO UTC time for deterministic verification")
     parser.add_argument("--offline", action="store_true", help="No GitHub requests")
+    parser.add_argument("--stock-digest-outcome", type=Path, help="Read the stock digest build receipt from this job")
     args = parser.parse_args()
     now = parsed_time(args.now) if args.now else datetime.now(timezone.utc)
     repository = os.environ.get("GITHUB_REPOSITORY", "wudn9922/my-stock-screener")
@@ -496,6 +500,8 @@ def main():
         previous = None
     workflows = () if args.offline else workflow_status(repository, token, now=now, previous=previous)
     result = build(args.root, now, archive, generated, error, workflows)
+    if args.stock_digest_outcome is not None:
+        result["artifactOutcomes"] = {"stockDigest": artifact_outcomes.read_digest_outcome(args.stock_digest_outcome, now)}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".json.tmp")
     if args.archive_dir is not None:

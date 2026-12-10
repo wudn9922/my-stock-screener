@@ -596,7 +596,7 @@ def leaf_changes(before, after, path=()):
         return changes
     if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
         changes = {}
-        for index, (old, new) in enumerate(zip(before, after)):
+        for index, (old, new) in enumerate(zip(before, after, strict=False)):
             changes.update(leaf_changes(old, new, path + (index,)))
         return changes
     if json.dumps(before) != json.dumps(after):
@@ -1037,7 +1037,7 @@ def apply_fixpoint(financials_dir, dry_run, excluded=APPLY_EXCLUDED_SYMBOLS, max
                          for name in names)
         eps = Counter()
         for name in names:
-            for _section, end, field, old_json, new_json in expected[name]:
+            for _section, _end, field, old_json, new_json in expected[name]:
                 if field.startswith("values."):
                     eps["changed" if old_json != "null" and new_json != "null" else
                         "nulled" if new_json == "null" else "newlyDerived"] += 1
@@ -1138,7 +1138,7 @@ def main(argv=None):
         try:
             summary = apply_fixpoint(financials_dir, dry_run, max_passes=args.max_passes)
         except ApplyError as error:
-            raise SystemExit(f"fixpoint apply stopped: {error}")
+            raise SystemExit(f"fixpoint apply stopped: {error}") from None
         written = summary["written"]
         eps = written["eps"]
         print(
@@ -1154,7 +1154,7 @@ def main(argv=None):
         try:
             summary = apply_repairs(financials_dir, dry_run_report)
         except ApplyError as error:
-            raise SystemExit(f"apply stopped: {error}")
+            raise SystemExit(f"apply stopped: {error}") from None
         _print_apply_summary(summary)
         return
 

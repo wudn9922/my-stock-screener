@@ -82,6 +82,12 @@ async function mockFinancials(
 
 test('company overview shows sourced business, exact Taiwan industry, and no guessed text', async ({ page }) => {
   await mockFinancials(page);
+  let catalogReads = 0;
+  let catalogUnavailable = false;
+  await page.route('**/atlas/company-overview/us.json', route => {
+    catalogReads++;
+    return catalogUnavailable ? route.fulfill({ status: 503 }) : route.fallback();
+  });
   await page.route('**/my-stock-screener/report/universe.json', (route) => route.fulfill({
     json: {
       fields: ['symbol', 'name', 'close', 'sector', 'industry'],
@@ -96,17 +102,26 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
   }));
   const overview = page.getByRole('region', { name: '公司概況' });
   await page.goto('./?page=chart&symbol=6488.TWO&tf=1D');
+  await expect(page.getByTestId('active-symbol')).toHaveText('6488.TWO');
+  expect(catalogReads).toBe(0);
   await page.getByRole('navigation', { name: '個股頁面' }).getByRole('button', { name: '財務', exact: true }).click();
   await expect(page).toHaveURL(/page=financials&symbol=6488\.TWO/);
   await expect(overview).toContainText('產業：半導體業（櫃買中心）');
   await expect(overview).toContainText('矽晶圓');
   await expect(overview.getByRole('link', { name: '環球晶圓公司簡介' })).toHaveAttribute('href', 'https://www.sas-globalwafers.com/profile-tw/');
 
+  expect(catalogReads).toBe(1);
+  const stockNavigation = page.getByRole('navigation', { name: '個股頁面' });
+  await stockNavigation.getByRole('button', { name: 'K線', exact: true }).click();
+  await stockNavigation.getByRole('button', { name: '財務', exact: true }).click();
+  await expect(overview).toContainText('矽晶圓');
+  expect(catalogReads).toBe(1);
+
   // Nasdaq's published industry is not a substitute for the company's actual business.
   await page.goto('./?page=financials&symbol=NFLX');
   await expect(overview).toContainText('產業：電子影音零售（Nasdaq）');
   await expect(overview).toContainText('主要業務：影音串流與娛樂');
-  await expect(overview.getByRole('link', { name: 'Netflix 年報（Form 10-K）' })).toHaveAttribute('href', 'https://www.sec.gov/Archives/edgar/data/1065280/000106528026000034/nflx-20251231.htm');
+  await expect(overview.getByRole('link', { name: '年報（Form 10-K，2026-01-23）' })).toHaveAttribute('href', 'https://www.sec.gov/Archives/edgar/data/1065280/000106528026000034/nflx-20251231.htm');
 
   await page.goto('./?page=financials&symbol=NVO');
   await expect(overview).toContainText('產業：製藥（Nasdaq）');
@@ -114,6 +129,12 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
   await expect(overview).not.toContainText('矽晶圓');
   await expect(overview.getByRole('link')).toHaveCount(0);
   await expect.poll(() => noHorizontalScroll(page)).toBeLessThanOrEqual(1);
+
+  catalogUnavailable = true;
+  await page.goto('./?page=financials&symbol=NFLX');
+  await expect(overview).toContainText('產業：電子影音零售（Nasdaq）');
+  await expect(overview).toContainText('目前沒有已核對來源的公司簡介。');
+  await expect(overview.getByRole('link')).toHaveCount(0);
 
   await page.goto('./?page=financials&symbol=%5ETWII');
   await expect(page.getByText('沒有個股財報', { exact: true })).toBeVisible();

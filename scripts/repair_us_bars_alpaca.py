@@ -23,7 +23,7 @@ def read_main(path):
 
 
 def archive_frame(rows):
-    return pd.DataFrame([dict(zip(k.FIELDS, r[1:])) for r in rows],
+    return pd.DataFrame([dict(zip(k.FIELDS, r[1:], strict=False)) for r in rows],
                         index=pd.to_datetime([r[0] for r in rows]), columns=k.FIELDS).apply(pd.to_numeric, errors="coerce")
 
 
@@ -179,7 +179,7 @@ def apply_plan(root, archive_dir, report):
                                     source_url=alpaca.URL, fetched_at=k.utcnow(), _events=archive_events)
         if counts["added"] != len(rows) or counts["corrected"] or counts["conflicts"]:
             raise ValueError("Unexpected archive repair result")
-        for op, row in zip(ops, rows):
+        for op, row in zip(ops, rows, strict=False):
             event = dict(symbol=symbol, date=op["date"], status="corrected", old=None,
                          new=archive.values(row), sourceUrl=op["sourceUrl"],
                          fetchedAt=op["fetchedAt"], reason="missing-bar-filled-alpaca")
