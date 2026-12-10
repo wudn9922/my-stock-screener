@@ -68,22 +68,36 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   const [ownershipHistogram, setOwnershipHistogram] = useState<{ chart: IChartApi; series: ISeriesApi<'Histogram'> } | null>(null);
   useEffect(() => {
     const abort = new AbortController();
+    // Connectivity can return before fetch rejects or React paints the error.
+    // Coalesce these events for this request; a successful fetch needs no replay.
+    let state: 'loading' | 'failed' | 'finished' = 'loading';
+    let reconnectedWhileLoading = false;
+    const onOnline = () => {
+      if (state === 'loading') reconnectedWhileLoading = true;
+      else if (state === 'failed') {
+        state = 'finished';
+        setAttempt(n => n + 1);
+      }
+    };
+    window.addEventListener('online', onOnline);
     setError('');
     void fetchMarketRecord('institutions', symbol, researchUrl, abort.signal).then(raw => {
       const record = institutionsSchema.parse(raw);
       if (record.market !== 'TWO' || record.symbol !== symbol) throw new Error('資料與股票代號不符');
-      if (!abort.signal.aborted) setData(record);
+      if (abort.signal.aborted) return;
+      state = 'finished';
+      setData(record);
     }).catch((cause: unknown) => {
-      if (!abort.signal.aborted) setError(cause instanceof Error ? cause.message : '來源暫時無法讀取');
+      if (abort.signal.aborted) return;
+      state = 'failed';
+      if (reconnectedWhileLoading) onOnline();
+      else setError(cause instanceof Error ? cause.message : '來源暫時無法讀取');
     });
-    return () => abort.abort();
+    return () => {
+      window.removeEventListener('online', onOnline);
+      abort.abort();
+    };
   }, [symbol, attempt]);
-  useEffect(() => {
-    if (!error) return;
-    const retry = () => setAttempt(n => n + 1);
-    window.addEventListener('online', retry);
-    return () => window.removeEventListener('online', retry);
-  }, [error]);
   const points = useMemo(() => data ? dailyFlow(bars, data.rows, symbol) : [], [bars, data, symbol]);
   const available = useMemo(() => points.filter((p): p is typeof p & { value: number } => p.value !== undefined), [points]);
   const hasValues = available.length > 0;
