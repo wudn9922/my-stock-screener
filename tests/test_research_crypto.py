@@ -2,11 +2,10 @@
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from research_crypto import SYMBOL, build_btc_usdt, parse_klines, parse_spot_pair
 from research_candles import read_csv
 from research_io import SourceError

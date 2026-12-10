@@ -191,3 +191,34 @@ test('v2 US warning: recovered active method, expired still-low method, no finan
   await expect(active.locator('.bw-episodes')).toContainText('離 60 日高點');
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
+
+
+test('Taiwan snapshot date and low percentile do not imply a live warning', async ({ page }) => {
+  await mockSite(page);
+  const tw = v2Payload.markets.tw;
+  const { ema20 } = tw.methods;
+  const asOf = '2026-12-04';
+  const latest = { ...ema20.latest, date: asOf, pct: 4.4, active: false, episodeDay: 23, episodeStart: '2026-11-04' };
+  const snapshot = { ...v2Payload, generatedAt: '2026-12-05T01:00:00Z', markets: {
+    tw: { ...tw, asOf, methods: { ema20: { ...ema20, latest, rows: [...ema20.rows.slice(0, -1), latest] } },
+      closes: [...tw.closes.slice(0, -1), { date: asOf, close: tw.closes.at(-1)!.close }] },
+  } };
+  await page.clock.setFixedTime(new Date('2026-12-07T01:15:00Z'));
+  await page.route('**/my-stock-screener/report/breakout-warning.json', route => route.fulfill({ json: snapshot }));
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByTestId('breakout-warning-card');
+  await expect(card).toHaveAttribute('data-ready', '');
+  const summary = card.locator('.bw-summary');
+  if (await summary.isVisible()) {
+    await expect(summary).toContainText('資料日 2026-12-04');
+    await summary.click();
+  }
+  await expect(card.locator('.bw-score')).toContainText('未在提醒期');
+  await expect(card.locator('.bw-score')).toContainText('0／1 項提醒中');
+  await expect(card.locator('.bw-method-head')).toContainText('提醒期已過 · 上次 2026-11-04 起，至資料日第 23 天');
+  await expect(card.locator('.bw-method-head')).toContainText('2026-12-04 分位 P4.4（仍偏低）');
+  await expect(card.locator('.bw-context')).toContainText('資料日 2026-12-04');
+  await expect(card.locator('.bw-values')).toContainText('偏低門檻：≤ P10');
+  await expect(card).not.toContainText('今天');
+  await expect(card).not.toContainText('≤ P10 提醒');
+});

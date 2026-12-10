@@ -4,7 +4,6 @@
 """
 import json
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -13,9 +12,7 @@ import pandas as pd
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for path in (ROOT, os.path.join(ROOT, "scripts"), os.path.join(ROOT, "tests")):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_universe_full as bu  # noqa: E402
 import report_metrics  # noqa: E402

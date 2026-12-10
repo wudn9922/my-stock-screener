@@ -8,7 +8,6 @@ import copy
 import itertools
 import json
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -18,9 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 TESTS = os.path.join(ROOT, "tests")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "financials")
-for path in (SCRIPTS, TESTS):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_financials as fin  # noqa: E402
 import financials_synth as synth  # noqa: E402
@@ -62,6 +59,42 @@ def canonical(document):
 # ---------------------------------------------------------------------------------------------
 # Keys and parsing
 # ---------------------------------------------------------------------------------------------
+class TargetedEpsReceiptTests(unittest.TestCase):
+    def refresh(self, end, incoming):
+        stored = "2025-09-30"
+        doc = {
+            "version": 1, "symbol": "EXAMPLE", "market": "US", "currency": "USD", "fyEndMonth": 9,
+            "annual": {"end": [stored], "fy": [2025], "values": {"netIncome": [950]}},
+            "quarterly": {"end": [stored], "fy": [2025], "fq": [4],
+                          "values": {"epsDiluted": [1.25], "netIncome": [250]},
+                          "epsQuality": [{"epsDiluted": "C", "epsDilutedFiled": "2025-11-01",
+                                          "epsDilutedSource": "SEC 8-K EX-99.1", "epsDilutedEnd": "2025-09-27"}]},
+            "q4EpsSources": {stored: {"scope": "epsDiluted", "grade": "C"}, "legacy": {"grade": "A"}},
+        }
+        blocks = [{"meta": {"type": ["quarterly" + field]},
+                   "quarterly" + field: [synth.point(end, value, "USD", "3M")]} for field, value in incoming.items()]
+        data, _ = build({"timeseries": {"result": blocks}}, "EXAMPLE", doc)
+        return data
+
+    def test_same_basis_yahoo_without_eps_keeps_8k_value_grade_and_receipt(self):
+        data = self.refresh("2025-09-30", {"NetIncome": 250})
+        self.assertEqual(data["quarterly"]["values"]["epsDiluted"], [1.25])
+        self.assertEqual(data["quarterly"]["epsQuality"][0]["epsDiluted"], "C")
+        self.assertIn("2025-09-30", data["q4EpsSources"])
+
+    def test_new_provider_value_date_or_revised_income_drops_old_attribution(self):
+        for end, incoming, expected in [
+            ("2025-09-30", {"DilutedEPS": 1.40}, 1.40),
+            ("2025-09-27", {"NetIncome": 250}, None),
+            ("2025-09-30", {"NetIncome": 251}, None),
+        ]:
+            with self.subTest(end=end, incoming=incoming):
+                data = self.refresh(end, incoming)
+                self.assertEqual(data["q4EpsSources"], {"legacy": {"grade": "A"}})
+                self.assertNotIn("epsQuality", data["quarterly"])
+                self.assertEqual(data["quarterly"]["values"].get("epsDiluted", [None]), [expected])
+
+
 class KeyTest(unittest.TestCase):
     def test_financials_key(self):
         self.assertEqual(fin.financials_key("brk.b"), "BRK-B")

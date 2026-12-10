@@ -44,5 +44,24 @@
     "fundamentals": ["docs/report/financials/**", "docs/report/fundamentals/tw-financials-finmind.json"],
     "atlas": ["docs/.nojekyll"],
     "rates": ["tests/fixtures/rates/sample-rates.json", "tests/fixtures/rates/sample-rates-history.json", "atlas/tests/fixtures/rates/backend-sample-rates.json", "atlas/tests/fixtures/rates/backend-sample-rates-history.json"]
+  },
+  "shared_paths": {
+    "owners": {
+      "docs/barrons.jpg": {"writers": ["daily", "screenshots"], "conflict": "reject"},
+      "docs/barrons.png": {"writers": ["daily", "screenshots"], "conflict": "reject"},
+      "docs/index.html": {"writers": ["atlas", "daily"], "conflict": "reject"},
+      "docs/report/growth.json": {"writers": ["financials", "fundamentals"], "conflict": "reject"},
+      "docs/report/jp-rates.json": {"writers": ["daily", "rates"], "conflict": "reject"},
+      "docs/report/rates-history.json": {"writers": ["daily", "rates"], "conflict": "reject"},
+      "docs/report/rates.json": {"writers": ["daily", "rates"], "conflict": "reject"},
+      "docs/report/universe.json": {"writers": ["daily", "universe"], "conflict": "merge-per-market"},
+      "docs/report/yield-band-params.json": {"writers": ["daily", "rates"], "conflict": "reject"},
+      "docs/wsj.jpg": {"writers": ["daily", "screenshots"], "conflict": "reject"},
+      "docs/wsj.png": {"writers": ["daily", "screenshots"], "conflict": "reject"}
+    },
+    "records": {
+      "docs/report/kline-corrections.json": {"writers": ["daily", "research", "universe"], "conflict": "merge-journal"},
+      "docs/report/financials/**": {"writers": ["financials", "fundamentals"], "conflict": "reject"}
+    }
   }
 }

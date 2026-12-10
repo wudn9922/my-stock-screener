@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { ChangeBp } from '../src/ui/rates/shared';
 import { parseRatesHistory, type HistoryBlock, type RatesHistory, type RatesSpread } from '../src/report/rates';
 import {
   SPREAD_DEFS,
@@ -245,5 +248,14 @@ describe('policyRange', () => {
     expect(policyRange({ lower: null, upper: 4, date: null })).toBe('4.00%');
     expect(policyRange({ lower: 3.75, upper: null, date: null })).toBe('3.75%');
     expect(policyRange(null)).toBe('—');
+  });
+});
+
+describe('bond yield and spread change labels', () => {
+  it.each([[13, '+13 bp'], [-4.18, '-4 bp'], [0, '0 bp'], [null, '—'], [Infinity, '—']])('renders %s basis points as %s', (bp, expected) => {
+    const text = renderToStaticMarkup(createElement(ChangeBp, { bp }));
+    expect(text).toContain(`近1月 ${expected}</span>`);
+    expect(text).toContain('1 個百分點');
+    expect(text).not.toMatch(/%<\/span>/);
   });
 });

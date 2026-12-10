@@ -7,13 +7,12 @@ from contextlib import redirect_stdout
 from datetime import date
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from research_io import read, write, semantic
 from research_store import MarketStore, decode, encode, migrate
 from research_publish import stage, overlay
@@ -373,7 +372,7 @@ class StablePublication(unittest.TestCase):
         )
         trigger = wf.get("on", wf.get(True))
         self.assertEqual(
-            [v["cron"] for v in trigger["schedule"]], ["23 11 * * 1-5", "23 5 * * 2-6"]
+            [v["cron"] for v in trigger["schedule"]], ["23 11 * * 1-5", "23 5 * * 2-6", "23 5 * * 0,1"]
         )
         # Execute the read-only plan for each configured window, without running any collector.
         import json
@@ -384,7 +383,10 @@ class StablePublication(unittest.TestCase):
                                env={**os.environ, "GITHUB_OUTPUT": str(output), "SCHEDULE": schedule["cron"]},
                                check=True)
                 plan = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                self.assertIn("world", json.loads(plan["modules"]), schedule["cron"])
+                if schedule["cron"] == "23 5 * * 0,1":
+                    self.assertEqual(json.loads(plan["modules"]), ["btc"])
+                else:
+                    self.assertIn("world", json.loads(plan["modules"]), schedule["cron"])
         self.assertEqual(wf["permissions"], {"contents": "read"})
         self.assertEqual(
             [

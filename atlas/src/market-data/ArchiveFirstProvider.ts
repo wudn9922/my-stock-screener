@@ -1,3 +1,4 @@
+import { indexCandleDay, pendingIndexCandleDay } from './indexCandleDay';
 import { archiveSource, consistentSplitRatio, KlineArchive, klineArchive, mergeArchiveDaily, samePriceBasis } from './KlineArchive';
 import { aggregateBars } from './StaticSeriesProvider';
 import { calendarPeriodStart, filterBarsByRange, getMarketProfile, type BarResult, type CorporateEventsResult,
@@ -56,7 +57,7 @@ export function archivePeriod(daily: BarResult, symbol: string, timeframe: Timef
 /** All archived history is available before either live quotes or optional Yahoo supplements finish. */
 export class ArchiveFirstProvider implements MarketDataProvider {
   readonly id: string;
-  readonly cacheVersion = 'archive-first-v7-volume-receipts';
+  readonly cacheVersion = 'archive-first-v7-volume-receipts:us-5m-quote-v1';
   readonly supportedTimeframes: readonly Timeframe[];
   readonly capabilities;
   constructor(readonly fallback: MarketDataProvider, readonly archive = klineArchive(), readonly yahoo?: EdgeYahooProvider,
@@ -176,12 +177,31 @@ export async function mergeArchivedLive(current: BarResult, value: LiveDaily, ti
   }
   const daily = await archive.getDaily(value.symbol);
   if (!daily) return current;
-  const merged = mergeArchiveDaily(daily.bars, value.bars, value.symbol,undefined,new Set([...(daily.closedSessions ?? []),...closed]));
+  for (const day of daily.closedSessions ?? []) closed.add(day);
+  const merged = mergeArchiveDaily(daily.bars, value.bars, value.symbol, undefined, closed);
   const dailyArchive = daily.archive ?? current.archive!;
   const quote = merged.withheldRecent ? undefined : value.quote;
-  const base: BarResult = { ...daily, bars: merged.bars, asOf: value.retrievedAt, quote,
+  // The quote batch can have a later trade but no valid session OHLC. Preserve only a
+  // previously accepted same-session index candle, never turn the last price into an OHLC row.
+  const previous = current.bars.at(-1);
+  const previousDay = indexCandleDay(value.symbol, timeframe, previous?.time);
+  const quoteDay = indexCandleDay(value.symbol, timeframe, quote?.asOf);
+  const mergedDay = indexCandleDay(value.symbol, timeframe, merged.bars.at(-1)?.time);
+  const candidate = previous && previousDay && previousDay === quoteDay && mergedDay && mergedDay < previousDay
+    && !merged.splitMismatch && !merged.withheldRecent && !closed.has(previousDay)
+    && current.archive?.status === 'live' && previousDay > dailyArchive.lastDate && current.quote?.symbol === value.symbol;
+  // Recheck the new packet's historical overlap before retaining the old session bar. A
+  // quote-only packet may still carry conflicting basis evidence in its older, valid OHLCs.
+  const retained = candidate ? mergeArchiveDaily(daily.bars, [...value.bars, previous], value.symbol, undefined, closed) : null;
+  const retainPrevious = retained && !retained.splitMismatch && !retained.withheldRecent;
+  const bars = retainPrevious ? retained.bars : merged.bars;
+  const missingVolumeAt = retainPrevious && current.missingVolumeAt?.includes(previous!.time)
+    ? [...new Set([...(daily.missingVolumeAt ?? []), previous!.time])] : daily.missingVolumeAt;
+  const base: BarResult = { ...daily, bars, missingVolumeAt, asOf: value.retrievedAt, quote,
     source: merged.splitMismatch ? 'Yahoo 延遲行情 · 重疊日收盤價呈一致倍率差異，暫用 Yahoo 以免混用分割前後價格'
       : merged.withheldRecent ? `${archiveSource(dailyArchive.incomplete)} · 部分即時日 K 的價格基準待確認`
+      : retainPrevious ? `${archiveSource(dailyArchive.incomplete)} · 報價已更新，日 K 沿用上次收到的同日資料`
+      : pendingIndexCandleDay(value.symbol, timeframe, bars.at(-1)?.time, quote) ? `${archiveSource(dailyArchive.incomplete)} · 尚未收到報價日的有效日 K`
       : value.source?.includes(TWSE_MIS_SOURCE) ? `${archiveSource(dailyArchive.incomplete)} · 缺少交易日由 Yahoo／MIS 補上`
       : `${archiveSource(dailyArchive.incomplete)} · 今日與缺少交易日由 Yahoo 延遲報價補上`,
     archive: { ...dailyArchive, status: merged.splitMismatch ? 'split' : 'live' } };

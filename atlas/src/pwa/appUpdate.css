@@ -4,4 +4,15 @@
 .pwa-update .pwa-update-detail { color: var(--text-3); }
 .pwa-update button { min-height: 44px; margin-top: 6px; }
 .site-pwa-dialog { max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px); overflow-y: auto; overscroll-behavior: contain; }
-.site-pwa-backdrop { padding: calc(16px + var(--safe-top)) calc(16px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left)); }
+.site-pwa-backdrop {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
+  padding: calc(16px + var(--safe-top)) calc(16px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left));
+}
+.site-pwa-backdrop:not([open]) { display: none; }
+.site-pwa-backdrop::backdrop { background: transparent; }

@@ -155,6 +155,26 @@ export interface FilterState {
   keepMissing: boolean;
 }
 
+/** Simple upper-bound filters share URL keys, report fields and editor copy, in canonical order. */
+export const VOLATILITY_FILTERS = [
+  { key: 'atr', metric: 'atrPct', title: 'ATR%', choiceLabel: 'ATR% 上限', chipSuffix: '', presets: [2, 3, 5] },
+  { key: 'rng', metric: 'range20', title: '20 日區間寬度', choiceLabel: '20 日區間寬度上限', chipSuffix: '%', presets: [10, 15, 20] },
+] as const satisfies readonly {
+  key: keyof FilterState;
+  metric: keyof NonNullable<GroupItem['metrics']>;
+  title: string;
+  choiceLabel: string;
+  chipSuffix: string;
+  presets: readonly number[];
+}[];
+
+type VolatilityFilter = (typeof VOLATILITY_FILTERS)[number];
+type VolatilityKey = VolatilityFilter['key'];
+const volatilityFilterByKey = new Map<string, VolatilityFilter>(VOLATILITY_FILTERS.map(filter => [filter.key, filter] as const));
+const volatilityValue = (item: GroupItem, filter: VolatilityFilter): number | null | undefined => item.metrics?.[filter.metric];
+// Text entry keeps its smaller editor range. Legacy links accept any finite positive bound.
+export const VOLATILITY_EDITOR_BOUNDS = { min: 0.01, max: 1000 } as const;
+
 export const EMPTY_FILTERS: FilterState = Object.freeze({
   chg: null,
   ema20: null,
@@ -316,8 +336,17 @@ export function parseFilters(value: string | null | undefined): FilterState {
     const [rawKey, ...parts] = token.split(':');
     const key = rawKey?.trim().toLowerCase();
     if (!key) continue;
-    if (key === 'ib') state.insiderCluster = parts.length === 1 && parts[0] === '1';
-    else if (key === 'ema20') state.ema20 = rangeOf(number(parts[0]), number(parts[1]));
+    if (key === 'ib') {
+      state.insiderCluster = parts.length === 1 && parts[0] === '1';
+      continue;
+    }
+    const volatility = volatilityFilterByKey.get(key);
+    if (volatility) {
+      const bound = parts.length === 1 ? number(parts[0]) : null;
+      if (bound !== null && bound > 0) state[volatility.key] = bound;
+      continue;
+    }
+    if (key === 'ema20') state.ema20 = rangeOf(number(parts[0]), number(parts[1]));
     else if (key === 'tr') {
       const flags = new Set((parts[0] ?? '').split(',').map((flag) => flag.trim().toLowerCase()));
       state.tr = TREND_FLAGS.filter((flag) => flags.has(flag));
@@ -341,10 +370,7 @@ export function parseFilters(value: string | null | undefined): FilterState {
     } else if (key === 'fq' && parts.length === 1) {
       if (parts[0] === 'partial' || parts[0] === 'good') state.fq = parts[0];
     } else if (key === 'fqeps' && parts.length === 1 && parts[0] === '1') state.fqeps = true;
-    else if (key === 'atr' || key === 'rng') {
-      const bound = parts.length === 1 ? number(parts[0]) : null;
-      if (bound !== null && bound > 0) state[key] = bound;
-    } else if (key === 'pe' && parts.length === 2) {
+    else if (key === 'pe' && parts.length === 2) {
       const range = peRangeOf(parts[0]!, parts[1]!);
       if (range) state.pe = range;
     } else if (key === 'per' && parts.length === 2) {
@@ -395,8 +421,11 @@ export function serializeFilters(state: FilterState): string {
   if (state.insiderCluster) tokens.push('ib:1');
   if (state.fq) tokens.push(`fq:${state.fq}`);
   if (state.fqeps) tokens.push('fqeps:1');
-  if (state.atr != null) tokens.push(`atr:${formatNumber(state.atr)}`);
-  if (state.rng != null) tokens.push(`rng:${formatNumber(state.rng)}`);
+  for (const { key } of VOLATILITY_FILTERS) {
+    const bound = state[key];
+    // Preserve the actual bound in URLs/saved filters; a display-rounded value may be zero.
+    if (bound != null) tokens.push(`${key}:${String(bound).replace('e+', 'e')}`);
+  }
   if (state.pe) tokens.push(`pe:${formatRangeParam(state.pe)}`);
   if (state.per) tokens.push(`per:${formatRangeParam(state.per)}`);
   if (state.eps) tokens.push(gateParam('eps', state.eps.quarters, state.eps.min, state.eps.share));
@@ -591,8 +620,8 @@ export function accelCoverage(items: readonly GroupItem[], growth: GrowthFile | 
 
 // ---------------------------------------------------------- availability
 
-export type FilterKey = 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'amt' | 'fq' | 'fqeps' | 'atr' | 'rng' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insiderCluster';
-export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'amt', 'fq', 'fqeps', 'atr', 'rng', 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insiderCluster'];
+export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'amt' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insiderCluster';
+export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'amt', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insiderCluster'];
 /** SMA distances are no longer a filter, but the trend flags still need them; their availability is tracked too. */
 export type TrendMaKey = 'ma20' | 'ma50' | 'ma200';
 
@@ -703,8 +732,9 @@ export function filterAvailability(items: readonly GroupItem[], context: FilterC
     amt: any((item) => item.metrics?.turnover20) ? null : '此群組沒有完整 20 日平均成交金額資料',
     fq: fundamentals(record => record.quality !== null),
     fqeps: fundamentals(record => record.quality !== null || recentExcludedEps(record) !== 0),
-    atr: reason(any((item) => item.metrics?.atrPct)),
-    rng: reason(any((item) => item.metrics?.range20)),
+    ...(Object.fromEntries(VOLATILITY_FILTERS.map(filter => [
+      filter.key, reason(any(item => volatilityValue(item, filter))),
+    ])) as Record<VolatilityKey, string | null>),
     pe: context.pe === undefined ? '本益比資料載入中…' : context.pe === null ? '本益比資料尚未產生或暫時無法取得' : null,
     per: context.peRiver === undefined
       ? '本益比河流資料載入中…'
@@ -805,9 +835,11 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
   if (rs1 !== null && !available.rs1) tests.push((item) => (item.metrics?.rs21 ?? -Infinity) > rs1);
   if (vr !== null && !available.vr) tests.push((item) => (item.metrics?.volVsPrev ?? -Infinity) >= vr);
   if (vol !== null && !available.vol) tests.push((item) => (item.metrics?.volumeAvg20 ?? -Infinity) >= vol);
-  const { atr, rng } = state;
-  if (atr != null && !available.atr) tests.push((item) => (item.metrics?.atrPct ?? Infinity) <= atr);
-  if (rng != null && !available.rng) tests.push((item) => (item.metrics?.range20 ?? Infinity) <= rng);
+  for (const filter of VOLATILITY_FILTERS) {
+    const bound = state[filter.key];
+    if (bound != null && !available[filter.key])
+      tests.push(item => (volatilityValue(item, filter) ?? Infinity) <= bound);
+  }
   // An unavailable P/E source must never turn an applied numeric condition into an unfiltered list.
   if (state.pe) tests.push(item => item.status !== 'failed' && inRange(screenerPeValue(context.pe?.[item.symbol]), state.pe!));
   // Same rule as P/E: a missing river file or a stock without a current river position is excluded, never kept.
@@ -947,8 +979,10 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
   if (state.insiderCluster) chips.push({ id: 'insiderCluster', key: 'insiderCluster', label: INSIDER_CLUSTER_LABEL });
   if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：只留良好' : '財報品質：排除有限' });
   if (state.fqeps) chips.push({ id: 'fqeps', key: 'fqeps', label: '排除近4季低信心 EPS' });
-  if (state.atr != null) chips.push({ id: 'atr', key: 'atr', label: `ATR% ≤${formatNumber(state.atr)}` });
-  if (state.rng != null) chips.push({ id: 'rng', key: 'rng', label: `20 日區間寬度 ≤${formatNumber(state.rng)}%` });
+  for (const { key, title, chipSuffix } of VOLATILITY_FILTERS) {
+    const bound = state[key];
+    if (bound != null) chips.push({ id: key, key, label: `${title} ≤${formatNumber(bound)}${chipSuffix}` });
+  }
   if (state.pe) chips.push({ id: 'pe', key: 'pe', label: `本益比 ${formatPeRange(state.pe)}` });
   if (state.per) chips.push({ id: 'per', key: 'per', label: `河流分位 ${formatPeRiverRange(state.per)}` });
   if (state.eps) chips.push({ id: 'eps', key: 'eps', label: gateLabel('EPS', state.eps) });
@@ -982,7 +1016,9 @@ export function countFilters(state: FilterState): number {
 /** The state without one chip's condition. */
 export function removeFilter(state: FilterState, id: ChipId): FilterState {
   const next: FilterState = { ...state, tr: [...state.tr] };
-  if (id.startsWith('tr:')) next.tr = next.tr.filter((flag) => `tr:${flag}` !== id);
+  const volatility = volatilityFilterByKey.get(id);
+  if (volatility) next[volatility.key] = null;
+  else if (id.startsWith('tr:')) next.tr = next.tr.filter((flag) => `tr:${flag}` !== id);
   else if (id.startsWith('growth:')) next.extraGates = (state.extraGates ?? []).filter((_, index) => `growth:${index}` !== id);
   else if (id === 'eps' || id === 'rev' || id === 'epsY' || id === 'revY') {
     const index = next.extraGates?.findIndex(({ kind }) => kind === id) ?? -1;
@@ -991,7 +1027,7 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
       next.extraGates = next.extraGates!.filter((_, i) => i !== index);
     } else next[id] = null;
   } else if (id === 'chg' || id === 'ema20' || id === 'epss' || id === 'pe' || id === 'per') next[id] = null;
-  else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol' || id === 'atr' || id === 'rng') next[id] = null;
+  else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol') next[id] = null;
   else if (id === 'amt' || id === 'fq') next[id] = null;
   else if (id === 'insiderCluster') next.insiderCluster = false;
   else if (id === 'fqeps') next.fqeps = false;

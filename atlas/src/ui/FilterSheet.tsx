@@ -17,6 +17,8 @@ import {
   TREND_FLAGS,
   TREND_LABELS,
   VOLUME_PRESETS,
+  VOLATILITY_FILTERS,
+  VOLATILITY_EDITOR_BOUNDS,
   SHARE_VOLUME_PRESETS,
   AMOUNT_PRESETS,
   amountUnit,
@@ -240,9 +242,6 @@ function periodChoices(unit: '季' | '年', current: number, covered: ((count: n
     ),
   );
 }
-/** Quick choices of the volatility-contraction conditions (a link or the typed field may carry any positive number). */
-const ATR_PRESETS: readonly number[] = [2, 3, 5];
-const RANGE_PRESETS: readonly number[] = [10, 15, 20];
 const upperBoundOptions = (presets: readonly number[]): ChoiceOption<number>[] => [
   { value: null, label: '不限' },
   ...presets.map((preset) => ({ value: preset, label: `≤${preset}%` })),
@@ -549,6 +548,7 @@ export function FilterSheet(props: FilterSheetProps) {
     if (range !== undefined) update({ pe: range });
   };
   const perInvalid = peRiverRangeOf(perLower, perUpper) === undefined;
+  const invalidDraft = volumeInvalid || amountInvalid || peInvalid || perInvalid;
   const setPerRange = (range: FilterRange | null) => {
     setPerLower(String(range?.min ?? ''));
     setPerUpper(String(range?.max ?? ''));
@@ -755,7 +755,7 @@ export function FilterSheet(props: FilterSheetProps) {
           ] as const).map(([key, label, Icon, selected]) => <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)}><Icon size={16} />{label}{selected > 0 && <span>{selected}</span>}</button>)}
         </nav>
         {draftChips.length > 0 && <div className="fs-selection" aria-label="草稿條件">
-          <span>已選 {draftChips.length} 項<span className="fs-and">全部滿足</span></span>
+          <span>{invalidDraft ? '上一次有效條件：' : '已選 '}{draftChips.length} 項<span className="fs-and">全部滿足</span></span>
           <div>{draftChips.map((chip) => <button key={chip.id} type="button" title={chip.unavailable ?? chip.detail} aria-description={chip.unavailable ? undefined : chip.detail} aria-label={`移除${chip.label}`} onClick={() => {
             const next = removeFilter(draft, chip.id);
             setDraft(next);
@@ -825,13 +825,10 @@ export function FilterSheet(props: FilterSheetProps) {
           </Section>
           <Section
             title="波動收斂"
-            unavailable={availability.atr && availability.rng ? availability.atr : null}
+            unavailable={VOLATILITY_FILTERS.every(({ key }) => availability[key]) ? availability[VOLATILITY_FILTERS[0].key] : null}
             hint="ATR%＝Wilder ATR(14)÷收盤價×100，數字越小代表每日波動越小。20 日區間寬度＝近 20 根 K 線（最高價−最低價）÷最低價×100。兩者皆為上限（≤，含邊界）；缺少數值的股票會被排除。"
           >
-            {([
-              ['atr', 'ATR%', 'ATR% 上限', ATR_PRESETS],
-              ['rng', '20 日區間寬度', '20 日區間寬度上限', RANGE_PRESETS],
-            ] as const).map(([key, title, label, presets]) => availability[key] ? (
+            {VOLATILITY_FILTERS.map(({ key, title, choiceLabel, presets }) => availability[key] ? (
               <div key={key} className="fs-block" role="group" aria-label={title}>
                 <div className="fs-sub">{title}</div>
                 <p className="fs-unavailable">{availability[key]}</p>
@@ -839,13 +836,12 @@ export function FilterSheet(props: FilterSheetProps) {
             ) : (
               <div key={key} className="fs-term" role="group" aria-label={title}>
                 <span className="fs-term-name">{title} ≤</span>
-                <Choice label={label} value={draft[key] ?? null} onChange={(next) => update({ [key]: next === draft[key] ? null : next })} options={upperBoundOptions(presets)} compact />
+                <Choice label={choiceLabel} value={draft[key] ?? null} onChange={(next) => update({ [key]: next === draft[key] ? null : next })} options={upperBoundOptions(presets)} compact />
                 <TermInput
                   label={`${title} 上限（%）`}
                   value={draft[key] ?? null}
                   unit="%"
-                  min={0.01}
-                  max={1000}
+                  {...VOLATILITY_EDITOR_BOUNDS}
                   allowEmpty
                   hint="請輸入大於 0 的數字，留空即不限"
                   onCommit={(next) => update({ [key]: next })}
@@ -1176,10 +1172,10 @@ export function FilterSheet(props: FilterSheetProps) {
           <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); setPerLower(''); setPerUpper(''); }}>
             重設
           </button>
-          <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || amountInvalid || peInvalid || perInvalid || valuationDraftStatus !== null} onClick={() => {
-            if (!valuationDraftStatus) props.onApply(draft);
+          <button type="button" className="primary-button fs-apply" disabled={invalidDraft || valuationDraftStatus !== null} onClick={() => {
+            if (!invalidDraft && !valuationDraftStatus) props.onApply(draft);
           }}>
-            {valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
+            {invalidDraft ? '套用（請修正條件）' : valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
           </button>
         </footer>
       </div>

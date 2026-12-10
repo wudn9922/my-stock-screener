@@ -1,0 +1,68 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronLeft, Expand, Minimize2, ZoomIn, ZoomOut } from 'lucide-react';
+import type { CandleWorkspaceParts } from '../ui/DrawableCandleChart';
+import { DrawingToolGlyph, DrawingToolPicker } from '../ui/DrawingToolPicker';
+import { IconButton } from '../ui/IconButton';
+import { useChartFocus } from '../ui/useChartFocus';
+import { useCompactLayout } from '../ui/useCompactLayout';
+import { useDialogFocus } from '../ui/useDialogFocus';
+import '../ui/workspace.css';
+import './mexcMarketChart.css';
+
+/** Shared stock-workspace controls, but never a stock quote, ticker, chart preference or trading session. */
+export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDate, parts, children }: {
+  pair: string; marketLabel: string; onBack: () => void; price?: string; candleDate?: string;
+  parts?: CandleWorkspaceParts; children?: ReactNode;
+}) {
+  const compact = useCompactLayout(), focus = useChartFocus<HTMLDivElement>(true);
+  const [picker, setPicker] = useState(false);
+  useDialogFocus(picker || focus.isFocused, picker ? 'drawing-tool-picker' : 'mexc-chart-focus');
+  const { isFocused, exit } = focus;
+  useEffect(() => {
+    if (!picker && !isFocused) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (picker) setPicker(false);
+      else void exit();
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [picker, isFocused, exit]);
+  return <div ref={focus.containerRef} className={`app-shell mexc-workspace${parts ? ' drawable-candles' : ''}${isFocused ? ' chart-focus' : ''}`}
+    role={isFocused ? 'dialog' : undefined} aria-modal={isFocused || undefined} aria-label={isFocused ? `${pair} 全螢幕圖表` : undefined}
+    data-dialog-focus={isFocused ? 'mexc-chart-focus' : undefined} data-chart-identity={parts?.identity} data-session-calendar={parts?.calendar} data-drawing-symbol={parts?.symbol}>
+    <header className="ws-header mexc-quote-header" inert={picker}>
+      <IconButton label="返回" onClick={onBack}><ChevronLeft size={20} /></IconButton>
+      <div className="ws-symbol-text"><h2>{pair}</h2><small>MEXC {marketLabel}</small></div>
+      {price && <div className="ws-price-block"><div className="ws-quote"><b>{price}</b></div></div>}
+      <small className="mexc-market-source">MEXC {marketLabel}公開 API · 日 K（UTC） · {candleDate && <><time dateTime={candleDate}>{candleDate}</time> · </>}最新日 K 可能尚未收盤</small>
+    </header>
+    {parts ? <>
+      <div className="chart-toolbar" inert={picker}>
+        <div className="timeframe-buttons" aria-label="K 線週期"><span className="mexc-timeframe">1D</span></div>
+        <span className="toolbar-divider" aria-hidden="true" />
+        <button type="button" className={`toolbar-button drawing-tools-launcher${parts.drawing.activeTool === 'select' ? '' : ' active'}`}
+          aria-label="繪圖工具" aria-haspopup="dialog" aria-expanded={picker} data-active-tool={parts.drawing.activeTool} onClick={() => setPicker(true)}>
+          <DrawingToolGlyph tool={parts.drawing.activeTool} /><span>繪圖</span>
+        </button>
+        {parts.selectedActions && <div className="mexc-selection">{parts.selectedActions}</div>}
+        {!compact && <div className="chart-status-quick-actions">
+          <IconButton label="放大圖表" onClick={parts.drawing.onZoomIn}><ZoomIn size={17} /></IconButton>
+          <IconButton label="縮小圖表" onClick={parts.drawing.onZoomOut}><ZoomOut size={17} /></IconButton>
+        </div>}
+        <div className="chart-toolbar-right">
+          <IconButton className="focus-toggle" active={isFocused} label={isFocused ? '離開全螢幕' : '全螢幕圖表'}
+            onClick={() => void (isFocused ? exit() : focus.enter())}>{isFocused ? <Minimize2 size={18} /> : <Expand size={18} />}</IconButton>
+        </div>
+      </div>
+      <div className="workspace" inert={picker}><div className="main-workspace"><div className="chart-workspace"><div className="chart-stage">
+        <div className="chart-overlay" role="group" aria-label={`${pair} 圖例`}>
+          {!compact && <div className="chart-heading"><b>{pair}</b><span>· 1D · MEXC {marketLabel}</span></div>}
+          {parts.ohlc}
+        </div>{parts.plot}
+      </div></div></div></div>
+      <div className="source-strip" inert={picker}>{parts.status}</div>
+      {picker && <DrawingToolPicker {...parts.drawing} mode={compact ? 'sheet' : 'desktop'} onClose={() => setPicker(false)} />}
+    </> : children}
+  </div>;
+}

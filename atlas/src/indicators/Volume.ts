@@ -1,7 +1,7 @@
 import type { Bar } from '../market-data/MarketDataProvider';
 
 export function volume(bars: readonly Bar[]): { time: number; value: number }[] {
-  return bars.map((bar) => ({ time: bar.time, value: bar.volume }));
+  return bars.filter(bar => !bar.volumeUnknown).map((bar) => ({ time: bar.time, value: bar.volume }));
 }
 
 export interface ColoredVolumeValue {
@@ -21,10 +21,10 @@ export function setVolumeColors(up: string, down: string) {
 }
 
 export function coloredVolume(bars: readonly Bar[]): ColoredVolumeValue[] {
-  return bars.map((bar) => ({
+  return bars.filter(bar => !bar.volumeUnknown).map((bar) => ({
     time: bar.time,
     value: bar.volume,
-    color: bar.close >= bar.open ? volumePalette.up : volumePalette.down,
+    color: bar.volumeSuspect ? '#d99b28' : bar.close >= bar.open ? volumePalette.up : volumePalette.down,
   }));
 }
 

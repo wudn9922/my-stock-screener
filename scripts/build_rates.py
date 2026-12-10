@@ -30,6 +30,7 @@ from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import jsonio  # noqa: E402
 import rates_analytics as ra  # noqa: E402
 from rates_config import ETFS  # noqa: E402
 from output_guard import OutputRejected, retain_count  # noqa: E402
@@ -75,7 +76,7 @@ USER_AGENT = (
 SOURCE_LABELS = {"csv": "FRED fredgraph.csv", "api": "FRED API"}
 
 NOTES = {
-    "rates": "殖利率來自 FRED（美國財政部 H.15 每日固定期限殖利率，約美東 15:30 取價）；有 FRED_API_KEY 時以 FRED API 優先、免金鑰 CSV 為備援（沒有金鑰就只用 CSV），"
+    "rates": "殖利率來自 FRED（美國聯準會 H.15 每日固定期限殖利率，約美東 15:30 取價）；有 FRED_API_KEY 時以 FRED API 優先、免金鑰 CSV 為備援（沒有金鑰就只用 CSV），"
              "都失敗沿用上次檔案的數值並列在 missing。10Y−3M 由殖利率相減，10Y−Fed 預設使用政策目標區間上限。",
     "spreads": "利差畫面以百分點表示。10Y−Fed 預設為 10 年殖利率減聯準會目標區間上限，"
                "可切換下限；並非有效聯邦基金利率。目標區間序列自 2008 年底才有。"
@@ -433,28 +434,12 @@ def check_history_retention(history, previous):
 
 
 def read_json(path):
-    try:
-        with open(path, encoding="utf-8") as file:
-            value = json.load(file)
-    except (OSError, ValueError):
-        return None
+    value = jsonio.read_json(path, None)
     return value if isinstance(value, dict) else None
 
 
 def write_atomic(path, value):
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-    body = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
-    tmp = path + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as file:
-            file.write(body)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-    return len(body.encode("utf-8"))
+    return jsonio.write_json_atomic(path, value, compact=True, newline=True, mode=0o666)
 
 
 def run(out_dir, http_get=None, api_key=None, today=None, now=None, sleep=time.sleep, etfs=None):
