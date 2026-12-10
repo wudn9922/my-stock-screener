@@ -546,9 +546,9 @@ export function FilterSheet(props: FilterSheetProps) {
   const peInvalid = peRangeOf(peLower, peUpper) === undefined;
   const perInvalid = peRiverRangeOf(perLower, perUpper) === undefined;
   // The last valid number stays in draft while typing, but must not stand in for an invalid edit.
-  const inputInvalid = volumeInvalid || amountInvalid || peInvalid || perInvalid
+  const invalidDraft = volumeInvalid || amountInvalid || peInvalid || perInvalid
     || Object.values(termEdits).some((group) => Object.values(group).some(({ invalid }) => invalid));
-  const count = useMemo(() => (open && !inputInvalid ? props.countFor(draft) : null), [open, inputInvalid, draft, props.countFor]);
+  const count = useMemo(() => (open && !invalidDraft ? props.countFor(draft) : null), [open, invalidDraft, draft, props.countFor]);
   if (!open) return null;
 
   const valuationDraftStatus = props.valuationStatusFor(draft);
@@ -800,7 +800,7 @@ export function FilterSheet(props: FilterSheetProps) {
           ] as const).map(([key, label, Icon, selected]) => <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)}><Icon size={16} />{label}{selected > 0 && <span>{selected}</span>}</button>)}
         </nav>
         {draftChips.length > 0 && <div className="fs-selection" aria-label="草稿條件">
-          <span>已選 {draftChips.length} 項<span className="fs-and">全部滿足</span></span>
+          <span>{invalidDraft ? '上一次有效條件：' : '已選 '}{draftChips.length} 項<span className="fs-and">全部滿足</span></span>
           <div>{draftChips.map((chip) => <button key={chip.id} type="button" title={chip.unavailable ?? chip.detail} aria-description={chip.unavailable ? undefined : chip.detail} aria-label={`移除${chip.label}`} onClick={() => {
             const next = removeDraftFilter(chip.id);
             if (chip.id === 'vol') setVolumeText('');
@@ -814,7 +814,7 @@ export function FilterSheet(props: FilterSheetProps) {
           <div hidden={category === 'fundamental'}>
           <Section title="快速組合" unavailable={presetBlocked}>
             <div className="fs-chips" role="group" aria-label="快速組合">
-              <button type="button" className="fs-chip" disabled={inputInvalid} onClick={() => { if (!inputInvalid) props.onPreset(ambushPreset(market)); }}>
+              <button type="button" className="fs-chip" disabled={invalidDraft} onClick={() => { if (!invalidDraft) props.onPreset(ambushPreset(market)); }}>
                 {AMBUSH_PRESET_LABEL}
               </button>
             </div>
@@ -1212,10 +1212,10 @@ export function FilterSheet(props: FilterSheetProps) {
           <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setTermEdits({}); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); setPerLower(''); setPerUpper(''); }}>
             重設
           </button>
-          <button type="button" className="primary-button fs-apply" disabled={inputInvalid || valuationDraftStatus !== null} onClick={() => {
-            if (!inputInvalid && valuationDraftStatus === null) props.onApply(draft);
+          <button type="button" className="primary-button fs-apply" disabled={invalidDraft || valuationDraftStatus !== null} onClick={() => {
+            if (!invalidDraft && !valuationDraftStatus) props.onApply(draft);
           }}>
-            {inputInvalid ? '套用（請修正輸入）' : valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
+            {invalidDraft ? '套用（請修正條件）' : valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
           </button>
         </footer>
       </div>

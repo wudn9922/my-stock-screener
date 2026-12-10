@@ -10,6 +10,10 @@ on:
       - 'scripts/kline_instruments.py'
       - 'scripts/archive_tpex_index.py'
       - 'scripts/official_tw_quotes.py'
+      - 'scripts/tw_archive_gap_recovery.py'
+      - 'scripts/tw_gap_receipts.py'
+      - 'tests/test_tw_archive_gap_recovery.py'
+      - 'scripts/tw_retained_official.py'
       - 'scripts/twii_volume.py'
       - 'scripts/repair_twii_volume.py'
       - 'scripts/check_data_freshness.py'
@@ -17,8 +21,13 @@ on:
       - 'tests/test_data_freshness.py'
       - 'scripts/refresh_archive_instruments.py'
       - 'config/kline-archive-instruments.json'
+      - 'scripts/us_revision_*.py'
+      - 'scripts/us_archive_staleness.py'
+      - 'scripts/archive_block_snapshot.py'
+      - 'tests/test_us_archive_staleness.py'
       - 'scripts/build_universe_full.py'
       - 'scripts/universe_cache.py'
+      - 'scripts/universe_eligibility_policy.py'
       - 'scripts/universe_sources.py'
       - 'scripts/kline_journal.py'
       - 'kline_integrity.py'
@@ -51,6 +60,8 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_setup_python_deps.py' -v
           python -m unittest discover -s tests -p 'test_kline_archive*.py' -v
+          python -m unittest discover -s tests -p 'test_tw_archive_gap_recovery.py' -v
+          python -m unittest discover -s tests -p 'test_us_archive_staleness.py' -v
           python -m unittest discover -s tests -p 'test_universe_full.py' -v
           python -m unittest discover -s tests -p 'test_alpaca_bars.py' -v
           python -m unittest discover -s tests -p 'test_twii_volume.py' -v

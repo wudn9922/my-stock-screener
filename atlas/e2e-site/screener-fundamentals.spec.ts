@@ -382,7 +382,7 @@ test('invalid US quarterly EPS share blocks the P/E and EPS preview and cannot a
   await share.fill('101');
   await expect(share).toHaveAttribute('aria-invalid', 'true');
   await expect(share).toHaveAccessibleDescription(/請輸入 1–100/);
-  await expect(apply).toHaveText('套用（請修正輸入）');
+  await expect(apply).toHaveText('套用（請修正條件）');
   await expect(apply).toBeDisabled();
   await share.press('Enter');
   await expect(sheet).toBeVisible();

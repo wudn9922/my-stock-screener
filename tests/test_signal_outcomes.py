@@ -382,6 +382,23 @@ class SignalOutcomesTests(unittest.TestCase):
             so.check_availability("US", "daily-scan-v1", pending[:10] + unknown * 5 + valid * 85)
         so.check_availability("US", "daily-scan-v1", pending[:10] + unknown * 4 + valid * 86)
 
+    def test_pending_exclusions_share_each_windows_inclusive_signal_date_cutoff(self):
+        dates = ["2026-06-04", "2026-09-03", "2026-09-04", "2026-11-03", "2026-11-04"]
+        results = []
+        for i, stamp in enumerate(dates):
+            results.extend([(stamp, so.PendingVerification(f"S{i}", frozenset({"archiveAdjustmentBlocked"}))),
+                            (stamp, {1: (i, 1.)}), (stamp, None)])
+        for months, expected in [(1, 1), (3, 3), (6, 5)]:
+            with self.subTest(months=months):
+                cutoff = so.months_before(so.day("2026-12-04"), months).isoformat()
+                summary = so.window_summary(results, cutoff)
+                self.assertEqual(summary["pendingVerification"], {
+                    "count": expected, "symbols": [f"S{i}" for i in range(5 - expected, 5)],
+                    "reasons": {"archiveAdjustmentBlocked": expected}})
+                self.assertEqual(summary["unavailable"], expected)
+                self.assertEqual(summary["samples"], expected)
+                self.assertEqual(summary["horizons"]["1"]["mean"], (9 - expected) / 2)
+
     def test_dated_rejections_and_live_adjustment_block_rejoin_after_recovery(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -414,7 +431,9 @@ class SignalOutcomesTests(unittest.TestCase):
             self.assertEqual(observed["pendingVerification"], {
                 "count": 2, "symbols": ["AES", "KMB"], "reasons": {
                     "archiveAdjustmentBlocked": 1, "nonpositive-or-nonfinite-price": 1, "alpaca:no-bar": 1}})
+            self.assertEqual(observed["windows"]["6"]["pendingVerification"], observed["pendingVerification"])
             window = observed["windows"]["1"]
+            self.assertEqual(window["pendingVerification"]["count"], 2)
             self.assertEqual((window["samples"], window["unavailable"], window["horizons"]["1"]["mature"]), (20, 0, 20))
 
             # A matching archive index may explicitly record a block too; age alone cannot.
@@ -441,6 +460,7 @@ class SignalOutcomesTests(unittest.TestCase):
             bars("AES", dates)
             recovered = build()
             self.assertEqual(recovered["pendingVerification"], {"count": 0, "symbols": [], "reasons": {}})
+            self.assertEqual(recovered["windows"]["1"]["pendingVerification"]["count"], 0)
             self.assertEqual(recovered["windows"]["1"]["horizons"]["1"]["mature"], 22)
 
     def test_taiwan_volume_is_average_not_daily_volume(self):

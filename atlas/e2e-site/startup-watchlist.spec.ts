@@ -40,15 +40,18 @@ test("welcome is visible before the app bundle and the normal launch opens watch
   await expect(page.locator(".site")).toHaveAttribute("data-page", "markets");
 });
 
-test("failed app script keeps the welcome page and gives a reason and retry", async ({
+test("failed console deep link keeps a route-neutral welcome and gives a reason and retry", async ({
   page,
 }) => {
   await page.clock.install();
   await page.route("**/assets/index-*.js", (route) => route.abort("failed"));
-  await page.goto("./", { waitUntil: "commit" });
+  await page.goto("./?page=console", { waitUntil: "commit" });
   await expect(
     page.getByRole("main", { name: "Atlas 歡迎頁面" }),
   ).toBeVisible();
+  const welcome = page.locator("#atlas-welcome");
+  await expect(welcome.getByText("股市報告與技術圖表", { exact: true })).toBeVisible();
+  await expect(welcome).not.toContainText("自選清單");
   await expect(page.locator("#atlas-boot-status")).toContainText(
     "應用程式檔案載入失敗",
   );
