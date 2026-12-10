@@ -53,7 +53,7 @@ def load_document(repo, commit, path):
     try:
         return json.loads(raw.decode("utf-8"))
     except ValueError as exc:
-        raise BuildError(f"{path}: not valid JSON ({exc})")
+        raise BuildError(f"{path}: not valid JSON ({exc})") from exc
 
 
 def is_us(key, document):

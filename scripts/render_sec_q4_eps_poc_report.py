@@ -295,9 +295,11 @@ def fiscal_mismatches():
     rows = []
     for ticker, years in FISCAL_MISMATCH_EVIDENCE.items():
         d = json.loads((FINANCIALS / f"{ticker}.json").read_text(encoding="utf-8"))
-        annual = {int(fy): end for fy, end in zip(d["annual"]["fy"], d["annual"]["end"])}
+        # Audit only complete fiscal labels in the stored annual snapshot.
+        annual = {int(fy): end for fy, end in zip(d["annual"]["fy"], d["annual"]["end"], strict=False)}
         q = d["quarterly"]
-        for idx, (fy, fq, local_end) in enumerate(zip(q["fy"], q["fq"], q["end"])):
+        # Audit only complete fiscal labels in the stored quarterly snapshot.
+        for _idx, (fy, fq, local_end) in enumerate(zip(q["fy"], q["fq"], q["end"], strict=False)):
             fy = int(fy)
             if int(fq) != 4:
                 continue

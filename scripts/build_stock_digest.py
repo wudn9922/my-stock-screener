@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
 
+from artifact_outcomes import read_digest_outcome, utc_timestamp
 from research_io import semantic
 from market_sessions import read_policy, verified_closures
 import os
@@ -21,6 +22,7 @@ STATE_PATH = Path('.cache/stock-digest-state.json')
 DIGEST_MAX_AGE_DAYS = 30
 ROOT = Path(__file__).resolve().parents[1]
 SYMBOL = re.compile(r"^(?:[0-9]{4,6}[A-Z]?\.(?:TW|TWO)|[A-Z][A-Z0-9.-]{0,19})$")
+INVALID_DOCUMENT = (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError)
 
 
 def read(path):
@@ -262,19 +264,79 @@ def publish_pair(outputs):
             temp.unlink(missing_ok=True)
 
 
-def run(report, today, dry_run=False, state_path=None):
+def validated_stamp(digest):
+    """Keep a prior artifact only if its public stock-digest shape is readable."""
+    if type(digest["version"]) is not int or digest["version"] != 1:
+        raise ValueError("Unsupported digest")
+    stamp = digest["generatedAt"]
+    if utc_timestamp(stamp) > datetime.now(timezone.utc):
+        raise ValueError("Invalid digest timestamp")
+    for symbol, rows in digest["stocks"].items():
+        if not SYMBOL.fullmatch(symbol) or not isinstance(rows, list):
+            raise ValueError("Invalid digest rows")
+        for row in rows:
+            kind = row["kind"]
+            if not day(row["date"]):
+                raise ValueError("Invalid digest date")
+            if kind == "sec-restatement":
+                valid = day(row["period"]) is not None
+            elif kind in ("gross-margin", "operating-margin"):
+                valid = (re.fullmatch(r"\d{4}Q[1-4]", row["period"])
+                         and number(row["before"]) is not None and number(row["after"]) is not None)
+            else:
+                valid = kind in ("foreign-reversal", "trust-reversal") and row["direction"] in ("buy", "sell")
+            if not valid:
+                raise ValueError("Invalid digest observation")
+    return stamp
+
+
+def recorded(status, stamp, reason=None):
+    return dict(version=1, status=status, checkedAt=datetime.now(timezone.utc).isoformat(),
+                artifactGeneratedAt=stamp, reason=reason)
+
+
+def failed(stamp, reason):
+    if stamp is not None:
+        print("::warning::Stock digest rebuild failed; last valid digest retained")
+        return recorded("kept", stamp, reason)
+    print("::warning::Stock digest rebuild refused; no verified prior digest")
+    return recorded("refused", None, reason)
+
+
+def optional_bytes(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def run_with_outcome(report, today, dry_run=False, state_path=None):
     output = report / "stock-digest.json"
     state_path = state_path or report.parent.parent / STATE_PATH
+    prior_stamp = None
     try:
-        previous = read(output) if output.exists() else {}
-        state = read(state_path) if state_path.exists() else {
+        old = optional_bytes(output)
+        previous = {}
+        if old is not None:
+            try:
+                candidate = json.loads(old)
+                prior_stamp = validated_stamp(candidate)
+                previous = candidate
+            except INVALID_DOCUMENT:
+                # Bad prior content is not a baseline and must not block an
+                # independent rebuild. Keep its bytes only to verify rollback.
+                print("::warning::Ignoring invalid prior stock digest; rebuilding from current inputs")
+        old_state = optional_bytes(state_path)
+        state = json.loads(old_state) if old_state is not None else {
             "version": 1, "latestQuarters": previous.get("latestQuarters", {}),
             "undatedRestatements": previous.get("undatedRestatements", {}),
         }
         result, new_state = build(report, today, previous, state)
-        if set(previous) == set(result) and semantic(previous) == semantic(result):
+        unchanged = set(previous) == set(result) and semantic(previous) == semantic(result)
+        if unchanged:
             result["generatedAt"] = previous["generatedAt"]
-        public_bytes, state_bytes = serialized(result), serialized(new_state)
+        stamp = validated_stamp(result)
+        public_bytes, state_bytes = old if unchanged else serialized(result), serialized(new_state)
         counts = Counter(kind for rows in result["stocks"].values() for kind in {r["kind"] for r in rows})
         for kind in ("sec-restatement", "gross-margin", "operating-margin", "foreign-reversal", "trust-reversal"):
             counts.setdefault(kind, 0)
@@ -282,12 +344,27 @@ def run(report, today, dry_run=False, state_path=None):
         print("Digest bytes:", json.dumps({"stock-digest.json": len(public_bytes), "stock-digest-state.json": len(state_bytes)}))
         if not state.get("latestQuarters"):
             print("First run: baseline quarter periods, no unproven new-quarter alerts.")
-        if not dry_run:
+    except (OSError, *INVALID_DOCUMENT):
+        return failed(prior_stamp, "invalid-input")
+    if not dry_run:
+        try:
             publish_pair([(output, public_bytes), (state_path, state_bytes)])
-        return True
-    except (OSError, ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError):
-        print("::warning::Stock digest unavailable; previous output retained")
-        return False
+        except OSError:
+            try:
+                restored = optional_bytes(output) == old and optional_bytes(state_path) == old_state
+            except OSError:
+                restored = False
+            if not restored:
+                # The publisher excludes both paths unless it sees a verified
+                # success receipt. The independent status can still publish.
+                print("::warning::Stock digest rollback unverified; refusing to publish either digest file")
+                return recorded("refused", None, "write-failed")
+            return failed(prior_stamp, "write-failed")
+    return recorded("unchanged" if public_bytes == old else "updated", stamp)
+
+
+def run(report, today, dry_run=False, state_path=None):
+    return run_with_outcome(report, today, dry_run, state_path)["status"] in ("updated", "unchanged")
 
 
 if __name__ == "__main__":
@@ -296,7 +373,20 @@ if __name__ == "__main__":
     parser.add_argument("--state-path", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--strict", action="store_true", help="Fail only offline verification on invalid input")
+    receipts = parser.add_mutually_exclusive_group()
+    receipts.add_argument("--outcome", type=Path, help="A local receipt, consumed by this run's data inventory")
+    receipts.add_argument("--can-publish", type=Path, help="Check a fresh receipt without building the digest")
     args = parser.parse_args()
-    ok = run(args.report_dir, datetime.now(ZoneInfo("Asia/Taipei")).date(), args.dry_run, args.state_path)
-    if args.strict and not ok:
+    if args.can_publish is not None:
+        outcome = read_digest_outcome(args.can_publish, datetime.now(timezone.utc))
+        raise SystemExit(0 if outcome and outcome["status"] in ("updated", "unchanged") else 1)
+    if args.outcome and args.dry_run:
+        parser.error("--outcome requires a real local build")
+    # Never re-use an earlier receipt even if a caller points at the same path.
+    if args.outcome:
+        args.outcome.unlink(missing_ok=True)
+    outcome = run_with_outcome(args.report_dir, datetime.now(ZoneInfo("Asia/Taipei")).date(), args.dry_run, args.state_path)
+    if args.outcome:
+        publish_pair([(args.outcome, serialized(outcome))])
+    if args.strict and outcome["status"] not in ("updated", "unchanged"):
         raise SystemExit(1)

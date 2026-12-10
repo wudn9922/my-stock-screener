@@ -1,6 +1,6 @@
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { formatDateTime } from '../format';
-import { periodSourceText, quarterStrip, type FinancialsView } from './financialsView';
+import { epsUnitText, periodSourceText, quarterStrip, type FinancialsView } from './financialsView';
 import { FinancialNote } from './FinancialNote';
 
 /**
@@ -36,10 +36,11 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
         <ul className="fin-quarter-cells">
           {strip.cells.map((cell) => {
             const missing = cell.value === '—';
-            const label = cell.unit && cell.unit !== '%' ? `${cell.label}·${cell.unit}` : cell.label;
+            const unit = cell.id === 'eps' && !missing && strip.index !== null ? epsUnitText(history, 'quarterly', strip.index) : cell.unit;
+            const label = unit && unit !== '%' ? `${cell.label}·${unit}` : cell.label;
             return (
               <li key={cell.id} className="fin-quarter-cell" title={notApplicable(cell) ? '毛利率不適用' : cell.reason ?? undefined}>
-                <span className="fin-quarter-label">{label}</span>
+                <span className="fin-quarter-label" title={label}>{label}</span>
                 <b className={`fin-quarter-value${missing ? ' null' : ''}`}>
                   {cell.value}
                   {!missing && cell.unit === '%' && <small>%</small>}
