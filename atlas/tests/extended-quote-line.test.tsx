@@ -17,16 +17,16 @@ const quote = regularQuote('AAPL', 100, now - 5400);
 const snapshot: ExtendedSnapshot = { version: 1, symbol: 'AAPL', checkedAt: '2026-11-04T22:30:00Z', source: 'Nasdaq', pre: { status: 'ok', price: 99, asOf: '2026-11-04T14:00:00Z' }, post: { status: 'ok', price: 102, asOf: '2026-11-04T21:45:00Z' } };
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 it('selects the latest valid session, prefers a newer batch quote, and does not change the regular quote', () => {
-  expect(selectExtendedQuote('AAPL', quote, snapshot, now, calendar)).toMatchObject({ mode: 'post', price: 102, changePercent: expect.closeTo(2, 10), source: 'Nasdaq' });
+  expect(selectExtendedQuote('AAPL', quote, snapshot, now, { calendar })).toMatchObject({ mode: 'post', price: 102, changePercent: expect.closeTo(2, 10), source: 'Nasdaq' });
   const live = { ...quote, extended: { post: { price: 105, asOf: now - 1800 } } };
-  expect(selectExtendedQuote('AAPL', live, snapshot, now, calendar)).toMatchObject({ price: 105, changePercent: expect.closeTo(5, 10), source: 'Yahoo 延遲行情' });
+  expect(selectExtendedQuote('AAPL', live, snapshot, now, { calendar })).toMatchObject({ price: 105, changePercent: expect.closeTo(5, 10), source: 'Yahoo 延遲行情' });
   expect(live.price).toBe(100);
-  expect(selectExtendedQuote('AAPL', { ...live, extended: { post: { price: 999, asOf: now + 3600 } } }, snapshot, now, calendar)?.price).toBe(102);
+  expect(selectExtendedQuote('AAPL', { ...live, extended: { post: { price: 999, asOf: now + 3600 } } }, snapshot, now, { calendar })?.price).toBe(102);
 });
 it('rejects mismatched symbols, invalid prices/dates, and omits an invalid comparison with a later regular trade', () => {
-  expect(selectExtendedQuote('NVDA', quote, snapshot, now, calendar)).toBeUndefined();
-  expect(selectExtendedQuote('AAPL', { ...quote, extended: { post: { price: NaN, asOf: now } } }, undefined, now, calendar)).toBeUndefined();
-  expect(selectExtendedQuote('AAPL', regularQuote('AAPL', 100, now), snapshot, now, calendar)?.changePercent).toBeUndefined();
+  expect(selectExtendedQuote('NVDA', quote, snapshot, now, { calendar })).toBeUndefined();
+  expect(selectExtendedQuote('AAPL', { ...quote, extended: { post: { price: NaN, asOf: now } } }, undefined, now, { calendar })).toBeUndefined();
+  expect(selectExtendedQuote('AAPL', regularQuote('AAPL', 100, now), snapshot, now, { calendar })?.changePercent).toBeUndefined();
   expect(selectExtendedQuote('AAPL', null, { ...snapshot, post: { status: 'unavailable', price: 999, asOf: snapshot.post.asOf } }, now)?.mode).toBe('pre');
 });
 it('renders no placeholder when there is no trade, and exposes a price directly when one exists', () => {
@@ -64,17 +64,17 @@ it('uses the verified NVDA NY-session close and never the previous day or a part
     regularQuote('NVDA', 138.81, unix('2026-12-04T22:00:00Z')),
     { ...regularQuote('NVDA', 138.81, unix('2026-12-04T21:00:00Z')), regularSessionPrint: undefined },
   ]) {
-    expect(selectExtendedQuote('NVDA', regular, recorded, at, calendar)).toMatchObject({ price: 133.6251, asOf: unix(trade) });
-    expect(selectExtendedQuote('NVDA', regular, recorded, at, calendar)?.changePercent).toBeUndefined();
+    expect(selectExtendedQuote('NVDA', regular, recorded, at, { calendar })).toMatchObject({ price: 133.6251, asOf: unix(trade) });
+    expect(selectExtendedQuote('NVDA', regular, recorded, at, { calendar })?.changePercent).toBeUndefined();
   }
   const verified = regularQuote('NVDA', 138.81, unix('2026-12-04T21:00:00Z'));
-  expect(selectExtendedQuote('NVDA', verified, recorded, at, calendar)?.changePercent).toBeCloseTo(-3.73525, 4);
+  expect(selectExtendedQuote('NVDA', verified, recorded, at, { calendar })?.changePercent).toBeCloseTo(-3.73525, 4);
   const staleHeader = regularQuote('NVDA', 150.57, unix('2026-12-03T21:00:00Z'));
-  expect(selectExtendedQuote('NVDA', staleHeader, recorded, at, calendar, [verified])?.changePercent).toBeCloseTo(-3.73525, 4);
+  expect(selectExtendedQuote('NVDA', staleHeader, recorded, at, { calendar, closeQuotes: [verified] })?.changePercent).toBeCloseTo(-3.73525, 4);
   expect(staleHeader.price).toBe(150.57);
-  expect(selectExtendedQuote('NVDA', staleHeader, recorded, at, calendar, [{ ...verified, symbol: 'TSLA' }])
+  expect(selectExtendedQuote('NVDA', staleHeader, recorded, at, { calendar, closeQuotes: [{ ...verified, symbol: 'TSLA' }] })
     ?.changePercent).toBeUndefined();
-  expect(selectExtendedQuote('NVDA', verified, recorded, at, safety)?.changePercent).toBeUndefined();
+  expect(selectExtendedQuote('NVDA', verified, recorded, at, { calendar: safety })?.changePercent).toBeUndefined();
 });
 
 it.each([
@@ -87,9 +87,9 @@ it.each([
 ])('premarket $pre uses previous completed regular session $close only', ({ pre, close, wrong }) => {
   const inline = { pre: { price: 138, asOf: unix(pre) } };
   const match = { ...regularQuote('NVDA', 138.81, unix(close)), extended: inline };
-  expect(selectExtendedQuote('NVDA', match, undefined, unix(pre), calendar)?.changePercent).toBeCloseTo((138 / 138.81 - 1) * 100);
+  expect(selectExtendedQuote('NVDA', match, undefined, unix(pre), { calendar })?.changePercent).toBeCloseTo((138 / 138.81 - 1) * 100);
   const mismatch = { ...regularQuote('NVDA', 150, unix(wrong)), extended: inline };
-  expect(selectExtendedQuote('NVDA', mismatch, undefined, unix(pre), calendar)?.changePercent).toBeUndefined();
+  expect(selectExtendedQuote('NVDA', mismatch, undefined, unix(pre), { calendar })?.changePercent).toBeUndefined();
 });
 
 it('only attaches regular-print provenance when actual Yahoo metadata agrees with the daily row', () => {
@@ -117,12 +117,12 @@ it('hides an extended trade superseded by a later regular session (ANT 11/25 pos
   const regular: Quote = { symbol: 'ANT', price: 90, change: 1, changePercent: 1, asOf: Date.parse('2026-12-10T14:30:00Z') / 1000 };
   const stale: ExtendedSnapshot = { version: 1, symbol: 'ANT', checkedAt: '2026-11-26T01:41:00Z', source: 'Nasdaq',
     pre: { status: 'unavailable' }, post: { status: 'stale', price: 84.27, asOf: '2026-11-26T00:59:58Z' } };
-  expect(selectExtendedQuote('ANT', regular, stale, at, calendar)).toBeUndefined();
+  expect(selectExtendedQuote('ANT', regular, stale, at, { calendar })).toBeUndefined();
   expect(extendedSuperseded({ price: 84.27, asOf: Date.parse('2026-11-26T00:59:58Z') / 1000 }, regular, 'ANT')).toBe(true);
   // Without a regular quote there is nothing to compare; the snapshot price stays visible.
-  expect(selectExtendedQuote('ANT', null, stale, at, calendar)?.price).toBe(84.27);
+  expect(selectExtendedQuote('ANT', null, stale, at, { calendar })?.price).toBe(84.27);
   // Today's post-market trade after today's regular bar remains.
-  expect(selectExtendedQuote('ANT', regular, { ...stale, post: { status: 'ok', price: 91, asOf: '2026-12-10T21:30:00Z' } }, at, calendar)?.price).toBe(91);
+  expect(selectExtendedQuote('ANT', regular, { ...stale, post: { status: 'ok', price: 91, asOf: '2026-12-10T21:30:00Z' } }, at, { calendar })?.price).toBe(91);
 });
 it('broadcasts a forced snapshot refresh only to views of the same symbol', () => {
   vi.stubGlobal('window', new EventTarget());

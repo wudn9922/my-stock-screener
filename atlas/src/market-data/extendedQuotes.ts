@@ -109,14 +109,30 @@ function regularClosePercent(symbol: string, quotes: readonly (Quote | null | un
   return finalPrint ? (value.price / finalPrint.price - 1) * 100 : undefined;
 }
 
-/** Reject invalid/future observations before choosing the freshest source, then freshest session. */
+/** Live Yahoo extended trades of one symbol (liveExtendedQuotes.ts), keyed by session. */
+export type LiveExtendedPrices = { symbol: string } & Partial<Record<'pre' | 'post', ExtendedPrice>>;
+const validExtended = (value: ExtendedPrice | undefined, now: number): value is ExtendedPrice =>
+  !!value && Number.isFinite(value.price) && value.price > 0 && Number.isFinite(value.asOf) && value.asOf > 0 && value.asOf <= now + 300;
+/** The newer valid Yahoo observation of a session: the live 1-minute poll or the chart quote's meta. */
+export function inlineExtended(symbol: string, mode: 'pre' | 'post', quote: Quote | null | undefined, live?: LiveExtendedPrices | null, now = Date.now() / 1000): ExtendedPrice | undefined {
+  const candidates = [live?.symbol === symbol ? live[mode] : undefined, quote?.symbol === symbol ? quote.extended?.[mode] : undefined]
+    .filter((value): value is ExtendedPrice => validExtended(value, now));
+  return candidates.sort((a, b) => b.asOf - a.asOf)[0];
+}
+/**
+ * Reject invalid/future observations before choosing the freshest source, then freshest session.
+ * `live` (the open chart's once-a-minute Yahoo poll) competes with the chart quote and the snapshot
+ * by trade time; without it, or when it failed, the snapshot still applies with the same stale rule.
+ * `closeQuotes` are extra quotes that may carry the matched New York regular close for the percent.
+ */
 export function selectExtendedQuote(symbol: string, quote: Quote | null | undefined, snapshot?: ExtendedSnapshot,
-  now = Date.now() / 1000, calendar: SessionCalendar = marketCalendar,
-  closeQuotes: readonly (Quote | null | undefined)[] = []): SelectedExtendedPrice | undefined {
-  const valid = (value: ExtendedPrice | undefined): value is ExtendedPrice => !!value && Number.isFinite(value.price) && value.price > 0 && Number.isFinite(value.asOf) && value.asOf > 0 && value.asOf <= now + 300;
+  now = Date.now() / 1000, { calendar = marketCalendar, closeQuotes = [], live }: {
+    calendar?: SessionCalendar; closeQuotes?: readonly (Quote | null | undefined)[]; live?: LiveExtendedPrices | null;
+  } = {}): SelectedExtendedPrice | undefined {
+  const valid = (value: ExtendedPrice | undefined): value is ExtendedPrice => validExtended(value, now);
   const values: SelectedExtendedPrice[] = [];
   for (const mode of ['pre', 'post'] as const) {
-    const inline = quote?.symbol === symbol ? quote.extended?.[mode] : undefined;
+    const inline = inlineExtended(symbol, mode, quote, live, now);
     const slot = snapshot?.symbol === symbol ? snapshot[mode] : undefined;
     const recorded = slot?.status !== 'unavailable' && slot?.price && slot.asOf ? { price: slot.price, asOf: Date.parse(slot.asOf) / 1000, source: snapshot?.source } : undefined;
     const value = valid(inline) && (!valid(recorded) || inline.asOf >= recorded.asOf) ? { ...inline, source: 'Yahoo 延遲行情' } : valid(recorded) ? recorded : undefined;
