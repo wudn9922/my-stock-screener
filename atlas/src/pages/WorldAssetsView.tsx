@@ -6,7 +6,7 @@ import {
   fetchResearch, worldAssetsSchema, type WorldAssets,
   type WorldAsset,
 } from "../report/research";
-import type { Bar } from "../market-data/MarketDataProvider";
+import type { Bar, Timeframe } from "../market-data/MarketDataProvider";
 import { DrawableCandleChart } from "../ui/DrawableCandleChart";
 import { useNearViewport } from "../ui/MiniChart";
 import { Provenance, Status } from "../ui/research/Common";
@@ -40,6 +40,7 @@ function useWorldCandles(symbol: string, snapshot: WorldAsset | undefined, enabl
 }
 
 function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: WorldAsset; id: string; retainedBars?: Bar[] } & Pick<PageProps, 'openChart'>) {
+  const [timeframe, setTimeframe] = useState<Timeframe>('1D');
   const definition = WORLD_ASSETS.find(item => item.id === id)!;
   const { ref, near } = useNearViewport<HTMLElement>("300px");
   const { loaded, error } = useWorldCandles(definition.symbol, snapshot, near && !retainedBars && !!snapshot.candlePath);
@@ -49,7 +50,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
   return (
     <article ref={ref} className="card world-candle-card">
       <h3>{asset.name ?? id}</h3>
-      <button type="button" className="ghost-button" onClick={() => openChart({ symbol: definition.symbol, name: asset.name, tf: '1D' })}>開啟完整圖表 · 均線／畫線</button>
+      <button type="button" className="ghost-button" onClick={() => openChart({ symbol: definition.symbol, name: asset.name, tf: timeframe })}>開啟完整圖表 · 均線／畫線</button>
       <p className="source-note">
         {asset.instrumentType === "futures"
           ? `期貨 · ${asset.contract ?? asset.providerSymbol ?? ""}（來源合約標籤）`
@@ -68,6 +69,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
           precision={asset.pricePrecision ?? (asset.baseCurrency ? 4 : 2)}
           calendar={asset.instrumentType === 'crypto-spot' ? 'continuous-utc' : 'regular'}
           showIndicators
+          onTimeframeChange={setTimeframe}
           loading={!retainedBars && !loaded && !error && !!asset.candlePath}
           error={
             (verified ? undefined : error) ??
