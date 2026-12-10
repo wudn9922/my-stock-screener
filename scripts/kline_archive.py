@@ -7,6 +7,7 @@ Ordinary imports retain all existing dates and unlisted symbols. The explicit TW
 """
 import argparse
 import csv
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
@@ -30,6 +31,8 @@ import kline_integrity as ki
 import universe_cache as uc
 import market_sessions as sessions
 import tw_archive_segment_limits as segment_limits
+
+from scripts import us_revision_evidence as us_revision
 
 BRANCH = "kline-archive"
 OFFICIAL_TWII_VOLUME_REASON = "kline-archive/official-twii-volume"
@@ -903,10 +906,23 @@ def stage_cache(cache, archive, output, now=None, previous=None):
     cache, output = Path(cache), Path(output)
     plan = {"version": 1, "mode": "daily", "symbols": [], "skipped": []}
     staged, observations, positive = [], {}, {}
+    applied = [e for e in ki.read_log(Path(archive)/LOG)["events"] if e.get("reason") == us_revision.REASON]
+    applied_ids = {e["proofSha256"]: e["symbol"] for e in applied}
+    revisions, revision_locked = {}, {p.stem for p in (cache/us_revision.PROOF_DIR).glob("*.json")}
     policy = sessions.read_policy(cache / sessions.POLICY_FILE)
     references = {market:sessions.archive_primary(archive,market,now) for market in ('tw','us')}
     instrument_kinds = json_read(Path(archive)/INSTRUMENTS_STATE,{}).get('symbols',{})
     instrument_kinds = {**instrument_kinds,**json_read(cache/'scope.json',{}).get('symbols',{})}
+    def observe(symbol, rows):
+        market = market_of(symbol)
+        for bar in rows:
+            # Count the entire stock cohort, including already archived rows;
+            # a changed-only denominator cannot identify legacy closures.
+            if not archive_index_symbol(symbol) and instrument_kinds.get(symbol,{}).get('kind') != 'etf':
+                observations.setdefault((market, bar[0]), []).append(bar[1] == bar[2] == bar[3] == bar[4] and bar[5] == '0')
+                key = (market, bar[0])
+                positive[key] = positive.get(key,0) + int(bool(bar[5]) and Decimal(bar[5]) > 0)
+
     entries = uc.load_state(str(cache))["symbols"]
     for symbol, entry in sorted(entries.items()):
         try:
@@ -914,8 +930,17 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         except ValueError as exc:
             plan["skipped"].append({"symbol": symbol, "reason": str(exc)})
             continue
+        has_file = symbol in revision_locked
+        claim_id = entry.get(us_revision.STATE_KEY)
+        acknowledged = False
+        if has_file or claim_id or entry.get(us_revision.MARK):
+            revision_locked.add(symbol)
+            acknowledged = us_revision.acknowledged(cache, symbol, claim_id, has_file, applied_ids)
         if entry.get("archiveAdjustmentBlocked"):
             plan["skipped"].append({"symbol": symbol, "reason": "Pending verified daily adjustment source"})
+            continue
+        if symbol in revision_locked and not acknowledged and (not claim_id or claim_id in applied_ids):
+            plan["skipped"].append({"symbol":symbol, "reason":"Pending US source revision proof/state reconciliation"})
             continue
         if not uc.is_complete(entry):
             continue
@@ -926,6 +951,23 @@ def stage_cache(cache, archive, output, now=None, previous=None):
             rows = read_rows(path)
             if not rows or rows[-1][0] != entry["last"]:
                 raise ValueError("Cache CSV/state checkpoint disagree")
+            if claim_id and not acknowledged:
+                proof = json_read(us_revision.proof_path(cache,symbol), None)
+                if not proof or us_revision.object_id(proof) != claim_id or proof.get("symbol") != symbol:
+                    raise ValueError("Missing or changed US source revision proof")
+                stamp = datetime.fromisoformat(proof["fetchedAt"])
+                if stamp.tzinfo is None or stamp > now:
+                    raise ValueError("Future US revision proof")
+                verified, tail = us_revision.checked_candidate(symbol, symbol_rows(archive,symbol), proof["packet"], stamp)
+                if verified != proof or not tail:
+                    raise ValueError("Archive changed since US source revision preview")
+                seen = {r[0]: r for r in rows}
+                if any(seen.get(r[0]) != r for r in tail if r[0] >= rows[0][0]) or rows[-1] != tail[-1]:
+                    raise ValueError("Cache no longer matches proven revision tail")
+                observe(symbol, rows)
+                revisions[symbol] = proof
+                staged.append((symbol, tail, None, {}))
+                continue
             receipt_path = cache / "archive-adjustments" / (symbol + ".json")
             receipt = json_read(receipt_path, None)
             if receipt and not pending_adjustment(archive, cache, symbol):
@@ -942,14 +984,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
                 raise ValueError("Cache includes an unfinished session")
             existing = symbol_rows(archive, symbol, {r[0][:4] for r in rows})
             known = {r[0]: r for r in existing}
-            market = market_of(symbol)
-            for bar in rows:
-                # Count the entire stock cohort, including already archived rows;
-                # a changed-only denominator cannot identify legacy closures.
-                if not archive_index_symbol(symbol) and instrument_kinds.get(symbol,{}).get('kind') != 'etf':
-                    observations.setdefault((market, bar[0]), []).append(bar[1] == bar[2] == bar[3] == bar[4] and bar[5] == '0')
-                    key = (market, bar[0])
-                    positive[key] = positive.get(key,0) + int(bool(bar[5]) and Decimal(bar[5]) > 0)
+            observe(symbol, rows)
             # Changed overlaps are retained so the publisher can report conflicts.
             rows = rows if receipt else [r for r in rows if known.get(r[0]) != r]
             if rows:
@@ -977,12 +1012,19 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         # it may neither insert a new one nor remove/repair permanent history.
         rows = [old[r[0]] if (market,r[0]) in closed and r[0] in old else r
                 for r in rows if (market,r[0]) not in closed or receipt and r[0] in old]
-        if not rows:
+        revision = revisions.get(symbol)
+        if not rows and not revision:
             continue
+        if revision:
+            if us_revision.policy._hash(rows) != revision["receipt"]["tailSha256"]:
+                plan["skipped"].append({"symbol":symbol,"reason":"Closed-session filter changed revision tail"})
+                continue
+            json_write(us_revision.proof_path(output,symbol), revision)
         relative = f"{market}/{symbol}.csv"
         content = csv_text(rows)
         atomic(output / relative, content)
-        plan["symbols"].append({"symbol": symbol, "file": relative, "sha256": digest(content.encode()), "correction": receipt})
+        plan["symbols"].append({"symbol": symbol, "file": relative, "sha256": digest(content.encode()), "correction": receipt,
+                                **({"revisionProofId":us_revision.object_id(revision)} if revision else {})})
     if previous and (Path(previous) / "operations.json").exists():
         if (output / "baseline").exists():
             raise ValueError("Baseline transport destination must be fresh")
@@ -995,7 +1037,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         def superseded(item):
             proof = item.get("correction")
             entry = entries.get(item["symbol"], {})
-            if entry.get("archiveAdjustmentBlocked"):
+            if entry.get("archiveAdjustmentBlocked") or item["symbol"] in revision_locked:
                 return True
             if not proof:
                 return False
@@ -1003,9 +1045,17 @@ def stage_cache(cache, archive, output, now=None, previous=None):
                 current = json_read(cache / "archive-adjustments" / (item["symbol"] + ".json"), {})
                 return current.get("id") != proof.get("id")
             return False
-        baseline["symbols"] = [item for item in baseline["symbols"] if not superseded(item)]
+        retained = []
+        for item in baseline["symbols"]:
+            if not superseded(item):
+                retained.append(item)
+            elif item.get("revisionProofId"):
+                # Its superseded proof must not remain in the baseline's bound inventory.
+                us_revision.proof_path(baseline_path.parent, item["symbol"]).unlink()
+        baseline["symbols"] = retained
         json_write(baseline_path, baseline)
         plan["baseline"] = True
+    plan["skippedByReason"] = dict(sorted(Counter(item["reason"] for item in plan["skipped"]).items()))
     json_write(output / "operations.json", plan)
     return plan
 
@@ -1050,6 +1100,15 @@ def _apply_operations(archive, payload, now, audit):
             raise ValueError('Invalid instrument metadata')
         if symbol == SHANGHAI_INDEX and any(metadata[key] != INDEX_METADATA[symbol][key] for key in ('name', 'currency', 'timezone')):
             raise ValueError('Invalid Shanghai index venue metadata')
+    claims = [item["symbol"] for item in plan["symbols"] if item.get("revisionProofId")]
+    proof_dir = payload / us_revision.PROOF_DIR
+    files = list(proof_dir.iterdir()) if proof_dir.exists() else []
+    claim_symbols = set(claims)
+    if (len(claims) != len(claim_symbols) or
+            sum(item["symbol"] in claim_symbols for item in plan["symbols"]) != len(claims) or
+            proof_dir.is_symlink() or any(p.is_symlink() or not p.is_file() for p in files)
+            or sorted(p.name for p in files) != sorted(s + ".json" for s in claims)):
+        raise ValueError("US revision proof/transport inventory mismatch")
     prepared = []
     now = now or datetime.now(timezone.utc)
     started = time.perf_counter()
@@ -1099,7 +1158,34 @@ def _apply_operations(archive, payload, now, audit):
         body = path.read_bytes()
         if path.is_symlink() or digest(body) != item["sha256"]:
             raise ValueError("Transport CSV changed during apply")
-        if daily and audit.applied_daily.get(item["symbol"]) == item["sha256"]:
+        if item.get("revisionProofId"):
+            # This path never invokes correction mode or writes a historical row.
+            if not daily:
+                raise ValueError("Revision proof valid only for ordinary daily append")
+            symbol = item["symbol"]
+            proof = json_read(us_revision.proof_path(payload,symbol), None)
+            if not proof or proof.get("symbol") != symbol or us_revision.object_id(proof) != item["revisionProofId"]:
+                raise ValueError("US revision proof digest or identity mismatch")
+            stamp = datetime.fromisoformat(proof["fetchedAt"])
+            if stamp.tzinfo is None or stamp > now:
+                raise ValueError("Future US revision proof")
+            event = us_revision.make_record(proof)
+            known = next((e for e in ki.read_log(archive/LOG)["events"] if e["id"] == event["id"]),None)
+            if known is not None:
+                if known != event:
+                    raise ValueError("Existing revision receipt changed")
+                skipped += 1
+                continue
+            prior = symbol_rows(archive,symbol)
+            verified, tail = us_revision.checked_candidate(symbol,prior,proof["packet"],stamp)
+            if (verified != proof or _read_rows(io.StringIO(body.decode()),path,strict=True) != tail):
+                raise ValueError("US revision proof does not authorize this prefix and tail")
+            result = put_symbol(archive,symbol,tail,"daily",_audit=audit,_conflicts=audit.conflicts)
+            if result != {"added":len(tail),"corrected":0,"conflicts":0,"blocked":False}:
+                raise ValueError("US revision did not append the exact authorized tail")
+            audit.events.append(event)
+            totals["added"] += len(tail)
+        elif daily and audit.applied_daily.get(item["symbol"]) == item["sha256"]:
             skipped += 1
         else:
             # Recheck bytes after baseline application, before trusting the
@@ -1385,6 +1471,8 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
     if len({e["id"] for e in log["events"]}) != len(log["events"]):
         raise ValueError("Duplicate correction event identifiers")
     for record in log["events"]:
+        if record.get("reason") == us_revision.REASON:
+            us_revision.verify_record(record)
         if str(record.get("reason", "")).startswith("kline-archive/adjustment-year:"):
             validate_adjustment_audit(record)
         if record.get("reason") == OFFICIAL_TWII_VOLUME_REASON:
@@ -1458,6 +1546,8 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
             if old_tree.get(name) != metadata["blob"]:
                 changed.setdefault(name.split("/")[1], []).append(name)
         for e in audit:
+            if e.get("reason") == us_revision.REASON:
+                us_revision.verify_new_record(root,base,e)
             if e.get("reason") == SCALE_REPAIR_REASON:
                 name = e["new"]["path"]
                 if e["status"] != "corrected" or name not in changed.get(e["symbol"], []) or name not in old_tree:
@@ -1648,7 +1738,7 @@ def main():
         initialize(args.archive_dir)
     elif args.operation == "stage":
         plan = stage_cache(args.cache_dir, args.archive_dir, args.payload_dir, previous=args.previous_payload)
-        print(json.dumps({"staged": len(plan["symbols"]), "skipped": plan["skipped"]}))
+        print(json.dumps({"staged": len(plan["symbols"]), "skippedByReason": plan["skippedByReason"], "skipped": plan["skipped"]}))
     elif args.operation == "apply":
         print(json.dumps(apply_operations(args.archive_dir, args.payload_dir, args.main_log)))
     elif args.operation == "bootstrap":

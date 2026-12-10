@@ -231,7 +231,7 @@ it('rejects persisted cache bars with inconsistent OHLC or nonascending times', 
     });
     const transaction = database.transaction('entries', 'readwrite');
     const store = transaction.objectStore('entries');
-    const key = JSON.stringify(['corrupt-bars', 'AAPL', 'bars', '5m', null, null]);
+    const key = JSON.stringify(['corrupt-bars', 'AAPL', 'bars', '5m', null, null, 'us-volume-bound-v1']);
     const record = await new Promise<{ key: string; value: BarResult }>((resolve, reject) => {
       const request = store.get(key);
       request.onsuccess = () => resolve(request.result);

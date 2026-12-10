@@ -110,8 +110,11 @@ for (const market of ['TW', 'US'] as const) {
     await expect(sheet.getByRole('button', { name: '套用（3 檔）' })).toBeEnabled();
     await upper.fill('5');
     await expect(pe.getByRole('alert')).toContainText('下限不可大於上限');
-    await expect(sheet.getByRole('button', { name: /^套用/ })).toBeDisabled();
+    await expect(sheet.getByRole('button', { name: '套用（請修正條件）', exact: true })).toBeDisabled();
+    await expect(sheet.getByRole('button', { name: /套用.*檔/ })).toHaveCount(0);
+    await expect(sheet.locator('.fs-selection')).toContainText('上一次有效條件');
     await upper.fill('20');
+    await expect(sheet.locator('.fs-selection')).not.toContainText('上一次有效條件');
     const original = page.viewportSize()!;
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });

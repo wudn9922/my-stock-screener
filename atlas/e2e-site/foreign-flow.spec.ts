@@ -1,8 +1,11 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
-import { mockMarketLogin } from './account-fixture';
+import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
+import { settleLayout } from './layout';
+import { closePanel, openPanel } from '../e2e/site-helpers';
+import { clickDrawingUtility } from '../e2e/drawing-picker-helper';
 
 test.use({ screenshot: 'off' });
 
@@ -13,6 +16,14 @@ async function switchStock(page: Page, symbol: string) {
   await expect(page.locator('.search-results [role="option"]').first()).toBeVisible();
   await input.press('Enter');
   await expect(page.getByTestId('active-symbol')).toHaveText(symbol);
+}
+
+async function openForeignDetails(flow: ReturnType<Page['getByRole']>) {
+  const disclosure = flow.locator('.foreign-flow-disclosure');
+  if (await disclosure.isVisible() && await disclosure.getAttribute('aria-expanded') === 'false') {
+    await disclosure.click();
+    await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  }
 }
 
 test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and market isolation', async ({ page, isMobile }) => {
@@ -80,11 +91,27 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(flow).toContainText('75 日');
   const readout = flow.locator('.foreign-flow-value');
+  if (isMobile && await page.locator('.site-tabbar').isVisible()) {
+    // The legend must not sit between the plot and the docked timeframe toolbar.
+    await expect.poll(() => page.evaluate(() => Math.abs(
+      document.querySelector('.chart-host')!.getBoundingClientRect().bottom -
+      document.querySelector('.chart-toolbar')!.getBoundingClientRect().top,
+    ))).toBeLessThanOrEqual(2);
+  }
+  if (test.info().project.name === 'mobile-chromium') {
+    await test.info().attach('390px 外資日線副圖', { body: await page.screenshot(), contentType: 'image/png' });
+  }
+  await openForeignDetails(flow);
   await expect(readout).toHaveText('2026-10-08 · 無資料');
   const plot = page.getByTestId('chart');
   await plot.scrollIntoViewIfNeeded();
-  const box = (await plot.boundingBox())!;
-  const y = box.y + box.height * .85;
+  // Use the actual foreign pane, not a fraction of the entire chart: on a short phone
+  // the shared time axis occupies a larger fraction and .85 can land on its date labels.
+  const foreignCanvas = plot.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(1)
+    .locator('td:nth-child(2) canvas').last();
+  await expect(foreignCanvas).toBeVisible();
+  const box = (await foreignCanvas.boundingBox())!;
+  const y = box.y + box.height / 2;
   const seen = new Set<string>();
   for (let x = box.x + box.width * .25; seen.size < 4 && x < box.x + box.width * .9; x += 3) {
     if (isMobile) await page.touchscreen.tap(x, y);
@@ -116,6 +143,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
   await expect(flow).toContainText('僅提供日線');
   await switchStock(page, '2330.TW');
+  await openForeignDetails(flow);
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
   await switchStock(page, 'NVDA');
   await expect(flow).toHaveCount(0);
@@ -175,10 +203,431 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   await pending.get(second)!();
   const readout = flow.locator('.foreign-flow-value');
   await expect(flow).toContainText('2026-10-20 至 2026-10-22 · 2 日');
+  await openForeignDetails(flow);
   await expect(readout).toContainText('無資料');
   if (!isMobile) {
     const date = (await readout.innerText()).split(' · ')[0];
     const bar = dailyBars(second).find(bar => new Date((bar.time + shift) * 1000).toISOString().slice(0, 10) === date)!;
     await expect(header).toContainText(`O ${bar.open.toFixed(2)}`);
   }
+});
+
+test('[foreign-flow] indicator can be hidden per stock and the latest holding reports its own date', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = researchFixtureBody('institutions/TWO.json');
+  const symbol = '1240.TWO';
+  const [offset, length] = index.storage.markets.TWO.records[symbol];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body: shard.subarray(offset, offset + length),
+  }));
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1, sources: { tpex: { status: 'stale' } }, stocks: {
+      [symbol]: { foreign: { pct: 0, asOf: '2026-10-06' } },
+    },
+  } }));
+  let listedFlowReads = 0;
+  await page.route('**/research/institutions/TW.json', route => { listedFlowReads++; return route.abort(); });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect(flow).toContainText('0.00%（2026-10-06，較舊快照）');
+  const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
+  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+  await expect(control).toBeChecked();
+  await control.uncheck();
+  await expect(flow).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect(flow).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 844 });
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openForeignDetails(flow);
+  await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
+  await expect(flow.getByRole('link', { name: '查官方外資持股' })).toBeVisible();
+  await expect(flow).not.toContainText('0.00%');
+  const listedGeometry = async () => {
+    await settleLayout(page);
+    return page.evaluate(() => {
+      const ohlc = document.querySelector('[data-testid="ohlc-header"]')!.getBoundingClientRect();
+      const host = document.querySelector('.chart-host')!.getBoundingClientRect();
+      const candle = document.querySelector('.chart-host .tv-lightweight-charts tr td:nth-child(2) canvas')!.getBoundingClientRect();
+      const toolbar = document.querySelector('.chart-toolbar')!.getBoundingClientRect();
+      const legend = [...document.querySelectorAll('.foreign-flow')].find(el => el.getBoundingClientRect().height > 0);
+      return {
+        candleOffset: candle.top - ohlc.top, candleHeight: candle.height,
+        toolbarGap: toolbar.top - host.bottom, sourceAfterToolbar: !!legend && legend.getBoundingClientRect().top >= toolbar.bottom - 1,
+      };
+    });
+  };
+  const listed = await listedGeometry();
+  expect(listed.sourceAfterToolbar).toBe(true);
+  expect(Math.abs(listed.toolbarGap)).toBeLessThanOrEqual(2);
+  await openPanel(page, 'indicators');
+  await control.uncheck();
+  await closePanel(page);
+  await expect(flow).toHaveCount(0);
+  const noListed = await listedGeometry();
+  expect(Math.abs(listed.candleOffset - noListed.candleOffset)).toBeLessThanOrEqual(1);
+  expect(Math.abs(listed.candleHeight - noListed.candleHeight)).toBeLessThanOrEqual(1);
+  expect(listedFlowReads).toBe(0);
+});
+
+test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through loading, error, hover and latest', async ({ page, isMobile }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const symbol = '1240.TWO';
+  const bars = dailyBars(symbol).slice(-100);
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const spec = index.storage.markets.TWO;
+  const record = JSON.parse(researchFixtureBody('institutions/TWO.json').toString())[0];
+  const field = (row: unknown[], name: string) => spec.shapes[String(row[0])].indexOf(name) + 1;
+  const rowsAt = field(record, 'rows');
+  const example = record[rowsAt][1];
+  const day = (time: number) => new Date(time * 1000).toISOString().slice(0, 10);
+  // Preserve the real OTC record envelope. Simulate a recorded zero and explicitly
+  // absent days separately so a false zero cannot satisfy the unreadable-data case.
+  record[rowsAt] = [null, ...bars.slice(0, -1).map((bar, i) => {
+    const row = structuredClone(example);
+    row[field(row, 'date')] = day(bar.time);
+    const shares = [123456789, -98765432, 0][i % 3]!;
+    const flow = row[field(row, 'foreignExDealer')];
+    flow[field(flow, 'buy')] = 100000000 + shares;
+    flow[field(flow, 'sell')] = 100000000;
+    flow[field(flow, 'net')] = shares;
+    return row;
+  })];
+  const body = JSON.stringify(record);
+  spec.records[symbol] = [2, Buffer.byteLength(body), 0];
+  let indexReads = 0;
+  let failFirst!: () => void;
+  await page.route('**/research/institutions.json', route => {
+    if (indexReads++ > 0) return route.fulfill({ json: index });
+    return new Promise<void>((resolve, reject) => {
+      failFirst = () => { void route.abort('internetdisconnected').then(resolve, reject); };
+    });
+  });
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body,
+  }));
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1, sources: { tpex: { status: 'stale' } }, stocks: {
+      [symbol]: { foreign: { pct: 0, asOf: '2026-10-06' } },
+    },
+  } }));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect.poll(() => !!failFirst).toBe(true);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  const disclosure = flow.getByRole('button', { name: /外資明細/ });
+  const details = flow.locator('.foreign-flow-details');
+  const plot = page.getByTestId('chart');
+  const readout = details.locator('.foreign-flow-value');
+  const widths = [320, 375, 390] as const;
+  const starting = new Map<number, { flowHeight: number; plotTop: number }>();
+  async function collapsed() {
+    await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    await expect(details).toBeHidden();
+    await expect(disclosure).toBeVisible();
+    await settleLayout(page);
+    return disclosure.evaluate(button => {
+      const wrapper = button.closest('.foreign-flow')!;
+      const box = wrapper.getBoundingClientRect();
+      const buttonBox = button.getBoundingClientRect();
+      const chart = document.querySelector('[data-testid="chart"]')!.getBoundingClientRect();
+      const ohlc = document.querySelector('[data-testid="ohlc-header"]')!.getBoundingClientRect();
+      const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+      const textRows: DOMRect[] = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent?.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        textRows.push(...[...range.getClientRects()].filter(rect => rect.width > 1 && rect.height > 1));
+      }
+      return {
+        flowHeight: box.height,
+        plotTop: chart.top - ohlc.top,
+        horizontalOverflow: document.scrollingElement!.scrollWidth - innerWidth,
+        inlineOverflow: button.scrollWidth - button.clientWidth,
+        clippedText: Math.max(0, ...textRows.map(row => Math.max(row.right - buttonBox.right, buttonBox.left - row.left))),
+        textSpread: Math.max(...textRows.map(row => row.top)) - Math.min(...textRows.map(row => row.top)),
+      };
+    });
+  }
+  async function checkCollapsed(width: number) {
+    const current = await collapsed();
+    const baseline = starting.get(width);
+    expect(current.flowHeight).toBeLessThanOrEqual(46);
+    expect(current.horizontalOverflow).toBeLessThanOrEqual(0);
+    expect(current.inlineOverflow).toBeLessThanOrEqual(1);
+    expect(current.clippedText).toBeLessThanOrEqual(1);
+    expect(current.textSpread).toBeLessThanOrEqual(5);
+    if (baseline) {
+      expect(Math.abs(current.flowHeight - baseline.flowHeight)).toBeLessThanOrEqual(1);
+      expect(Math.abs(current.plotTop - baseline.plotTop)).toBeLessThanOrEqual(1);
+    } else starting.set(width, current);
+  }
+
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(disclosure).toContainText(/讀取中|載入中/);
+    await checkCollapsed(width);
+  }
+  failFirst();
+  await expect(disclosure).toContainText(/無資料|無法取得/);
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 844 });
+    await checkCollapsed(width);
+  }
+  // The compact state never exposes actions; the expanded state remains operable.
+  await disclosure.focus();
+  await disclosure.press('Enter');
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+  await expect(details.getByRole('button', { name: '重試', exact: true })).toBeVisible();
+  await expect(details).toContainText('資料無法取得');
+  await details.getByRole('button', { name: '重試', exact: true }).click();
+  await expect(details).toContainText('99 日');
+  await expect(readout).toHaveText(`${day(bars.at(-1)!.time)} · 無資料`);
+  await disclosure.press('Space');
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(disclosure).toContainText('末筆無資料');
+    await expect(disclosure).toContainText(/0\.00%/);
+    await expect(disclosure).toContainText(/舊/);
+    await checkCollapsed(width);
+    const foreignCanvas = plot.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(1)
+      .locator('td:nth-child(2) canvas').last();
+    await foreignCanvas.scrollIntoViewIfNeeded();
+    const box = (await foreignCanvas.boundingBox())!;
+    const y = box.y + box.height / 2;
+    const headline = await disclosure.innerText();
+    const signed = [/\+123,456,789/, /-98,765,432/, / · 0 股$/];
+    const found = new Set<RegExp>();
+    for (let x = box.x + box.width * .35; found.size < signed.length && x < box.x + box.width * .70; x++) {
+      if (isMobile) await page.touchscreen.tap(x, y); else await page.mouse.move(x, y);
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+      const text = await readout.textContent() ?? '';
+      for (const match of signed) if (!found.has(match) && match.test(text)) {
+        found.add(match);
+        await expect(disclosure).toHaveText(headline, { useInnerText: true });
+        await checkCollapsed(width);
+      }
+    }
+    expect(found.size).toBe(signed.length);
+    await disclosure.click();
+    await expect(details.getByRole('link', { name: '櫃買中心 · 外資買賣超' })).toBeVisible();
+    await expect(details.getByRole('link', { name: '外資及陸資持股比例' })).toBeVisible();
+    await expect(details).toContainText('每日淨買賣股數（不含外資自營商）');
+    await expect(details).toContainText('2026-10-06，較舊快照');
+    await expect(details).toContainText(`${day(bars[0]!.time)} 至 ${day(bars.at(-2)!.time)} · 99 日`);
+    await expect(details.locator('.foreign-flow-value')).toContainText(/\d{4}-\d{2}-\d{2} · (?:無資料|[+\-\d,]+ 股)/);
+    await disclosure.click();
+    await checkCollapsed(width);
+    await page.mouse.move(1, 1);
+    // Changing timeline or viewport must not reopen the panel.
+    await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  }
+  expect(indexReads).toBe(2);
+});
+
+
+test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375 and 390px', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const symbol = '2745.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const spec = index.storage.markets.TWO;
+  const record = JSON.parse(researchFixtureBody('institutions/TWO.json').toString())[0];
+  const field = (row: unknown[], name: string) => spec.shapes[String(row[0])].indexOf(name) + 1;
+  record[field(record, 'symbol')] = symbol;
+  const rowsAt = field(record, 'rows');
+  const example = record[rowsAt][1];
+  record[rowsAt] = [null, ...dailyBars(symbol).slice(-30).map(bar => {
+    const row = structuredClone(example);
+    row[field(row, 'date')] = new Date(bar.time * 1000).toISOString().slice(0, 10);
+    return row;
+  })];
+  const body = JSON.stringify(record);
+  spec.records[symbol] = [2, Buffer.byteLength(body), 0];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body,
+  }));
+
+  await page.setViewportSize({ width: 375, height: 844 });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const header = page.getByTestId('ohlc-header');
+  const plot = page.getByTestId('chart');
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  const disclosure = flow.getByRole('button', { name: /外資明細/ });
+  const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
+  const pane = (i: number) => plot.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(i)
+    .locator('td:nth-child(2) canvas').last();
+  await expect(header).toContainText('O ');
+  const setForeign = async (enabled: boolean) => {
+    await openPanel(page, 'indicators');
+    if (enabled) await control.check();
+    else await control.uncheck();
+    await closePanel(page);
+    if (enabled) {
+      await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+      await expect(pane(1)).toBeVisible();
+    } else await expect(flow).toHaveCount(0);
+  };
+  const geometry = async () => {
+    await settleLayout(page);
+    return pane(0).evaluate(canvas => {
+      const rect = canvas.getBoundingClientRect();
+      const host = canvas.closest('.chart-host')!.getBoundingClientRect();
+      const headerBox = document.querySelector('[data-testid="ohlc-header"]')!.getBoundingClientRect();
+      const toolbar = document.querySelector('.chart-toolbar')!.getBoundingClientRect();
+      const disclosure = document.querySelector('.foreign-flow-disclosure')?.getBoundingClientRect();
+      return {
+        paneY: rect.top - headerBox.top,
+        paneH: rect.height,
+        toolbarGap: toolbar.top - host.bottom,
+        plotAfterHeader: rect.top >= headerBox.bottom,
+        controlsAfterPlot: toolbar.top >= rect.bottom,
+        disclosureAfterToolbar: disclosure === undefined || disclosure.top >= toolbar.bottom - 1,
+        overflow: document.scrollingElement!.scrollWidth - innerWidth,
+      };
+    });
+  };
+  const visibleBars = async () => {
+    const canvas = pane(0);
+    await canvas.scrollIntoViewIfNeeded();
+    const box = (await canvas.boundingBox())!;
+    const sampled: string[] = [];
+    for (const fraction of [.18, .40, .62]) {
+      const prior = await header.innerText();
+      const x = box.x + box.width * fraction, y = box.y + box.height / 2;
+      // Use hover in each viewport (this listens to crosshair movement, not
+      // clicks). Actual touch is separately exercised by the compact test.
+      await page.mouse.move(x, y);
+      await expect(header).not.toHaveText(prior);
+      sampled.push((await header.innerText()).replace(/\s+/g, ' ').trim());
+    }
+    return sampled;
+  };
+
+  for (const width of [375, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await setForeign(false);
+    const without = await geometry();
+    const before = await visibleBars();
+    await setForeign(true);
+    await expect.poll(async () => Math.abs((await geometry()).paneH - without.paneH)).toBeLessThanOrEqual(1);
+    const withFlow = await geometry();
+    await test.info().attach(`2745.TWO ${width}px main pane bounds`, {
+      body: JSON.stringify({ disabled: without, enabled: withFlow }),
+      contentType: 'application/json',
+    });
+    expect(Math.abs(withFlow.paneY - without.paneY)).toBeLessThanOrEqual(1);
+    expect(Math.abs(withFlow.toolbarGap)).toBeLessThanOrEqual(2);
+    expect(withFlow.plotAfterHeader).toBe(true);
+    expect(withFlow.controlsAfterPlot).toBe(true);
+    expect(withFlow.disclosureAfterToolbar).toBe(true);
+    expect(withFlow.overflow).toBeLessThanOrEqual(0);
+    expect(await visibleBars()).toEqual(before);
+    await setForeign(false);
+    const restored = await geometry();
+    expect(Math.abs(restored.paneY - without.paneY)).toBeLessThanOrEqual(1);
+    expect(Math.abs(restored.paneH - without.paneH)).toBeLessThanOrEqual(1);
+    expect(await visibleBars()).toEqual(before);
+    if (width === 375) {
+      // A user choosing another range while the pane is open must keep that
+      // new range when the pane closes, not jump back to its initial snapshot.
+      await setForeign(true);
+      await clickDrawingUtility(page, '放大圖表');
+      await settleLayout(page);
+      const chosen = await visibleBars();
+      expect(chosen).not.toEqual(before);
+      await setForeign(false);
+      await settleLayout(page);
+      expect(await visibleBars()).toEqual(chosen);
+    }
+  }
+});
+
+test('[foreign-flow] official total shares use the existing pane and keep dates and units independent', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '1240.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = JSON.parse(researchFixtureBody('institutions/TWO.json').toString());
+  const spec = index.storage.markets.TWO;
+  const record = shard[0]!;
+  const field = (row: unknown[], name: string) => spec.shapes[String(row[0])].indexOf(name) + 1;
+  const rowsAt = field(record, 'rows');
+  const example = record[rowsAt][1];
+  const dates = dailyBars(symbol).slice(-4).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+  record[rowsAt] = [null, ...dates.map(date => {
+    const row = structuredClone(example);
+    row[field(row, 'date')] = date;
+    return row;
+  })];
+  const body = JSON.stringify(record);
+  spec.records[symbol] = [2, Buffer.byteLength(body), 0];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body,
+  }));
+  let mode: 'consecutive' | 'single' | 'isolated' = 'consecutive';
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1,
+    axes: { foreignShares: dates },
+    sources: { tpex: { status: 'ok' }, tpexShares: { status: 'stale' } },
+    stocks: { [symbol]: {
+      foreign: { pct: 18.23, asOf: dates[2] },
+      foreignShares: { count: 1040103, asOf: dates[3], series: mode === 'single' ? [null, null, null, 1040103]
+        : mode === 'isolated' ? [0, null, null, 1040103] : [0, null, 1000000, 1040103] },
+    } },
+  } }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  const disclosure = flow.getByRole('button', { name: /外資明細/ });
+  await expect(flow).toContainText('18.23%');
+  if (await disclosure.isVisible()) await disclosure.click();
+  await expect(flow).toContainText(`1,040,103 股（${dates[3]}，較舊快照）`);
+  await expect(flow.locator('.foreign-flow-value')).toHaveText(/^\d{4}-\d{2}-\d{2} · /);
+  const rows = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+  const panes = await rows.count();
+  expect(panes).toBeGreaterThan(1);
+  const pricePane = rows.first().locator('td:nth-child(2)');
+  const before = await pricePane.boundingBox();
+  const toggle = flow.getByRole('button', { name: '總持股趨勢' });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const readout = flow.getByLabel('外資及陸資總持股（股）');
+  await expect(readout).toHaveText(`${dates[3]} · 1,040,103 股`);
+  await readout.press('ArrowLeft');
+  await expect(readout).toHaveText(`${dates[2]} · 1,000,000 股`);
+  await readout.press('ArrowLeft');
+  await expect(readout).toHaveText(`${dates[0]} · 0 股`);
+  await expect(rows).toHaveCount(panes);
+  expect(await pricePane.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(flow.getByLabel('外資及陸資總持股（股）')).toHaveCount(0);
+  await expect(flow).toContainText(`${dates[3]}，較舊快照`);
+  await expect(rows).toHaveCount(panes);
+  expect(await pricePane.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
+
+  mode = 'single';
+  await page.reload();
+  await expect(flow).toContainText('目前區間不足兩筆快照，尚無趨勢');
+  await expect(toggle).toHaveCount(0);
+  mode = 'isolated';
+  await page.reload();
+  await expect(flow).toContainText('快照之間有缺漏，尚無連續趨勢');
+  await expect(toggle).toHaveCount(0);
+  await switchStock(page, '2330.TW');
+  await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
+  await expect(flow).not.toContainText('1,040,103 股');
 });

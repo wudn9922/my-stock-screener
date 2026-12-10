@@ -38,10 +38,12 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from scripts import us_revision_evidence as us_revision  # noqa: E402
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
 import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
+from universe_eligibility_policy import STALE_TRADING_DAYS  # noqa: E402
 import us_universe_quality as us_quality  # noqa: E402
 import twii_volume  # noqa: E402
 import yahoo_splits  # noqa: E402
@@ -75,7 +77,6 @@ QUOTE_DELAY = 0.5
 VERIFY_PER_RUN = 400
 FULL_RANGE = "2y"
 RECENT_RANGE = "3mo"
-STALE_TRADING_DAYS = 5
 RATE_LIMIT_WAITS = (30, 60, 120)
 MAX_CONSECUTIVE_ERRORS = 25
 PRUNE_UNLISTED_DAYS = 30
@@ -364,6 +365,31 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems):
 # =========================================================================
 # 主流程
 # =========================================================================
+class AdjustmentTelemetry:
+    """One-run observation of the US equities blocked before planning. Never used as a gate."""
+    def __init__(self, entries, today):
+        self.blocked = {s for s, e in entries.items() if e.get("archiveAdjustmentBlocked")
+                        and src.US_SYMBOL.fullmatch(s)}
+        self.due = {s for s in self.blocked if uc.can_retry(entries[s], today)}
+        self.queued = set()
+        self.fetched = set()
+        self.proofs = set()
+        self.revalidated_without_minor_proof = set()
+        self.holds = {}
+        self.stop = None
+
+    def summary(self):
+        waiting = self.queued - self.fetched
+        return {"blockedAtStart": len(self.blocked), "dueByToday": len(self.due),
+                "queued": len(self.queued), "dueNotQueued": len(self.due - self.queued),
+                "refetched": len(self.fetched), "proofsWritten": len(self.proofs),
+                "revalidatedWithoutMinorProof": len(self.revalidated_without_minor_proof),
+                "heldByReason": dict(sorted(Counter(self.holds.values()).items())),
+                "notReachedTimeBudget": len(waiting) if self.stop == "time-budget" else 0,
+                "notReachedRateLimit": len(waiting) if self.stop == "rate-limit" else 0,
+                "notReachedOther": len(waiting) if self.stop not in ("time-budget", "rate-limit") else 0}
+
+
 class Run:
     def __init__(self, args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=print):
         self.args = args
@@ -398,7 +424,9 @@ class Run:
         self.pending = {}
         self.stats = Counter()
         self.yahoo_ready = False
+        self.yahoo_connect_stop = None
         self.chart_stopped = None
+        self.adjustment_telemetry = AdjustmentTelemetry({}, self.today)
         self.agreement = []
         self.closures = {}
 
@@ -621,6 +649,7 @@ class Run:
                 self.yahoo_ready = True
                 return True
             except Exception as exc:  # noqa: BLE001
+                self.yahoo_connect_stop = "rate-limit" if isinstance(exc, RateLimited) else "source-unavailable"
                 self.log(f"⚠️ Yahoo 連線失敗（{number + 1}）：{type(exc).__name__}: {exc}")
 
             if self.time_left() < 300:
@@ -727,7 +756,10 @@ class Run:
     # ---- 4. 套用當日行情、排出逐檔請求
     def plan(self):
         tasks = {"adjusted": [], "quality": [], "recent": [], "full": [], "verify": []}
+        if "US" in self.markets and getattr(self.args, "archive_dir", None):
+            self.adjustment_telemetry = AdjustmentTelemetry(self.state["symbols"], self.today)
         suspect_us = set()
+        orphan_candidates = {p.stem for p in (Path(self.cache_dir) / us_revision.PROOF_DIR).glob("*.json")}
         if "US" in self.markets:
             previous = report_metrics.read_universe_json(self.args.report_dir)
             candidates = us_quality.previous_candidates(previous, report_metrics.fields_of(previous))
@@ -759,6 +791,23 @@ class Run:
                 entry = self.entry(symbol)
                 archive_dir = getattr(self.args, "archive_dir", None)
                 receipt_path = os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")
+                has_proof = symbol in orphan_candidates
+                if archive_dir and (has_proof or entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)):
+                    if us_revision.acknowledged(self.cache_dir, symbol, entry.get(us_revision.STATE_KEY),
+                                                has_proof, self.applied_us_revisions()):
+                        us_revision.proof_path(self.cache_dir, symbol).unlink(missing_ok=True)
+                        entry.pop(us_revision.STATE_KEY, None)
+                        entry.pop(us_revision.MARK, None)
+                    else:
+                        # A pending batch is sticky until that proof (not just the
+                        # same ticker's older receipt) has reached the archive.
+                        # A marker alone may be left by an older producer. Schedule
+                        # full verification, but never promote it into proof.
+                        if has_proof or entry.get(us_revision.STATE_KEY):
+                            entry[us_revision.MARK] = True
+                        if uc.can_retry(entry, self.today):
+                            tasks["adjusted"].append(symbol)
+                        continue
                 if archive_dir and entry.get("archiveAdjustmentBlocked"):
                     # A normal snapshot append/verify must not bypass the failing symbol's cooldown.
                     if uc.can_retry(entry, self.today):
@@ -862,6 +911,8 @@ class Run:
             f"🧮 逐檔請求：調整 {len(tasks['adjusted'])}、指標異常查證 {len(tasks['quality'])}、補近期 {len(tasks['recent'])}、"
             f"建完整歷史 {len(tasks['full'])}、輪流驗證 {len(tasks['verify'])}"
         )
+        metrics = self.adjustment_telemetry
+        metrics.queued = metrics.due.intersection(s for s, _, _ in queue)
         self.save()
         return queue
 
@@ -894,7 +945,10 @@ class Run:
             rows, applied = yahoo_splits.reassess_rows(rows, events)
             for day, new, old in applied:
                 self.log(f"Yahoo US split source: {symbol} {day} {new}:{old}, normalized pre-event prices")
-        return pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
+        frame = pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
+        if market_of(symbol) == "US" and range_ != RECENT_RANGE:
+            frame.attrs[us_revision.ATTR] = us_revision.source_packet(payload,symbol)
+        return frame
 
     def fetch_chart(self, symbol, range_, *, completed_market=None):
         """→ DataFrame；429 依 RATE_LIMIT_WAITS 退避重試，仍失敗丟 RateLimited。"""
@@ -925,7 +979,10 @@ class Run:
                     retained_path=uc.bars_path(self.cache_dir, symbol))
                 # CN is the exact Shanghai archive instrument, never a US stock cohort.
                 closed = () if market == 'CN' else self.closed_dates(market)
-                return sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
+                observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
+                if us_revision.ATTR in raw.attrs:
+                    observed.attrs[us_revision.ATTR] = raw.attrs[us_revision.ATTR]
+                return observed
             except RateLimited:
                 continue
 
@@ -969,6 +1026,15 @@ class Run:
             return uc.append_row(frame, detail)
 
         return frame
+
+    def applied_us_revisions(self):
+        """Exact proof IDs acknowledged by the archive checked out for this run."""
+        import kline_archive as archive
+        if not hasattr(self, "_applied_us_revisions"):
+            records = [e for e in kline.read_log(Path(self.args.archive_dir) / archive.LOG)["events"]
+                       if e.get("reason") == us_revision.REASON]
+            self._applied_us_revisions = {e["proofSha256"]: e["symbol"] for e in records}
+        return self._applied_us_revisions
 
     def adjustment_source(self, symbol, frame):
         """Return a complete observed daily source and, only if proved, an archive correction."""
@@ -1031,6 +1097,20 @@ class Run:
         # close from permanent history and the replacement from the actual transport.
         day = max((d for d in archived if d in yahoo_dates), key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
         old, new = float(archived[day][4]), float(fresh[day][4])
+        entry = self.entry(symbol)
+        us_equity = market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
+        minor_source = us_equity and us_revision.policy.minor_overlap(archived, fresh)
+        pending = us_equity and (entry.get(us_revision.STATE_KEY) or us_revision.proof_path(self.cache_dir,symbol).exists())
+        if pending and not minor_source:
+            raise AdjustmentHold("us-source-revision", "Pending US source revision: current overlap no longer qualifies")
+        if minor_source:
+            try:
+                proof, tail = us_revision.checked_candidate(symbol, retained, frame.attrs.get(us_revision.ATTR),
+                                                           self.now, accepted=archive.frame_rows(frame))
+            except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
+                raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+            keep_earlier = [r for r in archive.frame_rows(frame) if r[0] < retained[0][0]]
+            return uc.frame_from_rows(keep_earlier + retained + tail), proof
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
             return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
         if any(fresh[d] != row for d, row in archived.items()):
@@ -1040,24 +1120,43 @@ class Run:
     def execute(self, queue):
         errors_in_row = 0
         done = 0
+        metrics = self.adjustment_telemetry
+        failed_minor = set()  # a rejected candidate cannot take another lane in this batch
 
         for index, (symbol, kind, reason) in enumerate(queue):
             if self.time_left() <= 0:
+                metrics.stop = "time-budget"
                 self.chart_stopped = f"時間預算用完，尚餘 {len(queue) - index} 檔下次繼續"
                 break
 
+            if symbol in failed_minor:
+                continue
             path = uc.bars_path(self.cache_dir, symbol)
             old = uc.read_bars(path)
-            requires_proof = reason == "adjusted"
+            entry = self.entry(symbol)
+            pending_minor = (entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY) or
+                             (market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
+                              and us_revision.proof_path(self.cache_dir,symbol).exists()))
+            requires_proof = reason == "adjusted" or pending_minor
+            if pending_minor:
+                kind = "full"  # a pending proof cannot take an ordinary incremental write
 
+            tracked = symbol in metrics.queued
+            if tracked:
+                metrics.fetched.add(symbol)
             try:
                 frame = self.fetch_chart(symbol, FULL_RANGE if kind == "full" else RECENT_RANGE)
                 errors_in_row = 0
             except RateLimited:
+                metrics.stop = "rate-limit"
+                if tracked:
+                    metrics.holds[symbol] = "rate-limit"
                 self.chart_stopped = f"Yahoo 持續限流（HTTP 429），尚餘 {len(queue) - index} 檔下次繼續"
                 break
             except Exception as exc:  # noqa: BLE001 - one bad symbol never stops the run
                 errors_in_row += 1
+                if tracked:
+                    metrics.holds[symbol] = "fetch-error"
                 uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
                 self.stats["chart.failed"] += 1
 
@@ -1071,6 +1170,8 @@ class Run:
             self.sleep(REQUEST_DELAY)
 
             if frame.empty:
+                if tracked:
+                    metrics.holds[symbol] = "empty-response"
                 uc.record_failure(self.state, symbol, self.today, "Yahoo 沒有日 K")
                 self.stats["chart.empty"] += 1
                 continue
@@ -1083,6 +1184,7 @@ class Run:
                 except Exception as exc:  # noqa: BLE001
                     uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
                     if isinstance(exc, RateLimited):
+                        metrics.stop = "rate-limit"
                         self.chart_stopped = "Yahoo 持續限流（HTTP 429）"
                         break
                     continue
@@ -1101,6 +1203,7 @@ class Run:
                     except Exception as exc:  # noqa: BLE001
                         uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
                         if isinstance(exc, RateLimited):
+                            metrics.stop = "rate-limit"
                             self.chart_stopped = "Yahoo 持續限流（HTTP 429）"
                             break
                         continue
@@ -1129,7 +1232,18 @@ class Run:
                 import kline_archive as archive
                 try:
                     frame, archive_adjustment = self.adjustment_source(symbol, frame)
+                    if archive_adjustment and "packet" in archive_adjustment:
+                        expected = archive.frame_rows(frame)[-uc.KEEP_BARS:]
+
+                        def exact_rows(accepted, expected=expected, serialize=archive.frame_rows):
+                            if serialize(accepted) != expected:
+                                raise AdjustmentHold("us-source-revision", "Verified source changed at cache acceptance")
+
+                        written = uc.write_bars(path, frame, now=self.now, verify_accepted=exact_rows,
+                                                exclude_dates=self.closed_dates(market_of(symbol)))
                 except (ValueError, RuntimeError, OSError) as exc:
+                    if isinstance(exc, AdjustmentHold) and exc.reason == "us-source-revision":
+                        failed_minor.add(symbol)
                     if not self.entry(symbol).get("archiveAdjustmentBlocked"):
                         self.entry(symbol)[block_age.BLOCKED_AT] = block_age.stamp(self.observed_at())
                     uc.record_failure(self.state, symbol, self.today, str(exc))
@@ -1138,29 +1252,54 @@ class Run:
                         exc.reason if isinstance(exc, AdjustmentHold) else
                         "history-unavailable" if isinstance(exc, RateLimited) else "verification-required"
                     )
+                    if tracked:
+                        reason_code = self.entry(symbol)["archiveAdjustmentBlockReason"]
+                        detail = str(exc.__cause__ or "")
+                        if reason_code == "us-source-revision" and detail and all(
+                            ch in "abcdefghijklmnopqrstuvwxyz-" for ch in detail
+                        ):
+                            reason_code += ":" + detail
+                        metrics.holds[symbol] = reason_code
                     self.warnings.append(f"{symbol} 永久封存調整延後：{exc}")
                     if isinstance(exc, RateLimited):
+                        metrics.stop = "rate-limit"
                         self.chart_stopped = "Yahoo 持續限流（永久封存歷史調整），停止逐檔請求"
                         break
                     continue
-            merged = uc.merge_full(old, frame) if kind == "full" else uc.merge_incremental(old, frame)
-            merged = self.apply_pending(symbol, merged)
-            written = uc.write_bars(path, merged, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
-                                    exclude_dates=self.closed_dates(market_of(symbol)))
+            minor = archive_adjustment and "packet" in archive_adjustment
+            if minor:
+                # Do not merge unverified pending/rolling rows into the tail or use another packet.
+                self.pending.pop(symbol, None)
+            else:
+                merged = uc.merge_full(old, frame) if kind == "full" else uc.merge_incremental(old, frame)
+                merged = self.apply_pending(symbol, merged)
+                written = uc.write_bars(path, merged, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
+                                        exclude_dates=self.closed_dates(market_of(symbol)))
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
             if reason == "quality":
                 self.entry(symbol)[us_quality.LAST_REVIEW] = self.today
-            if archive_adjustment:
+            if minor:
+                archive.json_write(us_revision.proof_path(self.cache_dir, symbol), archive_adjustment)
+                self.entry(symbol)[us_revision.STATE_KEY] = us_revision.object_id(archive_adjustment)
+                self.entry(symbol)[us_revision.MARK] = True  # only after persisting the proof
+                if tracked:
+                    metrics.proofs.add(symbol)
+            elif archive_adjustment:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
             if repairing:
+                if not minor:
+                    self.entry(symbol).pop(us_revision.MARK, None)  # fully revalidated marker-only residue
                 self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)
                 self.entry(symbol).pop("archiveAdjustmentBlockReason", None)
                 self.entry(symbol)["archiveAdjustmentChecked"] = self.today
-                if not archive_adjustment and pending_receipt:
+                if (minor or not archive_adjustment) and pending_receipt:
                     receipt_path = Path(self.cache_dir) / "archive-adjustments" / (symbol + ".json")
                     receipt_path.unlink(missing_ok=True)
                     receipt_path.with_suffix(".csv").unlink(missing_ok=True)
+                if tracked and not minor:
+                    # The normal accept/clear path completed, possibly with a regular adjustment.
+                    metrics.revalidated_without_minor_proof.add(symbol)
             self.stats[f"chart.{reason}"] += 1
             done += 1
 
@@ -1467,6 +1606,7 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
         if job.yahoo_ready:
             job.execute(queue)
         else:
+            job.adjustment_telemetry.stop = job.yahoo_connect_stop
             job.save()
 
         job.prune()
@@ -1497,6 +1637,13 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
         if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(summary_path, "a", encoding="utf-8") as stream:
                 stream.write(block_age.markdown(ages))
+        if "US" in job.markets:
+            line = "US archive adjustment (pre-run blocked cohort): " + json.dumps(
+                job.adjustment_telemetry.summary(), sort_keys=True)
+            log(line)
+            if summary_path:
+                with open(summary_path, "a", encoding="utf-8") as stream:
+                    stream.write("\n" + line + "\n")
 
     if ages:
         write_markets(args.report_dir, built, job.today, ages=ages)
