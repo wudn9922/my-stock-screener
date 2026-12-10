@@ -13,6 +13,9 @@ import { countOf, finiteOrNull, optionalText, pctOf, text } from './breadth';
 
 export const BREAKOUT_MARKET_KEYS = ['tw', 'us'] as const;
 export type BreakoutMarketKey = (typeof BREAKOUT_MARKET_KEYS)[number];
+export const REGIMES = ['strong', 'medium', 'weak'] as const;
+export type MarketRegime = typeof REGIMES[number];
+export type RegimeStats = Record<MarketRegime, { comparison: BreakoutComparison; medianReturn: number | null; returnN: number }> & { unclassifiedN: number };
 export const SUCCESS_MODEL = 'four-rules-v1';
 export const SWING_COUNTING_MODEL = 'first-higher-close-v1';
 export const OUTCOME_KEYS = ['hold5', 'nextHigh', 'firstHit', 'targetAndNext'] as const;
@@ -62,6 +65,7 @@ export interface BreakoutParams {
   strategies: BreakoutStrategyMeta[];
 }
 export interface BreakoutStats {
+  byRegime?: RegimeStats;
   swingCounting: { countingModel: typeof SWING_COUNTING_MODEL; first_attempts: number; retry_attempts: number; retry_failures: number;
     lower_high_share: number | null; close_fail_share: number | null; unknown_previous_high: number } | null;
   /** Usable swing references in the window; box/EMA require whole-window warmup. */
@@ -126,6 +130,7 @@ export interface BreakoutMonthlyHistory {
   points: BreakoutMonthlyPoint[];
 }
 export interface BreakoutMarket {
+  currentRegime?: MarketRegime | null;
   scope: 'full' | 'legacy';
   coverage: { loaded: number; missing: number } | null;
   listingAsOf: string | null;
@@ -219,6 +224,28 @@ function parseComparison(value: unknown, signals: number): BreakoutComparison | 
   return { n, completeN, pendingN, missingN, commonFailedN, sameBarFailedN, rules };
 }
 
+function parseRegimes(value: unknown, signals: number): RegimeStats | undefined {
+  const raw = record(value);
+  const count = z.number().int().nonnegative();
+  const unknown = count.safeParse(raw.unclassifiedN);
+  if (!unknown.success) return undefined;
+  const groups = {} as Record<MarketRegime, RegimeStats[MarketRegime]>;
+  let total = unknown.data;
+  for (const key of REGIMES) {
+    const grp = record(raw[key]);
+    const n = count.safeParse(record(grp.comparison).n);
+    const returns = count.safeParse(grp.returnN);
+    if (!n.success || !returns.success || returns.data > n.data) return undefined;
+    const comparison = parseComparison(grp.comparison, n.data);
+    const med = grp.medianReturn;
+    if (!comparison || OUTCOME_KEYS.some(k => !comparison.rules[k]) ||
+        (returns.data ? typeof med !== 'number' || !Number.isFinite(med) : med !== null)) return undefined;
+    groups[key] = { comparison, returnN: returns.data, medianReturn: med as number | null };
+    total += n.data;
+  }
+  return total === signals ? { ...groups, unclassifiedN: unknown.data } : undefined;
+}
+
 const statsSchema = z.object({
   swingCounting: z.object({ countingModel: z.literal(SWING_COUNTING_MODEL), first_attempts: z.number().int().nonnegative(),
     retry_attempts: z.number().int().nonnegative(), retry_failures: z.number().int().nonnegative(),
@@ -235,6 +262,7 @@ const statsSchema = z.object({
   avgHoldDays: pctOf,
   baseRate: pctOf,
   baseAvgReturn: pctOf,
+  byRegime: z.unknown().optional(),
   comparison: z.unknown().optional(),
 }).transform((stats): BreakoutStats => {
   let comparison = parseComparison(stats.comparison, stats.n);
@@ -242,7 +270,7 @@ const statsSchema = z.object({
   if (counting && (counting.retry_failures > counting.retry_attempts || stats.n > counting.first_attempts ||
     comparison?.commonFailedN !== 0 || (counting.close_fail_share !== null &&
       Math.abs(stats.n - counting.first_attempts * (1 - counting.close_fail_share)) > 1e-5))) comparison = null;
-  return { ...stats, comparison };
+  return { ...stats, comparison, byRegime: comparison ? parseRegimes(stats.byRegime, stats.n) : undefined };
 });
 
 const windowSchema = z
@@ -304,6 +332,7 @@ function parseMonthly(value: unknown, latestDate: string | null): BreakoutMonthl
 
 const marketSchema = z
   .object({
+    currentRegime: z.enum(REGIMES).nullable().catch(null).optional(),
     scope: z.unknown().optional(),
     coverage: z.unknown().optional(),
     listingAsOf: optionalText,

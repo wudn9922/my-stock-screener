@@ -1,6 +1,34 @@
 ## 圖表可用鍵盤逐根讀取 K 線
 從「指標」展開讀值，不佔用圖表高度；可用方向鍵、Home 與 End 查閱交易時間、開高低收及成交量，不攔截圖表外的按鍵。
 
+## 修正圖表空白處的十字線讀值
+滑到沒有 K 棒的時段不再沿用最近一根的價量與均線；移出圖表恢復最新讀值。
+
+## 上櫃外資圖：連線恢復不漏接
+從請求開始接收 online 事件；失敗只補抓一次，成功不額外下載。
+
+## 原物料和匯率圖卡開啟完整圖表時保留週期
+只傳遞同一商品圖卡的日／週／月選擇，不改清單入口、換商品或回測。
+
+
+
+## 週線與月線回測清楚標示涵蓋週期
+末根日期是週期標籤，不冒充最後成交日；不改回測窗口或績效。
+
+
+
+## 突破成功率：依訊號當日的市場寬度分組
+依站上 60 日均線的比例比較強、中、弱市，保留原勝率與報酬口徑；寬度缺值不猜測，小樣本不顯示數字。
+
+
+
+## 我的資料狀態可重整與分享
+桌面子頁寫入原有路由；市場路由規則回到 app 層。
+
+
+## 台股缺口：明示零成交才暫停補抓
+只接受完整官方同日報表明示零成交，30 天後重新確認；補到 K 線即清除紀錄，不造假 K 線。
+
 ## 財報頁：台股月營收與籌碼區載入版面
 個股只在載入與有資料時保留版面；未收錄、錯誤使用精簡說明，ETF 和指數不載入兩張卡片。
 
@@ -2173,3 +2201,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 
 - MIS close regression: controlled expiry/close response gates, browser body-consumption barrier; original assertions retained. No product changes or independent review.
 - Node scheduling model reproduced the race; checkout/Playwright unavailable in this Chat. Target repeat-each=20 and desktop/iPhone CI pending.
+
+- Live US pre/post price: market-chart prepost=1 (1m/1d only, 20 s cache); chart polls 1m every 60 s only in NY extended windows while visible; snapshot fallback keeps the superseded rule. No independent review.
