@@ -1,0 +1,114 @@
+"""Offline build → block log/cache → exported artifact. Never request market data."""
+from copy import deepcopy
+import json
+from unittest.mock import Mock, patch
+
+from scripts import archive_block_snapshot as audit
+from scripts import kline_archive_hold_diagnostics as diag
+from tests.test_kline_archive import _ArchiveCase, bu, ka, frame, row, NOW
+
+
+class HoldDiagnosticsTests(_ArchiveCase):
+    def test_execute_tw_us_holds_preserve_archive_log_and_whitelisted_artifact_match(self):
+        # The US cases use incomplete history so the minor-revision route is not bypassed.
+        for symbol in ("AAPL", "4558.TWO"):
+            with self.subTest(symbol=symbol):
+                prior = [row("2026-10-20"), row("2026-10-21"), row("2026-10-22")]
+                self.seed(symbol, prior)
+                self.cache_rows(symbol, prior)
+                messages = []
+                job = bu.Run(bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive),
+                                            "--markets", "TW,US"]), net=Mock(spec=bu.Network), now=NOW,
+                             sleep=lambda _: None, log=messages.append)
+                fresh = prior[1:] if symbol == "AAPL" else [
+                    row("2026-10-20", volume=1015), prior[1], row("2026-10-22", volume=978)]
+                with patch.object(job, "fetch_chart", return_value=frame(fresh)):
+                    job.execute([(symbol, "full", "adjusted")])
+                artifact = self.root / "artifact" / (symbol + ".json")
+                self.assertEqual(audit.main([str(self.cache / "state.json"), str(artifact)]), 0)
+                case = next(x for x in json.loads(artifact.read_text()) if x["symbol"] == symbol)
+                detail = case["holdDiagnostic"]
+                logged = [s.split(": ", 1)[1] for s in messages if s.startswith(f"Archive hold detail {symbol}: ")]
+                self.assertEqual([json.loads(s) for s in logged], [detail])
+                self.assertEqual(ka.symbol_rows(self.archive, symbol), prior)
+                self.assertEqual(case["fails"], 1)
+                self.assertEqual(detail["comparison"], "archive/source")
+                if symbol == "AAPL":
+                    self.assertEqual(case["blockReason"], "incomplete-history")
+                    self.assertEqual(detail["firstFields"], {})
+                    self.assertEqual(detail["missingDates"], ["2026-10-20"])
+                    self.assertEqual(detail["differentDays"], 1)
+                else:
+                    self.assertEqual(case["blockReason"], "inconsistent-history")
+                    self.assertEqual(detail["firstFields"], {"V": {"old": 1000, "new": 1015, "relativePct": 1.5}})
+                    self.assertEqual((detail["differentDays"], detail["firstDate"], detail["lastDate"]),
+                                     (2, "2026-10-20", "2026-10-22"))
+                # Latest successful full verification clears both the block and its diagnostic.
+                with patch.object(job, "fetch_chart", return_value=frame(prior)):
+                    job.execute([(symbol, "full", "adjusted")])
+                self.assertNotIn(diag.KEY, job.entry(symbol))
+                self.assertNotIn(symbol, {r["symbol"] for r in audit.snapshot(job.state)})
+
+    def test_endpoint_mismatch_labels_sources_without_changing_reason(self):
+        symbol = "AAPL"
+        prior = [row("2026-10-20"), row("2026-10-21"), row("2026-10-22")]
+        self.seed(symbol, prior)
+        job = bu.Run(bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive)]),
+                     net=Mock(spec=bu.Network), now=NOW, sleep=lambda _: None, log=lambda _: None)
+        complete = [prior[0], row("2026-10-21", 70), prior[2]]
+        with patch.object(job, "fetch_chart", return_value=frame(complete)):
+            with self.assertRaises(bu.AdjustmentHold) as error:
+                job.adjustment_source(symbol, frame(prior[1:]))
+        self.assertEqual(error.exception.reason, "inconsistent-history")
+        d = error.exception.diagnostic
+        self.assertEqual(d["comparison"], "source/period")
+        self.assertEqual(d["firstDate"], "2026-10-21")
+        self.assertEqual(set(d["firstFields"]), set("OHLC"))
+        self.assertEqual(d["firstFields"]["C"], {"old": 100.0, "new": 70.0, "relativePct": -30.0})
+
+    def test_bounded_missing_dates_zero_and_unknown_denominators(self):
+        rows = [row(f"2026-09-{i:02}", volume=0) for i in range(1, 15)]
+        old = {r[0]: r for r in rows}
+        d = diag.compare(old, {}, "archive/source", "incomplete-history")
+        self.assertEqual((d["differentDays"], d["missingDays"], d["lastDate"]), (14, 14, "2026-09-14"))
+        self.assertEqual(d["missingDates"], sorted(old)[:10])
+        self.assertEqual(d["firstFields"], {})
+        day = rows[0][0]
+        for old_vol in ("0", ""):
+            with self.subTest(old_vol=old_vol):
+                a, b = (*rows[0][:-1], old_vol), (*rows[0][:-1], "10")
+                d = diag.compare({day: a}, {day: b}, "archive/source", "inconsistent-history")
+                self.assertEqual(d["firstFields"]["V"],
+                                 {"old": 0 if old_vol else None, "new": 10, "relativePct": None})
+
+    def test_tainted_cache_exports_only_safe_fields_or_omits_malformed_detail(self):
+        day = "2026-10-21"
+        d = diag.compare({day: row(day)}, {day: row(day, volume=99)}, "archive/source", "inconsistent-history")
+        base = {"archiveAdjustmentBlocked": True, "archiveAdjustmentBlockReason": "inconsistent-history"}
+        def export(value):
+            return audit.snapshot({"version": 1, "symbols": {"TEST": {**base, diag.KEY: value}}})[0]
+        extra = deepcopy(d)
+        extra["credential"] = extra["firstFields"]["V"]["credential"] = "NEVER-EXPOSE"
+        extra["firstFields"]["V"]["relativePct"] = "NEVER-EXPOSE"
+        self.assertEqual(export(extra)["holdDiagnostic"], d)
+        for bad in (dict(d, firstDate="NEVER-EXPOSE"), dict(d, missingDates=["NEVER-EXPOSE"]*11),
+                    dict(d, firstFields={"V": {"old": float("inf"), "new": 100}}),
+                    dict(d, firstFields={"V": {"old": 100, "new": 10**90}}), dict(d, differentDays=True)):
+            self.assertNotIn("holdDiagnostic", export(bad))
+
+    def test_due_listing_stats_reconcile_and_sample_is_sorted_bounded(self):
+        job = bu.Run(bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive),
+                                    "--markets","US"]), net=Mock(spec=bu.Network), now=NOW, log=lambda _: None)
+        off = [f"OUT{n}" for n in range(12)]
+        for s in ["BFLR", *reversed(off)]:
+            job.entry(s).update(archiveAdjustmentBlocked=True, retryAfter=job.today)
+        job.listing = {"US": {"BFLR": {}}}
+        self.assertEqual(job.plan(), [("BFLR","full","adjusted")])
+        m = job.adjustment_telemetry
+        s = m.summary()
+        self.assertEqual((s["dueByToday"],s["dueNotQueued"],s["dueNotInListing"],s["dueListedNotQueued"]),
+                         (13,12,12,0))
+        self.assertEqual(s["dueNotInListingSamples"], sorted(off)[:10])
+        # Exercise residual/alert counter independently of planner admission.
+        m.queued.clear()
+        self.assertEqual(m.summary()["dueListedNotQueued"], 1)
