@@ -115,11 +115,14 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
       setOwnershipHistogram(null);
       return;
     }
+    const pane = chart.addPane();
     const series = chart.addSeries(HistogramSeries, {
       base: 0, priceLineVisible: false, lastValueVisible: false,
       priceFormat: { type: 'volume' },
-    }, 1);
-    series.getPane().setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
+    }, pane.paneIndex());
+    // Keep foreign flow above other opt-in panes regardless of activation order.
+    if (pane.paneIndex() !== 1) pane.moveTo(1);
+    pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
     series.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: '#8491a3', lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     histogram.current = series;
