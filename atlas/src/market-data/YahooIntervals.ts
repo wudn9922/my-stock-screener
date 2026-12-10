@@ -16,3 +16,8 @@ export type YahooTimeframe = keyof typeof yahooIntervals;
 export function isYahooTimeframe(timeframe: Timeframe): timeframe is YahooTimeframe {
   return Object.hasOwn(yahooIntervals, timeframe);
 }
+
+/** Capability and cache discriminator for readers that understand verified/unknown TW five-minute volumes. */
+export function twVolumeCapability(symbol: string, timeframe: string): string | undefined {
+  return timeframe === '5m' && /^\d[A-Z0-9]*\.TWO?$/i.test(symbol) ? 'twVolume=v1' : undefined;
+}

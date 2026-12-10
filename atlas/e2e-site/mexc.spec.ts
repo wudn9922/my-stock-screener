@@ -845,7 +845,7 @@ test('display rounds money and low prices while More and hover preserve raw futu
   expect(JSON.stringify(f.documents.get(MEXC_USER))).not.toContain('0.0432123456');
 });
 
-test('[mexc-chart] opens PayPal and the Russell 2000 from MEXC holdings without requesting token candles', async ({ page }) => {
+test('[mexc-chart] opens BlackBerry, PayPal and the Russell 2000 without confusing BounceBit for a stock', async ({ page }) => {
   const f = await setup(page);
   f.setBalances([
     { asset: 'BTC', free: '0.1', locked: '0' },
@@ -861,6 +861,8 @@ test('[mexc-chart] opens PayPal and the Russell 2000 from MEXC holdings without 
   const futures = futuresResponses();
   const position = (futures[positionsPath] as Record<string, unknown>[])[0]!;
   const contracts = [
+    { symbol: 'BBSTOCK_USDT', fairPrice: '9' },
+    { symbol: 'BB_USDT', fairPrice: '0.05' },
     { symbol: 'PYPLSTOCK_USDT', fairPrice: '60' },
     { symbol: 'IWM_USDT', fairPrice: '280' },
     { symbol: 'SPY_USDT', fairPrice: '700' },
@@ -874,6 +876,7 @@ test('[mexc-chart] opens PayPal and the Russell 2000 from MEXC holdings without 
   await enterKeys(page);
   await confirmCosts(page, { IWMON: '260' });
   for (const [holding, symbol, label] of [
+    ['BBSTOCK_USDT', 'BB', '個股'],
     ['PYPLSTOCK_USDT', 'PYPL', '個股'],
     ['IWM_USDT', '^RUT', '指數'],
     ['IWMON/USDT', '^RUT', '指數'],
@@ -892,8 +895,20 @@ test('[mexc-chart] opens PayPal and the Russell 2000 from MEXC holdings without 
     await page.goBack();
   }
   expect(f.urls.some(url => new URL(url).searchParams.has('mexcMarket'))).toBe(false);
+  const coin = panel(page).getByRole('button', { name: 'BB_USDT', exact: true });
+  await expect(coin).toHaveAttribute('title', '開啟 MEXC BB_USDT 永續合約圖表');
+  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.has('mexcMarket'),
+    route => route.fulfill({ json: { success: true, code: 0, data: {
+      time: [1792972800], open: [0.05], high: [0.06], low: [0.04], close: [0.05], vol: [12],
+    } } }));
+  const coinQuote = page.waitForRequest(req => {
+    const params = new URL(req.url()).searchParams;
+    return params.get('mexcMarket') === 'futures' && params.get('mexcPair') === 'BB_USDT';
+  });
+  await coin.click();
+  await coinQuote;
+  await expect(page).toHaveURL(/page=mexc&market=futures&pair=BB_USDT/);
 });
-
 
 test('new MEXC stock futures use the underlying charts and deduplicated holding navigation', async ({ page }) => {
   const f = await setup(page);

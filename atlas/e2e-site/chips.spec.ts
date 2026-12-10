@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
+import { mockMissingTaiwanArchiveIndex } from './financials-fixture';
 
 const financials = (file: string) => readFileSync(resolve(import.meta.dirname, '../tests/fixtures/financials', file), 'utf8');
 const fixtures: Record<string, string> = { AAPL: financials('us-full.json'), '2330.TW': financials('tsmc-twd.json') };
@@ -155,6 +156,8 @@ for (const { mode, period, message } of [
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(String(error)));
     const requests = await mockChips(page, mode);
+    // Keep the unrelated K-line fallback on a local 404 even if WebKit closes the page mid-read.
+    await mockMissingTaiwanArchiveIndex(page);
     await page.goto(`./?page=financials&symbol=2330.TW${period}`);
     await expect(page.locator('.fin-chips-section .chip-empty')).toContainText(message);
     await expect(page.locator('.fin-card').first()).toBeVisible();

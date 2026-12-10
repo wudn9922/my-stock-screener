@@ -3,10 +3,11 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
 import type { SymbolState } from '../storage/schema';
 
 export const DEFAULT_MA_PERIOD = 20;
+export const DEFAULT_MA_TYPE = 'EMA' as const;
 export const DEFAULT_MA_ID = DEFAULT_MA_INDICATOR_ID;
 
 /**
- * A chart with no SMA/EMA (and no parameters, which would already be SMAs) shows SMA 20 for display only.
+ * A chart with no SMA/EMA (and no parameters, which would already be SMAs) shows EMA 20 for display only.
  * It is never stored or written to parameters; deleting every MA on purpose turns it off (preferences.maEmpty).
  */
 export function showsDefaultMovingAverage(state: Pick<SymbolState, 'indicators' | 'preferences'>, timeframe: Timeframe) {
@@ -15,7 +16,7 @@ export function showsDefaultMovingAverage(state: Pick<SymbolState, 'indicators' 
 }
 
 export function defaultMovingAverage(symbol: string, timeframe: Timeframe): IndicatorInstance {
-  return { id: DEFAULT_MA_ID, symbol, type: 'SMA', period: DEFAULT_MA_PERIOD, source: 'close', visible: true, locked: false,
+  return { id: DEFAULT_MA_ID, symbol, type: DEFAULT_MA_TYPE, period: DEFAULT_MA_PERIOD, source: 'close', visible: true, locked: false,
     lineWidth: 2, widthMode: 'pixels', color: indicatorColors[0]!, scope: { timeframe } };
 }
 
