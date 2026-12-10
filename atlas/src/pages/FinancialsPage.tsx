@@ -107,6 +107,8 @@ function cardNote(group: MetricGroupId, issues: readonly string[], foreignReport
 export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onStockView }: FinancialsPageProps) {
   const isTaiwanSymbol = !!symbol && (TAIWAN_SYMBOL_REGEX.test(symbol) || /^\d{4,6}[A-Z]?$/.test(symbol));
   const key = financialsKey(symbol);
+  // Company reports exclude 00-prefixed Taiwan funds; indices do not have a financials key.
+  const showTwCompanyReports = !!key && isChipsPageSymbol(symbol) && !key.startsWith('00');
   const showQuarterly = key !== null || isTaiwanSymbol;
   const kind: PeriodKind = p === 'a' ? 'annual' : p === 'q' || !isTaiwanSymbol ? 'quarterly' : 'annual';
   const [preferredMode, setPreferredMode] = useState(readMode);
@@ -370,8 +372,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {symbol && key && <CompanyOverview key={symbol} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />}
         {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
-        {symbol && /\.(TW|TWO)$/.test(symbol) && <MonthlyRevenueCard key={symbol} symbol={symbol} />}
-        {symbol && isChipsPageSymbol(symbol) && <><ChipsSection symbol={symbol} /><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
+        {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
+        {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={symbol} symbol={symbol} />}
         {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
         {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
