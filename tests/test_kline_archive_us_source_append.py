@@ -115,6 +115,7 @@ class USSourceRevisionIntegration(_ArchiveCase):
             job.execute(queue)
         self.assertEqual(job.adjustment_telemetry.summary(), {
             "blockedAtStart": 3, "dueByToday": 2, "queued": 1, "dueNotQueued": 1,
+            "dueNotInListing": 1, "dueListedNotQueued": 0, "dueNotInListingSamples": ["OUT"],
             "refetched": 1, "proofsWritten": 1, "revalidatedWithoutMinorProof": 0, "heldByReason": {}, "notReachedTimeBudget": 0,
             "notReachedRateLimit": 0, "notReachedOther": 0})
         plan = ka.stage_cache(self.cache, self.archive, self.payload, NOW)
