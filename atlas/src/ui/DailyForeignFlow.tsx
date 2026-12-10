@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reserveForeignFlowSpace, retainForeignTimeWindow, useNarrowForeignFlow } from './mobileForeignFlow';
-import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type MouseEventParams, type UTCTimestamp } from 'lightweight-charts';
+import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
+import { followForeignSession, foreignSessionSelection } from './foreignSessionSelection';
 import ForeignOwnershipTrend from './ForeignOwnershipTrend';
 import { chipsForSymbol, isForeignStale, loadTwChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention };
 const source = 'https://data.gov.tw/dataset/11856';
 const signed = new Intl.NumberFormat('zh-TW', { signDisplay: 'exceptZero' });
+
+// PaneApi.moveTo checks painted widgets; on reload a newly mounted P/E pane can
+// exist in the chart model before the first paint. Keep ordering in that model.
+export function placeForeignPane(chart: Pick<IChartApi, 'swapPanes'>, paneIndex: number) {
+  for (let i = paneIndex; i > 1; i--) chart.swapPanes(i, i - 1);
+}
 
 function dailyFlow(bars: Bar[], rows: Institutions['rows'], symbol: string) {
   const market = getMarketProfile(symbol);
@@ -56,7 +63,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const label = useRef<HTMLSpanElement>(null);
-  const selectedTime = useRef<number | undefined>(undefined);
+  const selection = useMemo(foreignSessionSelection, [chart, symbol]);
   const histogram = useRef<ISeriesApi<'Histogram'> | null>(null);
   const [ownershipHistogram, setOwnershipHistogram] = useState<{ chart: IChartApi; series: ISeriesApi<'Histogram'> } | null>(null);
   useEffect(() => {
@@ -85,28 +92,16 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   const paint = useCallback(() => {
     if (!label.current) return;
     const { byTime, latest } = model.current;
-    const point = selectedTime.current === undefined ? latest : byTime.get(selectedTime.current);
+    const selected = selection.get();
+    const point = selected === undefined ? latest : byTime.get(selected);
     label.current.textContent = point ? `${point.date} · ${point.value === undefined ? '無資料' : signed.format(point.value) + ' 股'}` : '無對應交易日';
-  }, []);
+  }, [selection]);
   useLayoutEffect(() => {
     model.current = { byTime, latest: points.at(-1) };
     paint();
   }, [byTime, points, paint]);
-  // The native engine can reproject the pointer synchronously when an extra price
-  // scale appears. Subscribe BEFORE adding/updating series and across data loads
-  // so the detailed day follows the same event as the OHLC readout.
-  useLayoutEffect(() => {
-    const read = (event: MouseEventParams) => {
-      selectedTime.current = event.time === undefined ? undefined : Number(event.time);
-      paint();
-    };
-    chart.subscribeCrosshairMove(read);
-    chart.subscribeClick(read);
-    return () => {
-      chart.unsubscribeCrosshairMove(read);
-      chart.unsubscribeClick(read);
-    };
-  }, [chart, paint]);
+  useLayoutEffect(() => selection.subscribe(paint), [selection, paint]);
+  useLayoutEffect(() => followForeignSession(chart, selection), [chart, selection]);
   useLayoutEffect(() => {
     if (narrow && hasValues) return retainForeignTimeWindow(chart);
   }, [chart, narrow, hasValues]);
@@ -120,8 +115,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
       base: 0, priceLineVisible: false, lastValueVisible: false,
       priceFormat: { type: 'volume' },
     }, pane.paneIndex());
-    // Keep foreign flow above other opt-in panes regardless of activation order.
-    if (pane.paneIndex() !== 1) pane.moveTo(1);
+    placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
     series.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: '#8491a3', lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
@@ -160,7 +154,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
       <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
       <span>每日淨買賣股數（不含外資自營商）</span>
       <ForeignOwnership {...ownership} />
-      <ForeignOwnershipTrend key={`shares:${symbol}`} symbol={symbol} bars={bars} chart={chart}
+      <ForeignOwnershipTrend key={`shares:${symbol}`} symbol={symbol} bars={bars} chart={chart} selection={selection}
         histogram={hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null} />
       {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={() => setAttempt(n => n + 1)}>重試</button></>
         : !data ? <span>載入中…</span> : available.length ? <>

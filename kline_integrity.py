@@ -228,7 +228,7 @@ def tw_adjusted_analysis(frame, symbol, path=None):
     if not factors:
         return frame
     raw = [(str(day)[:10], *values) for day, *values in frame[FIELDS].itertuples(name=None)]
-    adjusted = tw_split_basis.apply_rows(raw, factors)
+    adjusted = tw_split_basis.apply_rows(raw, factors, analysis_placeholders=True)
     if adjusted is raw:
         return frame
     result = frame.copy()
