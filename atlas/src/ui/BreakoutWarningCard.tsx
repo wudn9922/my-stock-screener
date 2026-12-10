@@ -35,7 +35,7 @@ function CombinedChart({ market, method, limit }: { market: BreakoutWarningMarke
   return <>
     <TimeChart lines={lines} format={rankFormat} leftScale={indexScale} rightScale={percentileScale} bands={bands} zoom
       className="bw-chart bw-combined" ariaLabel={market.index.name + '與' + method.label + '達成率分位合併圖'} />
-    <p className="bw-legend">左：{market.index.name}（對數） · 右：達成率近兩年分位（0–100） · P{limit} 虛線 · 紅底：此口徑偏低提醒</p>
+    <p className="bw-legend">左：{market.index.name}（對數） · 右：達成率近兩年分位（0–100） · P{limit} 虛線 · 紅底：該日分位偏低</p>
   </>;
 }
 
@@ -49,10 +49,10 @@ function marginText(margin: BreakoutWarningMargin | null | undefined) {
   return `${margin.state === 'hot' ? '過熱' : '不熱不冷'} ${heat}`;
 }
 
-function ContextLine({ label, point, marketKey }: {
-  label: string; point?: BreakoutWarningContextPoint | null; marketKey: MarketKey;
+function ContextLine({ label, date, point, marketKey }: {
+  label: string; date?: string; point?: BreakoutWarningContextPoint | null; marketKey: MarketKey;
 }) {
-  return <div><dt>{label}</dt><dd>
+  return <div><dt>{label}{date && <> <time dateTime={date}>{date}</time></>}</dt><dd>
     {marketKey === 'tw' && <span>融資：{marginText(point?.margin)}</span>}
     <span>大盤離 60 日高點：{percentText(point?.fromHigh60)}</span>
   </dd></div>;
@@ -60,7 +60,7 @@ function ContextLine({ label, point, marketKey }: {
 
 function MethodStatus({ method, activeDays }: { method: BreakoutWarningMethod; activeDays: number }) {
   const { latest } = method;
-  // An explicit false is authoritative, even when today's percentile remains low.
+  // An explicit false is authoritative even when the snapshot percentile remains low.
   if (latest.active === undefined) return <span className="bw-label">{latest.low
     ? `▼ 偏低提醒 · 已連續 ${latest.lowDays} 個交易日` : '● 未偏低'}</span>;
   const day = latest.episodeDay ?? '未知';
@@ -69,8 +69,8 @@ function MethodStatus({ method, activeDays }: { method: BreakoutWarningMethod; a
   return <div className="bw-status">
     <span className="bw-label">{latest.active
       ? `▼ 提醒中 · 第 ${day}／${activeDays} 天（${start} 起）`
-      : hasEpisode ? `● 提醒期已過 · 上次 ${start} 起，今天第 ${day} 天` : '● 未偏低'}</span>
-    {(latest.active || hasEpisode) && <span className="bw-today-rank">今天分位 {rank(latest.pct)}
+      : hasEpisode ? `● 提醒期已過 · 上次 ${start} 起，至資料日第 ${day} 天` : '● 未偏低'}</span>
+    {(latest.active || hasEpisode) && <span className="bw-snapshot-rank"><time dateTime={latest.date}>{latest.date}</time> 分位 {rank(latest.pct)}
       {latest.pct !== null && (latest.low ? '（仍偏低）' : '（已回升）')}</span>}
   </div>;
 }
@@ -194,11 +194,11 @@ function MethodBlock({ methodKey, method, data, market, marketKey, v2, activeDay
     </div>
     {v2 && <dl className="bw-context">
       <ContextLine label="提醒開始" point={market.context?.byMethod?.[methodKey]} marketKey={marketKey} />
-      <ContextLine label="今天" point={market.context} marketKey={marketKey} />
+      <ContextLine label="資料日" date={market.asOf} point={market.context} marketKey={marketKey} />
     </dl>}
     <dl className="bw-values">
       <div><dt>近期達成率</dt><dd>{pct(latest.rate)}<small>（{latest.n.toLocaleString('zh-TW')} 筆）</small></dd></div>
-      <div><dt>近兩年分位</dt><dd>{rank(latest.pct)}<small>（≤ P{p.lowPercentile} 提醒）</small></dd></div>
+      <div><dt>近兩年分位</dt><dd>{rank(latest.pct)}<small>（偏低門檻：≤ P{p.lowPercentile}）</small></dd></div>
     </dl>
     <CombinedChart market={market} method={method} limit={p.lowPercentile} />
     <p className="bw-history">
@@ -228,11 +228,11 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
   const p = data.params;
   return <>
     <button type="button" className="bw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(v => !v)}>
-      <span className="bw-summary-text"><b>突破達成率警示</b><small>{methods.map(([, m]) => m.label).join('、')}</small></span>
+      <span className="bw-summary-text"><b>突破達成率警示</b><small>{methods.map(([, m]) => m.label).join('、')} · 資料日 <time dateTime={market.asOf}>{market.asOf}</time></small></span>
       <span className="bw-summary-count"><b>{activeCount}</b><small>／{methods.length} {countLabel}</small></span>
     </button>
     {(!compact || open) && <div className="bw-detail" id={detailId}>
-      <div className="bw-score"><b>{activeCount ? '風險升高' : v2 ? '未在提醒期' : '未偏低'}</b><span>{activeCount}／{methods.length} {countLabel}</span><time dateTime={market.asOf}>{market.asOf}</time></div>
+      <div className="bw-score"><b>{activeCount ? '風險升高' : v2 ? '未在提醒期' : '未偏低'}</b><span>{activeCount}／{methods.length} {countLabel}</span><time dateTime={market.asOf}>資料日 {market.asOf}</time></div>
       <p className="bw-purpose"><b>不是賣出訊號。</b>{v2
         ? `全市場突破的成功率跌到自己近兩年最低一成時，之後大約 ${activeDays} 個交易日內，大盤較深回檔和轉成空頭走勢的比例較高；過了這段時間，就大致回到一般水準。融資與大盤跌幅只是背景資訊，不改變提醒等級。`
         : '全市場突破的成功率跌到自己近兩年最低一成時，之後一段時間大盤出現較深回檔的比例較高；但回測中提醒之後的報酬並沒有比較差。'}</p>
@@ -242,7 +242,7 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
       <div className="bw-notes">
         {market.note && <p>{market.note}</p>}
         <p>達成率：訊號日落在參考日前 {p.windowDays - 1}～{p.observationDays} 個交易日、已滿 {p.observationDays} 日的突破，{p.observationDays} 日內最低價都守住才算成功（與突破卡片「固定五日守住」相同）；少於 {p.minSignals} 筆留空。分位：與自己過去 {p.percentileWindow} 個交易日相比（至少 {p.percentileMinValid} 個有效值），只用當日以前資料。</p>
-        <p>提醒以未四捨五入的分位判定，顯示 P{p.lowPercentile} 時仍以提醒狀態為準。提醒間隔不到 {p.episodeGapDays} 個交易日的算同一次；最低價以提醒當天收盤為基準，看之後 {p.horizonDays} 個交易日。正值表示期間最低價仍高於起點。</p>
+        <p>是否偏低以未四捨五入的分位判定，顯示 P{p.lowPercentile} 時不一定偏低。{v2 && '提醒期另依最近一次提醒起算的交易日數判定。'}提醒間隔不到 {p.episodeGapDays} 個交易日的算同一次；最低價以提醒當天收盤為基準，看之後 {p.horizonDays} 個交易日。正值表示期間最低價仍高於起點。</p>
         <p>樣本少（2021 年起），提醒多集中在 2022 年空頭；個股名單為目前仍在封存中的股票，有存活者偏差。資料來自 GitHub 永久 K 線封存，通常比當日行情晚一個交易日。有效 {market.stocks.toLocaleString('zh-TW')} 檔{market.failedStocks ? `，${market.failedStocks} 檔讀取失敗` : ''}。</p>
       </div>
     </div>}

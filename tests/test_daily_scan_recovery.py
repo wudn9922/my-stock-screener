@@ -5,13 +5,12 @@ import io
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from scripts import build_signal_outcomes as so
 from scripts import recover_daily_scan_ledger as recovery
 from scripts.output_guard import OutputRejected

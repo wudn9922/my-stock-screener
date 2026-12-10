@@ -7,7 +7,7 @@ import { PageState } from '../ui/PageState';
 import { YieldBandCard } from '../ui/rates/YieldBandCard';
 import { RatesKeyNumbers, monthBefore } from '../ui/rates/KeyNumbers';
 import { TimeChart, type ChartLine } from '../ui/rates/TimeChart';
-import { Segmented, fmtYield, slashDate } from '../ui/rates/shared';
+import { Segmented, fmtYield, slashDate, taipeiSnapshotTime } from '../ui/rates/shared';
 import '../ui/rates.css';
 
 export default function JapanRatesView() {
@@ -30,6 +30,7 @@ export default function JapanRatesView() {
   const value = data?.tenYear.value ?? suppliedJapanQuote.value;
   const policy = data?.policy.value ?? suppliedJapanQuote.policy;
   const asOf = data?.asOf ?? suppliedJapanQuote.asOf;
+  const snapshotTime = data ? Date.parse(data.generatedAt) : NaN;
   const old = (Date.now() - Date.parse(`${asOf}T00:00:00Z`)) / 86400000 > 6;
   const spread = value - policy;
   const past = monthBefore(asOf);
@@ -41,6 +42,11 @@ export default function JapanRatesView() {
     {!data && <div className="rates-alert" role="status"><span>{loaded.status !== 'ok' ? loaded.message : ''} 以下為使用者附檔的 {slashDate(asOf)} 基準快照，並非即時行情。</span><button type="button" className="ghost-button" onClick={() => setAttempt(v => v + 1)}>重試</button></div>}
     {data && ((loaded.status === 'ok' && loaded.stale) || old || data.missing.length > 0) && <p className="rates-alert" role="status">日本國債資料部分未更新，顯示最後可用資料：{slashDate(asOf)}。</p>}
     <p className="rates-meta">資料日 {slashDate(asOf)} · {data ? '日本財務省國債利率／日銀政策目標' : '使用者提供附檔'}</p>
+    {data && <p className="rates-meta">
+      {Number.isFinite(snapshotTime) && <>快照產生於 <time dateTime={data.generatedAt}>{taipeiSnapshotTime.format(snapshotTime)}</time>（台灣時間）。</>}
+      <a href="https://www.mof.go.jp/faq/jgbs/04hf.htm" target="_blank" rel="noreferrer">財務省通常在下一營業日台灣 08:30 左右公布</a>；
+      Atlas 隨每日報告更新，不是即時報價。
+    </p>}
     <RatesKeyNumbers items={[
       { key: '10y', label: '10年期', value: fmtYield(value), change: tenThen ? (value - tenThen.value) * 100 : null },
       { key: '10yboj', label: '10Y−BOJ', value: fmtYield(spread), change: spreadChange, badge: spread < 0 ? '倒掛' : null },

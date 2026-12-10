@@ -1,11 +1,10 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_tw_cash_dividends as cash
 
 NOW = datetime(2026, 11, 28, 12, tzinfo=timezone.utc)
@@ -38,7 +37,7 @@ class CashDividendSnapshotTests(unittest.TestCase):
             self.assertFalse(target.exists())
             self.assertTrue(cash.run(report, NOW))
             payload = json.loads(target.read_bytes())
-            self.assertEqual(set(payload), {"version", "generatedAt", "stocks"})
+            self.assertEqual(set(payload), {"version", "generatedAt", "window", "stocks"})
             self.assertEqual(set(payload["stocks"]), {"2330.TW"})
             stock = payload["stocks"]["2330.TW"]
             self.assertEqual(stock["checked"], "2026-11-28")
@@ -51,6 +50,29 @@ class CashDividendSnapshotTests(unittest.TestCase):
             self.assertFalse(cash.run(report, NOW))
             self.assertEqual(target.read_bytes(), good)
             self.assertEqual(upcoming.read_bytes(), old)
+
+    def test_published_window_exactly_matches_inclusive_filter_at_taipei_midnight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            fin = report / "financials"
+            fin.mkdir()
+            dates = ["2025-12-06", "2025-12-07", "2027-03-15", "2027-03-16", "2027-03-17"]
+            raw = fin / "2330.TW.json"
+            raw.write_text(json.dumps({
+                "stockDividends": {"cashEvents": [{"exDate": d, "perShare": 1} for d in dates]},
+            }))
+            raw_before = raw.read_bytes()
+            target = report / "tw-cash-dividends.json"
+            for utc, start, end, matching_dates in (
+                ("2026-12-08T15:59:59+00:00", "2025-12-06", "2027-03-15", dates[:3]),
+                ("2026-12-08T16:00:00+00:00", "2025-12-07", "2027-03-16", dates[1:4]),
+            ):
+                with self.subTest(utc=utc):
+                    self.assertTrue(cash.run(report, datetime.fromisoformat(utc)))
+                    payload = json.loads(target.read_bytes())
+                    self.assertEqual(payload["window"], {"start": start, "end": end})
+                    self.assertEqual([row["exDate"] for row in payload["stocks"]["2330.TW"]["events"]], matching_dates)
+                    self.assertEqual(raw.read_bytes(), raw_before)
 
     def test_initial_uncollected_data_is_empty_but_not_missing_financials(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -90,6 +90,9 @@ from datetime import date, datetime, timedelta, timezone
 
 CHIPS_JSON_VERSION = 1
 FOREIGN_HISTORY_DAYS = 120
+# Public latest-day snapshot: https://data.gov.tw/dataset/20214 (Open Government Data License 1.0).
+TPEX_FOREIGN_SHARES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_qfii"
+MAX_SAFE_SHARES = 2**53 - 1
 HOLDER_HISTORY_WEEKS = 53  # 52-week delta needs the baseline plus 52 observations
 # 單日或單次下載解析出的股票數，至少要涵蓋名單中該市場股票的這個比例，否則視為格式或內容有問題
 MIN_COVERAGE = 0.5
@@ -118,7 +121,7 @@ TPEX_URLS = (
 )
 TDCC_URL = "https://opendata.tdcc.com.tw/getOD.ashx?id=1-5"
 
-SOURCE_LABELS = {"twse": "證交所", "tpex": "櫃買中心", "tdcc": "集保結算所"}
+SOURCE_LABELS = {"twse": "證交所", "tpex": "櫃買中心", "tdcc": "集保結算所", "tpexShares": "櫃買中心外資及陸資總持股"}
 
 UNIVERSE_PATTERN = re.compile(r"^([1-9]\d{3})\.(TWO?)\.(?:csv|json)$")
 SYMBOL_PATTERN = re.compile(r"^([1-9]\d{3})\.(TWO?)$")
@@ -541,7 +544,7 @@ class History:
         return [per_day.get(day) for day in self.dates]
 
 
-def history_from_payload(axis, stocks, section, symbol_ok):
+def history_from_payload(axis, stocks, section, symbol_ok, clean=to_number):
     """從舊的 tw-chips.json 還原 History；形狀不對的個股略過。symbol_ok(symbol) 決定哪些個股屬於這個軸。"""
     history = History()
     if not isinstance(axis, list) or not all(isinstance(day, str) for day in axis):
@@ -557,7 +560,7 @@ def history_from_payload(axis, stocks, section, symbol_ok):
         if not isinstance(series, list) or len(series) != len(axis):
             continue
         for day, value in zip(axis, series):
-            number = to_number(value)
+            number = clean(value)
             if number is not None:
                 history.values.setdefault(match.group(1), {})[day] = number
     return history
@@ -615,7 +618,21 @@ def holders_entry(dates, series):
     }
 
 
-def build_payload(universe, foreign, holders, sources, generated_at):
+def safe_shares(value):
+    return value if type(value) is int and 0 <= value <= MAX_SAFE_SHARES else None
+
+
+def parse_snapshot_shares(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,16}", value):
+        value = int(value)
+    return safe_shares(value)
+
+
+def latest_share_point(axis, series):
+    return next(((day, count) for day, count in zip(reversed(axis), reversed(series), strict=True) if count is not None), None)
+
+
+def build_payload(universe, foreign, holders, sources, generated_at, foreign_shares=None):
     """foreign: {"twse": History, "tpex": History}；holders: History（以 4 碼代號為 key）。"""
     stocks = {}
     for symbol in sorted(universe):
@@ -629,13 +646,22 @@ def build_payload(universe, foreign, holders, sources, generated_at):
         found = holders_entry(holders.dates, holders.series(code))
         if found:
             entry["holders"] = found
+        if suffix == "TWO" and foreign_shares:
+            series = foreign_shares.series(code)
+            latest = latest_share_point(foreign_shares.dates, series)
+            if latest:
+                entry["foreignShares"] = {"count": latest[1], "asOf": latest[0], "series": series}
         if entry:
             stocks[symbol] = entry
     return {
         "version": CHIPS_JSON_VERSION,
         "generatedAt": generated_at,
         "sources": sources,
-        "axes": {"foreign": {"twse": foreign["twse"].dates, "tpex": foreign["tpex"].dates}, "holders": holders.dates},
+        "axes": {
+            "foreign": {"twse": foreign["twse"].dates, "tpex": foreign["tpex"].dates},
+            "holders": holders.dates,
+            **({"foreignShares": foreign_shares.dates} if foreign_shares is not None else {}),
+        },
         "stocks": stocks,
     }
 
@@ -656,7 +682,8 @@ def validate_payload(payload, universe_size):
     axes = payload.get("axes") or {}
     foreign_axes = axes.get("foreign") or {}
     holders_axis = axes.get("holders") or []
-    for name, axis in [("axes.foreign.twse", foreign_axes.get("twse")), ("axes.foreign.tpex", foreign_axes.get("tpex")), ("axes.holders", holders_axis)]:
+    share_axis = axes.get("foreignShares", [])
+    for name, axis in [("axes.foreignShares", share_axis), ("axes.foreign.twse", foreign_axes.get("twse")), ("axes.foreign.tpex", foreign_axes.get("tpex")), ("axes.holders", holders_axis)]:
         if not isinstance(axis, list) or not all(_iso_ok(day) for day in axis) or axis != sorted(set(axis)):
             problems.append(f"{name} 不是遞增的 ISO 日期")
     stocks = payload.get("stocks") or {}
@@ -684,6 +711,19 @@ def validate_payload(payload, universe_size):
                 problems.append(f"{symbol} holders.series 長度 {len(series)} ≠ 日期軸 {len(holders_axis)}")
             if any(v is not None and not (isinstance(v, int) and v >= 0) for v in series) or not (isinstance(holders.get("count"), int) and holders["count"] >= 0):
                 problems.append(f"{symbol} 股東人數不是非負整數")
+        shares = entry.get("foreignShares")
+        if shares is not None:
+            series = shares.get("series") if isinstance(shares, dict) else None
+            if (
+                match.group(2) != "TWO" or not isinstance(share_axis, list)
+                or not isinstance(series, list) or len(series) != len(share_axis)
+                or any(value is not None and safe_shares(value) is None for value in series)
+            ):
+                problems.append(f"{symbol} 外資及陸資總持股序列不正確")
+            else:
+                latest = latest_share_point(share_axis, series)
+                if safe_shares(shares.get("count")) is None or latest != (shares.get("asOf"), shares.get("count")):
+                    problems.append(f"{symbol} 外資及陸資總持股的最後日期或股數不符")
         if len(problems) >= 10:
             problems.append("（問題太多，省略其餘）")
             break
@@ -829,6 +869,51 @@ class Outcome:
     added: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     errors: list = field(default_factory=list)
+
+
+def update_foreign_shares(history: History, fetch, today: date, member_codes) -> Outcome:
+    """Accept a single dated, licensed snapshot. Never reconstruct from percentages or trades."""
+    def reject(reason):
+        return Outcome("stale" if history.dates else "unavailable", reason)
+
+    if not member_codes:
+        return reject("名單內沒有上櫃股票")
+    try:
+        data = _decode_json(fetch(TPEX_FOREIGN_SHARES_URL))
+    except (FetchError, ValueError):
+        return reject("櫃買中心 OpenAPI 暫時無法讀取")
+    if not isinstance(data, list) or not data or not all(isinstance(row, dict) for row in data):
+        return reject("櫃買中心 OpenAPI 未回傳有效的日快照")
+    dates = {parse_date(row.get("Date")) for row in data}
+    if len(dates) != 1 or None in dates:
+        return reject("快照日期缺失或不一致")
+    day = next(iter(dates))
+    if day > today.isoformat() or (history.dates and day < history.dates[-1]):
+        return reject("來源日期超前或早於已保存紀錄")
+
+    seen = set()
+    rows = {}
+    for row in data:
+        code = _clean_code(row.get("SecuritiesCompanyCode"))
+        if code not in member_codes:
+            continue
+        if code in seen:
+            return reject("快照內有重複股票代號")
+        seen.add(code)
+        count = parse_snapshot_shares(row.get("CurrentlySharesOC/FIHeld"))
+        issued = parse_snapshot_shares(row.get("NumberOfSharesIssued"))
+        if count is not None and issued is not None and 0 < issued and count <= issued:
+            rows[code] = count
+    if len(rows) < MIN_COVERAGE * len(member_codes) or (len(seen) - len(rows)) > MAX_DROPPED_RATIO * len(seen):
+        return reject("快照股數欄位或覆蓋率不符")
+    if not rows:
+        return reject("快照沒有名單內的有效股數")
+    # Corrections replace valid values on their source day, not the acquisition day.
+    # A truncated repeat cannot erase previously published values.
+    added = [day] if day not in history.dates else []
+    history.add(day, rows)
+    history.trim(FOREIGN_HISTORY_DAYS)
+    return Outcome("ok", "僅累積 OpenAPI 實際發布的日快照", added=added)
 
 
 def update_foreign(history: History, endpoints, fetch, targets, member_codes, log=print) -> Outcome:
@@ -1009,14 +1094,21 @@ def run(args, fetch=None, now=None, env=None) -> int:
         "tpex": history_from_payload(old_foreign_axes.get("tpex"), old_stocks, "foreign", lambda s: s.endswith(".TWO")),
     }
     holders = history_from_payload(old_axes.get("holders"), old_stocks, "holders", lambda s: True)
+    share_axis = old_axes.get("foreignShares")
+    foreign_shares = history_from_payload(
+        share_axis if isinstance(share_axis, list) and all(_iso_ok(day) for day in share_axis) else None,
+        old_stocks, "foreignShares", lambda s: s.endswith(".TWO"), safe_shares,
+    )
+    foreign_shares.trim(FOREIGN_HISTORY_DAYS)
     distributions = {s.split('.')[0]: e['largeHolders'] for s, e in old_stocks.items() if isinstance(e.get('largeHolders'), list)}
 
     if fetch is None:
         fetcher = Fetcher(timeout=(10, args.timeout), retries=args.retries, delay=args.delay)
         fetch = fetcher.get
+        snapshot_fetch = Fetcher(timeout=(5, 8), retries=1, delay=args.delay).get
         tdcc_fetch = lambda url: fetcher.get(url, timeout=(10, max(args.timeout, 180)))  # noqa: E731 - 檔案很大
     else:
-        tdcc_fetch = fetch
+        tdcc_fetch = snapshot_fetch = fetch
 
     extra_templates = [t for t in (args.tpex_url or []) + ([os.environ["TPEX_QFII_URL"]] if os.environ.get("TPEX_QFII_URL") else []) if t.strip()]
     outcomes = {}
@@ -1040,9 +1132,14 @@ def run(args, fetch=None, now=None, env=None) -> int:
         unexpected_errors.append(exc)
         outcomes["tdcc"] = Outcome("stale" if holders.dates else "unavailable", "本次更新發生例外", errors=[f"{type(exc).__name__}: {exc}"])
 
-    histories = {"twse": foreign["twse"], "tpex": foreign["tpex"], "tdcc": holders}
+    try:
+        outcomes["tpexShares"] = update_foreign_shares(foreign_shares, snapshot_fetch, today, members["tpex"])
+    except Exception as exc:  # noqa: BLE001 - keep the original report's failure/retention behavior
+        unexpected_errors.append(exc)
+        outcomes["tpexShares"] = Outcome("stale" if foreign_shares.dates else "unavailable", "本次更新發生例外")
+    histories = {"twse": foreign["twse"], "tpex": foreign["tpex"], "tdcc": holders, "tpexShares": foreign_shares}
     sources = {}
-    for key in ("twse", "tpex", "tdcc"):
+    for key in ("twse", "tpex", "tdcc", "tpexShares"):
         outcome, history = outcomes[key], histories[key]
         sources[key] = {
             "label": SOURCE_LABELS[key],
@@ -1064,7 +1161,7 @@ def run(args, fetch=None, now=None, env=None) -> int:
             detail = detail or "沒有新的資料日"
         reporter.row(SOURCE_LABELS[key], outcome.status, sources[key]["asOf"], detail)
 
-    payload = build_payload(universe, foreign, holders, sources, now.replace(microsecond=0).isoformat())
+    payload = build_payload(universe, foreign, holders, sources, now.replace(microsecond=0).isoformat(), foreign_shares)
     for symbol, entry in payload['stocks'].items():
         if symbol.split('.')[0] in distributions:
             entry['largeHolders'] = distributions[symbol.split('.')[0]]

@@ -1,0 +1,64 @@
+{
+  "chart": {
+    "result": [
+      {
+        "meta": {
+          "symbol": "AAPL",
+          "exchangeTimezoneName": "America/New_York",
+          "regularMarketTime": 1796657072,
+          "regularMarketPrice": 348.41,
+          "currentTradingPeriod": {
+            "pre": {
+              "timezone": "EST",
+              "start": 1796634000,
+              "end": 1796653800,
+              "gmtoffset": -18000
+            },
+            "regular": {
+              "timezone": "EST",
+              "start": 1796653800,
+              "end": 1796677200,
+              "gmtoffset": -18000
+            },
+            "post": {
+              "timezone": "EST",
+              "start": 1796677200,
+              "end": 1796691600,
+              "gmtoffset": -18000
+            }
+          }
+        },
+        "timestamp": [
+          1796656800,
+          1796657072
+        ],
+        "indicators": {
+          "quote": [
+            {
+              "open": [
+                348.31500244140625,
+                348.4100036621094
+              ],
+              "high": [
+                348.51959228515625,
+                348.4100036621094
+              ],
+              "low": [
+                347.9200134277344,
+                348.4100036621094
+              ],
+              "close": [
+                348.5050048828125,
+                348.4100036621094
+              ],
+              "volume": [
+                277516,
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

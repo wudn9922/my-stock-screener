@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,8 +12,7 @@ from unittest.mock import patch
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import market_scan
 import screener_config
 import report_metrics as rm
@@ -208,6 +206,12 @@ class SnapshotRecoveryTest(unittest.TestCase):
             expected['metrics']['volumeAvg20'] = 2_100_000
             self.assertEqual(item, expected)
         self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    def test_recovered_average_uses_taiwan_no_trade_rules(self):
+        with patch.object(rm, 'compute_stock_metrics', wraps=rm.compute_stock_metrics) as metrics:
+            restore(self.current, self.previous, self.data, self.out)
+        self.assertTrue(metrics.call_args_list)
+        self.assertTrue(all(call.kwargs.get('market') == 'TW' for call in metrics.call_args_list))
 
     def test_saved_row_with_mismatched_volume_is_rejected(self):
         self.saved['groups'][0]['items'][0]['volume'] = 123
