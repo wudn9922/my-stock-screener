@@ -144,3 +144,26 @@ test('returning to the visible chart picks up a newer published extended trade w
   await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
   expect(requests).toBe(2);
 });
+
+test('the open chart polls the live 1-minute prepost bars and shows the last traded post-market price as Yahoo delayed data', async ({ page }) => {
+  await setup(page, false);
+  await page.route('**/report/extended-quotes/AAPL.json', route => route.fulfill({ json: snapshot }));
+  const minute: URL[] = [];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('interval') !== '1m') return route.fallback();
+    minute.push(url);
+    const value = yahooChart('AAPL', '1d'), row = value.chart.result[0]!;
+    // 17:20 traded; the 17:21 zero-volume bar repeats nothing and is skipped.
+    row.timestamp = ['2026-11-04T22:20:00Z', '2026-11-04T22:21:00Z'].map(t => Date.parse(t) / 1000);
+    row.indicators.quote = [{ open: [106, 150], high: [106, 150], low: [106, 150], close: [106, 150], volume: [300, 0] }];
+    return route.fulfill({ json: value });
+  });
+  await page.goto('./?page=chart&symbol=AAPL');
+  const line = page.getByTestId('extended-quotes-toggle');
+  await expect(line).toHaveText('盤後 106.00 +6.00%（17:20 紐約）');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
+  expect(Object.fromEntries(minute[0]!.searchParams)).toMatchObject({ symbol: 'AAPL', interval: '1m', range: '1d', prepost: '1' });
+  await line.click();
+  await expect(page.getByRole('region', { name: '盤前盤後報價', exact: true })).toContainText('Yahoo 延遲行情');
+});
