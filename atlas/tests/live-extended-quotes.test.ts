@@ -246,20 +246,20 @@ describe('live price, published snapshot and the stale rule', () => {
     pre: { status: 'unavailable' }, post: { status: 'ok', price: 102, asOf: '2026-12-10T21:15:00Z' } };
 
   it('prefers a newer live trade, labelled as Yahoo delayed data', () => {
-    const value = selectExtendedQuote('AAPL', quote, snapshot, now, { symbol: 'AAPL', post: { price: 104, asOf: sec('2026-12-10T21:28:00Z') } });
-    expect(value).toMatchObject({ mode: 'post', price: 104, source: 'Yahoo 延遲行情', changePercent: expect.closeTo(4, 10) });
+    const value = selectExtendedQuote('AAPL', quote, snapshot, now, { live: { symbol: 'AAPL', post: { price: 104, asOf: sec('2026-12-10T21:28:00Z') } } });
+    expect(value).toMatchObject({ mode: 'post', price: 104, source: 'Yahoo 延遲行情' });
   });
 
   it('falls back to the published snapshot when the live poll failed or found nothing', () => {
     for (const live of [undefined, null, { symbol: 'AAPL' }, { symbol: 'NVDA', post: { price: 104, asOf: now - 60 } }])
-      expect(selectExtendedQuote('AAPL', quote, snapshot, now, live)).toMatchObject({ price: 102, source: 'Nasdaq 公開快照（非即時）' });
+      expect(selectExtendedQuote('AAPL', quote, snapshot, now, { live })).toMatchObject({ price: 102, source: 'Nasdaq 公開快照（非即時）' });
     // An older live trade loses to a newer snapshot trade.
-    expect(selectExtendedQuote('AAPL', quote, snapshot, now, { symbol: 'AAPL', post: { price: 101, asOf: sec('2026-12-10T21:05:00Z') } })?.price).toBe(102);
+    expect(selectExtendedQuote('AAPL', quote, snapshot, now, { live: { symbol: 'AAPL', post: { price: 101, asOf: sec('2026-12-10T21:05:00Z') } } })?.price).toBe(102);
   });
 
   it('hides an old snapshot that a later regular session supersedes when there is no live trade', () => {
     const old: ExtendedSnapshot = { ...snapshot, post: { status: 'stale', price: 84.27, asOf: '2026-11-26T00:59:58Z' } };
-    expect(selectExtendedQuote('AAPL', quote, old, now, null)).toBeUndefined();
-    expect(selectExtendedQuote('AAPL', quote, old, now, { symbol: 'AAPL', post: { price: 101, asOf: sec('2026-12-10T21:29:00Z') } })?.price).toBe(101);
+    expect(selectExtendedQuote('AAPL', quote, old, now, { live: null })).toBeUndefined();
+    expect(selectExtendedQuote('AAPL', quote, old, now, { live: { symbol: 'AAPL', post: { price: 101, asOf: sec('2026-12-10T21:29:00Z') } } })?.price).toBe(101);
   });
 });

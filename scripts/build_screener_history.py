@@ -137,4 +137,4 @@ if __name__ == "__main__":
         print(f"Screener snapshots captured: {capture(args.root)}")
     except OutputRejected as exc:
         print(f"⚠️ {exc}")
-        raise SystemExit(1)
+        raise SystemExit(1) from None

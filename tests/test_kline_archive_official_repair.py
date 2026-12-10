@@ -126,7 +126,8 @@ class OfficialParsingTest(unittest.TestCase):
 class BasisTest(unittest.TestCase):
     def witnesses(self, ratios, days=NEIGHBORS):
         return [dict(date=d,archiveClose=str(Decimal(str(r))*100),officialClose='100')
-                for d,r in zip(days,ratios)]
+                # A short ratios list deliberately selects too few comparison dates.
+               for d,r in zip(days,ratios, strict=False)]
 
     def test_raw_within_half_percent_and_stable_nonunit_factor(self):
         self.assertEqual(repair.price_factor(self.witnesses(['.995','1','1.005','1']), DAY),(Decimal(1),None))

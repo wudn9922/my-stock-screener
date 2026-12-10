@@ -6,11 +6,13 @@ import { mockSite, yahooChart } from './mocks';
 import { readFileSync } from 'node:fs';
 import { openStockMenu } from '../e2e/site-helpers';
 const INITIAL_IPOS = JSON.parse(readFileSync(new URL('../../config/ipo-watch.json', import.meta.url), 'utf8'));
+const calendar = JSON.parse(readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8'));
 const now = '2026-11-04T22:30:00Z';
 const snapshot = { version: 1, symbol: 'AAPL', checkedAt: now, source: 'Nasdaq 公開快照（非即時）', pre: { status: 'ok', price: 99, asOf: '2026-11-04T14:00:00Z' }, post: { status: 'ok', price: 102, asOf: '2026-11-04T21:45:00Z' } };
 async function setup(page: Page, inline: boolean) {
   await page.clock.install({ time: new Date(now) });
   await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
   await page.route('**/atlas/valuation/us.json', route => route.fulfill({ json: { version: 1, market: 'US', items: { AAPL: { epsAnnual: 100 / 77.6, epsTtm: 100 / 41.4, fiscalYear: 2025, source: 'SEC frames' } } } }));
   const raw = (batch = false) => {
     const value = yahooChart('AAPL', '1d'), row = value.chart.result[0]!;
@@ -143,6 +145,54 @@ test('returning to the visible chart picks up a newer published extended trade w
   await expect(line).toContainText('盤後 107.00', { timeout: 5000 });
   await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
   expect(requests).toBe(2);
+});
+
+for (const closeSource of ['missing', 'direct', 'history'] as const) test(`NVDA after-hours chart and watchlist use only the matched NY close (${closeSource})`, async ({ page }) => {
+  const checkedAt = '2026-12-05T01:00:00Z';
+  const trade = '2026-12-05T00:59:59Z';
+  await page.clock.install({ time: new Date(checkedAt) });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  const quoteReply = (currentClose: boolean) => {
+    const raw = yahooChart('NVDA', '1d');
+    const result = raw.chart.result[0]!;
+    const dates = currentClose ? ['2026-12-03', '2026-12-04'] : ['2026-12-02', '2026-12-03'];
+    const price = currentClose ? 138.81 : 150.57;
+    result.timestamp = dates.map(date => Date.parse(date + 'T14:30:00Z') / 1000);
+    Object.assign(result.meta, { regularMarketPrice: price, regularMarketTime: Date.parse(dates[1] + 'T21:00:00Z') / 1000 });
+    result.indicators.quote = [{ open: [150, price], high: [151, price + 2], low: [149, price - 2],
+      close: [150, price], volume: [100, 200] }];
+    return raw;
+  };
+  await page.route('https://edge.test/functions/v1/market-chart**', route => route.fulfill({
+    json: new URL(route.request().url()).searchParams.has('quotes')
+      ? { results: { NVDA: quoteReply(closeSource === 'direct') }, errors: {} }
+      : quoteReply(closeSource !== 'missing'),
+  }));
+  await page.route('**/report/extended-quotes/NVDA.json', route => route.fulfill({
+    json: { version: 1, symbol: 'NVDA', checkedAt, source: 'Nasdaq', pre: { status: 'unavailable' },
+      post: { status: 'ok', price: 133.6251, asOf: trade } },
+  }));
+  await page.route('**/report/trending-stocks.json', route => route.fulfill({
+    json: { version: 1, source: 'line', fetchedAt: checkedAt, sentAt: checkedAt, symbols: ['NVDA'] },
+  }));
+  const quoteArrived = page.waitForResponse(response => new URL(response.url()).searchParams.get('quotes') === 'NVDA');
+  await page.goto('./?page=chart&symbol=NVDA');
+  await quoteArrived;
+  const header = page.getByTestId('extended-quotes-toggle');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText(closeSource === 'direct' ? '138.81' : '150.57');
+  const percent = closeSource === 'missing' ? '' : ' -3.74%';
+  await expect(header).toHaveText(`盤後 133.63${percent}（19:59 紐約）`);
+  await header.click();
+  const details = page.getByRole('region', { name: '盤前盤後報價', exact: true });
+  await expect(details).toContainText('133.63 USD');
+
+  await page.goto('./?page=watchlist');
+  const row = page.locator('.wb-row');
+  await expect(row.locator('.wb-quote b')).toHaveText(closeSource === 'missing' ? '150.57' : '138.81');
+  const extended = row.getByTestId('board-extended-quote');
+  await expect(extended).toHaveText(`盤後 133.63${percent}`);
+  await expect(extended).toHaveAttribute('title', /19:59紐約/);
 });
 
 test('the open chart polls the live 1-minute prepost bars and shows the last traded post-market price as Yahoo delayed data', async ({ page }) => {

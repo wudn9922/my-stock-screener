@@ -337,7 +337,7 @@ class ScaleTests(unittest.TestCase):
         self.main.unlink()
         self.tw.unlink()
         self.main = self.root / "data" / (symbol + ".csv")
-        rows = [(day, close, close, close, close, 100) for day, close in zip(dates, closes)]
+        rows = [(day, close, close, close, close, 100) for day, close in zip(dates, closes, strict=False)]
         self.main.write_text(archive.csv_text(rows))
         if archived:
             # A different symbol keeps the original single-bar fixture independent.
@@ -405,7 +405,7 @@ class ScaleTests(unittest.TestCase):
         for failed, reason in [(None, "no-source-bar"), ((far, URL, NOW.isoformat()), "neighbor-close-mismatch-25pct"),
                                ((self.new | {"Low": 150}, URL, NOW.isoformat()), "invalid-source-bar")]:
             with self.subTest(reason=reason):
-                def us(symbol, day, adjustment):
+                def us(symbol, day, adjustment, *, failed=failed):
                     if symbol != "GORO":
                         return None
                     return failed if day == dates[2] else (self.new, URL, NOW.isoformat())

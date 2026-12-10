@@ -157,7 +157,7 @@ class ProviderAccountingTests(unittest.TestCase):
                 if reason == "budget":
                     provider.deadline = 300 + m.MIN_REMAINING - 1
                 else:
-                    provider.current = lambda: NOW if provider.clock() < 60 else NOW + dt.timedelta(days=1)
+                    provider.current = lambda provider=provider: NOW if provider.clock() < 60 else NOW + dt.timedelta(days=1)
                 self.assertEqual(provider.available(wait=True), [])
                 self.assertEqual(provider.clock(), 0 if reason == "budget" else 60)
                 provider.session.post.assert_not_called()
@@ -195,7 +195,7 @@ class ProviderAccountingTests(unittest.TestCase):
                 ok = model_answer("groq", json.dumps(ANSWER))
                 ok.headers = {"x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": balance,
                               "x-ratelimit-reset-tokens": "5.5s"}
-                def post(*args, **kwargs):
+                def post(*args, starts=starts, clock=clock, ok=ok, **kwargs):
                     starts.append(clock[0])
                     clock[0] += .125
                     return ok
@@ -248,7 +248,7 @@ class ProviderAccountingTests(unittest.TestCase):
                                                         limit=1 if limited == "daily" else None)
                 if limited == "deadline":
                     provider.deadline = m.MIN_REMAINING + 1
-                def fail(*args, **kwargs):
+                def fail(*args, limited=limited, clock=clock, provider=provider, header=header, **kwargs):
                     if limited == "deadline":
                         clock[0] = provider.deadline - m.REQUEST_CLEANUP_SECONDS
                     return response(429, headers=header)
