@@ -78,7 +78,8 @@ const positive = (value: number | null | undefined): value is number => typeof v
 
 /**
  * The latest pre and post trade in a `prepost=1` chart: the last 1-minute bar inside that window with
- * volume > 0 (a zero-volume bar repeats the previous price and is not a trade), timed at the bar.
+ * volume > 0 (a zero-volume bar repeats the previous price and is not a trade), timed at the bar, on
+ * the response's latest New York date.
  * Yahoo's meta pre/postMarketPrice is used only when no such bar exists and its time lies in the same
  * window type on the response's latest trading date. Returns null when neither yields a price.
  */
@@ -92,13 +93,15 @@ export function extendedFromChart(raw: unknown, symbol: string, retrievedAt: num
   const volume = result.indicators.quote[0]?.volume ?? [];
   const latest = retrievedAt + FUTURE_TOLERANCE_SECONDS;
   const value: LiveExtendedQuote = { symbol, retrievedAt };
+  const current = times.filter((time) => time <= latest);
+  // Only the response's latest New York trading date counts (an older session is the snapshot's job).
+  const newestDate = current.length ? sessionDate(Math.max(...current), US) : undefined;
   for (let i = times.length - 1; i >= 0 && !(value.pre && value.post); i--) {
     const time = times[i]!, price = close[i], traded = volume[i];
-    if (time > latest || !positive(price) || !positive(traded)) continue;
+    if (time > latest || !positive(price) || !positive(traded) || sessionDate(time, US) !== newestDate) continue;
     const window = extendedWindowAt(time, calendar);
     if (window && !value[window.mode]) value[window.mode] = { price, asOf: time, source: LIVE_EXTENDED_SOURCE };
   }
-  const newestDate = times.length ? sessionDate(Math.max(...times), US) : undefined;
   for (const mode of ['pre', 'post'] as const) {
     if (value[mode]) continue;
     const price = mode === 'pre' ? result.meta.preMarketPrice : result.meta.postMarketPrice;

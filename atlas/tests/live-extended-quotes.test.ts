@@ -119,6 +119,13 @@ describe('extended price from 1-minute prepost bars', () => {
     expect(extendedFromChart(chart([['2026-12-10T21:00:00Z', 101, 5]], { postMarketPrice: 103, postMarketTime: sec('2026-12-10T21:05:00Z') }), 'AAPL', retrieved, calendar)?.post?.price).toBe(101);
   });
 
+  it('ignores extended bars from an earlier New York date in the same response', async () => {
+    const calendar = await publishedCalendar();
+    const raw = chart([['2026-12-09T22:00:00Z', 95, 10], ['2026-12-10T10:00:00Z', 98, 5]]);
+    expect(extendedFromChart(raw, 'AAPL', sec('2026-12-10T10:05:00Z'), calendar)).toEqual({ symbol: 'AAPL', retrievedAt: sec('2026-12-10T10:05:00Z'),
+      pre: { price: 98, asOf: sec('2026-12-10T10:00:00Z'), source: LIVE_EXTENDED_SOURCE } });
+  });
+
   it('rejects another symbol and malformed payloads', async () => {
     const calendar = await publishedCalendar();
     expect(extendedFromChart(chart([['2026-12-10T21:00:00Z', 101, 5]]), 'NVDA', sec('2026-12-10T21:10:00Z'), calendar)).toBeNull();
