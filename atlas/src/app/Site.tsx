@@ -25,7 +25,8 @@ import { StorageModeNotice } from '../ui/StorageAdminPanel';
 import { LegacyImportCard } from '../ui/LegacyImportCard';
 import { RouteBoundary } from './RouteBoundary';
 import { DisplaySettings } from '../ui/DisplaySettings';
-import { MarketSectionNav, marketSectionOf } from '../ui/MarketSectionNav';
+import { MarketSectionNav } from '../ui/MarketSectionNav';
+import { marketSectionOf } from './marketSections';
 import { WORLD_ASSETS, worldAssetFor } from '../market-data/worldAssets';
 import { KeptPage, scrollKeptPageToTop } from './KeptPage';
 import {
