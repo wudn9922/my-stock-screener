@@ -101,8 +101,8 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const header = page.getByTestId('ohlc-header');
   await expect(header).toContainText('O ');
   await expect(flow).toContainText('資料無法取得');
-  // The error can paint before React runs the effect that subscribes to online.
-  await expect.poll(onlineListeners).toBeGreaterThan(listenersBeforeError);
+  // The pane subscribes to online before it requests, so a reconnect after the error paints is never missed.
+  expect(listenersBeforeError).toBeGreaterThan(0);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(flow).toContainText('75 日');
   const readout = flow.locator('.foreign-flow-value');
