@@ -295,6 +295,52 @@ class VerifiedNoBarTest(unittest.TestCase):
         self.assertFalse(update or self.path.exists())
         self.assertEqual(path.read_bytes(), raw)
 
+    def test_truncated_http_200_keeps_cache_and_repairs_positive_row_without_receipt(self):
+        path = self.cache / f'twse-{DAY}.json'
+        raw = json.dumps(self.payload).encode()
+        path.write_bytes(raw)
+        stamp = '2025-08-02T00:01:00+00:00'
+        meta = path.with_suffix('.source.json')
+        source = json.dumps({'url': official.urls(DAY)['twse'], 'sha256': sha256(raw).hexdigest(),
+                             'fetchedAt': stamp}).encode()
+        meta.write_bytes(source)
+        table = self.payload['tables'][0]
+        table['totalCount'] = table.pop('total')
+        table['data'] = [r for r in table['data'] if r[0] != '7711']
+        # Still a parseable dated HTTP 200 with two positive traded securities.
+        self.assertEqual(len(official.daily_quotes(self.payload, 'twse', DAY)[0]), 2)
+        _, detail, ops, update, calls = self.plan()
+        self.assertEqual(calls, 1)
+        self.assertEqual([(op['symbol'], op['row']) for op in ops], [('7711.TW', list(row(DAY, volume=55)))])
+        self.assertEqual((path.read_bytes(), meta.read_bytes()), (raw, source))
+        self.assertEqual(self.client.collection_times[f'twse-{DAY}'], stamp)
+        skipped = {r['symbol']: r['reason'] for r in detail['days'][0]['skipped']}
+        self.assertEqual(skipped['7710.TW'], 'source-unverified')
+        self.assertFalse(update or self.path.exists())
+
+    def test_valid_partial_or_unscoped_totals_do_not_block_positive_quotes(self):
+        for shape in ('no-count', 'unknown-count', 'page', 'multi-table-summary', 'matching'):
+            with self.subTest(shape=shape):
+                payload = report_payload('twse')
+                table = payload['tables'][0]
+                del table['total']
+                if shape == 'page':
+                    payload.update(pagination={'page': 1, 'pageSize': len(table['data'])})
+                    table['totalCount'] = 100
+                elif shape == 'multi-table-summary':
+                    payload['tables'].append({'fields': ['指數'], 'data': [['收盤']]})
+                    payload['totalCount'] = len(table['data']) + 1
+                elif shape == 'unknown-count':
+                    table['totalCount'] = '未提供'
+                elif shape == 'matching':
+                    payload['totalCount'] = str(len(table['data']))
+                client = official.OfficialClient(self.cache)
+                with patch('requests.get', return_value=remote_response(payload)), patch.object(official.time, 'sleep'):
+                    self.assertTrue(client.refresh_receipt_source('twse', DAY))
+                self.assertIn('7711.TW', client.get('twse', DAY)[0])
+                if shape in ('page', 'multi-table-summary', 'unknown-count'):
+                    self.assertIsNone(client.zero_reports[f'twse-{DAY}'])
+
     def test_failed_fresh_report_never_overwrites_good_cached_bytes_or_provenance(self):
         key = 'twse-' + DAY
         raw = json.dumps(self.payload).encode()

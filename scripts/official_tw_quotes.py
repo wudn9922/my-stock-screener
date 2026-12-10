@@ -127,6 +127,36 @@ def daily_quotes(doc, exchange, day):
     return result, skipped, not seen
 
 
+def contradicts_report_count(doc, exchange):
+    """Detect only explicit row-count contradictions in an unpaginated quote table.
+
+    Whole-document totals on multi-table reports and totals spanning multiple
+    pages need not equal the size of this table. They cannot disqualify known
+    positive bars; the independent, stricter zero-volume proof is unchanged.
+    """
+    pages = {'pagination', 'paging', 'pager', 'page', 'pageno', 'pagenumber', 'pagesize',
+             'pageindex', 'pages', 'totalpages', 'offset', 'limit', 'nextpage', 'nextcursor'}
+    tables = doc['tables']
+    for table in tables:
+        if not set(QUOTE_FIELDS[exchange]).issubset(table.get('fields', [])):
+            continue
+        if any(str(key).replace('_', '').lower() in pages for obj in (doc, table) for key in obj):
+            continue
+        # The enclosing document's count has unambiguous scope only with one table.
+        for obj in ((table, doc) if len(tables) == 1 else (table,)):
+            for key in ('total', 'totalCount'):
+                value = obj.get(key)
+                if type(value) is int and value >= 0:
+                    count = value
+                elif isinstance(value, str) and re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)', value.strip()):
+                    count = int(value.strip().replace(',', ''))
+                else:
+                    continue  # Not an explicit count; don't promote it to negative proof.
+                if count != len(table['data']):
+                    return True
+    return False
+
+
 def explicit_zero_report(doc, exchange, day, parsed):
     """Separate the explicit-zero witnesses from ordinary backfill skips."""
     quotes, _, empty = parsed
@@ -317,6 +347,8 @@ class OfficialClient:
         usable = bool(parsed) if exchange == 'twii' else bool(parsed[0])
         if fresh and not usable:
             raise ValueError('Empty official report cannot refresh cached evidence')
+        if fresh and exchange in QUOTE_FIELDS and contradicts_report_count(doc, exchange):
+            raise ValueError('Declared official row count contradicts unpaginated report')
         proof = explicit_zero_report(doc, exchange, day, parsed) if downloaded and exchange in QUOTE_FIELDS else None
         if downloaded:
             self.cache.mkdir(parents=True, exist_ok=True)
