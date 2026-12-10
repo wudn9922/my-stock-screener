@@ -1,3 +1,4 @@
+import { BacktestPeriodRange } from './BacktestPeriodRange';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { closedBars, type BarResult, type Timeframe } from '../market-data/MarketDataProvider';
@@ -365,7 +366,10 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
               <dt>期間</dt>
               <dd>
                 {output.metrics.dateRange
-                  ? `${dateText(output.metrics.dateRange.from)} – ${dateText(output.metrics.dateRange.to)}`
+                  ? timeframe === '1W' || timeframe === '1M'
+                    ? <BacktestPeriodRange {...output.metrics.dateRange} timeframe={timeframe}
+                        market={market ?? result.market ?? getMarketProfile(symbol)} observed={result.normalization?.currentPeriod} />
+                    : `${dateText(output.metrics.dateRange.from)} – ${dateText(output.metrics.dateRange.to)}`
                   : '無資料'}
               </dd>
             </div>

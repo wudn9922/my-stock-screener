@@ -1,5 +1,5 @@
 import { defaultRoute, sameRoute, type Page, type Route } from './routes';
-import { INITIAL_MARKET_SECTIONS, marketSectionOf, rememberMarketSection, type MarketSectionRoutes } from '../ui/MarketSectionNav';
+import { INITIAL_MARKET_SECTIONS, marketSectionOf, rememberMarketSection, type MarketSectionRoutes } from './marketSections';
 
 /** Main pages that stay mounted (hidden) after their first visit, like the chart page. */
 export const KEPT_PAGES = ['watchlist', 'markets', 'world', 'themes', 'screener', 'console', 'warrants'] as const;
