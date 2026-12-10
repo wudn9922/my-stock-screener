@@ -35,14 +35,14 @@ test('financials EPS on today\'s share basis by default, 公告 on request; 390p
   await expect(growth.locator('.fin-chart-title')).toContainText('還原 EPS（依配股追溯調整）');
   // FY2024 Q2 reported 1.47 on 30M shares; on today's 47M shares 0.98
   await growth.getByRole('button', { name: /^FY2024 Q2 還原 EPS/ }).click();
-  await expect(growth.locator('.fin-detail-value b')).toHaveText('0.98 元');
+  await expect(growth.locator('.fin-detail-value b')).toHaveText('0.98 元／普通股');
   await expect(growth.getByTestId('fin-reported-eps')).toHaveText('公告 1.47');
   await growth.screenshot({ path: testInfo.outputPath('eps-restated-phone.png') });
 
   await toggle.getByRole('button', { name: '公告' }).click();
   await expect(growth.locator('.fin-chart-title')).toHaveText('EPS（元）');
   await growth.getByRole('button', { name: /^FY2024 Q2 EPS 1\.47/ }).click();
-  await expect(growth.locator('.fin-detail-value b')).toHaveText('1.47 元');
+  await expect(growth.locator('.fin-detail-value b')).toHaveText('1.47 元／普通股');
 
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const names = page.locator('.fin-table tbody .fin-row-name');
@@ -91,7 +91,7 @@ test('a derived Q4 across a split is recomputed on today\'s basis (8422.TW Q4 20
   await expect(toggle).toContainText('還原 EPS（依分割追溯調整）');
   const growth = page.locator('.fin-card[data-group="growth"]');
   await growth.getByRole('button', { name: /^FY2025 Q4 還原 EPS/ }).click();
-  await expect(growth.locator('.fin-detail-value b')).toHaveText('0.24 元');
+  await expect(growth.locator('.fin-detail-value b')).toHaveText('0.24 元／普通股');
   await expect(growth.getByTestId('fin-reported-eps')).toHaveText('公告 -9.18');
   await expect(growth).toContainText('還原全年 EPS 1.29 − 還原前三季 (0.397 + 0.403 + 0.248) = 0.242');
   const shot = process.env.EPS_Q4_SCREENSHOT;
@@ -99,7 +99,7 @@ test('a derived Q4 across a split is recomputed on today\'s basis (8422.TW Q4 20
 
   await toggle.getByRole('button', { name: '公告' }).click();
   await growth.getByRole('button', { name: /^FY2025 Q4 EPS -9\.18/ }).click();
-  await expect(growth.locator('.fin-detail-value b')).toHaveText('-9.18 元');
+  await expect(growth.locator('.fin-detail-value b')).toHaveText('-9.18 元／普通股');
   await expect(growth).toContainText('此季為全年減前三季推算，跨越股數變動，請參考還原值');
   expect(errors).toEqual([]);
 });
@@ -117,11 +117,11 @@ test('an inferred par-value change restates the earlier quarters (5904.TWO Q2 20
   await expect(toggle).toContainText('還原 EPS（依配股與分割追溯調整）');
   const growth = page.locator('.fin-card[data-group="growth"]');
   await growth.getByRole('button', { name: /^FY2026 Q2 還原 EPS/ }).click();
-  await expect(growth.locator('.fin-detail-value b')).toHaveText('0.81 元');
+  await expect(growth.locator('.fin-detail-value b')).toHaveText('0.81 元／普通股');
   await expect(growth.getByTestId('fin-reported-eps')).toHaveText('公告 8.15');
   await expect(growth).toContainText('推定股票分割 1 拆 10');
   await growth.getByRole('button', { name: /^FY2026 Q3 還原 EPS/ }).click();
-  await expect(growth.locator('.fin-detail-value b')).toHaveText('0.95 元');
+  await expect(growth.locator('.fin-detail-value b')).toHaveText('0.95 元／普通股');
   await expect(growth).toContainText('+25.2%');
   const shot = process.env.EPS_SPLIT_SCREENSHOT;
   await growth.screenshot({ path: shot || testInfo.outputPath('eps-inferred-split-phone.png') });

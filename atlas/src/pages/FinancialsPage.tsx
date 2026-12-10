@@ -30,12 +30,13 @@ import { VolumePanel } from '../ui/research/VolumePanel';
 import { InstitutionPanel } from '../ui/research/InstitutionPanel';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
+import { InsiderBuysCard } from '../ui/financials/InsiderBuysCard';
 import { ChipsSection } from '../ui/financials/ChipsCard';
 import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
-import { CHART_PERIODS, adrEpsNote, buildView, cardSummaryLine, depthText, provenanceText, type ChartSpan } from '../ui/financials/financialsView';
+import { CHART_PERIODS, adrEpsNote, buildView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
 import '../ui/financials.css';
 import { dataHealth } from '../report/dataHealth';
 
@@ -85,13 +86,13 @@ function reportSymbols(report: Report | null): LocalSymbol[] {
 
 /**
  * Why some cards show less for this company (bank statement format, ADR EPS, cumulative quarters).
- * adrBasis: the EPS are already per ADR (adrEpsNote), so the per-ordinary-share remark does not apply.
+ * foreignOrdinaryEps confirms this view actually uses ordinary-share EPS.
  */
-function cardNote(group: MetricGroupId, issues: readonly string[], foreignReporter: boolean, kind: PeriodKind, adrBasis: boolean): string | null {
+function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodKind, foreignOrdinaryEps: boolean): string | null {
   const bank = issues.includes('financial-sector-format');
   if (group === 'growth') {
     const notes: string[] = [];
-    if (!adrBasis && (foreignReporter || issues.includes('foreign-filer'))) notes.push('外國發行人：EPS 為每普通股，非每 ADR。');
+    if (foreignOrdinaryEps) notes.push('外國發行人：EPS 為每普通股，非每 ADR。');
     if (kind === 'quarterly' && issues.includes('quarterly-ytd-suspected')) notes.push('季度數字疑似為年初累計值，季度長條可能逐季遞增，請以年度為主。');
     return notes.join('') || null;
   }
@@ -276,6 +277,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     const issues = history.quality.issues;
     const splitEvents = history.split.events;
     const adrNote = adrEpsNote(history);
+    const foreignOrdinaryEps = (history.foreignReporter || issues.includes('foreign-filer')) && usesOrdinaryEps(history, effectiveKind);
     const metricCard = (group: (typeof METRIC_GROUPS)[number]) => (
       <MetricCard
         key={group.id}
@@ -284,7 +286,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         view={view}
         metric={metricOf[group.id] ?? group.metrics.find((id) => view.metrics[id].window.some((i) => view.metrics[id].values[i] !== null)) ?? group.metrics[0]!}
         onMetric={(id) => setMetricOf((current) => ({ ...current, [group.id]: id }))}
-        note={cardNote(group.id, issues, history.foreignReporter, effectiveKind, adrNote !== null)}
+        note={cardNote(group.id, issues, effectiveKind, foreignOrdinaryEps)}
         defaultOpen={OPEN_GROUPS.includes(group.id)}
         summary={cardSummaryLine(view, group.metrics, history.currency)}
       />
@@ -340,7 +342,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           )}
           {twSplitNote(history) && <p>{twSplitNote(history)}</p>}
           {adrNote && <p>{adrNote}</p>}
-          {!adrNote && (history.foreignReporter || issues.includes('foreign-filer')) && <p>外國發行人：EPS 為每普通股，非每 ADR。</p>}
+          {foreignOrdinaryEps && <p>外國發行人：EPS 為每普通股，非每 ADR。</p>}
         </FinancialNote>
       </>
     );
@@ -373,6 +375,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {body}
         {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
         {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
+        {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={symbol} symbol={symbol} />}
         {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
         {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
         {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}

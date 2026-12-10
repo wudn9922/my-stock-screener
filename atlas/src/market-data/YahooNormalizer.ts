@@ -376,12 +376,19 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       if (venueDate.format(bar.time * 1000) !== printDate) { previous = bar.close; break; }
     }
   }
+  // Do not treat the fallback daily bucket timestamp or a close healed from
+  // this same metadata as independent proof of the regular-session price.
+  const regularSessionPrint = useMeta && market.market === 'US' && meta?.currency === 'USD'
+    && meta.exchangeTimezoneName === market.timezone && metaTime <= asOf && !healedDailyClose
+    && sessionDate(metaTime, market) === sessionDate(latest.time, market)
+    && Math.abs(latest.close - metaPrice) < 0.005 ? { price: metaPrice, asOf: metaTime } : undefined;
   const quote = meta && timeframe === '1D' && previous && previous > 0 ? {
     ...(observed ? { indexObservation: { ...observed, asOf: useMeta ? observed.asOf : undefined } } : {}),
     symbol: canonicalSymbol ?? normalizeSymbol(meta.symbol), price: quotePrice, change: quotePrice - previous,
     changePercent: (quotePrice / previous - 1) * 100, asOf: quoteTime,
     source: mis ? TWSE_MIS_SOURCE : YAHOO_SOURCE, dataState, retrievedAt: asOf, cacheStatus: 'fresh' as const,
     market,
+    ...(regularSessionPrint ? { regularSessionPrint } : {}),
     ...(market.market === 'US' ? { extended: Object.fromEntries((['pre', 'post'] as const).flatMap(mode => {
       const price = mode === 'pre' ? meta.preMarketPrice : meta.postMarketPrice;
       const time = mode === 'pre' ? meta.preMarketTime : meta.postMarketTime;

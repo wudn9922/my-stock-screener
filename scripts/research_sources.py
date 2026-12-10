@@ -60,7 +60,7 @@ def parse_flows(body, market, expected_date):
             "買賣超股數",
         ] * 7 + ["三大法人買賣超股數合計"]
 
-        def locate(pattern):
+        def locate(pattern, *, headers=headers, names=names):
             hits = [i for i, h in enumerate(names) if re.fullmatch(pattern, h)]
             if len(hits) != 1:
                 raise SourceError(f"field missing/ambiguous: {pattern}; {headers}")
@@ -91,7 +91,7 @@ def parse_flows(body, market, expected_date):
 
             # TPEx duplicated JSON headings use its verified seven-group contract;
             # CSV's expanded headings are preferred for all online historical requests.
-            def triple(pattern, offset=None):
+            def triple(pattern, offset=None, *, code=code, repeated=repeated, row=row):
                 indices = (
                     list(range(offset, offset + 3))
                     if repeated and offset is not None
@@ -110,7 +110,7 @@ def parse_flows(body, market, expected_date):
 
             if market == "TW":
                 # TWSE embeds category qualifiers after the measurement rather than before it.
-                def twgroup(prefix, qualifier=""):
+                def twgroup(prefix, qualifier="", *, code=code, row=row):
                     indices = [
                         locate("(?:" + prefix + ")" + word + re.escape(qualifier))
                         for word in ("買進股數", "賣出股數", "買賣超股數")
@@ -123,7 +123,7 @@ def parse_flows(body, market, expected_date):
                         or vals[0] - vals[1] != vals[2]
                     ):
                         raise SourceError(f"invalid shares: {code}")
-                    return dict(zip(("buy", "sell", "net"), map(int, vals)))
+                    return dict(zip(("buy", "sell", "net"), map(int, vals), strict=False))
 
                 if any("不含外資自營商" in h for h in names):
                     foreign = twgroup("外資及陸資", "(不含外資自營商)")
@@ -183,9 +183,10 @@ def parse_alerts(body, market, kind, url, fetched):
     out = []
     for headers, rows, _ in tables(body):
         for values in rows:
-            row = dict(zip(headers, values))
+            # Notice exports can omit unrelated trailing fields.
+            row = dict(zip(headers, values, strict=False))
 
-            def get(*names):
+            def get(*names, row=row):
                 return next(
                     (str(row[n]).strip() for n in names if row.get(n) is not None), ""
                 )
