@@ -1,3 +1,4 @@
+import { INSIDER_CLUSTER_LABEL, insiderBuysFor, type InsiderBuys } from '../report/insiderBuys';
 import ambushV2 from '../../../config/ambush-v2.json' with { type: 'json' };
 import { monthlyYoYs, type MonthlyRevenueFile } from '../report/monthlyRevenue';
 import { userStorage } from '../auth/storage';
@@ -121,6 +122,7 @@ export interface FilterState {
   /** Minimum 20-session average volume in shares; null means no volume threshold. */
   vol: number | null;
   amt?: number | null;
+  insiderCluster?: boolean;
   fq?: 'partial' | 'good' | null;
   fqeps?: boolean;
   /** ATR% ≤ N (metrics.atrPct); optional for saved conditions, null/absent means unrestricted. */
@@ -334,6 +336,10 @@ export function parseFilters(value: string | null | undefined): FilterState {
     const [rawKey, ...parts] = token.split(':');
     const key = rawKey?.trim().toLowerCase();
     if (!key) continue;
+    if (key === 'ib') {
+      state.insiderCluster = parts.length === 1 && parts[0] === '1';
+      continue;
+    }
     const volatility = volatilityFilterByKey.get(key);
     if (volatility) {
       const bound = parts.length === 1 ? number(parts[0]) : null;
@@ -412,6 +418,7 @@ export function serializeFilters(state: FilterState): string {
   if (state.vr !== null) tokens.push(`vr:${formatNumber(state.vr)}`);
   if (state.vol !== null) tokens.push(`vol:${state.vol}`);
   if (state.amt != null) tokens.push(`amt:${state.amt}`);
+  if (state.insiderCluster) tokens.push('ib:1');
   if (state.fq) tokens.push(`fq:${state.fq}`);
   if (state.fqeps) tokens.push('fqeps:1');
   for (const { key } of VOLATILITY_FILTERS) {
@@ -613,8 +620,8 @@ export function accelCoverage(items: readonly GroupItem[], growth: GrowthFile | 
 
 // ---------------------------------------------------------- availability
 
-export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'amt' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3';
-export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'amt', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3'];
+export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'amt' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insiderCluster';
+export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'amt', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insiderCluster'];
 /** SMA distances are no longer a filter, but the trend flags still need them; their availability is tracked too. */
 export type TrendMaKey = 'ma20' | 'ma50' | 'ma200';
 
@@ -625,6 +632,7 @@ export interface FilterContext {
   /** Growth data of the market (see `loadMarketGrowth`): undefined = not loaded (yet), null = unavailable. */
   growth?: GrowthFile | null;
   monthlyRevenue?: MonthlyRevenueFile | null;
+  insiderBuys?: InsiderBuys | null;
   /** True while the growth data is being fetched. */
   growthLoading?: boolean;
   /** Undefined while loading; null when the valuation market file could not be read. */
@@ -737,6 +745,7 @@ export function filterAvailability(items: readonly GroupItem[], context: FilterC
           : '這個群組的股票沒有可用的本益比河流',
     eps: fundamentals((record) => someNumber(record.epsYoY, record.epsTurnQ)),
     rev: fundamentals((record) => someNumber(record.revYoY)),
+    insiderCluster: insiderBuysUnavailable(context),
     mrev: context.market !== 'TW' ? '美股不適用' : context.monthlyRevenue === undefined ? '月營收資料載入中…' : !context.monthlyRevenue ? '月營收資料尚未產生或暫時無法取得' : items.some(item => monthlyYoYs(context.monthlyRevenue, item.symbol, 12).some(v => v !== null)) ? null : '此群組沒有可用月營收年增率',
     mrev3: context.market !== 'TW' ? '美股不適用' : context.monthlyRevenue === undefined ? '月營收資料載入中…' : !context.monthlyRevenue ? '月營收資料尚未產生或暫時無法取得' : items.some(item => context.monthlyRevenue?.items[item.symbol]?.yoy3 != null) ? null : '此群組沒有可用近三月累計營收年增率',
     epsY: fundamentals((record) => someNumber(record.epsYoYAnnual, record.epsTurnAnnual)),
@@ -841,6 +850,7 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
     const quality = record(item)?.quality;
     return quality == null || (state.fq === 'good' ? quality === 'good' : quality !== 'limited');
   });
+  if (state.insiderCluster) tests.push(item => context.market === 'US' && item.status !== 'failed' && insiderBuysFor(context.insiderBuys, item.symbol)?.clusterBuy === true);
   if (state.fqeps) tests.push(item => recentExcludedEps(record(item)) === 0);
   if (eps && context.growth)
     tests.push((item) => {
@@ -966,6 +976,7 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
       ? { detail: `實際門檻：${formatMarketVolumeDetail(state.vol, market)}` } : {}),
   });
   if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
+  if (state.insiderCluster) chips.push({ id: 'insiderCluster', key: 'insiderCluster', label: INSIDER_CLUSTER_LABEL });
   if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：只留良好' : '財報品質：排除有限' });
   if (state.fqeps) chips.push({ id: 'fqeps', key: 'fqeps', label: '排除近4季低信心 EPS' });
   for (const { key, title, chipSuffix } of VOLATILITY_FILTERS) {
@@ -1018,12 +1029,19 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
   } else if (id === 'chg' || id === 'ema20' || id === 'epss' || id === 'pe' || id === 'per') next[id] = null;
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol') next[id] = null;
   else if (id === 'amt' || id === 'fq') next[id] = null;
+  else if (id === 'insiderCluster') next.insiderCluster = false;
   else if (id === 'fqeps') next.fqeps = false;
   else if (id === 'mrev' || id === 'mrev3') next[id] = null;
   else if (id === 'accel') next.accel = false;
   else if (id === 'accelY') next.accelY = false;
   else if (id === 'turn') next.turn = true;
   return next;
+}
+
+export function insiderBuysUnavailable(context: Pick<FilterContext, 'market' | 'insiderBuys'>): string | null {
+  if (context.market !== 'US') return '內部人集體買進條件僅適用美股';
+  if (context.insiderBuys === undefined) return '內部人買進資料載入中…';
+  return context.insiderBuys ? null : 'SEC 內部人買進資料尚未產生或暫時無法取得';
 }
 
 export function needsMonthlyRevenue(state: FilterState): boolean { return !!state.mrev || state.mrev3 != null; }

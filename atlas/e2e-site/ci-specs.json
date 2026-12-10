@@ -86,7 +86,8 @@
     "share-stock.spec.ts",
     "csp-browser.spec.ts",
     "web-push.spec.ts",
-    "network-boundary.spec.ts"
+    "network-boundary.spec.ts",
+    "insider-buys.spec.ts"
   ],
   "focused": {
     "financials-report-layout.spec.ts": {
