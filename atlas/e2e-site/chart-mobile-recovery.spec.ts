@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { searchSymbol } from '../e2e/site-helpers';
+import { openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 import { mockSite } from './mocks';
 
@@ -272,4 +272,27 @@ test('chart drawing space has no candle prices or indicator values; leaving rest
   await expect(prices).toHaveText(latest[0]!);
   await expect(ma).toHaveText(latest[1]!);
   await expect(volume).toHaveText(latest[2]!);
+});
+
+test('source details do not reuse the previous chart while the new instrument is loading', async ({ page }) => {
+  await signedOutChart(page, ['AAPL', 'NVDA']);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+  const index = '**/index/us/NVDA.json';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(index, async route => { await gate; await route.fallback(); });
+  try {
+    const requested = page.waitForRequest(index);
+    await searchSymbol(page, 'NVDA');
+    await requested;
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+    await openStockMenu(page);
+    await page.getByTestId('source-info-toggle').click();
+    await expect(page.getByText('載入此圖表的行情資料…')).toBeVisible();
+    await expect(page.getByTestId('source-label')).toHaveCount(0);
+    await expect(page.locator('.source-details [title*="GitHub 永久封存"]')).toHaveCount(0);
+  } finally { release(); }
+  await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+  await expect(page.getByText('載入此圖表的行情資料…')).toHaveCount(0);
 });

@@ -9,7 +9,7 @@ import { reportUrl } from './loadReport';
  * stock entry only empties that stock (entries are parsed lazily, per symbol).
  */
 
-export const CHIP_SOURCE_KEYS = ['twse', 'tpex', 'tdcc'] as const;
+export const CHIP_SOURCE_KEYS = ['twse', 'tpex', 'tdcc', 'tpexShares'] as const;
 export type ChipSourceKey = (typeof CHIP_SOURCE_KEYS)[number];
 export type ChipSourceStatus = 'ok' | 'stale' | 'unavailable' | 'unknown';
 
@@ -81,6 +81,7 @@ export const twChipsSchema = z.object({
         foreignTwse: stringArray(foreign.twse) ?? [],
         foreignTpex: stringArray(foreign.tpex) ?? [],
         holders: stringArray(axes.holders) ?? [],
+        foreignShares: stringArray(axes.foreignShares) ?? [],
       };
     }),
   stocks: z.unknown().optional().transform((value) => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {})),
@@ -89,7 +90,7 @@ export const twChipsSchema = z.object({
 export interface ChipsFile {
   generatedAt: string | null;
   sources: Partial<Record<ChipSourceKey, ChipSource>>;
-  axes: { foreignTwse: string[]; foreignTpex: string[]; holders: string[] };
+  axes: { foreignTwse: string[]; foreignTpex: string[]; holders: string[]; foreignShares?: string[] };
   /** Raw per-symbol entries; use `chipsForSymbol` to read one. */
   stocks: Record<string, unknown>;
 }
@@ -104,6 +105,31 @@ export interface ForeignChips {
   m1Date: string | null;
   dates: string[];
   series: (number | null)[];
+}
+/** Official TPEx total position in shares, separately dated from the ownership ratio and daily flows. */
+export interface ForeignShareChips {
+  count: number;
+  asOf: string;
+  dates: string[];
+  series: (number | null)[];
+}
+
+export function foreignShareChipsForSymbol(data: ChipsFile, symbol: string): ForeignShareChips | null {
+  const key = symbol.trim().toUpperCase();
+  const dates = data.axes.foreignShares ?? [];
+  if (!key.endsWith('.TWO') || !CHIPS_SYMBOL_REGEX.test(key) || !dates.length ||
+      !dates.every((day, index) => isoDateOrNull(day) !== null && new Date(Date.parse(day)).toISOString().slice(0, 10) === day &&
+        (index === 0 || day > dates[index - 1]!))) return null;
+  const entry = data.stocks[key] as { foreignShares?: Partial<ForeignShareChips> } | undefined;
+  const item = entry?.foreignShares;
+  const valid = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  if (!item || !Array.isArray(item.series) || item.series.length !== dates.length ||
+      !item.series.every(value => value === null || valid(value))) return null;
+  let latest = item.series.length - 1;
+  while (latest >= 0 && item.series[latest] === null) latest--;
+  const asOf = dates[latest];
+  if (!asOf || !valid(item.count) || item.count !== item.series[latest] || item.asOf !== asOf) return null;
+  return { count: item.count, asOf, dates, series: item.series };
 }
 export interface HolderChips {
   count: number;

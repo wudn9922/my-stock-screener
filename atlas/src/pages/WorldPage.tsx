@@ -1,5 +1,6 @@
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { chartList } from '../app/listContext';
+import { serializeRoute } from '../app/routes';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
@@ -25,6 +26,7 @@ import {
   rebase,
   sortRows,
   windowStart,
+  worldIndexClose,
   type PerformanceRow,
   type PerformanceWindow,
   type SortKey,
@@ -209,12 +211,11 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         status: load?.status ?? 'loading',
         // The archive can close a session behind the daily report. Do not
         // silently replace the report quote with that older close/one-day change.
-        last: archiveDate ? index.close : perf?.last ?? index.close,
+        ...worldIndexClose(index, perf, archiveDate),
         r1d: archiveDate ? index.changePct : perf?.r1d ?? index.changePct,
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
         ytd: perf?.ytd ?? null,
-        asOf: perf?.asOf ?? null,
       };
     });
     return sortRows(base, sort.key, sort.direction);
@@ -351,18 +352,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
             </thead>
             <tbody>
               {rows.map((row) => (
-                <tr
-                  key={row.index.symbol}
-                  tabIndex={0}
-                  onClick={() => openChart({ symbol: row.index.symbol, name: row.name, tf: '1D', maList: row.index.maList, list: indexList })}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      openChart({ symbol: row.index.symbol, name: row.name, tf: '1D', maList: row.index.maList, list: indexList });
-                    }
-                  }}
-                  aria-label={`${row.name}，開啟圖表`}
-                >
+                <tr key={row.index.symbol}>
                   <th scope="row">
                     <span className="row-name">
                       <i style={{ background: seriesStyle(row.position).color }} aria-hidden="true" />
@@ -372,7 +362,9 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                       </span>
                     </span>
                   </th>
-                  <td className="num">{formatPrice(row.last)}</td>
+                  <td className="num">{formatPrice(row.last)}
+                    {row.stamp && <small className="index-price-stamp">{row.stamp}</small>}
+                  </td>
                   {row.status === 'error' ? (
                     <>
                       <td className={`num ${toneClass(row.r1d)}`}>{formatPercent(row.r1d)}</td>
@@ -389,6 +381,15 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   )}
                   <td>
                     <TrendBadge trend={row.index.trend} label={row.index.trendLabel} />
+                    <a className="world-chart-link"
+                      href={serializeRoute({ page: 'chart', symbol: row.index.symbol, tf: '1D' })}
+                      aria-label={`${row.name}，開啟圖表`}
+                      onClick={event => {
+                        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault();
+                        openChart({ symbol: row.index.symbol, name: row.name, tf: '1D', maList: row.index.maList, list: indexList });
+                      }}
+                    />
                   </td>
                 </tr>
               ))}
