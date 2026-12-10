@@ -88,7 +88,7 @@ def validate(root, module):
         quarantine = root / '_kline-corrections.json'
         excluded = quarantined_dates(asset['symbol'], quarantine if quarantine.exists() else None)
         for row in read_csv(root / '_records' / (asset['symbol'] + '.csv')):
-            if row[0] not in excluded and violation(dict(zip(['Open','High','Low','Close','Volume'], row[1:]))):
+            if row[0] not in excluded and violation(dict(zip(['Open','High','Low','Close','Volume'], row[1:], strict=True))):
                 raise ValueError('Invalid unquarantined world OHLC in artifact')
     if module == "btc":
         from research_candles import FIELDS
@@ -162,7 +162,8 @@ def btc_overlay_plan(folder, dest, records_root):
     if not retained or incoming[:len(retained)] != retained:
         raise ValueError("Refusing to rewrite retained BTC CSV rows")
     tail = [date.fromisoformat(row[0]) for row in incoming[len(retained) - 1:]]
-    if any((b - a) != timedelta(days=1) for a, b in zip(tail, tail[1:])):
+    # A last date has no next date; compare only adjacent pairs.
+    if any((b - a) != timedelta(days=1) for a, b in zip(tail, tail[1:], strict=False)):
         raise ValueError("Refusing gaps in the appended BTC sessions")
 
     candle = dest / pair["candlePath"]
@@ -175,7 +176,8 @@ def btc_overlay_plan(folder, dest, records_root):
         if not old_bars or new_bars[:len(old_bars)] != old_bars:
             raise ValueError("Refusing to rewrite published BTC candles")
         published_tail = [date.fromisoformat(row[0]) for row in new_bars[len(old_bars) - 1:]]
-        if any((b - a) != timedelta(days=1) for a, b in zip(published_tail, published_tail[1:])):
+        # A last date has no next date; compare only adjacent pairs.
+        if any((b - a) != timedelta(days=1) for a, b in zip(published_tail, published_tail[1:], strict=False)):
             raise ValueError("Refusing gaps in the published BTC tail")
     elif candle.exists():
         raise ValueError("No manifest row for the existing BTC candle file")

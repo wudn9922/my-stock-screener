@@ -365,7 +365,7 @@ class CandleSources(unittest.TestCase):
                 item["timestamp"] = [int(datetime.fromisoformat(row[0]).replace(
                     hour=12, tzinfo=timezone.utc).timestamp())]
                 item["indicators"]["quote"] = [dict(zip(
-                    ("open", "high", "low", "close", "volume"), ([v] for v in row[1:])
+                    ("open", "high", "low", "close", "volume"), ([v] for v in row[1:]), strict=True
                 ))]
                 return packet
 

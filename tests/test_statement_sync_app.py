@@ -8,7 +8,7 @@ try:
     from test_statement_parser import MMS, UHS, report
     from test_statement_sinopac import report as sinopac_report
 except ImportError as missing:  # the statement-sync workflow installs these; other suites skip
-    raise unittest.SkipTest(f"statement sync test dependencies unavailable: {missing.name}")
+    raise unittest.SkipTest(f"statement sync test dependencies unavailable: {missing.name}") from None
 
 OWNER = "Ua0037dbd5037b64fc76804c60520ad76"
 SECRET = "s" * 40

@@ -90,7 +90,7 @@ def checked_observations(symbol, previous, following, calendar, receipt, normali
         observations = {}
         prior_close = None
         limits = None
-        for i, (day, proof) in enumerate(zip(days, rows)):
+        for i, (day, proof) in enumerate(zip(days, rows, strict=True)):
             if not isinstance(proof, dict) or set(proof) != {"native", "change", "nextLimits", "sourceUrl", "sha256"}:
                 raise ValueError("Invalid segment session proof")
             native, url = proof["native"], proof["sourceUrl"]

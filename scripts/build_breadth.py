@@ -199,8 +199,8 @@ def build_market(frames, universe_label, segment_of=None):
     history_tally = tally.loc[dates]
     history = {
         "dates": [day.strftime("%Y-%m-%d") for day in dates],
-        "ma20Pct": [_pct(a, t) for a, t in zip(history_tally["ma20Above"], history_tally["ma20Total"])],
-        "ma60Pct": [_pct(a, t) for a, t in zip(history_tally["ma60Above"], history_tally["ma60Total"])],
+        "ma20Pct": [_pct(a, t) for a, t in zip(history_tally["ma20Above"], history_tally["ma20Total"], strict=True)],
+        "ma60Pct": [_pct(a, t) for a, t in zip(history_tally["ma60Above"], history_tally["ma60Total"], strict=True)],
     }
     for period in MA_PERIODS:
         for suffix in ("Above", "Total"):

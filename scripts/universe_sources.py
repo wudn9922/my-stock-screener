@@ -366,7 +366,8 @@ def parse_twse_day_all(payload, fallback_date=None):
 
         for values in payload["data"]:
             if isinstance(values, list):
-                record = dict(zip(fields, values))
+                # Official rows may omit unused trailing fields or have additional cells.
+                record = dict(zip(fields, values, strict=False))
                 record.setdefault("日期", day.isoformat() if day else "")
                 rows.append(record)
     else:
@@ -679,7 +680,7 @@ def parse_nasdaq_screener(payload):
         if not symbol:
             continue
 
-        def text(key):
+        def text(key, *, row=row):
             value = str(row.get(key) or "").strip()
             return value[:60] if value and value.lower() not in {"n/a", "na", "-"} else None
 
@@ -810,7 +811,7 @@ def parse_yahoo_quotes(payload, market_of):
         if isinstance(stamp, dict):
             stamp = stamp.get("raw")
 
-        def value(key):
+        def value(key, *, quote=quote):
             raw = quote.get(key)
             return number(raw.get("raw") if isinstance(raw, dict) else raw)
 

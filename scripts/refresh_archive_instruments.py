@@ -121,7 +121,7 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                 if bar and not old.empty and uc.is_complete(entry) and uc.session_done(bar['date'], market, now):
                     bar = {**bar, 'reference': bar.get('previousClose')}
                     action, row = uc.snapshot_action(entry, bar, uc.TradingCalendar([]), market)
-                    if action == 'append' and row and not integrity.violation(dict(zip(uc.PRICE_COLUMNS, row[1:]))):
+                    if action == 'append' and row and not integrity.violation(dict(zip(uc.PRICE_COLUMNS, row[1:], strict=True))):
                         frame = uc.append_row(old, row)
                 if frame is None:
                     # Full 2-year ^TWII series supplies >=20 Yahoo/FMTQIK overlap

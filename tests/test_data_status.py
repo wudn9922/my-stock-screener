@@ -37,7 +37,7 @@ class DataStatusTests(unittest.TestCase):
         from http.client import IncompleteRead
         for fallback in (False, True):
             with self.subTest(fallback=fallback):
-                def request(path, repository, token):
+                def request(path, repository, token, *, fallback=fallback):
                     if "schedule.yml" not in path:
                         return {"workflow_runs": []}
                     if fallback and "status=success" not in path:
@@ -59,7 +59,7 @@ class DataStatusTests(unittest.TestCase):
             return {"status": "completed", "conclusion": "success", "updated_at": when}
         for fallback in (False, True):
             with self.subTest(fallback=fallback):
-                def request(path, repository, token):
+                def request(path, repository, token, *, fallback=fallback):
                     if fallback and "status=success" not in path:
                         return {"workflow_runs": [{"status": "in_progress"}]}
                     return {"workflow_runs": [completed("2026-12-04T10:00:01Z"),

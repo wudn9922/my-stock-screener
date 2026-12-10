@@ -78,7 +78,7 @@ def synthetic_market(seed=7):
         curves.append({key: max(y10 + loading * s, 0.02) for key, loading in LOADING.items()})
 
     series = {key: [] for key in list(LOADING) + ["DFEDTARU", "DFEDTARL"]}
-    for day, curve in zip(days, curves):
+    for day, curve in zip(days, curves, strict=True):
         if day in closed:
             continue
         iso = day.isoformat()

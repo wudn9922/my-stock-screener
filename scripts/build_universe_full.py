@@ -855,7 +855,7 @@ class Run:
                             [{k: bar.get(k.lower()) for k in uc.PRICE_COLUMNS}],
                             index=pd.to_datetime([bar['date']]))
                         checked = kline.accept_frame(raw, symbol,
-                            refetch=lambda: (self.fetch_raw_chart_once(symbol, RECENT_RANGE),
+                            refetch=lambda symbol=symbol: (self.fetch_raw_chart_once(symbol, RECENT_RANGE),
                                              'https://query1.finance.yahoo.com/v8/finance/chart/' + symbol, kline.utcnow()), now=self.now,
                             source_url='https://query1.finance.yahoo.com/v7/finance/quote',
                             retained_path=uc.bars_path(self.cache_dir, symbol))
@@ -868,7 +868,7 @@ class Run:
                         path = uc.bars_path(self.cache_dir, symbol)
                         frame = uc.append_row(uc.read_bars(path), detail)
                         uc.record_frame(self.state, symbol, uc.write_bars(
-                            path, frame, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
+                            path, frame, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                             exclude_dates=closed), self.today)
                         self.stats[f"{market}.appended"] += 1
                     elif action == "adjusted":
@@ -968,7 +968,7 @@ class Run:
                     # Index-only archive refresh uses the chart, not Yahoo's v7 quote.
                     # The official conversion is a second line of defense for v8 zeros.
                     observations = [(day.strftime('%Y-%m-%d'), *values)
-                                    for day, values in zip(raw.index, raw.itertuples(index=False, name=None))]
+                                    for day, values in zip(raw.index, raw.itertuples(index=False, name=None), strict=True)]
                     filled = twii_volume.fill_yahoo_rows(
                         symbol, observations, lambda url: self.net.get_json(url), self.log)
                     if filled is not observations:
@@ -1273,7 +1273,7 @@ class Run:
             else:
                 merged = uc.merge_full(old, frame) if kind == "full" else uc.merge_incremental(old, frame)
                 merged = self.apply_pending(symbol, merged)
-                written = uc.write_bars(path, merged, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
+                written = uc.write_bars(path, merged, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                                         exclude_dates=self.closed_dates(market_of(symbol)))
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
             if reason == "quality":

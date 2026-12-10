@@ -201,7 +201,7 @@ class SnapshotRecoveryTest(unittest.TestCase):
         self.assertEqual(width['markets']['tw']['segments']['all']['count'], 2)
         self.assertEqual(width['markets']['us'], self.width['markets']['us'])
         self.assertEqual(result['groups'][1:], self.latest['groups'][1:])
-        for item, saved in zip(result['groups'][0]['items'], self.saved['groups'][0]['items']):
+        for item, saved in zip(result['groups'][0]['items'], self.saved['groups'][0]['items'], strict=True):
             expected = copy.deepcopy(saved)
             expected['metrics']['volumeAvg20'] = 2_100_000
             self.assertEqual(item, expected)

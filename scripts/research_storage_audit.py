@@ -34,7 +34,7 @@ def previous(root):
                 continue
             if module == "turnover":
                 store.records[market].pop(last, None)
-            for key, value in records.items():
+            for _key, value in records.items():
                 if module == "volume":
                     features = [r for r in value["features"] if r["date"] < last]
                     if features and value["asOf"] == last:

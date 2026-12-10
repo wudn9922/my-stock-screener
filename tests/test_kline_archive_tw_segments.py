@@ -254,7 +254,8 @@ class TransientSegmentsTests(_ArchiveCase):
 
     def test_unresolved_touching_hypothesis_blocks_both_neighbors(self):
         cal = sorted(d for d in sessions.exchange_sessions("tw", "2025-01-01", "2025-02-28") if d >= "2025-01-06")
-        rows = [row(d, c) for d, c in zip(cal, [10, 10, 10, 100, 10, 100, 10, 10, 10, 10, 10])]
+        # The fixture covers only the first eleven dates of the longer calendar.
+        rows = [row(d, c) for d, c in zip(cal, [10, 10, 10, 100, 10, 100, 10, 10, 10, 10, 10], strict=False)]
 
         source = TpexSource(cal[:len(rows)], [1000] * len(rows), symbol="5234.TWO")
         scales = iter([Decimal(".01"), None, Decimal(".01")])
@@ -310,7 +311,8 @@ class TpexSource:
         self.collection_times = {}
         self.ordinary_rules = {}
         self.requests = []
-        for i, (day, close) in enumerate(zip(days, map(Decimal, closes))):
+        # The fake source represents only days with supplied observations.
+        for i, (day, close) in enumerate(zip(days, map(Decimal, closes), strict=False)):
             self.data[day] = {symbol: (day, close, close, close, close, Decimal(1000))}
             prior = Decimal(closes[i - 1]) if i else close
             self.ordinary_rules[day] = {symbol: (str(close - prior),
@@ -332,7 +334,7 @@ class OrdinarySegmentEnvelopeTests(_ArchiveCase):
         self.symbol = "6488.TWO"
         self.calendar = (sessions.exchange_sessions("tw", "2025-01-24", "2025-02-11") -
                          sessions.verified_closures("tw").keys())
-        self.rows = [row(day, price) for day, price in zip(self.days, [100, 400, 490, 500, 490, 400, 100])
+        self.rows = [row(day, price) for day, price in zip(self.days, [100, 400, 490, 500, 490, 400, 100], strict=True)
                      if day != "2025-02-05"]  # archive hole; an official observation still proves the link
         self.source = TpexSource(self.days, self.prices)
         self.now = datetime(2026, 12, 5, tzinfo=timezone.utc)

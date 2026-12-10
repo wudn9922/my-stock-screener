@@ -45,7 +45,7 @@ def frame(closes, end="2026-10-13", volumes=None):
     volumes = volumes if volumes is not None else [1000.0] * len(closes)
     return uc.frame_from_rows([
         (day, close, close * 1.01, close * 0.99, close, volume)
-        for day, close, volume in zip(days, closes, volumes)
+        for day, close, volume in zip(days, closes, volumes, strict=True)
     ])
 
 
@@ -640,7 +640,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(tw["asOf"], "2026-10-13")
         self.assertEqual(tw["universe"], "台股上市＋上櫃普通股（上市 4、上櫃 2 檔）")
         self.assertEqual([row[0] for row in tw["rows"]], sorted(TW_SYMBOLS))
-        row = dict(zip(document["fields"], tw["rows"][0]))
+        row = dict(zip(document["fields"], tw["rows"][0], strict=True))
         self.assertEqual(row["name"], "N1101")
         self.assertEqual(row["industry"], "半導體業")
         self.assertIsNone(row["sector"])
@@ -663,11 +663,11 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(us_market["counts"]["stale"], 1)
         self.assertIn("近 5 個交易日無 K 線", us_market["note"])
         self.assertEqual(us_market["universe"], "美股 NYSE／NASDAQ／NYSE American 等交易所普通股與 ADR（5 檔）")
-        row = dict(zip(document["fields"], us_market["rows"][0]))
+        row = dict(zip(document["fields"], us_market["rows"][0], strict=True))
         self.assertEqual((row["sector"], row["industry"]), ("Technology", "Software"))
         self.assertEqual(row["marketCap"], round(100_000 * row["close"]))  # Nasdaq 市值 ÷ 價格 × 我們的收盤
         # 前端解析器也接受（同一份欄位，RS 百分位在擴大後的名單內）
-        ranks = [dict(zip(document["fields"], r))["rsRank"] for r in us_market["rows"]]
+        ranks = [dict(zip(document["fields"], r, strict=True))["rsRank"] for r in us_market["rows"]]
         self.assertTrue(all(rank is None for rank in ranks))  # 只有 4 檔 < RS_RANK_MIN_COUNT
 
         # 第三天：只用官方行情與批次報價接 K，不逐檔請求
@@ -1042,7 +1042,7 @@ class CoexistenceTest(unittest.TestCase):
         existing["fields"] = list(reversed(existing["fields"]))
         existing["markets"]["US"]["rows"] = [list(reversed(row)) for row in existing["markets"]["US"]["rows"]]
         combined, _ = report_metrics.keep_fresh_full_markets(self.liquid(), existing)
-        row = dict(zip(combined["fields"], combined["markets"]["US"]["rows"][3]))
+        row = dict(zip(combined["fields"], combined["markets"]["US"]["rows"][3], strict=True))
         self.assertEqual((row["symbol"], row["rs63"], row["industry"], row["marketCap"]), ("S3", 3.0, "Software", 3000))
 
     def test_rs_rank_uses_full_distribution(self):
@@ -1096,7 +1096,7 @@ class CoexistenceTest(unittest.TestCase):
     def test_rs_field_is_decided_per_market_in_a_mixed_file(self):
         # 只重建一個市場後：文件欄位有 rsScore，另一個市場的舊列在 rsScore 欄是補進的 null → 該市場仍用 rs63
         legacy_rows = [[None if field in ("rsScore", "atrPct", "range20") else value
-                        for field, value in zip(bu.FULL_FIELDS, row)]
+                        for field, value in zip(bu.FULL_FIELDS, row, strict=True)]
                        for row in full_market("2026-10-13")["rows"]]
         existing = self.existing()
         existing["markets"]["US"] = dict(full_market("2026-10-13"), rows=legacy_rows)

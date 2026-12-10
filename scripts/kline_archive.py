@@ -139,7 +139,7 @@ def frame_rows(frame):
     """Serialize source observations, not the calculation frame's zero fallback."""
     source = uc._volume_source_frame(frame)
     return [normalize((day.strftime("%Y-%m-%d"), *row))
-            for day, row in zip(source.index, source.itertuples(index=False, name=None))]
+            for day, row in zip(source.index, source.itertuples(index=False, name=None), strict=True)]
 
 
 def read_rows(path, strict=False):
@@ -252,7 +252,7 @@ def closed_session_evidence(observations, positive=None, references=None, policy
 
 
 def values(row):
-    return {field: (None if value == "" else float(value)) for field, value in zip(FIELDS[1:], row[1:])}
+    return {field: (None if value == "" else float(value)) for field, value in zip(FIELDS[1:], row[1:], strict=True)}
 
 
 def event(symbol, row, old, status, reason, fetched_at=None):
@@ -486,7 +486,8 @@ def put_symbol(root, symbol, incoming, mode="daily", correction=None, fetched_at
     if mode not in ("daily", "backfill"):
         raise ValueError("Invalid import mode")
     incoming = [normalize(row) for row in incoming]
-    if any(b[0] <= a[0] for a, b in zip(incoming, incoming[1:])):
+    # Compare adjacent incoming rows to check sort order.
+    if any(b[0] <= a[0] for a, b in zip(incoming, incoming[1:], strict=False)):
         raise ValueError("Incoming dates must be sorted and unique")
     years = {r[0][:4] for r in incoming}
     paths = sorted((Path(root) / market_of(symbol) / symbol).glob("*.csv"))
@@ -1393,7 +1394,7 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
                     raise ValueError("Established trading history does not match positive-volume baseline rows")
             days, observations = segment_limits.checked_observations(
                 symbol, previous, following, None, proof, normalize)
-        for current, item in zip(currents, group):
+        for current, item in zip(currents, group, strict=True):
             day = item["date"]
             if tuple(item["old"]) != current:
                 raise ValueError("Scale correction old row mismatch")
@@ -1510,7 +1511,7 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
                     or evidence["medianRelativeDeviation"] > 0.06
                     or evidence["p90RelativeDeviation"] > 0.15):
                 raise ValueError("Invalid FMTQIK TWII volume audit")
-            for day, witness in yahoo.items():
+            for _day, witness in yahoo.items():
                 if (not isinstance(witness, dict) or set(witness) != {"volume", "close"}
                         or type(witness["volume"]) is not int or witness["volume"] <= 0):
                     raise ValueError("Invalid Yahoo v8 TWII volume witness")
