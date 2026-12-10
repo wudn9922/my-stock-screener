@@ -11,10 +11,17 @@ async function mockBreakouts(page: Page, payload: unknown = JSON.parse(body), st
   await page.route('**/my-stock-screener/report/breakouts-history.json', route => route.fulfill({
     contentType: 'application/json', body: JSON.stringify({ version: 1, intervalDays: 20, snapshots: [] }),
   }));
-  await page.route('**/my-stock-screener/report/breakouts.json', route => route.fulfill({
-    status, contentType: typeof payload === 'string' ? 'text/html' : 'application/json',
-    body: typeof payload === 'string' ? payload : JSON.stringify(payload),
-  }));
+  let response = { payload, status };
+  await page.route('**/my-stock-screener/report/breakouts.json', route => {
+    const { payload, status } = response;
+    return route.fulfill({
+      status, contentType: typeof payload === 'string' ? 'text/html' : 'application/json',
+      body: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    });
+  });
+  return (nextPayload: unknown, nextStatus = 200) => {
+    response = { payload: nextPayload, status: nextStatus };
+  };
 }
 const card = (page: Page) => page.locator('section.breakout-card');
 const row = (page: Page, method = 'swingHigh') => card(page).locator(`.bo-row[data-method="${method}"]`);
@@ -144,15 +151,17 @@ test('old reports wait for the new model instead of relabelling their rates', as
 });
 
 test('missing and malformed files preserve the rest of the markets page', async ({ page }) => {
-  await mockBreakouts(page, 'not found', 404);
+  const setReport = await mockBreakouts(page, 'not found', 404);
   await page.goto('./?page=markets&market=tw');
   await expect(card(page).getByRole('status')).toHaveText('突破勝率資料尚未產生。');
   await expect(page.locator('.index-card')).toHaveCount(2);
   await expect(page.locator('section.breadth-card')).toBeVisible();
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
-  await mockBreakouts(page, '<html>broken</html>');
+  // Change only the breakout response; the shared archive and other data mocks stay in place.
+  setReport('<html>broken</html>');
   await page.reload();
   await expect(card(page).getByRole('status')).toHaveText('突破勝率格式無法辨識。');
+  await expect(page.locator('.index-card')).toHaveCount(2);
+  await expect(page.locator('section.breadth-card')).toBeVisible();
 });
 
 test('a missing method or rule never borrows another percentage', async ({ page }) => {

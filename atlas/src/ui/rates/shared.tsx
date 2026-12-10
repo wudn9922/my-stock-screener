@@ -25,17 +25,22 @@ export function fmtBp(value: number | null | undefined, signed = true): string {
 export function fmtNum(value: number | null | undefined, digits = 1): string {
   return finite(value) ? value.toFixed(digits) : '—';
 }
+export const taipeiSnapshotTime = new Intl.DateTimeFormat('zh-TW', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
 /** `2024-01-05` → `2024/01/05`. */
 export const slashDate = (date: string | null | undefined) => (date ? date.replaceAll('-', '/') : '—');
 /** `2024-01-05` → `2024/01`. */
 export const slashMonth = (date: string | null | undefined) => (date ? `${date.slice(0, 4)}/${date.slice(5, 7)}` : '—');
 
-/** A signed rate change in percentage points, colored by direction. */
-export function ChangeBp({ bp, label = '1月' }: { bp: number | null | undefined; label?: string }) {
+/** A yield/spread difference (not investment return): 100 bp = 1 percentage point. */
+export function ChangeBp({ bp }: { bp: number | null | undefined }) {
+  const rounded = finite(bp) ? Number(bp.toFixed(0)) : null;
   return (
-    <span className={`rates-chg ${toneClass(finite(bp) ? Math.round(bp) : null)}`}>
-      {label ? `${label} ` : ''}
-      {fmtBp(bp)}
+    <span className={`rates-chg ${toneClass(rounded)}`} title="與一個月前相比；100 基點（bp）等於 1 個百分點，並非投資報酬率。">
+      近1月 {rounded === null ? '—' : `${rounded > 0 ? '+' : ''}${rounded} bp`}
     </span>
   );
 }

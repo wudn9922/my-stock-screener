@@ -268,6 +268,43 @@ class MaSyncController {
     store.setMovingAveragePreference(symbol, 'empty', timeframe, parameters.empty.includes(timeframe));
     this.setView(key, null);
   }
+  /** User-confirmed reset for this stock only, including all saved timeframes. */
+  async resetStock(symbol: string) {
+    const dailyKey = this.key(symbol, '1D');
+    const source = this.mem(dailyKey).input?.source;
+    const store = this.mem(dailyKey).input?.store;
+    if (!source || !store || source.readOnly || source.kind !== 'stock')
+      throw new Error('目前不能重設這檔股票的均線。');
+    const entries = PARAMETER_TIMEFRAMES.map(tf => {
+      const key = this.key(symbol, tf);
+      return { tf, key, memory: this.mem(key) };
+    });
+    if (entries.some(({ memory }) => memory.saving))
+      throw new Error('均線正在儲存，完成後再重設。');
+    for (const { memory } of entries) { this.cancel(memory); memory.saving = true; }
+    const assertContext = () => {
+      if (this.key(symbol, '1D') !== dailyKey) throw new Error('帳號或儲存權限已變更，請重新操作。');
+    };
+    try {
+      const { fresh } = await source.fetch();
+      assertContext();
+      // A watchlist can notify with its own MA defaults even without a stock row.
+      // Persist suppression before clearing any chart settings; normal stock limits still apply.
+      await source.write({ '1D': [], '1W': [], '1M': [], empty: [], resetDaily: true }, fresh);
+      assertContext();
+      for (const { tf, key, memory } of entries) {
+        this.saved(key, memory, store, symbol, tf, [], null);
+      }
+      store.updateSymbol(symbol, state => ({
+        ...state,
+        indicators: state.indicators.filter(indicator => indicator.type === 'Volume'),
+        preferences: { ...state.preferences, maEmpty: [] },
+      }));
+    } finally {
+      for (const { memory } of entries) memory.saving = false;
+    }
+  }
+
   /** Retry a failed save with a fresh read; the chart edit is still there. */
   retry(symbol: string, timeframe: Timeframe) {
     const key = this.key(symbol, timeframe), memory = this.mem(key);

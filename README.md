@@ -60,7 +60,7 @@ gcloud scheduler jobs create http daily-stock-screener \
 | `margin-temperature.yml`、`market-calendar.yml`、`tw-chips.yml`、`universe-full.yml`、`warrant-data.yml` | 對應各自 GitHub cron |
 | `conservative-pe-ai.yml`、`data-status.yml`、`market-extras.yml`、`research-data.yml` | 每個 GitHub cron 時點各有交付；研究按時段沿用台股或美股配方 |
 
-除上表例外外，建議安排於 [該 workflow 的 GitHub cron](docs/WORKFLOWS.md) 後 5～15 分鐘觸發，最遲 45 分鐘內，避免跨入下一個時段。工作開始排隊的時間用來辨識時段，之後等待 runner 不改變歸屬。正式交付只用預設生產參數；強制重跑、日期、補抓、其他市場或試跑等維護模式請用 `delivery=false`。API 查不到執行狀態時，正式交付不發布。
+除上表例外外，建議安排於 [該 workflow 的 GitHub cron](docs/WORKFLOWS.md) 後 5～15 分鐘觸發，最遲 45 分鐘內，避免跨入下一個時段。工作開始排隊的時間用來辨識時段，之後等待 runner 不改變歸屬。 明確加入的外部觸發若早於下一個時段最多 3 分鐘，歸入下一個時段；GitHub cron 和人工維護不變。正式交付只用預設生產參數；強制重跑、日期、補抓、其他市場或試跑等維護模式請用 `delivery=false`。API 查不到執行狀態時，正式交付不發布。
 
 **首次切換：** 請在不撞排程的時段合併，等 `main` 接受新輸入後、下一個排程開始前，更新既有 Daily、兩筆 MOPS（若還用 GCP，同步更新）的請求 Body。兩個步驟間，舊的 `{"ref":"main"}` 請求仍會跑，但屬於人工模式，不會去重或留下交付收據。Actions 無法分辨舊的無輸入請求和人工操作，不要在切換期間依賴去重。
 

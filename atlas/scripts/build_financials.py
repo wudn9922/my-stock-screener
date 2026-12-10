@@ -612,6 +612,20 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
         values = {field: value for field, value in item["values"].items()
                   if sources.get(field) != "mops"
                   and not (field == "interestExpense" and sources.get(field) == "finmind")}
+        # An explicitly filled EPS belongs to one stored quarter on one net-income basis.
+        # Drop only that overlay if Yahoo supplies its own EPS or revises its evidence.
+        quality = target["extra"].get("epsQuality") or {}
+        if isinstance(quality, dict) and quality.get("epsDilutedSource") == "SEC 8-K EX-99.1" and (
+            values.get("epsDiluted") is not None or target["end"] != item["end"]
+            or ("netIncome" in values and values["netIncome"] != target["values"].get("netIncome"))
+        ):
+            target["values"].pop("epsDiluted", None)
+            remaining = {key: value for key, value in quality.items()
+                         if key not in ("epsDiluted", "epsDilutedSource", "epsDilutedFiled", "epsDilutedEnd")}
+            if remaining:
+                target["extra"]["epsQuality"] = remaining
+            else:
+                target["extra"].pop("epsQuality", None)
         for field in ("revenue", "netIncome"):
             old_value, new_value = target["values"].get(field), values.get(field)
             if old_value is not None and new_value is not None:
@@ -1607,6 +1621,15 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     }
     for name, value in stored["other"].items():
         document.setdefault(name, value)
+    # Other historical 8-K receipts keep their own semantics. A single-field receipt
+    # stops describing the active series if the field was superseded or its period changed.
+    receipts = document.get("q4EpsSources")
+    if isinstance(receipts, dict):
+        active = {p["end"] for p in quarterly
+                  if isinstance(p["extra"].get("epsQuality"), dict) and p["extra"]["epsQuality"].get("epsDilutedSource") == "SEC 8-K EX-99.1"}
+        document["q4EpsSources"] = {end: receipt for end, receipt in receipts.items()
+                                    if not isinstance(receipt, dict) or receipt.get("scope") != "epsDiluted"
+                                    or end in active}
     if adr_ratio is not None:
         document["adrRatio"] = adr_ratio
     if migration:

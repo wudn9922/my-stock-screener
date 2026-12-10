@@ -14,6 +14,7 @@ SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import backfill_q4_eps_8k as bq  # noqa: E402
+import fill_financial_q4 as controlled  # noqa: E402
 
 RELEASE = """
 <html><body><table>
@@ -519,6 +520,194 @@ class FillTests(unittest.TestCase):
         self.assertEqual(values["dilutedShares"], [None, 4936000])
         self.assertEqual(doc["q4EpsSources"]["2024-12-31"]["accession"], "a")
         self.assertNotIn("2024-03-31", doc["q4EpsSources"])
+
+
+class AppleFiscal2026Tests(unittest.TestCase):
+    def example(self):
+        cik, accession = 320193, "0000320193-26-000024"
+        stored_end, filing_date = "2026-09-30", "2026-11-02"
+        exhibit = "a8-kex991q4202609262026.htm"
+        base = bq.ARCHIVE_URL.format(cik=cik, folder=accession.replace("-", ""))
+        exhibit_url = base + exhibit
+        with open(os.path.join(ROOT, "tests", "fixtures", "q4_8k", "AAPL-2026-09-26-ex99-1.html"),
+                  encoding="utf-8") as file:
+            html = file.read()
+        sec = mock.Mock()
+        responses = {
+            bq.TICKERS_URL: {"0": {"ticker": "AAPL", "cik_str": cik}},
+            bq.SUBMISSIONS_URL.format(cik=cik): {"filings": {"recent": {"form": ["8-K"], "items": ["2.02,9.01"],
+                "filingDate": [filing_date], "accessionNumber": [accession]}}},
+            base + "index.json": {"directory": {"item": [{"name": exhibit, "type": "EX-99.1"}]}},
+        }
+        sec.get_json.side_effect = responses.__getitem__
+        sec.get_text.side_effect = {base + accession + "-index.html": "<html></html>",
+                                    exhibit_url: html}.__getitem__
+        document = {
+            "version": 1, "symbol": "AAPL", "currency": "USD", "market": "US",
+            "split": {"events": [["2020-08-31", 4]], "adjusted": True},
+            "annual": {"end": [stored_end], "fy": [2026], "values": {"netIncome": [132_175_000_000]}},
+            "quarterly": {
+                "end": [stored_end], "fq": [4], "fy": [2026], "src": ["yahoo"],
+                "values": {"revenue": [114_477_000_000], "netIncome": [30_711_000_000], "epsDiluted": [None]},
+            },
+        }
+        return sec, document, (cik, accession, stored_end, filing_date, exhibit_url)
+
+    def test_exact_issuer_release_produces_a_reviewable_candidate_not_grade_a(self):
+        sec, document, (cik, accession, stored_end, filing_date, exhibit_url) = self.example()
+        rows = []
+        self.assertTrue(bq.process_ticker(sec, "AAPL", cik, document, "fill", rows))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["end"], stored_end)
+        result = rows[0]["result"]
+        self.assertIsNone(rows[0]["reason"])
+        self.assertEqual(result["epsDiluted"], 2.10)
+        self.assertEqual(result["epsBasic"], 2.11)
+        self.assertEqual(result["net"], 30_711_000_000)
+        self.assertEqual(result["reportedEnd"], "2026-09-26")
+        self.assertEqual(result["dilutedShares"], 14_630_318_000)
+        self.assertTrue(result["confirmedEx991"])
+        self.assertEqual(result["url"], exhibit_url)
+        self.assertEqual(result["verified"]["status"], "unavailable")
+
+        bq.apply_fill(document, {stored_end: result})
+        self.assertEqual(document["quarterly"]["end"], [stored_end])
+        self.assertEqual(document["quarterly"]["values"]["epsDiluted"], [2.10])
+        self.assertEqual(document["quarterly"]["epsQuality"][0]["epsDiluted"], "C")
+        self.assertEqual(document["q4EpsSources"][stored_end], {
+            "method": "8-K EX-99.1", "accession": accession, "url": exhibit_url,
+            "filingDate": filing_date, "grade": "C",
+        })
+
+
+    def test_targeted_financial_history_reads_real_shaped_exhibit_and_fills_only_diluted_eps(self):
+        sec, doc, (_, accession, end, filed, url) = self.example()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "AAPL.json")
+            bq.seed.write_atomic(path, doc)
+            target = controlled.parse_target(f"AAPL {end} 2026-09-26 {accession}")
+            self.assertIn("grade C", controlled.fill_one(target, sec, tmp))
+            result = bq.seed.read_json(path)
+            self.assertEqual(result["quarterly"]["values"], {**doc["quarterly"]["values"], "epsDiluted": [2.10]})
+            self.assertEqual(result["quarterly"]["epsQuality"], [{
+                "epsDiluted": "C", "epsDilutedEnd": "2026-09-26", "epsDilutedFiled": filed,
+                "epsDilutedSource": "SEC 8-K EX-99.1"}])
+            self.assertEqual(result["q4EpsSources"][end], {"method": "8-K EX-99.1", "accession": accession,
+                "url": url, "filingDate": filed, "grade": "C", "reportedEnd": "2026-09-26", "scope": "epsDiluted"})
+            sec.reset_mock()
+            self.assertIn("unchanged", controlled.fill_one(target, sec, tmp))
+            self.assertFalse(sec.mock_calls)
+
+    def test_mismatched_accession_or_exact_exhibit_end_never_writes(self):
+        for accession, actual in [("0000320193-26-000025", "2026-09-26"), ("0000320193-26-000024", "2026-09-29")]:
+            sec, doc, (_, _, end, _, _) = self.example()
+            with self.subTest(accession=accession, actual=actual), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "AAPL.json")
+                bq.seed.write_atomic(path, doc)
+                with self.assertRaises(ValueError):
+                    controlled.fill_one(controlled.parse_target(f"AAPL {end} {actual} {accession}"), sec, tmp)
+                self.assertEqual(bq.seed.read_json(path), doc)
+
+    def test_period_fill_rejects_unsafe_input_and_fails_closed_on_sec_outage(self):
+        for symbol in ("../AAPL", "AAPL;id", "AAPL/XYZ"):
+            with self.assertRaises(ValueError):
+                controlled.parse_target(f"{symbol} 2026-09-30 2026-09-26 0000320193-26-000024")
+        sec, doc, (_, accession, end, _, _) = self.example()
+        sec.get_text.side_effect = bq.NetworkError("offline network failure")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "AAPL.json")
+            bq.seed.write_atomic(path, doc)
+            with self.assertRaises(bq.NetworkError):
+                controlled.fill_one(("AAPL", end, "2026-09-26", accession), sec, tmp)
+            self.assertEqual(bq.seed.read_json(path), doc)
+
+    def test_conflict_or_later_split_cannot_write_and_confirmation_does_not_promote(self):
+        for state in ("conflict", "split", "confirmed"):
+            sec, doc, (cik, accession, end, _, _) = self.example()
+            if state == "split":
+                doc["split"]["events"].append(["2026-11-15", 2])
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                bq, "verify_quarter", return_value={"status": state}
+            ):
+                path = os.path.join(tmp, "AAPL.json")
+                bq.seed.write_atomic(path, doc)
+                target = ("AAPL", end, "2026-09-26", accession)
+                if state == "confirmed":
+                    self.assertIn("grade C", controlled.fill_one(target, sec, tmp))
+                    self.assertEqual(bq.seed.read_json(path)["q4EpsSources"][end]["grade"], "C")
+                else:
+                    with self.assertRaises(ValueError):
+                        controlled.fill_one(target, sec, tmp)
+                    self.assertEqual(bq.seed.read_json(path), doc)
+
+    def test_targeted_submission_lookup_ignores_out_of_window_shards(self):
+        sec = mock.Mock()
+        sec.get_json.return_value = {"filings": {"files": [{
+            "name": "old.json", "filingFrom": "2000-01-01", "filingTo": "2010-12-31"}]}}
+        self.assertEqual(bq.filing_rows(sec, 1, windows=[("2025-01-01", "2025-05-01")]), [])
+        sec.get_json.assert_called_once()
+
+    def test_transient_retries_cannot_exhaust_more_than_the_request_budget(self):
+        opener = mock.Mock(side_effect=error.URLError("offline"))
+        client = bq.Sec("fixture", budget=1, opener=opener, sleep=lambda _: None)
+        with self.assertRaises(bq.OutOfBudget):
+            client.get("https://example.test")
+        self.assertEqual(client.requests, 1)
+        opener.assert_called_once()
+
+    def test_explicit_mixed_units_require_independent_share_and_income_agreement(self):
+        sec, _, (_, _, end, _, url) = self.example()
+        html = sec.get_text(url)
+        self.assertIn("September 26,2026", bq._period_columns(bq.tables_of(html)[0])[0])
+        for altered, expected in (
+            (html.replace("14,630,318", "24,630,318"), "net income divided by shares differs from EPS"),
+            (html.replace("In millions", "In thousands"), "net income does not match the explicit table unit"),
+            (html.replace("shares, which are reflected in thousands", "shares, which are reflected in millions"),
+             "net income divided by shares differs from EPS"),
+            (html.replace("14,630,318", "—"), "cannot align diluted shares with the net-income column"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(bq.table_eps(bq.tables_of(altered)[0], 30_711_000_000, end), (None, expected))
+
+    def test_controlled_fill_distinguishes_index_identity_from_an_unavailable_document(self):
+        for missing_identity, payload, expected in (
+            (True, None, "filing index does not identify an EX-99.1 exhibit"),
+            (False, None, "indexed EX-99.1 exhibit not available"),
+            (False, "<html>no statements</html>", "downloaded EX-99.1 has no readable tables"),
+        ):
+            sec, doc, (_, accession, end, _, url) = self.example()
+            lookup = sec.get_json.side_effect
+            if missing_identity:
+                def json_without_identity(address, original=lookup):
+                    result = original(address)
+                    if address.endswith("index.json"):
+                        return {"directory": {"item": [
+                            {**result["directory"]["item"][0], "type": "EX-99.2"}]}}
+                    return result
+                sec.get_json.side_effect = json_without_identity
+            text_lookup = sec.get_text.side_effect
+            def unavailable_exhibit(address, original=text_lookup, body=payload, exhibit_url=url):
+                return body if address == exhibit_url else original(address)
+            sec.get_text.side_effect = unavailable_exhibit
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "AAPL.json")
+                bq.seed.write_atomic(path, doc)
+                with self.assertRaisesRegex(ValueError, expected):
+                    controlled.fill_one(("AAPL", end, "2026-09-26", accession), sec, tmp)
+                self.assertEqual(bq.seed.read_json(path), doc)
+                self.assertEqual(mock.call(url) in sec.get_text.call_args_list, not missing_identity)
+
+    def test_only_explicit_main_dispatch_fills_before_the_normal_publisher(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "financials.yml"), encoding="utf-8") as f:
+            workflow = f.read()
+        fill = workflow.index("id: q4_fill")
+        self.assertLess(workflow.index("scripts/build_financials.py", workflow.index("      - name: Build financial")), fill)
+        self.assertLess(fill, workflow.index("run: python -u scripts/build_growth.py"))
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'", workflow[fill:])
+        self.assertIn('--target "$Q4_TARGET"', workflow)
+        for marker in ("      - name: Publish owned outputs", "      - name: Commit and Push changes"):
+            block = workflow.split(marker, 1)[1].split("run:", 1)[0]
+            self.assertIn("inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')", block)
 
 
 class SecClientTests(unittest.TestCase):
