@@ -672,7 +672,8 @@ def merge_candidates(key, candidates):
 
 def block_from_row(fields, row, prefix, today, src):
     """us-sec.json row → quarterly ("Q") or annual ("Y") block, None when empty or stale."""
-    get = dict(zip(fields, row)).get
+    # Packed SEC rows can predate trailing schema columns.
+    get = dict(zip(fields, row, strict=False)).get
     end = get(f"{prefix.lower()}End")
     day = parse_day(end)
     if day is None:
@@ -756,7 +757,8 @@ def coverage(rows, files):
     for row in rows:
         entry = stats.setdefault(market_of(row[0]), {"files": 0, "rows": 0})
         entry["rows"] += 1
-        r = dict(zip(FIELDS, row))
+        # Older packed growth rows can omit newer trailing metadata.
+        r = dict(zip(FIELDS, row, strict=False))
         counts = (
             ("epsQ", leading_count(r["epsQ"], r["tQ"], QUARTER_SLOTS)),
             ("epsY", leading_count(r["epsY"], r["tY"], YEAR_SLOTS)),
@@ -869,7 +871,8 @@ def usable_growth(document):
     for row in document["rows"]:
         if not isinstance(row, list) or len(row) <= fields.index("symbol"):
             continue
-        item = dict(zip(fields, row))
+        # Older packed files may only have the leading fields.
+        item = dict(zip(fields, row, strict=False))
         key = item["symbol"]
         keys.append(key)
         if not isinstance(key, str):

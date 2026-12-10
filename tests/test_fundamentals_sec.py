@@ -310,7 +310,7 @@ class DocumentTest(unittest.TestCase):
         frames += calendar_company(3, {(2025, 2): 1000.0, (2026, 2): 1100.0})
         document = sec.build_document(frames, self.tickers(), self.universe(["GOOG", "GOOGL", "BRK.B"]), TODAY, NOW)
         self.assertEqual([row[0] for row in document["rows"]], ["BRK-B", "GOOG", "GOOGL"])
-        googl = dict(zip(sec.FIELDS, document["rows"][2]))
+        googl = dict(zip(sec.FIELDS, document["rows"][2], strict=False))
         self.assertEqual(googl["epsQ"], [30.0])
         self.assertEqual(googl["cik"], 1)
         self.assertEqual(googl["qEnd"], "2026-06-30")
@@ -327,7 +327,7 @@ class DocumentTest(unittest.TestCase):
         document = sec.build_document(frames, self.tickers(), None, TODAY, NOW, previous, foreign=False)
         self.assertEqual([row[0] for row in document["rows"]], ["GOOG", "GOOGL", "TSM"])
         self.assertEqual(document["foreignAt"], "2026-10-10")
-        self.assertEqual(dict(zip(sec.FIELDS, document["rows"][1]))["epsQ"], [30.0])   # fresh, not the stored row
+        self.assertEqual(dict(zip(sec.FIELDS, document["rows"][1], strict=False))["epsQ"], [30.0])   # fresh, not the stored row
         self.assertTrue(sec.foreign_due({"foreignAt": "2026-10-01"}, TODAY, 7))
         self.assertFalse(sec.foreign_due({"foreignAt": "2026-10-10"}, TODAY, 7))
         self.assertTrue(sec.foreign_due(None, TODAY, 7))
@@ -374,7 +374,7 @@ class RunTest(unittest.TestCase):
             self.assertEqual(sec.run(args, client=fake, now=datetime(2026, 8, 20, tzinfo=timezone.utc), log=logs.append), 0)
             with open(args.out, encoding="utf-8") as file:
                 document = json.load(file)
-            rows = {row[0]: dict(zip(sec.FIELDS, row)) for row in document["rows"]}
+            rows = {row[0]: dict(zip(sec.FIELDS, row, strict=False)) for row in document["rows"]}
             # NVDA: CY2026Q2 2.1 vs CY2025Q2 1.08, CY2026Q1 1.9 vs CY2025Q1 0.76
             self.assertEqual(rows["NVDA"]["epsQ"][:2], [94.4, 150.0])
             # Alphabet has no quarter a year apart in these fixtures: neither class gets a row

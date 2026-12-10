@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react';
-import { companyBrief, companyIndustry } from '../../fundamentals/companyOverview';
+import { companyIndustry } from '../../fundamentals/companyOverview';
+import { loadCompanyBrief, type CompanyBrief } from '../../fundamentals/companyBriefLoader';
 import { loadUniverse, type UniverseMarketKey } from '../../report/universe';
 
 /** Mounted independently of financial history (which may be pending or unavailable). */
 export function CompanyOverview({ symbol, market }: { symbol: string; market: UniverseMarketKey }) {
-  const brief = companyBrief(symbol);
+  const [catalog, setCatalog] = useState<{ symbol: string; brief?: CompanyBrief } | null>(null);
+  useEffect(() => {
+    let active = true;
+    void loadCompanyBrief(symbol).then(brief => { if (active) setCatalog({ symbol, brief }); });
+    return () => { active = false; };
+  }, [symbol]);
+  const brief = catalog?.symbol === symbol ? catalog.brief : undefined;
   const [observed, setObserved] = useState<{
     symbol: string;
     industry: ReturnType<typeof companyIndustry>;
@@ -33,7 +40,7 @@ export function CompanyOverview({ symbol, market }: { symbol: string; market: Un
         </p>
         <p>{brief.summary}</p>
         <a href={brief.source.href} target="_blank" rel="noreferrer">{brief.source.label} ↗</a>
-      </> : <p className="muted">目前沒有已核對來源的公司簡介。</p>}
+      </> : catalog?.symbol === symbol && <p className="muted">目前沒有已核對來源的公司簡介。</p>}
     </section>
   );
 }

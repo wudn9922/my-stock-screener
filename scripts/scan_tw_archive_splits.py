@@ -79,7 +79,8 @@ def read_rows(directory, years):
                 raise ValueError("unexpected archive CSV header")
             rows.extend(reader)
     if (any(len(row) != len(FIELDS) or not basis.day(row[0]) for row in rows)
-            or any(a[0] >= b[0] for a, b in zip(rows, rows[1:]))):
+            # Compare adjacent dates; there is no next row after the last.
+            or any(a[0] >= b[0] for a, b in zip(rows, rows[1:], strict=False))):
         raise ValueError("unordered or incomplete TW archive rows")
     return rows
 

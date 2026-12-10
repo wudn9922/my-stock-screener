@@ -112,6 +112,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
     }).catch(() => { if (alive.current) setHistoryNote('封存價格差異超過 2%，暫顯示較短的 Yahoo 範圍；較長歷史暫時無法取得'); });
   };
   const [regularQuote, setRegularQuote] = useState<Quote>();
+  const [historyQuote, setHistoryQuote] = useState<Quote>();
   const [resolvedName, setResolvedName] = useState<{ symbol: string; name: string }>();
   useEffect(() => {
     if (!near || row.name !== row.symbol) return;
@@ -129,6 +130,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
     getWatchlistDailyResult(row.symbol).then(
       (result) => { if (live) {
         fromArchive.current = !!result.archive;
+        setHistoryQuote(result.quote);
         archivedThrough.current = result.archive?.lastDate;
         const current = barsRef.current;
         const merged = result.archive && current ? mergeArchiveDaily(result.bars, current.slice(-30), row.symbol) : null;
@@ -199,7 +201,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
               {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct)}`}
             </small>
           </span>
-          {profile.market === 'US' && !isIndexSymbol(row.symbol) && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} active={live} compact />}
+          {profile.market === 'US' && !isIndexSymbol(row.symbol) && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} closeQuotes={[historyQuote]} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
       </a>

@@ -124,10 +124,10 @@ def apply(root, rows, proposed, changes, stats, backup_path):
         raise ValueError("Archive changed since volume planning")
     if len(old) != len(proposed) or [r[:5] for r in old] != [r[:5] for r in proposed]:
         raise ValueError("Refusing date/OHLC modification")
-    changed = [new[0] for prev, new in zip(old, proposed) if prev != new]
+    changed = [new[0] for prev, new in zip(old, proposed, strict=False) if prev != new]
     if changed != [r["date"] for r in changes] or any(
         prev[5] not in ("", "0") or int(new[5]) <= 0 or prev[0] < volume.START_DATE
-        for prev, new in zip(old, proposed) if prev != new
+        for prev, new in zip(old, proposed, strict=False) if prev != new
     ):
         raise ValueError("Refusing non-zero or out-of-scope update")
     base = git(root, "rev-parse", "HEAD")
