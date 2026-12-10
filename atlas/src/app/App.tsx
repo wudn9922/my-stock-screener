@@ -46,6 +46,7 @@ import { createChartRuntime, useChartWorkspaceState, type ProviderId } from './c
 import { initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import type { CloudSyncState } from '../cloud/startDrawingSync';
+import { CandleReader } from '../ui/CandleReader';
 import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { ChartEngine } from '../chart/ChartEngine';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
@@ -1240,7 +1241,13 @@ export function App({
       {panel === 'watchlist' ? (
         watchPanel
       ) : panel === 'indicators' ? (
-        indicatorPanel
+        <>
+          {active && currentSeries && result && !dataError && !showMarketLogin && (
+            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
+              market={result.market ?? market} precision={asset?.precision} />
+          )}
+          {indicatorPanel}
+        </>
       ) : panel === 'drawings' ? (
         <>
           {drawingPanel}
