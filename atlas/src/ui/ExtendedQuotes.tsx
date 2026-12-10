@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   loadExtendedSnapshot,
+  onExtendedRefresh,
   selectExtendedQuote,
   type SelectedExtendedPrice,
   type ExtendedSnapshot,
@@ -30,8 +31,10 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
     window.addEventListener('focus', resume);
     window.addEventListener('pageshow', resume);
     document.addEventListener('visibilitychange', resume);
+    const stopForced = onExtendedRefresh(symbol, () => refresh(true));
     return () => {
       version++;
+      stopForced();
       window.removeEventListener('focus', resume);
       window.removeEventListener('pageshow', resume);
       document.removeEventListener('visibilitychange', resume);

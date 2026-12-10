@@ -55,6 +55,25 @@ export function loadExtendedSnapshot(symbol: string, retry = false): Promise<Ext
   return value;
 }
 
+/** A regular-session observation later than an extended trade supersedes it (e.g. a trade from a past session). */
+export const EXTENDED_SUPERSEDED_AFTER_SECONDS = 300;
+export function extendedSuperseded(value: ExtendedPrice, quote: Quote | null | undefined, symbol: string): boolean {
+  return quote?.symbol === symbol && Number.isFinite(quote.asOf) && quote.asOf > 0
+    && quote.asOf > value.asOf + EXTENDED_SUPERSEDED_AFTER_SECONDS;
+}
+
+const REFRESH_EVENT = 'atlas:extended-refresh';
+/** Ask mounted extended-quote views for `symbol` to bypass the shared cache once. */
+export function requestExtendedRefresh(symbol: string): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(REFRESH_EVENT, { detail: symbol }));
+}
+export function onExtendedRefresh(symbol: string, listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const handle = (event: Event) => { if ((event as CustomEvent<string>).detail === symbol) listener(); };
+  window.addEventListener(REFRESH_EVENT, handle);
+  return () => window.removeEventListener(REFRESH_EVENT, handle);
+}
+
 export interface SelectedExtendedPrice extends ExtendedPrice {
   mode: 'pre' | 'post';
   changePercent?: number;
@@ -101,7 +120,7 @@ export function selectExtendedQuote(symbol: string, quote: Quote | null | undefi
     const slot = snapshot?.symbol === symbol ? snapshot[mode] : undefined;
     const recorded = slot?.status !== 'unavailable' && slot?.price && slot.asOf ? { price: slot.price, asOf: Date.parse(slot.asOf) / 1000, source: snapshot?.source } : undefined;
     const value = valid(inline) && (!valid(recorded) || inline.asOf >= recorded.asOf) ? { ...inline, source: 'Yahoo 延遲行情' } : valid(recorded) ? recorded : undefined;
-    if (!value) continue;
+    if (!value || extendedSuperseded(value, quote, symbol)) continue;
     const changePercent = regularClosePercent(symbol, [quote, ...closeQuotes], mode, value, calendar);
     values.push({ ...value, mode, ...(Number.isFinite(changePercent) ? { changePercent } : {}) });
   }

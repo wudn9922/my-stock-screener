@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ExtendedQuoteLine, extendedLineText } from '../src/ui/ExtendedQuotes';
-import { loadExtendedSnapshot, selectExtendedQuote, type ExtendedSnapshot } from '../src/market-data/extendedQuotes';
+import { extendedSuperseded, loadExtendedSnapshot, requestExtendedRefresh, onExtendedRefresh, selectExtendedQuote, type ExtendedSnapshot } from '../src/market-data/extendedQuotes';
 import type { Quote } from '../src/market-data/MarketDataProvider';
 import { marketCalendar, MarketCalendarStore } from '../src/market-data/MarketCalendar';
 import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
@@ -110,4 +110,28 @@ it('only attaches regular-print provenance when actual Yahoo metadata agrees wit
   expect(normalizeYahooResponse(raw(138.81), asOf, '1D', 'NVDA').quote?.regularSessionPrint).toBeUndefined();
   expect(normalizeYahooResponse(raw(138.81, unix('2026-12-03T21:00:00Z')), asOf, '1D', 'NVDA')
     .quote?.regularSessionPrint).toBeUndefined();
+});
+
+it('hides an extended trade superseded by a later regular session (ANT 11/25 post on 12/10)', () => {
+  const at = Date.parse('2026-12-10T22:00:00Z') / 1000;
+  const regular: Quote = { symbol: 'ANT', price: 90, change: 1, changePercent: 1, asOf: Date.parse('2026-12-10T14:30:00Z') / 1000 };
+  const stale: ExtendedSnapshot = { version: 1, symbol: 'ANT', checkedAt: '2026-11-26T01:41:00Z', source: 'Nasdaq',
+    pre: { status: 'unavailable' }, post: { status: 'stale', price: 84.27, asOf: '2026-11-26T00:59:58Z' } };
+  expect(selectExtendedQuote('ANT', regular, stale, at, calendar)).toBeUndefined();
+  expect(extendedSuperseded({ price: 84.27, asOf: Date.parse('2026-11-26T00:59:58Z') / 1000 }, regular, 'ANT')).toBe(true);
+  // Without a regular quote there is nothing to compare; the snapshot price stays visible.
+  expect(selectExtendedQuote('ANT', null, stale, at, calendar)?.price).toBe(84.27);
+  // Today's post-market trade after today's regular bar remains.
+  expect(selectExtendedQuote('ANT', regular, { ...stale, post: { status: 'ok', price: 91, asOf: '2026-12-10T21:30:00Z' } }, at, calendar)?.price).toBe(91);
+});
+it('broadcasts a forced snapshot refresh only to views of the same symbol', () => {
+  vi.stubGlobal('window', new EventTarget());
+  const ant = vi.fn(), aapl = vi.fn();
+  const stopAnt = onExtendedRefresh('ANT', ant), stopAapl = onExtendedRefresh('AAPL', aapl);
+  requestExtendedRefresh('ANT');
+  expect(ant).toHaveBeenCalledTimes(1);
+  expect(aapl).not.toHaveBeenCalled();
+  stopAnt(); stopAapl();
+  requestExtendedRefresh('ANT');
+  expect(ant).toHaveBeenCalledTimes(1);
 });
