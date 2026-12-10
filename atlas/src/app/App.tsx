@@ -3,6 +3,7 @@ import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
+import { requestExtendedRefresh } from '../market-data/extendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
 import { pePaneTimeframe } from '../chart/PePaneData';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
@@ -280,11 +281,16 @@ export function App({
   const refreshController = useRef<AbortController | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const loadHistory = useChartHistoryLoad(active && !result && !refreshing);
+  const refreshPendingNotice = useRef('');
   useEffect(() => {
     setRefreshing(false);
     return () => {
       refreshController.current?.abort();
       refreshController.current = null;
+      // An abandoned refresh must not leave its "fetching" notice on the next chart.
+      const pending = refreshPendingNotice.current;
+      refreshPendingNotice.current = '';
+      if (pending) setNotice(current => current === pending ? '' : current);
     };
   }, [symbol, tf, providerId, active, reloadToken]);
 
@@ -294,7 +300,9 @@ export function App({
     const abort = new AbortController();
     refreshController.current = abort;
     setRefreshing(true);
-    setNotice('');
+    refreshPendingNotice.current = `${symbol} ${tf}：正在重新抓取 K 線…`;
+    setNotice(refreshPendingNotice.current);
+    requestExtendedRefresh(symbol);
     engine.current?.controller?.cancel();
     engine.current?.flushView();
     try {
@@ -328,6 +336,7 @@ export function App({
     } finally {
       if (refreshController.current === abort) {
         refreshController.current = null;
+        refreshPendingNotice.current = '';
         setRefreshing(false);
       }
     }
@@ -1419,7 +1428,7 @@ export function App({
                   <button className="ws-more-item" type="button" aria-label={`更新 ${symbol} K 線`}
                     title="只重新抓取目前股票的最新可用 K 線；Yahoo 仍為延遲行情。"
                     disabled={loading || refreshing || !state.ready}
-                    onClick={() => void refreshCurrentStock()}>
+                    onClick={() => { close(); void refreshCurrentStock(); }}>
                     <RefreshCw size={18} aria-hidden="true" />{refreshing ? '更新中…' : '更新 K 線'}
                   </button>
                 ) : (
