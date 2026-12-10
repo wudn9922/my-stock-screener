@@ -1,6 +1,7 @@
 // Serve the actual Pages build + repository report directory first; see docs/RESEARCH_ACCEPTANCE.md.
 // Report and Pages bytes stay real and local. Optional backend reads have explicit offline fixtures.
 import { chromium, webkit, devices } from "playwright";
+import { openVolumeForResearch } from "./research-disclosure-ready.mjs";
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 import { writeFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -133,11 +134,7 @@ for (const [name, type, settings] of [
       }
     }
     for (const symbol of ["2330.TW", "6488.TWO", "AAPL"]) {
-      await page.goto(base + "?page=financials&symbol=" + symbol);
-      const volume = page.locator("details.data-research").filter({
-        has: page.locator(":scope > summary", { hasText: "價量分析" }),
-      });
-      await volume.locator(":scope > summary").click();
+      const volume = await openVolumeForResearch(page, base, symbol);
       await volume.getByText("上漲縮量比例", { exact: true }).waitFor();
       if (symbol === "2330.TW" && name === "iphone-webkit") {
         await volume.scrollIntoViewIfNeeded();
