@@ -70,16 +70,16 @@ test('view toggle switches between the list and the industry heatmap and keeps t
   await mockMap(page);
   await page.goto('./?page=themes');
   const view = page.getByRole('group', { name: '檢視' });
-  await expect(view.getByRole('button', { name: '列表' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(view.getByRole('button', { name: '題材輪動' })).toHaveAttribute('aria-pressed', 'true');
   await expect(cells(page)).toHaveCount(0);
-  await view.getByRole('button', { name: '熱力圖' }).click();
+  await view.getByRole('button', { name: '產業熱力圖' }).click();
   await expect(page).toHaveURL(/page=themes&v=map$/);
   // US: 22 industries inside 11 sectors; no stock cells, no theme tiles, no fallback notice.
   await expect(cells(page)).toHaveCount(22);
   await expect(page.locator('.map-group-head')).toHaveCount(11);
   await expect(page.locator('.theme-tile')).toHaveCount(0);
   await expect(page.getByText(FALLBACK_TEXT)).toHaveCount(0);
-  await view.getByRole('button', { name: '列表' }).click();
+  await view.getByRole('button', { name: '題材輪動' }).click();
   await expect(page).toHaveURL(/page=themes$/);
   await expect(page.locator('.theme-tile')).toHaveCount(30);
   // A shared link opens the heatmap directly; unknown values fall back to the list and are rewritten.
@@ -110,18 +110,18 @@ test('period, weighting and size controls change the map; the industry map offer
   expect(await labelAt()).not.toBe(before);
   await expect(cells(page).first()).toHaveAttribute('aria-label', /1日報酬/);
 
-  const agg = page.getByRole('group', { name: '加權方式' });
+  const agg = page.getByRole('group', { name: '報酬統計方式' });
   await expect(agg.getByRole('button', { name: '市值加權' })).toHaveAttribute('aria-pressed', 'true');
   const weightedLabels = await cells(page).evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-label')));
-  await agg.getByRole('button', { name: '等權（中位數）' }).click();
-  await expect(agg.getByRole('button', { name: '等權（中位數）' })).toHaveAttribute('aria-pressed', 'true');
+  await agg.getByRole('button', { name: '成分股報酬中位數' }).click();
+  await expect(agg.getByRole('button', { name: '成分股報酬中位數' })).toHaveAttribute('aria-pressed', 'true');
   const medianLabels = await cells(page).evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-label')));
   expect(medianLabels).not.toEqual(weightedLabels);
   const notes = page.locator('.themes-map > .help-disclosure');
   await expect(notes.locator('.help-disclosure-body')).toBeHidden();
   await notes.locator('summary').click();
   await expect(notes.locator('.help-disclosure-body')).toBeVisible();
-  await expect(notes.locator('.help-disclosure-body')).toContainText('等權中位數');
+  await expect(notes.locator('.help-disclosure-body')).toContainText('成分股報酬中位數');
 
   const sizes = page.getByRole('group', { name: '大小' });
   await expect(sizes.getByRole('button', { name: '均衡' })).toHaveAttribute('aria-pressed', 'true');
@@ -134,7 +134,7 @@ test('period, weighting and size controls change the map; the industry map offer
   // Remembered across reloads (agg and size share one stored object).
   await page.reload();
   await expect(sizes.getByRole('button', { name: '等大小' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(agg.getByRole('button', { name: '等權（中位數）' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(agg.getByRole('button', { name: '成分股報酬中位數' })).toHaveAttribute('aria-pressed', 'true');
   await notes.locator('summary').click();
   await expect(notes.locator('.help-disclosure-body')).toBeVisible();
   await sizes.getByRole('button', { name: '市值' }).click();
@@ -149,7 +149,7 @@ test('a stored period beyond 3 months shows as 3月 on the industry map and come
   await page.goto('./?page=themes&v=map');
   const periods = page.getByRole('group', { name: '期間' });
   await expect(periods.getByRole('button', { name: '3月' })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('group', { name: '檢視' }).getByRole('button', { name: '列表' }).click();
+  await page.getByRole('group', { name: '檢視' }).getByRole('button', { name: '題材輪動' }).click();
   await expect(page.getByRole('group', { name: '期間' }).getByRole('button', { name: 'YTD' })).toHaveAttribute('aria-pressed', 'true');
 });
 
@@ -163,7 +163,7 @@ test('an industry cell opens the constituent panel, and a row opens the stock ch
   const dialog = page.getByRole('dialog', { name: new RegExp(industry) });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('市值加權');
-  await expect(dialog).toContainText('等權中位數');
+  await expect(dialog).toContainText('成分股報酬中位數');
   await expect(dialog).toContainText('上漲家數');
   await expect(dialog).toContainText('市值合計');
   const rows = dialog.locator('.ind-row');
@@ -215,7 +215,7 @@ test('hovering a cell shows both averages, the up share, the market cap and the 
   const tip = page.getByRole('tooltip');
   await expect(tip).toBeVisible();
   await expect(tip).toContainText('市值加權');
-  await expect(tip).toContainText('等權中位數');
+  await expect(tip).toContainText('成分股報酬中位數');
   await expect(tip).toContainText('上漲');
   await expect(tip).toContainText('檔');
   await expect(tip).toContainText('市值合計');
@@ -282,7 +282,7 @@ test('without profile data the map falls back to theme cells, says so, and never
   // Theme periods (the full six) and the parent filter return.
   await expect(page.getByRole('group', { name: '期間' }).getByRole('button')).toHaveText(['1日', '1週', '1月', '3月', '6月', 'YTD']);
   await expect(page.getByRole('group', { name: '產業大類' })).toBeVisible();
-  await expect(page.getByRole('group', { name: '加權方式' })).toHaveCount(0);
+  await expect(page.getByRole('group', { name: '報酬統計方式' })).toHaveCount(0);
   // The universe list still sizes the cells by turnover.
   const sizes = page.getByRole('group', { name: '大小' });
   await expect(sizes.getByRole('button', { name: '成交值' })).toBeEnabled();

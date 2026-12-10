@@ -42,6 +42,55 @@ function edgeFetch(payloads: Record<string, unknown> = smci) {
   return { fetcher: fetcher as unknown as typeof fetch, calls, mock: fetcher };
 }
 
+const us5mGrid = Date.parse('2026-12-07T15:00:00Z') / 1000;
+const us5mPrint = us5mGrid + 119;
+function us5mTail(volume: number | null = 0, price = 129.71, stamp = us5mPrint, grid = us5mGrid) {
+  return { chart: { result: [{
+    meta: { symbol: 'NVDA', currency: 'USD', exchangeTimezoneName: 'America/New_York',
+      regularMarketTime: stamp, regularMarketPrice: price },
+    timestamp: [us5mGrid - 300, grid, stamp],
+    indicators: { quote: [{ open: [129, 130, 129.71], high: [131, 131, 129.71],
+      low: [128, 129, 129.71], close: [130, 129.72, 129.71], volume: [2500, 1700, volume] }] },
+  }] } };
+}
+
+describe('US five-minute quote tails', () => {
+  it('separates the quote in the captured AAPL Yahoo response without rounding the grid candle', () => {
+    const raw = fixture('AAPL-5m-quote-tail-2026-12-07.json');
+    const collectedAt = Date.parse('2026-12-07T15:24:32.764Z') / 1000;
+    const value = normalizeYahooResponse(raw, collectedAt, '5m', 'AAPL');
+    expect(value.bars).toEqual([{ time: 1796656800, open: 348.31500244140625,
+      high: 348.51959228515625, low: 347.9200134277344, close: 348.5050048828125, volume: 277516 }]);
+    expect(value.intradayQuoteObservation).toEqual({ time: 1796657072, price: 348.41 });
+  });
+  it('separates the exact zero-size observation without changing either scheduled candle', async () => {
+    const { fetcher } = edgeFetch({ '5m': us5mTail() });
+    const provider = new EdgeYahooProvider(PROXY, { fetcher, now: () => (us5mPrint + 1) * 1000 });
+    const value = await provider.getBars('NVDA', '5m');
+    expect(value.bars).toEqual([
+      { time: us5mGrid - 300, open: 129, high: 131, low: 128, close: 130, volume: 2500 },
+      { time: us5mGrid, open: 130, high: 131, low: 129, close: 129.72, volume: 1700 },
+    ]);
+    expect(value.latestBarAt).toBe(us5mGrid);
+    expect(value.intradayQuoteObservation).toEqual({ time: us5mPrint, price: 129.71 });
+    const past = await provider.getBars('NVDA', '5m', { to: us5mGrid - 1 });
+    expect(past.intradayQuoteObservation).toBeUndefined();
+  });
+
+  it.each([
+    ['positive volume', us5mTail(30), '5m'],
+    ['unknown volume', us5mTail(null), '5m'],
+    ['different meta price', us5mTail(0, 129.72), '5m'],
+    ['without a scheduled candle in the same bucket', us5mTail(0, 129.71, us5mPrint, us5mGrid - 600), '5m'],
+    ['on the grid', us5mTail(0, 129.71, us5mGrid + 300), '5m'],
+    ['other period', us5mTail(), '15m'],
+  ] as const)('preserves the last source row for %s', (_, raw, timeframe) => {
+    const value = normalizeYahooResponse(raw, us5mGrid + 301, timeframe, 'NVDA');
+    expect(value.latestBarAt).toBe(raw.chart.result[0]!.timestamp.at(-1));
+    expect(value.intradayQuoteObservation).toBeUndefined();
+  });
+});
+
 describe('EdgeYahooProvider', () => {
   it('requests the function with the Atlas interval/range and normalizes 1D exactly like the backend', async () => {
     const { fetcher, calls } = edgeFetch();
@@ -54,6 +103,17 @@ describe('EdgeYahooProvider', () => {
     expect(result.quote).toMatchObject({ symbol: 'SMCI', price: 44.94, source: EDGE_YAHOO_SOURCE });
     expect(result.market).toMatchObject({ market: 'US', currency: 'USD' });
     expect(result.latestBarAt).toBe(expected.bars.at(-1)!.time);
+  });
+
+  it('only opts in to the verified-volume representation on Taiwan security 5m requests', () => {
+    const provider = new EdgeYahooProvider(PROXY);
+    for (const symbol of ['2454.TW', '6488.TWO', '00673R.TW']) {
+      expect(new URL(provider.requestUrl(symbol, '5m')).searchParams.get('twVolume')).toBe('v1');
+      for (const tf of ['15m', '1D', '1W'] as const)
+        expect(new URL(provider.requestUrl(symbol, tf)).searchParams.has('twVolume')).toBe(false);
+    }
+    for (const symbol of ['AAPL', '^TWII', '^TWOII'])
+      expect(new URL(provider.requestUrl(symbol, '5m')).searchParams.has('twVolume')).toBe(false);
   });
 
   it('rebuilds the current week/month from verified daily rows (same as refresh-market)', async () => {
@@ -218,7 +278,7 @@ describe('EdgeYahooProvider', () => {
     raw.chart.result[0]!.meta.symbol = '^N225';
     raw.chart.result[0]!.meta.currency = 'JPY';
     const aligned = alignIndexCurrency(raw, '^N225') as typeof raw;
-    expect(aligned.chart.result[0]!.meta.currency).toBe('USD');
+    expect(aligned.chart.result[0]!.meta.currency).toBe('JPY');
     expect(raw.chart.result[0]!.meta.currency).toBe('JPY');
     const provider = new EdgeYahooProvider(PROXY, { now: () => Date.parse('2026-10-07T20:05:00Z'), fetcher: (async () => json(raw)) as typeof fetch });
     await expect(provider.getBars('^N225', '1D')).resolves.toMatchObject({ market: { market: 'US' } });

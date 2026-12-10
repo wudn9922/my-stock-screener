@@ -115,7 +115,7 @@ export function IndustryPanel({
               <b className={`num ${toneClass(summary.weighted)}`}>{formatPercent(summary.weighted, 1)}</b>
             </span>
             <span>
-              等權中位數
+              成分股報酬中位數
               <b className={`num ${toneClass(summary.median)}`}>{formatPercent(summary.median, 1)}</b>
             </span>
             <span>

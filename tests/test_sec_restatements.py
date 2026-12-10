@@ -2,14 +2,13 @@
 import copy
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "atlas/scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_financials as fin
 import report_sec_restatements as report
 import sec_ifrs

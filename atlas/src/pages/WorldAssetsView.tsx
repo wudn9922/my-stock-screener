@@ -45,6 +45,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
   const { loaded, error } = useWorldCandles(definition.symbol, snapshot, near && !retainedBars && !!snapshot.candlePath);
   const verified = snapshot.candlePath ? loaded : undefined;
   const asset = verified?.asset ?? snapshot;
+  const bitcoinFreshness = id === 'btcusdt' && worldAssetFreshness(asset);
   return (
     <article ref={ref} className="card world-candle-card">
       <h3>{asset.name ?? id}</h3>
@@ -55,7 +56,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
           : asset.instrumentType === "crypto-spot"
             ? `現貨 · ${asset.providerSymbol ?? ""} · ${asset.quoteDirection} · 成交量 ${asset.volumeUnit ?? asset.baseCurrency}`
             : (asset.quoteDirection ?? "尚未取得OHLC報價")}{" "}
-        · {asset.unit ?? ""} · 資料日 {asset.asOf ?? "尚未確認"}{retainedBars ? " · 保存資料" : ""}{error && verified ? " · 更新失敗，沿用上次日線" : ""}
+        · {asset.unit ?? ""} · 資料日 {asset.asOf ?? "尚未確認"}{retainedBars ? " · 保存資料" : ""}{bitcoinFreshness && ` · ${bitcoinFreshness}`}{error && verified ? " · 更新失敗，沿用上次日線" : ""}
       </p>
       {near ? (
         <DrawableCandleChart

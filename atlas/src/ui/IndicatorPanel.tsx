@@ -1,3 +1,4 @@
+import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { HelpDisclosure } from './HelpDisclosure';
 import { TimeframeStudyLock } from './TimeframeStudyLock';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -13,12 +14,12 @@ import {
   type PriceSource,
 } from '../indicators/IndicatorRegistry';
 import type { Timeframe } from '../market-data/MarketDataProvider';
-import { useStockMaSyncState } from '../app/useStockMaSync';
+import { stockMaSync, useStockMaSyncState } from '../app/useStockMaSync';
 import { canAddParameterSma, isForeignLockedSma, parameterChartPeriods } from '../app/stockMaSync';
 import {
   INDEX_DAILY_REQUIRED_MESSAGE, INDEX_READ_ONLY_MESSAGE, MA_PARAMETER_LABEL, MAX_PARAMETER_PERIOD, parameterLimitMessage, parameterRangeMessage,
 } from '../cloud/stockTimeframeParameters';
-import { DEFAULT_MA_PERIOD, showsDefaultMovingAverage } from '../app/defaultMovingAverage';
+import { DEFAULT_MA_PERIOD, DEFAULT_MA_TYPE, showsDefaultMovingAverage } from '../app/defaultMovingAverage';
 import { useIndexMaReadOnly } from '../app/useIndexMaSync';
 
 export function IndicatorPanel({
@@ -26,13 +27,17 @@ export function IndicatorPanel({
   symbol,
   timeframe,
   indicators,
+  foreignFlow,
+  peHistory,
   maReturnOverlay,
 }: {
   store: AppStore;
   symbol: string;
   timeframe: Timeframe;
   indicators: IndicatorInstance[];
-  maReturnOverlay?: { enabled: boolean; onToggle: () => void };
+  peHistory?: { enabled: boolean; supportedTimeframe: boolean; onToggle: () => void };
+  foreignFlow?: { enabled: boolean; onToggle: () => void };
+  maReturnOverlay?: { excursionEnabled: boolean; wickEnabled: boolean; onToggle: (kind: 'close' | 'wick') => void; min: number; onMin: (value: number) => void };
 }) {
   const periodId = useId();
   const typeId = useId();
@@ -41,6 +46,8 @@ export function IndicatorPanel({
   const [indicatorType, setIndicatorType] = useState<IndicatorType>('SMA');
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [confirmReset, setConfirmReset] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
   const symbolState = store.symbol(symbol);
   const indicatorHome = symbolState.preferences.ownershipMigration?.indicatorHome;
   const isVolume = indicatorType === 'Volume';
@@ -50,6 +57,24 @@ export function IndicatorPanel({
   // Index MAs are set by the administrator: everyone else cannot add, remove or re-period an SMA here.
   const indexReadOnly = useIndexMaReadOnly(symbol, timeframe) && store.getSnapshot().app.provider !== 'demo';
   const showsDefault = showsDefaultMovingAverage(symbolState, timeframe);
+  const canReset = !symbol.startsWith('^') && !worldAssetFor(symbol) && !indexReadOnly
+    && stockMaSync.info(symbol, '1D')?.kind === 'stock'
+    && (symbolState.indicators.some(i => i.type !== 'Volume')
+      || (['1D', '1W', '1M'] as const).some(tf => (stockMaSync.parameters(symbol, tf)?.length ?? 0) > 0)
+      || !!symbolState.preferences.maEmpty?.length);
+  const reset = async () => {
+    setError('');
+    setResetting(true);
+    try {
+      await stockMaSync.resetStock(symbol);
+      setConfirmReset(null);
+      setEditing(null);
+    } catch (caught) {
+      setError(reportError('ui', caught));
+    } finally {
+      setResetting(false);
+    }
+  };
   const removeSma = (indicator: IndicatorInstance) => {
     setError('');
     if (indicator.type === 'SMA' && indexReadOnly) { setError(INDEX_READ_ONLY_MESSAGE); return; }
@@ -208,27 +233,65 @@ export function IndicatorPanel({
           新增
         </button>
       </form>
+      {foreignFlow && (
+        <label className="foreign-flow-control">
+          <input type="checkbox" checked={foreignFlow.enabled} onChange={foreignFlow.onToggle} />
+          外資買賣超（日線副圖）
+        </label>
+      )}
+      {peHistory && (
+        <div>
+          <label className="foreign-flow-control">
+            <input type="checkbox" checked={peHistory.enabled} disabled={!peHistory.supportedTimeframe} onChange={peHistory.onToggle} />
+            歷史本益比（副圖）
+          </label>
+          {!peHistory.supportedTimeframe && <p className="muted small">週收盤本益比請切至日 K 或週 K 查看。</p>}
+        </div>
+      )}
       {maReturnOverlay && (
         <div className="ma-return-panel-control">
           <button type="button" className="ghost-button ma-return-toggle"
-            data-testid="ma-return-toggle" aria-pressed={maReturnOverlay.enabled}
-            aria-describedby={maReturnHelpId} onClick={maReturnOverlay.onToggle}>
-            穿越後收回距離
+            data-testid="ma-return-excursion-toggle" aria-pressed={maReturnOverlay.excursionEnabled}
+            aria-describedby={maReturnHelpId} onClick={() => maReturnOverlay.onToggle('close')}>
+            突破／跌破後的區段極值
           </button>
+          <button type="button" className="ghost-button ma-return-toggle"
+            data-testid="ma-return-wick-toggle" aria-pressed={maReturnOverlay.wickEnabled}
+            aria-describedby={maReturnHelpId} onClick={() => maReturnOverlay.onToggle('wick')}>
+            當根影線假突破／假跌破
+          </button>
+          {(maReturnOverlay.excursionEnabled || maReturnOverlay.wickEnabled) && <label className="small">
+            最小穿插幅度（%）
+            <input type="number" min="0" step="any" defaultValue={maReturnOverlay.min} inputMode="decimal"
+              onChange={e => {
+                const n = e.currentTarget.valueAsNumber;
+                if (e.currentTarget.value === '') maReturnOverlay.onMin(DEFAULT_MA_RETURN_MIN_PERCENT);
+                else if (Number.isFinite(n) && n >= 0) maReturnOverlay.onMin(n);
+              }} onBlur={e => { e.currentTarget.value = String(maReturnOverlay.min); }} />
+          </label>}
           <p id={maReturnHelpId} className="muted small ma-return-help">
-            已收盤 K 棒回原側才標記；非交易訊號。
+            菱形：收盤突破後的最高價或跌破後的最低價，收盤反向穿回才標記。圓點：當根影線越過均線、實體留在原側。幅度依極值當根均線計算；預設 1%，輸入 0 顯示全部。點選 K 棒看各條均線明細，不影響提醒。
           </p>
         </div>
+      )}
+      {canReset && (
+        confirmReset === symbol ? (
+          <div className="ma-reset-confirm" role="group" aria-label="確認重設個股均線">
+            <p className="muted small">清除 {symbol} 各週期的均線，恢復預設 EMA20 並停止均線提醒。畫線和清單不變。</p>
+            <button type="button" className="primary-button" disabled={resetting} onClick={() => void reset()}>確認重設</button>
+            <button type="button" className="ghost-button" disabled={resetting} onClick={() => setConfirmReset(null)}>取消</button>
+          </div>
+        ) : <button type="button" className="ghost-button" onClick={() => setConfirmReset(symbol)}>重設為預設 EMA20</button>
       )}
       {showsDefault && (
         <div className="ma-card default-ma-card" data-testid="default-ma">
           <div className="ma-card-title">
             <span className="color-dot" style={{ background: indicatorColors[0] }} />
-            <b>SMA {DEFAULT_MA_PERIOD}</b>
+            <b>{DEFAULT_MA_TYPE} {DEFAULT_MA_PERIOD}</b>
             <span className="muted small">預設顯示，未儲存</span>
           </div>
           <div className="ma-actions">
-            <IconButton label={`移除預設 SMA ${DEFAULT_MA_PERIOD}`}
+            <IconButton label={`移除預設 ${DEFAULT_MA_TYPE} ${DEFAULT_MA_PERIOD}`}
               onClick={() => {
                 setError('');
                 if (indexReadOnly) { setError(INDEX_READ_ONLY_MESSAGE); return; }

@@ -3,7 +3,6 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -11,7 +10,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import kline_archive as ka
 import kline_archive_git as kg
 import backfill_kline_archive as bf
@@ -967,6 +966,95 @@ class CollectorAdjustmentTests(_ArchiveCase):
             "timestamp": [int(datetime(2026, 10, 23, 15, tzinfo=timezone.utc).timestamp())],
             "indicators": {"quote": [{"open": [100], "high": [101], "low": [99], "close": [100], "volume": [None]}]}}]}}
         self.assertIsNone(sources.parse_yahoo_chart(payload, "AAPL")[0][0][-1])
+
+
+class TaiwanOfficialRetainedSessionTests(_ArchiveCase):
+    """A vendor gap is not permission to drop or scale an official repair without proof."""
+
+    symbol = '1808.TW'
+    day = '2025-08-01'
+    anchors = ('2025-07-30', '2025-07-31', '2025-08-04', '2025-08-05')
+
+    def setUp(self):
+        super().setUp()
+        import official_tw_quotes as official
+        self.url = official.urls(self.day)['twse']
+        self.seed(self.symbol, [row(d, 32) for d in self.anchors])
+        witnesses = [dict(date=d, archiveClose='32.0000', officialClose='32') for d in self.anchors]
+        target = ka.normalize((self.day, '30.95', '31.40', '30.60', '31.30', 1143925))
+        ka.put_symbol(self.archive, self.symbol, [target], mode='backfill', source_url=self.url,
+                      fetched_at='2026-10-01T00:00:00Z', provenance=dict(factor='1', witnesses=witnesses))
+        self.prices = [row(d, 40) for d in self.anchors] + [row('2025-08-06', 41)]
+        self.raw = {'stat': 'OK', 'date': '20250801', 'tables': [{
+            'fields': ['證券代號', '開盤價', '最高價', '最低價', '收盤價', '成交股數'],
+            'data': [['1808', '30.95', '31.40', '30.60', '31.30', '1,143,925']]}]}
+        args = bu.parse_args(['--cache-dir', str(self.cache), '--archive-dir', str(self.archive), '--markets', 'TW'])
+        self.job = bu.Run(args, net=Mock(spec=bu.Network), now=NOW, sleep=lambda _: None, log=lambda _: None)
+        self.job.net.get_json.return_value = self.raw
+
+    def recover(self, rows=None):
+        full = frame(self.prices if rows is None else rows)
+        with patch.object(self.job, 'fetch_chart', return_value=full):
+            return self.job.adjustment_source(self.symbol, full)
+
+    def test_verified_exchange_gap_flows_through_receipt_and_publisher_without_dropping_other_days(self):
+        import tw_retained_official as gaps
+        full, witness = self.recover()
+        self.job.net.get_json.assert_called_once()
+        self.assertIn(witness['date'], self.anchors)  # the actual Yahoo response, not the filled row
+        payload = ka.frame_rows(full)
+        expected = ka.normalize((self.day, 38.6875, 39.25, 38.25, 39.125, 915140))
+        self.assertEqual([r for r in payload if r[0] == self.day], [expected])
+        ka.stage_adjustment(self.cache, self.symbol, full, witness, NOW)
+        receipt = ka.json_read(self.cache / 'archive-adjustments' / (self.symbol + '.json'), {})
+        self.assertEqual(receipt[gaps.ATTR][0]['sourceUrl'], self.url)
+        ka.put_symbol(self.archive, self.symbol, payload, correction=receipt)
+        self.assertEqual(ka.symbol_rows(self.archive, self.symbol), payload)
+        audits = ka.json_read(self.archive / ka.LOG, {})['events']
+        self.assertEqual([e for e in audits if e['status'] == 'corrected'][-1][gaps.ATTR], receipt[gaps.ATTR])
+
+    def test_wrong_date_symbol_basis_or_inconsistent_anchor_leaves_prior_archive_alone(self):
+        import copy
+        before = ka.symbol_rows(self.archive, self.symbol)
+        for problem in ('wrong-day', 'wrong-symbol', 'wrong-close', 'one-bad-anchor', 'zero-volume-anchor'):
+            with self.subTest(problem=problem):
+                self.job.__dict__.pop('_official_gap', None)
+                raw, rows = copy.deepcopy(self.raw), self.prices.copy()
+                if problem == 'wrong-day':
+                    raw['date'] = '20250802'
+                elif problem == 'wrong-symbol':
+                    raw['tables'][0]['data'][0][0] = '2330'
+                elif problem == 'wrong-close':
+                    raw['tables'][0]['data'][0][4] = '31.20'
+                elif problem == 'one-bad-anchor':
+                    rows[0] = row(self.anchors[0], 34)
+                else:
+                    rows[1] = row(self.anchors[1], 40, 0)
+                self.job.net.get_json.return_value = raw
+                with self.assertRaises(bu.AdjustmentHold) as err:
+                    self.recover(rows)
+                self.assertEqual(err.exception.reason, 'incomplete-history')
+                self.assertEqual(before, ka.symbol_rows(self.archive, self.symbol))
+
+    def test_unreceipted_date_stays_blocked_and_other_volume_disagreements_stay_blocked(self):
+        with self.assertRaisesRegex(bu.AdjustmentHold, 'missing'):
+            self.recover(self.prices[1:])  # second missing date is not an official insertion
+        self.job.net.get_json.assert_not_called()
+        altered = [row(d, 32, volume=12345) for d in self.anchors] + [self.prices[-1]]
+        with self.assertRaises(bu.AdjustmentHold) as err:
+            self.recover(altered)
+        self.assertEqual(err.exception.reason, 'inconsistent-history')
+
+    def test_changed_transport_source_evidence_is_rejected_before_any_write(self):
+        import tw_retained_official as gaps
+        full, witness = self.recover()
+        ka.stage_adjustment(self.cache, self.symbol, full, witness, NOW)
+        receipt = ka.json_read(self.cache / 'archive-adjustments' / (self.symbol + '.json'), {})
+        receipt[gaps.ATTR][0]['factor'] = '15'
+        before = ka.symbol_rows(self.archive, self.symbol)
+        with self.assertRaisesRegex(ValueError, 'evidence'):
+            ka.put_symbol(self.archive, self.symbol, ka.frame_rows(full), correction=receipt)
+        self.assertEqual(before, ka.symbol_rows(self.archive, self.symbol))
 
 
 class ArchiveGitTests(_ArchiveCase):
