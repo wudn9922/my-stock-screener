@@ -1,3 +1,6 @@
+import 'fake-indexeddb/auto';
+import { AppStore } from '../src/app/AppStore';
+import { alertPriceError } from '../src/alerts/alertPrice';
 import { describe,it,expect } from 'vitest';
 import { alertSchema } from '../src/storage/schema';
 import { evaluateAlerts,reconcileDrawingAlerts,referenceLevel } from '../src/alerts/AlertEngine';
@@ -7,6 +10,14 @@ const bars=(values:number[]):Bar[]=>values.map((close,i)=>({time:1700000000+i*30
 const definition=()=>alertSchema.parse({id:'alert',symbol:'AAPL',timeframe:'5m',kind:'level',direction:'above',level:10,enabled:true});
 const drawing:Drawing={id:'level',symbol:'AAPL',type:'horizontal',points:[{time:1700000000,logical:0,price:10,timeframe:'5m'}],locked:false,visible:true,scope:{timeframes:'all'},style:{color:'#123456',lineWidth:2}};
 describe('active-app alerts',()=>{
+ it.each([-10, 0, NaN, Infinity, -Infinity, undefined])('does not save an invalid new price level %s', level => {
+   const store = new AppStore();
+   expect(() => store.addAlert({...definition(),level})).toThrow(alertPriceError);
+   expect(store.getSnapshot().app.alerts).toEqual([]);
+ });
+ it('keeps existing settings readable even if a historical price level was invalid', () => {
+   expect(alertSchema.parse({...definition(), level: -10}).level).toBe(-10);
+ });
  it('initializes latest closed bar without retrospective spam; triggers once and re-arms',()=>{
    const initialized=evaluateAlerts([definition()],bars([9,11,9]),[],true);
    expect(initialized.events).toEqual([]);

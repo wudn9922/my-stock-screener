@@ -66,14 +66,30 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
     i++
   )
     await zoom(page, "縮小圖表");
-  const clusterName = (await rail
-    .locator('[data-density=dot][aria-label*="；"]')
-    .first().getAttribute("aria-label"))!;
-  // A positional first() is not an identity: other clusters can enter from
-  // the left after a redraw. Click and dismiss this exact set of source events.
-  const group = rail.getByRole("button", { name: clusterName, exact: true });
-  await expect(group.locator("i")).toHaveCSS("width", "4px");
-  const parts = clusterName.split("；");
+  // A resize/range repaint can regroup dates between observation and click.
+  // Read the hit in the capture phase, independently of the app's tooltip.
+  const denseGroup = rail
+    .locator('button[data-density=dot][aria-label*="；"]')
+    .first();
+  await expect(denseGroup.locator("i")).toHaveCSS("width", "4px");
+  await rail.evaluate((el) => {
+    el.addEventListener(
+      "click",
+      (event) => {
+        const hit =
+          event.target instanceof Element
+            ? event.target.closest("button")
+            : null;
+        if (event.isTrusted && hit?.dataset.density === "dot")
+          el.dataset.clickedCluster = hit.getAttribute("aria-label") ?? "";
+      },
+      { capture: true, once: true },
+    );
+  });
+  await denseGroup.click();
+  const clusterName = await rail.getAttribute("data-clicked-cluster");
+  expect(clusterName).toBeTruthy();
+  const parts = clusterName!.split("；");
   expect(parts.length).toBeGreaterThan(1);
   for (const part of parts)
     expect(
@@ -86,8 +102,8 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
             " TWD",
       ),
     ).toBe(true);
-  await group.click();
   await expect(rail.getByRole("status")).toHaveText(parts.join("；"));
+  const group = rail.getByRole("button", { name: clusterName!, exact: true });
   await group.press("Escape");
   await expect(rail.getByRole("status")).toBeHidden();
   const barBox = (await page.getByTestId("chart").boundingBox())!;
