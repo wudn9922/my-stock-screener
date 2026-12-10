@@ -1,5 +1,6 @@
 import type { Bar, BarResult, Timeframe } from './MarketDataProvider';
 import { intervalSeconds } from './Timeframes';
+import type { MarketCalendarStore } from './MarketCalendar';
 import {
   calendarPeriodStart,
   getMarketProfile,
@@ -66,9 +67,38 @@ function dateParts(time: number, profile: MarketProfile): { year: number; month:
   return { year, month, day };
 }
 
-/** Conservative scheduled end of one regular-session bar; holidays are unknown. */
-export function barEndTime(time: number, timeframe: Timeframe, market?: MarketProfile): number {
+type SessionCalendar = Pick<MarketCalendarStore, 'sessionForDate'>;
+const utcDate = (time: number) => new Date(time * 1000).toISOString().slice(0, 10);
+
+/** An undefined answer falls back to the legacy rule; an officially closed day never completes. */
+function usCalendarBarEnd(time: number, timeframe: Timeframe, market: MarketProfile, calendar: SessionCalendar): number | undefined {
+  if (timeframe === '1M') return undefined;
+  if (timeframe === '1W') {
+    const monday = calendarPeriodStart(time, timeframe, market);
+    let lastClose = Infinity;
+    for (let offset = 0; offset < 5; offset++) {
+      const day = calendar.sessionForDate('US', utcDate(monday + offset * 86400));
+      if (day === undefined) return undefined;
+      if (day !== null) lastClose = day.close;
+    }
+    return lastClose;
+  }
+  const date = timeframe === '1D' ? utcDate(time) : sessionDate(time, market);
+  const session = calendar.sessionForDate('US', date);
+  if (session === undefined) return undefined;
+  if (session === null) return Infinity;
+  if (timeframe === '1D') return session.close;
+  if (time < session.open || time >= session.close) return Infinity;
+  return Math.min(time + intervalSeconds[timeframe], session.close);
+}
+
+/** Conservative scheduled end of one regular-session bar; unknown calendars use legacy hours. */
+export function barEndTime(time: number, timeframe: Timeframe, market?: MarketProfile, calendar?: SessionCalendar): number {
   const profile = market ?? getMarketProfile();
+  if (calendar && profile.market === 'US') {
+    const scheduledEnd = usCalendarBarEnd(time, timeframe, profile, calendar);
+    if (scheduledEnd !== undefined) return scheduledEnd;
+  }
   if (timeframe === '1M') {
     if (profile.market === 'TW') {
       const { year, month } = dateParts(time, profile);
@@ -150,16 +180,19 @@ export function barEndTime(time: number, timeframe: Timeframe, market?: MarketPr
 
 /** Return bars with scheduled session ends no later than the supplied as-of time. */
 export function closedBars(
-  result: Pick<BarResult, 'bars' | 'market' | 'sessionCloseObservations'>,
+  result: Pick<BarResult, 'bars' | 'market' | 'sessionCloseObservations' | 'asOf' | 'realtime'>,
   timeframe: Timeframe,
   asOf: number,
+  calendar?: SessionCalendar,
 ): Bar[] {
   const market = result.market ?? getMarketProfile();
+  // An earlier retrieval may contain a still-forming bar even when the display clock has advanced.
+  const cutoff = calendar && result.asOf !== undefined ? Math.min(asOf, result.asOf) : asOf;
   return result.bars.filter(
-    (bar) =>
+    (bar) => !(result.realtime?.kind === 'fugle' && result.realtime.formingAt === bar.time) && (
       (result.sessionCloseObservations?.includes(bar.time) &&
         isSessionCloseObservation(bar, market) &&
-        asOf >= bar.time) ||
-      barEndTime(bar.time, timeframe, market) <= asOf,
+        cutoff >= bar.time) ||
+      barEndTime(bar.time, timeframe, market, calendar) <= cutoff),
   );
 }

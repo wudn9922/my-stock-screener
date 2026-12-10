@@ -27,12 +27,15 @@ export interface TimeframeMas {
   '1W'?: number[];
   '1M'?: number[];
   empty?: ParameterTimeframe[];
+  /** Deliberate reset: when daily MAs are absent, do not use group defaults for alerts. */
+  resetDaily?: true;
 }
 export interface StockMaParameters {
   '1D': number[];
   '1W': number[];
   '1M': number[];
   empty: ParameterTimeframe[];
+  resetDaily?: true;
 }
 
 export const isParameterTimeframe = (timeframe: Timeframe | string): timeframe is ParameterTimeframe =>
@@ -51,6 +54,7 @@ export function readTimeframeMas(value: unknown): TimeframeMas {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const record = value as Record<string, unknown>;
   const result: TimeframeMas = {};
+  if (record.resetDaily === true) result.resetDaily = true;
   for (const timeframe of ['1W', '1M'] as const) {
     const periods = validParameterPeriods(record[timeframe]);
     if (periods?.length) result[timeframe] = periods;
@@ -67,7 +71,7 @@ export function parseTimeframeMas(value: unknown): TimeframeMas | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('週／月均線格式不正確。');
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).some(key => key !== '1W' && key !== '1M' && key !== 'empty')) throw new Error('週／月均線格式不正確。');
+  if (Object.keys(record).some(key => key !== '1W' && key !== '1M' && key !== 'empty' && key !== 'resetDaily')) throw new Error('週／月均線格式不正確。');
   const result: TimeframeMas = {};
   for (const timeframe of ['1W', '1M'] as const) {
     if (record[timeframe] === undefined) continue;
@@ -75,6 +79,8 @@ export function parseTimeframeMas(value: unknown): TimeframeMas | null {
     if (!periods) throw new Error('週／月均線請填 0～4 個不重複的整數（1～1000）。');
     if (periods.length) result[timeframe] = periods;
   }
+  if (record.resetDaily !== undefined && record.resetDaily !== true) throw new Error('均線重設格式不正確。');
+  if (record.resetDaily === true) result.resetDaily = true;
   if (record.empty !== undefined) {
     const empty = record.empty;
     if (!Array.isArray(empty) || empty.length > PARAMETER_TIMEFRAMES.length || new Set(empty).size !== empty.length
@@ -98,12 +104,14 @@ export function stockMaParameters(row?: MaParameterRow | null): StockMaParameter
   const result: StockMaParameters = { '1D': daily, '1W': extra['1W'] ?? [], '1M': extra['1M'] ?? [], empty: [] };
   // An explicit empty choice only counts while that timeframe really has no periods.
   result.empty = (extra.empty ?? []).filter(timeframe => !result[timeframe].length);
+  if (extra.resetDaily && daily.length === 0) result.resetDaily = true;
   return result;
 }
 
 /** Replace one timeframe's periods; an empty list from a user edit is remembered as an explicit choice. */
 export function withTimeframePeriods(current: StockMaParameters, timeframe: ParameterTimeframe, periods: readonly number[], explicitEmpty = periods.length === 0): StockMaParameters {
   const next = { ...current, [timeframe]: sorted(periods) };
+  if (timeframe === '1D' && periods.length) delete next.resetDaily;
   const empty = new Set(current.empty.filter(entry => !next[entry].length));
   if (!periods.length && explicitEmpty) empty.add(timeframe);
   else empty.delete(timeframe);
@@ -116,6 +124,7 @@ export function timeframeMasPayload(parameters: StockMaParameters): TimeframeMas
   if (parameters['1W'].length) result['1W'] = sorted(parameters['1W']);
   if (parameters['1M'].length) result['1M'] = sorted(parameters['1M']);
   if (parameters.empty.length) result.empty = [...parameters.empty];
+  if (parameters.resetDaily && !parameters['1D'].length) result.resetDaily = true;
   return Object.keys(result).length ? result : null;
 }
 

@@ -343,13 +343,18 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
     mature, pending: 30 - mature, mean: mature ? 2 : null, median: mature ? 1 : null,
     winRate, benchmarkMean: mature ? 0.5 : null, insufficient: mature < 20,
   });
+  const pending = (count: number, symbols: string[]) => ({ count, symbols, reasons: count ? { archiveAdjustmentBlocked: symbols.length } : {} });
   const window = { samples: 30, horizons: { '1': h(25, 60), '5': h(10, 99), '20': h(0, null) }, mfe: null, mae: null };
   await page.route("**/report/signal-outcomes.json", route => route.fulfill({ json: {
     version: 1, generatedAt: "2026-11-27T12:00:00Z", minSample: 20,
     markets: { TW: { observedThrough: "2026-11-27", asOf: "2026-11-27", benchmark: "^TWII",
       signals: { "ambush-v2": { startDate: "2026-11-27", lastSignalDate: "2026-11-27", capturedSessions: 1,
-        pendingVerification: { count: 2, symbols: ["2330.TW"], reasons: { archiveAdjustmentBlocked: 1 } },
-        windows: { '1': window, '3': window, '6': window } },
+        pendingVerification: pending(5, ["1101.TW", "2330.TW"]),
+        windows: { '1': { ...window, pendingVerification: pending(0, []) },
+          '3': { ...window, pendingVerification: pending(2, ["2330.TW"]) },
+          '6': { ...window, pendingVerification: pending(5, ["1101.TW", "2330.TW"]) } } },
+        "daily-scan-v1": { startDate: "2026-08-01", lastSignalDate: "2026-11-25", capturedSessions: 12,
+          pendingVerification: pending(6, ["2317.TW"]), windows: { '1': window, '3': window, '6': window } },
         "ambush-v1": { startDate: "2026-11-16", lastSignalDate: "2026-11-26", capturedSessions: 9,
         windows: { '1': window, '3': window, '6': window } } } } }
   } }));
@@ -358,8 +363,9 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   const card = page.locator(".signal-outcomes");
   const legacy = card.getByRole('region', { name: '全市場潛伏 v1（歷史條件）' });
   const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
-  await expect(active.getByRole("note", { name: "近六月待查證訊號" })).toContainText("2 筆訊號因除息／資料待查證，暫不計入");
-  await expect(active.getByRole("note", { name: "近六月待查證訊號" })).toContainText("2330.TW");
+  const oldScan = card.getByRole('region', { name: '每日公開掃描清單' });
+  await expect(active.getByRole("note", { name: "近 1 月待查證訊號" })).toHaveText("近 1 月沒有待查證訊號。");
+  await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號（舊版資料）" })).toContainText("舊版資料未分列近 1 月；近 6 月有 6 筆");
   await expect(legacy.getByRole("note")).toHaveCount(0);
   await expect(legacy).toContainText("自 2026-11-16 開始累積");
   await expect(active).toContainText("自 2026-11-27 開始累積");
@@ -369,6 +375,11 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await expect(active.getByLabel("T+20", { exact: true })).toContainText("尚未成熟 30");
   await card.getByRole("button", { name: "近 3 月" }).click();
   await expect(card.getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
+  await expect(active.getByRole("note", { name: "近 3 月待查證訊號" })).toContainText("2 筆訊號因除息／資料待查證，暫不計入（2330.TW）");
+  await expect(oldScan.getByRole("note")).toContainText("舊版資料未分列近 3 月");
+  await card.getByRole("button", { name: "近 6 月" }).click();
+  await expect(active.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("5 筆訊號因除息／資料待查證，暫不計入（1101.TW、2330.TW）");
+  await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("近 6 月有 6 筆");
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   if (testInfo.project.name === "iphone-webkit") {
     expect(page.viewportSize()?.width).toBe(390);

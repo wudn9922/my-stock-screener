@@ -5,6 +5,8 @@ vi.mock('lightweight-charts', () => {
     applyOptions: vi.fn(),
     priceScale: () => ({ applyOptions: vi.fn() }),
     setData: vi.fn(),
+    attachPrimitive: vi.fn(),
+    detachPrimitive: vi.fn(),
     priceToCoordinate: () => 0,
   });
   const timeScale = () => ({
@@ -91,7 +93,10 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   host.dispatchEvent(pointerEvent('pointermove', 8, 0));
   expect(requestFrame).toHaveBeenCalledTimes(4);
 
+  const attached = vi.mocked(chart.candles.attachPrimitive).mock.calls[0];
+  expect(attached).toBeDefined();
   chart.destroy();
+  expect(chart.candles.detachPrimitive).toHaveBeenCalledWith(attached[0]);
   host.dispatchEvent(pointerEvent('pointerdown', 9, 1));
   host.dispatchEvent(pointerEvent('pointermove', 9, 1));
   windowTarget.dispatchEvent(pointerEvent('pointerup', 9, 0));
