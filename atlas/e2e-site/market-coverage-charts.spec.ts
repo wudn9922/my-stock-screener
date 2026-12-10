@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, dailyBars, mockSite } from './mocks';
-import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { accessEnvelope, installLineAccount, mockDeviceAccount, mockEmptyCloudDrawings, mockMarketLogin } from './account-fixture';
 import { formatMarketVolume } from '../src/ui/format';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 
@@ -59,6 +59,59 @@ test('world index archive restores guest period returns without replacing the da
 });
 
 
+test('world index rows have native chart links and preserve comparison navigation', async ({ page, context }, info) => {
+  await mockSite(page, { report: buildReport(1) });
+  await page.goto('./?page=world&view=indices');
+  const table = page.getByRole('region', { name: '世界指數表現' }).getByRole('table');
+  await table.getByRole('button', { name: '指數', exact: true }).click();
+  const row = table.getByRole('row', { name: /日經225/ });
+  const link = row.getByRole('link', { name: '日經225，開啟圖表' });
+  const href = await link.getAttribute('href');
+  expect(href).not.toBeNull();
+  expect(new URL(href!, page.url()).searchParams.get('symbol')).toBe('^N225');
+  const isNikkeiChart = (url: URL) => url.searchParams.get('page') === 'chart' && url.searchParams.get('symbol') === '^N225' && url.searchParams.get('tf') === '1D';
+  if (info.project.name === 'desktop-chromium') {
+    // Intercept only this new tab's chart document, not the original World page/data.
+    await context.route(url => url.searchParams.get('page') === 'chart' && url.searchParams.get('symbol') === '^N225',
+      route => route.fulfill({ contentType: 'text/html', body: '<title>chart destination</title>' }));
+    // Native Ctrl+click creates a sibling tab; Chromium may not expose an opener.
+    const newTab = context.waitForEvent('page');
+    // Click a price cell, not just the name: the entire row used to hijack Ctrl+click.
+    await settleLayout(page);
+    const price = row.locator('td').first();
+    await price.scrollIntoViewIfNeeded();
+    const cell = await price.boundingBox();
+    expect(cell).not.toBeNull();
+    await page.keyboard.down('Control');
+    try {
+      await page.mouse.click(cell!.x + cell!.width / 2, cell!.y + cell!.height / 2);
+    } finally {
+      await page.keyboard.up('Control');
+    }
+    const chart = await newTab;
+    expect(chart).not.toBe(page);
+    await expect(chart).toHaveURL(isNikkeiChart);
+    await chart.close();
+    await expect(page).toHaveURL(/page=world&view=indices$/);
+    await expect(table.getByRole('columnheader', { name: '指數' })).toHaveAttribute('aria-sort', 'ascending');
+  } else {
+    const price = row.locator('td').first();
+    await price.scrollIntoViewIfNeeded();
+    const cell = await price.boundingBox();
+    expect(cell).not.toBeNull();
+    await page.touchscreen.tap(cell!.x + cell!.width / 2, cell!.y + cell!.height / 2);
+    await expect(page).toHaveURL(isNikkeiChart);
+    await page.goBack();
+    await expect(table).toBeVisible();
+  }
+  await link.focus();
+  await link.press('Enter');
+  await expect(page).toHaveURL(isNikkeiChart);
+  await page.goBack();
+  await expect(table).toBeVisible();
+});
+
+
 test('screener chart review follows filters and search, returns to the same rows and scrolls all sixty charts', async ({ page }, info) => {
   await mockDeviceAccount(page);
   await mockSite(page, { report: buildReport(60) });
@@ -76,6 +129,19 @@ test('screener chart review follows filters and search, returns to the same rows
   await first.scrollIntoViewIfNeeded();
   await expect(first.locator('.mini-chart')).toHaveAttribute('data-status', 'ready');
   await expect(first.locator('.stock-chart-date')).toContainText('近 6 個月');
+  const periods = charts.getByRole('group', { name: '連續看圖期間' });
+  const count = first.getByLabel('顯示 K 線根數');
+  await expect(periods.getByRole('button', { name: '6 個月' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(count).toHaveText(/^[1-9][0-9]+$/);
+  const wide = Number(await count.textContent());
+  await periods.getByRole('button', { name: '1 個月' }).click();
+  await expect(charts.locator('.stock-chart-date')).toHaveText(Array.from({ length: 3 }, () => /近 1 個月/));
+  await expect.poll(async () => Number(await count.textContent())).toBeLessThan(wide);
+  await expect(first.locator('.mini-chart')).toHaveAttribute('data-status', 'ready');
+  await periods.getByRole('button', { name: '3 個月' }).click();
+  await expect(charts.locator('.stock-chart-date')).toHaveText(Array.from({ length: 3 }, () => /近 3 個月/));
+  await periods.getByRole('button', { name: '6 個月' }).click();
+  await expect(count).toHaveText(String(wide));
   await expect(first.locator('.stock-chart-date')).toContainText('SMA 20');
   await expect(first.getByText('日 K · 成交量', { exact: true })).toBeVisible();
   const search = page.getByRole('searchbox', { name: '在群組內篩選' });
@@ -101,6 +167,29 @@ test('screener chart review follows filters and search, returns to the same rows
   await page.screenshot({ path: info.outputPath('screener-chart-review.png') });
   await last.getByRole('button', { name: '開啟個股', exact: true }).click();
   await expect(page.getByTestId('active-symbol')).toBeVisible();
+});
+
+test('a stock MA reset uses display-only EMA20 in the screener chart even with an older report SMA', async ({ page }) => {
+  const report = buildReport(2);
+  const [reset, unchanged] = (report.groups as Array<{ key: string; items: Array<{ symbol: string; name: string }> }>)
+    .find(group => group.key === 'tw_all')!.items;
+  await mockSite(page, { report });
+  await installLineAccount(page);
+  await mockEmptyCloudDrawings(page);
+  await page.route('**/functions/v1/user-settings', route => {
+    const action = route.request().postDataJSON().action;
+    if (action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
+    const data = action === 'stocks.list' ? [{
+      id: 1, ticker: reset!.symbol, group_id: 'ungrouped', ma1: 0, ma2: 0, ma3: 0, ma4: 0, timeframe_mas: { resetDaily: true },
+    }] : [];
+    return route.fulfill({ json: { ok: true, data } });
+  });
+  await page.goto('./?page=screener&group=tw_all');
+  await page.locator('.screener-chart-toggle').click();
+  const resetCard = page.getByRole('article', { name: `${reset!.name} ${reset!.symbol} 圖表`, exact: true });
+  const unchangedCard = page.getByRole('article', { name: `${unchanged!.name} ${unchanged!.symbol} 圖表`, exact: true });
+  await expect(resetCard.locator('.stock-chart-date')).toContainText('EMA 20（預設）');
+  await expect(unchangedCard.locator('.stock-chart-date')).toContainText('SMA 20');
 });
 
 test('published whole-market RS leads comparison and stays independent of comparison controls', async ({ page }, info) => {

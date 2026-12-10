@@ -1,4 +1,6 @@
 import 'fake-indexeddb/auto';
+import { openDB } from 'idb';
+import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { expect, it } from 'vitest';
 import {
   CachedMarketDataProvider,
@@ -77,6 +79,29 @@ it('keys the market cache by provider, symbol, timeframe, and exact range, and r
   expect(isolatedProvider).toMatchObject({ bars: [{ close: 20 }] });
   expect(callsA).toBe(2);
   expect(callsB).toBe(1);
+});
+
+it('isolates disputed TW 5m bars in IndexedDB for old and new tabs, including manual refresh', async () => {
+  const symbol = '2454.TW', providerId = 'rollout', dbName = uniqueDbName();
+  const identity = { symbol, providerId, kind: 'bars', timeframe: '5m', range: { from: null, to: null } };
+  const key = JSON.stringify([providerId, symbol, 'bars', '5m', null, null]);
+  const sample = (volume: number): BarResult => {
+    const result = sampleResult();
+    return { ...result, market: getMarketProfile(symbol),
+      bars: result.bars.map(b => ({ ...b, volume, ...(volume === 0 ? { volumeUnknown: true } : {}) })) };
+  };
+  const db = await openDB(dbName, MARKET_CACHE_VERSION, { upgrade: d => { d.createObjectStore('entries', { keyPath: 'key' }); } });
+  const legacy = { ...identity, key, createdAt: 1, expiresAt: 10_000, value: sample(7_808_089) };
+  await db.put('entries', legacy);
+  let calls = 0;
+  const cached = new CachedMarketDataProvider(testProvider(providerId, async () => { calls++; return sample(0); }), { dbName, now: () => 500 });
+  for (const result of [await cached.getBars(symbol, '5m'), await cached.getBars(symbol, '5m'), await cached.refreshBars(symbol, '5m')])
+    expect(result.bars[0]).toMatchObject({ volume: 0, volumeUnknown: true });
+  expect(calls).toBe(2);
+  expect(await db.get('entries', key)).toEqual(legacy);
+  expect(await db.count('entries')).toBe(2);
+  await cached.close();
+  db.close();
 });
 
 it('uses TTLs and labels expired offline fallback without pretending it is current', async () => {
@@ -206,7 +231,7 @@ it('rejects persisted cache bars with inconsistent OHLC or nonascending times', 
     });
     const transaction = database.transaction('entries', 'readwrite');
     const store = transaction.objectStore('entries');
-    const key = JSON.stringify(['corrupt-bars', 'AAPL', 'bars', '5m', null, null]);
+    const key = JSON.stringify(['corrupt-bars', 'AAPL', 'bars', '5m', null, null, 'us-volume-bound-v1']);
     const record = await new Promise<{ key: string; value: BarResult }>((resolve, reject) => {
       const request = store.get(key);
       request.onsuccess = () => resolve(request.result);

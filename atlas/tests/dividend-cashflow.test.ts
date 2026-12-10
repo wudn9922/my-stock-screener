@@ -47,6 +47,23 @@ describe('Taiwan dividend cashflow', () => {
     expect(cashDividendsSchema.safeParse({ ...source, stocks: null }).success).toBe(false);
     expect(taipeiDay(Date.parse('2026-11-27T16:00:00Z'))).toBe(today);
   });
+  it('preserves published bounds, treating missing or invalid bounds as unknown without dropping stocks', () => {
+    const stocks = { '2330.TW': { checked: today, events: [] } };
+    const doc = { version: 1, generatedAt: '2026-11-28T00:00:00Z', stocks };
+    const window = { start: '2025-11-20', end: '2027-03-10' };
+    expect(cashDividendsSchema.parse({ ...doc, window }).window).toEqual(window);
+    expect(cashDividendsSchema.parse(doc).window).toBeUndefined();
+    for (const invalid of [
+      { start: '2027-03-10', end: '2025-11-20' },
+      { start: '2026-02-30', end: '2027-03-10' },
+      { start: '2025-11-20' },
+    ]) {
+      const parsed = cashDividendsSchema.parse({ ...doc, window: invalid });
+      expect(parsed.window).toBeUndefined();
+      expect(parsed.stocks).toEqual(stocks);
+    }
+  });
+
   it('uses the independent snapshot URL and rejects stale envelopes', async () => {
     const now = Date.now();
     const doc = { version: 1, generatedAt: new Date(now).toISOString(), stocks: {} };
@@ -54,7 +71,7 @@ describe('Taiwan dividend cashflow', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ ...doc, generatedAt: new Date(now - 5 * 86400000).toISOString() }) });
     vi.stubGlobal('fetch', fetcher);
     try {
-      await expect(fetchCashDividends()).resolves.toEqual({});
+      await expect(fetchCashDividends()).resolves.toEqual(doc);
       expect(String(fetcher.mock.calls[0]?.[0])).toMatch(/\/tw-cash-dividends\.json$/);
       await expect(fetchCashDividends()).rejects.toThrow('Cash dividends unavailable');
     } finally {
