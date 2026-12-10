@@ -132,3 +132,36 @@ test('returning to the visible chart picks up a newer published extended trade w
   await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
   expect(requests).toBe(2);
 });
+
+test('live extended chart polls once a minute only in visible extended sessions; falls back on failure', async ({ page }) => {
+  await setup(page, false);
+  await page.clock.pauseAt(new Date('2026-11-04T22:31:00Z'));
+  const sec = (iso:string) => Date.parse(iso)/1000;
+  const sessions = Object.fromEntries(['03','04','05'].map(d=>['2026-11-'+d,{
+    open:sec('2026-11-'+d+'T14:30Z'), close:sec('2026-11-'+d+'T21:00Z'), earlyClose:false}]));
+  await page.route('**/report/market-calendar.json', r=>r.fulfill({json:{version:1, generatedAt:now,validFrom:'2026-11-03',validTo:'2026-11-05',
+    markets:{ US:{timezone:'America/New_York',sessions}, TW:{timezone:'Asia/Taipei',sessions:{'2026-11-04':{
+      open:sec('2026-11-04T01:00Z'),close:sec('2026-11-04T05:30Z'),earlyClose:false}}}}}}));
+  await page.route('**/report/extended-quotes/AAPL.json',r=>r.fulfill({json:snapshot}));
+  let requests=0;
+  await page.route('**/market-chart?**prepost=1**',r=>{
+    const p=new URL(r.request().url()).searchParams;
+    expect([p.get('symbol'),p.get('interval'),p.get('range')]).toEqual(['AAPL','1m','1d']);
+    requests++;
+    if(requests===3) return r.fulfill({status:502,body:'unavailable'});
+    return r.fulfill({json:{chart:{result:[{meta:{symbol:'AAPL',currency:'USD',instrumentType:'EQUITY',
+      exchangeTimezoneName:'America/New_York',dataGranularity:'1m'},timestamp:[sec('2026-11-04T22:30Z')+(requests-1)*60],
+      indicators:{quote:[{close:[110+requests],volume:[10]}]}}]}}});
+  });
+  await page.goto('./?page=chart&symbol=AAPL');
+  const line=page.getByTestId('extended-quotes-toggle');
+  await expect(line).toContainText('111.00');await expect(line).toContainText('即時（Yahoo）17:30 紐約');
+  await page.clock.fastForward(59_999); expect(requests).toBe(1);
+  await page.clock.fastForward(1);await expect(line).toContainText('112.00');
+  await page.clock.fastForward(60_000);await expect(line).toContainText('102.00');await expect(line).not.toContainText('即時（Yahoo）');
+  await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});document.dispatchEvent(new Event('visibilitychange'));});
+  await page.clock.fastForward(180_000);expect(requests).toBe(3);
+  await page.clock.setSystemTime(new Date('2026-11-05T15:00:00Z'));
+  await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});document.dispatchEvent(new Event('visibilitychange'));});
+  await page.clock.fastForward(120_000);expect(requests).toBe(3);
+});

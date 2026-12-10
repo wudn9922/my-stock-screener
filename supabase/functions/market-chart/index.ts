@@ -226,6 +226,22 @@ async function fetchDaily(request: ChartRequest): Promise<ChartOutcome> {
 // Recent quote rows per symbol, shared by every viewer reaching this instance.
 const quoteCache = new Map<string, { at: number; payload: unknown }>();
 const QUOTE_CONCURRENCY = 6;
+// Only upstream market data is shared after authorization: never cache credentials, Responses or headers.
+const extendedCache = new Map<string, { expires: number; value: Promise<ChartOutcome> }>();
+function extendedMinute(request: ChartRequest): Promise<ChartOutcome> {
+  const key = `${request.symbol}|1m|1d|prepost=1|events=${Number(request.events)}`;
+  const now = Date.now();
+  const hit = extendedCache.get(key);
+  if (hit && now < hit.expires) return hit.value;
+  for (const [id, entry] of extendedCache) if (entry.expires <= now) extendedCache.delete(id);
+  const value = fetchChart(request);
+  extendedCache.set(key, { expires: now + 20_000, value });
+  if (extendedCache.size > 128) extendedCache.delete(extendedCache.keys().next().value!);
+  void value.then(outcome => {
+    if (!outcome.ok && extendedCache.get(key)?.value === value) extendedCache.delete(key);
+  });
+  return value;
+}
 // Yahoo does not serve this index. Keep this exception confined to the live quote
 // batch; full charts use their existing history path and never get a lone MIS bar.
 const MIS_ONLY_QUOTE_SYMBOL = "^TWOII";
@@ -393,7 +409,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const taiwan = request.interval === "1d"
     ? mis.get([request.symbol])
     : Promise.resolve(new Map());
-  const outcome = await fetchDaily(request);
+  const outcome = request.prepost ? await extendedMinute(request) : await fetchDaily(request);
   const snapshot = (await taiwan).get(request.symbol);
   // A full-history chart request never answers with a lone MIS bar: a failed Yahoo history stays an
   // error so Atlas keeps its cached/archived history. Only the ?quotes= feed (merged) uses misOnlyChart.
@@ -416,7 +432,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           ...corsHeaders(origin, allowedOrigins),
           "Content-Type": "application/json; charset=utf-8",
           ...(requested ? { Vary: "X-Atlas-Token, Authorization, Origin" } : {}),
-          "Cache-Control": requested ? (realtime?.live ? "private, max-age=15" : "private, no-store") :
+          "Cache-Control": request.prepost ? "private, no-store" : requested ? (realtime?.live ? "private, max-age=15" : "private, no-store") :
             request.interval === "1d" && misChannel(request.symbol) &&
               inMisSession(Date.now())
               ? "private, max-age=15"

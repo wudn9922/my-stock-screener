@@ -34,13 +34,14 @@ export interface ChartRequest {
   symbol: string;
   interval: string;
   range: string;
+  prepost?: true;
   /** Include dividends and splits (`events=div,splits`). Default true; `events=0` turns it off. */
   events: boolean;
 }
 
 export type ValidationResult =
   | { ok: true; value: ChartRequest }
-  | { ok: false; status: 400; code: 'invalid_symbol' | 'invalid_interval' | 'invalid_range' | 'invalid_events'; message: string };
+  | { ok: false; status: 400; code: 'invalid_symbol' | 'invalid_interval' | 'invalid_range' | 'invalid_events' | 'invalid_prepost'; message: string };
 
 export function isValidChartSymbol(symbol: string): boolean {
   return (
@@ -58,7 +59,12 @@ export function validateChartRequest(params: URLSearchParams): ValidationResult 
     return { ok: false, status: 400, code: 'invalid_symbol', message: 'Invalid or unsupported symbol' };
   }
   const interval = (params.get('interval') ?? '').trim();
-  const ranges = Object.hasOwn(ALLOWED_INTERVAL_RANGES, interval) ? ALLOWED_INTERVAL_RANGES[interval] : undefined;
+  const prepost = params.has('prepost');
+  if (prepost && (params.getAll('prepost').length !== 1 || params.get('prepost') !== '1' || interval !== '1m' ||
+    params.get('range') !== '1d' || !US_TICKER_REGEX.test(symbol))) {
+    return { ok: false, status: 400, code: 'invalid_prepost', message: 'prepost=1 requires a US symbol and 1m/1d' };
+  }
+  const ranges = prepost ? ['1d'] : Object.hasOwn(ALLOWED_INTERVAL_RANGES, interval) ? ALLOWED_INTERVAL_RANGES[interval] : undefined;
   if (!ranges) {
     return { ok: false, status: 400, code: 'invalid_interval', message: 'Unsupported interval' };
   }
@@ -71,7 +77,7 @@ export function validateChartRequest(params: URLSearchParams): ValidationResult 
     return { ok: false, status: 400, code: 'invalid_events', message: 'events must be 0 or 1' };
   }
   const events = !(eventsParam === '0' || eventsParam === 'false');
-  return { ok: true, value: { symbol, interval, range, events } };
+  return { ok: true, value: { symbol, interval, range, events, ...(prepost ? { prepost: true as const } : {}) } };
 }
 
 export const YAHOO_HOSTS = ['query2.finance.yahoo.com', 'query1.finance.yahoo.com'] as const;
@@ -81,7 +87,7 @@ export function buildYahooChartUrl(host: (typeof YAHOO_HOSTS)[number], request: 
     `interval=${request.interval}`,
     `range=${request.range}`,
     ...(request.events ? ['events=div%2Csplits'] : []),
-    'includePrePost=false',
+    `includePrePost=${request.prepost === true}`,
   ].join('&');
   return `https://${host}/v8/finance/chart/${encodeURIComponent(request.symbol)}?${query}`;
 }

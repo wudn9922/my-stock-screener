@@ -695,3 +695,35 @@ describe('market-chart MEXC public candles endpoint (offline)', () => {
     expect(h.calls.every(c => c.hostname === 'api.mexc.com' || c.href === lineIdToken.LINE_VERIFY_URL)).toBe(true);
   });
 });
+
+describe('opt-in US extended-minute charts', () => {
+  const q = 'symbol=ANT&interval=1m&range=1d&events=0&prepost=1';
+  it('requires auth/quota even for a warmed shared symbol, isolates ordinary bars and expires after 20s', async () => {
+    const h = harness();
+    expect((await h.request(q, null)).status).toBe(401);
+    const first = await h.request(q);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Cache-Control')).toBe('private, no-store');
+    const payload = await first.text();
+    h.advance(19_999);
+    expect(await (await h.request(q, 'line-token-cloud-001')).text()).toBe(payload);
+    expect(h.yahooSymbols()).toEqual(['ANT']);
+    expect(h.quota.rpcCalls).toHaveLength(2);
+    expect((await h.request(q, null)).status).toBe(401);
+    h.advance(1);
+    await h.request(q);
+    await h.request('symbol=ANT&interval=5m&range=1d');
+    await h.request(q.replace('ANT', 'NVDA'));
+    expect(h.yahooSymbols()).toEqual(['ANT','ANT','ANT','NVDA']);
+    expect(h.calls.filter(u => u.pathname.includes('/v8/finance/chart/')).map(u => u.searchParams.get('includePrePost')))
+      .toEqual(['true','true','false','true']);
+  });
+  it('rejects invalid opt-ins without changing legacy eligibility', async () => {
+    const h = harness();
+    for (const arg of [q.replace('1m','5m'), q.replace('1d','5d'), q.replace('prepost=1','prepost=0'),
+      q.replace('ANT','%5EGSPC'), q.replace('ANT','2330.TW'), q.replace('&prepost=1','')]) {
+      expect((await h.request(arg)).status).toBe(400);
+    }
+    expect(h.yahooSymbols()).toEqual([]);
+  });
+});
