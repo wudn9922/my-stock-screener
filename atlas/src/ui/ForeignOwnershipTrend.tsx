@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { LineSeries, type IChartApi, type ISeriesApi, type MouseEventParams, type UTCTimestamp } from 'lightweight-charts';
+import { LineSeries, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import './foreignOwnershipTrend.css';
+import type { ForeignSession } from './foreignSessionSelection';
 import { foreignShareChipsForSymbol, formatCount, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const source = 'https://data.gov.tw/dataset/20214';
@@ -33,14 +34,14 @@ type Props = {
   symbol: string;
   bars: Bar[];
   chart: IChartApi;
+  selection: ForeignSession;
   histogram: ISeriesApi<'Histogram'> | null;
 };
 
-export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram }: Props) {
+export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram, selection }: Props) {
   const [report, setReport] = useState<TwChipsLoadResult>();
   const [enabled, setEnabled] = useState(false);
   const readout = useRef<HTMLOutputElement>(null);
-  const selectedTime = useRef<number | undefined>(undefined);
   useEffect(() => {
     let active = true;
     void loadTwChips().then(result => { if (active) setReport(result); });
@@ -65,22 +66,18 @@ export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram }
       series.setData(segment.map(({ time, value }) => ({ time, value })));
       return series;
     });
+    return () => { lines.forEach(line => chart.removeSeries(line)); };
+  }, [chart, histogram, canPlot, enabled, segments]);
+  useLayoutEffect(() => {
+    if (!enabled || !canPlot) return;
     const byTime = new Map(points.map(point => [Number(point.time), point]));
-    const update = (event?: MouseEventParams) => {
-      if (event) selectedTime.current = event.time === undefined ? undefined : Number(event.time);
+    return selection.subscribe(() => {
       if (!readout.current) return;
-      const point = selectedTime.current === undefined ? points.at(-1) : byTime.get(selectedTime.current);
+      const time = selection.get();
+      const point = time === undefined ? points.at(-1) : byTime.get(time);
       readout.current.value = point ? `${point.date} · ${formatCount(point.value)} 股` : '該交易日無總持股紀錄';
-    };
-    update();
-    chart.subscribeCrosshairMove(update);
-    chart.subscribeClick(update);
-    return () => {
-      chart.unsubscribeCrosshairMove(update);
-      chart.unsubscribeClick(update);
-      lines.forEach(line => chart.removeSeries(line));
-    };
-  }, [chart, histogram, canPlot, enabled, points, segments]);
+    });
+  }, [selection, canPlot, enabled, points]);
 
   const stale = holding && (report?.status !== 'ok' || report.data.sources.tpexShares?.status !== 'ok' || isForeignStale(holding.asOf));
   const latest = holding && `${formatCount(holding.count)} 股（${holding.asOf}${stale ? '，較舊快照' : ''}）`;
@@ -97,15 +94,14 @@ export default function ForeignOwnershipTrend({ symbol, bars, chart, histogram }
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
             event.preventDefault();
             event.stopPropagation();
-            const index = selectedTime.current === undefined ? points.length - 1 : points.findIndex(point => Number(point.time) === selectedTime.current);
-            const point = points[Math.max(0, Math.min(points.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)))];
-            if (!point) return;
-            selectedTime.current = Number(point.time);
-            event.currentTarget.value = `${point.date} · ${formatCount(point.value)} 股`;
+            const time = selection.get() ?? points.at(-1)?.time;
+            if (time === undefined) return;
+            const next = event.key === 'ArrowLeft' ? [...points].reverse().find(p => p.time < time) : points.find(p => p.time > time);
+            if (next) selection.select(Number(next.time));
           }} /> : <span>{latest}</span>}
       </span>
       {canPlot ? <>{' '}<button type="button" aria-pressed={active} title="藍線用總持股股數的獨立刻度"
-        onClick={() => { selectedTime.current = undefined; setEnabled(value => !value); }}>
+        onClick={() => setEnabled(value => !value)}>
         總持股趨勢
       </button></>
       : <>{' '}<small>{points.length < 2 ? '目前區間不足兩筆快照，尚無趨勢' : !hasTrend ? '快照之間有缺漏，尚無連續趨勢' : '買賣超圖表尚無資料'}</small></>}
