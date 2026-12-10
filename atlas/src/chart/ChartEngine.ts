@@ -73,6 +73,8 @@ export class ChartEngine {
   private maReturnMarks = new MaReturnMarks();
   private maReturnMin = DEFAULT_MA_RETURN_MIN_PERCENT;
   private maReturnTotal = 0;
+  private excursionEnabled = false;
+  private wickEnabled = false;
   private maReturnReadout: HTMLElement | null = null;
   private maReturnResult: BarResult | null = null;
   private maReturnDetails = new Map<number, string[]>();
@@ -539,8 +541,10 @@ export class ChartEngine {
     this.corporateRail.set(locateCorporateEvents(events, this.bars, this.timeframe, getMarketProfile(this.symbol)));
   }
   /** Optional, chart-local display. No alert, signal or preference mutation. */
-  setMaReturnOverlay(readout: HTMLElement | null) {
-    if (this.maReturnReadout === readout) return;
+  setMaReturnOverlay(readout: HTMLElement | null, excursionEnabled = false, wickEnabled = false) {
+    if (this.maReturnReadout === readout && this.excursionEnabled === excursionEnabled && this.wickEnabled === wickEnabled) return;
+    this.excursionEnabled = excursionEnabled;
+    this.wickEnabled = wickEnabled;
     const previous = this.maReturnReadout;
     if (previous) this.chart.unsubscribeClick(this.maReturnClick);
     this.maReturnReadout = readout;
@@ -591,7 +595,8 @@ export class ChartEngine {
       date => marketCalendar.session(market, Date.parse(date + 'T12:00:00Z')));
     const observations = new Set(result.sessionCloseObservations ?? []);
     const events = collectMaReturnEvents(bars, instances, this.symbol, this.timeframe,
-      (id, time) => observations.has(time) ? null : this.indicators.valueAt(id, time), gaps);
+      (id, time) => observations.has(time) ? null : this.indicators.valueAt(id, time), gaps)
+      .filter(event => event.kind === 'close' ? this.excursionEnabled : this.wickEnabled);
     const date = new Intl.DateTimeFormat('zh-TW', {
       timeZone: market.market === 'TW' ? market.timezone : 'UTC',
       year: 'numeric', month: '2-digit', day: '2-digit',
@@ -603,16 +608,15 @@ export class ChartEngine {
     const marks: ReturnMark[] = [];
     for (const event of events) {
       if (!visibleReturnDistance(event.distance, this.maReturnMin)) continue;
-      const index = this.barIndices.get(event.peakTime);
-      if (index === undefined) continue;
-      const bar = this.bars[index];
+      if (!this.barIndices.has(event.peakTime)) continue;
       const distance = formatMaReturnDistance(event.distance);
       const details = this.maReturnDetails.get(event.peakTime) ?? [];
-      const basis = event.kind === 'wick' ? '影線越線、當根收回' :
-        `收盤穿越 ${formatTime(event.startTime)}，收回 ${formatTime(event.returnTime)}`;
+      const above = event.side === 'above';
+      const basis = event.kind === 'wick' ? (above ? '影線假突破' : '影線假跌破') :
+        `${above ? '突破後最高點' : '跌破後最低點'}；${formatTime(event.startTime)} 穿越，${formatTime(event.returnTime)} 收回`;
       details.push(`${event.label} ${formatTime(event.peakTime)} ${distance}（${basis}）`);
       this.maReturnDetails.set(event.peakTime, details);
-      marks.push({ time: event.peakTime, price: event.distance > 0 ? bar.high : bar.low,
+      marks.push({ time: event.peakTime, price: event.price, kind: event.kind, side: event.side,
         color: event.color, text: distance, distance: event.distance });
     }
     this.maReturnMarks.set(marks);
@@ -632,7 +636,7 @@ export class ChartEngine {
     const filter = this.maReturnMin > 0 ? ` · 幅度 ≥ ${this.maReturnMin}%：顯示 ${this.maReturnMarks.count} 筆` : '';
     const details = this.maReturnSelectedTime === null ? undefined : this.maReturnDetails.get(this.maReturnSelectedTime);
     const message = !this.maReturnResult ? '等待 K 線資料…' :
-      `已完成 ${count} 次穿越後收回${filter}${details ? ' · ' + details.join('；') :
+      `已完成 ${count} 筆標記${filter}${details ? ' · ' + details.join('；') :
         this.maReturnMarks.count ? ' · 滑鼠移至或觸碰標記查看' : count ? ' · 均低於顯示門檻' : ' · 尚無符合區段。只分析本週期自行設定且顯示的均線；預設 EMA20 僅供顯示。'}`;
     if (element.textContent !== message) element.textContent = message;
   }
