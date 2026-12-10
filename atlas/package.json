@@ -10,7 +10,7 @@
     "preview": "vite preview --host 0.0.0.0",
     "test": "vitest run",
     "test:research-navigation": "node scripts/research-navigation-smoke.mjs",
-    "test:research-pages": "npm run test:research-navigation && node scripts/research-pages-smoke.mjs",
+    "test:research-pages": "node --test scripts/research-disclosure-ready.test.mjs && npm run test:research-navigation && node scripts/research-pages-smoke.mjs",
     "test:pages": "playwright test --config playwright.pages.config.ts",
     "test:browser": "playwright test",
     "lint": "eslint . --max-warnings 0",

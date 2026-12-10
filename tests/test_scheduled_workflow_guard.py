@@ -391,7 +391,23 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertEqual(seen, 9)
         directory = Path(__file__).resolve().parents[1] / ".github/workflows"
         workflow = yaml.safe_load((directory / file).read_text())
-        self.assertIn("steps.build_chips.outputs.ready == 'true'", workflow["jobs"]["build"]["steps"][-1]["if"])
+        self.assertIn("steps.build_chips.outputs.delivery_ready == 'true'", workflow["jobs"]["build"]["steps"][-1]["if"])
+
+    def test_late_chips_cron_does_not_skip_partial_external_publication(self):
+        workflow = "tw-chips.yml"
+        scheduled = "2026-12-08T11:41:00+00:00"
+        original = "2026-12-08T11:46:10Z"
+        completed = "2026-12-08T11:48:00Z"
+        for result, expected in (("skipped", None), ("success", 9)):
+            with self.subTest(result=result):
+                final = receipt(scheduled, completed_at=completed, conclusion=result)
+                final["steps"].append(publication_step(name=guard.PUBLISH, completed_at=completed))
+                slot, seen = self.decide(
+                    "2026-12-08T22:36:40Z", [run(9, original, event="workflow_dispatch")],
+                    {"actions/runs/9/attempts/1/jobs": [external_marker(completed_at=completed), final]},
+                    workflow=workflow, clock=guard.clock_for(workflow), publication=guard.POLICIES[workflow],
+                )
+                self.assertEqual((slot, seen), (stamp(scheduled), expected))
 
     def test_opted_in_recipe_outputs_follow_resolved_cron_window(self):
         from tempfile import TemporaryDirectory
