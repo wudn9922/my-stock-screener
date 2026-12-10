@@ -173,12 +173,17 @@ export interface KeySummary {
 }
 
 /** All tiles show the same period so the headline row never mixes quarters: the newest period with data. */
-export function keySummary(view: FinancialsView): KeySummary {
+function latestMetricIndex(view: FinancialsView, ids: readonly MetricId[]): number | null {
   let index: number | null = null;
-  for (const id of KEY_METRIC_IDS) {
+  for (const id of ids) {
     const latest = view.metrics[id].latestIndex;
     if (latest !== null && (index === null || latest > index)) index = latest;
   }
+  return index;
+}
+
+export function keySummary(view: FinancialsView): KeySummary {
+  const index = latestMetricIndex(view, KEY_METRIC_IDS);
   const tiles = KEY_METRIC_IDS.map((id): KeyTile => {
     const data = view.metrics[id];
     if (index === null)
@@ -247,7 +252,7 @@ export interface StripCell {
 }
 
 export interface QuarterStrip {
-  /** Newest quarter with a value for any strip metric; null when the file has none. */
+  /** Newest quarter with a value for any displayed metric; null when none is available. */
   index: number | null;
   period: string | null;
   cells: StripCell[];
@@ -255,11 +260,7 @@ export interface QuarterStrip {
 
 /** The newest quarter the strip shows, with EPS, revenue and both margins at that quarter (or a dash each). */
 export function quarterStrip(view: FinancialsView, currency: string): QuarterStrip {
-  let index: number | null = null;
-  for (const id of STRIP_METRIC_IDS) {
-    const latest = view.metrics[id].latestIndex;
-    if (latest !== null && (index === null || latest > index)) index = latest;
-  }
+  const index = latestMetricIndex(view, STRIP_METRIC_IDS);
   const cells = STRIP_METRIC_IDS.map((id): StripCell => {
     const data = view.metrics[id];
     const value = index === null ? null : (data.values[index] ?? null);
@@ -270,7 +271,7 @@ export function quarterStrip(view: FinancialsView, currency: string): QuarterStr
       value: value === null ? '—' : formatValue(value, data.unit, scale),
       unit: value === null ? '' : unitText(data.unit, currency, scale),
       change: index === null ? { text: '年增 —', tone: 'flat' } : stripChangeText(data.changes[index] ?? null),
-      reason: value === null ? (index === null ? '這檔股票沒有季度資料' : (data.results[index]?.reason ?? '沒有資料')) : null,
+      reason: value === null ? (index === null ? (view.labels.length ? '這檔股票沒有可用的季度主要數字' : '這檔股票沒有季度資料') : (data.results[index]?.reason ?? '沒有資料')) : null,
     };
   });
   return { index, period: index === null ? null : (view.labels[index]?.long ?? null), cells };
@@ -457,6 +458,8 @@ const SOURCE_NAMES = {
 /** Short source name of one period (the statement table's 來源 row and the detail card). */
 export const SOURCE_LABEL: Record<PeriodSource, string> = { sec: 'SEC', finmind: 'FinMind', mops: 'MOPS', yahoo: 'Yahoo' };
 
+const FIELD_ORIGINS = ['yahoo', 'mops', 'sec', 'finmind'] as const;
+
 function fieldsFrom(series: FinancialHistory[PeriodKind], index: number, origin: PeriodSource): string[] {
   if (origin === series.src[index]) return [];
   return Object.entries(series.fieldSrc?.[index] ?? {}).filter(([field, source]) =>
@@ -467,7 +470,7 @@ function fieldsFrom(series: FinancialHistory[PeriodKind], index: number, origin:
 /** Supplemented fields have their own source. */
 export function periodSourceText(series: FinancialHistory[PeriodKind], index: number): string {
   const source = series.src[index] ?? 'yahoo';
-  const supplements = (['yahoo', 'mops'] as const).filter((origin) => fieldsFrom(series, index, origin).length)
+  const supplements = FIELD_ORIGINS.filter((origin) => fieldsFrom(series, index, origin).length)
     .map((origin) => ` ＋ ${SOURCE_LABEL[origin]} 欄位回補`);
   return SOURCE_LABEL[source] + supplements.join('');
 }
@@ -478,22 +481,15 @@ export function provenanceText(history: FinancialHistory, kind: PeriodKind): str
   if (!series.end.length) return '資料來源：—';
   const labels = periodLabels(history, kind);
   const labelOf = new Map(labels.map((label) => [label.end, label.long]));
-  const spans = provenance(series);
-  // Merge back-to-back spans of the same source by source name for a short sentence.
-  const bySource = new Map<string, { from: string; to: string }>();
-  for (const span of spans) {
-    const known = bySource.get(span.source);
-    if (known) known.to = span.to;
-    else bySource.set(span.source, { from: span.from, to: span.to });
-  }
-  const parts = [...bySource].map(([source, span]) => {
-    const name = SOURCE_NAMES[source as keyof typeof SOURCE_NAMES];
-    if (bySource.size === 1) return name;
+  const spans = provenance(series, labels.map(({ fy, fq }) => fq === null ? fy : fy * 4 + fq));
+  const parts = spans.map((span) => {
+    const name = SOURCE_NAMES[span.source];
+    if (spans.length === 1) return name;
     const from = labelOf.get(span.from) ?? span.from;
     const to = labelOf.get(span.to) ?? span.to;
     return `${name}（${from === to ? from : `${from}–${to}`}）`;
   });
-  const details = (['yahoo', 'mops'] as const).flatMap((origin) => {
+  const details = FIELD_ORIGINS.flatMap((origin) => {
     const overrides = series.end.flatMap((end, index) => {
       const fields = fieldsFrom(series, index, origin).map((field) => FIELD_LABELS[field as keyof typeof FIELD_LABELS] ?? field);
       return fields.length ? [`${labelOf.get(end) ?? end}：${fields.join('、')}`] : [];

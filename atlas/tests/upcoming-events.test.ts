@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchUpcomingEvents, generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent, type UpcomingEvents } from '../src/events/UpcomingEvents';
+import { fetchUpcomingEvents, fomcSource, fomcTime, generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent, type UpcomingEvents } from '../src/events/UpcomingEvents';
 import { initialUpcomingEventsRefresh, refreshUpcomingEvents, type UpcomingEventsRefreshState } from '../src/events/UpcomingEventsRefresh';
 
 const row = (symbol: string | null, date: string, kind: UpcomingEvent['kind'] = 'earnings'): UpcomingEvent =>
@@ -16,6 +16,25 @@ describe('upcoming events', () => {
     expect(groups.map(g => [g.date, g.rows.length])).toEqual([['2026-11-27', 3], ['2026-12-11', 1]]);
     expect(groups[0]?.rows.map(r => r.days)).toEqual([0, 0, 0]);
     expect(groups[1]?.rows[0]?.days).toBe(14);
+  });
+  it('groups only officially timed decisions in Taipei; rejects unrelated source links', () => {
+    const day = { ...row(null, '2026-12-09', 'fomc'), source: 'https://www.federalreserve.gov/newsevents/2026-December.htm' };
+    const event = { ...day, startsAt: '2026-12-09T14:00:00-05:00' };
+    expect(fomcTime(event)).toBe('台北 2026-12-10 03:00 · 美東 2026-12-09 14:00');
+    expect(fomcTime(day)).toBeUndefined();
+    expect(fomcSource({ ...event, source: 'javascript:alert(1)' })).toBeUndefined();
+    expect(fomcTime({ ...event, source: 'https://www.federalreserve.gov.example.com' })).toBeUndefined();
+    const now = Date.parse('2026-12-09T15:30:00Z');
+    expect(groupUpcomingEvents([event], [], now)[0]).toMatchObject({ date: '2026-12-10', rows: [{ days: 1 }] });
+    expect(groupUpcomingEvents([day], [], now)[0]).toMatchObject({ date: '2026-12-09', rows: [{ days: 0 }] });
+  });
+  it('preserves optional retention evidence without inventing dates for older snapshots', () => {
+    const base = report([]);
+    const revised = { ...base, coverage: { ...base.coverage, retainedAlertHistories: 1 } };
+    expect(upcomingEventsSchema.parse(revised)).toEqual(revised);
+    expect(upcomingEventsSchema.parse({ ...revised, retainedAlertHistoryThrough: '2026-12-07' }))
+      .toMatchObject({ retainedAlertHistoryThrough: '2026-12-07' });
+    expect(upcomingEventsSchema.safeParse({ ...revised, retainedAlertHistoryThrough: '2026-02-30' }).success).toBe(false);
   });
   it('rejects invalid dates and inconsistent sample metrics', () => {
     const doc = { version: 1, generatedAt: '2026-11-28T02:00:00Z',

@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from build_market_calendar import build, is_session, utc_now, write_calendar
 
 

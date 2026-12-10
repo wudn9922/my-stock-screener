@@ -7,13 +7,11 @@ python -m unittest discover -s tests -p "test_grade_q4_eps_provenance.py" -v
 """
 import copy
 import os
-import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import grade_q4_eps_provenance as grade  # noqa: E402
 

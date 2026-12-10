@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -14,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT),str(ROOT/'scripts')]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import market_sessions as ms
 import universe_cache as uc
 import build_universe_full as bu
@@ -47,7 +46,9 @@ class ClosureRulesTest(unittest.TestCase):
         self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
         review=(ROOT/'.github/workflows/kline-archive-review.yml').read_text()
         before=review.split('- name: Offline append, correction, retention, resume and Git retry contracts',1)[0]
-        self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
+        self.assertIn('group: archive-review',before)
+        self.assertIn('exchange-calendars>=4.5,<5.0',
+                      (ROOT/'requirements/archive-review.txt').read_text().splitlines())
 
     def test_calendar_session_with_only_official_tpex_bar_is_missing_data_not_closed(self):
         self.assertIn('2021-04-06',ms.exchange_sessions('tw','2021-04-01','2021-04-07'))

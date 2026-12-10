@@ -2,14 +2,12 @@ import contextlib
 import io
 import json
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
-sys.path.insert(0, os.path.join(ROOT, "tests"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_rates  # noqa: E402
 import rates_analytics as ra  # noqa: E402

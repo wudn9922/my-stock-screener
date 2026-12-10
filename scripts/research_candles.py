@@ -33,12 +33,34 @@ FIELDS = ["Date", "Open", "High", "Low", "Close", "Volume"]
 PRICE_PRECISION = {"wti": 2, "brent": 2, "gas": 3, "gold": 2, "silver": 3, "copper": 4}
 
 
+# Mismatch reasons reach both Actions logs and the public status manifest. Only
+# print locally known ticker labels, never arbitrary strings from a response.
+# Include both directions of our FX pairs for diagnostics, NOT for matching.
+_PUBLIC_TICKERS = {asset[1] for asset in ASSETS.values()}
+for _name, _, _identity, _ in ASSETS.values():
+    if _identity.startswith("FX-"):
+        _base, _quote = _name.split("/")
+        _PUBLIC_TICKERS.update((_base + _quote + "=X", _quote + _base + "=X"))
+
+
+def _ticker_label(value):
+    if value is None or value == "":
+        return "<missing>"
+    if isinstance(value, str) and value.isascii() and value.upper() in _PUBLIC_TICKERS:
+        return value.upper()
+    return "<unrecognized>"
+
+
 def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
     try:
         item = payload["chart"]["result"][0]
         info = item["meta"]
-        if info["symbol"].upper() != symbol.upper():
-            raise SourceError("World candle source symbol mismatch")
+        reported = info.get("symbol")
+        if not isinstance(reported, str) or reported.upper() != symbol.upper():
+            raise SourceError(
+                f"World candle source symbol mismatch: expected={_ticker_label(symbol)}, "
+                f"received={_ticker_label(reported)}"
+            )
         if info.get("dataGranularity") != "1d":
             raise SourceError("Source is not daily OHLC")
         zone = ZoneInfo(info["exchangeTimezoneName"])

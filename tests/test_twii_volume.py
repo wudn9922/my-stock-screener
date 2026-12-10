@@ -3,12 +3,11 @@ import copy
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-import sys
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import twii_volume as tv
 import repair_twii_volume as repair
 import kline_archive as archive
