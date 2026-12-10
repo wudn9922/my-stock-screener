@@ -1472,6 +1472,9 @@ def correct_scale_rows(root, symbol, entries):
     return len(replacements)
 
 
+TW_GAP_NO_BARS = "tw-gap-no-bars.json"
+
+
 def verify(root, base=None, summary=None, refresh_manifest=False):
     """Validate all CSVs once; baseline diffs use one batch, never per-file Git.
 
@@ -1480,7 +1483,8 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
     """
     started = time.perf_counter()
     root = Path(root)
-    allowed = {"README.md", "manifest.json", LOG, CONFLICTS, PROGRESS, INSTRUMENTS_STATE}
+    allowed = {"README.md", "manifest.json", LOG, CONFLICTS, PROGRESS, INSTRUMENTS_STATE,
+               TW_GAP_NO_BARS}
     for path in root.rglob("*"):
         relative = path.relative_to(root)
         if ".git" in relative.parts:
@@ -1491,6 +1495,12 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
             raise ValueError(f"Unexpected archive file: {relative}")
     if not (root / "README.md").is_file() or not (root / LOG).is_file():
         raise ValueError("Archive not initialized")
+    if (root / TW_GAP_NO_BARS).exists():
+        if __package__:
+            from .tw_gap_receipts import read as read_gap_receipts
+        else:
+            from tw_gap_receipts import read as read_gap_receipts
+        read_gap_receipts(root, strict=True)
     files = archive_files(root)
     object_format = _git(root, "rev-parse", "--show-object-format") if base else "sha1"
     current = {}

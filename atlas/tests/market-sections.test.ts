@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INITIAL_MARKET_SECTIONS, marketSectionOf, rememberMarketSection } from '../src/ui/MarketSectionNav';
+import { INITIAL_MARKET_SECTIONS, marketSectionOf, rememberMarketSection } from '../src/app/marketSections';
 
 describe('市場 sections', () => {
   it('maps every market-area route to one section and other pages to none', () => {
