@@ -54,10 +54,14 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
   const marketLine = (key: 'leader_success' | 'market_success' | 'breakout_count_per_1000' | 'count_p30', id: string, color: string, dashed = false): ChartLine => ({
     id, color, dashed, scale: 'right', points: report.series.map(row => ({ time: row.date, value: row[key] })),
   });
+  const priorSamples = report.countP30PriorSamples;
+  const breadthHistoryNote = latest.breakout_count_per_1000 !== null && latest.count_p30 === null &&
+    priorSamples !== undefined && priorSamples < params.quantileMinValid
+    ? `歷史不足：已有 ${priorSamples}/${params.quantileMinValid} 個有效交易日（不含當日）` : undefined;
   const lights = [
     { label: '指數價量偏弱', value: latest.vol60_weak, na: market === 'us' },
     { label: '領頭羊突破受阻', value: latest.leader_lag, na: false },
-    { label: '突破家數背離', value: latest.breadth_divergence, na: false },
+    { label: '突破家數背離', value: latest.breadth_divergence, na: false, reason: breadthHistoryNote },
   ];
   const unknown = lights.filter(light => !light.na && light.value === null).length;
   const observed = lights.filter(light => !light.na).length;
@@ -71,7 +75,7 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
     <div className="mw-score"><b>{latest.warning_level} <small>項亮燈</small></b><span>{unknown ? `${unknown} 項資料不足` : latest.warning_level ? '風險升高' : '目前未亮燈'}</span><time>{report.asOf}</time></div>
     <p className="mw-purpose">不是買賣訊號；回測顯示無法預測修正時點，但亮燈後下一次修正較深的比例較高</p>
     <ul className="mw-lights">{lights.map(light => <li key={light.label} data-state={light.na || light.value === null ? 'na' : light.value ? 'warning' : 'off'}>
-      <i aria-hidden="true" /><span>{light.label}</span><b>{light.na ? '不適用（無歷史驗證）' : light.value === null ? '資料不足' : light.value ? '警示' : '未亮燈'}</b>
+      <i aria-hidden="true" /><span>{light.label}</span><b>{light.na ? '不適用（無歷史驗證）' : light.value === null ? (light.reason ?? '資料不足') : light.value ? '警示' : '未亮燈'}</b>
     </li>)}</ul>
     <div className="mw-chart-block">
       <div className="mw-tools"><label>指數<select aria-label="警示指數" value={selected} onChange={event => setSelected(event.target.value)}>{cfg.indices.map(symbol => <option key={symbol}>{symbol}</option>)}</select></label>

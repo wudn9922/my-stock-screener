@@ -93,6 +93,33 @@ describe('financials view model', () => {
     expect(revisionText(us, us.quality.revisions[0]!)).toBe('FY2020 營收：2,760.00億 → 2,815.00億（保留 SEC 值，Yahoo 不同）');
   });
 
+  it('keeps interleaved SKYD-shaped quarterly filings in chronological, non-overlapping ranges', () => {
+    const ends = ['2024-09-30', '2024-12-31', '2025-03-31', '2025-06-30', '2025-09-30',
+      '2025-12-31', '2026-03-31', '2026-06-30', '2026-09-30'];
+    const result = parseFinancials({ symbol: 'SKYD', quarterly: { end: ends,
+      fq: [3, 4, 1, 2, 3, 4, 1, 2, 3], src: ['sec', 'sec', 'sec', 'sec', 'yahoo', 'yahoo', 'sec', 'sec', 'yahoo'],
+      values: { revenue: ends.map(() => 10) } } });
+    if (result.status !== 'ok') throw Error(result.status);
+    expect(provenanceText(result.data, 'quarterly')).toBe(
+      '資料來源：SEC EDGAR（FY2024 Q3–FY2025 Q2） ＋ Yahoo Finance（FY2025 Q3–FY2025 Q4） ＋ '
+      + 'SEC EDGAR（FY2026 Q1–FY2026 Q2） ＋ Yahoo Finance（FY2026 Q3）',
+    );
+  });
+
+  it('does not imply coverage across an absent quarter and keeps same-period supplements separate', () => {
+    const result = parseFinancials({ symbol: '8027.TWO', market: 'TW',
+      quarterly: { end: ['2014-03-31', '2014-09-30', '2014-12-31', '2015-03-31', '2015-09-30'],
+        src: ['finmind', 'mops', 'mops', 'finmind', 'finmind'],
+        fieldSrc: [null, { cash: 'finmind' }], values: { revenue: [1, 2, 3, 4, 5], cash: [null, 1] } } });
+    if (result.status !== 'ok') throw Error(result.status);
+    expect(provenanceText(result.data, 'quarterly')).toBe(
+      '資料來源：公開資訊觀測站（FinMind）（FY2014 Q1） ＋ 公開資訊觀測站（MOPS）（FY2014 Q3–FY2014 Q4）'
+      + ' ＋ 公開資訊觀測站（FinMind）（FY2015 Q1） ＋ 公開資訊觀測站（FinMind）（FY2015 Q3）'
+      + '；公開資訊觀測站（FinMind） 季度欄位回補（FY2014 Q3：現金及短期投資），其餘欄位依原列來源',
+    );
+    expect(periodSourceText(result.data.quarterly, 1)).toBe('MOPS ＋ FinMind 欄位回補');
+  });
+
   it('shows MOPS periods and MOPS fills in a FinMind period', () => {
     const result = parseFinancials({
       version: 1, symbol: '1234.TW', market: 'TW', currency: 'TWD',

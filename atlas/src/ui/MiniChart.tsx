@@ -19,6 +19,7 @@ import { AXIS_FONT_FAMILY } from '../chart/AxisAppearance';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { sma } from '../indicators/MovingAverage';
+import { ema } from '../indicators/ExponentialMovingAverage';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { previewMovingAverages } from '../app/defaultMovingAverage';
 import './mini-chart-controls.css';
@@ -65,7 +66,7 @@ export function useNearViewport<T extends Element>(margin = '200px') {
 export type MiniChartStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 /**
- * Previews draw their configured MAs, or the display-only default SMA 20 when none are configured.
+ * Previews draw their configured MAs, or the display-only default EMA 20 when none are configured.
  * Market previews also opt into volume and public time-scale controls.
  */
 export function MiniChart({
@@ -122,7 +123,9 @@ export function MiniChart({
   const colors = useSyncExternalStore(sitePreferences.subscribe, () => sitePreferences.get().colors);
   const statusRef = useRef(onStatus);
   statusRef.current = onStatus;
-  const maKey = [...new Set(previewMovingAverages(maPeriods.filter(period => Number.isInteger(period) && period > 0)))].join(',');
+  const configuredPeriods = maPeriods.filter(period => Number.isInteger(period) && period > 0);
+  const usesDefaultMa = configuredPeriods.length === 0;
+  const maKey = [...new Set(previewMovingAverages(configuredPeriods))].join(',');
   context.current = `${symbol}:${maKey}:${interactive}:${initialMonths}`;
   const replaceSplitHistory = () => {
     archivedThrough.current = undefined;
@@ -240,7 +243,7 @@ export function MiniChart({
       // Calculate with the full source history, including warmup before the
       // initial viewport; a long configured MA must not start from 130 bars.
       for (const { period, series } of averages)
-        series.setData(sma(source, period).filter(point => point.time >= visible[0]!.time)
+        series.setData((usesDefaultMa ? ema : sma)(source, period).filter(point => point.time >= visible[0]!.time)
           .map(point => ({ ...point, time: point.time as UTCTimestamp })));
       volume?.setData(visible.map(bar => ({ time: bar.time as UTCTimestamp, value: bar.volume,
         color: `${bar.close >= bar.open ? up : down}99` })));
@@ -280,7 +283,7 @@ export function MiniChart({
       drawnRef.current = null;
       chart.remove();
     };
-  }, [bars, colors, maKey, interactive, drawVolume, wheelZoom, initialMonths]);
+  }, [bars, colors, maKey, usesDefaultMa, interactive, drawVolume, wheelZoom, initialMonths]);
   useEffect(() => {
     if (displayMonths === undefined || !bars?.length) return;
     const current = barsRef.current ?? bars;

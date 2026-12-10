@@ -127,7 +127,7 @@ test('iPad landscape: the desktop stock header keeps the symbol, price and contr
     for (let i = 0; i < layout.parts.length; i++)
       for (let j = i + 1; j < layout.parts.length; j++)
         expect(overlap(layout.parts[i]!, layout.parts[j]!), `header parts ${i} and ${j} at ${width}px`).toBe(0);
-    expect(layout.overflow).toBeLessThanOrEqual(0);
+    expect(layout.overflow, `stock header overflow at ${width}px`).toBeLessThanOrEqual(0);
   }
 });
 

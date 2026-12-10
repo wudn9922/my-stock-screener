@@ -1,7 +1,7 @@
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { chartList } from '../app/listContext';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
 import {
   ColorType,
@@ -25,6 +25,7 @@ import {
   rebase,
   sortRows,
   windowStart,
+  worldIndexClose,
   type PerformanceRow,
   type PerformanceWindow,
   type SortKey,
@@ -179,6 +180,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
   );
   const [sort, setSort] = useState<{ key: SortKey; direction: 'asc' | 'desc' }>({ key: 'ytd', direction: 'desc' });
   const [legendExpanded, setLegendExpanded] = useState(false);
+  const legendId = useId();
   const [hover, setHover] = useState<{ values: Record<string, number> | null; time: number | null }>({ values: null, time: null });
   useEffect(() => {
     let live = true;
@@ -208,12 +210,11 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         status: load?.status ?? 'loading',
         // The archive can close a session behind the daily report. Do not
         // silently replace the report quote with that older close/one-day change.
-        last: archiveDate ? index.close : perf?.last ?? index.close,
+        ...worldIndexClose(index, perf, archiveDate),
         r1d: archiveDate ? index.changePct : perf?.r1d ?? index.changePct,
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
         ytd: perf?.ytd ?? null,
-        asOf: perf?.asOf ?? null,
       };
     });
     return sortRows(base, sort.key, sort.direction);
@@ -286,24 +287,31 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
             // Collapsed: the first rows plus every series currently drawn.
             if (!legendExpanded && position >= LEGEND_COLLAPSED && !visible.has(index.symbol)) return null;
             const { color, dashed } = seriesStyle(position);
-            const load = loads[index.symbol];
+            const status = loads[index.symbol]?.status ?? 'loading';
             const value = hover.values ? hover.values[index.symbol] : windowReturns[index.symbol];
             const on = visible.has(index.symbol);
+            const valueId = `${legendId}-${position}`;
+            const valueLabel = status === 'error' ? '暫無資料'
+              : !on ? '已隱藏'
+              : status === 'loading' ? '載入中'
+              : value != null && Number.isFinite(value) ? formatPercent(value, 1) : '暫無資料';
             return (
               <li key={index.symbol}>
                 <button
                   type="button"
+                  aria-label={index.name}
                   aria-pressed={on}
+                  aria-describedby={valueId}
                   className={on ? 'on' : ''}
-                  disabled={load?.status === 'error'}
+                  disabled={status === 'error'}
                   onClick={() => toggle(index.symbol)}
-                  title={load?.status === 'error' ? '暫無資料' : on ? '點選隱藏' : '點選顯示'}
-                  data-status={load?.status ?? 'loading'}
+                  title={status === 'error' ? '暫無資料' : on ? '點選隱藏' : '點選顯示'}
+                  data-status={status}
                 >
                   <i className={dashed ? 'dashed' : ''} style={{ borderColor: color, background: dashed ? 'transparent' : color }} aria-hidden="true" />
                   <span className="legend-name">{index.name}</span>
-                  <span className={`legend-value ${on ? toneClass(value) : 'flat'}`}>
-                    {load?.status === 'error' ? '暫無資料' : load?.status !== 'ready' ? '…' : on ? formatPercent(value ?? null, 1) : '—'}
+                  <span id={valueId} className={`legend-value ${on ? toneClass(value) : 'flat'}`}>
+                    {valueLabel}
                   </span>
                 </button>
               </li>
@@ -364,7 +372,9 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                       </span>
                     </span>
                   </th>
-                  <td className="num">{formatPrice(row.last)}</td>
+                  <td className="num">{formatPrice(row.last)}
+                    {row.stamp && <small className="index-price-stamp">{row.stamp}</small>}
+                  </td>
                   {row.status === 'error' ? (
                     <>
                       <td className={`num ${toneClass(row.r1d)}`}>{formatPercent(row.r1d)}</td>

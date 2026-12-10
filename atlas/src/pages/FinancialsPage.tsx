@@ -1,6 +1,6 @@
 import { userStorage } from '../auth/storage';
 import type { StockView } from '../ui/StockTabs';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PageProps } from './pageProps';
 import type { FinancialStatement, FinancialsDisplayMode } from '../app/routes';
 import { PageState, Skeleton } from '../ui/PageState';
@@ -31,6 +31,7 @@ import { InstitutionPanel } from '../ui/research/InstitutionPanel';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
 import { ChipsSection } from '../ui/financials/ChipsCard';
+import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
@@ -114,6 +115,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   }, [navigate, routeView, routeStatement]);
   const [loaded, setLoaded] = useState<{ symbol: string; result: FinancialsLoadResult } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const pendingRetry = useRef<string | null>(null);
   const [directoryName, setDirectoryName] = useState<{ symbol: string; name: string } | null>(null);
   const [metricOf, setMetricOf] = useState<Partial<Record<MetricGroupId, MetricId>>>({});
   const [spans, setSpans] = useState<Record<PeriodKind, ChartSpan>>({ ...CHART_PERIODS });
@@ -121,9 +123,12 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const localSymbols = useMemo(() => reportSymbols(report.status === 'ok' ? report.report : null), [report]);
 
   useEffect(() => {
+    // Only the click that requested this exact symbol may bypass its provider cache.
+    const refresh = pendingRetry.current === symbol;
+    pendingRetry.current = null;
     if (!symbol) return;
     let active = true;
-    void loadFinancials(symbol, attempt > 0).then((result) => {
+    void loadFinancials(symbol, refresh).then((result) => {
       if (active) setLoaded({ symbol, result });
     });
     return () => {
@@ -239,7 +244,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const homeListing = twListingForAdr(symbol);
   const onHomeListing = (listing: { tw: string }) => navigateWithView({ page: 'financials', symbol: listing.tw, p });
   const onBack = (view: StockView = 'chart') => {
-    onStockView?.(view);
+    if (onStockView) { onStockView(view); return; }
     navigate(symbol ? { page: 'chart', symbol, ...(tf ? { tf } : {}) } : { page: 'chart' });
   };
 
@@ -260,7 +265,11 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
       <PageState kind="empty" title="財報資料尚未產生" message={`${result.message}排程每天更新，新加入的股票約需一兩天；指數、ETF 沒有財報。`} />
     );
   else if (result.status !== 'ok')
-    body = <PageState kind="error" title={result.status === 'invalid' ? '財報資料無法辨識' : '財報資料載入失敗'} message={result.message} onRetry={() => setAttempt((n) => n + 1)} />;
+    body = <PageState kind="error" title={result.status === 'invalid' ? '財報資料無法辨識' : '財報資料載入失敗'} message={result.message} onRetry={() => {
+      pendingRetry.current = symbol;
+      setLoaded(null);
+      setAttempt((n) => n + 1);
+    }} />;
   else if (history && displayHistory && view && annualView && (!showQuarterly || quarterlyView)) {
     const issues = history.quality.issues;
     const splitEvents = history.split.events;
@@ -357,6 +366,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         onHomeListing={onHomeListing}
       />
       <div className="page financials-page-body">
+        {symbol && key && <CompanyOverview key={symbol} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />}
         {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
         {symbol && /\.(TW|TWO)$/.test(symbol) && <MonthlyRevenueCard key={symbol} symbol={symbol} />}

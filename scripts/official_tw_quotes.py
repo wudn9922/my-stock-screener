@@ -114,6 +114,51 @@ def daily_quotes(doc, exchange, day):
     return result, skipped, not seen
 
 
+def ordinary_tpex_limit_rows(doc):
+    """Additional exact TPEx fields for narrow repair; unknown evidence is not an OHLC error."""
+    result = {}
+    keys = ("代號", "漲跌", "次日 參考價", "次日 漲停價", "次日 跌停價")
+    required = {*keys, "開盤", "最高", "最低", "收盤", "成交股數"}
+    for table in doc.get("tables", []):
+        fields = table.get("fields", [])
+        if not required.issubset(fields):
+            continue
+        for row in table["data"]:
+            symbol, raw_change, *raw_limits = (str(row[fields.index(key)]).strip().replace(",", "") for key in keys)
+            # A pure signed number is necessary: X/除權息/resumption markers
+            # cannot be stripped and interpreted as an ordinary session.
+            change = raw_change if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", raw_change) else None
+            result[symbol + ".TWO"] = (change, raw_limits)
+    return result
+
+
+def ordinary_twse_rows(doc):
+    """TWSE prints signed change separately, sometimes wrapped in a color <p>.
+    X is the official not-comparable marker; never turn it into a price change.
+    """
+    result = {}
+    for table in doc.get("tables", []):
+        fields = table.get("fields", [])
+        keys = ("證券代號", "漲跌(+/-)", "漲跌價差")
+        if not set((*keys, "開盤價", "最高價", "最低價", "收盤價", "成交股數")) <= set(fields):
+            continue
+        for row in table["data"]:
+            code, sign, diff = (str(row[fields.index(key)]).strip() for key in keys)
+            diff = diff.replace(",", "")
+            wrapper = re.fullmatch(r"<p(?: [^<>]*)?>([^<>]*)</p>", sign, re.IGNORECASE)
+            if wrapper:
+                sign = wrapper[1].strip()
+            change = None
+            if re.fullmatch(r"\d+(?:\.\d+)?", diff) and (sign in ("+", "-") or (not sign and Decimal(diff) == 0)):
+                change = sign + diff
+            # Prefer explicit dated bands when the report supplies them. Unknown
+            # or uncapped products cannot be inferred from a ticker prefix.
+            bands = ("次日 參考價", "次日 漲停價", "次日 跌停價")
+            next_limits = [str(row[fields.index(k)]).strip().replace(",", "") for k in bands] if set(bands) <= set(fields) else None
+            result[code + ".TW"] = (change, next_limits)
+    return result
+
+
 def index_quotes(doc):
     fields = ['日期', '開盤指數', '最高指數', '最低指數', '收盤指數']
     if doc.get('stat') != 'OK' or doc.get('fields') != fields or not isinstance(doc.get('data'), list):
@@ -160,7 +205,8 @@ def valid_closure_proof(row):
 class OfficialClient:
     def __init__(self, cache, offline=False):
         self.cache, self.offline = Path(cache), offline
-        self.records, self.parsed = {}, {}
+        self.records, self.parsed, self.ordinary_rules = {}, {}, {}
+        self.collection_times = {}
         self.last_request = 0.0
 
     def get(self, exchange, day):
@@ -171,6 +217,7 @@ class OfficialClient:
         metadata = path.with_suffix('.source.json')
         candidates = url_candidates(exchange, day)
         url, attempts = candidates[0], []
+        fetched_at = None
         if path.exists():
             raw = path.read_bytes()
             if metadata.exists():
@@ -178,6 +225,7 @@ class OfficialClient:
                 if saved['url'] not in candidates or saved['sha256'] != hashlib.sha256(raw).hexdigest():
                     raise ValueError('Cached official response provenance mismatch')
                 url, attempts = saved['url'], saved.get('httpAttempts', [])
+                fetched_at = saved.get('fetchedAt')
         else:
             if self.offline:
                 raise ValueError(f'Official response not cached: {key}')
@@ -207,6 +255,7 @@ class OfficialClient:
                     except (ValueError, UnicodeDecodeError):
                         continue  # A challenge/HTML page is never a no-data response.
                     raw, url = candidate_raw, candidate
+                    fetched_at = datetime.now(timezone.utc).isoformat()
                     break
             if raw is None:
                 raise ValueError(f'No valid official JSON response: {key}')
@@ -223,10 +272,16 @@ class OfficialClient:
             temp = path.with_suffix('.tmp')
             temp.write_bytes(raw)
             temp.replace(path)
-            metadata.write_text(json.dumps(dict(url=url, sha256=hashlib.sha256(raw).hexdigest(), httpAttempts=attempts)))
+            metadata.write_text(json.dumps(dict(url=url, sha256=hashlib.sha256(raw).hexdigest(),
+                                                httpAttempts=attempts, fetchedAt=fetched_at)))
         self.records[key] = dict(exchange=exchange, url=url, httpAttempts=attempts, bytes=len(raw),
             sha256=hashlib.sha256(raw).hexdigest(), stat=doc.get('stat'), responseDate=doc.get('date'))
+        if fetched_at is not None:
+            self.collection_times[key] = fetched_at
         self.parsed[key] = parsed
+        if exchange in ('twse', 'tpex'):
+            rules = ordinary_tpex_limit_rows(doc) if exchange == 'tpex' else ordinary_twse_rows(doc)
+            self.ordinary_rules.setdefault(day, {}).update(rules)
         return parsed
 
     def observations(self, day):

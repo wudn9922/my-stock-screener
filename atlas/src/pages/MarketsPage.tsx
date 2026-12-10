@@ -2,7 +2,7 @@ import { PageFooterNote } from '../ui/PageFooterNote';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
-import { useMemo, type MouseEvent } from 'react';
+import { useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { ChartAttribution, ReportGate, TrendBadge } from './ReportGate';
@@ -79,7 +79,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
               );
             })
           ) : (
-            <span className="muted-text">未設定均線（顯示預設 MA20）</span>
+            <span className="muted-text">未設定均線（顯示預設 EMA20）</span>
           )}
         </span>
         <span className="index-score">
@@ -177,6 +177,21 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
 }
 
 export default function MarketsPage({ report, reload, navigate, openChart, market }: PageProps & { market: MarketKey }) {
+  const tabRefs = useRef<Partial<Record<MarketKey, HTMLButtonElement | null>>>({});
+  function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    let next: MarketKey;
+    switch (event.key) {
+      case 'ArrowRight': next = MARKET_KEYS[(index + 1) % MARKET_KEYS.length]; break;
+      case 'ArrowLeft': next = MARKET_KEYS[(index + MARKET_KEYS.length - 1) % MARKET_KEYS.length]; break;
+      case 'Home': next = MARKET_KEYS[0]; break;
+      case 'End': next = MARKET_KEYS[MARKET_KEYS.length - 1]; break;
+      default: return;
+    }
+    event.preventDefault();
+    tabRefs.current[next]?.focus();
+    if (next !== market) navigate({ page: 'markets', market: next });
+  }
   return (
     <div className="page markets-page">
       <div className="page-head">
@@ -191,14 +206,19 @@ export default function MarketsPage({ report, reload, navigate, openChart, marke
         </div>
       </div>
       <div className="tabs market-tabs" role="tablist" aria-label="市場">
-        {MARKET_KEYS.map((key) => {
+        {MARKET_KEYS.map((key, index) => {
           const entry = report.status === 'ok' ? report.report.markets.find((m) => m.key === key) : undefined;
           return (
             <button
               key={key}
               type="button"
               role="tab"
+              ref={(button) => { tabRefs.current[key] = button; }}
+              id={`market-tab-${key}`}
+              aria-controls="markets-active-panel"
               aria-selected={market === key}
+              tabIndex={market === key ? 0 : -1}
+              onKeyDown={(event) => moveTab(event, index)}
               className={market === key ? 'active' : ''}
               onClick={() => navigate({ page: 'markets', market: key })}
             >
@@ -208,11 +228,13 @@ export default function MarketsPage({ report, reload, navigate, openChart, marke
           );
         })}
       </div>
-      <ReportGate report={report} reload={reload}>
-        {(data) => <MarketView report={data} market={market} openChart={openChart} />}
-      </ReportGate>
-      {market === 'tw' && <OfficialAlerts/>}
-      {market === 'us' && <SecRadar/>}
+      <div role="tabpanel" id="markets-active-panel" aria-labelledby={`market-tab-${market}`}>
+        <ReportGate report={report} reload={reload}>
+          {(data) => <MarketView report={data} market={market} openChart={openChart} />}
+        </ReportGate>
+        {market === 'tw' && <OfficialAlerts/>}
+        {market === 'us' && <SecRadar/>}
+      </div>
       <footer className="page-foot">
         <HelpDisclosure label="行情備註">延遲行情，僅供研究參考，非投資建議。</HelpDisclosure>
         <ChartAttribution />
