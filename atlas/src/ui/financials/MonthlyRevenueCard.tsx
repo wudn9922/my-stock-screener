@@ -8,14 +8,21 @@ export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
   const [selected, setSelected] = useState<number | null>(null);
   const item = file?.items[symbol];
   const notice = monthlyRevenueCoverageNotice(file);
-  if (!file || (!item && !notice)) return null;
+  if (!file || (!item && !notice)) {
+    const loading = file === undefined;
+    return <section className="card fin-monthly-card" aria-label="台股月營收" aria-busy={loading}>
+      <h2>月營收（億元）</h2>
+      <p role="status">{loading ? '載入月營收資料中…' : file ? '目前沒有這檔股票的月營收紀錄。' : '月營收資料暫時無法取得。'}</p>
+      {loading && <div className="fin-report-skeleton" aria-hidden="true" />}
+    </section>;
+  }
   const months = Array.from({ length: 24 }, (_, i) => offsetMonth(file.asOf, i - 23));
   const rows = months.map(month => item?.rows.find(row => row.month === month));
   const values = rows.map(row => row ? row.revenue / 1e8 : null);
   const yoy = rows.map(row => row?.yoy ?? null);
   const format = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString('zh-TW', { maximumFractionDigits: 2 });
   const active = selected ?? 23;
-  return <section className="card" aria-label="台股月營收">
+  return <section className="card fin-monthly-card" aria-label="台股月營收">
     <h2>月營收（億元）</h2>
     {notice && <p>{notice}</p>}
     <p>{months[active]}：{format(values[active])} 億元 · 月增 {format(rows[active]?.mom)}% · 年增 {format(yoy[active])}%</p>

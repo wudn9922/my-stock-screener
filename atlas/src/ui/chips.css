@@ -136,3 +136,18 @@
     flex-wrap: wrap;
   }
 }
+
+.fin-chips-section {
+  container-type: inline-size;
+}
+/* Reserve both collapsed cards and the dated source note; .chip-grid puts
+   them on separate rows on a phone or in a narrow financials column. */
+.chip-report-slot {
+  min-block-size: 29rem;
+}
+@media (max-width: 767px) {
+  .chip-report-slot { min-block-size: 56rem; }
+}
+@container (max-width: 733px) {
+  .chip-report-slot { min-block-size: 56rem; }
+}
