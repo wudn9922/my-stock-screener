@@ -3,6 +3,8 @@ import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
+import { useLiveExtendedQuote } from '../ui/useLiveExtendedQuote';
+import { requestExtendedRefresh } from '../market-data/extendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
 import { pePaneTimeframe } from '../chart/PePaneData';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
@@ -280,11 +282,16 @@ export function App({
   const refreshController = useRef<AbortController | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const loadHistory = useChartHistoryLoad(active && !result && !refreshing);
+  const refreshPendingNotice = useRef('');
   useEffect(() => {
     setRefreshing(false);
     return () => {
       refreshController.current?.abort();
       refreshController.current = null;
+      // An abandoned refresh must not leave its "fetching" notice on the next chart.
+      const pending = refreshPendingNotice.current;
+      refreshPendingNotice.current = '';
+      if (pending) setNotice(current => current === pending ? '' : current);
     };
   }, [symbol, tf, providerId, active, reloadToken]);
 
@@ -294,7 +301,9 @@ export function App({
     const abort = new AbortController();
     refreshController.current = abort;
     setRefreshing(true);
-    setNotice('');
+    refreshPendingNotice.current = `${symbol} ${tf}：正在重新抓取 K 線…`;
+    setNotice(refreshPendingNotice.current);
+    requestExtendedRefresh(symbol);
     engine.current?.controller?.cancel();
     engine.current?.flushView();
     try {
@@ -328,6 +337,7 @@ export function App({
     } finally {
       if (refreshController.current === abort) {
         refreshController.current = null;
+        refreshPendingNotice.current = '';
         setRefreshing(false);
       }
     }
@@ -755,6 +765,10 @@ export function App({
   const loadingTaiwanQuote = useTaiwanQuoteFeed && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
   const headerQuote = loadingTaiwanQuote ? null : entryQuote?.quote ?? fallbackQuote;
+  // Live US pre/post-market price of the open stock chart: Yahoo delayed data, polled once a minute only
+  // in New York's extended windows while the tab is visible (signed in, Edge proxy; never TW/index/world/Demo).
+  const liveExtended = useLiveExtendedQuote(symbol, active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
+    && market.market === 'US' && !isIndex && !asset && isLiveSymbol(symbol) && quoteAccess.status === 'ready');
   const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
   const unit = asset?.unit ?? indexUnit(symbol, headerQuote?.indexObservation ?? result?.indexObservation) ?? market.currency;
   const headerPrice = headerQuote?.price ?? null;
@@ -1419,7 +1433,7 @@ export function App({
                   <button className="ws-more-item" type="button" aria-label={`更新 ${symbol} K 線`}
                     title="只重新抓取目前股票的最新可用 K 線；Yahoo 仍為延遲行情。"
                     disabled={loading || refreshing || !state.ready}
-                    onClick={() => void refreshCurrentStock()}>
+                    onClick={() => { close(); void refreshCurrentStock(); }}>
                     <RefreshCw size={18} aria-hidden="true" />{refreshing ? '更新中…' : '更新 K 線'}
                   </button>
                 ) : (
@@ -1448,7 +1462,7 @@ export function App({
                     {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
                     {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
                     {currentSeries && <div className="events-source">{eventsStatus}</div>}
-                    {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open && sourceOpen} />}
+                    {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active={open && sourceOpen} />}
                   </div>}
                 </StockStatsMenu>
                 <button className="ws-more-item" type="button" onClick={() => { close(); void chartFocus.enter(); }}>
@@ -1501,7 +1515,7 @@ export function App({
               </span>
             )}
           </div>
-          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
@@ -1547,7 +1561,7 @@ export function App({
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
         </div>
-        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
         {!isIndex && providerId !== 'demo' && (
           <div className="ws-stock-statistics">
@@ -1632,7 +1646,7 @@ export function App({
               {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
               {currentSeries && <div className="events-source">{eventsStatus}</div>}
-              {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open} />}
+              {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active={open} />}
               <button type="button" className="ghost-button ws-share-link" onClick={() => void shareStock()}>
                 <Share size={16} strokeWidth={1.8} aria-hidden="true" />分享個股連結
               </button>
@@ -1641,7 +1655,7 @@ export function App({
         </div>
       </header>}
       {extendedOpen && market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <section id="extended-quote-details" className="ws-extended-details" role="region" aria-label="盤前盤後報價">
-        <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active />
+        <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active />
       </section>}
       {stockViews && visitedViews.has('volume') && (
         <section className="stock-view" aria-label="價量" hidden={stockView !== 'volume'} inert={inertBackground} aria-hidden={inertBackground}>
