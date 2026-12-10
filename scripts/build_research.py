@@ -227,7 +227,8 @@ def institutional(args):
         ordered = sorted(p, key=lambda x: x["date"])
         breaks = [
             b["date"]
-            for a, b in zip(ordered, ordered[1:])
+            # Only compare consecutive prices; the final price has no successor.
+            for a, b in zip(ordered, ordered[1:], strict=False)
             if a.get("close")
             and b.get("close")
             and abs(b["close"] / a["close"] - 1) > 0.4

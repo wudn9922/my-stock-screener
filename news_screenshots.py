@@ -214,8 +214,8 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None):
         snapshot_time = datetime.strptime(
             timestamp, "%Y%m%d%H%M%S"
         ).replace(tzinfo=timezone.utc)
-    except ValueError:
-        raise RuntimeError(f"Wayback 存檔時間格式錯誤：{timestamp}")
+    except ValueError as error:
+        raise RuntimeError(f"Wayback 存檔時間格式錯誤：{timestamp}") from error
 
     age_hours = (now - snapshot_time).total_seconds() / 3600
 

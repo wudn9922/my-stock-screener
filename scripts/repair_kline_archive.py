@@ -373,10 +373,11 @@ def summary_sections(report):
 def render_text(sections):
     out = []
     for title, headers, rows in sections:
-        widths = [max(len(str(c)) for c in col) for col in zip(headers, *rows)]
-        out += ['', f'== {title} ==', '  '.join(h.ljust(w) for h, w in zip(headers, widths)).rstrip(),
+        # The text renderer keeps the common column prefix for ragged diagnostic rows.
+        widths = [max(len(str(c)) for c in col) for col in zip(headers, *rows, strict=False)]
+        out += ['', f'== {title} ==', '  '.join(h.ljust(w) for h, w in zip(headers, widths, strict=False)).rstrip(),
                 '  '.join('-' * w for w in widths)]
-        out += ['  '.join(str(c).ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows]
+        out += ['  '.join(str(c).ljust(w) for c, w in zip(r, widths, strict=False)).rstrip() for r in rows]
     return '\n'.join(out[1:]) + '\n'
 
 

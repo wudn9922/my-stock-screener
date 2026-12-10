@@ -73,7 +73,7 @@ class UniverseQualityTest(unittest.TestCase):
             self.assertEqual(visible["counts"]["rows"], 2)
             bu.write_markets(tmp, {"US": visible}, ASOF)
             report = rm.read_universe_json(tmp)
-            rows = {row[0]: dict(zip(report["fields"], row)) for row in report["markets"]["US"]["rows"]}
+            rows = {row[0]: dict(zip(report["fields"], row, strict=False)) for row in report["markets"]["US"]["rows"]}
             bad = rows["FCHL"]
             self.assertEqual(bad["close"], 1.48)
             self.assertIn("changePct", bad["dataAnomaly"])

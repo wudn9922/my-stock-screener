@@ -396,7 +396,7 @@ class RunTest(unittest.TestCase):
 
         result = tw.run_mops(store_with({}), Http(), TODAY, 200, (), self.fail,
                              lambda: elapsed, lambda _: None)
-        self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 20))))
+        self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 20), strict=False)))
         self.assertEqual(result["done"], [])
         self.assertIn("time budget before retry", result["stopped"])
 
