@@ -37,7 +37,7 @@ export function IndicatorPanel({
   indicators: IndicatorInstance[];
   peHistory?: { enabled: boolean; supportedTimeframe: boolean; onToggle: () => void };
   foreignFlow?: { enabled: boolean; onToggle: () => void };
-  maReturnOverlay?: { enabled: boolean; onToggle: () => void; min: number; onMin: (value: number) => void };
+  maReturnOverlay?: { excursionEnabled: boolean; wickEnabled: boolean; onToggle: (kind: 'close' | 'wick') => void; min: number; onMin: (value: number) => void };
 }) {
   const periodId = useId();
   const typeId = useId();
@@ -251,11 +251,16 @@ export function IndicatorPanel({
       {maReturnOverlay && (
         <div className="ma-return-panel-control">
           <button type="button" className="ghost-button ma-return-toggle"
-            data-testid="ma-return-toggle" aria-pressed={maReturnOverlay.enabled}
-            aria-describedby={maReturnHelpId} onClick={maReturnOverlay.onToggle}>
-            穿越後收回距離
+            data-testid="ma-return-excursion-toggle" aria-pressed={maReturnOverlay.excursionEnabled}
+            aria-describedby={maReturnHelpId} onClick={() => maReturnOverlay.onToggle('close')}>
+            突破／跌破後的區段極值
           </button>
-          {maReturnOverlay.enabled && <label className="small">
+          <button type="button" className="ghost-button ma-return-toggle"
+            data-testid="ma-return-wick-toggle" aria-pressed={maReturnOverlay.wickEnabled}
+            aria-describedby={maReturnHelpId} onClick={() => maReturnOverlay.onToggle('wick')}>
+            當根影線假突破／假跌破
+          </button>
+          {(maReturnOverlay.excursionEnabled || maReturnOverlay.wickEnabled) && <label className="small">
             最小穿插幅度（%）
             <input type="number" min="0" step="any" defaultValue={maReturnOverlay.min} inputMode="decimal"
               onChange={e => {
@@ -265,7 +270,7 @@ export function IndicatorPanel({
               }} onBlur={e => { e.currentTarget.value = String(maReturnOverlay.min); }} />
           </label>}
           <p id={maReturnHelpId} className="muted small ma-return-help">
-            只看已收盤 K 棒：收盤往返標最遠收盤，每根影線越線又收回則按影線算。預設顯示 1% 以上，輸入 0 可顯示全部。縮圖時淡化，點選可看完整幅度；不影響提醒。
+            菱形：收盤突破後的最高價或跌破後的最低價，收盤反向穿回才標記。圓點：當根影線越過均線、實體留在原側。幅度依極值當根均線計算；預設 1%，輸入 0 顯示全部。點選 K 棒看各條均線明細，不影響提醒。
           </p>
         </div>
       )}
