@@ -1,3 +1,4 @@
+import { manageFugleSelfGrant } from '../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -71,6 +72,7 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
   let serve!: (request: Request) => Promise<Response>;
   const source = readFileSync(new URL('../../supabase/functions/user-settings/index.ts', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
+      manageFugleSelfGrant,
     ...policy, ...accountIdentity, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
     Deno: { env: { get: (name: string) => env[name] }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => db,

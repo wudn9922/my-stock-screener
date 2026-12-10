@@ -1,4 +1,4 @@
-import { indexCandleDay } from './indexCandleDay';
+import { indexCandleDay, pendingIndexCandleDay } from './indexCandleDay';
 import { archiveSource, consistentSplitRatio, KlineArchive, klineArchive, mergeArchiveDaily, samePriceBasis } from './KlineArchive';
 import { aggregateBars } from './StaticSeriesProvider';
 import { calendarPeriodStart, filterBarsByRange, getMarketProfile, type BarResult, type CorporateEventsResult,
@@ -57,7 +57,7 @@ export function archivePeriod(daily: BarResult, symbol: string, timeframe: Timef
 /** All archived history is available before either live quotes or optional Yahoo supplements finish. */
 export class ArchiveFirstProvider implements MarketDataProvider {
   readonly id: string;
-  readonly cacheVersion = 'archive-first-v7-volume-receipts';
+  readonly cacheVersion = 'archive-first-v7-volume-receipts:us-5m-quote-v1';
   readonly supportedTimeframes: readonly Timeframe[];
   readonly capabilities;
   constructor(readonly fallback: MarketDataProvider, readonly archive = klineArchive(), readonly yahoo?: EdgeYahooProvider,
@@ -201,7 +201,7 @@ export async function mergeArchivedLive(current: BarResult, value: LiveDaily, ti
     source: merged.splitMismatch ? 'Yahoo 延遲行情 · 重疊日收盤價呈一致倍率差異，暫用 Yahoo 以免混用分割前後價格'
       : merged.withheldRecent ? `${archiveSource(dailyArchive.incomplete)} · 部分即時日 K 的價格基準待確認`
       : retainPrevious ? `${archiveSource(dailyArchive.incomplete)} · 報價已更新，日 K 沿用上次收到的同日資料`
-      : quoteDay && mergedDay && mergedDay < quoteDay ? `${archiveSource(dailyArchive.incomplete)} · 尚未收到報價日的有效日 K`
+      : pendingIndexCandleDay(value.symbol, timeframe, bars.at(-1)?.time, quote) ? `${archiveSource(dailyArchive.incomplete)} · 尚未收到報價日的有效日 K`
       : value.source?.includes(TWSE_MIS_SOURCE) ? `${archiveSource(dailyArchive.incomplete)} · 缺少交易日由 Yahoo／MIS 補上`
       : `${archiveSource(dailyArchive.incomplete)} · 今日與缺少交易日由 Yahoo 延遲報價補上`,
     archive: { ...dailyArchive, status: merged.splitMismatch ? 'split' : 'live' } };

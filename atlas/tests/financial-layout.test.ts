@@ -12,6 +12,7 @@ import {
 } from '../src/ui/financials/financialsView';
 import { QuarterStrip as QuarterStripCard } from '../src/ui/financials/QuarterStrip';
 import { StatementTable } from '../src/ui/financials/StatementTable';
+import { MetricCard } from '../src/ui/financials/MetricCard';
 
 type Row = { end: string; [key: string]: string | number | null | undefined };
 
@@ -61,6 +62,61 @@ describe('card order on the financials page', () => {
     expect(metrics.slice(0, 3)).toEqual(['grossMargin', 'operatingMargin', 'netMargin']);
     for (const id of metrics.slice(3)) expect(METRICS[id].unit).not.toBe('pct');
     expect(metrics.slice(0, 3).every((id) => METRICS[id].unit === 'pct')).toBe(true);
+  });
+});
+
+describe('financial chart metric disclosure', () => {
+  const disclosedEnd = '2026-09-26';
+  const alignedEnd = '2026-09-30';
+  const receipt = { epsDiluted: 'C' as const, epsDilutedSource: 'SEC 8-K EX-99.1' as const, epsDilutedEnd: disclosedEnd };
+  const group = METRIC_GROUPS.find((item) => item.id === 'growth')!;
+  function renderMetric(data: FinancialHistory, view: ReturnType<typeof buildView>, metric: 'eps' | 'revenue') {
+    return renderToStaticMarkup(createElement(MetricCard, { group, history: data, view, metric, onMetric: () => {}, defaultOpen: true }));
+  }
+
+  it('uses the actual disclosed period and source only for EPS, not the aligned period or the revenue source', () => {
+    const data = history([], [{ end: alignedEnd, epsDiluted: 2.1, revenue: 200, netIncome: 105 }]);
+    data.quarterly.epsQuality = [receipt];
+    for (const basis of ['reported', 'restated'] as const) {
+      const view = buildView(data, 'quarterly', 'all', basis);
+      expect(view.metrics.eps.results[0]).toMatchObject({ value: 2.1, basis: 'reported', epsDisclosure: { end: disclosedEnd } });
+      const eps = renderMetric(data, view, 'eps');
+      expect(eps).toContain('公告期末 2026/09/26');
+      expect(eps).toContain('fin-source sec">SEC 8-K EX-99.1');
+      expect(eps).not.toContain('期末 2026/09/30');
+      const revenue = renderMetric(data, view, 'revenue');
+      expect(revenue).toContain('期末 2026/09/30');
+      expect(revenue).toContain('fin-source yahoo">Yahoo');
+      expect(revenue).not.toContain('SEC 8-K EX-99.1');
+    }
+  });
+
+  it('does not attach a diluted receipt to basic fallback or a missing EPS', () => {
+    for (const basic of [1.8, null]) {
+      const data = history([], [{ end: alignedEnd, epsDiluted: null, epsBasic: basic, revenue: 200 }]);
+      data.quarterly.epsQuality = [receipt];
+      const view = buildView(data, 'quarterly');
+      expect(view.metrics.eps.results[0]?.value).toBe(basic);
+      expect(view.metrics.eps.results[0]?.epsDisclosure).toBeUndefined();
+      expect(renderMetric(data, view, 'eps')).not.toContain('SEC 8-K EX-99.1');
+      expect(renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly: view }))).not.toContain('SEC 8-K EX-99.1');
+    }
+  });
+
+  it('keeps SEC attribution on the original announcement, not on the split-adjusted EPS', () => {
+    const data = history([], [
+      { end: alignedEnd, epsDiluted: 2.1, netIncome: 210 },
+      { end: '2026-12-31', epsDiluted: 1.05, netIncome: 210 },
+    ]);
+    data.split = { adjusted: false, events: [{ date: '2026-11-01', ratio: 2 }] };
+    data.quarterly.epsQuality = [receipt, null];
+    const view = buildView(data, 'quarterly');
+    expect(view.metrics.eps.results[0]).toMatchObject({ value: 1.05, basis: 'restated', reported: 2.1 });
+    view.metrics.eps.window = [0]; // SSR starts with the visible period.
+    const eps = renderMetric(data, view, 'eps');
+    expect(eps).toContain('期末 2026/09/30');
+    expect(eps).toContain('fin-source yahoo">Yahoo');
+    expect(eps).toContain('公告 2.10（SEC 8-K EX-99.1，公告期末 2026/09/26）');
   });
 });
 

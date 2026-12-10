@@ -1,8 +1,12 @@
+import { readWorkspaceBars } from '../market-data/twRealtime';
+import { chartRefreshFeedback } from './chartRefreshFeedback';
+import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
+import { pePaneTimeframe } from '../chart/PePaneData';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
   BellRing,
@@ -40,6 +44,7 @@ import { createChartRuntime, useChartWorkspaceState, type ProviderId } from './c
 import { initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import type { CloudSyncState } from '../cloud/startDrawingSync';
+import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { ChartEngine } from '../chart/ChartEngine';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import {
@@ -85,7 +90,7 @@ import { parseLaunchParams } from './LaunchParams';
 import { legacyVolumeEnabled } from '../storage/schema';
 import { pendingIndexCandleDay } from '../market-data/indexCandleDay';
 import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
-import { sameTimeVolume } from '../market-data/SameTimeVolume';
+import { sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
@@ -97,6 +102,7 @@ import { getWatchlistDailyResult } from './dataSources';
 import { usableBarResult } from '../market-data/KlineIntegrity';
 import { inRegularSession, isLiveSymbol, LIVE_INTERVAL_MS, liveQuotes, mergeDailyBars, mergePeriodBars, sameBars } from '../market-data/LiveQuotes';
 import { applyLiveQuoteMetadata } from '../market-data/YahooNormalizer';
+import { taiwanCandleCoverage, taiwanClosingReadKey } from '../market-data/taiwanIntradayClock';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import {
   getLoadedSymbolDirectory,
@@ -114,12 +120,16 @@ import { worldAssetFor } from '../market-data/worldAssets';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
+import { ForeignFlowRegion } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
 import { ListPicker } from '../ui/ListPicker';
 import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
+
+const ChartPePane = lazy(() => import('../ui/financials/ChartPePane'));
+const EntrySimulator = lazy(() => import('../risk/EntrySimulator').then(m => ({ default: m.EntrySimulator })));
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
 type DockTab = 'watchlist' | Panel;
@@ -218,6 +228,8 @@ export function App({
   onBack,
 }: ChartWorkspaceProps = {}) {
   const { store, mobile, preferences, cloud, state, symbol, s, tf, providerId } = useChartWorkspaceState(chartRuntime);
+  const visibleChart = useRef(false);
+  visibleChart.current = active && view === 'chart';
   const intradayClock = useRef<{ key: string; lastAttempt: number } | null>(null);
   const chartContext = `${symbol}:${tf}:${providerId}`;
   const parameters = useStockParameters(state.ready && providerId !== 'demo' && !symbol.startsWith('^'));
@@ -286,8 +298,14 @@ export function App({
     engine.current?.controller?.cancel();
     engine.current?.flushView();
     try {
-      const refreshed = await provider.refreshBars(symbol, tf, abort.signal);
+      const refreshed = await readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current, true);
       if (abort.signal.aborted || !engine.current) return;
+      const prior = currentSeries ? liveState.current.result?.bars.at(-1) : undefined;
+      const feedback = chartRefreshFeedback(symbol, tf, prior, refreshed);
+      if (!feedback.display) {
+        setNotice(feedback.text);
+        return;
+      }
       const settings = store.symbol(symbol);
       engine.current.load(symbol, tf, refreshed, settings.drawings, chartEngineIndicators(settings, tf),
         settings.preferences.views[tf], legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
@@ -300,13 +318,13 @@ export function App({
       setLoadedSeries({ context: chartContext, result: refreshed });
       setDataError('');
       if (refreshed.quote) setQuote({ symbol, provider: providerId, quote: refreshed.quote });
-      setNotice(`已更新 ${symbol} 的 ${tf} K 線；${refreshed.source}。`);
+      setNotice(feedback.text);
       if (provider.getCorporateEvents) {
         const events = await provider.getCorporateEvents(symbol, undefined, abort.signal).catch(() => null);
         if (!abort.signal.aborted && events?.status === 'available') engine.current?.setCorporateEvents(events.events);
       }
     } catch (error) {
-      if (!abort.signal.aborted) setNotice(`${symbol} 更新失敗，保留原有 K 線。${error instanceof Error ? error.message : String(error)}`);
+      if (!abort.signal.aborted) setNotice(`${symbol} 更新失敗${currentSeries?.bars.length ? '，保留原有 K 線' : ''}。${error instanceof Error ? error.message : String(error)}`);
     } finally {
       if (refreshController.current === abort) {
         refreshController.current = null;
@@ -319,9 +337,13 @@ export function App({
   const asset = worldAssetFor(symbol);
   const isIndex = isIndexSymbol(symbol);
   const maReturnKey = `${symbol}:${tf}:${providerId}`;
+  const [maReturnLimits, setMaReturnLimits] = useState<Record<string, number>>({});
+  const maReturnMin = maReturnLimits[maReturnKey] ?? DEFAULT_MA_RETURN_MIN_PERCENT;
   const [maReturnContexts, setMaReturnContexts] = useState<ReadonlySet<string>>(() => new Set());
+  const excursionEnabled = maReturnContexts.has(maReturnKey + ':close');
+  const wickEnabled = maReturnContexts.has(maReturnKey + ':wick');
   const showMaReturnControl = !isIndexSymbol(symbol) && !asset;
-  const showMaReturns = showMaReturnControl && maReturnContexts.has(maReturnKey);
+  const showMaReturns = showMaReturnControl && (excursionEnabled || wickEnabled);
   // Indices and simulated data have no 價量／研究 views; the chart stays the only view there.
   const stockViews = !!onViewChange && !isIndex && providerId !== 'demo';
   const stockView: StockView = stockViews ? view : 'chart';
@@ -486,7 +508,7 @@ export function App({
       };
     }
     const stopHistory = loadHistory(
-      () => provider.getBars(symbol, tf, undefined, abort.signal),
+      () => readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current),
       (result) => {
         const settings = store.symbol(symbol);
         chart.load(
@@ -585,18 +607,32 @@ export function App({
       onError: () => setTaiwanQuote({ symbol }),
     });
   }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
+  const closingRead = useRef(new Map<string, string>());
+  const intradayVisible = active && stockView === 'chart';
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
   // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
-    active && state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume);
-  const sameTime = useMemo(() => volumeBars ? sameTimeVolume(volumeBars, symbol) : null, [volumeBars, symbol]);
+    active && state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume, intradayVisible);
+  const [volumeComparison, setVolumeComparison] = useState<{ bars: BarResult; symbol: string; value: SameTimeVolume }>();
+  useEffect(() => {
+    if (!volumeBars) return;
+    let live = true;
+    const now = Date.now();
+    void marketCalendar.ensure(now).then(() => {
+      if (live) setVolumeComparison({ bars: volumeBars, symbol,
+        value: sameTimeVolume(volumeBars, symbol, now / 1000, marketCalendar) });
+    });
+    return () => { live = false; };
+  }, [volumeBars, symbol]);
+  const sameTime = volumeComparison?.bars === volumeBars && volumeComparison.symbol === symbol
+    ? volumeComparison.value : null;
   const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
   indexVolumeRef.current = indexVolume;
-  const liveChart = active && state.ready && providerId === 'market' && !!result
+  const liveChart = active && (tf === '1D' || tf === '1W' || tf === '1M' || intradayVisible) && state.ready && providerId === 'market' && !!result
     && (result.archive || result.source.startsWith(EDGE_YAHOO_SOURCE) || getMarketProfile(symbol).market === 'TW') && isLiveSymbol(symbol);
   useEffect(() => {
     if (!liveChart) return;
@@ -611,6 +647,14 @@ export function App({
       } catch {
         return;
       }
+      // 'unavailable' intentionally does not distinguish access loss from source failure.
+      // Never retain the previous private bars/backtest across a downgrade, even with a drawing active.
+      const leavingPrivateBars = current.realtime?.kind === 'fugle' && next.realtime?.kind === 'yahoo';
+      if (leavingPrivateBars) {
+        chart.controller?.cancel();
+        setTool('select'); setSelected(null);
+        setLoadedSeries({ context: chartContext, result: next });
+      }
       if (sameBars(current.bars, next.bars)) {
         chart.refreshSource(next);
         liveState.current.result = next;
@@ -619,7 +663,7 @@ export function App({
       }
       if (!chart.patchBars(next)) {
         // A new bar needs a full redraw; never while the user is drawing or editing a drawing.
-        if (chart.interacting || liveState.current.tool !== 'select' || liveState.current.selected) return;
+        if (!leavingPrivateBars && (chart.interacting || liveState.current.tool !== 'select' || liveState.current.selected)) return;
         chart.flushView();
         const settings = store.symbol(symbol);
         chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
@@ -673,8 +717,15 @@ export function App({
     if (intradayClock.current?.key !== key) intradayClock.current = { key, lastAttempt: Date.now() };
     const stop = watchIntradayRefresh(intradayClock.current, LIVE_INTERVAL_MS, async () => {
       await marketCalendar.ensure(Date.now());
-      if (!live || document.hidden || !inRegularSession(getMarketProfile(symbol), Date.now())) return;
-      const next = await provider.refreshBars!(symbol, tf, abort.signal);
+      if (!live || document.hidden) return;
+      const now = Date.now(), profile = getMarketProfile(symbol);
+      if (!inRegularSession(profile, now)) {
+        const current = liveState.current.result;
+        const closingKey = current && taiwanClosingReadKey(current, tf, symbol, now / 1000, marketCalendar.session(profile, now));
+        if (!closingKey || closingRead.current.get(key) === closingKey) return;
+        closingRead.current.set(key, closingKey);
+      }
+      const next = await readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current, true);
       if (!live) return;
       apply(next);
       if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });
@@ -684,7 +735,7 @@ export function App({
       stop();
       abort.abort();
     };
-  }, [liveChart, symbol, tf, providerId]);
+  }, [liveChart, symbol, tf, providerId, chartContext]);
   // A verified intraday index volume reaches the loaded daily bar too (live updates patch it in apply).
   useEffect(() => {
     const current = liveState.current.result, chart = engine.current;
@@ -705,6 +756,7 @@ export function App({
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
   const headerQuote = loadingTaiwanQuote ? null : entryQuote?.quote ?? fallbackQuote;
   const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
+  const unit = asset?.unit ?? indexUnit(symbol, headerQuote?.indexObservation ?? result?.indexObservation) ?? market.currency;
   const headerPrice = headerQuote?.price ?? null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
@@ -729,17 +781,18 @@ export function App({
       legacyVolumeFor(symbol, s.preferences, tf),
     );
   }, [s.drawings, s.indicators, s.preferences.maEmpty, s.preferences.magnet, s.preferences.legacyVolume, s.preferences.volumeOverrides, tf, tool]);
+  useEffect(() => { engine.current?.setMaReturnMin(maReturnMin); }, [maReturnMin, maReturnKey, state.ready]);
   useEffect(() => {
     const chart = engine.current;
     if (!chart) return;
-    chart.setMaReturnOverlay(showMaReturns ? maReturnReadoutRef.current : null);
+    chart.setMaReturnOverlay(showMaReturns ? maReturnReadoutRef.current : null, excursionEnabled, wickEnabled);
     if (!showMaReturns) return;
     let live = true;
     void marketCalendar.ensure(Date.now()).then(() => {
       if (live && engine.current === chart) chart.refreshMaReturnCoverage();
     });
     return () => { live = false; };
-  }, [state.ready, showMaReturns, maReturnKey]);
+  }, [state.ready, showMaReturns, maReturnKey, excursionEnabled, wickEnabled]);
   useEffect(() => {
     if (!active) return;
     const keyboard = (e: KeyboardEvent) => {
@@ -980,6 +1033,13 @@ export function App({
       setNotice(reportError('import', e));
     }
   };
+  const pePaneSupported = !isIndex && !asset && providerId !== 'demo';
+  const pePaneEnabled = s.preferences.pePane === true;
+  const togglePePane = () => store.updateSymbol(symbol, current => ({
+    ...current, preferences: { ...current.preferences, pePane: current.preferences.pePane !== true },
+  }));
+  const foreignFlowSupported = providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol);
+  const foreignFlowEnabled = s.preferences.dailyForeignFlow !== false;
   const indicatorPanel = (
     <IndicatorPanel
       key={`${symbol}:${tf}`}
@@ -987,12 +1047,21 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
+      peHistory={pePaneSupported ? { enabled: pePaneEnabled && pePaneTimeframe(tf), supportedTimeframe: pePaneTimeframe(tf), onToggle: togglePePane } : undefined}
+      foreignFlow={foreignFlowSupported ? {
+        enabled: foreignFlowEnabled,
+        onToggle: () => store.updateSymbol(symbol, current => ({
+          ...current, preferences: { ...current.preferences, dailyForeignFlow: current.preferences.dailyForeignFlow === false },
+        })),
+      } : undefined}
       maReturnOverlay={showMaReturnControl ? {
-        enabled: showMaReturns,
-        onToggle: () => setMaReturnContexts(current => {
+        excursionEnabled, wickEnabled, min: maReturnMin,
+        onMin: value => setMaReturnLimits(prev => ({ ...prev, [maReturnKey]: value })),
+        onToggle: kind => setMaReturnContexts(current => {
+          const key = maReturnKey + ':' + kind;
           const next = new Set(current);
-          if (next.has(maReturnKey)) next.delete(maReturnKey);
-          else next.add(maReturnKey);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
           return next;
         }),
       } : undefined}
@@ -1163,7 +1232,7 @@ export function App({
           {drawingPanel}
           {measurement && (
             <p className="small" aria-label="測量資訊">
-              價差 {asset?.unit ?? market.currency} {measurement.priceDelta.toFixed(asset?.precision ?? 2)} ·{' '}
+              價差 {unit} {measurement.priceDelta.toFixed(asset?.precision ?? 2)} ·{' '}
               {measurement.pricePercent === null
                 ? '不適用'
                 : measurement.pricePercent.toFixed(2) + '%'}
@@ -1244,6 +1313,9 @@ export function App({
         : peFigures?.peTtmMissing && !ttm ? '暫無 EPS 資料' : peFigures?.reason ?? '暫無資料'}`;
   const ticker = asset?.ticker ?? symbol;
   const compactTicker = ticker.startsWith(displayTicker(symbol)) ? displayTicker(symbol) : ticker;
+  const clockNow = Date.now();
+  const intradayCoverage = currentSeries && result && !asset && providerId !== 'demo'
+    ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
   const showMarketLogin = loginRequired && !dataError;
   const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
@@ -1296,7 +1368,8 @@ export function App({
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
   const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactLiveShort = compactLiveStatus
-    ?.replace(/^(即時|延遲|模擬)報價 · /, '')
+    ?.replace(/^已收盤 · 延遲來源最後報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, '$1 $2 台北')
+    .replace(/^(即時|延遲|模擬)報價 · /, '')
     .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const compactHeader = (
@@ -1371,10 +1444,10 @@ export function App({
                 )}
                 <StockStatsMenu inline label="行情資料說明" testId="source-info-toggle" trigger="資料說明">
                   {(sourceOpen) => <div className="source-details">
-                    <div ref={mountSourceLabel} className="data-source-slot" />
-                    {STATIC_HOSTING && <p className="static-hosting-note">{staticHostingText}</p>}
+                    {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
+                    {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
                     {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
-                    <div className="events-source">{eventsStatus}</div>
+                    {currentSeries && <div className="events-source">{eventsStatus}</div>}
                     {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open && sourceOpen} />}
                   </div>}
                 </StockStatsMenu>
@@ -1397,14 +1470,14 @@ export function App({
             <span>
               {headerQuote ? `${headerQuote.change > 0 ? '▲ ' : headerQuote.change < 0 ? '▼ ' : ''}${formatPrice(Math.abs(headerQuote.change))} (${formatPercent(headerQuote.changePercent)})` : ''}
             </span>
-            <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{asset?.unit ?? market.currency}</small>
+            <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{unit}</small>
           </div>
-          <div className="ws-price-meta">
+          <div className={compactLiveStatus?.startsWith('已收盤 · 延遲來源') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
             <span className="ws-meta-item">{compactQuoteBadge}</span>
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
                 <small className="ws-live-time sr-only" data-testid="live-time">{compactLiveStatus}</small>
-                <span className="ws-live-short" aria-hidden="true">{compactLiveShort}</span>
+                <span className="ws-live-short" title={compactLiveStatus} aria-hidden="true">{compactLiveShort}</span>
               </span>
             )}
             {!isIndex && providerId !== 'demo' && (
@@ -1470,7 +1543,7 @@ export function App({
             {headerQuote ? `${headerQuote.change > 0 ? '+' : ''}${formatPrice(headerQuote.change)}` : ''}
             {headerQuote ? ` (${formatPercent(headerQuote.changePercent)})` : ''}
           </span>
-          <small>{asset?.unit ?? market.currency}</small>
+          <small>{unit}</small>
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
         </div>
@@ -1555,10 +1628,10 @@ export function App({
           )}
           <StockStatsMenu label="行情資料說明" testId="source-info-toggle" trigger={<Info size={16} />}>
             {open => <div className="source-details">
-              <div ref={mountSourceLabel} className="data-source-slot" />
-              {STATIC_HOSTING && <p className="static-hosting-note">{staticHostingText}</p>}
+              {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
+              {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
-              <div className="events-source">{eventsStatus}</div>
+              {currentSeries && <div className="events-source">{eventsStatus}</div>}
               {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} active={open} />}
               <button type="button" className="ghost-button ws-share-link" onClick={() => void shareStock()}>
                 <Share size={16} strokeWidth={1.8} aria-hidden="true" />分享個股連結
@@ -1580,6 +1653,12 @@ export function App({
       )}
       {stockViews && visitedViews.has('research') && (
         <section className="stock-view" aria-label="研究" hidden={stockView !== 'research'} inert={inertBackground} aria-hidden={inertBackground}>
+          {!asset && !isIndex && stockView === 'research' && <div className="stock-view-card">
+            <Suspense fallback={<p>載入進場計算器…</p>}><EntrySimulator key={symbol + ':' + providerId} symbol={symbol}
+              provider={providers[providerId]} daily={tf === '1D' ? currentSeries : null} indicators={s.indicators}
+              drawings={s.drawings} quote={headerQuote} tickRule={market.market === 'TW' && catalogEntries.find(e => e.symbol === symbol)?.kind === 'stock' ? 'tw-stock' : 'unverified'} />
+            </Suspense>
+          </div>}
           <div className="stock-view-card">
             <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} options={comparison} onChange={onComparisonChange} /></Suspense>
           </div>
@@ -1682,7 +1761,8 @@ export function App({
                 {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
                 <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
-                  {/* First, so the narrow mobile legend row shows it without scrolling. */}
+                  {stockView === 'chart' && intradayCoverage && <span className="volume-readout-chip tw-candle-coverage" role="status" data-testid="tw-candle-coverage">{intradayCoverage}</span>}
+                  {/* First for unverified index volume (no Taiwan coverage on that market). */}
                   {unverifiedChartVolume && (
                     <div className="volume-readout-chip muted" data-testid="rut-volume-unverified"
                       title="目前來源未能確認這是羅素 2000 專屬成交量；價格仍正常顯示，未用 ETF 或其他指數的量替代。">
@@ -1724,7 +1804,7 @@ export function App({
                   {showsDefaultMovingAverage(s, tf) && (
                     <div className="default-ma-chip" data-default-indicator-id={defaultMovingAverage(symbol, tf).id} data-testid="default-ma-chip"
                       title="尚未設定均線時預設顯示，不會儲存為個股均線">
-                      <span className="indicator-name" style={{ color: defaultMovingAverage(symbol, tf).color }}>SMA {defaultMovingAverage(symbol, tf).period}</span>
+                      <span className="indicator-name" style={{ color: defaultMovingAverage(symbol, tf).color }}>{defaultMovingAverage(symbol, tf).type} {defaultMovingAverage(symbol, tf).period}</span>
                       <small>預設</small>
                       <span className="indicator-value" data-indicator-value />
                     </div>
@@ -1746,14 +1826,15 @@ export function App({
               </div>
               {showMaReturnControl && (
                 <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"
-                  data-testid="ma-return-readout" role="region" aria-label="均線穿越後收回距離明細"
+                  data-testid="ma-return-readout" role="region" aria-label="均線區段極值與影線穿插明細"
                   tabIndex={0} aria-live="off" />
               )}
-              {active && providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol) && (
-                <section aria-label="外資買賣超" className="foreign-flow">
+              {active && foreignFlowSupported && foreignFlowEnabled && (
+                <ForeignFlowRegion>
                   {symbol.endsWith('.TW') ? <>
-                    <span>上市外資買賣超 · 公開顯示授權待確認</span>
+                    <span title="上市買賣超尚未確認可於圖表公開轉載，並非零交易。">上市買賣超：授權待確認</span>
                     <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
+                    <a href="https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html" target="_blank" rel="noreferrer">查官方外資持股</a>
                   </> : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
                     : currentSeries && result && engine.current
                       ? <Suspense fallback={<span>載入外資買賣超…</span>}>
@@ -1761,9 +1842,16 @@ export function App({
                             chart={engine.current.chart} colors={colorConvention} />
                         </Suspense>
                       : <span>外資買賣超 · 等待日 K 線</span>}
-                </section>
+                </ForeignFlowRegion>
               )}
+              {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
               <div className="chart-host" ref={hostRef} data-testid="chart" />
+              {active && state.ready && pePaneSupported && pePaneEnabled && pePaneTimeframe(tf) && currentSeries && engine.current && (
+                <Suspense fallback={null}>
+                  <ChartPePane key={`${symbol}:${tf}`} symbol={symbol} timeframe={tf}
+                    result={currentSeries} chart={engine.current.chart} />
+                </Suspense>
+              )}
               {(loading || !state.ready) && (
                 <div className="chart-loading">
                   <span className="loading-ring" />

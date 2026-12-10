@@ -1,0 +1,2 @@
+.chart-page-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.chart-page-layout > .app-shell { flex: 1; height: auto; min-height: 0; }
