@@ -1,3 +1,5 @@
+import { annotateRealtime, supportsTwRealtime, realtimeMeta } from './twRealtime';
+import { indexZone } from './foreignIndex';
 import {
   filterBarsByRange,
   getMarketProfile,
@@ -11,18 +13,19 @@ import {
   type Timeframe,
 } from './MarketDataProvider';
 import { MarketDataUnavailableError } from './ProviderErrors';
-import { isYahooTimeframe, yahooIntervals, type YahooTimeframe } from './YahooIntervals';
+import { isYahooTimeframe, twVolumeCapability, yahooIntervals, type YahooTimeframe } from './YahooIntervals';
 import {
   normalizeYahooCalendarResponse,
   normalizeYahooEvents,
   normalizeYahooResponse,
   YAHOO_SOURCE,
 } from './YahooNormalizer';
+import { EDGE_YAHOO_SOURCE } from './YahooSource';
 import { isIndexSymbol, SESSION_CLOSE_SOURCE_QUALIFIER } from './MarketProfile';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type MarketProxyAccess } from './marketProxyAccess';
 
 /** User-facing provenance of every result served through the Supabase `market-chart` function. */
-export const EDGE_YAHOO_SOURCE = 'Yahoo 延遲行情（Supabase 代理，非即時）';
+export { EDGE_YAHOO_SOURCE } from './YahooSource';
 
 export const EDGE_PROXY_NOT_CONFIGURED =
   '尚未設定行情代理網址（VITE_MARKET_PROXY_URL），無法載入 Yahoo 延遲行情。';
@@ -84,13 +87,12 @@ function relabel(source: string): string {
 }
 
 /**
- * World indices (^N225, ^FTSE, ^HSI…) are quoted in points; Yahoo still labels them with the home currency
- * (JPY, GBP…), which the USD/TWD-only normalizer would reject. For non-Taiwan `^` indices the currency label
- * is aligned with the symbol's profile before normalization. Stocks are never relabelled.
+ * Preserve the reported currency for supported overseas benchmarks. Other legacy caret symbols retain
+ * the dataset's US profile convention; ordinary stocks and TW indices must pass strict validation.
  */
 export function alignIndexCurrency(raw: unknown, symbol: string): unknown {
   const market = getMarketProfile(symbol);
-  if (!isIndexSymbol(symbol) || market.market !== 'US') return raw;
+  if (indexZone(symbol) || !isIndexSymbol(symbol) || market.market !== 'US') return raw;
   const meta = (raw as { chart?: { result?: { meta?: { currency?: unknown } }[] | null } })?.chart?.result?.[0]?.meta;
   if (!meta || meta.currency === undefined || meta.currency === market.currency) return raw;
   const copy = structuredClone(raw) as { chart: { result: { meta: { currency?: unknown } }[] } };
@@ -113,7 +115,7 @@ function periodSource(source: string, result: CalendarResult, bars: BarResult['b
  */
 export class EdgeYahooProvider implements MarketDataProvider {
   readonly id = 'edge-yahoo';
-  readonly cacheVersion = 'edge-yahoo-v1';
+  readonly cacheVersion = 'edge-yahoo-v1:us-5m-quote-v1';
   readonly supportedTimeframes = ['5m', '15m', '30m', '1H', '1D', '1W', '1M'] as const;
   readonly capabilities = { corporateEvents: 'available' } as const;
   private readonly fetcher: typeof fetch;
@@ -173,7 +175,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
   requestUrl(symbol: string, timeframe: YahooTimeframe): string {
     const { interval, range } = yahooIntervals[timeframe];
     const separator = this.proxyUrl.includes('?') ? '&' : '?';
-    return `${this.proxyUrl}${separator}symbol=${encodeURIComponent(symbol)}&interval=${interval}&range=${range}&events=${timeframe === '1D' ? 1 : 0}`;
+    const capability = twVolumeCapability(symbol, timeframe);
+    return `${this.proxyUrl}${separator}symbol=${encodeURIComponent(symbol)}&interval=${interval}&range=${range}&events=${timeframe === '1D' ? 1 : 0}${capability ? '&' + capability : ''}`;
   }
 
   async getBars(symbol: string, timeframe: Timeframe, range?: MarketRange, signal?: AbortSignal): Promise<BarResult> {
@@ -192,15 +195,34 @@ export class EdgeYahooProvider implements MarketDataProvider {
     if (result.sessionCloseObservations?.length && !sessionCloseObservations?.length) {
       source = source.replace(` · ${SESSION_CLOSE_SOURCE_QUALIFIER}`, '');
     }
+    const { intradayQuoteObservation, ...barData } = result;
+    const lastTime = bars.at(-1)!.time;
     return {
-      ...result,
+      ...barData,
       bars,
+      ...(intradayQuoteObservation && lastTime === intradayQuoteObservation.time - (intradayQuoteObservation.time % 300)
+        ? { intradayQuoteObservation } : {}),
       ...(result.sessionCloseObservations !== undefined ? { sessionCloseObservations } : {}),
       ...(result.quote ? { quote: { ...result.quote, source: relabel(result.quote.source ?? YAHOO_SOURCE) } } : {}),
       market: result.market ?? getMarketProfile(normalizedSymbol),
       source: periodSource(source, result, bars),
       latestBarAt: bars.at(-1)!.time,
     };
+  }
+
+  /** Deliberately bypass recent/inFlight, HTTP cache and IndexedDB. Re-authorize every read,
+   * including a previous refusal: grants can be revoked or added without a token change. */
+  async getTwChartBars(symbol: string, tf: Timeframe, signal: AbortSignal): Promise<BarResult> {
+    const normalized = normalizeSymbol(symbol);
+    if (!supportsTwRealtime(normalized, tf) || !isYahooTimeframe(tf)) throw new Error('即時台股不支援此商品或週期');
+    this.assertConfigured();
+    const token = await this.access.authorize();
+    signal.throwIfAborted();
+    const entry = await this.download(normalized, tf, signal, false, true);
+    signal.throwIfAborted();
+    if (token !== this.access.token()) throw new DOMException('Account changed', 'AbortError');
+    return this.validated(normalized, () => annotateRealtime(
+      normalizeYahooResponse(entry.raw, entry.retrievedAt, tf, normalized), entry.raw, normalized, tf));
   }
 
   async getQuote(symbol: string, signal?: AbortSignal): Promise<Quote> {
@@ -386,7 +408,7 @@ export class EdgeYahooProvider implements MarketDataProvider {
     });
   }
 
-  private async download(symbol: string, timeframe: YahooTimeframe, signal: AbortSignal, includeEvents = false): Promise<RawEntry> {
+  private async download(symbol: string, timeframe: YahooTimeframe, signal: AbortSignal, includeEvents = false, realtime = false): Promise<RawEntry> {
     // Signed out / over quota fails here, before the timeout starts and without any request.
     if (!this.access.canRequest()) {
       await this.access.authorize();
@@ -405,7 +427,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
       try {
         const url = this.requestUrl(symbol, timeframe);
         const eventUrl = includeEvents ? url.replace(/([?&])events=0(?=&|$)/, '$1events=1') : url;
-        response = await this.access.fetch(this.fetcher, eventUrl, {
+        response = await this.access.fetch(this.fetcher, realtime ? eventUrl + '&twRealtime=fugle-v1' : eventUrl, {
+          ...(realtime ? { cache: 'no-store' } : {}),
           signal: controller.signal,
           headers: { Accept: 'application/json' },
         });
@@ -428,6 +451,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
         if (signal.aborted && !timedOut) throw abortError(signal);
         throw new MarketDataUnavailableError(`${symbol} 行情來源回傳無效 JSON`, { cause: error });
       }
+      if (!realtime && realtimeMeta(raw)?.atlasRealtime === 'fugle')
+        throw new MarketDataUnavailableError('行情來源回傳了未要求的即時資料');
       const fetchedAtMs = this.now();
       return { raw: alignIndexCurrency(raw, symbol), retrievedAt: fetchedAtMs / 1000, fetchedAtMs };
     } finally {

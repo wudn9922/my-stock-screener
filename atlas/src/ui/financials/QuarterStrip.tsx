@@ -12,6 +12,7 @@ import { FinancialNote } from './FinancialNote';
 export function QuarterStrip({ history, quarterly }: { history: FinancialHistory; quarterly: FinancialsView }) {
   const strip = quarterStrip(quarterly, history.currency);
   const series = history.quarterly;
+  const epsDisclosure = strip.index === null ? null : quarterly.metrics.eps.results[strip.index]?.epsDisclosure;
   const periodEnd = strip.index === null ? null
     : (series.src[strip.index] === 'sec' && series.secEnd?.[strip.index]) || series.end[strip.index];
   const bank = history.quality.issues.includes('financial-sector-format');
@@ -60,6 +61,10 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
       {strip.index !== null && (
         <FinancialNote className="fin-quarter-caption" label="當季資料來源"><p>
           期末日 {formatDateTime(periodEnd, false)} · 資料來源：{periodSourceText(series, strip.index)}
+          {epsDisclosure && (
+            <>（稀釋 EPS：{epsDisclosure.source}{epsDisclosure.end
+              && `，公告期末 ${formatDateTime(epsDisclosure.end, false)}`}）</>
+          )}
         </p></FinancialNote>
       )}
     </section>

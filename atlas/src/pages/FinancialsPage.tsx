@@ -31,6 +31,7 @@ import { InstitutionPanel } from '../ui/research/InstitutionPanel';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
 import { ChipsSection } from '../ui/financials/ChipsCard';
+import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
@@ -365,6 +366,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         onHomeListing={onHomeListing}
       />
       <div className="page financials-page-body">
+        {symbol && key && <CompanyOverview key={symbol} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />}
         {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
         {symbol && /\.(TW|TWO)$/.test(symbol) && <MonthlyRevenueCard key={symbol} symbol={symbol} />}

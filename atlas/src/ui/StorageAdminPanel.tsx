@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react
 import { accessState, refreshAccess, type StorageMode } from '../auth/access';
 import { settingsApi } from '../cloud/settingsApi';
 import { ACCOUNT_KEY } from '../auth/accountCredential';
+import { FugleSelfGrantPanel } from './FugleSelfGrantPanel';
 import { showLegacyImportAgain } from '../storage/legacyImport';
 
 interface StorageGrant {
@@ -233,6 +234,7 @@ export function StorageAdminPanel() {
         ))}
       </ul>
       <p className="muted">授權變更不會自動搬移或刪除舊資料；改成不保存或裝置模式後，個人雲端資料的讀寫會被伺服器拒絕。</p>
+      {access.userId && <FugleSelfGrantPanel key={access.userId} adminKey={access.userId} />}
     </section>
   );
 }

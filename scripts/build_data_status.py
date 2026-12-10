@@ -18,10 +18,13 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import market_holds, workflow_cadence
+    from . import market_holds, workflow_cadence, workflow_delivery_status
+    from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
     import market_holds
     import workflow_cadence
+    import workflow_delivery_status
+    from universe_eligibility_policy import STALE_TRADING_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "late", "stale", "missing")
@@ -281,7 +284,13 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
                 if document.get("rosterValidated") is not True:
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}
-            result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
+            if source.id in ("universe-tw", "universe-us"):
+                result["reason"] += (
+                    f"未列入選股名單：近 {STALE_TRADING_DAYS} 個交易日無日 K {counts.get('stale', '未知')} 檔、"
+                    f"歷史日 K 不完整 {counts.get('missing', '未知')} 檔。這兩項不含已列入、但資料日較早的股票。"
+                )
+            else:
+                result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         result["status"], result["reason"] = "missing", f"無法判定：{exc}。"
     return result
@@ -337,8 +346,11 @@ def valid_success_times(runs, now):
             yield value
 
 
-def workflow_status(repository, token, request=github_json, now=None):
+def workflow_status(repository, token, request=github_json, now=None, previous=None):
     now = now or datetime.now(timezone.utc)
+    cached_rows = previous.get("workflows", ()) if isinstance(previous, dict) and previous.get("version") == 1 else ()
+    cached = {row.get("file"): row.get("delivery") for row in cached_rows if isinstance(row, dict)} if isinstance(
+        cached_rows, list) else {}
     def describe(item):
         filename, name = item
         row = {"file": filename, "name": name, "status": "unknown", "conclusion": None,
@@ -393,6 +405,8 @@ def workflow_status(repository, token, request=github_json, now=None):
                 row["cadence"] = {"cron": list(cron), "expectedIntervalMinutes": None,
                                   "lastSuccessAt": success.isoformat() if success else None,
                                   "status": "unknown"}
+            row["delivery"] = workflow_delivery_status.observe(
+                lambda path: request(path, repository, token), filename, now, cached.get(filename))
         return row
 
     # Read-only and bounded. An Actions outage must not spend this job's
@@ -476,7 +490,12 @@ def main():
             generated = commits[0]["commit"]["committer"]["date"]
     except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as exc:
         error = f"無法讀取 kline-archive（{type(exc).__name__}）"
-    result = build(args.root, now, archive, generated, error, () if args.offline else workflow_status(repository, token, now=now))
+    try:
+        previous = json.loads(args.output.read_text())
+    except (OSError, ValueError):
+        previous = None
+    workflows = () if args.offline else workflow_status(repository, token, now=now, previous=previous)
+    result = build(args.root, now, archive, generated, error, workflows)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".json.tmp")
     if args.archive_dir is not None:

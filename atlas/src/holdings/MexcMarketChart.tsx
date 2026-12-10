@@ -8,7 +8,8 @@ import { isMarketLoginRequired, isMarketQuotaError, MARKET_LOGIN_MESSAGE } from 
 import { accessState } from '../auth/access';
 import { useMarketAccess } from '../ui/MarketLogin';
 import { StorageNotice } from '../auth/StorageNotice';
-import './mexcMarketChart.css';
+import { ChartViewport } from '../ui/ChartViewport';
+import { MexcChartWorkspace } from './MexcChartWorkspace';
 
 type Result = { status: 'loading' } | { status: 'ready'; bars: Bar[] } | { status: 'error'; message: string; needsLogin?: boolean };
 
@@ -24,7 +25,8 @@ function displayPricePrecision(bars: Bar[]) {
   return Math.min(precision, 18);
 }
 
-function MarketCandles({ market, pair, quote, marketLabel }: { market: MexcMarket; pair: string; quote: string; marketLabel: string }) {
+type WorkspaceProps = { market: MexcMarket; pair: string; marketLabel: string; onBack: () => void };
+function MarketCandles({ market, pair, quote, marketLabel, onBack }: WorkspaceProps & { quote: string }) {
   const [result, setResult] = useState<Result>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -54,33 +56,33 @@ function MarketCandles({ market, pair, quote, marketLabel }: { market: MexcMarke
     setAttempt((value) => value + 1);
   };
 
-  if (result.status === 'loading') return <PageState kind="loading" title="載入 MEXC K 線" />;
-  if (result.status === 'error') return <PageState kind="error" title="MEXC K 線未載入" message={result.message} onRetry={retry}>
+  const frame = { pair, marketLabel, onBack };
+  if (result.status === 'loading') return <MexcChartWorkspace {...frame}><PageState kind="loading" title="載入 MEXC K 線" /></MexcChartWorkspace>;
+  if (result.status === 'error') return <MexcChartWorkspace {...frame}><PageState kind="error" title="MEXC K 線未載入" message={result.message} onRetry={retry}>
     {result.needsLogin && <StorageNotice variant="prompt" />}
-  </PageState>;
-  if (!result.bars.length) return <PageState kind="empty" title="MEXC 沒有提供這個交易對的 K 線" onRetry={retry} />;
+  </PageState></MexcChartWorkspace>;
+  if (!result.bars.length) return <MexcChartWorkspace {...frame}><PageState kind="empty" title="MEXC 沒有提供這個交易對的 K 線" onRetry={retry} /></MexcChartWorkspace>;
   const bars = result.bars, latest = bars.at(-1)!;
-  return <>
-    <p className="mexc-market-last">最新 K 線：{new Date(latest.time * 1000).toISOString().slice(0, 10)}（UTC 開盤日） ·
-      收盤 {numberFormat.format(latest.close)} {quote}</p>
-    <DrawableCandleChart identity={`mexc:${market}:${pair}`} bars={bars}
+  return <DrawableCandleChart identity={`mexc:${market}:${pair}`} bars={bars}
+      renderWorkspace={parts => <MexcChartWorkspace {...frame} parts={parts}
+        candleDate={new Date(latest.time * 1000).toISOString().slice(0, 10)} price={`收盤 ${numberFormat.format(latest.close)} ${quote}`} />}
       source={`${pair} MEXC ${marketLabel}`} unit={quote} calendar="continuous-utc" dailyOnly
-      plotLabel={`${pair} MEXC ${marketLabel}日 K 線圖`} precision={displayPricePrecision(bars)} priceFormatter={numberFormat.format} />
-  </>;
+      plotLabel={`${pair} MEXC ${marketLabel}日 K 線圖`} precision={displayPricePrecision(bars)} priceFormatter={numberFormat.format} />;
 }
 
 /** Uses Atlas' signed-in proxy for public, read-only market data; no MEXC credentials or stock state. */
-export function MexcMarketChart({ market, pair }: { market: MexcMarket; pair: string }) {
+export function MexcMarketChart({ market, pair, onBack }: Omit<WorkspaceProps, 'marketLabel'>) {
   const parts = mexcPairParts(market, pair);
   const { epoch } = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const access = useMarketAccess();
   const marketLabel = market === 'spot' ? '現貨' : '合約';
-  return <section className="mexc-market-chart">
-    <h2>{pair} · MEXC {marketLabel}</h2>
-    <p className="mexc-market-source">資料來源：MEXC {marketLabel}公開 API · 日 K（UTC） · 最新日 K 可能尚未收盤</p>
-    {!parts ? <PageState kind="empty" title="無法辨識 MEXC 交易對" />
-      : access.status === 'pending' ? <PageState kind="loading" title="載入 MEXC K 線" />
-      : access.status === 'signed-out' ? <PageState kind="empty" title={MARKET_LOGIN_MESSAGE}><StorageNotice variant="prompt" /></PageState>
-      : <MarketCandles key={`${epoch}:${market}:${pair}`} market={market} pair={pair} quote={parts.quote} marketLabel={marketLabel} />}
-  </section>;
+  const frame = { pair, marketLabel, onBack };
+  return <section className="mexc-market-chart" aria-label={`${pair} MEXC ${marketLabel}行情`}><ChartViewport>
+    {parts && access.status !== 'pending' && access.status !== 'signed-out'
+      ? <MarketCandles key={`${epoch}:${market}:${pair}`} market={market} quote={parts.quote} {...frame} />
+      : <MexcChartWorkspace {...frame}>{!parts ? <PageState kind="empty" title="無法辨識 MEXC 交易對" />
+        : access.status === 'pending' ? <PageState kind="loading" title="載入 MEXC K 線" />
+        : <PageState kind="empty" title={MARKET_LOGIN_MESSAGE}><StorageNotice variant="prompt" /></PageState>}
+      </MexcChartWorkspace>}
+  </ChartViewport></section>;
 }

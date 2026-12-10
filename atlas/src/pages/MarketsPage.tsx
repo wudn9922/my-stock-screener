@@ -79,7 +79,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
               );
             })
           ) : (
-            <span className="muted-text">未設定均線（顯示預設 MA20）</span>
+            <span className="muted-text">未設定均線（顯示預設 EMA20）</span>
           )}
         </span>
         <span className="index-score">
