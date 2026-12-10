@@ -1,0 +1,41 @@
+.screener-display-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.screener-display-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.screener-display-options select {
+  min-height: 44px;
+}
+.screener-page .row-mas.screener-display-metrics {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px 12px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.screener-display-metrics > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.screener-display-metrics b {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 767px) {
+  .screener-page .row-mas.screener-display-metrics {
+    flex-direction: column;
+    font-size: 11px;
+  }
+}
