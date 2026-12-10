@@ -1,13 +1,12 @@
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import io
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json, WORKFLOWS
 from market_holds import archive_blocks
 
@@ -69,6 +68,20 @@ class DataStatusTests(unittest.TestCase):
                 row = workflow_status("a/b", "", request, now("2026-12-04T10:00:00Z"))[0]
                 self.assertEqual(row["cadence"]["lastSuccessAt"], "2026-12-04T10:00:00+00:00")
                 self.assertEqual(row["cadence"]["status"], "ok")
+
+    def test_universe_counts_describe_exclusions_not_lagging_published_rows(self):
+        at = now("2026-12-04T18:00:00Z")
+        for market in ("TW", "US"):
+            with self.subTest(market=market):
+                source = next(s for s in SOURCES if s.id == f"universe-{market.lower()}")
+                counts = {"stale": 2, "missing": 1}
+                # Older dates on included stocks are not part of either exclusion count.
+                doc = {"generatedAt": at.isoformat(), "markets": {market: {
+                    "asOf": "2026-12-04", "counts": counts, "rows": [{"date": "2026-12-03"}]}}}
+                row = evaluate(source, doc, at)
+                self.assertEqual(row["counts"], counts)
+                self.assertIn("未列入選股名單：近 5 個交易日無日 K 2 檔、歷史日 K 不完整 1 檔", row["reason"])
+                self.assertIn("不含已列入、但資料日較早", row["reason"])
 
     def test_extended_quotes_reports_coverage_not_trade_time(self):
         source = next(s for s in SOURCES if s.id == "extended-quotes")

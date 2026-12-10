@@ -135,11 +135,11 @@ describe('stored timeframe parameters', () => {
 const storage = { saveSymbol: async () => {}, saveApp: async () => {} } as unknown as IndexedDBStore;
 
 describe('default MA20 is display-only', () => {
-  it('shows SMA 20 on any empty chart, never stores it and stays off after an explicit empty choice', () => {
+  it('shows EMA 20 on any empty chart, never stores it and stays off after an explicit empty choice', () => {
     const store = new AppStore(storage);
     expect(showsDefaultMovingAverage(store.symbol('^TWII'), '5m')).toBe(true);
     const drawn = chartEngineIndicators(store.symbol('AAPL'), '1W');
-    expect(drawn).toEqual([expect.objectContaining({ id: DEFAULT_MA_ID, period: 20, scope: { timeframe: '1W' } })]);
+    expect(drawn).toEqual([expect.objectContaining({ id: DEFAULT_MA_ID, type: 'EMA', period: 20, scope: { timeframe: '1W' } })]);
     expect(store.symbol('AAPL').indicators).toEqual([]);
     store.addIndicator(sma('ema', 50, '1D', { type: 'EMA' }));
     expect(showsDefaultMovingAverage(store.symbol('AAPL'), '1D')).toBe(false);
@@ -172,6 +172,59 @@ describe('stock MA parameter sync controller', () => {
     store = new AppStore(storage);
   });
   afterEach(() => vi.useRealTimers());
+
+  it('keeps the daily reset when editing weekly periods, and ends it on a new daily SMA', () => {
+    const reset = stockMaParameters(row('AAPL', [], { timeframe_mas: { resetDaily: true } }));
+    const weekly = withTimeframePeriods(reset, '1W', [10]);
+    expect(timeframeMasPayload(weekly)).toEqual({ '1W': [10], resetDaily: true });
+    expect(timeframeMasPayload(withTimeframePeriods(weekly, '1D', [35]))).toEqual({ '1W': [10] });
+  });
+
+  it('leaves the saved MA and chart intact if a guarded reset is refused', async () => {
+    backend.stocks = [row('AAPL', [25])];
+    sync('AAPL');
+    backend.fail = true;
+    await expect(stockMaSync.resetStock('AAPL')).rejects.toThrow('測試連線失敗');
+    expect(periodsOf(store.symbol('AAPL').indicators, '1D')).toEqual([25]);
+    expect(backend.stocks[0]).toMatchObject({ ma1: 25 });
+  });
+
+  it('persists a reset for a saved EMA even when the stock has no parameter row', async () => {
+    const symbol = 'EMAONLY';
+    sync(symbol);
+    store.addIndicator({ ...sma('saved-ema', 50, '1D', { type: 'EMA' }), symbol });
+    expect(backend.stocks).toEqual([]);
+    backend.fail = true;
+    await expect(stockMaSync.resetStock(symbol)).rejects.toThrow('測試連線失敗');
+    expect(store.symbol(symbol).indicators.map(i => i.id)).toEqual(['saved-ema']);
+    backend.fail = false;
+    await stockMaSync.resetStock(symbol);
+    expect(backend.stocks).toEqual([expect.objectContaining({
+      ticker: symbol, group_id: 'ungrouped', ma1: 0, ma2: 0, ma3: 0, ma4: 0,
+      timeframe_mas: { resetDaily: true },
+    })]);
+    expect(store.symbol(symbol).indicators).toEqual([]);
+    expect(showsDefaultMovingAverage(store.symbol(symbol), '1D')).toBe(true);
+  });
+
+  it('resets just one stock, keeps membership and volume, and never saves the display EMA', async () => {
+    backend.stocks = [row('AAPL', [25], { group_id: 'us_g1', timeframe_mas: { '1W': [60], '1M': [10] } }),
+      row('MSFT', [50], { id: 2 })];
+    sync('AAPL');
+    store.addIndicator(sma('local-ema', 13, '1D', { type: 'EMA' }));
+    store.addIndicator(sma('volume', 1, '1D', { type: 'Volume' }));
+    await stockMaSync.resetStock('AAPL');
+    sync('AAPL');
+    expect(backend.stocks.find(s => s.ticker === 'AAPL')).toMatchObject({
+      group_id: 'us_g1', ma1: 0, ma2: 0, ma3: 0, ma4: 0, timeframe_mas: { resetDaily: true },
+    });
+    expect(backend.stocks.find(s => s.ticker === 'MSFT')).toMatchObject({ ma1: 50 });
+    expect(store.symbol('AAPL').indicators.map(i => i.id)).toEqual(['volume']);
+    expect(chartEngineIndicators(store.symbol('AAPL'), '1D').find(i => i.id === DEFAULT_MA_ID)).toMatchObject({
+      type: 'EMA', period: 20,
+    });
+    expect(backend.calls.filter(([action]) => action === 'stocks.save')).toHaveLength(1);
+  });
 
   it('adds, deletes and changes daily SMAs into ma1–ma4 after a debounce; intraday and EMAs stay independent', async () => {
     sync('S1');

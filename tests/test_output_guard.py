@@ -3,16 +3,13 @@ import json
 import os
 from pathlib import Path
 import runpy
-import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "atlas/scripts"))
-sys.path.insert(0, str(ROOT))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 from scripts.output_guard import OutputRejected, finite, retain_count, retain_keys, unique_keys
 import build_valuation_us as valuation

@@ -546,6 +546,7 @@ export function FilterSheet(props: FilterSheetProps) {
     if (range !== undefined) update({ pe: range });
   };
   const perInvalid = peRiverRangeOf(perLower, perUpper) === undefined;
+  const invalidDraft = volumeInvalid || amountInvalid || peInvalid || perInvalid;
   const setPerRange = (range: FilterRange | null) => {
     setPerLower(String(range?.min ?? ''));
     setPerUpper(String(range?.max ?? ''));
@@ -752,7 +753,7 @@ export function FilterSheet(props: FilterSheetProps) {
           ] as const).map(([key, label, Icon, selected]) => <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)}><Icon size={16} />{label}{selected > 0 && <span>{selected}</span>}</button>)}
         </nav>
         {draftChips.length > 0 && <div className="fs-selection" aria-label="草稿條件">
-          <span>已選 {draftChips.length} 項<span className="fs-and">全部滿足</span></span>
+          <span>{invalidDraft ? '上一次有效條件：' : '已選 '}{draftChips.length} 項<span className="fs-and">全部滿足</span></span>
           <div>{draftChips.map((chip) => <button key={chip.id} type="button" title={chip.unavailable ?? chip.detail} aria-description={chip.unavailable ? undefined : chip.detail} aria-label={`移除${chip.label}`} onClick={() => {
             const next = removeFilter(draft, chip.id);
             setDraft(next);
@@ -1164,10 +1165,10 @@ export function FilterSheet(props: FilterSheetProps) {
           <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); setPerLower(''); setPerUpper(''); }}>
             重設
           </button>
-          <button type="button" className="primary-button fs-apply" disabled={volumeInvalid || amountInvalid || peInvalid || perInvalid || valuationDraftStatus !== null} onClick={() => {
-            if (!valuationDraftStatus) props.onApply(draft);
+          <button type="button" className="primary-button fs-apply" disabled={invalidDraft || valuationDraftStatus !== null} onClick={() => {
+            if (!invalidDraft && !valuationDraftStatus) props.onApply(draft);
           }}>
-            {valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
+            {invalidDraft ? '套用（請修正條件）' : valuationDraftStatus ? `套用（${valuationDraftStatus}）` : (wantsGrowth && (growth === undefined || growthLoading)) || count === null ? '套用' : `套用（${count.toLocaleString('en-US')} 檔）`}
           </button>
         </footer>
       </div>

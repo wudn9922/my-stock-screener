@@ -34,7 +34,7 @@ from breakout_outcomes import GATE_ATR_PERIOD, OBSERVATION_DAYS, evaluate_attemp
 from swing_breakouts import wilder_atr
 from swing_cohort import included, swing_attempts
 from build_breadth import write_json_atomic
-from dow_states import DOW_SWING_PIVOT_BARS, DOW_TREND_PIVOT_BARS, DOW_TREND_NEW_HIGH_BARS, compute_dow_states
+from stock_screener.market.dow_states import DOW_SWING_PIVOT_BARS, DOW_TREND_PIVOT_BARS, DOW_TREND_NEW_HIGH_BARS, compute_dow_states
 import margin_temperature
 from output_guard import OutputRejected, require, retain_count, unique_keys
 

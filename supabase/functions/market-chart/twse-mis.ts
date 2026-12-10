@@ -333,13 +333,15 @@ export class TwseMisClient {
   }
 
   async getWarrantQuotes(symbols: readonly string[]) {
-    const entries = await this.queued(
-      new Map<string, WarrantBook>(),
-      async () => {
-        const missing = symbols.filter((symbol) => {
-          const entry = this.warrantCache.get(symbol);
-          return !entry || this.now() - entry.at >= MIS_CACHE_MS;
-        });
+    const needsFetch = (symbol: string) => {
+      const entry = this.warrantCache.get(symbol);
+      return !entry || this.now() - entry.at >= MIS_CACHE_MS;
+    };
+    // Cache hits are local reads; do not strand them behind another user's
+    // in-flight request. Misses still use the shared rate-limited MIS queue.
+    if (symbols.some(needsFetch)) {
+      await this.queued(undefined, async () => {
+        const missing = symbols.filter(needsFetch);
         if (missing.length) {
           const rows = await this.requestRows(missing);
           const byChannel = new Map<string, unknown>();
@@ -372,29 +374,24 @@ export class TwseMisClient {
           this.warrantCache
             .delete(this.warrantCache.keys().next().value!);
         }
-        return new Map(symbols.map((symbol) => {
-          const entry = this.warrantCache.get(symbol);
-          return [
-            symbol,
-            !entry || entry.failed
-              ? emptyBook("source_unavailable")
-              : warrantBook(entry.raw, this.now()),
-          ];
-        }));
-      },
-    );
+      });
+    }
     const now = this.now();
     return {
       asOf: Math.floor(now / 1000),
       source: "twse-mis" as const,
       session: inMisSession(now) ? "regular" as const : "closed" as const,
       results: Object.fromEntries(
-        symbols.map(
-          (symbol) => [
+        symbols.map((symbol) => {
+          const entry = this.warrantCache.get(symbol);
+          const fresh = entry && !entry.failed && now - entry.at < MIS_CACHE_MS;
+          return [
             symbol,
-            entries.get(symbol) ?? emptyBook("source_unavailable"),
-          ],
-        ),
+            fresh
+              ? warrantBook(entry.raw, now)
+              : emptyBook("source_unavailable"),
+          ];
+        }),
       ),
     };
   }

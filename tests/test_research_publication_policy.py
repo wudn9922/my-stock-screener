@@ -68,6 +68,17 @@ class ResearchRecollectionTests(unittest.TestCase):
             for mode, steps in (("1", ["overlay", "publish"]), ("0", ["overlay"])):
                 self.assertEqual(publish(base, "true", mode), (0, "", steps))
                 self.assertNotEqual(publish("bad-sha", "true", mode)[0], 0)
+            (repo / "requirements.research-collect.txt").write_text("-c requirements.research-constraints.txt\npandas\n")
+            git("add", "."); git("commit", "-qm", "selector changed"); git("push", "-q", "origin", "HEAD:main")
+            self.assertEqual(publish(base, "true", "1"), (0, "recollect=true\n", []))
+            before_constraint_change = git("rev-parse", "HEAD")
+            (repo / "requirements.research-constraints.txt").write_text("pandas>=2,<4\n")
+            git("add", "."); git("commit", "-qm", "bounds changed"); git("push", "-q", "origin", "HEAD:main")
+            self.assertEqual(publish(before_constraint_change, "true", "1"), (0, "recollect=true\n", []))
+            research_source = git("rev-parse", "HEAD")
+            (repo / "requirements.txt").write_text("flask>=3,<4\n")
+            git("add", "."); git("commit", "-qm", "unrelated root bound"); git("push", "-q", "origin", "HEAD:main")
+            self.assertEqual(publish(research_source, "true", "1"), (0, "", ["overlay", "publish"]))
             (repo / "scripts/build_research.py").touch()
             git("add", "."); git("commit", "-qm", "implementation"); git("push", "-q", "origin", "HEAD:main")
             latest = git("rev-parse", "HEAD")
@@ -122,6 +133,20 @@ class ResearchRecollectionTests(unittest.TestCase):
                                              ["scripts/research_publish.py", "stage", module, "--dest", directory]])
                     self.assertEqual([call.args[0][1:] for call in run.call_args_list], expected)
                     self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / "output"
+            out.write_text("")
+            subprocess.run(["bash", "-eu", "-c", jobs["plan"]["steps"][0]["run"]], check=True,
+                           env=dict(os.environ, GITHUB_OUTPUT=str(out), SCHEDULE="23 5 * * 0,1"))
+            values = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            self.assertEqual(values["taiwan"], "false")
+            self.assertEqual(json.loads(values["modules"]), ["btc"])
+            with patch("scripts.research_refresh_module.subprocess.run") as run:
+                recollect_public(["btc"], "all", "95", directory)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[0][1:], ["scripts/research_btc_weekend.py", "--dest", directory])
+                with self.assertRaises(ValueError):
+                    recollect_public(["btc", "sec"], "all", "95", directory)
         with patch("scripts.research_refresh_module.subprocess.run", side_effect=subprocess.CalledProcessError(1, "collect")) as run:
             with self.assertRaises(subprocess.CalledProcessError):
                 recollect_public(["volume", "world"], "US", "17", "/unused")

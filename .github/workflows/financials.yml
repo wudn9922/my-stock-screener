@@ -13,6 +13,12 @@ on:
     workflows: ["Daily Stock Screener"]
     types: [completed]
   workflow_dispatch:
+    inputs:
+      q4_fill:
+        description: "Optional reviewed 8-K fill: SYMBOL stored-end exhibit-end accession (one missing diluted EPS only)"
+        type: string
+        required: false
+        default: ""
 
 env:
   GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
@@ -65,18 +71,27 @@ jobs:
         working-directory: atlas
         run: python -u scripts/build_financials.py
 
+      - name: Fill one reviewed missing fourth-quarter EPS from SEC
+        id: q4_fill
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.q4_fill != ''
+        env:
+          Q4_TARGET: ${{ inputs.q4_fill }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u atlas/scripts/fill_financial_q4.py --target "$Q4_TARGET"
+
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
+        id: growth
         if: always()
         working-directory: atlas
         run: python -u scripts/build_growth.py
 
       - name: Publish owned outputs to generated and durable records to main
-        if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
+        if: (always()) && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish financials
 
       - name: Commit and Push changes
-        if: (always()) && vars.GENERATED_BRANCH_MODE != '1'
+        if: (always()) && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE != '1'
         run: |
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"

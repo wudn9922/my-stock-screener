@@ -1,3 +1,6 @@
+import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
+import { settleLayout } from './layout';
+import { searchSymbol } from '../e2e/site-helpers';
 import { readFileSync } from "node:fs";
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
@@ -37,7 +40,8 @@ test("relative strength compares shared dates, switches benchmark/period and pre
 }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
-  await page.goto("./?page=chart&symbol=2330.TW&tf=1D");
+  await page.goto("./?page=markets&market=tw");
+  await searchSymbol(page, "2330.TW");
   await expect(page.getByTestId("ohlc-header")).toContainText("O ");
   await page.getByTestId("chart").evaluate((node) => {
     (window as unknown as { originalChart: Element }).originalChart = node;
@@ -59,6 +63,11 @@ test("relative strength compares shared dates, switches benchmark/period and pre
   );
   await panel.getByLabel("相對強弱期間").selectOption("21");
   await expect(panel).toContainText("21 個共同交易日");
+  const shared = page.url();
+  const url = new URL(shared);
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    page: "chart", symbol: "2330.TW", tf: "1D", view: "research", benchmark: "^TWOII", sessions: "21",
+  });
   expect(
     await page.evaluate(
       () => document.scrollingElement!.scrollWidth - innerWidth,
@@ -74,6 +83,59 @@ test("relative strength compares shared dates, switches benchmark/period and pre
           node,
       ),
   ).toBe(true);
+  const researchRestored = async () => {
+    await expect(page.getByTestId("stock-tab-research")).toHaveAttribute("aria-current", "page");
+    await expect(panel.getByLabel("比較基準", { exact: true })).toHaveValue("^TWOII");
+    await expect(panel.getByLabel("相對強弱期間")).toHaveValue("21");
+    await expect(panel.getByTestId("relative-strength-result")).toContainText("^TWOII");
+    await expect(panel).toContainText("21 個共同交易日");
+  };
+  await page.getByTestId("stock-tab-research").click();
+  await researchRestored();
+  await page.goBack();
+  await expect(page).toHaveURL(/page=markets&market=tw/);
+  await expect(page.getByRole("tablist", { name: "市場", exact: true })).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(shared);
+  await researchRestored();
+  await page.goto(shared);
+  await researchRestored();
+  await page.reload();
+  await researchRestored();
+  // A shared URL has no preceding dropdown change. Hiding it must not reset/fetch the default benchmark.
+  await page.getByTestId("stock-tab-chart").click();
+  const hiddenPanel = page.locator('section[aria-label="個股與大盤強弱比較"]');
+  await expect(hiddenPanel).toBeHidden();
+  await expect(hiddenPanel.locator('select[aria-label="比較基準"]')).toHaveValue("^TWOII");
+  await expect(hiddenPanel.locator('select[aria-label="相對強弱期間"]')).toHaveValue("21");
+});
+
+test("a half-drawn trend line survives a research round trip on the same stock", async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  await page.goto("./?page=chart&symbol=2330.TW&tf=1D");
+  await expect(page.getByTestId("ohlc-header")).toContainText("O ");
+  await chooseDrawingTool(page, "趨勢線");
+  const anchor = async (x: number, y: number) => {
+    const chart = page.getByTestId("chart");
+    await chart.scrollIntoViewIfNeeded();
+    await settleLayout(page);
+    const box = (await chart.boundingBox())!;
+    const px = box.x + box.width * x, py = box.y + box.height * y;
+    await page.mouse.move(px, py);
+    await page.mouse.down();
+    await page.mouse.move(px + 8, py + 5, { steps: 6 });
+    await page.mouse.up();
+  };
+  const selection = page.getByRole("toolbar", { name: "所選畫線操作" });
+  await anchor(.32, .42);
+  await expect(selection).toBeHidden();
+  await page.getByTestId("stock-tab-research").click();
+  await expect(page.getByTestId("stock-tab-research")).toHaveAttribute("aria-current", "page");
+  await page.getByTestId("stock-tab-chart").click();
+  await anchor(.66, .60);
+  // If the first anchor was cancelled on tab change this gesture would only start a new line.
+  await expect(selection).toBeVisible();
 });
 
 test("historical screener uses the same condition for entries, retained and exits", async ({
@@ -281,12 +343,18 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
     mature, pending: 30 - mature, mean: mature ? 2 : null, median: mature ? 1 : null,
     winRate, benchmarkMean: mature ? 0.5 : null, insufficient: mature < 20,
   });
+  const pending = (count: number, symbols: string[]) => ({ count, symbols, reasons: count ? { archiveAdjustmentBlocked: symbols.length } : {} });
   const window = { samples: 30, horizons: { '1': h(25, 60), '5': h(10, 99), '20': h(0, null) }, mfe: null, mae: null };
   await page.route("**/report/signal-outcomes.json", route => route.fulfill({ json: {
     version: 1, generatedAt: "2026-11-27T12:00:00Z", minSample: 20,
     markets: { TW: { observedThrough: "2026-11-27", asOf: "2026-11-27", benchmark: "^TWII",
       signals: { "ambush-v2": { startDate: "2026-11-27", lastSignalDate: "2026-11-27", capturedSessions: 1,
-        windows: { '1': window, '3': window, '6': window } },
+        pendingVerification: pending(5, ["1101.TW", "2330.TW"]),
+        windows: { '1': { ...window, pendingVerification: pending(0, []) },
+          '3': { ...window, pendingVerification: pending(2, ["2330.TW"]) },
+          '6': { ...window, pendingVerification: pending(5, ["1101.TW", "2330.TW"]) } } },
+        "daily-scan-v1": { startDate: "2026-08-01", lastSignalDate: "2026-11-25", capturedSessions: 12,
+          pendingVerification: pending(6, ["2317.TW"]), windows: { '1': window, '3': window, '6': window } },
         "ambush-v1": { startDate: "2026-11-16", lastSignalDate: "2026-11-26", capturedSessions: 9,
         windows: { '1': window, '3': window, '6': window } } } } }
   } }));
@@ -295,6 +363,10 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   const card = page.locator(".signal-outcomes");
   const legacy = card.getByRole('region', { name: '全市場潛伏 v1（歷史條件）' });
   const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
+  const oldScan = card.getByRole('region', { name: '每日公開掃描清單' });
+  await expect(active.getByRole("note", { name: "近 1 月待查證訊號" })).toHaveText("近 1 月沒有待查證訊號。");
+  await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號（舊版資料）" })).toContainText("舊版資料未分列近 1 月；近 6 月有 6 筆");
+  await expect(legacy.getByRole("note")).toHaveCount(0);
   await expect(legacy).toContainText("自 2026-11-16 開始累積");
   await expect(active).toContainText("自 2026-11-27 開始累積");
   await expect(active.getByLabel("T+1", { exact: true })).toContainText("60.00%");
@@ -303,6 +375,11 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await expect(active.getByLabel("T+20", { exact: true })).toContainText("尚未成熟 30");
   await card.getByRole("button", { name: "近 3 月" }).click();
   await expect(card.getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
+  await expect(active.getByRole("note", { name: "近 3 月待查證訊號" })).toContainText("2 筆訊號因除息／資料待查證，暫不計入（2330.TW）");
+  await expect(oldScan.getByRole("note")).toContainText("舊版資料未分列近 3 月");
+  await card.getByRole("button", { name: "近 6 月" }).click();
+  await expect(active.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("5 筆訊號因除息／資料待查證，暫不計入（1101.TW、2330.TW）");
+  await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("近 6 月有 6 筆");
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   if (testInfo.project.name === "iphone-webkit") {
     expect(page.viewportSize()?.width).toBe(390);

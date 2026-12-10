@@ -1,5 +1,6 @@
 import math
 import os
+from collections import Counter
 
 import pandas as pd
 
@@ -52,6 +53,30 @@ def _scan_analysis_frames(tickers):
         REPORT_NON_TRADING_DATES[market] = excluded
         frames.update(projected)
     return frames
+
+
+def scan_candidate_dates(tickers, analysis_frames, *, latent_rules=False):
+    """Count distinct candidates BEFORE filtering, by last evaluable bar's session.
+
+    Frames come from _scan_analysis_frames: sorted, cleaned prices with market
+    closures removed. Keep dates until the report's independent index anchor is
+    known; a stale local CSV must never count as a freshly evaluated candidate.
+    """
+    from report_metrics import SLOPE_BARS
+    from scripts.market_sessions import UNKNOWN_VOLUME_DATES
+
+    candidates = set(tickers)
+    dates = Counter()
+    min_rows = 20 + (SLOPE_BARS if latent_rules else 0)
+    for symbol in candidates:
+        frame = analysis_frames.get(symbol)
+        if frame is None or len(frame) < min_rows:
+            continue
+        day = frame.index[-1].strftime("%Y-%m-%d")
+        if latent_rules and day in frame.attrs.get(UNKNOWN_VOLUME_DATES, ()):
+            continue  # Taiwan's volume filter cannot evaluate an unknown volume.
+        dates[day] += 1
+    return len(candidates), dates
 
 
 def scan_market(tickers, report_min_volume=0, **report_options):

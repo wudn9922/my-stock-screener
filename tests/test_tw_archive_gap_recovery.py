@@ -301,7 +301,9 @@ class VerifiedNoBarTest(unittest.TestCase):
         path = self.cache / (key + '.json')
         path.write_bytes(raw)
         meta = path.with_suffix('.source.json')
-        metadata = json.dumps({'sha256': sha256(raw).hexdigest(), 'url': official.urls(DAY)['twse']}).encode()
+        stamp = '2025-08-02T00:01:00+00:00'
+        metadata = json.dumps({'sha256': sha256(raw).hexdigest(), 'url': official.urls(DAY)['twse'],
+                               'fetchedAt': stamp}).encode()
         meta.write_bytes(metadata)
         good = self.client.get('twse', DAY)
         for bad in (dict(stat=official.NO_DATA), dict(stat='OK', date='20250801', tables=[None]),
@@ -311,6 +313,7 @@ class VerifiedNoBarTest(unittest.TestCase):
                 self.assertNotIn(key, self.client.fresh)
                 self.assertEqual(self.client.records[key]['sha256'], sha256(raw).hexdigest())
                 self.assertEqual(self.client.get('twse', DAY), good)
+                self.assertEqual(self.client.collection_times[key], stamp)
                 self.assertEqual((path.read_bytes(), meta.read_bytes()), (raw, metadata))
 
     def test_one_failed_market_day_keeps_peer_market_and_other_dates_repairable(self):
