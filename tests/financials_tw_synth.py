@@ -39,8 +39,10 @@ CF_ROWS = (
 )
 FLOWS = ("rev", "cost", "gross", "oi", "pretax", "tax", "nonop", "ni", "ocf", "capex", "div")
 
+DEFAULT_YEARS = range(2015, 2026)
 
-def truth(seed, years=range(2015, 2026), extra=((2026, 1), (2026, 2)), finance=False):
+
+def truth(seed, years=DEFAULT_YEARS, extra=((2026, 1), (2026, 2)), finance=False):
     """Quarterly singles {(year, quarter): dict}: growing, seasonal, profitable, positive operating cash flow."""
     rng = random.Random(seed)
     level, margin = rng.uniform(1e6, 5e7), rng.uniform(0.08, 0.25)
@@ -132,7 +134,7 @@ def row(day, code, type_name, value, origin):
     return {"date": day, "stock_id": code, "type": type_name, "value": value, "origin_name": origin}
 
 
-def statements(code, mode, seed=None, finance=False, years=range(2015, 2026)):
+def statements(code, mode, seed=None, finance=False, years=DEFAULT_YEARS):
     """One stock's three datasets in the given style → {"pl": rows, "bs": rows, "cf": rows}."""
     quarters = truth(int(code) if seed is None else seed, years=years, finance=finance)
     return rows_of(code, publish(quarters, mode)), quarters

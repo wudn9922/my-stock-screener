@@ -500,6 +500,45 @@ test('[chart-resume] browser Back leaves fullscreen and Forward restores the inl
   await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
 });
 
+test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change beside the indicators', async ({ page }, info) => {
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({ width: 1363, height: 933 });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '2454.TW' &&
+    url.searchParams.get('interval') === '5m', route => {
+    const packet = yahooChart('2454.TW', '5m');
+    const data = packet.chart.result[0]!;
+    const start = Date.parse('2026-12-07T09:00:00+08:00') / 1000;
+    data.timestamp = [start, start + 300];
+    data.meta.regularMarketTime = start + 300;
+    data.meta.regularMarketPrice = 1245;
+    data.indicators.quote = [{ open: [1200, 1230], high: [1230, 1250], low: [1190, 1220], close: [1230, 1245], volume: [40000, 50000] }];
+    return route.fulfill({ json: packet });
+  });
+  await page.goto('./?page=chart&symbol=2454.TW&tf=5m');
+  const legend = page.getByRole('group', { name: '2454.TW 圖例' });
+  const readout = legend.getByTestId('ohlc-header');
+  await expect(readout).toContainText('+15.00 (1.22%)');
+  await expect(legend.locator('.indicator-chips')).toBeVisible();
+  await settleLayout(page);
+  // DOM text alone passes even when the signed change is behind an ellipsis.
+  const clipped = await readout.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const bounds = el.getBoundingClientRect();
+    const overlay = el.parentElement!.getBoundingClientRect();
+    return [...range.getClientRects()].some(r => r.left < bounds.left - 1 || r.right > bounds.right + 1 ||
+      r.top < overlay.top - 1 || r.bottom > overlay.bottom + 1);
+  });
+  expect(clipped).toBe(false);
+  if ((page.viewportSize()?.width ?? Infinity) <= 390) {
+    // The legend must not grow a separate indicator row at the expense of the plot.
+    expect((await legend.boundingBox())!.height).toBeLessThanOrEqual(24);
+    expect((await legend.locator('.indicator-chips').boundingBox())!.width).toBeGreaterThan(0);
+  }
+  if (info.project.name === 'iphone-webkit') await page.screenshot({ path: info.outputPath('stock-five-minute-legend-390.png') });
+});
+
 const setPageHidden = (page: Page, hidden: boolean) => page.evaluate(value => {
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value ? 'hidden' : 'visible' });

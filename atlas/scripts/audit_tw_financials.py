@@ -94,7 +94,8 @@ def official_rows(doc):
     for code, entries in data.items():
         if not isinstance(entries, list) or len(entries) > len(seasons):
             raise ValueError(f"misaligned official entries: {code}")
-        for season, entry in zip(seasons, entries):
+        # An issuer may have fewer entries than the shared seasons axis.
+        for season, entry in zip(seasons, entries, strict=False):
             if not isinstance(season, str) or not re.fullmatch(r"\d{4}Q[1-4]", season):
                 raise ValueError("invalid official season")
             if entry is not None:

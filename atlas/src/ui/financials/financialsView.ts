@@ -361,6 +361,33 @@ export function unitText(unit: MetricUnit, currency: string, scale?: MoneyScale)
   return unit === 'pct' ? '%' : '倍';
 }
 
+/** Units of the exact displayed EPS row, without deriving a ratio or converting prices. */
+export function epsDenominator(history: FinancialHistory, kind: PeriodKind, index: number): 'ADR' | '普通股' | null {
+  const series = history[kind];
+  const field = series.values.epsDiluted[index] != null ? 'epsDiluted' : 'epsBasic';
+  if (series.values[field][index] == null) return null;
+  if (history.market === 'TW') return '普通股';
+  if (history.adrRatio) return 'ADR'; // Published ratios include verified 1:1 ADRs.
+  const source = series.fieldSrc?.[index]?.[field] ?? series.src[index];
+  if (source === 'yahoo' && history.quality.issues.includes('eps-yahoo-only')) return 'ADR';
+  if (source === 'sec' && (history.foreignReporter || history.quality.issues.includes('foreign-filer'))) return '普通股';
+  return null;
+}
+
+export function epsUnitText(history: FinancialHistory, kind: PeriodKind, index: number): string {
+  const unit = unitText('eps', history.currency), denominator = epsDenominator(history, kind, index);
+  return denominator ? `${unit}／${denominator}` : unit;
+}
+
+/** A generic footnote may describe a denominator only when it is true of all available EPS in scope. */
+export function usesOrdinaryEps(history: FinancialHistory, kind: PeriodKind): boolean {
+  const series = history[kind];
+  const rows = series.end.flatMap((_end, index) =>
+    series.values.epsDiluted[index] != null || series.values.epsBasic[index] != null
+      ? [epsDenominator(history, kind, index)] : []);
+  return rows.length > 0 && rows.every(denominator => denominator === '普通股');
+}
+
 /** Values of one chart / table row converted to display units. */
 export function displayValues(values: readonly (number | null)[], unit: MetricUnit, scale: MoneyScale): (number | null)[] {
   return values.map((value) => (value === null ? null : unit === 'money' ? value / scale.divisor : value));
