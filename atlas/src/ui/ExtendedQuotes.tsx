@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import {
+  inlineExtended,
   loadExtendedSnapshot,
+  onExtendedRefresh,
   selectExtendedQuote,
   type SelectedExtendedPrice,
   type ExtendedSnapshot,
+  type LiveExtendedPrices,
 } from "../market-data/extendedQuotes";
 import type { Quote } from "../market-data/MarketDataProvider";
 import { formatPercent, formatPrice } from "./format";
@@ -30,8 +33,10 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
     window.addEventListener('focus', resume);
     window.addEventListener('pageshow', resume);
     document.addEventListener('visibilitychange', resume);
+    const stopForced = onExtendedRefresh(symbol, () => refresh(true));
     return () => {
       version++;
+      stopForced();
       window.removeEventListener('focus', resume);
       window.removeEventListener('pageshow', resume);
       document.removeEventListener('visibilitychange', resume);
@@ -48,11 +53,11 @@ export function extendedLineText(value: SelectedExtendedPrice, compact = false, 
 }
 
 /** Visible price, not a popup trigger. No valid trade means no placeholder or reserved height. */
-export function ExtendedQuoteLine({ symbol, quote, active = true, compact = false, expanded = false, onToggle }: {
-  symbol: string; quote: Quote | null | undefined; active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void;
+export function ExtendedQuoteLine({ symbol, quote, live, active = true, compact = false, expanded = false, onToggle }: {
+  symbol: string; quote: Quote | null | undefined; live?: LiveExtendedPrices | null; active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void;
 }) {
   const state = useSnapshot(symbol, active);
-  const value = selectExtendedQuote(symbol, quote, state?.data);
+  const value = selectExtendedQuote(symbol, quote, state?.data, undefined, live);
   if (!value) return null;
   const text = extendedLineText(value, compact);
   if (compact) return <span className="wb-extended" data-testid="board-extended-quote" title={`${text} · ${value.source}`}>{value.mode === 'pre' ? '盤前' : '盤後'} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>;
@@ -61,10 +66,12 @@ export function ExtendedQuoteLine({ symbol, quote, active = true, compact = fals
 export function ExtendedQuotes({
   symbol,
   quote,
+  live,
   active,
 }: {
   symbol: string;
   quote: Quote | null;
+  live?: LiveExtendedPrices | null;
   active: boolean;
 }) {
   const [attempt, setAttempt] = useState(0);
@@ -81,8 +88,7 @@ export function ExtendedQuotes({
   return (
     <div className="extended-quotes" aria-label="美股盤前盤後價">
       {(["pre", "post"] as const).map((mode) => {
-        const inline =
-          quote?.symbol === symbol ? quote.extended?.[mode] : undefined;
+        const inline = inlineExtended(symbol, mode, quote, live);
         const snapshot = current?.data?.[mode];
         const recorded =
           snapshot?.price && snapshot.asOf
@@ -132,7 +138,7 @@ export function ExtendedQuotes({
       })}
       {current?.error && current.data && <p role="status">{current.error}；保留上次取得的快照與成交時間。</p>}
       <p>
-        延長時段與正常交易報價分開；公開快照按排程更新，非即時行情。未成交／尚未收錄不使用收盤價代替。
+        延長時段與正常交易報價分開；盤前盤後時段開著圖表時每分鐘更新 Yahoo 延遲行情，公開快照按排程更新，皆非即時行情。未成交／尚未收錄不使用收盤價代替。
       </p>
       <button
         type="button"

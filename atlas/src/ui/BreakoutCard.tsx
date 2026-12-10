@@ -5,6 +5,7 @@ import {
   type BreakoutMarket, type BreakoutMarketKey, type BreakoutMonthlyPoint,
   type BreakoutParams, type BreakoutStats, type BreakoutWindow, type BreakoutsLoadResult, type BreakoutsHistoryResult, type OutcomeKey,
 } from '../report/breakouts';
+import { RegimeSummary } from './BreakoutRegimeSummary';
 import { formatDateTime } from './format';
 import { BreakoutHistoryPlot } from './BreakoutHistoryPlot';
 import './breakouts.css';
@@ -33,8 +34,8 @@ function OutcomeSelector({ selected, onSelect }: { selected: OutcomeKey; onSelec
   </div>;
 }
 
-function StrategyRow({ method, stats, rule, params, index, points, months, asOf }: {
-  method: typeof METHODS[number]; stats: BreakoutStats | undefined; rule: OutcomeKey; params: BreakoutParams; index: number; points: BreakoutMonthlyPoint[]; months: number; asOf: string | null;
+function StrategyRow({ method, stats, rule, params, index, points, months, asOf, currentRegime }: {
+  method: typeof METHODS[number]; stats: BreakoutStats | undefined; rule: OutcomeKey; params: BreakoutParams; currentRegime: BreakoutMarket['currentRegime']; index: number; points: BreakoutMonthlyPoint[]; months: number; asOf: string | null;
 }) {
   const swing = method.key === 'swingHigh' && !!params.swingCountingModel;
   const comparison = swing && stats?.swingCounting?.countingModel !== params.swingCountingModel ? undefined : stats?.comparison;
@@ -52,6 +53,8 @@ function StrategyRow({ method, stats, rule, params, index, points, months, asOf 
       </b>
     </div>
     {swing ? <p className="bo-note">每個高點只算第一次、只算更高的高點</p> : method.key === 'swingHigh' ? <p className="bo-note">舊口徑：含重試、較低高點及收盤失敗，不與新口徑直接比較。</p> : null}
+    {comparison && stats?.byRegime && <RegimeSummary stats={stats.byRegime} current={currentRegime}
+      rule={swing ? 'hold5' : rule} minSample={params.minSample} days={params.observationDays} />}
     <BreakoutHistoryPlot points={points} method={method.key} rule={rule} months={months} countingModel={params.swingCountingModel} />
     {swing && stats?.swingCounting ? <dl className="bo-metrics">
       <div><dt>收盤沒站上比例</dt><dd>{rate(stats.swingCounting.close_fail_share === null ? null : stats.swingCounting.close_fail_share * 100)}</dd></div>
@@ -113,7 +116,7 @@ function Methodology({ data, current, params }: { data: BreakoutMarket; current:
   </ul></details>;
 }
 
-function BreakoutBody({ data, params }: { data: BreakoutMarket; params: BreakoutParams }) {
+function BreakoutBody({ data, params, market }: { data: BreakoutMarket; params: BreakoutParams; market: BreakoutMarketKey }) {
   const [months, setMonths] = useState(5);
   const [selectedRule, setRule] = useState<OutcomeKey>('hold5');
   const current = data.windows['1m'];
@@ -142,8 +145,9 @@ function BreakoutBody({ data, params }: { data: BreakoutMarket; params: Breakout
       <div className="bo-common"><ShieldCheck size={15} aria-hidden="true" /><p><b>{params.swingCountingModel ? '箱型、20EMA 保留原收盤門檻' : '突破日收盤門檻，四組共用'}</b><span>{params.swingCountingModel ? '波段收盤沒站上另列，不進成功率分母' : '關鍵點 ＋ 0.1 ATR(14)；未達即失敗'}</span></p></div>
     </details>
     {!complete ? <p className="bo-pending-note"><Timer size={14} aria-hidden="true" />這段訊號仍在觀察或缺少後續日線，尚無完整比較結果。</p> : null}
+    {market === 'tw' && Object.values(current.strategies).some(stats => stats.byRegime) && <p className="muted-text">台股寬度若需回算，採現行名單，可能有存活者偏差。</p>}
     <ul className="bo-list">{METHODS.map((method, index) => <StrategyRow key={method.key} method={method} index={index}
-      stats={current.strategies[method.key]} rule={selectedRule} params={params} points={points} months={months} asOf={data.asOf} />)}</ul>
+      currentRegime={data.currentRegime} stats={current.strategies[method.key]} rule={selectedRule} params={params} points={points} months={months} asOf={data.asOf} />)}</ul>
     <details className="bo-details"><summary>每月測試數值與涵蓋</summary><div className="bo-table-wrap"><table className="bo-history-table">
       <thead><tr><th>參考資料日</th>{METHODS.map(method => <th key={method.key}>{method.short}</th>)}<th>有效／名單</th></tr></thead>
       <tbody>{points.map(point => <tr key={point.targetDate}><th>{point.asOf ?? point.targetDate}</th>{METHODS.map(method => <td key={method.key}>{point.status !== 'ok' ? '資料不足' : method.key === 'swingHigh' && (point.strategies[method.key]?.swingCounting?.countingModel ?? null) !== params.swingCountingModel ? '舊口徑／不比較' : rate(point.strategies[method.key]?.comparison?.rules[method.key === 'swingHigh' && params.swingCountingModel ? 'hold5' : selectedRule]?.winRate ?? null)}</td>)}<td>{count(point.evaluated)}／{count(point.universeCount)}</td></tr>)}</tbody>
@@ -193,7 +197,7 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
         <details className="bo-inline-help"><summary>參考日與保存說明</summary><p>以選取報表的最新有效資料日為基準，往前每個日曆月重算一次，共6個月；非交易日退到當時最近的有資料交易日。各次只使用該日以前的K線與完整5日觀察。月度歷史依真實日K事後回算，沿用計算時的上市名單。另保留每 {history?.status === 'ok' ? history.data.intervalDays : 20} 個日曆天的原始報表，各保存結果保留原內容。最新一次的實際測試時間與行情資料日分開標示。{data?.monthly?.calculatedAt ? ` 歷史回算時間 ${formatDateTime(data.monthly.calculatedAt)}。` : ''}</p></details>
         {history && !snapshots.length ? <small>{history.status === 'ok' ? '尚無已保存的歷史結果。' : history.message}</small> : null}
       </div>
-      {result === null ? <p className="muted-text" role="status">載入中…</p> : data?.scope === 'full' ? <BreakoutBody key={`${market}:${activeDate}`} data={data} params={params} /> :
+      {result === null ? <p className="muted-text" role="status">載入中…</p> : data?.scope === 'full' ? <BreakoutBody key={`${market}:${activeDate}`} data={data} params={params} market={market} /> :
       data ? <p className="muted-text" role="status">舊口徑：全市場突破條件達成率尚未產生；舊的部分市場樣本不列入。</p> :
         <p className="muted-text" role="status">{result.status === 'ok' ? `${MARKET_NAMES[market]}的突破勝率尚未產生。` : result.message}</p>}
     </div>
