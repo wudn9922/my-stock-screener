@@ -1,5 +1,6 @@
 import { IndexedDBStore, defaultApp } from '../storage/IndexedDBStore';
 import { appSchema, symbolStateSchema, emptySymbol, parseSettings, type SymbolState, type AppSettings } from '../storage/schema';
+import { alertPriceError, validAlertPrice } from '../alerts/alertPrice';
 import { reconcileDrawingAlerts } from '../alerts/AlertEngine';
 import { drawingSchema, alertSchema, type AlertDefinition } from '../storage/schema';
 import type { Drawing } from '../drawing/DrawingModel';
@@ -263,6 +264,7 @@ export class AppStore {
     }));
   }
   addAlert(definition: AlertDefinition) {
+    if (definition.kind === 'level' && !validAlertPrice(definition.level)) throw new Error(alertPriceError);
     const alert = alertSchema.parse(definition);
     if (alert.kind === 'drawing' && !this.symbol(alert.symbol).drawings.some(d => d.id === alert.drawingId && (d.type === 'horizontal' || d.type === 'ray') && drawingInTimeframe(d, alert.timeframe))) throw new Error('Drawing alert reference unavailable for this timeframe');
     this.updateApp({ alerts: [...this.snapshot.app.alerts, alert] });
