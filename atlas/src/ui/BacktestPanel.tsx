@@ -1,7 +1,9 @@
 import { HelpDisclosure } from './HelpDisclosure';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { closedBars, type BarResult, type Timeframe } from '../market-data/MarketDataProvider';
-import { getMarketProfile, type MarketProfile } from '../market-data/MarketProfile';
+import { getMarketProfile, US_SYMBOL_REGEX, type MarketProfile } from '../market-data/MarketProfile';
+import { marketCalendar } from '../market-data/MarketCalendar';
+import { worldAssetFor } from '../market-data/worldAssets';
 import { runBacktest } from '../strategy/BacktestEngine';
 import type {
   MovingAverageType,
@@ -80,6 +82,20 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
     'aria-invalid': invalid.includes(key) || undefined,
     'aria-describedby': invalid.includes(key) ? `${formId}-${key}-error` : undefined,
   });
+  const useUsCalendar = result?.market?.market === 'US' && result.session === 'regular'
+    && result.dataState !== 'simulated' && result.asOf !== undefined
+    && timeframe !== '1M' && US_SYMBOL_REGEX.test(symbol) && !worldAssetFor(symbol);
+  const [calendarPending, setCalendarPending] = useState(false);
+  useEffect(() => {
+    if (!useUsCalendar) {
+      setCalendarPending(false);
+      return;
+    }
+    let active = true;
+    setCalendarPending(true);
+    void marketCalendar.ensure(Date.now()).finally(() => { if (active) setCalendarPending(false); });
+    return () => { active = false; };
+  }, [useUsCalendar, symbol]);
 
   const clearRun = useCallback(() => {
     setOutput(null);
@@ -93,6 +109,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
 
   const run = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (useUsCalendar && calendarPending) return;
     if (!inspect(event.currentTarget)) return;
     setError('');
     setIncludedSessionCloseObservations(0);
@@ -100,7 +117,8 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
       if (!result) throw new Error('請等圖表 K 棒載入後再執行回測。');
       const asOf = result.asOf ?? Date.now() / 1000;
       const profile = market ?? result.market ?? getMarketProfile(symbol);
-      const bars = closedBars({ ...result, market: profile }, timeframe, asOf);
+      const bars = closedBars({ ...result, market: profile }, timeframe, asOf,
+        useUsCalendar ? marketCalendar : undefined);
       setClosedBarCount(bars.length);
       if (!bars.length) throw new Error('此週期沒有已收盤的 K 棒可用。');
       const slow = Number(slowPeriod),
@@ -318,7 +336,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
         {invalid.length > 0 && <div role="alert">
           {invalid.map(key => <p className="research-error" id={`${formId}-${key}-error`} key={key}>{inputHints[key]}</p>)}
         </div>}
-        <button className="primary-button" type="submit" disabled={!result || invalid.length > 0} style={{ minHeight: 44 }}>
+        <button className="primary-button" type="submit" disabled={!result || invalid.length > 0 || (useUsCalendar && calendarPending)} style={{ minHeight: 44 }}>
           執行回測
         </button>
       </form>

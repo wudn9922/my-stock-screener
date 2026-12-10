@@ -1,4 +1,5 @@
 import type { ParameterStock } from './settingsApi';
+import { stockMaParameters } from './stockTimeframeParameters';
 
 export const FIXED_STOCK_GROUP = 'ungrouped';
 
@@ -25,11 +26,13 @@ export function stockParameterRows(stocks: readonly ParameterStock[], ticker: st
     .sort((a, b) => Number(b.group_id === FIXED_STOCK_GROUP) - Number(a.group_id === FIXED_STOCK_GROUP) || a.id - b.id);
 }
 
-export function stockParameterMap(stocks: readonly ParameterStock[]): Record<string, number[]> {
+export function stockParameterMap(stocks: readonly ParameterStock[], { includeReset = false } = {}): Record<string, number[]> {
   const result: Record<string, number[]> = {};
   for (const ticker of new Set(stocks.map(stock => parameterTickerKey(stock.ticker)))) {
     const current = stockParameterRows(stocks, ticker)[0];
-    if (current && parameterMAs(current).length) result[ticker] = parameterMAs(current);
+    if (!current) continue;
+    const periods = parameterMAs(current);
+    if (periods.length || (includeReset && stockMaParameters(current).resetDaily)) result[ticker] = periods;
   }
   return result;
 }

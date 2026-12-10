@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { dailyBars, mockSite } from './mocks';
 import { mockDeviceAccount, accountDatabase, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
 import { openPanel, closePanel } from '../e2e/site-helpers';
@@ -314,3 +314,191 @@ test('WTI backtest explains invalid amounts and fees before a run', async ({ pag
   await run.click();
   await expect(panel.getByRole('heading', { name: '模擬結果' })).toBeVisible();
 });
+
+test('historical P/E is opt-in below price and coexists with OTC foreign flow on a shared chart', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '1240.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = researchFixtureBody('institutions/TWO.json');
+  const storage = index.storage.markets.TWO;
+  const [offset, length] = storage.records[symbol];
+  const record = JSON.parse(shard.subarray(offset, offset + length).toString()) as unknown[];
+  const field = (row: unknown[], name: string) => (storage.shapes[String(row[0])] as string[]).indexOf(name) + 1;
+  const rowsAt = field(record, 'rows');
+  const example = (record[rowsAt] as unknown[][])[1]!;
+  // The stock price fixture ends in October; align published foreign-flow sample dates to it.
+  record[rowsAt] = [null, ...dailyBars(symbol).slice(-15).map(bar => {
+    const row = structuredClone(example);
+    row[field(row, 'date')] = new Date(bar.time * 1000).toISOString().slice(0, 10);
+    return row;
+  })];
+  const body = JSON.stringify(record);
+  storage.records[symbol] = [2, Buffer.byteLength(body), 0];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body,
+  }));
+  await page.route(`**/report/financials/${symbol}.json`, route => route.fulfill({ json: {
+    version: 1, symbol, market: 'TW', currency: 'TWD', split: { adjusted: false, events: [] },
+    annual: { end: ['2022-12-31', '2023-12-31', '2024-12-31', '2025-12-31'], fy: [2022, 2023, 2024, 2025], fq: [null, null, null, null],
+      values: { epsDiluted: [9, 10, 11, 12] } },
+    quarterly: { end: [], fy: [], fq: [], values: {} },
+  } }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const candles = page.getByTestId('ohlc-header');
+  await expect(candles).toContainText('O ');
+  const chart = page.getByTestId('chart');
+  // The final table row is the shared time axis, not a price/indicator pane.
+  const panes = chart.locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+  const valuation = page.getByTestId('pe-history-pane');
+  await expect(panes).toHaveCount(2);
+  await expect(valuation).toHaveCount(0);
+  await openPanel(page, 'indicators');
+  const control = page.getByRole('checkbox', { name: '歷史本益比（副圖）' });
+  const foreign = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
+  await expect(control).not.toBeChecked();
+  await control.check();
+  await closePanel(page);
+  await expect(valuation).toContainText(/週收盤.*\d+\.\d+ 倍/);
+  await expect(panes).toHaveCount(3);
+  await settleLayout(page);
+  const chartBox = (await chart.boundingBox())!;
+  const pricePaneBox = (await panes.first().boundingBox())!;
+  expect(pricePaneBox.height).toBeGreaterThan(chartBox.height * 0.55);
+  expect(await noOverflow(page)).toBeLessThanOrEqual(1);
+  await openPanel(page, 'indicators');
+  await foreign.uncheck();
+  await expect(panes).toHaveCount(2);
+  await expect(valuation).toHaveCount(1);
+  await foreign.check();
+  await expect(panes).toHaveCount(3);
+  await control.uncheck();
+  await closePanel(page);
+  await expect(valuation).toHaveCount(0);
+  await expect(panes).toHaveCount(2);
+  await expect(candles).toContainText('O ');
+  await page.getByRole('button', { name: '週期 1W' }).click();
+  await openPanel(page, 'indicators');
+  await control.check();
+  await closePanel(page);
+  await expect(valuation).toContainText(/週收盤.*2026-10-02/);
+  await expect(panes).toHaveCount(2);
+  for (const timeframe of ['1M', '5m']) {
+    await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();
+    await expect(valuation).toHaveCount(0);
+    await openPanel(page, 'indicators');
+    await expect(control).toBeDisabled();
+    await closePanel(page);
+  }
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  await expect(valuation).toContainText(/週收盤.*倍/);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+  await openPanel(page, 'indicators');
+  await expect(control).not.toBeChecked();
+  await expect(valuation).toHaveCount(0);
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  await expect(valuation).toContainText(/週收盤.*倍/);
+  await page.reload();
+  await expect(valuation).toContainText(/週收盤.*倍/);
+  await openPanel(page, 'indicators');
+  await expect(control).toBeChecked();
+});
+
+for (const width of [375, 390]) {
+test('combined pane height is stable in both orders at ' + width, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 });
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '2745.TWO';
+  const fixture = '1240.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const shard = researchFixtureBody('institutions/TWO.json');
+  const storage = index.storage.markets.TWO;
+  const [offset, length] = storage.records[fixture];
+  const record = JSON.parse(shard.subarray(offset, offset + length).toString()) as unknown[];
+  const field = (row: unknown[], name: string) => (storage.shapes[String(row[0])] as string[]).indexOf(name) + 1;
+  record[field(record, 'symbol')] = symbol;
+  const rowsAt = field(record, 'rows');
+  const example = (record[rowsAt] as unknown[][])[1]!;
+  // The stock price fixture ends in October; align published foreign-flow sample dates to it.
+  record[rowsAt] = [null, ...dailyBars(symbol).slice(-15).map(bar => {
+    const row = structuredClone(example);
+    row[field(row, 'date')] = new Date(bar.time * 1000).toISOString().slice(0, 10);
+    return row;
+  })];
+  const body = JSON.stringify(record);
+  storage.records[symbol] = [2, Buffer.byteLength(body), 0];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body,
+  }));
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route(`**/report/financials/${symbol}.json`, async route => {
+    requests++;
+    await blocked;
+    await route.fulfill({ json: {
+    version: 1, symbol, market: 'TW', currency: 'TWD', split: { adjusted: false, events: [] },
+    annual: { end: ['2022-12-31', '2023-12-31', '2024-12-31', '2025-12-31'], fy: [2022, 2023, 2024, 2025], fq: [null, null, null, null],
+      values: { epsDiluted: [9, 10, 11, 12] } },
+    quarterly: { end: [], fy: [], fq: [], values: {} },
+  } });
+  });
+
+  const dates = dailyBars(symbol).slice(-4).map(b => new Date(b.time * 1000).toISOString().slice(0, 10));
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1, axes: { foreignShares: dates }, sources: { tpex: { status: 'ok' }, tpexShares: { status: 'ok' } },
+    stocks: { [symbol]: { foreign: { pct: 18.23, asOf: dates[3] },
+      foreignShares: { count: 1040103, asOf: dates[3], series: [1000000, 1010000, 1030000, 1040103] } } },
+  } }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const chart = page.getByTestId('chart');
+  const panes = chart.locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  const pePanel = page.getByTestId('pe-history-pane');
+  const pricePane = panes.first().locator('td:nth-child(2)');
+  async function set(name: string, checked: boolean) {
+    await openPanel(page, 'indicators');
+    await page.getByRole('checkbox', { name }).setChecked(checked);
+    await closePanel(page);
+  }
+  const pe = '歷史本益比（副圖）', foreign = '外資買賣超（日線副圖）';
+  async function snap(label: string, count: number) {
+    await expect(panes).toHaveCount(count);
+    await settleLayout(page);
+    const [price, whole, space] = await Promise.all([pricePane.boundingBox(), chart.boundingBox(),
+      chart.evaluate(el => getComputedStyle(el.closest('.chart-page-layout')!).getPropertyValue('--foreign-pane-space'))]);
+    const result = { priceY: price?.y, priceH: price?.height, chartH: whole?.height, space };
+    console.log(width, label, JSON.stringify(result));
+    return result;
+  }
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const initial = await snap('foreign only', 2);
+  await set(pe, true);
+  await expect.poll(() => requests).toBeGreaterThan(0);
+  await snap('foreign, PE pending', 2);
+  release();
+  await expect(pePanel).toContainText(/週收盤.*倍/);
+  const foreignFirst = await snap('both foreign first', 3);
+  await flow.getByRole('button', {name: /外資明細/}).click();
+  const ownership = flow.getByRole('button', { name: '總持股趨勢' });
+  await ownership.click();
+  await expect(flow.getByLabel('外資及陸資總持股（股）')).toContainText('1,040,103 股');
+  await snap('both with trend', 3);
+  await flow.getByRole('button', {name: /外資明細/}).click();
+  await set(pe, false);
+  const restored = await snap('foreign only restored', 2);
+  await set(foreign, false);
+  await snap('neither', 1);
+  await set(pe, true);
+  await expect(pePanel).toContainText(/週收盤.*倍/);
+  await snap('PE only', 2);
+  await set(foreign, true);
+  const peFirst = await snap('both PE first', 3);
+  expect(Math.abs((foreignFirst.priceH ?? 0) - (peFirst.priceH ?? 0))).toBeLessThanOrEqual(1);
+  expect(Math.abs((initial.priceH ?? 0) - (restored.priceH ?? 0))).toBeLessThanOrEqual(1);
+});
+}

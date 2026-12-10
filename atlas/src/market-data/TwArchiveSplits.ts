@@ -46,11 +46,14 @@ export function loadTwArchiveSplits(fetcher: typeof fetch, now: number): Promise
   return entry.request;
 }
 
-export function adjustTwArchiveBars(bars: Bar[], symbol: string, factors: readonly Proof[] | undefined): Bar[] {
+export function adjustTwArchiveBars(bars: Bar[], symbol: string, factors: readonly Proof[] | undefined,
+  witnessBars: readonly Bar[] = []): Bar[] {
   if (!twSymbol.test(symbol) || !factors?.length) return bars;
   const market = getMarketProfile(symbol);
   const dated = bars.map(bar => [calendarDate(bar.time, market), bar] as const);
-  const byDay = new Map(dated);
+  // Proof-only bars must not appear in the projection or take precedence over requested rows.
+  const byDay = new Map(witnessBars.map(bar => [calendarDate(bar.time, market), bar] as const));
+  for (const [day, bar] of dated) byDay.set(day, bar);
   const chosen = factors.filter(s => {
     const before = byDay.get(s.preDate), after = byDay.get(s.effectiveDate);
     return before && after && before.volume > 0 && after.volume > 0
@@ -58,6 +61,8 @@ export function adjustTwArchiveBars(bars: Bar[], symbol: string, factors: readon
   });
   if (!chosen.length) return bars;
   return dated.map(([day, bar]) => {
+    // Charts intentionally keep observed raw OHLC for post-throughDate flat placeholders.
+    // Analysis CSVs may project those non-trading rows, but they are not verified chart trades.
     const scale = chosen.reduce((n, s) => day <= s.throughDate ? n * s.priceFactor : n, 1);
     return scale === 1 ? bar : { ...bar, open: bar.open * scale, high: bar.high * scale, low: bar.low * scale,
       close: bar.close * scale, volume: bar.volume / scale };

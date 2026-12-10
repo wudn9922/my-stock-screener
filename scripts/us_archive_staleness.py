@@ -1,0 +1,147 @@
+"""Read-only audit of the checked-out archive against the active US listing, not the screener output."""
+
+from bisect import bisect_right
+from datetime import date, timedelta
+import json
+import re
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from scripts.kline_instruments import url_path
+from scripts.market_holds import ARCHIVE_REASONS
+
+THRESHOLD = 3
+NY = ZoneInfo("America/New_York")
+JOURNAL_REASONS = {
+    "nonpositive-or-nonfinite-price",
+    "nonpositive-or-nonfinite-price; alpaca:no-bar",
+}
+
+
+def completed_sessions(start, now):
+    """Exchange sessions strictly after start; allow the collector’s 30-minute settlement margin."""
+    from exchange_calendars import get_calendar
+    from exchange_calendars.errors import CalendarError
+
+    end = now.astimezone(NY).date()
+    try:
+        calendar = get_calendar("XNYS", start=start - timedelta(days=8), end=end + timedelta(days=8))
+        return [
+            d.date().isoformat()
+            for d in calendar.sessions_in_range(start, end)
+            if d.date() > start and calendar.session_close(d).to_pydatetime() + timedelta(minutes=30) <= now
+        ]
+    except CalendarError as exc:
+        raise ValueError("US session calendar unavailable") from exc
+
+
+def recent_scan_members(report_dir, now):
+    """A report can still select a stock which has disappeared from Nasdaq's current list."""
+    today = now.astimezone(NY).date()
+    days = completed_sessions(today - timedelta(days=45), now)[-21:]
+    root = Path(report_dir) / "signal-ledger"
+    members = set()
+    present = 0
+    for day in days:
+        path = root / f"US-{day}-daily-scan-v1.json"
+        if not path.is_file():
+            continue
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(doc, dict)
+            or doc.get("version") != 1
+            or doc.get("market") != "US"
+            or doc.get("triggerDate") != day
+            or doc.get("signalType") != "daily-scan-v1"
+            or not isinstance(doc.get("rows"), list)
+        ):
+            raise ValueError("invalid recent US scan shard")
+        for row in doc["rows"]:
+            if (
+                not isinstance(row, list)
+                or not row
+                or not isinstance(row[0], str)
+                or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,15}", row[0])
+            ):
+                raise ValueError("invalid recent US scan row")
+            members.add(row[0])
+        present += 1
+    return members, present, len(days)
+
+
+def inspect(archive_dir, roster, entries, journal, now, scan_members=()):
+    index = Path(archive_dir) / "index"
+    if not index.is_dir() or not roster:
+        raise ValueError("archive index or active US roster unavailable")
+    last = {}
+    unknown = []
+    for symbol in sorted(set(roster) | set(scan_members)):
+        try:
+            doc = json.loads((index / (url_path(symbol) + ".json")).read_text(encoding="utf-8"))
+            day = date.fromisoformat(doc["lastDate"])
+            if doc["symbol"] != symbol or doc["market"] != "us" or day > now.astimezone(NY).date():
+                raise ValueError("invalid archive index")
+            last[symbol] = day
+        except (OSError, KeyError, TypeError, ValueError):
+            unknown.append(symbol)
+    if not last:
+        return [], unknown
+    # A bounded ten-year sample keeps unusually old indexes cheap while reporting exactness.
+    local_day = now.astimezone(NY).date()
+    start = max(min(last.values()), local_day - timedelta(days=3650))
+    sessions = completed_sessions(start, now)
+    # Events are retained in loggedAt order. A later correction on the same day supersedes a rejection.
+    active_rejections = {}
+    for event in journal.get("events", []):
+        if not isinstance(event, dict):
+            continue
+        s, d, why = event.get("symbol"), event.get("date"), event.get("reason")
+        if (
+            isinstance(s, str)
+            and s in last
+            and isinstance(d, str)
+            and last[s].isoformat() < d <= local_day.isoformat()
+        ):
+            if event.get("status") == "rejected" and isinstance(why, str) and why in JOURNAL_REASONS:
+                active_rejections[s, d] = why
+            elif event.get("status") in ("corrected", "rejected", "quarantined"):
+                active_rejections.pop((s, d), None)
+    reasons = {}
+    for (s, d), why in active_rejections.items():
+        reasons[s] = max(reasons.get(s, ("", "")), (d, why))
+
+    overdue = []
+    for s, day in last.items():
+        age = len(sessions) - bisect_right(sessions, day.isoformat())
+        if age <= THRESHOLD:
+            continue
+        entry = entries.get(s) or {}
+        if entry.get("archiveAdjustmentBlocked") is True:
+            code = entry.get("archiveAdjustmentBlockReason")
+            reason = code if isinstance(code, str) and code in ARCHIVE_REASONS else "archive-adjustment-blocked"
+        else:
+            reason = reasons.get(s, ("", "unknown"))[1]
+        overdue.append((s, day.isoformat(), age, day < start, reason))
+    return sorted(overdue, key=lambda r: (-r[2], r[0])), unknown
+
+
+def report(archive_dir, roster, entries, journal, now, log, report_dir):
+    try:
+        members, present, total = recent_scan_members(report_dir, now)
+        if present != total:
+            log(f"Archive freshness: recent daily-scan evidence available for {present}/{total} XNYS sessions")
+    except (OSError, TypeError, ValueError):
+        members = set()
+        log("Archive freshness: daily-scan evidence unavailable; inspecting listed symbols")
+    overdue, unknown = inspect(archive_dir, roster, entries, journal, now, members)
+    if overdue:
+        log(
+            f"::warning::{len(overdue)} listed/recent-signal US archives stale >{THRESHOLD} completed XNYS sessions at checkout"
+        )
+    for symbol, last, age, lower_bound, reason in overdue:
+        log(
+            f"archive_stale symbol={symbol} lastDate={last} sessions={'≥' if lower_bound else ''}{age} reason={reason} listed={symbol in roster}"
+        )
+    if unknown:
+        log(f"Archive lastDate unavailable ({len(unknown)} monitored US symbols): {','.join(unknown)}")
+    return len(overdue)

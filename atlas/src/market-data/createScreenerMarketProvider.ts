@@ -1,3 +1,4 @@
+import { getStorageContextKey } from '../auth/storage';
 import { CachedMarketDataProvider, type CachedMarketDataOptions } from './CachedMarketDataProvider';
 import { EdgeYahooProvider, defaultMarketProxyUrl } from './EdgeYahooProvider';
 import {
@@ -94,6 +95,15 @@ export function createScreenerMarketProvider(options: ScreenerMarketProviderOpti
   );
   const provider = options.archive === false ? router : new ArchiveFirstProvider(router,
     options.archive || options.fetcher || options.now ? new KlineArchive({ ...shared, ...options.archive }) : klineArchive(), router.live);
-  if (options.cache === false) return provider;
-  return new CachedMarketDataProvider(provider, options.cache === true || options.cache === undefined ? {} : options.cache);
+  const publicProvider: MarketDataProvider = options.cache === false ? provider :
+    new CachedMarketDataProvider(provider, options.cache === true || options.cache === undefined ? {} : options.cache);
+  // Not a cache miss in the public namespace: the private capability never enters it, not even on fallback.
+  publicProvider.getTwChartBars = async (symbol, tf, signal) => {
+    const context = getStorageContextKey();
+    if (await router.route(symbol, signal) !== router.live) return publicProvider.getBars(symbol, tf, undefined, signal);
+    const result = await router.live.getTwChartBars(symbol, tf, signal);
+    if (context !== getStorageContextKey()) throw new DOMException('Account changed', 'AbortError');
+    return usableBarResult(result, symbol, tf);
+  };
+  return publicProvider;
 }
