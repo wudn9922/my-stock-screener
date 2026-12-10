@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -17,10 +18,13 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import market_holds, workflow_cadence
+    from . import market_holds, workflow_cadence, workflow_delivery_status
+    from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
     import market_holds
     import workflow_cadence
+    import workflow_delivery_status
+    from universe_eligibility_policy import STALE_TRADING_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "late", "stale", "missing")
@@ -271,14 +275,22 @@ def evaluate(source, document, now, *, archive_generated=None, error=None):
         if source.counts_field:
             counts = select(document, source.counts_field)
             if source.id == "extended-quotes":
+                hours = document.get("maxUnattemptedHours", 48)  # documents before the field: 48 h
                 if (document.get("version") != 1 or not isinstance(counts, dict)
-                        or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))):
+                        or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))
+                        or type(hours) not in (int, float) or not 0 < hours <= 24 * 30):
                     raise ValueError("延長盤快照涵蓋率無效")
-                result["reason"] += "落後指關注名單股票任一延長時段逾 48 小時未嘗試擷取，不是最後成交的時間。"
+                result["reason"] += f"落後指關注名單股票任一延長時段逾 {hours:g} 小時未嘗試擷取，不是最後成交的時間。"
                 if document.get("rosterValidated") is not True:
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}
-            result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
+            if source.id in ("universe-tw", "universe-us"):
+                result["reason"] += (
+                    f"未列入選股名單：近 {STALE_TRADING_DAYS} 個交易日無日 K {counts.get('stale', '未知')} 檔、"
+                    f"歷史日 K 不完整 {counts.get('missing', '未知')} 檔。這兩項不含已列入、但資料日較早的股票。"
+                )
+            else:
+                result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         result["status"], result["reason"] = "missing", f"無法判定：{exc}。"
     return result
@@ -329,12 +341,16 @@ def valid_success_times(runs, now):
         if run.get("status") == "completed" and run.get("conclusion") == "success":
             value = datetime.fromisoformat(public_run_time(run.get("updated_at")) or "")
             if value > now:
-                raise ValueError("Actions success timestamp is in the future")
+                # The run finished after the report cutoff (including --now replays).
+                continue
             yield value
 
 
-def workflow_status(repository, token, request=github_json, now=None):
+def workflow_status(repository, token, request=github_json, now=None, previous=None):
     now = now or datetime.now(timezone.utc)
+    cached_rows = previous.get("workflows", ()) if isinstance(previous, dict) and previous.get("version") == 1 else ()
+    cached = {row.get("file"): row.get("delivery") for row in cached_rows if isinstance(row, dict)} if isinstance(
+        cached_rows, list) else {}
     def describe(item):
         filename, name = item
         row = {"file": filename, "name": name, "status": "unknown", "conclusion": None,
@@ -361,7 +377,7 @@ def workflow_status(repository, token, request=github_json, now=None):
             else:
                 row["reason"] = "沒有執行紀錄"
             listed = True
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
             # Never serialize request URLs/headers or secrets in public reports.
             row["reason"] = f"無法取得執行紀錄（{type(exc).__name__}）"
         if filename in workflow_cadence.SCHEDULES:
@@ -377,9 +393,20 @@ def workflow_status(repository, token, request=github_json, now=None):
                         success = max(valid_success_times(successes, now), default=None)
                         if successes and success is None:
                             raise ValueError("Missing successful run metadata")
+                except HTTPException as exc:
+                    row["reason"] = f"無法取得最近成功紀錄（{type(exc).__name__}）"
+                    available = False
                 except (OSError, ValueError, KeyError, TypeError):
                     available = False
-            row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+            try:
+                row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+            except ValueError:
+                # One unrepresentable schedule must not discard the Actions inventory.
+                row["cadence"] = {"cron": list(cron), "expectedIntervalMinutes": None,
+                                  "lastSuccessAt": success.isoformat() if success else None,
+                                  "status": "unknown"}
+            row["delivery"] = workflow_delivery_status.observe(
+                lambda path: request(path, repository, token), filename, now, cached.get(filename))
         return row
 
     # Read-only and bounded. An Actions outage must not spend this job's
@@ -463,7 +490,12 @@ def main():
             generated = commits[0]["commit"]["committer"]["date"]
     except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as exc:
         error = f"無法讀取 kline-archive（{type(exc).__name__}）"
-    result = build(args.root, now, archive, generated, error, () if args.offline else workflow_status(repository, token, now=now))
+    try:
+        previous = json.loads(args.output.read_text())
+    except (OSError, ValueError):
+        previous = None
+    workflows = () if args.offline else workflow_status(repository, token, now=now, previous=previous)
+    result = build(args.root, now, archive, generated, error, workflows)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".json.tmp")
     if args.archive_dir is not None:

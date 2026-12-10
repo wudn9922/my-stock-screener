@@ -1199,3 +1199,15 @@
 .fin-sumfold .fin-fold-body {
   padding: 10px 14px 12px;
 }
+
+.fin-company-overview {
+  padding: 10px 14px;
+  margin-block-end: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.fin-company-overview h2 { font-size: 1rem; margin: 0 0 4px; }
+.fin-company-overview p { margin: 3px 0; }
+.fin-company-overview small, .fin-company-overview a { font-size: .8125rem; }

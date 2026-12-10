@@ -11,10 +11,17 @@ async function mockBreakouts(page: Page, payload: unknown = JSON.parse(body), st
   await page.route('**/my-stock-screener/report/breakouts-history.json', route => route.fulfill({
     contentType: 'application/json', body: JSON.stringify({ version: 1, intervalDays: 20, snapshots: [] }),
   }));
-  await page.route('**/my-stock-screener/report/breakouts.json', route => route.fulfill({
-    status, contentType: typeof payload === 'string' ? 'text/html' : 'application/json',
-    body: typeof payload === 'string' ? payload : JSON.stringify(payload),
-  }));
+  let response = { payload, status };
+  await page.route('**/my-stock-screener/report/breakouts.json', route => {
+    const { payload, status } = response;
+    return route.fulfill({
+      status, contentType: typeof payload === 'string' ? 'text/html' : 'application/json',
+      body: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    });
+  });
+  return (nextPayload: unknown, nextStatus = 200) => {
+    response = { payload: nextPayload, status: nextStatus };
+  };
 }
 const card = (page: Page) => page.locator('section.breakout-card');
 const row = (page: Page, method = 'swingHigh') => card(page).locator(`.bo-row[data-method="${method}"]`);
@@ -144,15 +151,17 @@ test('old reports wait for the new model instead of relabelling their rates', as
 });
 
 test('missing and malformed files preserve the rest of the markets page', async ({ page }) => {
-  await mockBreakouts(page, 'not found', 404);
+  const setReport = await mockBreakouts(page, 'not found', 404);
   await page.goto('./?page=markets&market=tw');
   await expect(card(page).getByRole('status')).toHaveText('突破勝率資料尚未產生。');
   await expect(page.locator('.index-card')).toHaveCount(2);
   await expect(page.locator('section.breadth-card')).toBeVisible();
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
-  await mockBreakouts(page, '<html>broken</html>');
+  // Change only the breakout response; the shared archive and other data mocks stay in place.
+  setReport('<html>broken</html>');
   await page.reload();
   await expect(card(page).getByRole('status')).toHaveText('突破勝率格式無法辨識。');
+  await expect(page.locator('.index-card')).toHaveCount(2);
+  await expect(page.locator('section.breadth-card')).toBeVisible();
 });
 
 test('a missing method or rule never borrows another percentage', async ({ page }) => {
@@ -292,9 +301,9 @@ test('first-hit ambiguity reports a conservative failure share of all complete s
   await noOverflow(page);
 });
 
-test('regime breakdown follows the selected rule and never shows a percentage for a small group', async ({ page }) => {
+function regimeReport(key: 'tw' | 'us') {
   const report = JSON.parse(body);
-  const market = report.markets.tw;
+  const market = report.markets[key];
   market.currentRegime = 'weak';
   const stats = market.windows['1m'].strategies.box20;
   const empty = { comparison: { ...stats.comparison, n: 0, completeN: 0, pendingN: 0, missingN: 0, commonFailedN: 0, sameBarFailedN: 0,
@@ -302,12 +311,26 @@ test('regime breakdown follows the selected rule and never shows a percentage fo
     returnN: 0, medianReturn: null };
   stats.byRegime = { weak: { comparison: stats.comparison, returnN: stats.maturedN, medianReturn: stats.medianReturn },
     medium: empty, strong: empty, unclassifiedN: 0 };
+  return { report, stats };
+}
+
+test('regime breakdown follows the selected rule and never shows a percentage for a small group', async ({ page }) => {
+  const {report, stats} = regimeReport('tw');
   await mockBreakouts(page, report);
   await page.goto('./?page=markets&market=tw');
+  const disclosure = card(page).getByText('台股寬度若需回算，採現行名單，可能有存活者偏差。', { exact: true });
+  await expect(disclosure).toBeVisible();
   const method = row(page, 'box20');
   await expect(method).toContainText('目前市場：弱勢');
   await expect(method).toContainText('強勢：樣本不足');
   await expect(method).toContainText(`弱勢：5 日觀察成功率 ${stats.comparison.rules.hold5.winRate.toFixed(1)}%`);
   await picker(page).getByRole('button', { name: /隔日再創高/ }).click();
   await expect(method).toContainText(`弱勢：5 日觀察成功率 ${stats.comparison.rules.nextHigh.winRate.toFixed(1)}%`);
+});
+
+test('US regime statistics do not show the Taiwan archive roster warning', async ({ page }) => {
+  await mockBreakouts(page, regimeReport('us').report);
+  await page.goto('./?page=markets&market=us');
+  await expect(row(page, 'box20')).toContainText('目前市場：弱勢');
+  await expect(card(page).getByText('台股寬度若需回算，採現行名單，可能有存活者偏差。', { exact: true })).toHaveCount(0);
 });

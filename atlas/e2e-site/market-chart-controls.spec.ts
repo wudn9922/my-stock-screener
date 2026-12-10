@@ -1,7 +1,8 @@
 import { test } from '../e2e-support/test';
 import { expect, type Locator } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
-import { buildReport, mockSite } from './mocks';
+import { buildReport, mockSite, yahooChart } from './mocks';
+import { openStockMenu } from '../e2e/site-helpers';
 
 async function paintedSeries(chart: Locator) {
   return chart.locator('canvas').evaluateAll(canvases => {
@@ -66,7 +67,7 @@ test('market chart paints configured long MAs and volume, zooms independently an
   expect(errors).toEqual([]);
 });
 
-test('an unconfigured market chart has volume and the display-only default MA20, and unavailable data keeps controls disabled', async ({ page }) => {
+test('an unconfigured market chart has volume and the display-only default EMA20, and unavailable data keeps controls disabled', async ({ page }) => {
   const report = buildReport(3);
   const market = (report.markets as { key: string; indices: { maList: number[] }[] }[]).find(entry => entry.key === 'tw')!;
   market.indices[0]!.maList = [];
@@ -75,10 +76,10 @@ test('an unconfigured market chart has volume and the display-only default MA20,
   const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
   const chart = card.locator('.mini-chart');
   await expect(chart).toHaveAttribute('data-status', 'ready');
-  await expect(card.getByText('未設定均線（顯示預設 MA20）', { exact: true })).toBeVisible();
+  await expect(card.getByText('未設定均線（顯示預設 EMA20）', { exact: true })).toBeVisible();
   await expect(card.locator('.ma-chip')).toHaveCount(0);
   await expect.poll(async () => (await paintedSeries(chart)).volume).toBeGreaterThan(20);
-  // Only the one default SMA 20 is drawn (first MA colour); nothing is configured or saved.
+  // Only the one default EMA 20 is drawn (first MA colour); nothing is configured or saved.
   await expect.poll(async () => (await paintedSeries(chart)).firstMa).toBeGreaterThan(20);
   expect((await paintedSeries(chart)).secondMa).toBe(0);
   const missing = page.getByRole('article', { name: '台灣櫃買指數(OTC)', exact: true }).locator('.mini-chart');
@@ -86,4 +87,37 @@ test('an unconfigured market chart has volume and the display-only default MA20,
   await expect(missing).toHaveAttribute('data-status', 'error');
   await expect(missing.getByText('暫無圖表資料')).toBeVisible();
   await expect(missing.getByRole('button', { name: '放大圖表', exact: true })).toBeDisabled();
+});
+
+for (const tailVolume of [0, 45]) test(`US five-minute tail shows precise provenance and preserves the quote (${tailVolume} shares)`, async ({ page }) => {
+  const at = (date: string) => Date.parse(date) / 1000;
+  await page.clock.setFixedTime(new Date('2026-12-07T15:02:00Z'));
+  await mockSite(page);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('symbol') !== 'NVDA' || params.get('interval') !== '5m') return route.fallback();
+    const raw = yahooChart('NVDA', '5m');
+    const result = raw.chart.result[0]!;
+    const stamp = at('2026-12-07T15:01:59Z');
+    result.timestamp = [at('2026-12-07T14:55:00Z'), at('2026-12-07T15:00:00Z'), stamp];
+    result.meta.regularMarketTime = stamp;
+    result.meta.regularMarketPrice = 129.71;
+    result.indicators.quote[0] = {
+      open: [129, 130, 129.71], high: [131, 131, 129.71], low: [128, 129, 129.71],
+      close: [130, 129.72, 129.71], volume: [2500, 1700, tailVolume],
+    };
+    return route.fulfill({ json: raw });
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=5m');
+  await expect(page.getByTestId('chart')).toBeVisible();
+  const info = page.getByRole('button', { name: '行情資料說明', exact: true });
+  if (!(await info.isVisible())) await openStockMenu(page);
+  await info.click();
+  if (tailVolume === 0) {
+    await expect(page.getByText(/最後 K 棒 .*23:00:00/)).toBeVisible();
+    await expect(page.getByText(/盤中報價觀測 .*23:01:59 129\.71（不列入 K 棒）/)).toBeVisible();
+  } else {
+    await expect(page.getByText(/最後一筆（非 5 分鐘格點，未確認為 K 棒）.*23:01:59/)).toBeVisible();
+    await expect(page.getByText(/盤中報價觀測/)).toHaveCount(0);
+  }
 });
