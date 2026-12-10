@@ -25,3 +25,16 @@
     font-size: 13px;
   }
 }
+
+.world-table-card .index-price-stamp {
+  display: block;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* A real link stretches across the row: secondary click, modifiers and the browser
+   link menu work over the price cells as well as the index name. */
+.world-table-card tbody tr { position: relative; isolation: isolate; }
+.world-table-card .world-chart-link { position: absolute; inset: 0; z-index: 2; }
+.world-table-card tbody tr:focus-within { background: var(--surface-2); }

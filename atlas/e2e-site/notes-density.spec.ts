@@ -22,11 +22,11 @@ test('metric explanations occupy no extra row until opened and remain keyboard a
   });
   await institutional.locator(':scope > summary').click();
   const metric = institutional.locator('.research-stat').filter({
-    has: page.locator('dt', { hasText: '近 5 日買賣超（張）' }),
+    has: page.locator('dt', { hasText: /^近 5 日買賣超$/ }),
   });
   const note = metric.locator('.research-note');
   const trigger = note.locator(':scope > summary');
-  await expect(trigger).toHaveAccessibleName('近 5 日買賣超（張）說明');
+  await expect(trigger).toHaveAccessibleName('近 5 日買賣超說明');
   await expect(note).not.toHaveAttribute('open');
   await expect(note.locator('.research-note-body')).not.toBeVisible();
   await metric.scrollIntoViewIfNeeded();

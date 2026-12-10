@@ -137,7 +137,8 @@ test('guest upcoming events use only in-memory list symbols and group dates on b
   });
   await mockSite(page);
   await trending(page, ['MSFT']);
-  const now = Date.now();
+  const now = Date.parse('2026-12-09T08:00:00Z');
+  await page.clock.setFixedTime(now);
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   const late = new Date(Date.parse(today) + 15 * 86400000).toISOString().slice(0, 10);
   const event = (symbol: string | null, date: string, kind = 'earnings') => ({ symbol, market: 'US', date, kind, detail: '測試資料', source: 'fixture' });
@@ -147,7 +148,7 @@ test('guest upcoming events use only in-memory list symbols and group dates on b
     return route.fulfill({ json: {
       version: 1, generatedAt: new Date(now).toISOString(),
       coverage: { earnings: 3, alerts: 1, dividends: 1, cashDividends: 0 },
-      events: [event('NVDA', today), event('MSFT', today), event('NVDA', late), event(null, today, 'fomc')],
+      events: [event('NVDA', today), event('MSFT', today), event('NVDA', late), { ...event(null, today, 'fomc'), startsAt: '2026-12-09T14:00:00-05:00', source: 'https://www.federalreserve.gov/newsevents/2026-December.htm' }],
       moves: { NVDA: { samples: 2, gapPct: 4.2, dayPct: 5.1, first: '2025-01-01', last: '2025-04-01' } },
     } });
   });
@@ -164,7 +165,10 @@ test('guest upcoming events use only in-memory list symbols and group dates on b
   await expect(card).toContainText('過去 2 次：開盤平均 ±4.2%');
   await expect(card).toContainText('FOMC 利率決議');
   await expect(card).not.toContainText('MSFT');
-  await expect(card.locator('.upcoming-event-day')).toHaveCount(1);
+  const fomc = card.getByRole('region', { name: '2026-12-10' });
+  await expect(fomc).toContainText('台北 2026-12-10 03:00 · 美東 2026-12-09 14:00');
+  await expect(fomc.getByRole('link', { name: '聯準會官方日程' })).toHaveAttribute('href', 'https://www.federalreserve.gov/newsevents/2026-December.htm');
+  await expect(card.locator('.upcoming-event-day')).toHaveCount(2);
   await expect(card.locator('li')).toHaveCount(2);
   if (testInfo.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
     await card.scrollIntoViewIfNeeded();
@@ -243,7 +247,8 @@ test('upcoming events retain the last successful report on 503 after reopening a
     expect(new URL(route.request().url()).search).toBe('');
     return response === 'fail' ? route.fulfill({ status: 503, body: 'unavailable' }) : route.fulfill({ json: {
       version: 1, generatedAt: response === 'old' ? oldTime : newTime,
-      coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 },
+      coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0, retainedAlertHistories: response === 'old' ? 1 : 0 },
+      ...(response === 'old' ? { retainedAlertHistoryThrough: '2026-12-07' } : {}),
       events: events(response === 'old' ? '上次有效測試事件' : '重新取得測試事件'), moves: {},
     } });
   });
@@ -255,6 +260,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   await toggle.click();
   await expect(card).toContainText('上次有效測試事件');
   await expect(timestamp(oldTime)).toBeVisible();
+  await expect(card.getByText('櫃買處置歷史暫時無法更新，')).toContainText('已沿用截至 2026/12/07 的已驗證資料');
   expect(requests).toBe(1);
 
   response = 'fail';
@@ -282,6 +288,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   await expect(card).toContainText('重新取得測試事件');
   await expect(timestamp(newTime)).toBeVisible();
   await expect(timestamp(oldTime)).toHaveCount(0);
+  await expect(card.getByText('櫃買處置歷史暫時無法更新，')).toHaveCount(0);
   await expect(failure).toHaveCount(0);
   await expect(card.getByRole('button', { name: '重試更新事件' })).toHaveCount(0);
   expect(requests).toBe(4);
