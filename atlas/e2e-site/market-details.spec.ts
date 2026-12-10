@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
 import { mockMarketLogin } from './account-fixture';
-import { mockSite, yahooChart } from "./mocks";
+import { directory, mockSite, yahooChart } from "./mocks";
 import { openStockMenu, closeStockMenu } from '../e2e/site-helpers';
 const at = Date.parse("2026-11-03T16:02:00Z") / 1000;
 
@@ -41,6 +41,32 @@ test("ANT and Claude find the IPO record, open details and never open a fictitio
   await expect(
     page.getByRole("option", { name: /ANT.*Anthropic/ }),
   ).toBeVisible();
+});
+
+test('an exact listed US stock replaces its stale IPO search row, not a pending near match', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/symbols/directory.json', route => route.fulfill({ json: {
+    ...directory, items: [...directory.items, ['ANT', 'Anthropic, PBC', 'NASDAQ']],
+  } }));
+  await page.route('**/report/ipo-watch.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-12-10T00:00:00Z',
+    companies: [['ANT', 'Anthropic'], ['ANTX', 'Pending issuer']].map(([symbol, name]) => ({
+      id: symbol, name, symbol, aliases: ['Alias-' + symbol], status: '已申報', exchange: 'Nasdaq（申請）',
+      filedDate: null, listingDate: null, price: null, checkedAt: '2026-12-10T00:00:00Z',
+      sourceUrl: 'https://www.nasdaq.com/market-activity/ipos',
+    })),
+  } }));
+  await page.goto('./');
+  await page.locator('.site').waitFor();
+  if (await page.locator('.site-tabbar').isVisible()) await page.getByRole('button', { name: '搜尋股票', exact: true }).click();
+  const input = page.getByRole('combobox', { name: '搜尋股票', exact: true }).filter({ visible: true });
+  await input.fill('ant');
+  await expect(page.getByRole('option', { name: /ANT.*Anthropic, PBC.*NASDAQ/ })).toBeVisible();
+  await expect(page.getByRole('option', { name: /ANT.*Anthropic.*IPO 申報/ })).toHaveCount(0);
+  await expect(page.getByRole('option', { name: /ANTX.*Pending issuer.*IPO 申報/ })).toBeVisible();
+  await input.fill('Alias-ANTX');
+  await page.getByRole('option', { name: /Pending issuer.*IPO 申報/ }).click();
+  await expect(page.getByRole('region', { name: 'IPO 公司資料' })).toContainText('Pending issuer');
 });
 
 test("stock volume view compares completed 5m sessions, while extended quotes keep regular close separate", async ({
