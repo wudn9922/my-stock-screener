@@ -1,3 +1,4 @@
+import { alertPriceError, validAlertPrice } from './alertPrice';
 import type { AccessSnapshot } from '../auth/access';
 import type { CloudSyncState } from '../cloud/startDrawingSync';
 import type { Anchor, Drawing, DrawingStyle } from '../drawing/DrawingModel';
@@ -14,7 +15,7 @@ export function discordDrawingAvailability(access: Pick<AccessSnapshot, 'ready' 
 
 /** Canonical chart drawing only: no server, webhook, monitoring config or notification is added. */
 export function priceAlertDrawing(symbol: string, timeframe: Timeframe, price: number, anchor: PriceAlertAnchor, drawings: readonly Drawing[], defaults: Partial<DrawingStyle> = {}): { drawing: Drawing; created: boolean } {
-  if (!Number.isFinite(price) || price <= 0) throw new Error('請輸入大於零的有效提醒價格。');
+  if (!validAlertPrice(price)) throw new Error(alertPriceError);
   if (!Number.isFinite(anchor.time) || anchor.time <= 0 || !Number.isFinite(anchor.logical) || anchor.timeframe !== timeframe) throw new Error('此股票與週期的 K 線尚未就緒。');
   const existing = drawings.find(d => d.symbol === symbol && d.type === 'horizontal' && d.visible && (d.scope.timeframes === 'all' || d.scope.timeframes.includes(timeframe)) && d.points[0]?.timeframe === timeframe && d.points[0].price === price);
   if (existing) return { drawing: existing, created: false };
