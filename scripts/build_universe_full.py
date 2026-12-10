@@ -1061,7 +1061,7 @@ class Run:
             error = AdjustmentHold(reason, message)
             try:
                 error.diagnostic = hold_diag.compare(old, source() if callable(source) else source, comparison, reason)
-            except (ArithmeticError, TypeError, ValueError, IndexError, KeyError):
+            except Exception:
                 error.diagnostic = None
             return error
 

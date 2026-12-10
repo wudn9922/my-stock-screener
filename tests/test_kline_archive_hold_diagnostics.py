@@ -66,6 +66,24 @@ class HoldDiagnosticsTests(_ArchiveCase):
         self.assertEqual(set(d["firstFields"]), set("OHLC"))
         self.assertEqual(d["firstFields"]["C"], {"old": 100.0, "new": 70.0, "relativePct": -30.0})
 
+    def test_endpoint_diagnostic_source_failure_preserves_hold(self):
+        symbol = "AAPL"
+        prior = [row("2026-10-20"), row("2026-10-21"), row("2026-10-22")]
+        self.seed(symbol, prior)
+        job = bu.Run(bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive)]),
+                     net=Mock(spec=bu.Network), now=NOW, sleep=lambda _: None, log=lambda _: None)
+        initial = frame(prior[1:])
+        complete = frame([prior[0], row("2026-10-21", 70), prior[2]])
+        with patch.object(job, "fetch_chart", return_value=complete), patch.object(
+            ka, "frame_rows", side_effect=[ka.frame_rows(initial), RuntimeError("diagnostic source unavailable")]
+        ) as read_rows:
+            with self.assertRaises(bu.AdjustmentHold) as error:
+                job.adjustment_source(symbol, initial)
+        self.assertIs(read_rows.call_args.args[0], complete)
+        self.assertEqual(error.exception.reason, "inconsistent-history")
+        self.assertEqual(str(error.exception), "Daily history endpoints disagree or are stale")
+        self.assertIsNone(error.exception.diagnostic)
+
     def test_bounded_missing_dates_zero_and_unknown_denominators(self):
         rows = [row(f"2026-09-{i:02}", volume=0) for i in range(1, 15)]
         old = {r[0]: r for r in rows}
