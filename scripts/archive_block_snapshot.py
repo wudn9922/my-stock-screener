@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 
+from scripts import kline_archive_hold_diagnostics as hold_diag
 from scripts import jsonio, kline_instruments, market_holds, universe_cache, us_revision_evidence
 
 
@@ -40,7 +41,9 @@ def snapshot(state):
         code = entry.get("archiveAdjustmentBlockReason")
         known = isinstance(code, str) and (code in market_holds.ARCHIVE_REASONS or code == "us-source-revision")
         fails = entry.get("fails")
-        rows.append({"symbol": symbol, "fails": fails if type(fails) is int and fails >= 0 else None,
+        detail = hold_diag.project(entry.get(hold_diag.KEY), code)
+        rows.append({**({"holdDiagnostic": detail} if detail is not None else {}),
+                     "symbol": symbol, "fails": fails if type(fails) is int and fails >= 0 else None,
                      "retryAfter": safe_date(entry.get("retryAfter")),
                      "blockReason": code if known else "unclassified",
                      "blockedAt": safe_date(entry.get("archiveAdjustmentBlockedAt"), with_time=True),
