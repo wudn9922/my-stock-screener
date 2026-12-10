@@ -91,6 +91,28 @@ class GeneratedStorageTests(unittest.TestCase):
     def body(self, ref, path):
         return subprocess.check_output(["git", "show", f"{ref}:{path}"])
 
+    def test_status_publication_leaves_both_excluded_digest_files_at_their_existing_blobs(self):
+        status = "docs/report/data-status.json"
+        digest = "docs/report/stock-digest.json"
+        state = ".cache/stock-digest-state.json"
+        self.write(digest, b'{"oldDigest":true}')
+        self.write(state, b'{"oldState":true}')
+        self.store.publish("status")
+        self.store.restore()
+
+        self.write(status, b'{"inventory":"new"}')
+        self.write(digest, b'broke during rollback')
+        Path(state).unlink()  # A failed rollback can also leave a file missing.
+        self.store.publish("status", exclude_paths=[digest, state])
+        published = self.remote("generated")
+        self.assertEqual(self.body(published, status), b'{"inventory":"new"}')
+        self.assertEqual(self.body(published, digest), b'{"oldDigest":true}')
+        self.assertEqual(self.body(published, state), b'{"oldState":true}')
+        with self.assertRaises(ValueError):
+            self.store.publish("status", exclude_paths=["docs/report/*.json"])
+        with self.assertRaises(ValueError):
+            self.store.publish("status", exclude_paths=["docs/report/latest.json"])
+
     def test_seed_orphan_all_outputs_no_records_and_byte_identical_pages(self):
         self.assertEqual(self.git("rev-list", "--count", self.seed), "1")
         seed_paths = self.store.entries(self.seed)
