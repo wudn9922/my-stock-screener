@@ -1,5 +1,7 @@
 // market-chart: read-only Yahoo history with a Taiwan MIS overlay (GitHub Pages cannot call Yahoo
 // directly because of CORS). GET ?symbol=&interval=&range=&events=1 → Yahoo's raw chart JSON.
+// Optional prepost=1 (only with interval=1m or 1d; ignored elsewhere) asks Yahoo for pre/post-market bars
+// (includePrePost=true) and is cached 20 s; interval=1m is accepted only that way, for one US ticker.
 // GET ?quotes=AAPL,2330.TW → { results: { SYMBOL: slim chart JSON }, errors: { SYMBOL: code } }
 // with the last month of daily rows per symbol (the site's once-a-minute live refresh).
 // GET ?warrantQuotes=066186.TW,714060.TWO → Taiwan MIS best bids and asks.
@@ -420,7 +422,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
             request.interval === "1d" && misChannel(request.symbol) &&
               inMisSession(Date.now())
               ? "private, max-age=15"
-              : cacheControlFor(request.interval),
+              : cacheControlFor(request.interval, request.prepost === true),
         },
       },
     );
