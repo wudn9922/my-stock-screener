@@ -24,6 +24,67 @@ async function setup(page: Page, data: ReturnType<typeof fixture>) {
   await page.route(`**/atlas/valuation/${data.valuation.market.toLowerCase()}.json`, route => route.fulfill({ json: data.valuation }));
 }
 
+test('a visible row distinguishes pending P/E from a confirmed missing value', async ({ page }) => {
+  const data = fixture('US');
+  await mockSite(page, { report: data.report });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/atlas/valuation/us.json', async route => {
+    await pending;
+    return route.fulfill({ json: data.valuation });
+  });
+  await page.goto(`./?page=screener&group=${data.group.key}`);
+  const available = page.locator('.screener-row', { hasText: 'PE0' }).locator('.row-pe');
+  const missing = page.locator('.screener-row', { hasText: 'PE4' }).locator('.row-pe');
+  try {
+    await expect(available).toHaveAttribute('title', '本益比載入中');
+    await expect(available.locator('.row-pe-none')).toHaveText('…');
+    await expect(available).toContainText('本益比載入中');
+  } finally {
+    release();
+  }
+  await expect(available.locator('.pe-value')).toHaveText('10.0');
+  await expect(missing).toHaveAttribute('title', '暫無 EPS 資料');
+  await expect(missing.locator('.row-pe-none')).toHaveText('—');
+});
+test('[VALUATION-BASIS] labels positive TTM beside an annual loss without changing P/E filtering', async ({ page }) => {
+  await mockDeviceAccount(page);
+  const data = fixture('US', 3);
+  const [annualLoss, annualFallback, ttmLoss] = data.group.items as { symbol: string }[];
+  annualLoss!.symbol = 'AAME';
+  const items = {
+    AAME: { epsTtm: 100 / 4.4, epsAnnual: -1, fiscalYear: 2024, source: 'Yahoo Finance' },
+    [annualFallback!.symbol]: { epsTtm: null, epsAnnual: 20, fiscalYear: 2024, source: 'Yahoo Finance' },
+    [ttmLoss!.symbol]: { epsTtm: -1, epsAnnual: 20, fiscalYear: 2024, source: 'Yahoo Finance' },
+  };
+  await setup(page, { ...data, valuation: { ...data.valuation, items } });
+  await page.goto(`./?page=screener&group=${data.group.key}`);
+  const aame = page.locator('.screener-row', { hasText: 'AAME' });
+  const aamePe = aame.locator('.row-pe');
+  const description = '近四季本益比：4.4；2024 年度本益比：虧損，不適用';
+  await expect(aamePe).toHaveAttribute('title', description);
+  await expect(aamePe.locator('.pe-value')).toHaveText('4.4');
+  await expect(aamePe.locator('.pe-basis')).toBeVisible();
+  await expect(aamePe.locator('.pe-basis')).toHaveText('近四季');
+  await expect(aamePe.locator('.pe-other-basis')).toBeVisible();
+  await expect(aamePe.locator('.pe-other-basis')).toHaveText('年度虧損');
+  await expect(aame).toHaveAccessibleName(new RegExp(description));
+
+  const annualPe = page.locator('.screener-row', { hasText: annualFallback!.symbol }).locator('.row-pe');
+  await expect(annualPe.locator('.pe-basis')).toHaveText('年度');
+  await expect(annualPe).toHaveAttribute('title', '近四季本益比：暫無資料；2024 年度本益比：5.0');
+  const negativeTtm = page.locator('.screener-row', { hasText: ttmLoss!.symbol }).locator('.row-pe');
+  await expect(negativeTtm.locator('.pe-basis')).toHaveText('近四季');
+  await expect(negativeTtm.locator('.pe-loss')).toHaveText('虧損');
+  await expect(negativeTtm).toHaveAttribute('title', '近四季本益比：虧損，不適用；2024 年度本益比：5.0');
+
+  await page.goto(`./?page=screener&group=${data.group.key}&f=pe::5`);
+  await expect(page.locator('.screener-row')).toHaveCount(2);
+  await expect(aamePe.locator('.pe-value')).toHaveText('4.4');
+  await expect(annualPe.locator('.pe-value')).toHaveText('5.0');
+  await expect(negativeTtm).toHaveCount(0);
+});
+
 for (const market of ['TW', 'US'] as const) {
   test(`${market}: P/E range previews, validates, shares, combines, persists and saves as a watchlist`, async ({ page }, info) => {
     await mockDeviceAccount(page);
@@ -49,8 +110,11 @@ for (const market of ['TW', 'US'] as const) {
     await expect(sheet.getByRole('button', { name: '套用（3 檔）' })).toBeEnabled();
     await upper.fill('5');
     await expect(pe.getByRole('alert')).toContainText('下限不可大於上限');
-    await expect(sheet.getByRole('button', { name: /^套用/ })).toBeDisabled();
+    await expect(sheet.getByRole('button', { name: '套用（請修正條件）', exact: true })).toBeDisabled();
+    await expect(sheet.getByRole('button', { name: /套用.*檔/ })).toHaveCount(0);
+    await expect(sheet.locator('.fs-selection')).toContainText('上一次有效條件');
     await upper.fill('20');
+    await expect(sheet.locator('.fs-selection')).not.toContainText('上一次有效條件');
     const original = page.viewportSize()!;
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });

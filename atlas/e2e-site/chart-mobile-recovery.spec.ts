@@ -2,19 +2,19 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { searchSymbol } from '../e2e/site-helpers';
+import { openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 import { mockSite } from './mocks';
 
 test.use({ screenshot: 'off' });
 
-async function signedOutChart(page: Page) {
+async function signedOutChart(page: Page, symbols = ['2330.TW']) {
   const requests: string[] = [];
   page.on('request', request => {
     if (request.url().includes('/functions/v1/market-chart')) requests.push(request.url());
   });
   await mockSite(page);
-  await archives(page, ['2330.TW']);
+  await archives(page, symbols);
   return requests;
 }
 
@@ -42,6 +42,32 @@ test('340px search opens 台積電 with one selection and reaches the 5m login p
   else await period.click();
   await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=5m$/);
   await expect(page.locator('.market-login-overlay')).toContainText('此週期需登入');
+  expect(requests).toEqual([]);
+});
+
+test('guest NVDA intraday legend stops claiming to load and daily prices return', async ({ page }) => {
+  const requests = await signedOutChart(page, ['NVDA']);
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  const legend = page.getByRole('group', { name: 'NVDA 圖例', exact: true });
+  const prices = legend.getByTestId('ohlc-header');
+  await expect(prices).toBeVisible();
+  await expect(prices).toContainText('O ');
+
+  const gate = page.locator('.market-login-overlay');
+  for (const timeframe of ['5m', '1H']) {
+    await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`tf=${timeframe}$`));
+    await expect(gate.getByRole('group', { name: '此週期需登入', exact: true })).toContainText(`${timeframe} 需登入`);
+    await expect(gate.getByRole('button', { name: '使用 LINE 登入', exact: true })).toBeVisible();
+    await expect(prices).toBeHidden();
+    await expect(legend.getByTestId('chart-data-state')).toHaveCount(0);
+  }
+
+  await gate.getByRole('button', { name: '改看日 K', exact: true }).click();
+  await expect(page).toHaveURL(/tf=1D$/);
+  await expect(gate).toHaveCount(0);
+  await expect(prices).toBeVisible();
+  await expect(prices).toContainText('O ');
   expect(requests).toEqual([]);
 });
 
@@ -214,4 +240,27 @@ test('340px quarterly statements and cash flow explain horizontal scrolling and 
   await page.getByRole('group', { name: '期間', exact: true }).getByRole('button', { name: '年度', exact: true }).click();
   await expect(hint).toContainText('左右滑動查看其他年度');
   await expect(table.locator('thead th').nth(1)).not.toContainText('Q');
+});
+
+test('source details do not reuse the previous chart while the new instrument is loading', async ({ page }) => {
+  await signedOutChart(page, ['AAPL', 'NVDA']);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+  const index = '**/index/us/NVDA.json';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(index, async route => { await gate; await route.fallback(); });
+  try {
+    const requested = page.waitForRequest(index);
+    await searchSymbol(page, 'NVDA');
+    await requested;
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+    await openStockMenu(page);
+    await page.getByTestId('source-info-toggle').click();
+    await expect(page.getByText('載入此圖表的行情資料…')).toBeVisible();
+    await expect(page.getByTestId('source-label')).toHaveCount(0);
+    await expect(page.locator('.source-details [title*="GitHub 永久封存"]')).toHaveCount(0);
+  } finally { release(); }
+  await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+  await expect(page.getByText('載入此圖表的行情資料…')).toHaveCount(0);
 });

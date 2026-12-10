@@ -1,17 +1,15 @@
 """Offline, exchange-calendar-shaped fixtures. No production workflows or APIs."""
 import copy
 from datetime import datetime, timedelta
-import importlib.util
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from scripts import check_data_freshness as health
+
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('data_freshness', ROOT / 'scripts/check_data_freshness.py')
-health = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(health)
 
 
 def clock(value='2026-11-06T01:30:00+00:00'):
@@ -246,7 +244,8 @@ class DedupeRecoveryTest(unittest.TestCase):
                    'GENERATED_BRANCH_MODE': '1', 'GITHUB_OUTPUT': str(root / 'output')}
             with patch.dict(os.environ, env), patch.object(health, 'github_json', side_effect=fetch), \
                  patch.object(health, 'github_text', return_value=None), \
-                 patch.object(health, 'github_daily_runs', return_value=[{'conclusion': 'success'}]):
+                 patch.object(health, 'github_daily_runs', return_value=[{'conclusion': 'success'}]), \
+                 patch.object(health.workflow_delivery_status, 'observe_expected', return_value={}):
                 self.assertEqual(health.main(args), 0)
                 first = health.read_json(root / 'events.json')
                 self.assertEqual(len(first), 7)
@@ -260,6 +259,53 @@ class DedupeRecoveryTest(unittest.TestCase):
             self.assertEqual(set(fetched), set(by_path))
             for path in root.iterdir():
                 self.assertNotIn('PRIVATE-TEST-TOKEN', path.read_text())
+
+
+class ExternalDeliveryNoticeTest(unittest.TestCase):
+    def test_cli_never_notifies_if_readonly_notice_history_is_unavailable_or_already_accepted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = ['--state-dir', str(root), '--now', '2026-11-06T01:30:00Z']
+            observations = {'schedule.yml': {'status': 'missing', 'missingSlots': ['2026-11-05T08:47:00Z']}}
+            env = {'GITHUB_REPOSITORY': 'example/repo', 'GH_TOKEN': 'private-fixture',
+                   'GITHUB_RUN_ID': '999', 'GITHUB_RUN_ATTEMPT': '2'}
+            modules = health.workflow_delivery_status
+            with patch.dict(os.environ, env, clear=True), patch.object(health, 'github_json', return_value=None), \
+                 patch.object(health, 'github_daily_runs', return_value=[{'conclusion': 'success'}]), \
+                 patch.object(modules, 'observe_expected', return_value=observations), \
+                 patch.object(health.scheduled_workflow_guard, 'github_request', return_value=lambda _: None), \
+                 patch.object(modules, 'notice_already_accepted') as notified:
+                for existing in (None, True, False):
+                    notified.return_value = existing
+                    self.assertEqual(health.main(args), 0)
+                    events = health.read_json(root / 'events.json')
+                    self.assertEqual(any(event['key'] == health.DELIVERY_ISSUE for event in events), existing is False)
+                notified.assert_called_with(unittest.mock.ANY, '2026-11-06', run_id=999, run_attempt=2)
+
+    def test_combines_only_configured_external_misses_once_per_taipei_day(self):
+        slot = '2026-12-04T17:23:00+00:00'
+        observed = {
+            'schedule.yml': {'status': 'missing', 'missingSlots': [slot]},
+            'fundamentals.yml': {'status': 'missing', 'missingSlots': [slot]},
+            'market-calendar.yml': {'status': 'missing', 'missingSlots': [slot]},  # GitHub-only
+            'universe-full.yml': {'status': 'unknown', 'missingSlots': []},
+        }
+        summary = health.external_delivery_issue(observed)
+        self.assertIn('每日報告（12/05 01:23）', summary)
+        self.assertIn('官方財報（12/05 01:23）', summary)
+        self.assertNotIn('市場行事曆', summary)
+        self.assertNotIn('全市場', summary)
+        issues = {health.DELIVERY_ISSUE: summary}
+        first, events = health.plan(None, issues, set(), clock('2026-12-04T17:30:00+00:00'))
+        self.assertEqual(len(events), 1)
+        later, events = health.plan(first, {health.DELIVERY_ISSUE: 'another miss'}, set(),
+                                    clock('2026-12-05T15:50:00+00:00'))
+        self.assertEqual(events, [])
+        recovered, events = health.plan(later, {}, {health.DELIVERY_ISSUE}, clock('2026-12-05T15:55:00+00:00'))
+        self.assertFalse(recovered['problems'][health.DELIVERY_ISSUE]['active'])
+        self.assertEqual(events, [])  # No second update/recovery message that day.
+        _, events = health.plan(recovered, issues, set(), clock('2026-12-05T16:05:00+00:00'))
+        self.assertEqual(len(events), 1)
 
 
 class ExternalHeartbeatTest(unittest.TestCase):

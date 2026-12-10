@@ -133,21 +133,31 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
     .filter({ has: page.locator("summary", { hasText: "法人買賣超" }) });
   await institutional.locator(":scope > summary").click();
   await expect(institutional.locator(".research-provenance").first()).toContainText("2026-10-22");
-  // Taiwan quantities are always lots; the former shares/lots selector is gone.
+  // No separate unit switch; each reading uses the shared whole-lot/odd-lot convention.
   await expect(institutional.getByRole("combobox")).toHaveCount(2);
   await expect(institutional.locator('option[value="shares"], option[value="lots"]')).toHaveCount(0);
-  const dailyBuy = institutional.locator(".research-stats > div").filter({
-    has: page.locator("dt", { hasText: "資料日買進（張）" }),
-  });
-  await expect(dailyBuy.locator("dd")).toHaveText("12,403.967");
-  await expect(institutional.locator(".research-stats dt")).not.toContainText(["（股）"]);
+  const stat = (label: string) => institutional.locator(".research-stat").filter({
+    has: page.getByText(label, { exact: true }),
+  }).locator("dd");
+  await expect(stat("資料日買進").getByTitle("原始股數：12,403,967 股")).toContainText("12,404 張");
+  await expect(stat("資料日買賣超").getByTitle("原始股數：-12,694,626 股")).toContainText("-12,695 張");
+  await expect(stat("資料日買賣超").locator(".sr-only")).toHaveText("（原始股數：-12,694,626 股）");
+  await expect(stat("外資淨買超／當日成交量")).toHaveText("-42.6%");
+  const caption = institutional.locator("figcaption");
+  await expect(caption.getByTitle("原始股數：-12,694,626 股")).toContainText("-12,695 張");
+  await expect(institutional.locator("svg rect title").last()).toHaveText("2026-10-22 -12,695 張（原始股數：-12,694,626 股）");
+  await institutional.getByLabel("法人", { exact: true }).selectOption("trust");
+  await expect(stat("資料日買賣超").getByTitle("原始股數：1,349,951 股")).toContainText("1,350 張");
+  await expect(caption.getByTitle("原始股數：1,349,951 股")).toContainText("1,350 張");
+  await institutional.getByLabel("法人", { exact: true }).selectOption("foreign");
   await expect(institutional).toContainText("法人買超日價格區間（估計）");
   const costDetails = institutional.locator("details").filter({
     has: page.locator(":scope > summary", { hasText: "估計使用的實際觀測日" }),
   });
   await costDetails.locator(":scope > summary").click();
-  await expect(costDetails.getByRole("columnheader", { name: "正向淨買超（張）" })).toBeVisible();
-  await expect(costDetails.locator("tbody tr").first().locator("td").nth(1)).toHaveText("3,090.73");
+  await expect(costDetails.getByRole("columnheader", { name: "正向淨買超", exact: true })).toBeVisible();
+  await expect(costDetails.locator("tbody tr").first().locator("td").nth(1)
+    .getByTitle("原始股數：3,090,730 股")).toContainText("3,091 張");
   const volume = page
     .locator("details.data-research")
     .filter({ has: page.locator(":scope > summary", { hasText: "價量分析" }) });
@@ -185,6 +195,26 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await sec.locator(":scope > summary").click();
   await expect(sec).toContainText("CIK 對應");
   await expect(sec).not.toContainText("2330.TW");
+});
+test("institutional flow keeps signed odd lots and zero in shares across all readouts", async ({ page }) => {
+  await setup(page);
+  await page.goto("./?page=financials&symbol=1240.TWO");
+  const institutional = page.locator("details.data-research").filter({
+    has: page.locator("summary", { hasText: "法人買賣超" }),
+  });
+  await institutional.locator(":scope > summary").click();
+  const stat = (label: string) => institutional.locator(".research-stat").filter({
+    has: page.getByText(label, { exact: true }),
+  }).locator("dd");
+  await institutional.getByLabel("法人", { exact: true }).selectOption("dealer");
+  await expect(stat("資料日買賣超")).toHaveText("-295 股");
+  await expect(institutional.locator("figcaption")).toContainText("-295 股");
+  await expect(institutional.locator("svg rect title").last()).toHaveText("2026-10-22 -295 股");
+  await institutional.getByText("每日明細與法人分類", { exact: true }).click();
+  await expect(institutional.getByRole("cell", { name: "-295 股", exact: true })).toBeVisible();
+  await institutional.getByLabel("法人", { exact: true }).selectOption("trust");
+  await expect(stat("資料日買賣超")).toHaveText("0 股");
+  await expect(institutional.locator("figcaption")).toContainText("0 股");
 });
 test("stock research refuses a server that ignores the byte range", async ({ page }) => {
   await setup(page);

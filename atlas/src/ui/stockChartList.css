@@ -1,4 +1,6 @@
 .stock-chart-list { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.stock-chart-periods { align-self: flex-start; }
+.stock-chart-periods button { min-height: 44px; }
 .stock-chart-card { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .stock-chart-card > header { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .stock-chart-name { flex: 1; min-width: 0; }

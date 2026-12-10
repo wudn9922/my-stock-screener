@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import io
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json, WORKFLOWS
 from market_holds import archive_blocks
 from data_status_history import FILENAME, update as update_history
@@ -117,6 +117,73 @@ class DataStatusTests(unittest.TestCase):
                     main()
                 self.assertEqual(report.read_bytes(), expected)
 
+    def test_unrepresentable_cron_only_marks_affected_schedule_unknown(self):
+        timestamp = "2026-12-04T09:35:00Z"
+        def request(path, repository, token):
+            return {"workflow_runs": [{"status": "completed", "conclusion": "success", "updated_at": timestamp}]}
+
+        for cron in ("0 8 * * MON", "0 8 29 2 *"):
+            with self.subTest(cron=cron), patch.dict("build_data_status.workflow_cadence.SCHEDULES",
+                                                     {"schedule.yml": ("每日報告", (cron,))}):
+                rows = workflow_status("a/b", "", request, now("2026-12-04T10:00:00Z"))
+                by_file = {r["file"]: r for r in rows}
+                self.assertEqual(set(by_file), set(WORKFLOWS))
+                self.assertEqual(by_file["schedule.yml"]["conclusion"], "success")
+                self.assertEqual(by_file["schedule.yml"]["cadence"], {
+                    "cron": [cron], "expectedIntervalMinutes": None, "status": "unknown",
+                    "lastSuccessAt": "2026-12-04T09:35:00+00:00"})
+                self.assertEqual(by_file["daily-watchdog.yml"]["cadence"]["status"], "ok")
+
+    def test_incomplete_actions_responses_are_local_to_one_workflow(self):
+        from http.client import IncompleteRead
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                def request(path, repository, token):
+                    if "schedule.yml" not in path:
+                        return {"workflow_runs": []}
+                    if fallback and "status=success" not in path:
+                        return {"workflow_runs": [{"status": "completed", "conclusion": "failure"}]}
+                    raise IncompleteRead(b"private response")
+
+                rows = workflow_status("a/b", "", request, now("2026-12-04T10:00:00Z"))
+                by_file = {r["file"]: r for r in rows}
+                self.assertEqual(set(by_file), set(WORKFLOWS))
+                row = by_file["schedule.yml"]
+                self.assertEqual(row["cadence"]["status"], "unknown")
+                self.assertEqual(row["conclusion"], "failure" if fallback else None)
+                self.assertIn("IncompleteRead", row["reason"])
+                self.assertNotIn("private", json.dumps(rows))
+                self.assertEqual(by_file["daily-watchdog.yml"]["cadence"]["status"], "missing")
+
+    def test_success_after_as_of_does_not_hide_prior_success(self):
+        def completed(when):
+            return {"status": "completed", "conclusion": "success", "updated_at": when}
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                def request(path, repository, token):
+                    if fallback and "status=success" not in path:
+                        return {"workflow_runs": [{"status": "in_progress"}]}
+                    return {"workflow_runs": [completed("2026-12-04T10:00:01Z"),
+                                              completed("2026-12-04T10:00:00Z")]}
+
+                row = workflow_status("a/b", "", request, now("2026-12-04T10:00:00Z"))[0]
+                self.assertEqual(row["cadence"]["lastSuccessAt"], "2026-12-04T10:00:00+00:00")
+                self.assertEqual(row["cadence"]["status"], "ok")
+
+    def test_universe_counts_describe_exclusions_not_lagging_published_rows(self):
+        at = now("2026-12-04T18:00:00Z")
+        for market in ("TW", "US"):
+            with self.subTest(market=market):
+                source = next(s for s in SOURCES if s.id == f"universe-{market.lower()}")
+                counts = {"stale": 2, "missing": 1}
+                # Older dates on included stocks are not part of either exclusion count.
+                doc = {"generatedAt": at.isoformat(), "markets": {market: {
+                    "asOf": "2026-12-04", "counts": counts, "rows": [{"date": "2026-12-03"}]}}}
+                row = evaluate(source, doc, at)
+                self.assertEqual(row["counts"], counts)
+                self.assertIn("未列入選股名單：近 5 個交易日無日 K 2 檔、歷史日 K 不完整 1 檔", row["reason"])
+                self.assertIn("不含已列入、但資料日較早", row["reason"])
+
     def test_extended_quotes_reports_coverage_not_trade_time(self):
         source = next(s for s in SOURCES if s.id == "extended-quotes")
         now = datetime(2026, 12, 4, 15, tzinfo=UTC)
@@ -125,6 +192,8 @@ class DataStatusTests(unittest.TestCase):
         status = evaluate(source, doc, now)
         self.assertEqual(status["counts"], {"stale": 268, "missing": 2})
         self.assertIn("48 小時", status["reason"])
+        self.assertIn("24 小時", evaluate(source, {**doc, "maxUnattemptedHours": 24.0}, now)["reason"])
+        self.assertEqual(evaluate(source, {**doc, "maxUnattemptedHours": "48"}, now)["status"], "missing")
         self.assertEqual(evaluate(source, {**doc, "counts": {"stale": -1}}, now)["status"], "missing")
 
     def test_large_archive_manifest_uses_authenticated_raw_media_without_a_base64_envelope(self):

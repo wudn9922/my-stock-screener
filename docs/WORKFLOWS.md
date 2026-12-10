@@ -2,6 +2,12 @@
 
 排程以 UTC cron 表示，括號內是台灣時間（UTC+8）。「手動」指 `workflow_dispatch`。「失敗通知」欄記錄是否直接呼叫 [`notify-failure.yml`](../.github/workflows/notify-failure.yml)，通知規則與備援機制見 [系統故障與資料未更新通知](SYSTEM_FAILURE_NOTICES.md)。
 
+## 外部排程抵達狀態
+
+資料狀態頁用 Actions 唯讀紀錄顯示每支支援 `delivery` 的 workflow 最近一次明確加入的外部觸發時間、最後一筆成功收據時段。對已設定外部觸發的流程，每個固定時間各檢查最近一次已過 90 分鐘的時段（同一 cron 有多個時間也分開判定）；只有找不到該時段的外部觸發和 GitHub cron 收據，才顯示「外部觸發未抵達」。同夜 04:23 外部觸發亦可涵蓋 Official Fundamentals 的 03:37 GitHub 備援；01:23 與 04:23 仍各跑自己的外部時段。
+
+抵達不表示發布成功；驗證開始前的標記可以認出後來失敗或去重的外部觸發。GitHub 排程仍排隊／執行中而未取得收據時，該時段是「無法判定」，不報未抵達；不會抹掉其他已確定未抵達的時段。Actions API 不可用、外部 dispatch 仍排隊且無法辨識輸入、或近期紀錄不足時，也不據此通知。每日 watchdog 只針對已設定外部排程的 11 支 workflow 合併提示，依台灣日期最多一則，沿用 Discord／LINE fallback，純 GitHub 排程沒有對應的外部抵達要求，照常監看排程與收據，不顯示或通知「外部觸發未抵達」。
+
 ## 核心每日管線
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
@@ -42,7 +48,7 @@ Daily Stock Screener、Atlas Research Terminal、Financial Statement History、O
 | [`warrant-data.yml`](../.github/workflows/warrant-data.yml) | Taiwan warrant data | 定期資料更新 | 每日 20:24（台北時間）、手動、PR 驗證 | 讀取 TWSE、TPEx 與 MOPS，按標的產出權證清單。使用 generated 分支的 `warrants` owner 發布。 | 是（發布工作） |
 | [`conservative-pe-ai.yml`](../.github/workflows/conservative-pe-ai.yml) | Conservative PE AI | 定期資料更新 | 每日 UTC 03:17、15:43（台北 11:17、23:43）、手動（含 probe）、PR 驗證 | 只在明確啟用時，為符合 W6 的全市場公開財報代號產生市場擔憂情境。 | 是（發布工作） |
 | [`refresh-us-rates.yml`](../.github/workflows/refresh-us-rates.yml) | Refresh US Rates | 定期資料更新 | push `main` 的 `.github/workflows/refresh-us-rates.yml`、`scripts/build_rates.py`、`scripts/rates_analytics.py`、`scripts/rates_config.py`、`tests/test_rates.py`、`scripts/build_bond_research.py`、`tests/test_bond_research.py`、`atlas/data/yield-band-params.json`；手動 | 重建美國公債利率與債券研究報告。 | 是 |
-| [`research-data.yml`](../.github/workflows/research-data.yml) | Research public data | 定期資料更新 | cron `23 11 * * 1-5`（週一～週五 19:23）、`23 5 * * 2-6`（週二～週六 13:23）；push `main` 的 `scripts/*research*.py`、`scripts/build_sec_radar.py`、`scripts/build_world_assets.py`、`.github/workflows/research-data.yml`；手動 | 更新法人動向、成交量、警示、全球資產與 SEC 研究資料。 | 是 |
+| [`research-data.yml`](../.github/workflows/research-data.yml) | Research public data | 定期資料更新 | cron `23 11 * * 1-5`（週一～週五 19:23）、`23 5 * * 2-6`（週二～週六 13:23）、`23 5 * * 0,1`（週日、週一 13:23，限原生排程）；push `main` 的 `scripts/*research*.py`、`scripts/build_sec_radar.py`、`scripts/build_world_assets.py`、`.github/workflows/research-data.yml`；手動 | 更新法人動向、成交量、警示、全球資產與 SEC 研究資料；週日和週一的原生排程只補上一個已完成的 BTC/USDT UTC 日 K。 | 是 |
 | [`tw-chips.yml`](../.github/workflows/tw-chips.yml) | Taiwan Chips | 定期資料更新 | cron `41 11 * * 1-5`（週一～週五 19:41）；手動 | 更新台股籌碼資料，包含外資持股。 | 是 |
 
 ## 部署
@@ -75,7 +81,6 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 |---|---|---|---|---|---|
 | [`generated-squash.yml`](../.github/workflows/generated-squash.yml) | Squash generated snapshot | 維護 | cron `11 22 * * *`（每日 06:11，UTC 隔日）；手動 | 壓縮 `generated` 分支歷史並保留當前檔案樹。 | 是 |
 | [`generated-verify.yml`](../.github/workflows/generated-verify.yml) | Generated storage verification | 維護 | PR 至 `main`（無路徑篩選）；手動 | 驗證產出物分支的儲存規則、Pages 組裝內容與網址。 | 否 |
-
 | [`dependency-audit.yml`](../.github/workflows/dependency-audit.yml) | Dependency vulnerability audit | 維護 | cron `20 3 * * 0`（每週日 11:20 台北）；手動 | 稽核全部 Python requirements 與 Atlas 正式 npm 依賴；Python 已知漏洞（保守）或 npm high 以上漏洞使執行失敗。 | 是 |
 
 ## 一次性／手動回補

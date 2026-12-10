@@ -8,7 +8,6 @@ import io
 import json
 import os
 import socket
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,8 +15,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import audit_q4_eps_backfill as audit  # noqa: E402
 import classify_q4_eps_missing as classify  # noqa: E402
