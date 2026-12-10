@@ -338,7 +338,7 @@ def archive_reader(archive, start, end, *, factors_journal=None, adjustment_bloc
             cache[symbol] = {
                 row[0]: ZERO_VOLUME if tw_split_basis.number(row[5]) == 0 and not is_benchmark
                 else tuple(float(v) for v in row[1:5])
-                for row in rows if first <= row[0] <= last and (is_benchmark or row[5] != "")
+                for row in rows if is_benchmark or row[5] != ""
             }
         return cache[symbol]
 

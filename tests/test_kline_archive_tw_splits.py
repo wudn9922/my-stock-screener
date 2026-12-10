@@ -164,15 +164,17 @@ class AnalysisWitnessTests(unittest.TestCase):
         return archive_reader(self.root, date.fromisoformat(start), date.fromisoformat(end),
                               factors_journal=self.proof_path, **kwargs)(self.symbol)
 
-    def test_signal_reader_cross_year_crops_both_directions_and_excludes_closed_witness(self):
+    def test_signal_reader_cross_year_witnesses_never_become_cache_rows(self):
         dec = ("2025-12-01", "2025-12-31")
         self.assertEqual(self.result(*dec), {"2025-12-30": (50.,) * 4})
         self.assertEqual(self.result(*dec, policy={"tw": {"2026-01-12": True}}), {"2025-12-30": (100.,) * 4})
         with patch("scripts.build_signal_outcomes.indexed_witness_rows", wraps=ka.indexed_witness_rows) as read:
-            self.assertEqual(self.result("2026-01-01", "2026-01-10"), {"2026-01-02": ZERO_VOLUME})
+            self.assertEqual(self.result("2026-01-01", "2026-01-10"),
+                             {"2026-01-02": ZERO_VOLUME, "2026-01-12": (50.,) * 4})
             read.assert_called_once_with(self.root, self.symbol, {"2025"})
         with patch("scripts.build_signal_outcomes.indexed_witness_rows", side_effect=AssertionError):
-            self.assertEqual(self.result("2026-01-12", "2026-01-31"), {"2026-01-12": (50.,) * 4})
+            self.assertEqual(self.result("2026-01-12", "2026-01-31"),
+                             {"2026-01-02": ZERO_VOLUME, "2026-01-12": (50.,) * 4})
             self.assertEqual(self.result("2026-01-01", "2026-01-31", policy={"tw": {"2026-01-02": True}}),
                              {"2026-01-12": (50.,) * 4})
             bars = archive_reader(self.root, date(2026, 1, 1), date(2026, 1, 31), factors_journal=self.proof_path)
@@ -186,11 +188,28 @@ class AnalysisWitnessTests(unittest.TestCase):
                                                                   ("2025-12-30", 100, 1000))]))
         reader = archive_reader(self.root, date(2025, 12, 29), date(2025, 12, 31),
                                 factors_journal=self.proof_path, adjustment_blocks={self.symbol})
-        self.assertEqual(reader(self.symbol), {"2025-12-30": (50.,) * 4})
+        self.assertEqual(reader(self.symbol), {"2025-12-23": (48.,) * 4, "2025-12-30": (50.,) * 4})
         self.assertEqual(reader.classify(self.symbol, ["2025-12-31"]),
                          PendingVerification(self.symbol, frozenset({"archiveAdjustmentBlocked"})))
         self.assertIsNone(reader.classify(self.symbol, ["2025-12-29"]))
         self.assertIsNone(reader.classify(self.symbol, ["2025-12-29", "2025-12-31"]))
+
+    def test_cross_year_split_preserves_all_requested_year_cache_dates(self):
+        # The reader deliberately caches whole years, including bars before the analysis start.
+        prior = self.folder / "2025.csv"
+        prior.write_text(ka.csv_text([ka.normalize([stamp, *([price] * 4), 1000])
+                                     for stamp, price in (("2025-12-23", 96), ("2025-12-30", 100))]))
+        reader = archive_reader(self.root, date(2025, 12, 29), date(2025, 12, 31),
+                                factors_journal=self.proof_path)
+        with patch("scripts.build_signal_outcomes.indexed_witness_rows", wraps=ka.indexed_witness_rows) as read:
+            with_witness = reader(self.symbol)
+            read.assert_called_once_with(self.root, self.symbol, {"2026"})
+        self.write_proofs()
+        with patch("scripts.build_signal_outcomes.indexed_witness_rows", side_effect=AssertionError):
+            without_witness = self.result("2025-12-29", "2025-12-31")
+        self.assertEqual(set(with_witness), set(without_witness))
+        self.assertEqual(with_witness, {"2025-12-23": (48.,) * 4, "2025-12-30": (50.,) * 4})
+        self.assertEqual(without_witness, {"2025-12-23": (96.,) * 4, "2025-12-30": (100.,) * 4})
 
     def test_signal_reader_corrupt_or_missing_extra_year_does_not_drop_requested_rows(self):
         path = self.folder / "2026.csv"
