@@ -79,6 +79,7 @@ on:
       - 'tests/test_breakout_warning.py'
       - 'scripts/swing_breakouts.py'
       - 'scripts/breakout_outcomes.py'
+      - 'scripts/breakout_regimes.py'
       - 'scripts/preview_swing_breakouts.py'
       - 'tests/test_swing_breakouts.py'
       - 'tests/test_breakout_outcomes.py'

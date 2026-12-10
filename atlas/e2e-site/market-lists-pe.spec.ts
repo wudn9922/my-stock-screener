@@ -87,6 +87,29 @@ test('FX and commodities start as lists, offer a continuous gallery and open the
   await page.screenshot({ path: info.outputPath('fx-workbench.png') });
 });
 
+test('WTI gallery opens each selected candle timeframe in the full chart', async ({ page }) => {
+  await setup(page);
+  await page.goto('./?page=world&view=commodities');
+  await page.getByRole('button', { name: /連續看全部圖表/ }).click();
+  const wti = page.locator('.world-candle-card').filter({ has: page.getByRole('heading', { name: 'WTI 原油', exact: true }) });
+  await expect(wti.locator('.candle-ohlc')).toContainText('O ');
+
+  for (const [label, timeframe] of [['週K', '1W'], ['月K', '1M'], ['日K', '1D']] as const) {
+    const choice = wti.getByRole('button', { name: label, exact: true });
+    await choice.click();
+    await expect(choice).toHaveAttribute('aria-pressed', 'true');
+    await wti.getByRole('button', { name: /開啟完整圖表/ }).click();
+
+    await expect(page.getByTestId('active-symbol')).toHaveText('WTI');
+    await expect(page).toHaveURL(new RegExp(`[?&]tf=${timeframe}(?:&|$)`));
+    await expect(page.getByRole('button', { name: `週期 ${timeframe}`, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+
+    await page.goBack();
+    await expect(choice).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
 test('world lists recheck the published snapshot and retain only a dated verified price on failure', async ({ page }) => {
   await setup(page);
   await page.clock.setFixedTime(new Date('2026-10-24T12:00:00Z'));

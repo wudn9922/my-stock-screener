@@ -83,6 +83,26 @@ const payload = {
   ],
 };
 
+test("我的 status selection survives reload and browser Back/Forward", async ({ page }) => {
+  await mockSite(page);
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: payload }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const panel = page.getByRole("region", { name: "資料狀態", exact: true });
+  await expect(page).toHaveURL(/page=console&view=status$/);
+  await expect(panel).toBeVisible();
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/page=console$/);
+  await expect(panel).toBeHidden();
+  if (isCompactConsole(page)) await expect(page.getByRole("link", { name: /^資料狀態/ })).toBeVisible();
+  else await expect(page.getByRole("button", { name: "均線參數", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.goForward();
+  await expect(page).toHaveURL(/page=console&view=status$/);
+  await expect(panel).toBeVisible();
+});
+
 test("status tab groups all states, Taiwan time, explanations and Actions links without loading large inputs", async ({
   page,
 }, info) => {
