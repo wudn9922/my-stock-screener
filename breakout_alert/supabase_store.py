@@ -241,6 +241,19 @@ def parameter_ticker_key(ticker):
     return ticker if ticker.endswith((".TW", ".TWO")) else ticker.replace(".", "-")
 
 
+def reset_parameter_tickers(stocks, user_id):
+    """Explicitly reset stocks must never fall back to a group's MA periods."""
+    return {
+        parameter_ticker_key(row.get("ticker"))
+        for row in stocks
+        if row.get("line_user_id") == user_id
+        and str(row.get("group_id") or "").strip() not in {"", "admin_index"}
+        and isinstance(row.get("timeframe_mas"), dict)
+        and row["timeframe_mas"].get("resetDaily") is True
+        and not get_ma_list(row)
+    }
+
+
 def fixed_parameter_map(stocks, user_id):
     """One MA row per normalized ticker, shared across every list and monitor.
 
@@ -250,7 +263,7 @@ def fixed_parameter_map(stocks, user_id):
     Keep ordering and ticker keys aligned with Atlas stockParameters.ts.
     """
     result = {}
-    seen = set()
+    seen = reset_parameter_tickers(stocks, user_id)
     owned = [stock for stock in stocks if stock.get("line_user_id") == user_id
              and str(stock.get("group_id") or "").strip() not in {"", "admin_index"}]
     owned.sort(key=lambda stock: (stock.get("group_id") != FIXED_STOCK_GROUP_ID,
@@ -383,21 +396,17 @@ class SupabaseStore:
         ] if isinstance(rows, list) else []
 
     def get_user_stocks(self):
-        rows = self._request(
-            "GET",
-            "stocks",
-            params={
-                "select": (
-                    "id,group_id,ticker,"
-                    "ma1,ma2,ma3,ma4,"
-                    "line_user_id"
-                ),
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                ),
-                "order": "id.asc"
-            }
-        )
+        columns = "id,group_id,ticker,ma1,ma2,ma3,ma4,line_user_id"
+        params = {"select": columns + ",timeframe_mas",
+                  "line_user_id": f"eq.{self.user_id}", "order": "id.asc"}
+        try:
+            rows = self._request("GET", "stocks", params=params)
+        except SupabaseRequestError as exc:
+            # Old schema: explicit resets cannot be stored there.
+            message = str(exc)
+            if exc.status_code != 400 or "timeframe_mas" not in message or "42703" not in message:
+                raise
+            rows = self._request("GET", "stocks", params={**params, "select": columns})
 
         return [
             row for row in rows
@@ -693,7 +702,7 @@ class SupabaseStore:
             return DEFAULT_SETTINGS
         return parse_settings(row.get("settings"))
 
-    def get_watchlist_monitor_configs(self, fixed_parameters=None, enabled_ids=None):
+    def get_watchlist_monitor_configs(self, fixed_parameters=None, enabled_ids=None, reset_tickers=()):
         """Opt-in Atlas lists reuse the existing MA breakout engine/notifier.
 
         Only the configured user's synced lists are read. Malformed or stale
@@ -784,7 +793,7 @@ class SupabaseStore:
                     if (market == "TW") != bool(re.search(r"\.(TW|TWO)$", ticker)):
                         complete = False
                         continue
-                    if ticker in seen:
+                    if ticker in seen or parameter_ticker_key(ticker) in reset_tickers:
                         continue
                     seen.add(ticker)
                     configs.append({
@@ -807,6 +816,7 @@ class SupabaseStore:
         # Kept for the per-list drawing notification filter (one read per run).
         self.user_stocks = stocks
         fixed_parameters = fixed_parameter_map(stocks, self.user_id)
+        reset_tickers = reset_parameter_tickers(stocks, self.user_id)
 
         group_mapping = (
             self.build_group_mapping(
@@ -929,7 +939,10 @@ class SupabaseStore:
 
             # 優先使用 stocks 個別均線；
             # 若沒有有效均線，才使用 groups 預設均線。
-            ma_list = fixed_parameters.get(parameter_ticker_key(ticker)) or get_ma_list(stock)
+            parameter_key = parameter_ticker_key(ticker)
+            if parameter_key in reset_tickers:
+                continue
+            ma_list = fixed_parameters.get(parameter_key) or get_ma_list(stock)
 
             if not ma_list:
                 ma_list = sorted(
@@ -1002,6 +1015,7 @@ class SupabaseStore:
         monitor_configs.extend(self.get_watchlist_monitor_configs(
             fixed_parameters,
             notification_settings.watchlists_with("ma") if notification_settings else None,
+            reset_tickers,
         ))
         monitor_configs.extend(
             self.get_index_monitor_configs()
