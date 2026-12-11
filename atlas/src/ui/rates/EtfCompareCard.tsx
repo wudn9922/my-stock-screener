@@ -41,6 +41,7 @@ export function EtfCompareCard({ etfs, openChart }: { etfs: readonly RatesEtf[] 
             <tbody>
               {etfs.map((etf) => {
                 const ratio = finite(etf.expenseRatio) ? etf.expenseRatio : null;
+                const fees = etf.expenseReview;
                 return (
                   <tr key={etf.symbol}>
                     <th scope="row">
@@ -52,13 +53,21 @@ export function EtfCompareCard({ etfs, openChart }: { etfs: readonly RatesEtf[] 
                       <span className="rates-etf-fund-name">{etf.name}</span>
                     </th>
                     <td className="num">
-                      <span className="rates-etf-expense">
-                        <b>{ratio === null ? '—' : `${ratio.toFixed(2)}%`}</b>
-                        <StaticMark etf={etf} />
-                      </span>
-                      {etf.expenseNote ? <small className="rates-etf-note">{etf.expenseNote}</small> : null}
+                      {fees && ratio !== null ? (
+                        <>
+                          <span className="rates-etf-expense">
+                            <b>{fees.netRatio === null ? `${ratio.toFixed(2)}%` : `總 ${ratio.toFixed(2)}% · 淨 ${fees.netRatio.toFixed(2)}%`}</b>
+                            <a className="rates-static" href={fees.source} target="_blank" rel="noreferrer noopener">
+                              發行商 · 核對 {slashDate(fees.checkedOn)}
+                            </a>
+                          </span>
+                          {etf.expenseNote ? <small className="rates-etf-note">{etf.expenseNote}</small> : null}
+                        </>
+                      ) : <span>待核對</span>}
                     </td>
-                    <td className="num">{etf.effectiveDuration === null ? '未提供' : `${fmtNum(etf.effectiveDuration)} 年`}</td>
+                    <td className="num">
+                      {etf.effectiveDuration === null ? '未提供' : <>{fmtNum(etf.effectiveDuration)} 年 <StaticMark etf={etf} /></>}
+                    </td>
                     <td>{etf.index ?? '—'}</td>
                     <td>{etf.issuer ?? '—'}</td>
                     <td>{slashDate(etf.inception)}</td>
@@ -83,7 +92,7 @@ export function EtfCompareCard({ etfs, openChart }: { etfs: readonly RatesEtf[] 
         <details className="rates-disclosure">
           <summary>ETF 資料說明</summary>
           <div className="rates-disclosure-body">
-            <p className="rates-note">費用率、指數、存續期間等為人工整理的靜態資料，標「待核對」者請以發行商網站為準。TMF 另有交換合約融資成本，不包含在費用率內。</p>
+            <p className="rates-note">費用率只顯示核對過的發行商資料。指數與存續期間等其他欄位仍為人工整理，請以發行商網站為準。TMF 另有交換合約融資成本，不包含在費用率內。</p>
           </div>
         </details>
       </div>

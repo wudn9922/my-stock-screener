@@ -23,6 +23,7 @@ import {
 } from 'lightweight-charts';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
 import { captureViewRange, latestViewRange, restoreViewRange, type ViewRange } from './ChartPreferences';
+import { applyChartDateRange, resolveChartDate, type DateJumpResult } from './ChartDateJump';
 import { TimeMapper, type SessionCalendar } from './TimeMapper';
 import { ChartTransform } from './ChartTransform';
 import { DrawingStateMachine } from '../drawing/DrawingStateMachine';
@@ -704,6 +705,16 @@ export class ChartEngine {
     const n = this.bars.length - 1;
     this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 80), to: n + 90 });
     this.scheduleView();
+  }
+  /** Pan to a real candle in the current buffer; never fetch, zoom or edit drawings. */
+  jumpToDate(date: string): DateJumpResult {
+    if (this.interacting) return { status: 'busy' };
+    if (!this.mapper) return { status: 'unavailable' };
+    const target = resolveChartDate(date, this.bars, this.timeframe, this.mapper.market, this.mapper.calendar);
+    if (target.status !== 'ok') return target;
+    if (!applyChartDateRange(this.chart.timeScale(), target.time)) return { status: 'unavailable' };
+    this.scheduleView();
+    return target;
   }
   zoom(factor: number) {
     const r = this.chart.timeScale().getVisibleLogicalRange();
