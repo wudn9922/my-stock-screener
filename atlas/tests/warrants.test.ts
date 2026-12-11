@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, warrantDate, warrantExpiryText, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, warrantQuoteScope, spreadPercent, warrantDate, warrantExpiryText, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
 const quote = (bid: number | null, ask: number | null, status: WarrantQuote['status'] = 'available'): WarrantQuote => ({ status, bid, ask, quoteTime: 1, bidSize: 1, askSize: 1 });
 describe('warrant expiry labels', () => {
@@ -36,6 +36,17 @@ describe('warrant report and spread', () => {
     expect(spreadPercent(quote(2, 1))).toBeNull();
     expect(spreadPercent(quote(1, 1.1, 'stale'))).toBeNull();
     expect(sortWarrants(rows, { '000001.TW': quote(1,null), '000002.TW': quote(0.45,0.7), '000003.TW': quote(0.68,0.69) }).map(row => row.code)).toEqual(['000003','000002','000001','000004']);
+  });
+  it('keeps every type and date discoverable across 69 fixed pages, without changing smaller rankings', () => {
+    const all = Array.from({ length: 1_365 }, (_, i) => row(String(10_000 + i).padStart(6, '0'), i % 2 ? 'put' : 'call'));
+    const shuffled = [...all].reverse();
+    const ids = (rows: Warrant[]) => rows.map(item => item.symbol);
+    const seen = Array.from({ length: 69 }, (_, n) => warrantQuoteScope(shuffled, n).targets).flat();
+    expect(ids(seen)).toEqual(ids(all));
+    expect(warrantQuoteScope(shuffled, 69)).toMatchObject({ pageOnly: true, page: 68, pages: 69 });
+    expect(warrantQuoteScope(shuffled, 68).targets).toHaveLength(5);
+    expect(warrantQuoteScope(shuffled.slice(0, 200), 1).targets).toHaveLength(200);
+    expect(warrantQuoteScope(shuffled.slice(0, 201), 1).targets).toHaveLength(20);
   });
   it('filters by expiry, type and last trading date', () => {
     const rows = [row('000001'), row('000002','put'), { ...row('000003'), lastTradingDate: '2026-11-26' }];
