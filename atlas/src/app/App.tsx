@@ -1701,7 +1701,7 @@ export function App({
         <TimeframePicker value={tf} available={availableTimeframes}
           supported={providers[providerId].supportedTimeframes} onChange={selectTimeframe} />
         <span className="toolbar-divider" aria-hidden="true" />
-        <ChartDateJump key={chartContext} enabled={!!currentSeries && !loading && !dataError}
+        <ChartDateJump key={chartContext} onLocated={setNotice} enabled={!!currentSeries && !loading && !dataError}
           onJump={date => engine.current?.jumpToDate(date) ?? { status: 'unavailable' }} />
         <button
           type="button"
