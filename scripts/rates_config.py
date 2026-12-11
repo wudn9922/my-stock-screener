@@ -1,9 +1,8 @@
 """
 Static data for the long-Treasury ETFs on the US rates research page (scripts/build_rates.py).
 
-Every number here was typed in by hand from issuer pages as remembered on STATIC_AS_OF; none of it was
-checked against the live pages, so every entry carries verified=False and the UI shows "待核對".
-Update the numbers, staticAsOf and verified together after checking the issuer page.
+Fees were checked against issuer product pages on EXPENSE_CHECKED_ON. That evidence is
+separate from staticAsOf / verified, which still describe the rest of the quoted profile.
 
 Units: expenseRatio in percent per year, effectiveDuration in years (issuer-published, unlevered),
 inception as YYYY-MM-DD. Convexity is deliberately NOT stored: it is computed from the model ladder
@@ -12,20 +11,17 @@ different unit (iShares shows e.g. 3.6, which is 360 years² in this project's u
 
 UNCERTAIN NUMBERS (check these first):
 - TLT  effectiveDuration 16.5: changes daily on the issuer page; recent range roughly 16-17 years.
-- EDV  expenseRatio 0.05: may still be 0.06 (Vanguard fee change date not confirmed).
 - EDV  effectiveDuration 24.5: approximate (range roughly 24-25 years).
-- ZROZ effectiveDuration 26.5: approximate (range roughly 26-27 years); source URL path not confirmed.
-- GOVZ inception 2020-09-22: only the month (September 2020) is fairly certain.
-- GOVZ expenseRatio 0.10: not confirmed; effectiveDuration 26.5 approximate; source URL product id
-  not confirmed.
-- TMF  expenseRatio 1.01: net vs gross not confirmed (gross roughly 1.0-1.1%); the swap financing cost
-  is not part of the expense ratio. Index switched to ICE U.S. Treasury 20+ Year (date not confirmed).
+- ZROZ effectiveDuration 26.5: approximate (range roughly 26-27 years).
+- GOVZ effectiveDuration 26.5 is approximate; its official product page confirms inception September 22, 2020.
+- TMF swap financing is not part of the expense ratio; the expense check is not an index history review.
 - TMF  effectiveDuration: not published as a single fund number; left null (the model value of the
   underlying index is used, scenarios apply leverage 3 separately).
 - holdings descriptions are qualitative only.
 """
 
 STATIC_AS_OF = "2026-10-11"
+EXPENSE_CHECKED_ON = "2026-12-05"
 
 # Model proxies (keys of rates_analytics.MODEL_PROXIES): equal-par ladders priced off today's
 # DGS20/DGS30 with linear interpolation and semiannual compounding.
@@ -38,7 +34,10 @@ ETFS = [
         "inception": "2002-07-22",
         "leverage": 1,
         "expenseRatio": 0.15,
-        "expenseNote": "管理費 0.15%（待核對）",
+        "expenseNote": "發行商列示總費用率",
+        "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
+                          "source": "https://www.ishares.com/us/products/239454/ishares-20-year-treasury-bond-etf",
+                          "netRatio": None},
         "effectiveDuration": 16.5,
         "maturityRange": "20 年以上",
         "holdings": "剩餘年限 20 年以上的美國公債（附息）",
@@ -55,7 +54,10 @@ ETFS = [
         "inception": "2007-12-06",
         "leverage": 1,
         "expenseRatio": 0.05,
-        "expenseNote": "0.05%（也可能仍是 0.06%，待核對）",
+        "expenseNote": "Vanguard 公布費用率，資料列標示自 2025/12/19",
+        "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
+                          "source": "https://advisors.vanguard.com/investments/products/edv/vanguard-extended-duration-treasury-etf",
+                          "netRatio": None},
         "effectiveDuration": 24.5,
         "maturityRange": "20–30 年",
         "holdings": "20–30 年美國公債本金與利息分離零息債（STRIPS），等面額",
@@ -72,12 +74,15 @@ ETFS = [
         "inception": "2020-09-22",
         "leverage": 1,
         "expenseRatio": 0.10,
-        "expenseNote": "0.10%（費用率與成立日待核對）",
+        "expenseNote": "發行商列示總費用率",
+        "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
+                          "source": "https://www.ishares.com/us/products/315911/",
+                          "netRatio": None},
         "effectiveDuration": 26.5,
         "maturityRange": "25 年以上",
         "holdings": "剩餘年限 25 年以上的美國公債本金零息債（Principal STRIPS）",
         "staticAsOf": STATIC_AS_OF,
-        "staticSource": "https://www.ishares.com/us/products/317316/ishares-25-year-treasury-strips-bond-etf",
+        "staticSource": "https://www.ishares.com/us/products/315911/",
         "verified": False,
         "modelProxy": "zero-25-30",
     },
@@ -89,12 +94,15 @@ ETFS = [
         "inception": "2009-10-30",
         "leverage": 1,
         "expenseRatio": 0.15,
-        "expenseNote": "0.15%（待核對）",
+        "expenseNote": "發行商列示總費用率",
+        "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
+                          "source": "https://www.pimco.com/us/en/investments/etf/pimco-25-year-zero-coupon-u-s-treasury-index-exchange-traded-fund/usetf-usd",
+                          "netRatio": None},
         "effectiveDuration": 26.5,
         "maturityRange": "25 年以上",
         "holdings": "剩餘年限 25 年以上的美國公債本金零息債（Principal STRIPS）",
         "staticAsOf": STATIC_AS_OF,
-        "staticSource": "https://www.pimco.com/us/en/investments/etf/25-year-zero-coupon-us-treasury-index-exchange-traded-fund/etf-shares",
+        "staticSource": "https://www.pimco.com/us/en/investments/etf/pimco-25-year-zero-coupon-u-s-treasury-index-exchange-traded-fund/usetf-usd",
         "verified": False,
         "modelProxy": "zero-25-30",
     },
@@ -106,7 +114,10 @@ ETFS = [
         "inception": "2009-04-16",
         "leverage": 3,
         "expenseRatio": 1.01,
-        "expenseNote": "約 1.0–1.1%（毛／淨費用率待核對）；交換合約的融資成本不含在費用率內",
+        "expenseNote": "年度費用率；交換合約的融資成本不含在內",
+        "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
+                          "source": "https://www.direxion.com/product/daily-20-year-treasury-bull-bear-3x-etfs",
+                          "netRatio": 0.90},
         "effectiveDuration": None,
         "maturityRange": "20 年以上（透過交換合約取得 3 倍曝險）",
         "holdings": "美國公債、TLT 等 ETF 與總報酬交換合約；每日重設 3 倍槓桿",
@@ -147,6 +158,16 @@ def validate_config(etfs, proxies=None):
         ratio = etf.get("expenseRatio")
         if not isinstance(ratio, (int, float)) or not 0 <= ratio <= 2:
             problems.append(f"{symbol}: expenseRatio outside 0-2%")
+        fee = etf.get("expenseReview")
+        if not isinstance(fee, dict) or not valid_date(fee.get("checkedOn")):
+            problems.append(f"{symbol}: bad expenseReview date")
+        else:
+            fee_source = fee.get("source")
+            net = fee.get("netRatio")
+            if not isinstance(fee_source, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+\.[a-z]{2,}/\S*", fee_source):
+                problems.append(f"{symbol}: expenseReview source must be an https URL")
+            if net is not None and (type(net) not in (int, float) or type(ratio) not in (int, float) or not 0 <= net <= ratio):
+                problems.append(f"{symbol}: expenseReview netRatio outside gross fees")
         duration = etf.get("effectiveDuration")
         if duration is not None and (not isinstance(duration, (int, float)) or not 5 <= duration <= 60):
             problems.append(f"{symbol}: effectiveDuration outside 5-60 years")
