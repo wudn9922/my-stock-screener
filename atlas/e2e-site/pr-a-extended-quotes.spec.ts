@@ -217,3 +217,31 @@ test('the open chart polls the live 1-minute prepost bars and shows the last tra
   await line.click();
   await expect(page.getByRole('region', { name: '盤前盤後報價', exact: true })).toContainText('Yahoo 延遲行情');
 });
+
+// Confirm a post-market *axis badge*, not text that happens to equal a regular tick.
+test('the shared after-hours header trade paints only its numeric price on the right scale', async ({ page }) => {
+  await setup(page, false);
+  let reads = 0;
+  await page.route('**/report/extended-quotes/AAPL.json', route => {
+    reads++;
+    return route.fulfill({ json: { ...snapshot, post: { ...snapshot.post, price: 100.53 } } });
+  });
+  await page.addInitScript(() => {
+    const labels = new Set<string>();
+    Object.defineProperty(window, 'paintedRightPrices', { value: () => [...labels] });
+    const draw = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...args: [number, number, number?]) {
+      const chart = this.canvas.closest('.chart-host')?.getBoundingClientRect();
+      if (chart) {
+        const canvas = this.canvas.getBoundingClientRect();
+        if (canvas.width < chart.width / 2 && Math.abs(canvas.right - chart.right) < 2) labels.add(text.trim());
+      }
+      return draw.call(this, text, ...args);
+    };
+  });
+  await page.goto('./?page=chart&symbol=AAPL');
+  await expect(page.getByTestId('extended-quotes-toggle')).toContainText('盤後 100.53');
+  await expect.poll(() => page.evaluate(() =>
+    (window as Window & { paintedRightPrices?: () => string[] }).paintedRightPrices?.())).toContain('100.53');
+  expect(reads).toBe(1);
+});
