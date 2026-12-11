@@ -162,9 +162,10 @@ export function startAccessRefresh() {
   const refresh = () => { if (document.visibilityState === 'visible') void refreshAccess(); };
   document.addEventListener('visibilitychange', refresh);
   window.addEventListener('focus', refresh);
+  window.addEventListener('online', refresh);
   const timer = setInterval(refresh, 60_000);
   const unsubscribeEmail = emailAuthEnabled && !isLineClient() && !lineGuestOnly()
     ? subscribeEmailAuth(() => { void refreshAccess(); })
     : undefined;
-  return () => { unsubscribeEmail?.(); clearInterval(timer); document.removeEventListener('visibilitychange', refresh); window.removeEventListener('focus', refresh); };
+  return () => { unsubscribeEmail?.(); clearInterval(timer); document.removeEventListener('visibilitychange', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh); };
 }

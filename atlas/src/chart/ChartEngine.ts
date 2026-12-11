@@ -66,6 +66,8 @@ export class ChartEngine {
   readonly chart: IChartApi;
   readonly candles: ISeriesApi<'Candlestick'>;
   private latestCandleLine: IPriceLine | null = null;
+  private readonly maAxisLines = new Map<string, IPriceLine>();
+  private postAxisLine: IPriceLine | null = null;
   readonly volume: ISeriesApi<'Histogram'>;
   readonly volumeAverage: ISeriesApi<'Line'>;
   readonly indicators: IndicatorEngine;
@@ -134,6 +136,7 @@ export class ChartEngine {
         horzLine: { color: '#6b7587', width: 1, labelBackgroundColor: '#2b3340' },
       },
       rightPriceScale: {
+        alignLabels: true, // Native collision layout keeps close, MA and post-price badges readable.
         borderColor: '#2A303A',
         minimumWidth: 0,
         scaleMargins: { top: 0.05, bottom: 0.22 },
@@ -230,11 +233,27 @@ export class ChartEngine {
     } else {
       this.latestCandleLine = this.candles.createPriceLine({
         price: bar.close, color: '#6b7587', lineWidth: 1, lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true, title: '最新 K 棒',
+        axisLabelVisible: true, title: '',
+      });
+    }
+  }
+  setPostPrice(symbol: string, price: number | null) {
+    if (symbol !== this.symbol) return;
+    if (price === null || !Number.isFinite(price) || price <= 0 || !this.bars.length) {
+      if (this.postAxisLine) this.candles.removePriceLine(this.postAxisLine);
+      this.postAxisLine = null;
+    } else if (this.postAxisLine) {
+      this.postAxisLine.applyOptions({ price });
+    } else {
+      this.postAxisLine = this.candles.createPriceLine({
+        price, color: '#b694ef', lineVisible: false, axisLabelVisible: true, title: '',
       });
     }
   }
   clear() {
+    this.setPostPrice(this.symbol, null);
+    for (const line of this.maAxisLines.values()) this.candles.removePriceLine(line);
+    this.maAxisLines.clear();
     this.setLatestCandleLine();
     delete this.host.dataset.awayFromLatest;
     this.flushView();
@@ -282,6 +301,7 @@ export class ChartEngine {
     drawingPriceFormatter?: (price: number) => string,
   ) {
     const contextChanged = this.symbol !== symbol || this.timeframe !== timeframe;
+    if (contextChanged) this.setPostPrice(this.symbol, null);
     this.cancelOhlcFrame();
     this.activePointers.clear();
     this.ohlcBar = null;
@@ -490,6 +510,26 @@ export class ChartEngine {
   private syncIndicators(instances: readonly IndicatorInstance[], bars: readonly Bar[], timeframe: Timeframe) {
     const display = hasUnverifiedChartVolume(this.symbol) ? instances.filter((i) => i.type !== 'Volume') : instances;
     this.indicators.sync(display, bars, timeframe, this.revision);
+    // Native series lastValueVisible follows the viewport. Key badges to the actual last candle,
+    // not the last visible candle, the hovered candle or a volume moving average.
+    const lastTime = bars.at(-1)?.time;
+    const retained = new Set<string>();
+    for (const i of display) {
+      if (i.type === 'Volume' || !i.visible || i.symbol !== this.symbol || lastTime === undefined) continue;
+      const price = this.indicators.valueAt(i.id, lastTime);
+      if (price === null || !Number.isFinite(price)) continue; // warm-up or another timeframe
+      retained.add(i.id);
+      const line = this.maAxisLines.get(i.id);
+      if (line) line.applyOptions({ price, color: i.color });
+      else this.maAxisLines.set(i.id, this.candles.createPriceLine({
+        price, color: i.color, lineVisible: false, axisLabelVisible: true, title: '',
+      }));
+    }
+    for (const [id, line] of this.maAxisLines) {
+      if (retained.has(id)) continue;
+      this.candles.removePriceLine(line);
+      this.maAxisLines.delete(id);
+    }
   }
   private syncLegacyVolumeVisibility(instances: readonly IndicatorInstance[], enabled: boolean) {
     const hasExplicitVolume = instances.some((i) => i.type === 'Volume' && i.scope.timeframe === this.timeframe);

@@ -1,3 +1,4 @@
+import { InboxSettings } from './Inbox';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { Bell, Share, Trash2 } from 'lucide-react';
 import { accessState } from '../auth/access';
@@ -167,6 +168,7 @@ export function PushPanel() {
     <h3><Bell size={17} aria-hidden="true" />手機通知 <span>免費</span></h3>
     {webEnabled && <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>}
     {webEnabled && body}
+    {cloudReady && <InboxSettings key={access.epoch} />}
     {cloudReady && <EventDigestToggle key={`${access.userId}:${access.epoch}`} />}
     <p role="status" aria-live="polite" className="pwa-install-status">{notice}</p>
     {error && <p role="alert" className="push-error">{error}</p>}
