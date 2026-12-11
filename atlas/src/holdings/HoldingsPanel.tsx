@@ -30,6 +30,7 @@ import { HoldingPosition } from './HoldingPosition';
 import { holdingChartTarget, mexcChartTarget, type HoldingChartTarget } from './chartTarget';
 import { ALL_ACCOUNTS, holdingsViewPreference, resolveView } from './viewPreference';
 import { DividendCashflowCard } from './DividendCashflowCard';
+import { PositionHistory } from './PositionHistory';
 import { HoldingsTotals } from './HoldingsTotals';
 import { accountPrincipal, principalByCurrency } from './principal';
 import { PrincipalSummary, PrincipalGroupSummary, PrincipalSettings } from './PrincipalSummary';
@@ -494,6 +495,9 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       {!snapshot.loading && !snapshot.error && document.accounts.some(entry => entry.holdings.some(h => h.market === 'TW')) && (
         <DividendCashflowCard holdings={document.accounts.flatMap(entry => entry.holdings)} />
       )}
+      {!snapshot.loading && !snapshot.error && document.accounts.length > 0 &&
+        <PositionHistory key={getStorageContextKey()} context={getStorageContextKey()} scope={selected?.account.id ?? null}
+          accounts={document.accounts.map(entry => entry.account)} cloud={access.storageMode === 'cloud'} />}
       {snapshot.error && <p role="alert">{snapshot.error}</p>}
       {error && <p role="alert">{error}</p>}
       {visibleMessage && <p role="status">{visibleMessage}</p>}
@@ -793,7 +797,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
               className="text-button"
               disabled={blocked || editing || connecting}
               onClick={() => {
-                if (!selected || !confirm('刪除此帳戶與全部持股？此操作無法復原。')) return;
+                if (!selected || !confirm('刪除此帳戶、全部持股及該帳戶的庫存變更歷史？此操作無法復原。')) return;
                 setBusy(true);
                 const removed = selected.account.id;
                 const unlink = statementLinked

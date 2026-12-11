@@ -748,3 +748,59 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
   expect(requests).toHaveLength(2);
   expect(requests[1]).toBe(requests[0]);
 });
+
+test('private position history: weekly exits remain separate from inventory, optional open positions and other accounts', async ({ page }) => {
+  await installLineAccount(page);
+  const ids = ['10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002'];
+  const entry = (id: string, i: number) => ({ account: { id, name: '範例帳戶' + i, kind: 'us-broker', currency: 'USD', broker: 'cathay' }, holdings: [], revision: 1 });
+  const scopes: unknown[] = [];
+  const tracking=new Set<string>();
+  await page.route('**/functions/v1/user-settings', route => {
+    const b = route.request().postDataJSON();
+    if (b.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
+    if (b.action === 'holdings.list') return route.fulfill({ json: { ok: true, data: { version: 1, accounts: ids.map(entry) } } });
+    if (b.action === 'holdings.historyCapture') {
+      if (b.enabled) tracking.add(b.accountId); else tracking.delete(b.accountId);
+      return route.fulfill({json:{ok:true,data:{saved:true}}});
+    }
+    if (b.action === 'holdings.historyWeek') {
+      scopes.push(b.accountId);
+      const row = { accountId: ids[0], day:b.week, quantity:'2', currency:'USD' };
+      const rows = b.accountId === ids[1] ? [] : [
+        { ...row, kind:'trade',symbol:'EXIT',key:'c',side:'sell',amount:'30',outcome:'closed' },
+        { ...row, kind:'trade',symbol:'PART',key:'p',side:'sell',amount:'10',outcome:'partial' },
+        { ...row, kind:'observation',symbol:'MOVE',key:'m',quantity:'0' },
+        { ...row, kind:'open',symbol:'OPEN',key:'o',averageCost:'20' },
+      ];
+      return route.fulfill({ json: { ok:true,data:{rows,next:null,tracking:[...tracking]} } });
+    }
+    return route.fulfill({json:{ok:true, data:[]}});
+  });
+  await open(page);
+  const history = panel(page).getByText('持倉歷史與每週回顧', {exact:true});
+  await expect(history).toBeVisible();
+  expect(scopes).toEqual([]);
+  await history.click();
+  const region=panel(page).getByRole('region',{name:'私人持倉回顧'});
+  await expect(region).toContainText('本週已平倉 · 1 筆');
+  await expect(region.getByText('EXIT', {exact:true})).toBeVisible();
+  await expect(region.getByText('OPEN', {exact:true})).toBeVisible();
+  await panel(page).getByRole('checkbox',{name:'納入仍持有部位的評論'}).uncheck();
+  await expect(region.getByText('OPEN',{exact:true})).toHaveCount(0);
+  await region.getByText('其他成交（含待核對） · 1 筆').click();
+  await expect(region).toContainText('部分減碼，成交後仍有庫存');
+  await region.getByText('庫存變更 · 1 筆').click();
+  await expect(region).toContainText('單憑庫存變動不能判定是賣出');
+  await panel(page).getByRole('button',{name:'上一週'}).click();
+  await expect.poll(() => scopes.length).toBe(2);
+  await panel(page).getByRole('combobox',{name:'持股帳戶'}).selectOption(ids[1]!);
+  await expect(region).toContainText('本週已平倉 · 0 筆');
+  await expect(region.getByText('EXIT',{exact:true})).toHaveCount(0);
+  expect([...tracking]).toEqual([]);
+  await region.getByText('庫存歷史保存設定').click();
+  await region.getByRole('button',{name:'開始保存庫存歷史 · 範例帳戶1'}).click();
+  await expect.poll(() => [...tracking]).toEqual([ids[1]]);
+  await expect(region).toContainText('範例帳戶1：保存中');
+  expect(scopes.at(-1)).toBe(ids[1]);
+  expect(await page.evaluate(() => JSON.stringify({...localStorage}))).not.toContain('EXIT');
+});
