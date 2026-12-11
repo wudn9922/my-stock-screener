@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseFinancials, type FinancialHistory } from '../src/fundamentals/FinancialHistory';
-import { adrEpsNote, issueText } from '../src/ui/financials/financialsView';
+import { adrEpsNote, epsUnitText, issueText, usesOrdinaryEps } from '../src/ui/financials/financialsView';
 
 // adr-rescaled.json: SYNTHETIC file of the same shape (made-up numbers), also used by the e2e page test.
 const adrFixture = () =>
@@ -86,5 +86,27 @@ describe('basis note of the financials page', () => {
   it('explains the rescale quality code instead of the generic fallback', () => {
     expect(issueText('adr-eps-rescaled')).toContain('ADR');
     expect(issueText('adr-eps-rescaled')).not.toContain('其他資料提示');
+  });
+});
+
+describe('denominator shown beside each displayed EPS', () => {
+  it('preserves reporting currency and uses the published ADR basis including 1:1 ratios', () => {
+    expect(epsUnitText(parsed({ epsFactor: 5 }), 'annual', 1)).toBe('元／ADR');
+    expect(epsUnitText(parsed({ epsFactor: 1 }), 'annual', 0)).toBe('元／ADR');
+    expect(epsUnitText(parsed({ epsFactor: 5 }), 'quarterly', 0)).toBe('元');
+    expect(epsUnitText({ ...parsed(), market: 'TW', symbol: '2330.TW' }, 'annual', 0)).toBe('元／普通股');
+  });
+
+  it('checks the visible EPS field and period, not the ticker or an adjacent quarter', () => {
+    const history = parsed();
+    expect(epsUnitText(history, 'annual', 0)).toBe('元／普通股');
+    expect(epsUnitText(history, 'annual', 1)).toBe('元'); // Legacy Yahoo EPS without an explicit basis.
+    expect(usesOrdinaryEps(history, 'annual')).toBe(false);
+    history.annual.fieldSrc = [{ epsDiluted: 'yahoo' }, { epsDiluted: 'sec' }];
+    expect(epsUnitText(history, 'annual', 0)).toBe('元');
+    expect(epsUnitText(history, 'annual', 1)).toBe('元／普通股');
+    history.quality.issues.push('eps-yahoo-only');
+    expect(epsUnitText(history, 'annual', 0)).toBe('元／ADR');
+    expect(usesOrdinaryEps(history, 'annual')).toBe(false);
   });
 });

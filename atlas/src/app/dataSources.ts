@@ -4,6 +4,8 @@
  */
 import { createScreenerMarketProvider } from '../market-data/createScreenerMarketProvider';
 import { loadSymbolDirectory, loadSymbolCatalog, searchChartSymbols, searchSymbols } from '../market-data/SymbolCatalog';
+import { getStorageContextKey } from '../auth/storage';
+import { DEFAULT_YAHOO_TTL_MS } from '../market-data/CachedMarketDataProvider';
 import type { Bar, BarResult, MarketDataProvider } from '../market-data/MarketDataProvider';
 import { isGlobalArchivedIndex, klineArchive } from '../market-data/KlineArchive';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -15,26 +17,72 @@ export interface StockSearchEntry {
   market: 'TW' | 'US';
 }
 
-let provider: MarketDataProvider | null = null;
-/** Delayed market data for any Taiwan/US stock or index (shared by pages and the chart). */
-export function marketProvider(): MarketDataProvider {
-  provider ??= createScreenerMarketProvider();
-  return provider;
+interface DailyRequest {
+  request: Promise<BarResult>;
+  // A pending read is shared even if its network request outlives the TTL.
+  expiresAt: number;
+}
+const dailyRequests = new Map<string, DailyRequest>();
+let dailyContext: string | undefined;
+let nextSweep = 0;
+
+function dailyKey(symbol: string): string {
+  const context = getStorageContextKey();
+  const now = Date.now();
+  if (context !== dailyContext) {
+    dailyRequests.clear();
+    dailyContext = context;
+  }
+  if (now >= nextSweep) {
+    for (const [key, entry] of dailyRequests) if (entry.expiresAt <= now) dailyRequests.delete(key);
+    nextSweep = now + DEFAULT_YAHOO_TTL_MS;
+  }
+  // Validation belongs to the provider (and should still reject asynchronously). Keep exchange suffixes.
+  return symbol.trim().toUpperCase();
 }
 
-const dailyResults = new Map<string, Promise<BarResult>>();
-/** Daily bars and their source metadata, shared by overview charts and analysis. */
-export function getDailyBarResult(symbol: string): Promise<BarResult> {
-  let request = dailyResults.get(symbol);
-  if (!request) {
-    request = marketProvider().getBars(symbol, '1D');
-    dailyResults.set(symbol, request);
-    request.catch(() => dailyResults.delete(symbol));
-  }
+function shareDaily(key: string, request: Promise<BarResult>): Promise<BarResult> {
+  const entry = { request, expiresAt: Infinity };
+  dailyRequests.set(key, entry);
+  const forget = () => {
+    if (dailyRequests.get(key) === entry) dailyRequests.delete(key);
+  };
+  void request.then(result => {
+    if (dailyRequests.get(key) !== entry) return; // Superseded by a refresh or account switch.
+    const now = Date.now();
+    const observed = result.asOf === undefined ? now : Math.min(now, result.asOf * 1000);
+    entry.expiresAt = observed + DEFAULT_YAHOO_TTL_MS;
+    if (result.cacheStatus === 'stale' || !(entry.expiresAt > now)) forget();
+  }, forget);
   return request;
 }
 
-/** Daily bars for overview pages, de-duplicated per page session. */
+let provider: MarketDataProvider | null = null;
+/** Delayed market data for any Taiwan/US stock or index (shared by pages and the chart). */
+export function marketProvider(): MarketDataProvider {
+  if (!provider) {
+    provider = createScreenerMarketProvider();
+    const refresh = provider.refreshBars?.bind(provider);
+    if (refresh) provider.refreshBars = (symbol, timeframe, signal) => {
+      const key = dailyKey(symbol);
+      dailyRequests.delete(key);
+      const request = refresh(symbol, timeframe, signal);
+      // Overview readers during a daily refresh must see the new request, not the old result.
+      return timeframe === '1D' ? shareDaily(key, request) : request;
+    };
+  }
+  return provider;
+}
+
+/** Share the exact result (including source metadata) while fresh, independently of IndexedDB eviction. */
+export function getDailyBarResult(symbol: string): Promise<BarResult> {
+  const key = dailyKey(symbol);
+  const entry = dailyRequests.get(key);
+  if (entry && entry.expiresAt > Date.now()) return entry.request;
+  return shareDaily(key, marketProvider().getBars(key, '1D'));
+}
+
+/** Daily bars for overviews, sharing the same in-flight request as analysis. */
 export function getDailyBars(symbol: string): Promise<Bar[]> {
   return getDailyBarResult(symbol).then((result) => result.bars);
 }
@@ -110,6 +158,14 @@ export async function searchStocks(
     ? await searchChartSymbols(query, limit, onDirectory && (rows => onDirectory(rows.map(mapEntry))))
     : await loadSymbolDirectory().then(() => searchSymbols(query, limit));
   return entries.map(mapEntry);
+}
+
+/** US tickers in the full-market directory; empty when only the Taiwan fallback catalog loaded. */
+export async function listedUsSymbols(): Promise<ReadonlySet<string>> {
+  const directory = await loadSymbolDirectory();
+  return new Set(directory.source === 'directory'
+    ? directory.entries.filter((entry) => entry.market === 'US').map((entry) => entry.symbol.toUpperCase())
+    : []);
 }
 
 /** Public symbol metadata only; portfolio quantities/costs never enter the provider layer. */

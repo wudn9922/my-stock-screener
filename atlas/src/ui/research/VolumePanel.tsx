@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   volumeSchema,
   type VolumeResearch,
@@ -34,16 +34,29 @@ function VolumeData({ symbol }: { symbol: string }) {
 }
 
 export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
-  const [abnormal, setAbnormal] = useState(2),
-    [quiet, setQuiet] = useState(0.5);
+  const [highInput, setHighInput] = useState("2");
+  const [lowInput, setLowInput] = useState("0.5");
+  const feedbackId = useId();
+  const high = Number(highInput);
+  const low = Number(lowInput);
+  const highInvalid = !highInput || !Number.isFinite(high) || high < 1;
+  const lowInvalid = !lowInput || !Number.isFinite(low) || low < 0.01 || low > 1;
+  const overlap = !highInvalid && !lowInvalid && low >= high;
+  const errors = [
+    highInvalid && "放量門檻須為 1 以上。",
+    lowInvalid && "縮量門檻須介於 0.01 與 1 之間。",
+    overlap && "縮量門檻必須小於放量門檻，兩者不能相等。",
+  ].filter(Boolean).join(" ");
   const abnormalState =
     data.latest.rvol === null
-      ? "有效歷史不足"
-      : data.latest.rvol >= abnormal
-        ? "異常放量"
-        : data.latest.rvol <= quiet
-          ? "異常縮量"
-          : "門檻範圍內";
+      ? (data.latest.valid ? "有效歷史不足" : "當日無可用價量")
+      : errors
+        ? "門檻設定無效，暫不判定"
+        : data.latest.rvol >= high
+          ? "異常放量"
+          : data.latest.rvol <= low
+            ? "異常縮量"
+            : "門檻範圍內";
   return (
     <>
       <section className="volume-analysis-ratios" aria-label="上漲／下跌放量與縮量比例">
@@ -66,7 +79,13 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
         <dl className="research-stats">
           <Stat
             label="異常量 RVOL20"
-            value={`${num(data.latest.rvol)} · ${abnormalState}`}
+            value={<>
+              {num(data.latest.rvol)} · {abnormalState}<br />
+              <small>日 K 資料日 <time dateTime={data.latest.date}>{data.latest.date}</time>
+                {data.status === "stale" && "（沿用快照）"}
+                {(data.status === "error" || data.status === "unavailable") && "（來源不可用）"}
+              </small>
+            </>}
           />
         </dl>
         <div className="research-controls">
@@ -76,9 +95,12 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
               aria-label="異常放量門檻"
               type="number"
               min="1"
-              step="0.1"
-              value={abnormal}
-              onChange={(e) => setAbnormal(Math.max(1, Number(e.target.value)))}
+              step="any"
+              required
+              aria-invalid={highInvalid || overlap}
+              aria-describedby={highInvalid || overlap ? feedbackId : undefined}
+              value={highInput}
+              onChange={(e) => setHighInput(e.target.value)}
             />
           </label>
           <label>
@@ -88,14 +110,16 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
               type="number"
               min="0.01"
               max="1"
-              step="0.1"
-              value={quiet}
-              onChange={(e) =>
-                setQuiet(Math.max(0.01, Math.min(1, Number(e.target.value))))
-              }
+              step="any"
+              required
+              aria-invalid={lowInvalid || overlap}
+              aria-describedby={lowInvalid || overlap ? feedbackId : undefined}
+              value={lowInput}
+              onChange={(e) => setLowInput(e.target.value)}
             />
           </label>
         </div>
+        {errors && <p className="research-error" id={feedbackId} role="alert">{errors}</p>}
         <ResearchNote title="異常量計算說明">
           <p>異常量 RVOL20 比較當日前 20 個有效成交日均量，不含未來資料。</p>
         </ResearchNote>

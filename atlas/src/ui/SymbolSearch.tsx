@@ -4,7 +4,7 @@ import { IpoDetails } from './IpoDetails';
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowUpRight, Clock, Search, X } from 'lucide-react';
 import { sitePreferences, type RecentSearch } from '../app/sitePreferences';
-import { isCanonicalSymbol } from '../market-data/MarketProfile';
+import { isCanonicalSymbol, isIndexSymbol, MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { displayTicker } from './format';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { matchLocalSymbols, type LocalSymbol } from './searchRanking';
@@ -45,7 +45,7 @@ function exchangeBadge(exchange: string, market: 'TW' | 'US') {
 function localBadge(symbol: string) {
   const asset = worldAssetFor(symbol);
   if (asset) return asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料';
-  return symbol.startsWith('^') ? '指數' : symbol.match(/\.TWO?$/) ? '台股' : '美股';
+  return isIndexSymbol(symbol) ? '指數' : symbol.match(/\.TWO?$/) ? '台股' : '美股';
 }
 
 /**
@@ -86,15 +86,19 @@ export function SymbolSearch({
   }, [autoFocus]);
   const [ipos, setIpos] = useState<{ companies: IpoCompany[]; reason?: string }>({ companies: INITIAL_IPOS, reason: '已核對的申報紀錄；正在查詢 IPO 更新檔。' });
   const [selectedIpo, setSelectedIpo] = useState<IpoCompany | null>(null);
+  const [listedUs, setListedUs] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     if (!open) return;
     const abort = new AbortController();
     void loadIpos(abort.signal).then(value => { if (!abort.signal.aborted) setIpos(value); });
+    // Once a filing's ticker trades, the directory row replaces the IPO entry.
+    void dataSources().then(module => module.listedUsSymbols())
+      .then(symbols => { if (!abort.signal.aborted) setListedUs(symbols); }, () => undefined);
     return () => abort.abort();
   }, [open]);
   const trimmed = query.trim();
   useEffect(() => {
-    if (!trimmed) return;
+    if (!trimmed || unsupportedMainlandSymbol(trimmed)) return;
     let active = true;
     const display = (entries: { symbol: string; name: string; exchange: string; market: 'TW' | 'US' }[], complete: boolean) => {
       if (active) setRemote({
@@ -123,30 +127,31 @@ export function SymbolSearch({
     };
   }, [includeTaiwanFunds, trimmed]);
   const results = useMemo<SearchResult[]>(() => {
-    const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: 'IPO 申報', kind: 'ipo', ipo }));
-    if (!trimmed) return [...recent.map((item) => ({ ...item, badge: '最近', kind: 'recent' as const })), ...ipoResults];
+    const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed, listedUs).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: 'IPO 申報', kind: 'ipo', ipo }));
+    if (unsupportedMainlandSymbol(trimmed)) return [];
+    if (!trimmed) return [...recent.filter(item => !unsupportedMainlandSymbol(item.symbol)).map((item) => ({ ...item, badge: '最近', kind: 'recent' as const })), ...ipoResults];
     const local = matchLocalSymbols(trimmed, localSymbols).map((item) => ({
       symbol: item.symbol,
       name: item.name,
       badge: localBadge(item.symbol),
-      kind: item.symbol.startsWith('^') ? ('index' as const) : ('stock' as const),
+      kind: isIndexSymbol(item.symbol) ? ('index' as const) : ('stock' as const),
     }));
     const seen = new Set<string>();
     const merged: SearchResult[] = [...ipoResults];
     const remoteResults = remote?.query === trimmed ? remote.results : [];
     // Indices from the report first, then the full stock directory.
     for (const item of [...local.filter((r) => r.kind === 'index'), ...remoteResults, ...local])
-      if (!seen.has(item.symbol)) {
+      if (!unsupportedMainlandSymbol(item.symbol) && !seen.has(item.symbol)) {
         seen.add(item.symbol);
         merged.push(item);
       }
     const upper = trimmed.toUpperCase();
     if (!ipoResults.some(item => item.symbol.toUpperCase() === upper) && !seen.has(upper) && isCanonicalSymbol(upper) && !/^\d+$/.test(upper))
-      merged.push({ symbol: upper, name: '直接開啟代號', badge: '代號', kind: 'direct' });
+      merged.push({ symbol: upper, name: '直接開啟代號', badge: isIndexSymbol(upper) ? '指數' : '代號', kind: 'direct' });
     return merged.slice(0, 20);
-  }, [trimmed, recent, localSymbols, remote, ipos]);
+  }, [trimmed, recent, localSymbols, remote, ipos, listedUs]);
   const currentRemote = remote?.query === trimmed ? remote : null;
-  const pending = !!trimmed && !currentRemote?.complete;
+  const pending = !!trimmed && !unsupportedMainlandSymbol(trimmed) && !currentRemote?.complete;
   const mayAutoSelect = (result: SearchResult) => !pending || !unverifiedBareTicker(result);
   const selectedIndex = selection === null ? -1 : results.findIndex((result) => resultKey(result) === selection);
   const activeIndex = selectedIndex >= 0 ? selectedIndex : results.findIndex(mayAutoSelect);
@@ -323,7 +328,7 @@ export function SymbolSearch({
           </ul>
           {trimmed && !results.length && !pending && (
             <p className="search-empty">
-              {currentRemote?.failed ? '股票清單暫時無法載入，請輸入完整代號（例如 2330.TW、NVDA）。' : `找不到「${trimmed}」相關的股票`}
+              {unsupportedMainlandSymbol(trimmed) ? MAINLAND_UNSUPPORTED_MESSAGE : currentRemote?.failed ? '股票清單暫時無法載入，請輸入完整代號（例如 2330.TW、NVDA）。' : `找不到「${trimmed}」相關的股票`}
             </p>
           )}
           {pending && !results.some(mayAutoSelect) && <p className="search-empty" role="status">搜尋中…</p>}

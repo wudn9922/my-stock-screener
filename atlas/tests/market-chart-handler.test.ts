@@ -1,3 +1,4 @@
+import { mayUseFugleAsSecondary } from '../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -5,6 +6,11 @@ import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import * as validation from '../../supabase/functions/market-chart/validate';
 import * as mexc from '../../supabase/functions/market-chart/mexc';
+import { EdgeYahooProvider } from '../src/market-data/EdgeYahooProvider';
+import { MarketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
+import { coloredVolume } from '../src/indicators/Volume';
+import * as fugle from '../../supabase/functions/market-chart/fugle';
+import * as verifiedVolume from '../../supabase/functions/market-chart/tw-five-minute-volume';
 import * as mis from '../../supabase/functions/market-chart/twse-mis';
 import * as access from '../../supabase/functions/market-chart/access';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
@@ -53,7 +59,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { now?: number; fail?: string; fill?: boolean; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response } = {}) {
+function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; secondary?: { key: string | null; missingTable?: boolean } } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -67,6 +73,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; yahooSt
       lineCalls.push(token);
       return LINE_TOKENS[token] ? Response.json({ sub: LINE_TOKENS[token] }) : Response.json({ error: 'invalid_request' }, { status: 400 });
     }
+    if (url.hostname === 'api.fugle.tw' && options.fugleResponse) return options.fugleResponse(url);
     if (url.hostname === 'api.mexc.com') {
       mexcCalls.push({ url, init });
       if (!options.mexcResponse) throw new Error('Unexpected MEXC call');
@@ -84,6 +91,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; yahooSt
     const symbol = decodeURIComponent(url.pathname.split('/').at(-1)!);
     const yahooStatus = options.yahooStatus?.[symbol] ?? (symbol === '^TWOII' ? 404 : undefined);
     if (yahooStatus) return new Response('', { status: yahooStatus });
+    if (options.chartResponse) return options.chartResponse(symbol, url);
     const raw = misYahoo(symbol, true);
     if (options.fill && symbol === '^TWII') {
       const r = raw.chart.result[0]!, q = r.indicators.quote[0]!;
@@ -106,11 +114,31 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; yahooSt
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...mexc, ...mis, TwseMisClient: BoundMis,
+    ...validation, ...fugle, mayUseFugleAsSecondary, ...verifiedVolume, ...mexc, ...mis, TwseMisClient: BoundMis,
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
-    createClient: () => ({ rpc: quota.rpc, from: () => { throw new Error('storage table is faked below'); } }),
+    createClient: () => ({
+      auth: { getUser: async () => ({ data:{ user:{id:'11111111-1111-1111-1111-111111111111',email:'fixture@example.test',email_confirmed_at:'2026-01-01'} },error:null }) },
+      rpc: (name: string, args: Record<string, unknown>) => name === 'atlas_claim_fugle_request'
+        ? { abortSignal: () => Promise.resolve({ data: options.fugleAdmission, error: null }) } : quota.rpc(name, args),
+      from(name: string) {
+        if (name === 'atlas_fugle_self_grant') {
+          const filters = new Map<string, string>();
+          const q = { eq: (column: string, value: string) => { filters.set(column, value); return q; },
+            abortSignal: () => q, maybeSingle: async () => {
+              if (options.secondary?.missingTable) return { data: null, error: { code: '42P01' } };
+              const key = options.secondary?.key;
+              return { data: key && filters.get('owner_key') === ADMIN && filters.get('secondary_key') === key ? { secondary_key: key } : null, error: null };
+            } };
+          return { select: () => q };
+        }
+        if (name === 'atlas_account_links') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({
+          data: { account_key: 'E'+'1'.repeat(32), line_user_id: options.linkedLine ?? null }, error:null,
+        }) }) }) };
+        throw new Error('Unexpected table (storage is faked separately)');
+      },
+    }),
     getStorageAccess: async (_db: unknown, userId: string) => ({ storageMode: modes[userId] ?? 'none' }),
     Deno: { env: { get: (name: string) => env[name] }, serve: (handler: typeof serve) => { serve = handler; } },
     fetch: fetcher, Date: Clock, Request, Response, URL, URLSearchParams, AbortSignal, structuredClone,
@@ -128,6 +156,66 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; yahooSt
       .map(url => decodeURIComponent(url.pathname.split('/').at(-1)!)),
   };
 }
+
+describe('private Taiwan realtime negotiation', () => {
+  const open = Date.parse('2026-12-08T09:00:00+08:00') / 1000;
+  const raw = { chart: { result: [{ meta: { symbol:'2330.TW', currency:'TWD', exchangeTimezoneName:'Asia/Taipei',
+    instrumentType:'EQUITY', dataGranularity:'5m', regularMarketTime:open+600,
+    currentTradingPeriod:{regular:{start:open,end:open+270*60}} },
+    timestamp:[open], indicators:{quote:[{open:[100],high:[100],low:[100],close:[100],volume:[1000]}]} }] } };
+  const path = 'symbol=2330.TW&interval=5m&range=1mo';
+  const response = (url: URL) => {
+    const base = { date:'2026-12-08', symbol:'2330', exchange:'TWSE', market:'TSE', type:'EQUITY' };
+    if (url.pathname.includes('/ticker/')) return Response.json({...base, boardLot:1000, tradingCurrency:'TWD', securityType:'01', securityStatus:'NORMAL'});
+    return Response.json({...base, timeframe:'5', data:[open,open+600].map(time => ({
+      date:new Date(time*1000).toISOString(),open:100,high:100,low:100,close:100,volume:1,
+    }))});
+  };
+  it('keeps both linked and unlinked non-admin email accounts on Yahoo with no diagnostics', async () => {
+    for (const lineId of [USER, null]) {
+      const h = harness({ now:(open+601)*1000, chartResponse:()=>Response.json(raw), linkedLine:lineId,
+        fugleResponse:response, fugleAdmission:true, env:{FUGLE_API_KEY:'fixture-only'} });
+      const r = await h.request(path+'&twRealtime=fugle-v1',null,{headers:{Authorization:'Bearer verified-test-bearer'}});
+      expect((await r.json()).chart.result[0].meta).toEqual({...raw.chart.result[0]!.meta, atlasRealtime:'unavailable'});
+      expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(0);
+    }
+  });
+  it('authorizes only the exact secondary identity and checks revocation before serving warmed data', async () => {
+    const secondary = { key: USER as string | null, missingTable: false };
+    const h = harness({ now: (open + 601) * 1000, chartResponse: () => Response.json(raw),
+      fugleResponse: response, fugleAdmission: true, secondary, env: { FUGLE_API_KEY: 'fixture-only', FUGLE_SELF_ACCOUNT_GRANTS: 'true' } });
+    const q = path + '&twRealtime=fugle-v1';
+    const read = async (token: string) => (await (await h.request(q + '&secondaryKey=' + USER, token)).json()).chart.result[0].meta;
+    const allowed = await read('line-token-user-0001');
+    expect(allowed).toMatchObject({ atlasRealtime: 'fugle', atlasRealtimeVerified: true });
+    expect(allowed).not.toHaveProperty('atlasRealtimeCheck');
+    expect(await read('line-token-cloud-001')).toMatchObject({ atlasRealtime: 'unavailable' });
+    secondary.key = null;
+    expect(await read('line-token-user-0001')).toMatchObject({ atlasRealtime: 'unavailable' });
+    secondary.missingTable = true;
+    expect(await read('line-token-user-0001')).toMatchObject({ atlasRealtime: 'unavailable' });
+    expect(await read('line-token-admin-001')).toHaveProperty('atlasRealtimeCheck');
+    expect(h.calls.filter(url => url.hostname === 'api.fugle.tw')).toHaveLength(2);
+  });
+  it('keeps legacy bytes, serves authorized warmed charts privately, never shares them with another signed-in account', async () => {
+    const h = harness({ now:(open+601)*1000, chartResponse:()=>Response.json(raw),
+      fugleResponse:response, fugleAdmission:true, env:{FUGLE_API_KEY:'fixture-only'} });
+    for (const q of [path,path+'&twRealtime=unknown']) expect(await (await h.request(q)).text()).toBe(JSON.stringify(raw));
+    expect(h.calls.some(u => u.hostname === 'api.fugle.tw')).toBe(false);
+    {
+      const r = await h.request(path+'&twRealtime=fugle-v1','line-token-admin-001');
+      expect((await r.json()).chart.result[0].meta.atlasRealtime).toBe('fugle');
+      expect(r.headers.get('Cache-Control')).toBe('private, max-age=15');
+      expect(r.headers.get('Vary')).toContain('Authorization');
+    }
+    for (const token of ['line-token-user-0001','line-token-cloud-001']) {
+      const denied = await h.request(path+'&twRealtime=fugle-v1&isAdmin=true', token);
+      expect((await denied.json()).chart.result[0].meta).toEqual({...raw.chart.result[0]!.meta,atlasRealtime:'unavailable'});
+      expect(denied.headers.get('Cache-Control')).toBe('private, no-store');
+    }
+    expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(2);
+  });
+});
 
 describe('market-chart warrant book endpoint', () => {
   const close = Date.parse('2026-11-26T13:30:00+08:00');
@@ -303,6 +391,64 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     expect(await response.json()).toEqual(misYahoo('2330.TW', true)); expect(h.misCalls()).toHaveLength(0);
     expect(response.headers.get('Cache-Control')).toBe('private, max-age=600');
   });
+  it('annotates a contradictory TW 5m bar without a private 1m lookup or public 1m access', async () => {
+    const now = Date.parse('2026-12-07T12:28:00+08:00');
+    const h = harness({ now, chartResponse(symbol, url) {
+      const raw = misYahoo(symbol, true), r = raw.chart.result[0], minute = url.searchParams.get('interval') === '1m';
+      Object.assign(r.meta, { dataGranularity: minute ? '1m' : '5m', regularMarketTime: now/1000, regularMarketVolume: 7_401_000 });
+      r.timestamp = Array.from({length:minute ? 5 : 1}, (_,i)=>Date.parse('2026-12-07T12:10:00+08:00')/1000+i*60);
+      for (const key of ['open','high','low','close'] as const) r.indicators.quote[0][key] = r.timestamp.map(()=>100);
+      r.indicators.quote[0].volume = minute ? [1,2,3,4,5] : [7_808_089];
+      return Response.json(raw);
+    }});
+    const res=await h.request('symbol=2454.TW&interval=5m&range=1mo&twVolume=v1');
+    expect(res.status).toBe(200);
+    const result=(await res.json()).chart.result[0];
+    expect(result.indicators.quote[0].volume).toEqual([7_808_089]);
+    expect(result.meta.atlasFiveMinuteVolumeConflicts[0].suspectAt).toBe(result.timestamp[0]);
+    expect(h.calls.filter(call=>call.searchParams.get('interval')==='1m')).toHaveLength(0);
+    expect((await h.request('symbol=2454.TW&interval=1m&range=5d')).status).toBe(400);
+  });
+  it('negotiates TW 5m volume across independent Pages/Edge deployments without changing the legacy wire response', async () => {
+    const now = Date.parse('2026-12-07T12:28:00+08:00'), symbol = '2454.TW';
+    const raw = misYahoo(symbol), row = raw.chart.result[0]!, native = [41_645, 7_808_089, 93_836];
+    Object.assign(row.meta, { dataGranularity: '5m', regularMarketTime: now / 1000, regularMarketVolume: 7_401_000 });
+    row.timestamp = native.map((_, i) => now / 1000 - (23 - i * 5) * 60);
+    for (const field of ['open', 'high', 'low', 'close'] as const) row.indicators.quote[0]![field] = native.map(() => 100);
+    row.indicators.quote[0]!.volume = native;
+    const bytes = JSON.stringify(raw), h = harness({ now, chartResponse: (_, url) =>
+      url.searchParams.get('interval') === '5m' ? new Response(bytes) : new Response('', { status: 404 }) });
+    const legacy = 'symbol=2454.TW&interval=5m&range=1mo&events=0';
+    // Old Pages against old/new Edge: the unchanged upstream bytes guarantee old
+    // normalizers keep exactly their native volumes, not mandatory null -> zero.
+    for (const path of [legacy, legacy + '&twVolume=v2']) {
+      expect(await (await h.request(path)).text()).toBe(bytes);
+    }
+    expect(h.calls.filter(u => validation.YAHOO_HOSTS.some(host => host === u.hostname))
+      .map(u => u.searchParams.get('interval'))).toEqual(['5m', '5m']);
+    const session = new MarketProxyAccess(staticTokenSource('line-token-user-0001'));
+    for (const edge of ['old', 'new'] as const) {
+      const fetcher: typeof fetch = async input => {
+        const url = new URL(String(input));
+        expect(url.searchParams.get('twVolume')).toBe('v1');
+        if (edge === 'new') return h.request(url.search.slice(1));
+        // The existing unmodified validateChartRequest ignores unknown query keys.
+        expect(validation.validateChartRequest(url.searchParams)).toEqual(validation.validateChartRequest(new URLSearchParams(legacy)));
+        return new Response(bytes);
+      };
+      const reader = new EdgeYahooProvider('https://offline.test/', { now: () => now, fetcher, access: session });
+      const bars = await reader.getBars(symbol, '5m');
+      expect(bars.bars.map(b => b.close)).toEqual([100, 100, 100]);
+      expect(coloredVolume(bars.bars).map(point => point.value)).toEqual(native);
+      expect(bars.missingVolumeAt).toBeUndefined();
+      expect(bars.bars.filter(b => b.volumeSuspect).map(b => b.time)).toEqual(edge === 'new' ? [row.timestamp[1]] : []);
+    }
+    // A legacy tab opened *after* a new one also sees the original bytes.
+    expect(await (await h.request(legacy)).text()).toBe(bytes);
+    expect(h.calls.filter(u => u.searchParams.get('interval') === '1m')).toHaveLength(0);
+    expect(h.calls.some(u => u.searchParams.has('twVolume'))).toBe(false);
+  });
+
   it('leaves US and intraday requests unchanged', async () => {
     const h = harness();
     for (const query of ['symbol=AAPL&interval=1d&range=5y', 'symbol=2330.TW&interval=5m&range=5d']) {
@@ -311,6 +457,46 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
       expect((await response.json()).chart.result[0].meta.atlasLiveSource).toBeUndefined();
     }
     expect(h.misCalls()).toHaveLength(0);
+  });
+});
+
+describe('market-chart prepost=1 (live US extended quotes)', () => {
+  const yahooCalls = (h: ReturnType<typeof harness>) => h.calls.filter(url => validation.YAHOO_HOSTS.includes(url.hostname as never));
+
+  it('asks Yahoo for pre/post bars on 1m and 1d only, with a 20-second private cache', async () => {
+    const h = harness();
+    const minute = await h.request('symbol=AAPL&interval=1m&range=1d&prepost=1&events=0');
+    expect(minute.status).toBe(200);
+    expect(minute.headers.get('Cache-Control')).toBe('private, max-age=20');
+    expect(minute.headers.get('Vary')).toBe('X-Atlas-Token, Origin');
+    expect(yahooCalls(h).at(-1)!.searchParams.get('includePrePost')).toBe('true');
+    expect(yahooCalls(h).at(-1)!.searchParams.get('interval')).toBe('1m');
+    const daily = await h.request('symbol=AAPL&interval=1d&range=1mo&prepost=1');
+    expect(daily.status).toBe(200);
+    expect(daily.headers.get('Cache-Control')).toBe('private, max-age=20');
+    expect(yahooCalls(h).filter(url => url.searchParams.get('interval') === '1d').at(-1)!.searchParams.get('includePrePost')).toBe('true');
+    // Each request passes the same sign-in and quota gate as any chart.
+    expect(h.quota.rpcCalls).toHaveLength(2);
+  });
+
+  it('ignores prepost on other intervals and keeps 1m closed without it', async () => {
+    const h = harness();
+    const intraday = await h.request('symbol=AAPL&interval=5m&range=1mo&prepost=1');
+    expect(intraday.status).toBe(200);
+    expect(intraday.headers.get('Cache-Control')).toBe('private, max-age=60');
+    expect(yahooCalls(h).every(url => url.searchParams.get('includePrePost') === 'false')).toBe(true);
+    const before = yahooCalls(h).length;
+    expect((await h.request('symbol=AAPL&interval=1m&range=1d')).status).toBe(400);
+    expect((await h.request('symbol=2330.TW&interval=1m&range=1d&prepost=1')).status).toBe(400);
+    expect(yahooCalls(h)).toHaveLength(before);
+  });
+
+  it('still requires sign-in and an allowed origin before contacting Yahoo', async () => {
+    const h = harness();
+    expect((await h.request('symbol=AAPL&interval=1m&range=1d&prepost=1', null)).status).toBe(401);
+    const foreign = await h.request('symbol=AAPL&interval=1m&range=1d&prepost=1', 'line-token-user-0001', { headers: { Origin: 'https://example.com' } });
+    expect(foreign.status).toBe(403);
+    expect(yahooCalls(h)).toHaveLength(0);
   });
 });
 

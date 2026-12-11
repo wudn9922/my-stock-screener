@@ -15,6 +15,8 @@ export type CashDividends = Record<string, z.infer<typeof stock>>;
 export const cashDividendsSchema = z.object({
   version: z.literal(1),
   generatedAt: z.string().refine(s => Number.isFinite(Date.parse(s))),
+  // Older or malformed metadata cannot establish a range, but still has usable stock rows.
+  window: z.object({ start: day, end: day }).refine(range => range.start <= range.end).optional().catch(undefined),
   stocks: z.record(z.string(), z.unknown()),
 }).transform(doc => {
   const stocks: CashDividends = {};
@@ -25,11 +27,13 @@ export const cashDividendsSchema = z.object({
   }
   return { ...doc, stocks };
 });
-export async function fetchCashDividends(signal?: AbortSignal): Promise<CashDividends> {
+export type CashDividendSnapshot = z.infer<typeof cashDividendsSchema>;
+
+export async function fetchCashDividends(signal?: AbortSignal): Promise<CashDividendSnapshot> {
   const response = await fetch(new URL('tw-cash-dividends.json', reportUrl()), { signal, cache: 'no-cache' });
   if (!response.ok) throw new Error('Cash dividends unavailable');
   const data = cashDividendsSchema.parse(await response.json());
   const age = Date.now() - Date.parse(data.generatedAt);
   if (age < -300000 || age > 4 * 86400000) throw new Error('Cash dividends unavailable');
-  return data.stocks;
+  return data;
 }

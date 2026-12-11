@@ -6,6 +6,10 @@ from datetime import datetime, time, timedelta, timezone
 from functools import lru_cache
 
 
+# Saturday and Sunday UTC close one day later at 00:00; research's
+# regular Tuesday–Saturday run already handles every other UTC close.
+RESEARCH_BTC_ONLY_CRON = "23 5 * * 0,1"
+
 # Keep configured GitHub schedules (not workload start times or ad-hoc dispatches).
 # The test compares this inventory against every checked-in workflow on each PR;
 # the scheduled collector need not install a YAML dependency to read the catalog.
@@ -18,10 +22,11 @@ SCHEDULES = {
     "fundamentals.yml": ("官方財報", ("37 19 * * *",)),
     "generated-squash.yml": ("產出分支整理", ("11 22 * * *",)),
     "ma-recommendations.yml": ("均線建議", ("17 7 2 * *", "17 7 3 * *")),
+    "insider-buys-us.yml": ("美股內部人買進", ("13 8 * * 2-6",)),
     "margin-temperature.yml": ("融資溫度", ("30 14 * * 1-5",)),
     "market-calendar.yml": ("市場行事曆", ("20 0 * * *",)),
     "market-extras.yml": ("市場補充行情", ("41 1 * * 1-6", "41 12 * * 1-6", "41 13 * * 1-6", "41 21 * * 1-6", "41 22 * * 1-6")),
-    "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6")),
+    "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6", RESEARCH_BTC_ONLY_CRON)),
     "schedule.yml": ("每日報告", ("47 8 * * 0-5",)),
     "tw-chips.yml": ("台股籌碼", ("41 11 * * 1-5",)),
     "universe-full.yml": ("全市場資料／K 線封存", ("17 3 * * 1-6",)),

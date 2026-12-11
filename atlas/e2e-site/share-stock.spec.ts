@@ -23,10 +23,15 @@ async function stubShare(page: Page, mode: 'share' | 'clipboard' | 'abort') {
 }
 
 /** Phone/tablet share from the header icon; desktop from the 行情資料說明 menu. */
-async function share(page: Page) {
+async function share(page: Page, research = false) {
   await mockDeviceAccount(page);
   await mockSite(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D&account=never-share&list=private-list');
+  if (research) {
+    await page.getByTestId('stock-tab-research').click();
+    await page.getByLabel('比較基準', { exact: true }).selectOption('^TWOII');
+    await page.getByLabel('相對強弱期間').selectOption('252');
+  }
   if (page.viewportSize()!.width < 1100) {
     const headerShare = page.getByRole('button', { name: '分享個股連結' });
     await expect(headerShare).toBeVisible();
@@ -50,11 +55,21 @@ test('native share gets the canonical chart URL without account or list data', a
   await expect.poll(() => page.evaluate(() => (window as Window & { __shared?: ShareData }).__shared?.url)).toBe(expected);
 });
 
+test('sharing research includes the chosen comparison and no private list state', async ({ page }) => {
+  await stubShare(page, 'share');
+  await share(page, true);
+  const expected = new URL(expectedPath + '&view=research&benchmark=^TWOII&sessions=252', page.url()).href;
+  await expect.poll(() => page.evaluate(() => (window as Window & { __shared?: ShareData }).__shared?.url)).toBe(expected);
+});
+
 test('without native share the canonical URL is copied and confirmed', async ({ page }) => {
   await stubShare(page, 'clipboard');
   await share(page);
   await expect.poll(() => page.evaluate(() => (window as Window & { __copied?: string }).__copied))
     .toBe(new URL(expectedPath, page.url()).href);
+  await expect(page.locator('.notice[role="status"]')).toContainText('已複製個股連結');
+  await page.getByTestId('stock-tab-research').click();
+  await page.getByTestId('stock-tab-chart').click();
   await expect(page.locator('.notice[role="status"]')).toContainText('已複製個股連結');
 });
 

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sameTimeVolume } from "../src/market-data/SameTimeVolume";
+import { MarketCalendarStore } from "../src/market-data/MarketCalendar";
+import calendarFixture from "./fixtures/market-calendar.json";
 import type { Bar, BarResult } from "../src/market-data/MarketDataProvider";
 const t = (s: string) => Date.parse(s) / 1000;
 const session = (start: string, count: number, volume: number): Bar[] =>
@@ -101,4 +103,55 @@ describe("same-session elapsed-time volume", () => {
     expect(sameTimeVolume(result([...session("2026-11-18T14:30:00Z", 78, 100), ...session("2026-11-19T14:30:00Z", 7, 50)], ny), "^GSPC", ny))
       .toMatchObject({ status: "ok", ratio: 0.5, cutoff: "10:05" });
   });
+});
+
+describe("previous-session date verification", () => {
+  const now = t("2026-12-07T14:46:00Z");
+  const earlier = session("2026-12-03T14:30:00Z", 3, 100);
+  const previous = session("2026-12-04T14:30:00Z", 3, 200);
+  const latest = session("2026-12-07T14:30:00Z", 3, 200);
+  const load = async () => {
+    const store = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    await store.ensure(now * 1000);
+    return store;
+  };
+  it("uses Friday after the weekend; rejects a missing Friday, whether entire or partial", async () => {
+    const calendar = await load();
+    expect(sameTimeVolume(result([...earlier, ...previous, ...latest], now), "AAPL", now, calendar))
+      .toMatchObject({ status: "ok", ratio: 1, previousDate: "2026-12-04", previousSessionVerified: true });
+    expect(sameTimeVolume(result([...earlier, ...latest], now), "AAPL", now, calendar))
+      .toMatchObject({ status: "unavailable", reason: expect.stringContaining("2026-12-04") });
+    expect(sameTimeVolume(result([...earlier, ...previous.slice(1), ...latest], now), "AAPL", now, calendar))
+      .toMatchObject({ status: "unavailable", reason: expect.stringContaining("不完整") });
+  });
+  it("marks an unknown calendar fallback, and refuses a reported bar on a confirmed holiday", async () => {
+    const calendar = await load();
+    const blank = new MarketCalendarStore();
+    expect(sameTimeVolume(result([...earlier, ...latest], now), "AAPL", now, blank))
+      .toMatchObject({ status: "ok", ratio: 2, previousDate: "2026-12-03", previousSessionVerified: false });
+    const holiday = t("2026-12-25T15:00:00Z");
+    expect(sameTimeVolume(result([...session("2026-12-24T14:30:00Z", 3, 50),
+      ...session("2026-12-25T14:30:00Z", 3, 100)], holiday), "AAPL", holiday, calendar))
+      .toMatchObject({ status: "unavailable", reason: expect.stringContaining("休市") });
+  });
+  it("keeps historical display stale and never picks a later session than the bars", async () => {
+    const calendar = await load();
+    expect(sameTimeVolume(result([...earlier, ...previous], now - 72 * 3600), "AAPL", now, calendar))
+      .toMatchObject({ status: "ok", date: "2026-12-04", previousDate: "2026-12-03", stale: true });
+  });
+});
+
+it("does not use an older volume-conflicted day when the verified TW comparator is missing", () => {
+  const now = t("2026-12-07T02:30:00Z");
+  const earlier = session("2026-12-03T01:00:00Z", 3, 100);
+  const current = session("2026-12-07T01:00:00Z", 3, 200);
+  const calendar = {
+    session: () => undefined,
+    recentSessions: () => ["2026-12-04", "2026-12-07"],
+  };
+  const bars = result([...earlier, ...current], now);
+  expect(sameTimeVolume({ ...bars, volumeConflictDates: ["2026-12-03"] }, "2454.TW", now, calendar))
+    .toMatchObject({ status: "unavailable", reason: expect.stringContaining("前一交易日 2026-12-04 缺少") });
+  expect(sameTimeVolume({ ...bars, volumeConflictDates: ["2026-12-07"] }, "2454.TW", now, calendar))
+    .toMatchObject({ status: "unavailable", volumeUnverified: true, reason: expect.stringContaining("2026-12-07 分 K") });
 });

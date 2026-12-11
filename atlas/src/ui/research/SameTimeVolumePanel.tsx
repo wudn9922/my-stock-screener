@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { MarketDataProvider } from "../../market-data/MarketDataProvider";
+import { marketCalendar } from "../../market-data/MarketCalendar";
 import {
   sameTimeVolume,
   type SameTimeVolume,
@@ -24,12 +25,14 @@ export function SameTimeVolumePanel({
     const abort = new AbortController();
     const load = () =>
       void provider.getBars(symbol, "5m", undefined, abort.signal).then(
-        (result) => {
+        async (result) => {
+          const now = Date.now();
+          await marketCalendar.ensure(now);
           if (!abort.signal.aborted)
             setState({
               symbol,
               provider,
-              result: sameTimeVolume(result, symbol),
+              result: sameTimeVolume(result, symbol, now / 1000, marketCalendar),
             });
         },
         (error) => {
@@ -61,9 +64,11 @@ export function SameTimeVolumePanel({
       : `${value.toLocaleString("zh-TW", { maximumFractionDigits: 2 })} 股`;
   const exact = (value: number) =>
     taiwanStock && value >= 1000 ? formatMarketVolumeDetail(value, symbol) : undefined;
+  const heading = result?.status === "ok" && !result.previousSessionVerified
+    ? "同時間量比（最近有資料的對照日）" : "前一交易日同時間量比";
   return (
-    <section className="same-time-volume" aria-label="前一交易日同時間量比">
-      <h3>前一交易日同時間量比</h3>
+    <section className="same-time-volume" aria-label={heading}>
+      <h3>{heading}</h3>
       {!result ? (
         <p role="status">載入 5 分鐘成交量…</p>
       ) : result.status === "unavailable" ? (
@@ -72,7 +77,8 @@ export function SameTimeVolumePanel({
         <>
           <b className="same-time-value">{result.ratio.toFixed(2)} 倍</b>
           <p>
-            {result.date}／{result.previousDate}，累計至 {result.cutoff}
+            本次交易日 <time dateTime={result.date}>{result.date}</time>，對照交易日{" "}
+            <time dateTime={result.previousDate}>{result.previousDate}</time>，累計至 {result.cutoff}
             （交易所時間）
           </p>
           <p>
@@ -87,7 +93,7 @@ export function SameTimeVolumePanel({
               採已完成的正常交易時段 5 分鐘
               K，同樣累計到上方時間；不含盤前盤後。缺時段、零分母或資料不足不估算。來源：
               {result.source}
-              （延遲資料）。週末／休市時比較標示的最近兩個有資料交易日。
+              （延遲資料）。日曆可驗證時只對照前一交易日；無法確認時明示所用的對照日。
             </p>
           </ResearchNote>
         </>

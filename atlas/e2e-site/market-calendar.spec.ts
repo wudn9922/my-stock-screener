@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { mockSite, yahooChart } from './mocks';
+import { openPanel } from '../e2e/site-helpers';
 
 const calendar = JSON.parse(readFileSync(resolve(import.meta.dirname, '../tests/fixtures/market-calendar.json'), 'utf8'));
 
@@ -110,4 +111,35 @@ for (const mode of ['holiday', 'early-close', 'fallback'] as const) test(`D1 int
     expect(intervals).toBe(2);
   }
   await expect(page.getByTestId('chart')).toBeVisible();
+});
+
+for (const [date, expectedBars] of [
+  ['2026-11-27T17:59:00Z', 2],
+  ['2026-11-27T18:05:00Z', 3],
+] as const) test(`D1 backtest uses observed US closing candles on the half-day at ${date}`, async ({ page }) => {
+  await page.clock.setFixedTime(new Date(date));
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('symbol') !== 'AAPL' || params.get('interval') !== '1d') return route.fallback();
+    const payload = yahooChart('AAPL', '1d');
+    const result = payload.chart.result[0]!;
+    result.timestamp = ['2026-11-24', '2026-11-25', '2026-11-27'].map(day => Date.parse(day + 'T14:30:00Z') / 1000);
+    result.meta.regularMarketTime = Date.parse(date) / 1000;
+    result.meta.regularMarketPrice = 358.54;
+    result.meta.chartPreviousClose = 356;
+    result.indicators.quote[0] = {
+      open: [350, 351, 358.44], high: [355, 358, 359.5], low: [348, 350, 355.64],
+      close: [352, 356, 358.54], volume: [20000000, 21000000, 22683910],
+    };
+    return route.fulfill({ json: payload });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('358.54');
+  await openPanel(page, 'backtest');
+  const panel = page.locator('.backtest-panel');
+  await panel.getByLabel('參考均線週期').fill('2');
+  await panel.getByRole('button', { name: '執行回測', exact: true }).click();
+  await expect(panel).toContainText(`已選用 ${expectedBars} 根已收盤 K 棒`);
 });

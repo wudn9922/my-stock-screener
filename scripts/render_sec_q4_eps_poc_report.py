@@ -8,6 +8,13 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+try:
+    from scripts import jsonio
+except ModuleNotFoundError as error:  # Direct invocation: python scripts/<name>.py
+    if error.name != "scripts":
+        raise
+    import jsonio
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "docs/report/sec-q4-eps-poc"
@@ -116,11 +123,18 @@ FISCAL_MISMATCH_EVIDENCE = {
 
 
 def read_json(name: str):
-    return json.loads((REPORT / name).read_text(encoding="utf-8"))
+    return jsonio.read_json(REPORT / name)
 
 
 def write_json(name: str, value):
-    (REPORT / name).write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path = REPORT / name
+    # The old in-place writer preserved the permissions of an existing report.
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        mode = 0o666
+    jsonio.write_json_atomic(path, value, indent=2, newline=True, allow_nan=True,
+                           create_dirs=False, mode=mode)
 
 
 def file_sha256(path: Path) -> str:
@@ -281,9 +295,11 @@ def fiscal_mismatches():
     rows = []
     for ticker, years in FISCAL_MISMATCH_EVIDENCE.items():
         d = json.loads((FINANCIALS / f"{ticker}.json").read_text(encoding="utf-8"))
-        annual = {int(fy): end for fy, end in zip(d["annual"]["fy"], d["annual"]["end"])}
+        # Audit only complete fiscal labels in the stored annual snapshot.
+        annual = {int(fy): end for fy, end in zip(d["annual"]["fy"], d["annual"]["end"], strict=False)}
         q = d["quarterly"]
-        for idx, (fy, fq, local_end) in enumerate(zip(q["fy"], q["fq"], q["end"])):
+        # Audit only complete fiscal labels in the stored quarterly snapshot.
+        for _idx, (fy, fq, local_end) in enumerate(zip(q["fy"], q["fq"], q["end"], strict=False)):
             fy = int(fy)
             if int(fq) != 4:
                 continue

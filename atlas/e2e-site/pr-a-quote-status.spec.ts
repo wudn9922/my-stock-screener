@@ -1,5 +1,6 @@
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
+import { asxQuoteFixture, asxSymbol } from '../tests/fixtures/asx-quote';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from './mocks';
 import { openStockMenu, closeStockMenu } from '../e2e/site-helpers';
@@ -25,7 +26,7 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header, sour
     ? route.fulfill({ json: { results: { AAPL: payload() }, errors: {} } }) : route.fulfill({ json: payload() }));
   await page.route('**/report/trending-stocks.json', route => route.fulfill({ json: { version: 1, source: 'line', fetchedAt: now, sentAt: now, symbols: ['AAPL'] } }));
   await page.goto('./?page=chart&symbol=AAPL');
-  const expected = phase === 'open' ? /^延遲報價 · 更新於 00:00:\d{2}$/ : '已收盤 · 最後成交 11/05 05:00';
+  const expected = phase === 'open' ? /^延遲報價 · 更新於 00:00:\d{2}$/ : '已收盤 · 最後成交 11/05 05:00 台北';
   await expect(page.getByTestId('live-time')).toHaveText(expected);
   await openStockMenu(page);
   await page.getByTestId('source-info-toggle').click();
@@ -39,4 +40,41 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header, sour
   await expect(page.locator('.wb-quote b')).toHaveText('102.00');
   expect(await page.locator('#main').evaluate(e => e.scrollWidth - e.clientWidth)).toBe(0);
   await page.screenshot({ path: info.outputPath(`a2-${phase}-board.png`) });
+});
+
+test('ASX daily header compares the Dec 4 Sydney quote with Dec 3, not its own candle', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-04T05:15:00Z'));
+  await mockSite(page);
+  const raw = asxQuoteFixture();
+  await page.route('**/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.has('quotes')) return route.fulfill({ json: { results: { [asxSymbol]: raw }, errors: {} } });
+    return query.get('symbol') === asxSymbol ? route.fulfill({ json: raw }) : route.fallback();
+  });
+  await page.goto('./?page=chart&symbol=%5EAXJO&tf=1D');
+  const header = page.getByTestId('header-quote').filter({ visible: true });
+  await expect(header).toContainText('9,161.90');
+  await expect(header).toContainText(/40\.30\d*.*0\.44%/);
+});
+
+test('Nikkei quote can advance without an OHLC row for the new session', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-08T07:00:00Z'));
+  await mockSite(page);
+  const raw = yahooChart('^N225', '1d'), row = raw.chart.result[0]!;
+  Object.assign(row.meta, { currency: 'JPY', exchangeTimezoneName: 'Asia/Tokyo',
+    regularMarketTime: Date.parse('2026-12-08T06:45:00Z') / 1000, regularMarketPrice: 60012.33 });
+  row.timestamp = ['2026-12-04', '2026-12-07'].map(day => Date.parse(day + 'T00:00:00Z') / 1000);
+  row.indicators.quote = [{ open: [59000, 59200], high: [59700, 59900], low: [58000, 59100],
+    close: [59210, 59623.36], volume: [0, 0] }];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => new URL(route.request().url()).searchParams.has('quotes')
+    ? route.fulfill({ json: { results: { '^N225': raw }, errors: {} } }) : route.fulfill({ json: raw }));
+  await page.goto('./?page=chart&symbol=%5EN225&tf=1D');
+  await expect(page.getByTestId('pending-index-candle')).toContainText('報價日 2026-12-08 的日 K 尚未顯示');
+  await expect(page.getByTestId('ohlc-header')).toContainText('2026-12-07 日K');
+  await expect(page.getByTestId('ohlc-header')).toContainText('C 59623.36');
+  await openStockMenu(page);
+  await page.getByTestId('source-info-toggle').click();
+  await expect(page.getByTestId('source-label')).toContainText('指數報價 12/08 14:45 台北');
+  await expect(page.getByTestId('source-label')).toContainText('最後 K 棒 2026-12-07');
+  await expect(page.getByTestId('source-label')).not.toContainText('最新');
 });

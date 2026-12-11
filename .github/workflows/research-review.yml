@@ -25,7 +25,7 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -34,6 +34,9 @@ jobs:
       - run: python -m pip install ruff==0.11.13
       - name: Check tracked Python for syntax and Pyflakes errors
         run: git ls-files -z '*.py' | xargs -0 -r ruff check --select F,E9 --output-format concise --
+      # docs/ holds archived report notebooks and proofs of concept, not running code.
+      - name: Check tracked Python outside docs for Bugbear warnings
+        run: git ls-files -z '*.py' ':!:docs/**' | xargs -0 -r ruff check --select B --output-format concise --
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 15

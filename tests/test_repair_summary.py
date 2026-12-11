@@ -2,12 +2,11 @@
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT/'scripts')]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import repair_kline_archive as repair
 
 REPORTS = ROOT/'docs/research-verification'
@@ -23,7 +22,13 @@ def section(sections, prefix):
 
 def table(sections, prefix):
     headers, rows = section(sections, prefix)
-    return {r[0]: dict(zip(headers[1:], r[1:])) for r in rows}
+    return {r[0]: dict(zip(headers[1:], r[1:], strict=False)) for r in rows}
+
+
+class SummaryFormattingTest(unittest.TestCase):
+    def test_ragged_summary_rows_keep_only_common_columns(self):
+        sections = [("test", ["A", "B", "C"], [["left", "12"], ["right", "3", "unused"]])]
+        self.assertEqual(repair.render_text(sections), "== test ==\nA      B\n-----  --\nleft   12\nright  3\n")
 
 
 class BackfillSummaryTest(unittest.TestCase):

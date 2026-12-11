@@ -12,7 +12,7 @@ function asDate(time: Time): Date {
 export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): DeepPartial<ChartOptions> {
   const timeZone = market.market === 'TW' ? market.timezone : 'UTC';
   const intraday = !['1D', '1W', '1M'].includes(timeframe);
-  const full = new Intl.DateTimeFormat('en-GB', {
+  const full = new Intl.DateTimeFormat(market.market === 'TW' && intraday ? 'zh-TW' : 'en-GB', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
     ...(intraday ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const : {}),
   });
@@ -24,7 +24,7 @@ export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): 
     new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }),
   ];
   return {
-    localization: { timeFormatter: (time: Time) => full.format(asDate(time)) },
+    localization: { timeFormatter: (time: Time) => full.format(asDate(time)) + (market.market === 'TW' && intraday ? ' 台北' : '') },
     timeScale: {
       timeVisible: intraday,
       tickMarkFormatter: (time: Time, type: TickMarkType) => formats[type].format(asDate(time)),

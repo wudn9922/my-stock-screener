@@ -34,6 +34,10 @@ const payload = {
       startedAt: "2026-10-28T00:00:00Z",
       updatedAt: "2026-10-28T01:00:00Z",
       url: "https://github.com/wudn9922/my-stock-screener/actions/runs/123",
+      delivery: {
+        status: "missing", lastDispatchAt: "2026-10-25T09:00:00Z",
+        lastReceiptSlot: "2026-10-25T08:47:00Z", missingSlots: ["2026-10-27T08:47:00Z"],
+      },
       cadence: {
         cron: ["47 8 * * 0-5"], expectedIntervalMinutes: 1440,
         lastSuccessAt: "2026-10-25T09:15:00Z", status: "missing",
@@ -47,9 +51,57 @@ const payload = {
       startedAt: "2026-10-28T00:00:00Z",
       updatedAt: "2026-10-28T01:00:00Z",
       url: "https://github.com/wudn9922/my-stock-screener/actions/runs/124",
+      delivery: { status: "unknown", lastDispatchAt: null, lastReceiptSlot: null, missingSlots: [] },
+      cadence: {
+        cron: ["17 3 * * 1-6"], expectedIntervalMinutes: 1440,
+        lastSuccessAt: null, status: "unknown",
+      },
+    },
+    {
+      file: "conservative-pe-ai.yml",
+      name: "保守本益比 AI",
+      status: "completed",
+      conclusion: "success",
+      startedAt: "2026-10-28T00:00:00Z",
+      updatedAt: "2026-10-28T01:00:00Z",
+      url: "https://github.com/wudn9922/my-stock-screener/actions/runs/125",
+      delivery: { status: "not_expected", lastDispatchAt: null, lastReceiptSlot: null, missingSlots: [] },
+    },
+    {
+      file: "market-calendar.yml",
+      name: "市場行事曆",
+      status: "completed",
+      conclusion: "success",
+      startedAt: "2026-10-28T00:00:00Z",
+      updatedAt: "2026-10-28T01:00:00Z",
+      url: "https://github.com/wudn9922/my-stock-screener/actions/runs/126",
+      delivery: {
+        status: "not_expected", lastDispatchAt: null,
+        lastReceiptSlot: "2026-10-28T00:00:00Z", missingSlots: [],
+      },
     },
   ],
 };
+
+test("我的 status selection survives reload and browser Back/Forward", async ({ page }) => {
+  await mockSite(page);
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: payload }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const panel = page.getByRole("region", { name: "資料狀態", exact: true });
+  await expect(page).toHaveURL(/page=console&view=status$/);
+  await expect(panel).toBeVisible();
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/page=console$/);
+  await expect(panel).toBeHidden();
+  if (isCompactConsole(page)) await expect(page.getByRole("link", { name: /^資料狀態/ })).toBeVisible();
+  else await expect(page.getByRole("button", { name: "均線參數", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.goForward();
+  await expect(page).toHaveURL(/page=console&view=status$/);
+  await expect(panel).toBeVisible();
+});
 
 test("status tab groups all states, Taiwan time, explanations and Actions links without loading large inputs", async ({
   page,
@@ -102,6 +154,32 @@ test("status tab groups all states, Taiwan time, explanations and Actions links 
   await expect(workflow).toContainText("缺少成功執行");
   await expect(workflow).toContainText("預期間隔 1 天");
   await expect(workflow).toContainText("最近成功 2026/10/25 17:15");
+  const missing = workflow.getByText("外部觸發未抵達", { exact: true });
+  await expect(missing).toHaveClass(/\bis-missing\b/);
+  const warningColor = await workflow.getByText("失敗", { exact: true }).evaluate(badge => getComputedStyle(badge).color);
+  await expect(missing).toHaveCSS("color", warningColor);
+  await expect(workflow).toContainText("最近外部觸發 2026/10/25 17:00");
+  await expect(workflow).toContainText("最近收據時段 2026/10/25 16:47");
+  await expect(workflow).toContainText("未抵達時段 2026/10/27 16:47");
+  const unavailable = panel.getByRole("listitem").filter({ has: page.getByRole("link", { name: "全市場資料 ↗" }) });
+  const unknown = unavailable.getByText("無法判定", { exact: true });
+  await expect(unknown).toHaveClass(/\bis-unknown\b/);
+  await expect(unknown).toHaveCSS("border-top-style", "dashed");
+  await expect(unknown).not.toHaveCSS("color", warningColor);
+  const unknownCadence = unavailable.getByText("無法確認排程", { exact: true });
+  await expect(unknownCadence).toHaveClass(/\bis-unknown\b/);
+  await expect(unknownCadence).toHaveCSS("border-top-style", "dashed");
+  await expect(unknownCadence).not.toHaveCSS("color", warningColor);
+  await expect(unavailable).not.toContainText("外部觸發未抵達");
+  const githubOnly = panel.getByRole("listitem").filter({ has: page.getByRole("link", { name: "保守本益比 AI ↗" }) });
+  const notExpected = githubOnly.getByText("未設定外部觸發", { exact: true });
+  await expect(notExpected).toBeVisible();
+  await expect(notExpected).not.toHaveCSS("color", warningColor);
+  await expect(githubOnly).not.toContainText(/外部觸發未抵達|未抵達時段|最近外部觸發/);
+  const scheduleOnly = panel.getByRole("listitem").filter({ has: page.getByRole("link", { name: "市場行事曆 ↗" }) });
+  await expect(scheduleOnly).toContainText("未設定外部觸發");
+  await expect(scheduleOnly).toContainText("最近收據時段 2026/10/28 08:00");
+  await expect(scheduleOnly).not.toContainText(/外部觸發未抵達|最近外部觸發/);
   expect(
     requested.some((url) =>
       /\/report\/(universe|breadth|growth)\.json/.test(url),
@@ -327,4 +405,37 @@ test("archive health compares the observed flat fraction with its own historical
   await expect(row).toContainText("目前 2.5% / 基準 無法判定");
   await expect(row).toContainText("歷史封存檔案缺少或無法驗證");
   await expect(row).not.toContainText("超過警示門檻");
+});
+
+test("stock digest reports the outcome independently from source freshness", async ({ page }) => {
+  await mockSite(page);
+  let stockDigest: Record<string, string | null> | null = {
+    status: "kept", checkedAt: "2026-10-29T00:00:00Z",
+    artifactGeneratedAt: "2026-10-28T00:00:00Z", reason: "invalid-input",
+  };
+  await page.route("**/report/data-status.json", route => route.fulfill({
+    json: { ...payload, sources: [sources[0]], artifactOutcomes: { stockDigest } },
+  }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const outcome = page.getByRole("region", { name: "個股摘要產出結果" });
+  await expect(outcome).toContainText("本次更新失敗，保留上次有效資料");
+  await expect(outcome).toContainText("可用資料產出於 2026/10/28 08:00");
+  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  const reload = page.getByRole("button", { name: "重新載入狀態" });
+
+  stockDigest = { ...stockDigest, status: "refused", artifactGeneratedAt: null };
+  await reload.click();
+  await expect(outcome).toContainText("本次拒絕發布，未確認有可用的舊資料");
+  await expect(outcome.getByText(/可用資料產出於/)).toHaveCount(0);
+
+  stockDigest = { ...stockDigest, status: "unchanged", artifactGeneratedAt: "2026-10-28T00:00:00Z", reason: null };
+  await reload.click();
+  await expect(outcome).toContainText("驗證通過，內容未變");
+  await expect(page.getByRole("heading", { name: "全部正常", exact: true })).toBeVisible();
+
+  stockDigest = null;
+  await reload.click();
+  await expect(outcome).toContainText("無法確認本次產出結果");
+  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
 });

@@ -1,6 +1,5 @@
 from datetime import datetime, timezone
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -8,7 +7,7 @@ from unittest.mock import patch
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_universe_full as bu
 import report_metrics as rm
@@ -74,7 +73,7 @@ class UniverseQualityTest(unittest.TestCase):
             self.assertEqual(visible["counts"]["rows"], 2)
             bu.write_markets(tmp, {"US": visible}, ASOF)
             report = rm.read_universe_json(tmp)
-            rows = {row[0]: dict(zip(report["fields"], row)) for row in report["markets"]["US"]["rows"]}
+            rows = {row[0]: dict(zip(report["fields"], row, strict=False)) for row in report["markets"]["US"]["rows"]}
             bad = rows["FCHL"]
             self.assertEqual(bad["close"], 1.48)
             self.assertIn("changePct", bad["dataAnomaly"])

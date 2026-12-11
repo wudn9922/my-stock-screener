@@ -1,13 +1,12 @@
 """Run: python -m unittest discover -s tests -p 'test_margin_temperature.py' -v"""
 import csv
 import json
-import sys
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import margin_temperature
 from margin_temperature import DATA, OUTPUT, TwseClient, update, build_rows, csv_rows, hot_episodes, make_report, parse_index, parse_margin, to_report
 
@@ -15,8 +14,8 @@ from margin_temperature import DATA, OUTPUT, TwseClient, update, build_rows, csv
 def weekly(closes, amounts):
     """Synthetic weekly series (one Friday per ISO week from 2007-01-05) as CSV-style dict rows."""
     days = [(date(2007, 1, 5) + timedelta(weeks=i)).isoformat() for i in range(len(closes))]
-    index = [{'date': d, 'close': str(c)} for d, c in zip(days, closes)]
-    margin = [{'date': d, 'mrg_amt': str(a)} for d, a in zip(days, amounts)]
+    index = [{'date': d, 'close': str(c)} for d, c in zip(days, closes, strict=False)]
+    margin = [{'date': d, 'mrg_amt': str(a)} for d, a in zip(days, amounts, strict=False)]
     return index, margin
 
 
@@ -40,7 +39,7 @@ class MarginTemperatureTests(unittest.TestCase):
         historical = [row for row in self.frozen if row['date'] <= golden[-1]['date']]
         self.assertEqual(len(historical), len(golden))
         differences = {'pct': [], 'mdd': []}
-        for item, expected in zip(historical, golden):
+        for item, expected in zip(historical, golden, strict=False):
             self.assertEqual(item['date'], expected['date'])
             self.assertEqual(item['close'], float(expected['close']))
             for key in differences:
@@ -79,7 +78,7 @@ class MarginTemperatureTests(unittest.TestCase):
         n = 110
         closes = [100 if i % 2 == 0 else 200 for i in range(n)]
         ratios = [i + 1 for i in range(n - 1)] + [50.5]
-        rows = build_rows(*weekly(closes, [c * r for c, r in zip(closes, ratios)]))
+        rows = build_rows(*weekly(closes, [c * r for c, r in zip(closes, ratios, strict=False)]))
         self.assertTrue(all(row['ratioPct'] is None for row in rows[:103]))  # < 104 observations
         self.assertAlmostEqual(rows[103]['ratioPct'], 100.0, places=9)       # 104 observations, all previous lower
         self.assertAlmostEqual(rows[-1]['ratioPct'], 100 * 50 / 109, places=9)

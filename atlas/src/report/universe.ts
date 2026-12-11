@@ -1,5 +1,5 @@
 import { reportUrl } from './loadReport';
-import { METRIC_MAS, parseMetrics, toFinite, type GroupItem, type ReportGroup } from './schema';
+import { METRIC_MAS, parseCompactStockMetrics, toFinite, type GroupItem, type ReportGroup } from './schema';
 
 /**
  * Full-market screener universe (`report/universe.json`, written by main.py next to latest.json).
@@ -108,30 +108,7 @@ export function universeRowToItem(
   const get = (field: string) => (field in index ? row[index[field]!] : undefined);
   const symbolText = typeof get('symbol') === 'string' ? (get('symbol') as string).trim().toUpperCase() : '';
   if (!SYMBOL.test(symbolText)) return null;
-  const metrics = parseMetrics({
-    r5: get('r5'),
-    r21: get('r21'),
-    r63: get('r63'),
-    ma: { 20: get('ma20'), 50: get('ma50'), 200: get('ma200') },
-    ema20: get('ema20'),
-    ma20Slope5: get('ma20Slope5'),
-    trend: get('trend'),
-    hi52: get('hi52'),
-    fromHi52: get('fromHi52'),
-    hiBars: get('hiBars'),
-    // The universe has no `bars` column; the window length is the best lower bound.
-    bars: get('hiBars'),
-    rs21: get('rs21'),
-    rs63: get('rs63'),
-    rsBench: context.benchmark,
-    rsRank: get('rsRank'),
-    rsScore: get('rsScore'),
-    atrPct: get('atrPct'),
-    range20: get('range20'),
-    volVsPrev: get('volVsPrev'),
-    turnover20: get('turnover20'),
-    volumeAvg20: get('volumeAvg20'),
-  })!;
+  const metrics = parseCompactStockMetrics(get, context.benchmark);
   const numeric = (field: string) => toFinite(get(field));
   const close = numeric('close');
   const maValues: Record<string, number> = {};

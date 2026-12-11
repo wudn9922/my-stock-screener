@@ -89,7 +89,8 @@ def _quarter_gaps(quarterly, fy):
     numbers = quarterly.get("fq") or []
     gaps = []
     for number in (1, 2, 3):
-        rows = [index for index, (year, fq) in enumerate(zip(years, numbers)) if year == fy and fq == number]
+        # Only complete fiscal-year/quarter pairs identify a filed quarter.
+        rows = [index for index, (year, fq) in enumerate(zip(years, numbers, strict=False)) if year == fy and fq == number]
         if len(rows) != 1:
             gaps.append(f"Q{number} rows={len(rows)}")
         elif audit.value(quarterly, FIELD, rows[0]) is None:

@@ -493,7 +493,8 @@ def load_store(document):
         if not isinstance(values, list) or len(values) > len(seasons):
             raise StoreError(f"bad row for {code!r}")
         row = {}
-        for key, entry in zip(seasons, values):
+        # Persisted issuer rows may end before the shared seasons axis.
+        for key, entry in zip(seasons, values, strict=False):
             if entry is None:
                 continue
             if not isinstance(entry, list) or len(entry) not in (3, 4):
