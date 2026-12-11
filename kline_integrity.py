@@ -15,13 +15,12 @@ import os
 from pathlib import Path
 import tempfile
 import urllib.parse
-import urllib.request
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 import alpaca_bars
-from scripts import kline_journal
+from scripts import http_fetch, kline_journal
 
 from scripts.kline_instruments import SHANGHAI_INDEX, shanghai_session_done
 from scripts.kline_journal import dump_journal, fact, prune_main_journal
@@ -229,7 +228,7 @@ def tw_adjusted_analysis(frame, symbol, path=None):
     if not factors:
         return frame
     raw = [(str(day)[:10], *values) for day, *values in frame[FIELDS].itertuples(name=None)]
-    adjusted = tw_split_basis.apply_rows(raw, factors)
+    adjusted = tw_split_basis.apply_rows(raw, factors, analysis_placeholders=True)
     if adjusted is raw:
         return frame
     result = frame.copy()
@@ -263,6 +262,9 @@ def session_complete(day, symbol, now=None, zone=None):
     return local.weekday() < 5 and local.time() >= (time(14, 45) if tw else time(16, 30))
 
 
+_OFFICIAL_DAILY_MAX_BYTES = 64 * 1024 * 1024
+
+
 @lru_cache(maxsize=16)
 def _official_payload(market, day):
     if market == "TW":
@@ -271,10 +273,9 @@ def _official_payload(market, day):
     else:
         url = "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?" + urllib.parse.urlencode(
             dict(date=day.replace("-", "/"), id="", response="json"))
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        payload = json.load(response)
-    return payload, url, utcnow()
+    body = http_fetch.get_bytes(url, timeout=30, max_bytes=_OFFICIAL_DAILY_MAX_BYTES,
+                                user_agent="Mozilla/5.0")
+    return json.loads(body), url, utcnow()
 
 
 def official_bar(symbol, day):
@@ -295,9 +296,10 @@ def official_bar(symbol, day):
         if not all(k in fields for k in names):
             continue
         for values in table.get("data", []):
-            row = dict(zip(fields, values))
+            # Provider rows can omit unrelated trailing columns or add metadata.
+            row = dict(zip(fields, values, strict=False))
             if str(row[names[0]]).strip() == symbol.split(".")[0]:
-                bar = {f: float(str(row[name]).replace(",", "")) for f, name in zip(FIELDS, names[1:])}
+                bar = {f: float(str(row[name]).replace(",", "")) for f, name in zip(FIELDS, names[1:], strict=False)}
                 if violation(bar):
                     raise ValueError("Official quote also has invalid OHLC")
                 return bar, url, fetched
@@ -464,7 +466,8 @@ def _write_preserving_lines(path, updates):
         old = records.get(day)
         if old is not None:
             values = next(csv.reader([old]))
-            if bar_values(dict(zip(FIELDS, map(lambda v: float(v) if v else None, values[1:])))) == bar_values(row):
+            # An older CSV can lack a trailing volume field; preserve the existing comparison.
+            if bar_values(dict(zip(FIELDS, map(lambda v: float(v) if v else None, values[1:]), strict=False))) == bar_values(row):
                 continue
         buffer = io.StringIO(newline="")
         csv.writer(buffer, lineterminator="\n").writerow([day] + [bar_values(row)[f] for f in FIELDS])
@@ -586,7 +589,8 @@ def validate_scale_run_groups(dates, entries, *, max_rows=3):
             raise ValueError("Incomplete or noncontiguous scale correction run")
         runs.append((start, end, group))
     runs.sort(key=lambda run: (run[0], run[1]))
-    if any(right[0] <= left[1] + 1 for left, right in zip(runs, runs[1:])):
+    # Compare consecutive correction runs; the last run has no successor.
+    if any(right[0] <= left[1] + 1 for left, right in zip(runs, runs[1:], strict=False)):
         raise ValueError("Adjacent or overlapping scale correction runs")
     return runs
 

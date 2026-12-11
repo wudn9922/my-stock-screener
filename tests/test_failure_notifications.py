@@ -13,7 +13,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTION = ROOT / '.github/actions/notify-failure'
-sys.path.insert(0, str(ACTION))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 spec = importlib.util.spec_from_file_location('failure_notify', ACTION / 'notify.py')
 notify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notify)
@@ -181,7 +181,7 @@ class WorkflowCoverageTest(unittest.TestCase):
                     continue
                 steps = producer.get('steps', [])
 
-                def retried(step):
+                def retried(step, *, steps=steps):
                     # A tolerated first attempt is fine only when a later, non-tolerated step
                     # retries the same action on its failure, so a second failure still fails the job.
                     return any(later.get('uses') == step.get('uses') and later.get('continue-on-error') != 'true'

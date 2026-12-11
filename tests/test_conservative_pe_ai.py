@@ -161,7 +161,7 @@ class ScenarioTests(unittest.TestCase):
         message = session.post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
         self.assertNotIn("PRIVATE", message)
         self.assertNotIn("test-secret", message)
-        self.assertIn('"eps": 10', message)
+        self.assertEqual(json.loads(message.split("Input:\n", 1)[1])["company"]["baseline"]["eps"], 10)
         self.assertLessEqual(len(message.encode()), m.MAX_PROMPT_BYTES)
 
     def test_fourteen_day_cache_and_calculated_eps(self):
@@ -464,8 +464,8 @@ class ScenarioTests(unittest.TestCase):
                 # Spend nearly the whole window on the first request and the
                 # remaining time cannot fit a second request plus the buffer.
                 tick = [0.]
-                provider.clock = lambda: tick[0]
-                def slow(*args, **kwargs):
+                provider.clock = lambda tick=tick: tick[0]
+                def slow(*args, provider=provider, tick=tick, **kwargs):
                     tick[0] = provider.deadline - m.REQUEST_CLEANUP_SECONDS
                     return response(503)
                 session.post.side_effect = slow
@@ -481,7 +481,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_timeout_config_and_reasoning_output(self):
         config = m.load_providers()
-        for row, timeout in zip(config, (180, 60, 180, 180)):
+        for row, timeout in zip(config, (180, 60, 180, 180), strict=False):
             session = Mock()
             raw = json.dumps(ANSWER)
             if row["type"] == "gemini":

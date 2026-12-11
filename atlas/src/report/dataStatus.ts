@@ -69,12 +69,31 @@ const heldInput = z.object({
     Date.parse(change.previousObservedAt) < Date.parse(observedAt))),
 );
 const optionalHeldInput = heldInput.nullable().optional().catch(null);
-const workflowCadence = z.object({
+const knownCadence = z.object({
   cron: z.array(z.string().regex(/^[0-9*,/ -]+$/).max(60)).min(1).max(12),
   expectedIntervalMinutes: z.number().int().positive().max(580_000),
   lastSuccessAt: timestamp.nullable(),
   status: z.enum(["ok", "late", "missing", "unknown"]),
+});
+const workflowCadence = z.union([knownCadence, knownCadence.extend({
+  cron: z.array(z.string().min(1).max(60)).min(1).max(12),
+  expectedIntervalMinutes: z.null(),
+  status: z.literal("unknown"),
+})]).optional().catch(undefined);
+
+const workflowDelivery = z.object({
+  status: z.enum(["ok", "missing", "unknown", "not_expected"]),
+  lastDispatchAt: timestamp.nullable(),
+  lastReceiptSlot: timestamp.nullable(),
+  missingSlots: z.array(timestamp).max(12),
 }).optional().catch(undefined);
+
+export const WORKFLOW_DELIVERY_LABELS = {
+  ok: "外部觸發或排程已抵達",
+  missing: "外部觸發未抵達",
+  unknown: "無法判定",
+  not_expected: "未設定外部觸發",
+} as const;
 
 export const WORKFLOW_CADENCE_LABELS = {
   ok: "排程正常",
@@ -91,10 +110,23 @@ export function formatWorkflowInterval(minutes: number) {
     .filter(Boolean).join(" ");
 }
 
+const digestOutcome = z.object({
+  status: z.enum(["updated", "unchanged", "kept", "refused"]),
+  checkedAt: timestamp,
+  artifactGeneratedAt: timestamp.nullable(),
+  reason: z.enum(["invalid-input", "write-failed"]).nullable(),
+}).refine(({ status, checkedAt, artifactGeneratedAt, reason }) =>
+  (status === "refused"
+    ? artifactGeneratedAt === null
+    : artifactGeneratedAt !== null && Date.parse(artifactGeneratedAt) <= Date.parse(checkedAt)) &&
+  ((status === "kept" || status === "refused") === (reason !== null)),
+);
+
 const schema = z.object({
   version: z.literal(1),
   generatedAt: timestamp,
   archiveHealth: archiveHealthSchema.optional().catch(undefined),
+  artifactOutcomes: z.object({ stockDigest: digestOutcome.nullable().catch(null) }).optional().catch(undefined),
   sources: z
     .array(
       z.object({
@@ -137,6 +169,7 @@ const schema = z.object({
           ),
         reason: z.string().optional(),
         cadence: workflowCadence,
+        delivery: workflowDelivery,
       }),
     )
     .max(30),

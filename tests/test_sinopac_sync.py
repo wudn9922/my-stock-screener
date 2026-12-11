@@ -107,7 +107,7 @@ class Tests(unittest.TestCase):
             repo.claim.return_value = True
             repo.list.return_value = {"accounts": []}
             with self.subTest(code=code), self.assertRaises(SyncError) as caught:
-                self.sync(repo, lambda: ([row(), bad], []))
+                self.sync(repo, lambda bad=bad: ([row(), bad], []))
             self.assertEqual(caught.exception.code, code)
             repo.replace.assert_not_called()
             repo.finish.assert_called_once_with(OWNER, ACCOUNT, code, 0, False)
@@ -147,7 +147,7 @@ class Tests(unittest.TestCase):
             api = Mock()
             api.list_positions.side_effect = error
             with self.assertRaises(SyncError) as e:
-                read_positions(lambda: api, NS(Common=1, Share=2), "fake", "fake")
+                read_positions(lambda api=api: api, NS(Common=1, Share=2), "fake", "fake")
             self.assertEqual(e.exception.code, code)
             api.logout.assert_called_once()
 
@@ -212,7 +212,7 @@ class Tests(unittest.TestCase):
             repo = Mock()
             repo.claim.return_value = True
             repo.list.return_value = {"accounts": []}
-            self.sync(repo, lambda: positions)
+            self.sync(repo, lambda positions=positions: positions)
             self.assertIsNone(repo.replace.call_args.args[-1])
             repo.replace.assert_called_once()
 

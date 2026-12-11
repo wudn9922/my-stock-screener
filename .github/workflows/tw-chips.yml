@@ -68,6 +68,7 @@ jobs:
       - name: Build Taiwan chips
         id: build_chips
         env:
+          CHIPS_DELIVERY_SLOT: ${{ needs.delivery-slot.outputs.slot }}
           LOOKBACK_DAYS: ${{ github.event.inputs.lookback_days || '10' }}
           # 選填：repo variable，額外的 TPEx 外資持股網址範本（可用 {roc} {ymd} {slash} {iso}），見腳本說明
           TPEX_QFII_URL: ${{ vars.TPEX_QFII_URL }}
@@ -82,8 +83,6 @@ jobs:
           fi
           if [ "$status" -ne 0 ]; then
             echo "::warning::build_tw_chips.py 異常結束（exit $status），保留舊檔"
-          elif [ -s docs/report/tw-chips.json ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish owned outputs to generated and durable records to main
@@ -116,7 +115,7 @@ jobs:
           done
           exit 1
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
-        if: needs.delivery-slot.outputs.slot != '' && steps.build_chips.outputs.ready == 'true' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
+        if: needs.delivery-slot.outputs.slot != '' && steps.build_chips.outputs.delivery_ready == 'true' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "build"]

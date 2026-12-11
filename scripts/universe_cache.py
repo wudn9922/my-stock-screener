@@ -17,7 +17,6 @@
   （Yahoo 有時晚一兩天才調整歷史）。
 - 逐檔補抓近期時比對重疊區間的收盤，不符也整檔重抓。另外每天輪流用近期資料驗證最久沒驗證的股票。
 """
-import json
 import math
 import os
 import tempfile
@@ -25,6 +24,7 @@ from datetime import date, datetime, time as dtime, timedelta
 
 import pandas as pd
 from kline_integrity import accept_frame, usable_frame
+from scripts import jsonio
 from scripts.kline_instruments import shanghai_session_done
 
 KEEP_BARS = 320
@@ -67,15 +67,11 @@ def write_atomic(path, text):
 
 
 def read_json(path, default=None):
-    try:
-        with open(path, encoding="utf-8") as file:
-            return json.load(file)
-    except (OSError, ValueError):
-        return default
+    return jsonio.read_json(path, default)
 
 
 def write_json(path, value):
-    write_atomic(path, json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+    jsonio.write_json_atomic(path, value, compact=True)
 
 
 def bars_dir(cache_dir):
@@ -151,19 +147,24 @@ def _price(value):
     return text if "." in text else text + ".0"
 
 
-def write_bars(path, frame, keep=KEEP_BARS, refetch=None, now=None, exclude_dates=()):
+def write_bars(path, frame, keep=KEEP_BARS, refetch=None, now=None, exclude_dates=(), verify_accepted=None):
     """CSV 原子寫入：價格 4 位、已知成交量整數、未知成交量空欄；回傳相容的計算 frame。"""
     symbol = os.path.basename(path).removesuffix(".csv")
-    frame = accept_frame(_volume_source_frame(frame), symbol, refetch=refetch, now=now, retained_path=path,
+    # An already source-bound append must fail closed, not silently substitute a
+    # second Yahoo/official/Alpaca observation between validation and persistence.
+    gate = {"refetch": refetch} if verify_accepted is None else {"refetch": None, "official": None, "us_source": None}
+    frame = accept_frame(_volume_source_frame(frame), symbol, **gate, now=now, retained_path=path,
                          source_url="https://query1.finance.yahoo.com/v8/finance/chart/" + symbol)
     if exclude_dates:
         from market_sessions import analysis_prices
         frame = analysis_prices(frame,exclude_dates)
     frame = clean(frame).tail(keep)
+    if verify_accepted is not None:
+        verify_accepted(frame)  # before the atomic cache replacement
     lines = ["Date,Open,High,Low,Close,Volume"]
     unknown = set(frame.attrs.get(UNKNOWN_VOLUME_DATES, ()))
 
-    for day, row in zip(frame.index, frame.itertuples(index=False)):
+    for day, row in zip(frame.index, frame.itertuples(index=False), strict=False):
         volume = "" if pd.Timestamp(day).tz_localize(None).isoformat() in unknown else str(int(round(row.Volume)))
         lines.append(
             f"{day:%Y-%m-%d},{_price(row.Open)},{_price(row.High)},{_price(row.Low)},"

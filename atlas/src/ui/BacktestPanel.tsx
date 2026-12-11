@@ -1,7 +1,10 @@
+import { BacktestPeriodRange } from './BacktestPeriodRange';
 import { HelpDisclosure } from './HelpDisclosure';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { closedBars, type BarResult, type Timeframe } from '../market-data/MarketDataProvider';
-import { getMarketProfile, type MarketProfile } from '../market-data/MarketProfile';
+import { getMarketProfile, US_SYMBOL_REGEX, type MarketProfile } from '../market-data/MarketProfile';
+import { marketCalendar } from '../market-data/MarketCalendar';
+import { worldAssetFor } from '../market-data/worldAssets';
 import { runBacktest } from '../strategy/BacktestEngine';
 import type {
   MovingAverageType,
@@ -9,6 +12,16 @@ import type {
   StrategyResult,
 } from '../strategy/types';
 import { reportError } from '../errors/UserErrors';
+
+const inputHints = {
+  period: '參考均線週期請輸入 1 到 5000 的整數。',
+  above: '均線上方百分比請輸入大於或等於 0 的數字。',
+  below: '均線下方百分比請輸入 0 到 99.99 之間的數字。',
+  capital: '初始資金至少為 0.01。',
+  commission: '手續費請輸入 0 到 10000 個基點，或留空。',
+  slippage: '滑價請輸入 0 到 9999.99 個基點，或留空。',
+} as const;
+type InputKey = keyof typeof inputHints;
 
 interface BacktestPanelProps {
   symbol: string;
@@ -54,6 +67,36 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
   const [closedBarCount, setClosedBarCount] = useState<number | null>(null);
   const [includedSessionCloseObservations, setIncludedSessionCloseObservations] = useState(0);
   const [error, setError] = useState('');
+  const formId = useId();
+  const [invalid, setInvalid] = useState<readonly InputKey[]>([]);
+  // Read the browser's actual constraints, including badInput on unfinished numeric input.
+  const inspect = (form: HTMLFormElement) => {
+    const fields = (Object.keys(inputHints) as InputKey[]).filter(key => {
+      const field = form.elements.namedItem(key);
+      return field instanceof HTMLInputElement && !field.validity.valid;
+    });
+    setInvalid(fields);
+    return fields.length === 0;
+  };
+  const inputProps = (key: InputKey) => ({
+    name: key,
+    'aria-invalid': invalid.includes(key) || undefined,
+    'aria-describedby': invalid.includes(key) ? `${formId}-${key}-error` : undefined,
+  });
+  const useUsCalendar = result?.market?.market === 'US' && result.session === 'regular'
+    && result.dataState !== 'simulated' && result.asOf !== undefined
+    && timeframe !== '1M' && US_SYMBOL_REGEX.test(symbol) && !worldAssetFor(symbol);
+  const [calendarPending, setCalendarPending] = useState(false);
+  useEffect(() => {
+    if (!useUsCalendar) {
+      setCalendarPending(false);
+      return;
+    }
+    let active = true;
+    setCalendarPending(true);
+    void marketCalendar.ensure(Date.now()).finally(() => { if (active) setCalendarPending(false); });
+    return () => { active = false; };
+  }, [useUsCalendar, symbol]);
 
   const clearRun = useCallback(() => {
     setOutput(null);
@@ -67,13 +110,16 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
 
   const run = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (useUsCalendar && calendarPending) return;
+    if (!inspect(event.currentTarget)) return;
     setError('');
     setIncludedSessionCloseObservations(0);
     try {
       if (!result) throw new Error('請等圖表 K 棒載入後再執行回測。');
       const asOf = result.asOf ?? Date.now() / 1000;
       const profile = market ?? result.market ?? getMarketProfile(symbol);
-      const bars = closedBars({ ...result, market: profile }, timeframe, asOf);
+      const bars = closedBars({ ...result, market: profile }, timeframe, asOf,
+        useUsCalendar ? marketCalendar : undefined);
       setClosedBarCount(bars.length);
       if (!bars.length) throw new Error('此週期沒有已收盤的 K 棒可用。');
       const slow = Number(slowPeriod),
@@ -162,7 +208,13 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
       <HelpDisclosure label="回測執行與價格說明">
         研究用途：只使用已收盤 K 棒，以下一根 K 棒開盤價模擬成交；訊號不會下單。{adjustedText}
       </HelpDisclosure>
-      <form className="research-form" onSubmit={run} onChange={clearRun}>
+      <form className="research-form" onSubmit={run} onChange={(event) => {
+        inspect(event.currentTarget);
+        clearRun();
+      }} onInvalid={(event) => {
+        event.preventDefault();
+        inspect(event.currentTarget);
+      }}>
         <p className="small">均線百分比進出場</p>
         <div className="research-field-row">
             <label>
@@ -179,6 +231,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
             <label>
               參考均線週期
               <input
+                {...inputProps('period')}
                 aria-label="參考均線週期"
                 type="number"
                 min="1"
@@ -194,6 +247,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
           <label>
             均線上方 %（{direction === 'long' ? '進場' : '出場'}）
             <input
+              {...inputProps('above')}
               aria-label="均線上方百分比"
               type="number"
               min="0"
@@ -206,6 +260,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
           <label>
             均線下方 %（{direction === 'long' ? '出場' : '進場'}）
             <input
+              {...inputProps('below')}
               aria-label="均線下方百分比"
               type="number"
               min="0"
@@ -234,6 +289,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
         <label>
           初始資金（{currency}）
           <input
+            {...inputProps('capital')}
             aria-label="初始資金"
             type="number"
             min="0.01"
@@ -247,6 +303,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
           <label>
             手續費（基點，選填）
             <input
+              {...inputProps('commission')}
               aria-label="手續費基點"
               type="number"
               min="0"
@@ -260,6 +317,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
           <label>
             滑價（基點，選填）
             <input
+              {...inputProps('slippage')}
               aria-label="滑價基點"
               type="number"
               min="0"
@@ -276,7 +334,10 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
             ? '只會使用已過收盤時間的 K 棒。'
             : `已選用 ${closedBarCount} 根已收盤 K 棒；尚未收盤的 K 棒不納入。`}
         </p>
-        <button className="primary-button" type="submit" disabled={!result} style={{ minHeight: 44 }}>
+        {invalid.length > 0 && <div role="alert">
+          {invalid.map(key => <p className="research-error" id={`${formId}-${key}-error`} key={key}>{inputHints[key]}</p>)}
+        </div>}
+        <button className="primary-button" type="submit" disabled={!result || invalid.length > 0 || (useUsCalendar && calendarPending)} style={{ minHeight: 44 }}>
           執行回測
         </button>
       </form>
@@ -347,7 +408,10 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
               <dt>期間</dt>
               <dd>
                 {output.metrics.dateRange
-                  ? `${dateText(output.metrics.dateRange.from)} – ${dateText(output.metrics.dateRange.to)}`
+                  ? timeframe === '1W' || timeframe === '1M'
+                    ? <BacktestPeriodRange {...output.metrics.dateRange} timeframe={timeframe}
+                        market={market ?? result.market ?? getMarketProfile(symbol)} observed={result.normalization?.currentPeriod} />
+                    : `${dateText(output.metrics.dateRange.from)} – ${dateText(output.metrics.dateRange.to)}`
                   : '無資料'}
               </dd>
             </div>

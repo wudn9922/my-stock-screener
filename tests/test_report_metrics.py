@@ -6,15 +6,13 @@ Synthetic prices only; downloaders are injected or replaced by fixtures.
 """
 import json
 import os
-import sys
 import tempfile
 import unittest
 
 import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import index_history  # noqa: E402
 import market_scan  # noqa: E402
@@ -660,7 +658,7 @@ class UniverseTest(unittest.TestCase):
         self.assertEqual(payload["markets"]["US"]["benchmark"], "SPY")
         for row in tw["rows"]:
             self.assertEqual(len(row), len(UNIVERSE_FIELDS))
-        row = dict(zip(UNIVERSE_FIELDS, tw["rows"][0]))
+        row = dict(zip(UNIVERSE_FIELDS, tw["rows"][0], strict=False))
         self.assertEqual(row["symbol"], "1101.TW")
         self.assertEqual(row["hiBars"], 252)
         self.assertEqual(row["volumeAvg20"], 2000000)

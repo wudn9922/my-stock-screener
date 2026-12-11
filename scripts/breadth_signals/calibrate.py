@@ -20,7 +20,6 @@ import json
 import os
 import sys
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,8 +29,14 @@ import pandas as pd
 from . import rules as R
 from .core import barrier_base_rate, breadth_history, zigzag_lows
 
+if __package__ == "breadth_signals":  # PYTHONPATH=scripts python -m breadth_signals.calibrate
+    import http_fetch
+else:
+    from .. import http_fetch
+
 PRICE_START = "2003-01-01"
 SPLIT_DATE = "2016-01-01"     # 前後段：檢查規則在兩段時期是否都成立
+NASDAQ_DIRECTORY_MAX_BYTES = 8 * 1024 * 1024
 NASDAQ_URLS = ("https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
                "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt")
 
@@ -41,13 +46,13 @@ def site_universe() -> list[str]:
     """與網站相同的美股全市場名單。需在 repo 根目錄執行（可 import scripts.universe_sources）。"""
     texts = []
     for url in NASDAQ_URLS:
-        with urllib.request.urlopen(url, timeout=60) as r:
-            texts.append(r.read().decode("utf-8", "ignore"))
+        body = http_fetch.get_bytes(url, timeout=60, max_bytes=NASDAQ_DIRECTORY_MAX_BYTES)
+        texts.append(body.decode("utf-8", "ignore"))
     try:
         sys.path.insert(0, os.getcwd())
         from scripts.universe_sources import parse_us_listed
     except ImportError as exc:  # 不在 repo 內：請用 --universe-file
-        raise SystemExit(f"找不到 scripts.universe_sources（請在 my-stock-screener 根目錄執行，或用 --universe-file）：{exc}")
+        raise SystemExit(f"找不到 scripts.universe_sources（請在 my-stock-screener 根目錄執行，或用 --universe-file）：{exc}") from None
     return sorted(parse_us_listed(texts[0], texts[1], {}))
 
 
@@ -208,7 +213,7 @@ def main(argv=None):
     with open(os.path.join(a.out_dir, "breadth-us-calibration.json"), "w", encoding="utf-8") as f:
         json.dump(cal, f, ensure_ascii=False, indent=1)
     print(json.dumps({k: cal[k] for k in ("sample", "thresholds")}, ensure_ascii=False, indent=1))
-    for t, s in cal["indices"].items():
+    for _t, s in cal["indices"].items():
         print(f"{s['name']}: {s['trades']} 筆，抓到低點 {s['hitRate']:.0%}（前段 {s['hitRateEarly']:.0%}／後段 {s['hitRateLate']:.0%}），"
               f"隨便進場 {s['baseRate']:.0%}")
     return 0

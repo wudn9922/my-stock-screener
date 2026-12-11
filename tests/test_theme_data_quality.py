@@ -1,11 +1,9 @@
 import os
-import sys
 import unittest
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
-sys.path.insert(0, os.path.join(ROOT, "tests"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_themes  # noqa: E402
 import report_theme_momentum  # noqa: E402
@@ -30,7 +28,7 @@ class MissingPriceTest(unittest.TestCase):
         other = [100 * 1.02**index for index in range(6)]
         daily = build_themes.equal_weight_daily_returns([values, other], 6, [observed, [True] * 6])
         self.assertEqual([count for _, count in daily], [2, 1, 1, 1, 2])
-        for (actual, _), expected in zip(daily, [.06, .02, .02, .02, .06]):
+        for (actual, _), expected in zip(daily, [.06, .02, .02, .02, .06], strict=False):
             self.assertAlmostEqual(actual, expected)
         series = build_themes.equal_weight_series([values, other], 6, [observed, [True] * 6])
         self.assertAlmostEqual(series[-1], 100 * 1.06**2 * 1.02**3)

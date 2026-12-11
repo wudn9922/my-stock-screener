@@ -256,6 +256,22 @@ describe("accessible summaries", () => {
     expect(html).toContain('class="research-note source-note"');
   });
 
+  it("shows the RVOL observation date next to its value, not the newer report date", () => {
+    const data = volumeSchema.parse(json("volume/2330.TW.json"));
+    const render = (valid: boolean, rvol: number | null, status: typeof data.status) =>
+      renderToStaticMarkup(<VolumeAnalysis data={{
+        ...data, asOf: "2026-12-04", status,
+        latest: { ...data.latest, date: "2026-12-03", valid, rvol },
+      }} />).match(/<dt>異常量 RVOL20<\/dt><dd>(.*?)<\/dd>/s)?.[1];
+    const stale = render(true, 1.25, "stale");
+    expect(stale).toContain("1.25 · 門檻範圍內");
+    expect(stale).toContain('日 K 資料日 <time dateTime="2026-12-03">2026-12-03</time>（沿用快照）');
+    expect(stale).not.toContain("2026-12-04");
+    expect(render(false, null, "unavailable")).toContain("N/A · 當日無可用價量");
+    expect(render(true, null, "ok")).toContain("N/A · 有效歷史不足");
+    expect(render(true, 0, "ok")).toContain("0 · 異常縮量");
+  });
+
   it("null stays N/A and actual zero remains zero", () => {
     expect(num(null)).toBe("N/A");
     expect(num(0)).toBe("0");

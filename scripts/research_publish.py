@@ -1,11 +1,12 @@
 """Allowlisted artifact hand-off. Collectors have no repository write credentials."""
 
 import argparse
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
 import shutil
-from research_io import ROOT
+from research_io import ROOT, write
 
 FILES = {
     "institutional": (
@@ -19,6 +20,7 @@ FILES = {
     "sec": ("sec-radar.json", "sec/US.json"),
     "alerts": ("alerts.json",),
     "world": ("world-assets.json",),
+    "btc": ("world-assets.json", "candles/btcusdt.json"),
 }
 
 
@@ -57,7 +59,9 @@ def files_for(root, module):
 
 def validate(root, module):
     expected = set(files_for(root, module))
-    assets = world_files(root) if module == "world" else {}
+    assets = world_files(root) if module in {"world", "btc"} else {}
+    if module == "btc" and set(assets) != {"btcusdt"}:
+        raise ValueError("BTC artifact must contain exactly the validated spot pair")
     expected.update(f"_records/{a['symbol']}.csv" for a in assets.values())
     if module == 'world' and (root / '_kline-corrections.json').exists():
         expected.add('_kline-corrections.json')
@@ -84,8 +88,31 @@ def validate(root, module):
         quarantine = root / '_kline-corrections.json'
         excluded = quarantined_dates(asset['symbol'], quarantine if quarantine.exists() else None)
         for row in read_csv(root / '_records' / (asset['symbol'] + '.csv')):
-            if row[0] not in excluded and violation(dict(zip(['Open','High','Low','Close','Volume'], row[1:]))):
+            if row[0] not in excluded and violation(dict(zip(['Open','High','Low','Close','Volume'], row[1:], strict=False))):
                 raise ValueError('Invalid unquarantined world OHLC in artifact')
+    if module == "btc":
+        from research_candles import FIELDS
+        asset = assets["btcusdt"]
+        bars = json.loads((root / asset["candlePath"]).read_text())
+        rows = read_csv(root / "_records" / (asset["symbol"] + ".csv"))
+        candle_rows = bars.get("bars")
+        if (set(index) != {"version", "series"} or set(index["series"]) != {"btcusdt"}
+                or asset["status"] != "ok" or bars.get("version") != 1
+                or bars.get("symbol") != asset["symbol"] or bars.get("interval") != "1D"
+                or bars.get("fields") != FIELDS or not candle_rows or not rows
+                or not all(len(r) == len(FIELDS) for r in candle_rows)
+                or rows[-1][0] != asset["asOf"] or candle_rows[-1] != rows[-1]
+                or candle_rows[-1][4] != asset["latest"]
+                or candle_rows[0][0] != asset["coverageFrom"]
+                or len(candle_rows) != asset["observations"]):
+            raise ValueError("BTC artifact pair, CSV and latest completed candle disagree")
+        row_by_day = {r[0]: r for r in rows}
+        days = [date.fromisoformat(r[0]) for r in rows]
+        candle_days = [r[0] for r in candle_rows]
+        if (days != sorted(set(days)) or days[-1] >= datetime.now(timezone.utc).date()
+                or candle_days != sorted(set(candle_days))
+                or any(row_by_day.get(r[0]) != r for r in candle_rows)):
+            raise ValueError("BTC artifact contains future or inconsistent candles")
     for storage in (index.get("storage"), index.get("turnoverStorage")):
         if storage is None:
             continue
@@ -120,13 +147,55 @@ def stage(root, dest, module, records_root=None):
     validate(target, module)
 
 
+def btc_overlay_plan(folder, dest, records_root):
+    """Merge the pair into the actual publisher's snapshot, not a copied world index."""
+    from research_candles import read_csv
+    manifest = dest / "world-assets.json"
+    index = json.loads(manifest.read_text())
+    if index.get("version") != 1 or not isinstance(index.get("series"), dict):
+        raise ValueError("BTC weekend refresh cannot create or replace the world manifest")
+    pair = world_files(folder)["btcusdt"]
+    record = records_root / (pair["symbol"] + ".csv")
+    next_record = folder / "_records" / record.name
+    retained = read_csv(record)
+    incoming = read_csv(next_record)
+    if not retained or incoming[:len(retained)] != retained:
+        raise ValueError("Refusing to rewrite retained BTC CSV rows")
+    tail = [date.fromisoformat(row[0]) for row in incoming[len(retained) - 1:]]
+    # A last date has no next date; compare only adjacent pairs.
+    if any((b - a) != timedelta(days=1) for a, b in zip(tail, tail[1:], strict=False)):
+        raise ValueError("Refusing gaps in the appended BTC sessions")
+
+    candle = dest / pair["candlePath"]
+    if "btcusdt" in index["series"]:
+        previous = world_files(dest).get("btcusdt")
+        if not previous or hashlib.sha256(candle.read_bytes()).hexdigest() != previous["candleSha256"]:
+            raise ValueError("Cannot verify the published BTC manifest/candle pair")
+        old_bars = json.loads(candle.read_text())["bars"]
+        new_bars = json.loads((folder / pair["candlePath"]).read_text())["bars"]
+        if not old_bars or new_bars[:len(old_bars)] != old_bars:
+            raise ValueError("Refusing to rewrite published BTC candles")
+        published_tail = [date.fromisoformat(row[0]) for row in new_bars[len(old_bars) - 1:]]
+        # A last date has no next date; compare only adjacent pairs.
+        if any((b - a) != timedelta(days=1) for a, b in zip(published_tail, published_tail[1:], strict=False)):
+            raise ValueError("Refusing gaps in the published BTC tail")
+    elif candle.exists():
+        raise ValueError("No manifest row for the existing BTC candle file")
+    index["series"]["btcusdt"] = pair
+    return index, record, next_record, candle
+
+
 def overlay(artifacts, dest, records_root=None):
     # Validate every artifact before changing any working-tree file.
     modules = []
+    btc_plan = None
+    records_root = Path(records_root or ROOT / "data" / "world")
     for folder in sorted(artifacts.iterdir()):
         if folder.name not in FILES or not folder.is_dir() or folder.is_symlink():
             raise ValueError("Unexpected research artifact: " + folder.name)
         validate(folder, folder.name)
+        if folder.name == "btc":
+            btc_plan = btc_overlay_plan(folder, dest, records_root)
         if folder.name == "world":
             from research_candles import read_csv
 
@@ -141,7 +210,16 @@ def overlay(artifacts, dest, records_root=None):
         modules.append(folder.name)
     if not modules:
         raise ValueError("No successful research artifacts to publish")
+    if btc_plan and modules != ["btc"]:
+        raise ValueError("BTC weekend artifact cannot be mixed with other modules")
     for module in modules:
+        if module == "btc":
+            index, record, next_record, candle = btc_plan
+            candle.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(artifacts / module / "candles/btcusdt.json", candle)
+            shutil.copyfile(next_record, record)
+            write(dest / "world-assets.json", index)
+            continue
         correction_artifact = artifacts / module / '_kline-corrections.json'
         if module == 'world' and correction_artifact.exists():
             from kline_integrity import read_log, merge_logs, write_log
@@ -166,7 +244,7 @@ def overlay(artifacts, dest, records_root=None):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["stage", "overlay"])
-    p.add_argument("module", nargs="?", choices=FILES)
+    p.add_argument("module", nargs="?", choices=[module for module in FILES if module != "btc"])
     p.add_argument("--root", type=Path, default=ROOT / "docs/report/research")
     p.add_argument("--dest", type=Path, required=True)
     p.add_argument("--artifacts", type=Path)

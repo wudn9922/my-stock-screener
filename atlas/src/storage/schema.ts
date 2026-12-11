@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { CANONICAL_SYMBOL_REGEX } from '../market-data/MarketProfile';
+import { CANONICAL_SYMBOL_REGEX, LEGACY_MAINLAND_SYMBOL } from '../market-data/MarketProfile';
 
-const symbol = z.string().regex(CANONICAL_SYMBOL_REGEX);
+// Legacy favorites, alerts, and drawings remain readable/exportable. This is not a chart eligibility check.
+const symbol = z.string().refine(value => CANONICAL_SYMBOL_REGEX.test(value) || LEGACY_MAINLAND_SYMBOL.test(value));
 const finite = z.number().finite();
 export const timeframes = ['5m', '15m', '30m', '1H', '4H', '1D', '1W', '1M'] as const;
 export const timeframeSchema = z.enum(timeframes);
@@ -98,7 +99,8 @@ function validateIndicatorWidthMode(indicator: { type: 'SMA' | 'EMA' | 'Volume';
 }
 export const indicatorSchema = indicatorWithWidthModeSchema.superRefine(validateIndicatorWidthMode);
 const legacyIndicatorSchema = v3IndicatorSchema.extend({ scope: z.object({ timeframe: tf.optional() }) });
-const range = z.object({ from: finite, to: finite, barCount: z.number().int().positive().optional() })
+const range = z.object({ from: finite, to: finite, barCount: z.number().int().positive().optional(),
+  anchor: z.object({ time: finite, index: z.number().int().nonnegative() }).optional() })
   .refine(v => v.to > v.from && v.to - v.from <= 100000);
 const ownershipMigrationSchema = z.object({
   fromVersion: z.union([z.literal(1), z.literal(2)]),
@@ -110,6 +112,10 @@ export const preferencesSchema = z.object({
   views: z.record(z.string(), range),
   magnet: z.boolean(),
   legacyVolume: z.boolean().optional(),
+  /** Per-stock, daily foreign flow pane; absent preserves the existing chart default. */
+  dailyForeignFlow: z.boolean().optional(),
+  /** Per-stock historical P/E pane; absent means off. */
+  pePane: z.boolean().optional(),
   volumeOverrides: z.partialRecord(tf, z.boolean()).optional(),
   ownershipMigration: ownershipMigrationSchema.optional(),
   /** Timeframes where the user deliberately removed every SMA/EMA: the display-only default MA20 stays off. */
