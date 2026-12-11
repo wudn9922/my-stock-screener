@@ -5,6 +5,9 @@ import { marketProxyAccess } from '../market-data/marketProxyAccess';
 import { getMarketProfile, marketDateTime, sessionDate } from '../market-data/MarketProfile';
 
 export const WARRANT_BATCH = 20;
+// Use the existing ten-batch refresh budget for a complete ranking. A larger
+// list stays navigable, but only one stable code-ordered page is ever quoted.
+export const WARRANT_GROUP_MAX = WARRANT_BATCH * 10;
 // W4 serializes upstream batches with a 1 s gap. A 4 s client gap leaves room under
 // the ordinary user's shared 200 requests per ten minutes, including after a filter change.
 const REQUEST_GAP_MS = 4_000;
@@ -127,4 +130,16 @@ export function filterWarrants(rows: Warrant[], type: '' | 'call' | 'put', from:
 }
 export function sortWarrants(rows: Warrant[], quotes: Record<string, WarrantQuote>): Warrant[] {
   return [...rows].sort((a,b) => (spreadPercent(quotes[a.symbol]) ?? Infinity) - (spreadPercent(quotes[b.symbol]) ?? Infinity) || a.symbol.localeCompare(b.symbol));
+}
+
+export function warrantQuoteScope(filtered: Warrant[], offset: number) {
+  const pages = Math.ceil(filtered.length / WARRANT_BATCH);
+  const page = Math.max(0, Math.min(offset, pages - 1));
+  const pageOnly = filtered.length > WARRANT_GROUP_MAX;
+  // Membership is decided without quotes: quote arrival, expiry or reordering
+  // within a large page can never pull in another page or trigger more requests.
+  const targets = pageOnly
+    ? [...filtered].sort((a, b) => a.symbol.localeCompare(b.symbol)).slice(page * WARRANT_BATCH, (page + 1) * WARRANT_BATCH)
+    : filtered;
+  return { page, pages, pageOnly, targets };
 }

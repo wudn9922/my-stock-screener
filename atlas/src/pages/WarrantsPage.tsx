@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { usePageActive } from '../app/pageActivity';
 import type { PageProps } from './pageProps';
 import { SymbolSearch } from '../ui/SymbolSearch';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, underlyingPattern, warrantDate, warrantExpiryText, WARRANT_BATCH, type WarrantQuote } from '../report/warrants';
-import { useWarrantQuotes, WARRANT_AUTO_REFRESH_MAX } from './useWarrantQuotes';
+import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, spreadPercent, underlyingPattern, warrantDate, warrantExpiryText, warrantQuoteScope, WARRANT_BATCH, type WarrantQuote } from '../report/warrants';
+import { useWarrantQuotes } from './useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt, type WarrantListResult } from './warrantListState';
 import './warrants.css';
 
@@ -54,14 +54,23 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
   // quote scan even if the master file arrives or a previous scan is running.
   const filtered = useMemo(() => invalidDateRange ? [] : filterWarrants(file?.warrants ?? [], type, from, to, today),
     [file, type, from, to, today, invalidDateRange]);
-  const key = useMemo(() => filtered.map(row => row.symbol).join(','), [filtered]);
-  const { access, now, scan, autoRefresh, refresh, continueScan } = useWarrantQuotes(active && !invalidDateRange, key);
+  const { page: pageOffset, pages, pageOnly, targets } = useMemo(() => warrantQuoteScope(filtered, offset), [filtered, offset]);
+  const key = useMemo(() => targets.map(row => row.symbol).join(','), [targets]);
+  const scopeId = JSON.stringify([symbol, type, from, to, pageOnly ? pageOffset : null, key]);
+  const { access, now, scan, refresh, continueScan } = useWarrantQuotes(active && !invalidDateRange, key, scopeId);
   const quotes = useMemo(() => currentWarrantQuotes(scan?.samples ?? {}, now), [scan, now]);
-  const comparable = useMemo(() => Object.values(quotes).filter(quote => spreadPercent(quote) !== null).length, [quotes]);
+  const books = Object.values(quotes);
+  const quoted = books.filter(book => book.status === 'available').length;
+  const comparable = books.filter(book => spreadPercent(book) !== null).length;
   const guest = access.status === 'signed-out';
-  const ranked = useMemo(() => sortWarrants(filtered, quotes), [filtered, quotes]);
-  const pageOffset = Math.min(offset, Math.max(0, Math.ceil(filtered.length / WARRANT_BATCH) - 1));
-  const rows = ranked.slice(pageOffset * WARRANT_BATCH, (pageOffset + 1) * WARRANT_BATCH);
+  const ranked = useMemo(() => sortWarrants(targets, quotes), [targets, quotes]);
+  const rows = pageOnly ? ranked : ranked.slice(pageOffset * WARRANT_BATCH, (pageOffset + 1) * WARRANT_BATCH);
+  const rankingStatus = !scan ? null
+    : scan.paused ? '連續兩批都未取得來源結果，已暫停報價查詢；這不代表權證沒有掛單。'
+    : scan.loading ? '分批載入中，排序尚未完成'
+    : scan.received < targets.length ? '部分報價暫不可用，排序涵蓋已取得的結果'
+    : !comparable ? (pageOnly ? '本頁目前沒有可比較的雙邊價差。' : '目前沒有可比較的雙邊價差。')
+    : pageOnly ? '本頁有效雙邊價差由小至大排序，缺價置末。' : '全部結果已查詢，依目前可用價差率排序';
   return <div className="page warrants-page">
     <h1>權證查詢</h1>
     <section className="card warrants-controls" aria-label="權證篩選">
@@ -85,24 +94,23 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
     </section>
     {invalidDateRange ? null : !current ? <p role="status">載入官方權證清單…</p> : current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(value => nextWarrantListAttempt(value, attempt))}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>
       <p className="muted">主檔 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。只列最後交易日為今天或之後的權證。</p>
-      <p>符合 {filtered.length.toLocaleString()} 檔。{comparable ? '有效雙邊價差率由小至大排序，缺價置末。' : '目前依權證代號排序。'}</p>
+      <p>符合 {filtered.length.toLocaleString()} 檔。{pageOnly && !guest ? '清單依代號分頁，只比較本頁價差，不是全部權證排名。' : comparable ? '有效雙邊價差率由小至大排序，缺價置末。' : '目前依權證代號排序。'}</p>
       {key && <div className="warrant-coverage">
         <div role="status">
           {guest ? '登入後可查看買賣價與價差率。' : <>
             {scan ? <>
-              <p>已查詢 {scan.attempted.toLocaleString()}／{filtered.length.toLocaleString()} 檔 · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較</p>
-              <p>{scan.closedSample ? '非交易時段：已查樣本沒有可比較價差，其他權證尚未查價。可依代號瀏覽、縮小範圍，或等開盤更新。' : scan.paused ? '連續兩批都未取得來源結果，已暫停報價查詢；這不代表權證沒有掛單。' : scan.loading ? '分批載入中，排序尚未完成' : scan.received < filtered.length ? '部分報價暫不可用，排序涵蓋已取得的結果' : '全部結果已查詢，依目前可用價差率排序'}</p>
+              <p>{pageOnly ? '本頁' : ''}已查詢 {scan.attempted.toLocaleString()}／{targets.length.toLocaleString()} 檔 · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較 · {quoted.toLocaleString()} 檔有有效掛價</p>
+              <p>{rankingStatus}</p>
             </> : access.status !== 'quota' && '載入最佳買賣價…'}
           </>}
         </div>
-        {scan?.lastAsOf && <p className="muted">證交所 MIS · {scan.session === 'regular' ? '末批交易時段' : '末批非交易時段／收盤快照'} · 取得時間 {timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
-        {access.status === 'ready' && scan && !scan.closedSample && !scan.loading && !autoRefresh && <p className="muted">超過 {WARRANT_AUTO_REFRESH_MAX} 檔時只查詢一次，不自動更新；縮小篩選範圍或按「重新整理報價」取得最新價格。</p>}
+        {scan?.lastAsOf && <p className="muted">證交所 MIS · {scan.session === 'regular' ? '末批交易時段' : '末批非交易時段／收盤快照'} · 取得時間（台北）{timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
         {access.status === 'ready' && scan?.paused && <button type="button" className="ghost-button" onClick={continueScan}>從下一批繼續查詢</button>}
         {access.status === 'ready' && scan && (!scan.loading || scan.paused) && <button className="ghost-button" onClick={refresh}>重新整理報價</button>}
       </div>}
       <div className="warrant-paging">
         <button className="ghost-button" disabled={pageOffset === 0} onClick={() => setOffset(pageOffset - 1)}>上一頁</button>
-        <span>{filtered.length ? pageOffset + 1 : 0} / {Math.ceil(filtered.length / WARRANT_BATCH)}</span>
+        <span>{filtered.length ? pageOffset + 1 : 0} / {pages}</span>
         <button className="ghost-button" disabled={(pageOffset + 1) * WARRANT_BATCH >= filtered.length} onClick={() => setOffset(pageOffset + 1)}>下一頁</button>
       </div>
       {!rows.length && <p>沒有符合條件的權證。</p>}
