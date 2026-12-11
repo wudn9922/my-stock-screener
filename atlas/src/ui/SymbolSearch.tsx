@@ -21,7 +21,6 @@ export interface SearchResult {
   badge: string;
   ipo?: IpoCompany;
   kind: 'stock' | 'index' | 'recent' | 'direct' | 'ipo';
-  directoryMarket?: 'TW' | 'US';
 }
 
 /** An IPO filing without a proposed ticker carries only an internal id. */
@@ -79,10 +78,14 @@ export function SymbolSearch({
   }, [autoFocus]);
   const [ipos, setIpos] = useState<{ companies: IpoCompany[]; reason?: string }>({ companies: INITIAL_IPOS, reason: '已核對的申報紀錄；正在查詢 IPO 更新檔。' });
   const [selectedIpo, setSelectedIpo] = useState<IpoCompany | null>(null);
+  const [listedUs, setListedUs] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     if (!open) return;
     const abort = new AbortController();
     void loadIpos(abort.signal).then(value => { if (!abort.signal.aborted) setIpos(value); });
+    // Once a filing's ticker trades, the directory row replaces the IPO entry.
+    void dataSources().then(module => module.listedUsSymbols())
+      .then(symbols => { if (!abort.signal.aborted) setListedUs(symbols); }, () => undefined);
     return () => abort.abort();
   }, [open]);
   const trimmed = query.trim();
@@ -102,7 +105,6 @@ export function SymbolSearch({
                 name: entry.name,
                 badge: exchangeBadge(entry.exchange, entry.market),
                 kind: 'stock' as const,
-                directoryMarket: entry.market,
               })),
             });
         })
@@ -116,9 +118,7 @@ export function SymbolSearch({
     };
   }, [trimmed]);
   const results = useMemo<SearchResult[]>(() => {
-    const remoteResults = remote.query === trimmed ? remote.results : [];
-    const listed = new Set(remoteResults.filter(item => item.directoryMarket === 'US').map(item => item.symbol));
-    const ipoResults: SearchResult[] = matchIpos((ipos?.companies ?? []).filter(ipo => !listed.has(ipo.symbol)), trimmed).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: 'IPO 申報', kind: 'ipo', ipo }));
+    const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed, listedUs).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: 'IPO 申報', kind: 'ipo', ipo }));
     if (unsupportedMainlandSymbol(trimmed)) return [];
     if (!trimmed) return [...recent.filter(item => !unsupportedMainlandSymbol(item.symbol)).map((item) => ({ ...item, badge: '最近', kind: 'recent' as const })), ...ipoResults];
     const local = matchLocalSymbols(trimmed, localSymbols).map((item) => ({
@@ -129,6 +129,7 @@ export function SymbolSearch({
     }));
     const seen = new Set<string>();
     const merged: SearchResult[] = [...ipoResults];
+    const remoteResults = remote.query === trimmed ? remote.results : [];
     // Indices from the report first, then the full stock directory.
     for (const item of [...local.filter((r) => r.kind === 'index'), ...remoteResults, ...local])
       if (!unsupportedMainlandSymbol(item.symbol) && !seen.has(item.symbol)) {
@@ -139,7 +140,7 @@ export function SymbolSearch({
     if (!ipoResults.some(item => item.symbol.toUpperCase() === upper) && !seen.has(upper) && isCanonicalSymbol(upper) && !/^\d+$/.test(upper))
       merged.push({ symbol: upper, name: '直接開啟代號', badge: isIndexSymbol(upper) ? '指數' : '代號', kind: 'direct' });
     return merged.slice(0, 20);
-  }, [trimmed, recent, localSymbols, remote, ipos]);
+  }, [trimmed, recent, localSymbols, remote, ipos, listedUs]);
   const pending = !!trimmed && !unsupportedMainlandSymbol(trimmed) && remote.query !== trimmed;
   const activeIndex = Math.min(active, Math.max(0, results.length - 1));
   useEffect(() => {

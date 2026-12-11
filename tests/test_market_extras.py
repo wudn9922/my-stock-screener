@@ -419,7 +419,7 @@ class MarketExtrasTests(unittest.TestCase):
             before = path.read_bytes()
             for bad in ({}, [], None, {'data': {}}, calendar(filed={}), calendar(priced={'rows': 0}), calendar(upcoming={'rows': 'bad'}), calendar(filed=None), calendar(priced=[]), calendar(upcoming={'upcomingTable': {}}), {'data': {'filed': {'rows': []}, 'priced': {'rows': []}}}):
                 with self.subTest(bad=bad):
-                    self.assertEqual(collect(root, lambda url: bad if '/ipo/' in url else payload(), NOW, limit=1), 1)
+                    self.assertEqual(collect(root, lambda url, bad=bad: bad if '/ipo/' in url else payload(), NOW, limit=1), 1)
                     self.assertEqual(path.read_bytes(), before)
             self.assertEqual(collect(root, lambda url: calendar() if '/ipo/' in url else payload(), NOW, limit=1), 0)
             self.assertEqual(json.loads(path.read_text())['companies'], [])

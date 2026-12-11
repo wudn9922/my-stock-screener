@@ -87,6 +87,29 @@ test('FX and commodities start as lists, offer a continuous gallery and open the
   await page.screenshot({ path: info.outputPath('fx-workbench.png') });
 });
 
+test('WTI gallery opens each selected candle timeframe in the full chart', async ({ page }) => {
+  await setup(page);
+  await page.goto('./?page=world&view=commodities');
+  await page.getByRole('button', { name: /連續看全部圖表/ }).click();
+  const wti = page.locator('.world-candle-card').filter({ has: page.getByRole('heading', { name: 'WTI 原油', exact: true }) });
+  await expect(wti.locator('.candle-ohlc')).toContainText('O ');
+
+  for (const [label, timeframe] of [['週K', '1W'], ['月K', '1M'], ['日K', '1D']] as const) {
+    const choice = wti.getByRole('button', { name: label, exact: true });
+    await choice.click();
+    await expect(choice).toHaveAttribute('aria-pressed', 'true');
+    await wti.getByRole('button', { name: /開啟完整圖表/ }).click();
+
+    await expect(page.getByTestId('active-symbol')).toHaveText('WTI');
+    await expect(page).toHaveURL(new RegExp(`[?&]tf=${timeframe}(?:&|$)`));
+    await expect(page.getByRole('button', { name: `週期 ${timeframe}`, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+
+    await page.goBack();
+    await expect(choice).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
 test('world lists recheck the published snapshot and retain only a dated verified price on failure', async ({ page }) => {
   await setup(page);
   await page.clock.setFixedTime(new Date('2026-10-24T12:00:00Z'));
@@ -288,6 +311,58 @@ test('a currently loss-making stock keeps historical P/E and explicitly says cur
   await expect(section.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
   await expect(section.locator('.chart-pe-heading')).toContainText('虧損');
   await expect(section.locator('.chart-pe-heading')).toContainText('目前本益比不適用');
+});
+
+test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E chart; unknown Taiwan listing keeps missing-data state', async ({ page }) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  const financialSymbols: string[] = [];
+  await page.route('**/my-stock-screener/report/financials/*.json', route => {
+    financialSymbols.push(decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)!));
+    return route.fulfill({ status: 404 });
+  });
+
+  await page.goto('./?page=chart&symbol=0050.TW&tf=1D');
+  const fund = page.getByRole('region', { name: '0050.TW 本益比走勢' });
+  await fund.scrollIntoViewIfNeeded();
+  await expect(fund).toContainText('ETF 不適用以單一公司歷史 EPS 計算的本益比走勢');
+  await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
+  await page.getByTestId('valuation-help-toggle').click();
+  await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '查看下方本益比圖表' })).toHaveCount(0);
+  expect(financialSymbols).not.toContain('0050.TW.json');
+
+  // No entry in the official catalog: even a leading zero is not proof of a fund.
+  await page.goto('./?page=chart&symbol=00999.TW&tf=1D');
+  const missing = page.getByRole('region', { name: '00999.TW 本益比走勢' });
+  await missing.scrollIntoViewIfNeeded();
+  await expect(missing.getByRole('button', { name: '重新載入本益比' })).toBeVisible();
+  expect(financialSymbols).toContain('00999.TW.json');
+});
+
+test('WTI backtest explains invalid amounts and fees before a run', async ({ page }) => {
+  await setup(page);
+  await page.goto('./?page=world&view=commodities');
+  await page.getByRole('button', { name: /WTI 原油/ }).click();
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openPanel(page, 'backtest');
+  const panel = page.locator('.backtest-panel');
+  const capital = panel.getByLabel('初始資金', { exact: true });
+  const fee = panel.getByLabel('手續費基點', { exact: true });
+  const run = panel.getByRole('button', { name: '執行回測', exact: true });
+  await capital.fill('0');
+  await fee.fill('-50');
+  await expect(capital).toHaveAccessibleDescription('初始資金至少為 0.01。');
+  await expect(fee).toHaveAccessibleDescription('手續費請輸入 0 到 10000 個基點，或留空。');
+  await expect(run).toBeDisabled();
+  await fee.press('Enter');
+  await expect(panel.locator('.backtest-results')).toHaveCount(0);
+  await capital.fill('10000');
+  await expect(run).toBeDisabled();
+  await fee.fill('');
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(panel.getByRole('heading', { name: '模擬結果' })).toBeVisible();
 });
 
 test('historical P/E is opt-in below price and coexists with OTC foreign flow on a shared chart', async ({ page }) => {

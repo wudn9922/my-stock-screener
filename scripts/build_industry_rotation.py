@@ -105,7 +105,8 @@ def build(root=ROOT, cache=None, now=None):
         frames = {}
         records = []
         for row in source.get("rows", []):
-            item = dict(zip(fields, row))
+            # Packed snapshots may have fewer cells than the current field list.
+            item = dict(zip(fields, row, strict=False))
             symbol = item.get("symbol")
             if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9^][A-Z0-9.^=-]{0,31}", symbol):
                 continue

@@ -155,6 +155,14 @@ export async function searchStocks(query: string, limit = 20): Promise<StockSear
   }));
 }
 
+/** US tickers in the full-market directory; empty when only the Taiwan fallback catalog loaded. */
+export async function listedUsSymbols(): Promise<ReadonlySet<string>> {
+  const directory = await loadSymbolDirectory();
+  return new Set(directory.source === 'directory'
+    ? directory.entries.filter((entry) => entry.market === 'US').map((entry) => entry.symbol.toUpperCase())
+    : []);
+}
+
 /** Warms the directory so the first keystroke has results. Failures are silent. */
 export function preloadSymbolDirectory(): void {
   void Promise.resolve()
