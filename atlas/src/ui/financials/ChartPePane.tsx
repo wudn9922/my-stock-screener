@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createTextWatermark, LineSeries, type IChartApi, type ISeriesApi, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { alignPePane, tradedPeCandles } from '../../chart/PePaneData';
+import { alignPePane, pePaneStrokes, tradedPeCandles } from '../../chart/PePaneData';
 import { loadFinancials, type FinancialsLoadResult } from '../../fundamentals/FinancialHistory';
 import { buildPeRiver } from '../../fundamentals/peRiver';
 import { marketCalendar } from '../../market-data/MarketCalendar';
@@ -10,7 +10,6 @@ import { loadWeeklyPrices, type PriceLoad } from './PeRiverCard';
 
 const TITLE = '歷史本益比 · 週收盤（倍）';
 const COLOR = '#7baaf4';
-const MAX_SEGMENTS = 24;
 
 async function loadDailyEvidence(symbol: string): Promise<Bar[] | null> {
   try {
@@ -50,44 +49,34 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
   const hasData = segments.length > 0;
   const paneRef = useRef<{
     watermark: ReturnType<typeof createTextWatermark<Time>>;
-    first: ISeriesApi<'Line'>;
-    extra: ISeriesApi<'Line'>[];
+    trend: ISeriesApi<'Line'>;
+    dots: ISeriesApi<'Line'>;
   } | null>(null);
   useLayoutEffect(() => {
     if (!hasData) return;
     const pane = chart.addPane();
-    const first = chart.addSeries(LineSeries, { color: COLOR, priceLineVisible: false, lastValueVisible: false }, pane.paneIndex());
+    const common = { color: COLOR, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
+    const trend = chart.addSeries(LineSeries, { ...common, lineWidth: 2, pointMarkersVisible: false }, pane.paneIndex());
+    const dots = chart.addSeries(LineSeries, { ...common, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 2 }, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.30);
-    first.priceScale().applyOptions({ scaleMargins: { top: 0.26, bottom: 0.12 } });
+    trend.priceScale().applyOptions({ scaleMargins: { top: 0.26, bottom: 0.12 } });
     const watermark = createTextWatermark(pane, { horzAlign: 'left', vertAlign: 'top', lines: [] });
-    const state = { watermark, first, extra: [] as ISeriesApi<'Line'>[] };
-    paneRef.current = state;
+    paneRef.current = { watermark, trend, dots };
     return () => {
       paneRef.current = null;
       watermark.detach();
-      for (const series of state.extra) chart.removeSeries(series);
-      chart.removeSeries(first);
+      chart.removeSeries(dots);
+      chart.removeSeries(trend);
     };
   }, [chart, hasData]);
   useLayoutEffect(() => {
     const state = paneRef.current;
     if (!state) return;
-    // Lightweight Charts connects across omitted points. Separate lines preserve actual gaps.
-    // A very fragmented history uses points instead of creating an unbounded number of series.
-    const markersOnly = segments.length > MAX_SEGMENTS;
-    const batches = markersOnly ? [segments.flat()] : segments;
-    while (state.extra.length >= batches.length) chart.removeSeries(state.extra.pop()!);
-    while (state.extra.length + 1 < batches.length) {
-      state.extra.push(chart.addSeries(LineSeries, { color: COLOR, priceLineVisible: false, lastValueVisible: false }, state.first.getPane().paneIndex()));
-    }
+    const { line, isolated } = pePaneStrokes(segments);
+    state.trend.setData(line.map(point => ({ ...point, time: point.time as UTCTimestamp })));
+    state.dots.setData(isolated.map(point => ({ ...point, time: point.time as UTCTimestamp })));
     const points = segments.flat();
     const byTime = new Map(points.map(point => [point.time, point]));
-    [state.first, ...state.extra].forEach((series, index) => {
-      const batch = batches[index] ?? [];
-      const lineVisible = !markersOnly && batch.length > 1;
-      series.applyOptions({ lineVisible, lineWidth: 2, pointMarkersVisible: !lineVisible, pointMarkersRadius: 2, crosshairMarkerVisible: false });
-      series.setData(batch.map(({ time, value }) => ({ time: time as UTCTimestamp, value })));
-    });
     let lastValue = '';
     const render = (event?: MouseEventParams) => {
       const point = typeof event?.time === 'number' ? byTime.get(event.time) : points.at(-1);
