@@ -9,6 +9,7 @@ import * as lineHandoff from '../../../supabase/functions/_shared/lineLoginHando
 import * as deviceSession from '../../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../../supabase/functions/_shared/lineIdToken';
 import * as holdings from '../../../supabase/functions/user-settings/holdings';
+import { handlePushAction, WebPushError } from '../../../supabase/functions/user-settings/webPush';
 import * as mexc from '../../../supabase/functions/user-settings/mexc';
 import type {
   MexcConnection,
@@ -121,6 +122,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
             message: `${TEST_SECRET} ${TEST_KEY} PRIVATE-BALANCE`,
           },
         };
+      if (name === 'atlas_notification_inbox' && operation === 'status') return result({ enabled: false });
       const document = ownerDocument(owner);
       if (name === 'atlas_holdings_action') {
         if (operation === 'list') return result({ status: 'ok', document });
@@ -427,6 +429,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
       'utf8',
     ).replace(/^import .*;\r?\n/gm, '');
     runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
+      handlePushAction, WebPushError,
       manageFugleSelfGrant,
       ...policy,
       ...watchlists,

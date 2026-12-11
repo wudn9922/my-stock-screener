@@ -184,6 +184,15 @@ class WebPushSqlTests(_PostgresFixture):
             "endpoint": endpoint, "p256dh": self.P256DH, "auth": self.AUTH, "label": "iPhone", "limit": limit,
         }))
 
+    def test_foreground_inbox(self):
+        self.grant("cloud", USER)
+        self.grant("cloud", OTHER)
+        self.subscribe("https://web.push.apple.com/test")
+        migration = (MIGRATION.parent / "atlas_notification_inbox.sql").read_text()
+        self.run_sql(migration)
+        self.run_sql(migration)
+        self.run_sql(Path(__file__).with_name("notification_inbox.sql").read_text())
+
     def test_browsers_cannot_reach_the_table_or_function(self):
         for role in ("anon", "authenticated"):
             self.assertIn("permission denied", self.push("list", role=role, success=False))
