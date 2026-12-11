@@ -370,3 +370,37 @@ it('exposes LINE recipients only to a verified notification service', async () =
   expect((await fx.request(request, bearer('not-a-service-token'))).status).toBe(401);
   expect(await fx.request(request, bearer())).toMatchObject({ status: 200, body: { data: { lineUserId: A } } });
 });
+
+it.each([
+  { name: 'only this subscription acknowledged', receipts: ['first'], expected: ['second'] },
+  { name: 'page backgrounded before paint', receipts: [], expected: ['first', 'second'] },
+  { name: 'ack lookup offline', receipts: null, expected: ['first', 'second'] },
+])('keeps per-device push fallback: $name', async ({ receipts, expected }) => {
+  const offline = fixture();
+  const rpc = offline.deps.db.rpc.bind(offline.deps.db);
+  const endpoints = ['first', 'second'].map(id => 'https://web.push.apple.com/' + id);
+  endpoints.forEach((endpoint, i) => offline.devices.push({ id: i ? 'second' : 'first', account: A, endpoint, ...UA }));
+  offline.deps.db.rpc = async (name, params) => {
+    if (name !== 'atlas_notification_inbox') return rpc(name, params);
+    expect(params.account).toBe(A);
+    if (params.operation === 'reservePush' && !receipts) throw new Error('offline');
+    return { data: params.operation === 'reservePush' ? { handled: receipts, busy: [] } : true, error: null };
+  };
+  await webPush.sendToUser(offline.deps, A, { ...webPush.TEST_MESSAGE, eventId: crypto.randomUUID() });
+  expect(offline.sent.map(post => new URL(post.url).pathname.slice(1)).sort()).toEqual(expected);
+});
+
+it('stores an opted-in digest with no subscriptions and performs no external push', async () => {
+  const offline = fixture({ env: { WEB_PUSH_VAPID_PUBLIC_KEY: '' } });
+  const rpc = offline.deps.db.rpc.bind(offline.deps.db);
+  const offers: unknown[] = [];
+  offline.deps.db.rpc = async (name, params) => {
+    if (name !== 'atlas_notification_inbox') return rpc(name, params);
+    expect(params.operation).toBe('offer');
+    offers.push(params.account);
+    return { data: true, error: null };
+  };
+  expect(await sendDigestWeb(offline.deps, A, { ...webPush.TEST_MESSAGE, eventId: crypto.randomUUID() })).toBe('accepted');
+  expect(offers).toEqual([A]);
+  expect(offline.sent).toEqual([]);
+});

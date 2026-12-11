@@ -62,9 +62,11 @@ test('US stock: annual-only river with five labelled multiples, percentile, basi
   await expect(card(page)).toHaveAttribute('data-state', 'ok');
   await expect(card(page).locator('h2')).toHaveText('本益比河流圖');
   // Folded head: the current multiple and its percentile in one line (before the chart mounts).
-  await expect(card(page).locator('.fin-fold-summary')).toContainText(/目前本益比 [\d.]+x · 自身歷史第 \d+ 百分位/);
-  await expect(card(page).locator('.fin-big-unit')).toHaveText('目前本益比');
-  await expect(card(page).locator('.fin-period')).toContainText('年度');
+  await expect(card(page).locator('.fin-fold-summary')).toContainText(/年度本益比 [\d.]+x · EPS 期末 \d{4}-\d{2}-\d{2} · 自身歷史第 \d+ 百分位/);
+  await expect(card(page).locator('.fin-big-unit')).toHaveText('年度本益比');
+  const epsEnd = (await card(page).locator('.fin-fold-summary').innerText()).match(/EPS 期末 (\d{4}-\d{2}-\d{2})/)![1]!;
+  await expect(card(page).locator('.fin-period')).toContainText(`期末 ${epsEnd}`);
+  await expect(card(page)).toContainText('本頁美股河流採年度 EPS，不以季報計算 TTM');
   await expect(card(page).locator('.fin-period')).not.toContainText('TTM');
   await expect(card(page).locator('.fin-chip').first()).toContainText(/自身歷史第 \d+ 百分位/);
   await expect(card(page).locator('.fin-chip').nth(1)).toContainText(/相對歷史中位數（[\d.]+x）(溢價|折價)/);
@@ -116,6 +118,7 @@ test('Taiwan 2330: current P/E uses the latest trailing-four-quarter EPS', async
   await page.goto('./?page=financials&symbol=2330.TW');
   await openCard(card(page));
   await expect(card(page)).toHaveAttribute('data-state', 'ok');
+  await expect(card(page).locator('.fin-fold-summary')).toContainText(/近四季本益比（TTM） [\d.]+x · EPS 期末 \d{4}-\d{2}-\d{2}/);
   await expect(card(page).locator('.fin-period')).toContainText('TTM');
   await expect(card(page).locator('.pe-river-basis')).toContainText('TTM');
   await unstick(page);

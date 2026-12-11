@@ -1034,7 +1034,9 @@ function ScreenerView({
       )}
       {universeMarketData && (
         <p className="screener-meta" title={universeMarketData.universe}>
-          {universeMarketData.items.length.toLocaleString('en-US')} 檔
+          {universeMarketData.rosterCounts
+            ? <>原始名單 {universeMarketData.rosterCounts.listed.toLocaleString('en-US')} 檔 · 有資料 {universeMarketData.rosterCounts.rows.toLocaleString('en-US')} 檔（含指標異常 {universeMarketData.rosterCounts.anomalies.toLocaleString('en-US')} 檔） · 篩選前可用 {universeMarketData.items.length.toLocaleString('en-US')} 檔</>
+            : <>{universeMarketData.items.length.toLocaleString('en-US')} 檔</>}
           {universeMarketData.asOf ? ` · 資料日 ${formatDateTime(universeMarketData.asOf, false)}` : ''} · 相對強弱基準{' '}
           {universeMarketData.benchmark === '^TWII' ? '加權指數' : universeMarketData.benchmark} · {universeMarketData.universe}
         </p>
@@ -1056,7 +1058,7 @@ function ScreenerView({
           aria-label={`名單範圍說明：${universeMarketData.note}`}
           onClick={() => setNoteOpen((open) => !open)}
         >
-          名單範圍說明{noteOpen && <span>{universeMarketData.note}</span>}
+          名單範圍說明{noteOpen && <span>{universeMarketData.rosterCounts && '來源所稱「列出」是有資料的列數，不是套用條件後的結果。'}{universeMarketData.note}</span>}
         </button>
       )}
       {scopedResults && <div className="screener-result-scope" role="group" aria-label="結果範圍與計數">

@@ -155,14 +155,23 @@
   -webkit-user-select: none;
   position: relative;
 }
-.chart-return-latest {
-  position: absolute;
-  right: 76px;
-  bottom: 32px;
-  z-index: 2;
-  min-height: 44px;
+/* Keep the action on the toolbar, never above candles, even in mobile fullscreen. */
+.chart-toolbar .chart-return-latest { display: none; }
+.app-shell:has(.chart-host[data-away-from-latest]) > .chart-toolbar .chart-return-latest {
+  display: inline-flex;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  color: var(--accent);
 }
-.chart-host:not([data-away-from-latest]) + .chart-return-latest { display: none; }
+@media (max-width: 480px) {
+  .app-shell:has(.chart-host[data-away-from-latest]) > .chart-toolbar { gap: 2px; padding-inline: 4px; }
+  .app-shell:has(.chart-host[data-away-from-latest]) > .chart-toolbar .toolbar-button { padding-inline: 6px; }
+}
+.ws-extended-line.with-post-axis::before {
+  content: ''; display: inline-block; width: 7px; height: 7px;
+  border-radius: 50%; background: #b694ef; margin-right: 4px;
+}
 .chart-overlay {
   position: relative;
   z-index: 2;

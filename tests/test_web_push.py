@@ -1,5 +1,6 @@
 """breakout_alert 手機通知（Web Push）：只在 Discord 成功後推播，且推播失敗不影響提醒。"""
 import io
+import uuid
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
@@ -106,7 +107,10 @@ class WebPushTests(unittest.TestCase):
         self.assertEqual(kwargs["headers"], {"Authorization": f"Bearer {SECRET}"})
         self.assertLessEqual(kwargs["timeout"], 5)
         self.assertEqual(kwargs["timeout"], PUSH_TIMEOUT_SECONDS)
+        event_id = kwargs["json"]["eventId"]
+        self.assertEqual(uuid.UUID(event_id).version, 4)
         self.assertEqual(kwargs["json"], {
+            "eventId": event_id,
             "action": "push.notify",
             "line_user_id": USER,
             "title": "🚨 2330.TW 台積電 向上突破 MA20",

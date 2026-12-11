@@ -14,6 +14,7 @@ import {
   BellRing,
   ChevronDown,
   ChevronLeft,
+  ChevronsRight,
   Download,
   Upload,
   Undo2,
@@ -772,6 +773,9 @@ export function App({
   // in New York's extended windows while the tab is visible (signed in, Edge proxy; never TW/index/world/Demo).
   const liveExtended = useLiveExtendedQuote(symbol, active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
     && market.market === 'US' && !isIndex && !asset && isLiveSymbol(symbol) && quoteAccess.status === 'ready');
+  const reflectPostPrice = useCallback((price: number | null) => {
+    engine.current?.setPostPrice(symbol, currentSeries && active && stockView === 'chart' ? price : null);
+  }, [symbol, currentSeries, active, stockView]);
   const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
   const unit = asset?.unit ?? indexUnit(symbol, headerQuote?.indexObservation ?? result?.indexObservation) ?? market.currency;
   const worldSnapshot = asset && headerQuote && providerId !== 'demo' ? (
@@ -1528,7 +1532,7 @@ export function App({
               </span>
             )}
           </div>
-          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
@@ -1575,7 +1579,7 @@ export function App({
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
         </div>
         {worldSnapshot}
-        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
         {!isIndex && providerId !== 'demo' && (
           <div className="ws-stock-statistics">
@@ -1706,8 +1710,13 @@ export function App({
       <div className="chart-toolbar" inert={inertBackground} aria-hidden={inertBackground}>
         <TimeframePicker value={tf} available={availableTimeframes}
           supported={providers[providerId].supportedTimeframes} onChange={selectTimeframe} />
+        <button type="button" className="chart-return-latest icon-button"
+          aria-label="回到最新 K 棒" title="保留縮放，回到最後一根 K 棒"
+          onClick={() => { engine.current?.returnToLatest(); hostRef.current?.focus({ preventScroll: true }); }}>
+          <ChevronsRight size={18} aria-hidden="true" />
+        </button>
         <span className="toolbar-divider" aria-hidden="true" />
-        <ChartDateJump key={chartContext} enabled={!!currentSeries && !loading && !dataError}
+        <ChartDateJump key={chartContext} onLocated={setNotice} enabled={!!currentSeries && !loading && !dataError}
           onJump={date => engine.current?.jumpToDate(date) ?? { status: 'unavailable' }} />
         <button
           type="button"
@@ -1876,9 +1885,6 @@ export function App({
               )}
               {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
               <div className="chart-host" ref={hostRef} tabIndex={-1} data-testid="chart" />
-              {/* The return button must stay the plot's next sibling: its CSS hides it while the plot is at the latest bar. */}
-              <button type="button" className="chart-return-latest ghost-button" onClick={() => { engine.current?.returnToLatest(); hostRef.current?.focus({ preventScroll: true }); }}
-                title="保留縮放，回到最後一根 K 棒">回到最新 K 棒</button>
               {active && state.ready && pePaneSupported && pePaneEnabled && pePaneTimeframe(tf) && currentSeries && engine.current && (
                 <Suspense fallback={null}>
                   <ChartPePane key={`${symbol}:${tf}`} symbol={symbol} timeframe={tf}
