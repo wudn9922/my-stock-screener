@@ -1,16 +1,20 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { MarketsPage, WorldPage, ThemesPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { takeConsoleListScroll } from './consoleListScroll';
-import { ChartCandlestick, LayoutDashboard, ListFilter, Plus, Search, Settings, Star, UserRound, X } from 'lucide-react';
+import { Plus, Search, Settings, X } from 'lucide-react';
+import { DEFAULT_PAGE, NAV, pageTitleOf } from './siteNavigation';
 import { useRoute } from './useRoute';
-import type { Page, Route } from './routes';
+import { chartRouteForSymbol, type Page, type Route } from './routes';
 import { SCREENER_HOSTING } from './HostingMode';
 import { useReport } from '../report/useReport';
 import type { Report } from '../report/schema';
 import { SymbolSearch, type LocalSymbol, type SearchResult } from '../ui/SymbolSearch';
 import { applyColorConvention, sitePreferences } from './sitePreferences';
 import { formatDateTime } from '../ui/format';
+import { MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { PageState } from '../ui/PageState';
 import type { ChartRequest } from './chartRequest';
+import { researchComparison, type ResearchComparison } from './stockResearchRoute';
 import type { StockView } from '../ui/StockTabs';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 import './siteNav.css';
@@ -21,7 +25,8 @@ import { StorageModeNotice } from '../ui/StorageAdminPanel';
 import { LegacyImportCard } from '../ui/LegacyImportCard';
 import { RouteBoundary } from './RouteBoundary';
 import { DisplaySettings } from '../ui/DisplaySettings';
-import { MarketSectionNav, marketSectionOf } from '../ui/MarketSectionNav';
+import { MarketSectionNav } from '../ui/MarketSectionNav';
+import { marketSectionOf } from './marketSections';
 import { WORLD_ASSETS, worldAssetFor } from '../market-data/worldAssets';
 import { KeptPage, scrollKeptPageToTop } from './KeptPage';
 import {
@@ -31,49 +36,6 @@ import {
 import { chartListFor, listPosition, listState, rememberChartList, type ChartListContext, type ChartListItem } from './listContext';
 import { ListNavBar } from '../ui/ListNavBar';
 import { requestWatchlistActions, watchlistActionsRequest } from './watchlistActionsRequest';
-
-const MarketsPage = lazy(() => import('../pages/MarketsPage'));
-const WorldPage = lazy(() => import('../pages/WorldPage'));
-const ThemesPage = lazy(() => import('../pages/ThemesPage'));
-const WarrantsPage = lazy(() => import('../pages/WarrantsPage'));
-const ScreenerPage = lazy(() => import('../pages/ScreenerPage'));
-// Not in the bottom bar; opened from the chart header (financials of the chart's symbol).
-const MexcMarketChart = lazy(() => import('../holdings/MexcMarketChart').then(({ MexcMarketChart: component }) => ({ default: component })));
-const FinancialsPage = lazy(() => import('../pages/FinancialsPage'));
-// The workspace (engine, drawings, panels) loads only when the chart opens.
-const ChartPage = lazy(() => import('./ChartPage'));
-const ConsolePage = lazy(() => import('../pages/ConsolePage'));
-
-/** The report pages exist only where the daily report is published (the screener site). */
-const DEFAULT_PAGE: Page =
-  import.meta.env?.VITE_DEFAULT_PAGE === 'chart' || (!SCREENER_HOSTING && import.meta.env?.VITE_DEFAULT_PAGE !== 'markets')
-    ? 'chart'
-    : import.meta.env?.VITE_DEFAULT_PAGE === 'markets' ? 'markets' : 'watchlist';
-
-const NAV: { page: NavPage; label: string; icon: typeof Star }[] = [
-  { page: 'watchlist', label: '自選', icon: Star },
-  { page: 'markets', label: '市場', icon: LayoutDashboard },
-  { page: 'screener', label: '選股', icon: ListFilter },
-  { page: 'chart', label: '個股', icon: ChartCandlestick },
-  { page: 'console', label: '我的', icon: UserRound },
-];
-const PAGE_TITLES: Record<Page, string> = {
-  markets: '市場',
-  world: '世界指數',
-  themes: '題材輪動',
-  warrants: '權證查詢',
-  screener: '選股',
-  chart: '圖表',
-  financials: '財報分析',
-  mexc: 'MEXC 圖表',
-  watchlist: '自選',
-  console: '我的',
-};
-const RATES_TITLE = '美債與利率';
-
-const pageTitleOf = (route: Route) => route.page === 'world'
-  ? route.view === 'jp-bonds' ? '日本國債利差' : route.view === 'commodities' ? '原物料' : route.view === 'fx' ? '匯率' : route.view === 'indices' ? PAGE_TITLES.world : RATES_TITLE
-  : PAGE_TITLES[route.page];
 
 const mobileQuery = window.matchMedia('(max-width: 1099px)');
 const subscribeMobile = (callback: () => void) => {
@@ -104,6 +66,24 @@ function reportSymbols(report: Report | null): LocalSymbol[] {
   return [...map].map(([symbol, name]) => ({ symbol, name }));
 }
 
+function keepDisplaySettingsFocus(event: ReactKeyboardEvent<HTMLDialogElement>) {
+  // Global shortcuts (search, drawing) belong to the inert background.
+  event.stopPropagation();
+  if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+  const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(
+    'button:not(:disabled),input:not(:disabled):not([type="hidden"]),a[href],summary,[tabindex]',
+  )].filter((node) => (
+    (node.tabIndex >= 0 || node.matches('summary:not([tabindex])')) && node.getClientRects().length > 0
+  ));
+  // Some browsers leave the document for browser chrome at a native modal's edges.
+  // Wrap explicitly while allowing the browser to handle native controls inside it.
+  const first = stops[0];
+  const last = stops.at(-1);
+  if (!first || !last || document.activeElement !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
+}
+
 export function Site() {
   const mobile = useSyncExternalStore(subscribeMobile, () => mobileQuery.matches);
   const { route, id: navId, source: navSource, state: historyState, navigate, syncRoute } = useRoute(DEFAULT_PAGE);
@@ -128,32 +108,45 @@ export function Site() {
   const report = reportState.status === 'ok' ? reportState.report : null;
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const settingsDialog = useRef<HTMLDialogElement>(null);
+  const settingsCloseButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!settingsOpen || !settingsDialog.current) return;
+    const dialog = settingsDialog.current;
+    const opener = settingsButton.current;
+    dialog.showModal();
+    // Native initial focus differs between browsers; enter at the close button.
+    settingsCloseButton.current?.focus({ preventScroll: true });
+    return () => {
+      dialog.close();
+      // WebKit doesn't always focus a button on click; restore the actual opener.
+      opener?.focus({ preventScroll: true });
+    };
+  }, [settingsOpen]);
   const preferences = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get);
   // The kept chart workspace must see the request in the same render that reactivates it.
   // Otherwise it can write the previous stock to the URL before the new request is applied.
+  const chartSymbol = route.page === 'chart' ? route.symbol : undefined;
+  const unsupportedStock = (route.page === 'chart' || route.page === 'financials') && route.symbol && unsupportedMainlandSymbol(route.symbol);
+  const chartTimeframe = route.page === 'chart' ? route.tf : undefined;
   const chartRequest = useMemo<ChartRequest | null>(
-    () => route.page === 'chart' && route.symbol
-      ? { id: navId, symbol: route.symbol, timeframe: route.tf, source: navSource }
-      : null,
-    [navId, navSource, route],
+    () => chartSymbol ? { id: navId, symbol: chartSymbol, timeframe: chartTimeframe, source: navSource } : null,
+    [navId, navSource, chartSymbol, chartTimeframe],
   );
-  // 「K線｜價量｜研究」 view of the chart page. Opening a stock shows K線 unless the financials tabs asked for a view.
-  const [stockView, setStockView] = useState<StockView>('chart');
-  const pendingView = useRef<StockView | null>(null);
-  const chartVisited = useRef(route.page === 'chart');
-  if (route.page === 'chart') chartVisited.current = true;
+  const stockView = route.page === 'chart' ? route.view ?? 'chart' : 'chart';
+  const comparisonMemory = useRef<{ symbol?: string; options: ResearchComparison } | null>(null);
+  if (route.page === 'chart' && comparisonMemory.current?.symbol !== route.symbol) comparisonMemory.current = null;
+  if (route.page === 'chart' && route.view === 'research')
+    comparisonMemory.current = { symbol: route.symbol, options: researchComparison(route.symbol, route.benchmark, route.sessions) };
+  const chartVisited = useRef(false);
+  if (route.page === 'chart' && !unsupportedStock) chartVisited.current = true;
   const localSymbols = useMemo(() => [...reportSymbols(report), ...WORLD_ASSETS.map(asset => ({ symbol: asset.symbol, name: `${asset.ticker} ${asset.name}` }))], [report]);
 
   useEffect(() => applyColorConvention(preferences.colors), [preferences.colors]);
   useEffect(() => {
     if (route.page !== 'watchlist') watchlistActionsRequest.consume();
   }, [route.page]);
-  // Only a new navigation can reset the chart view.
-  useEffect(() => {
-    if (route.page !== 'chart' || !route.symbol) return;
-    setStockView(pendingView.current ?? 'chart');
-    pendingView.current = null;
-  }, [navId]);
   // The shell scrolls inside <main>. Returning to a kept page puts back its scroll (same view only); any other page,
   // and another market/group/view/symbol within a page, starts at the top.
   const pageScrolls = useRef(new Map<Page, { identity: string; top: number }>());
@@ -251,26 +244,37 @@ export function Site() {
   }, [route]);
   const onChartState = useCallback(
     (symbol: string, tf: Timeframe) => {
-      syncRoute({ page: 'chart', symbol, tf }, navId);
+      if (route.page === 'chart') syncRoute(chartRouteForSymbol(route, symbol, tf), navId);
     },
-    [navId, syncRoute],
+    [navId, route, syncRoute],
   );
   const openFinancials = useCallback(
     (symbol: string, tf?: Timeframe) =>
       navigateStock({ page: 'financials', symbol, tf, ...financialsMemory.current }),
     [navigateStock],
   );
+  const changeStockView = (view: StockView) => {
+    if (route.page !== 'financials' && route.page !== 'chart') return;
+    const { symbol, tf } = route;
+    const options = view === 'research' && comparisonMemory.current?.symbol === symbol ? comparisonMemory.current?.options : {};
+    const next = { page: 'chart' as const, symbol, tf, ...(view !== 'chart' ? { view } : {}), ...options };
+    // A chart's subviews share one history entry and one chart navigation request.
+    if (route.page === 'chart') syncRoute(next, navId);
+    else navigateStock(next);
+  };
+  const changeComparison = (options: ResearchComparison) => {
+    if (route.page === 'chart' && route.view === 'research')
+      syncRoute({ ...route, benchmark: undefined, sessions: undefined, ...researchComparison(route.symbol, options.benchmark, options.sessions) }, navId);
+  };
   // Previous/next in the list: same timeframe, same K線／價量／研究 view (or the financials page); the entry is
   // replaced so Back still returns to the list.
   const stepList = useCallback((item: ChartListItem) => {
     const state = listState(window.history.state);
     if (route.page === 'financials')
       navigate({ ...route, symbol: item.symbol }, { replace: true, state });
-    else {
-      pendingView.current = stockView;
-      navigate({ page: 'chart', symbol: item.symbol, ...(route.page === 'chart' && route.tf ? { tf: route.tf } : {}) }, { replace: true, state });
-    }
-  }, [navigate, route, stockView]);
+    else if (route.page === 'chart')
+      navigate(chartRouteForSymbol(route, item.symbol), { replace: true, state });
+  }, [navigate, route]);
   // `[` / `]` step through the list, except while typing.
   useEffect(() => {
     if (!position) return;
@@ -348,7 +352,7 @@ export function Site() {
   };
 
   return (
-    <div className={`site ${route.page === 'chart' ? 'on-chart' : onFinancialStock ? 'on-financial-stock' : ''}`} data-page={route.page}
+    <div className={`site ${(route.page === 'chart' || route.page === 'mexc') ? 'on-chart' : onFinancialStock ? 'on-financial-stock' : ''}`} data-page={route.page}
       data-console-view={mobile && route.page === 'console' ? route.view : undefined}>
       <header className="site-topbar">
         <a
@@ -386,7 +390,7 @@ export function Site() {
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
-          <button type="button" className="icon-button" aria-label="顯示設定" title="顯示設定" onClick={() => setSettingsOpen(true)}>
+          <button ref={settingsButton} type="button" className="icon-button" aria-label="顯示設定" aria-haspopup="dialog" title="顯示設定" onClick={() => setSettingsOpen(true)}>
             <Settings size={18} />
           </button>
         </div>
@@ -425,23 +429,25 @@ export function Site() {
         })}
         {route.page === 'mexc' && (
           <RouteBoundary key={`mexc:${route.market}:${route.pair}`}>
-            <button type="button" className="ghost-button" onClick={chartBack}>返回</button>
             {route.market && route.pair
-              ? <Suspense fallback={pageFallback}><MexcMarketChart market={route.market} pair={route.pair} /></Suspense>
-              : <p role="status">這個連結沒有有效的 MEXC 交易對，請返回持股重新選擇。</p>}
+              ? <Suspense fallback={pageFallback}><MexcMarketChart market={route.market} pair={route.pair} onBack={chartBack} /></Suspense>
+              : <><button type="button" className="ghost-button" onClick={chartBack}>返回</button><p role="status">這個連結沒有有效的 MEXC 交易對，請返回持股重新選擇。</p></>}
           </RouteBoundary>
         )}
-        {route.page === 'financials' && (
+        {unsupportedStock && <PageState kind="empty" title={`${stockSymbol}：${MAINLAND_UNSUPPORTED_MESSAGE}`}>
+          <button type="button" className="ghost-button" onClick={() => navigate({ page: 'world', view: 'indices' })}>查看世界指數</button>
+        </PageState>}
+        {route.page === 'financials' && !unsupportedStock && (
           <RouteBoundary key={route.page}>
             {listNav}
             <Suspense fallback={pageFallback}>
               <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement}
                 onExit={chartBack}
-                onStockView={(view) => { pendingView.current = view; setStockView(view); }} />
+                onStockView={changeStockView} />
             </Suspense>
           </RouteBoundary>
         )}
-        {chartVisited.current && (
+        {chartVisited.current && !unsupportedStock && (
           <div className="chart-page-host" hidden={route.page !== 'chart'}>
             <RouteBoundary>
               <Suspense fallback={route.page === 'chart' ? <PageState kind="loading" title="載入圖表工作台…" /> : null}>
@@ -453,7 +459,9 @@ export function Site() {
                 onOpenSearch={() => setSearchOpen(true)}
                 onOpenFinancials={openFinancials}
                 view={stockView}
-                onViewChange={setStockView}
+                onViewChange={changeStockView}
+                comparison={route.page === 'chart' && route.view === 'research' ? route : undefined}
+                onComparisonChange={changeComparison}
                 onBack={chartBack}
                 onManageLists={manageLists}
                 reportSymbols={localSymbols}
@@ -503,17 +511,29 @@ export function Site() {
         </div>
       )}
       {settingsOpen && (
-        <div className="dialog-backdrop site-pwa-backdrop" onClick={() => setSettingsOpen(false)}>
-          <div className="site-dialog site-pwa-dialog" role="dialog" aria-modal="true" aria-label="顯示設定" onClick={(event) => event.stopPropagation()}>
+        <dialog
+          ref={settingsDialog}
+          className="dialog-backdrop site-pwa-backdrop"
+          aria-label="顯示設定"
+          onKeyDown={keepDisplaySettingsFocus}
+          onCancel={(event) => {
+            event.preventDefault();
+            setSettingsOpen(false);
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setSettingsOpen(false);
+          }}
+        >
+          <div className="site-dialog site-pwa-dialog">
             <div className="dialog-head">
               <b>顯示設定</b>
-              <button type="button" className="icon-button" aria-label="關閉" onClick={() => setSettingsOpen(false)}>
+              <button ref={settingsCloseButton} type="button" className="icon-button" aria-label="關閉" onClick={() => setSettingsOpen(false)}>
                 <X size={18} />
               </button>
             </div>
             <DisplaySettings reportDate={reportDate} generatedAt={report?.generatedAt ?? null} />
           </div>
-        </div>
+        </dialog>
       )}
     </div>
   );

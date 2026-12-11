@@ -6,7 +6,6 @@ import io
 import json
 import os
 import shutil
-import sys
 import tempfile
 from datetime import date, datetime, timedelta, timezone
 from unittest import mock
@@ -14,8 +13,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "financials")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_financials as fin  # noqa: E402
 import seed_financials_sec as sec  # noqa: E402
@@ -146,7 +144,7 @@ def build_companyfacts():
             add("LongTermDebtNoncurrent", "USD", dict(base, end=end, val=90 * B))
             add("LongTermDebtCurrent", "USD", dict(base, end=end, val=10 * B))
 
-    for fy, (start, ends) in FYS.items():
+    for fy, (_start, ends) in FYS.items():
         for q in range(min(3, len(ends))):
             filed = (D(ends[q]) + timedelta(days=35)).isoformat()
             accn = f"0000320193-{fy % 100:02d}-0000{q + 1}"
@@ -286,7 +284,7 @@ def world(entries):
         str(index): {"cik_str": cik, "ticker": ticker, "title": ticker + " Synthetic"}
         for index, (ticker, (cik, _)) in enumerate(entries.items())
     }))
-    for ticker, (cik, payload) in entries.items():
+    for _ticker, (cik, payload) in entries.items():
         url = sec.FACTS_URL.format(cik=sec.cik10(cik))
         fake.route(url, (payload, b"{}") if isinstance(payload, int) else ok(payload))
     return fake
@@ -360,7 +358,8 @@ def quarters(year, values, prefix="q", form="10-Q", filed_year=None):
     """3-month rows of Q1..Q3 of `year` (10-Q, filed after each quarter unless filed_year is given)."""
     return [k(f"{year}-{start}", f"{year}-{end}", value, form=form,
               filed=f"{filed_year or year}-{filed}", accn=f"{prefix}{year}{index}")
-            for index, ((start, end, filed), value) in enumerate(zip(Q_SPANS, values)) if value is not None]
+            # A short fixture can omit trailing quarters.
+            for index, ((start, end, filed), value) in enumerate(zip(Q_SPANS, values, strict=False)) if value is not None]
 
 
 def ytd(year, months, value, filed=None, accn=None):
@@ -558,7 +557,10 @@ def facts_of(points, name="Synthetic Seven"):
     return {"cik": 7, "entityName": name, "facts": {"us-gaap": gaap}}
 
 
-def plain_company(years=range(2015, 2025), shares=500 * M, income=250 * M):
+PLAIN_COMPANY_YEARS = range(2015, 2025)
+
+
+def plain_company(years=PLAIN_COMPANY_YEARS, shares=500 * M, income=250 * M):
     """SYNTHETIC calendar-year filer: 10-Q Q1-Q3 and 10-K years of revenue, net income, EPS, share count."""
     eps_q, eps_y = round(income / shares, 2), round(4 * income / shares, 2)
     rows = {"Revenues": [], "NetIncomeLoss": [], "EarningsPerShareDiluted": [], SHARES_CONCEPT: []}
@@ -607,7 +609,7 @@ def yahoo_payload(document):
         section = document[frequency]
         for name, yahoo_type in (("revenue", "TotalRevenue"), ("netIncome", "NetIncome")):
             points = [{"asOfDate": end, "periodType": kind, "currencyCode": "USD", "reportedValue": {"raw": value}}
-                      for end, value in zip(section["end"], section["values"][name]) if value is not None]
+                      for end, value in zip(section["end"], section["values"][name], strict=False) if value is not None]
             series.append({"meta": {"type": [prefix + yahoo_type]}, prefix + yahoo_type: points})
     return {"timeseries": {"result": series}}
 
@@ -615,8 +617,9 @@ def yahoo_payload(document):
 def labels_unique(test, document):
     for frequency in ("annual", "quarterly"):
         section = document[frequency]
-        labels = list(zip(section["fy"], section.get("fq", [0] * len(section["fy"]))))
+        labels = list(zip(section["fy"], section.get("fq", [0] * len(section["fy"])), strict=False))
         test.assertEqual(len(labels), len(set(labels)), (frequency, labels))
         gap = 340 if frequency == "annual" else 80
-        for a_, b_ in zip(section["end"], section["end"][1:]):
+        # Compare adjacent end dates for the minimum spacing check.
+        for a_, b_ in zip(section["end"], section["end"][1:], strict=False):
             test.assertGreaterEqual(fin.days_between(a_, b_), gap, (frequency, a_, b_))

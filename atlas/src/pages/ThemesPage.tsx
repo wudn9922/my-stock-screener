@@ -1,7 +1,7 @@
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { userStorage } from '../auth/storage';
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { ArrowDown, ArrowUp, ChevronRight } from 'lucide-react';
 import { ThemeRotationCard } from '../ui/ThemeRotationCard';
 import { IndustryRotationPanel } from '../ui/IndustryRotationPanel';
@@ -318,10 +318,10 @@ function ThemesView({
       <div className="themes-bar">
         <div className="segmented compact themes-view" role="group" aria-label="檢視">
           <button type="button" className={isMap ? '' : 'active'} aria-pressed={!isMap} onClick={() => !isMap || navigate(themesRoute(market))}>
-            列表
+            題材輪動
           </button>
           <button type="button" className={isMap ? 'active' : ''} aria-pressed={isMap} onClick={() => isMap || navigate(themesRoute(market, 'map'))}>
-            熱力圖
+            產業熱力圖
           </button>
         </div>
         <div className="themes-controls">
@@ -480,8 +480,8 @@ const HELP: Record<ThemesMarket, ReactElement> = {
 
 const MAP_HELP = (
   <p>
-    切到「熱力圖」可以一次看到各產業的冷熱：每個方塊是<b>一個產業</b>（美股外層是 sector、裡面是 industry），顏色是產業在所選期間的報酬，預設以
-    <b>市值加權</b>，也可切成每檔一票的<b>等權中位數</b>；方塊大小是產業的市值合計。小產業預設用「均衡」壓縮大小差距並保留最小面積，也可改成「等大小」或原始比例的「市值」。點方塊看該產業的成分股，再點個股開圖表。全市場產業資料還沒產生時，會暫時改用題材分組顯示。
+    「題材輪動」使用整理好的題材；「產業熱力圖」改用市場產業分類，不是同一份名單的另一種排版。每個方塊是<b>一個產業</b>（美股外層是 sector、裡面是 industry），顏色是產業在所選期間的報酬，預設以
+    <b>市值加權</b>，也可改看<b>成分股報酬中位數</b>（不是等權平均）；方塊大小是產業的市值合計。小產業預設用「均衡」壓縮大小差距並保留最小面積，也可改成「等大小」或原始比例的「市值」。點方塊看該產業的成分股，再點個股開圖表。全市場產業資料還沒產生時，會暫時改用題材分組顯示。
   </p>
 );
 
@@ -494,27 +494,54 @@ export default function ThemesPage({
 }: PageProps & { theme?: string; market?: ThemesMarket; view?: ThemesViewKey }) {
   const { state, reload } = useThemes(market);
   const meta = THEMES_MARKET_META[market];
+  const tabRefs = useRef<Partial<Record<ThemesMarket, HTMLButtonElement | null>>>({});
+  function selectMarket(next: ThemesMarket) {
+    if (next !== market) navigate(themesRoute(next, view));
+  }
+
+  function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    let next: ThemesMarket;
+    switch (event.key) {
+      case 'ArrowRight': next = THEMES_MARKETS[(index + 1) % THEMES_MARKETS.length]; break;
+      case 'ArrowLeft': next = THEMES_MARKETS[(index + THEMES_MARKETS.length - 1) % THEMES_MARKETS.length]; break;
+      case 'Home': next = THEMES_MARKETS[0]; break;
+      case 'End': next = THEMES_MARKETS[THEMES_MARKETS.length - 1]; break;
+      default: return;
+    }
+    event.preventDefault();
+    tabRefs.current[next]?.focus();
+    selectMarket(next);
+  }
+
   return (
     <div className="page themes-page">
       <div className="page-head">
         <div>
-          <h2 className="page-title">題材輪動</h2>
+          <h2 className="page-title">{view === 'map' ? '產業熱力圖' : '題材輪動'}</h2>
           <PageFooterNote><p className="page-sub">
-            {state.status === 'ok'
+            {view === 'map'
+              ? `${meta.name}產業分類 · 資料範圍與日期見熱力圖計算說明`
+              : state.status === 'ok'
               ? `${meta.name} ${state.data.themes.length} 個題材 · 資料日 ${formatDateTime(state.data.asOf, false)} · 基準 ${state.data.benchmark.label}`
               : `${meta.name}產業題材 · 看資金現在流向哪裡`}
           </p></PageFooterNote>
         </div>
       </div>
       <div className="tabs market-tabs themes-market" role="tablist" aria-label="市場">
-        {THEMES_MARKETS.map((key) => (
+        {THEMES_MARKETS.map((key, index) => (
           <button
             key={key}
             type="button"
             role="tab"
+            ref={(button) => { tabRefs.current[key] = button; }}
+            id={`themes-market-tab-${key}`}
+            aria-controls="themes-market-panel"
             aria-selected={market === key}
+            tabIndex={market === key ? 0 : -1}
             className={market === key ? 'active' : ''}
-            onClick={() => market !== key && navigate(themesRoute(key, view))}
+            onClick={() => selectMarket(key)}
+            onKeyDown={(event) => moveTab(event, index)}
           >
             <span aria-hidden="true" className="flag">
               {THEMES_MARKET_META[key].flag}
@@ -523,25 +550,27 @@ export default function ThemesPage({
           </button>
         ))}
       </div>
-      <details className="themes-help">
-        <summary>這頁怎麼看？</summary>
-        {HELP[market]}
-        <p>3 月相對強弱表示題材近 3 個月報酬比基準多（少）多少；「站上 50 日線」表示成分股中股價高於 50 日均線的比例。動能綜合 1 週、1 月、3 月報酬與相對基準的分數，用於題材排名。</p>
-        {MAP_HELP}
-      </details>
-      {state.status === 'loading' ? (
-        <PageState kind="loading" title="載入題材資料…" />
-      ) : state.status === 'ok' ? (
-        // Keyed by market so the parent filter and sort order start over when the market changes.
-        <ThemesView key={market} data={state.data} theme={theme} view={view} navigate={navigate} openChart={openChart} />
-      ) : (
-        <PageState
-          kind={state.status === 'error' ? 'error' : 'empty'}
-          title={state.status === 'error' ? '題材資料暫時無法顯示' : '題材資料尚未產生'}
-          message={state.message}
-          onRetry={reload}
-        />
-      )}
+      <div role="tabpanel" id="themes-market-panel" aria-labelledby={`themes-market-tab-${market}`}>
+        <details className="themes-help">
+          <summary>這頁怎麼看？</summary>
+          {HELP[market]}
+          <p>3 月相對強弱表示題材近 3 個月報酬比基準多（少）多少；「站上 50 日線」表示成分股中股價高於 50 日均線的比例。動能綜合 1 週、1 月、3 月報酬與相對基準的分數，用於題材排名。</p>
+          {MAP_HELP}
+        </details>
+        {state.status === 'loading' ? (
+          <PageState kind="loading" title="載入題材資料…" />
+        ) : state.status === 'ok' ? (
+          // Keyed by market so the parent filter and sort order start over when the market changes.
+          <ThemesView key={market} data={state.data} theme={theme} view={view} navigate={navigate} openChart={openChart} />
+        ) : (
+          <PageState
+            kind={state.status === 'error' ? 'error' : 'empty'}
+            title={state.status === 'error' ? '題材資料暫時無法顯示' : '題材資料尚未產生'}
+            message={state.message}
+            onRetry={reload}
+          />
+        )}
+      </div>
     </div>
   );
 }

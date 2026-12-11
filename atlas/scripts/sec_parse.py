@@ -903,7 +903,7 @@ class _Facts:
         if any(part is None for part in parts) or parts[0].start != total.start:
             return None
         bases = [self.basis("annual", end, total.value)] + [
-            self.basis("quarter", day, part.value) for day, part in zip(ends, parts)
+            self.basis("quarter", day, part.value) for day, part in zip(ends, parts, strict=False)
         ]
         return q4_eps(total.value, [part.value for part in parts], bases)
 
@@ -1481,7 +1481,7 @@ def _extract_periods(companyfacts, reference=None):
         result.period_issues[("annual", item["end"])] = issues
     built = [(end, _quarter_period(facts, end, orders)) for end in facts.quarter_ends]
     built, result.dropped_quarters = _drop_colliding_quarters([pair for pair in built if pair[1] is not None])
-    for end, (item, used, issues, _) in built:
+    for _end, (item, used, issues, _) in built:
         result.quarterly.append(item)
         result.period_concepts[("quarterly", item["end"])] = used
         result.period_issues[("quarterly", item["end"])] = issues

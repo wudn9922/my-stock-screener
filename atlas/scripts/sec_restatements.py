@@ -203,7 +203,7 @@ def select_rows(payload, annual, quarterly, extract, candidates, quarter_candida
                             for ratio in ratios[start:]:
                                 product *= ratio
                                 known.update((product, 1 / product))
-                        def compatible(ratio):
+                        def compatible(ratio, *, known=known):
                             possible = [f for f in known if abs(ratio / f - 1) <= .02]
                             return min(possible, key=lambda f: abs(ratio / f - 1)) if possible else None
                         factor = None

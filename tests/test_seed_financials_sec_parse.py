@@ -219,7 +219,7 @@ class ExtractionTest(unittest.TestCase):
         annual_rows, quarter_rows = [], []
         for start, end, quarter_values in years:
             annual_rows.append(k(start, end, sum(quarter_values), filed=end[:4] + "-12-31", accn=end))
-        for (start, end, quarter_values), fy in zip(years[1:], (2020, 2021, 2022)):
+        for (start, _end, quarter_values), fy in zip(years[1:], (2020, 2021, 2022), strict=False):
             previous = start
             for q, quarter_end in enumerate(quarter_ends[fy]):
                 quarter_rows.append(k(previous, quarter_end, quarter_values[q], form="10-Q", filed=quarter_end, accn=quarter_end))
@@ -234,7 +234,7 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(doc["fyEndMonth"], 12)
         self.assertEqual(doc["annual"]["fy"], [fin.fiscal_year(e) for e in doc["annual"]["end"]])
         self.assertEqual(doc["annual"]["fy"], [2019, 2020, 2021, 2022])
-        labels = list(zip(doc["quarterly"]["end"], doc["quarterly"]["fy"], doc["quarterly"]["fq"]))
+        labels = list(zip(doc["quarterly"]["end"], doc["quarterly"]["fy"], doc["quarterly"]["fq"], strict=False))
         for end, fy, fq in labels:
             self.assertEqual((fy, fq), fin.fiscal_quarter(end, 12), end)
         self.assertEqual(labels, [
@@ -242,7 +242,7 @@ class ExtractionTest(unittest.TestCase):
             ("2021-04-03", 2021, 1), ("2021-07-03", 2021, 2), ("2021-10-02", 2021, 3), ("2022-01-01", 2021, 4),
             ("2022-04-09", 2022, 1), ("2022-07-02", 2022, 2), ("2022-10-01", 2022, 3), ("2022-12-31", 2022, 4),
         ])
-        values = dict(zip(doc["quarterly"]["end"], doc["quarterly"]["values"]["revenue"]))
+        values = dict(zip(doc["quarterly"]["end"], doc["quarterly"]["values"]["revenue"], strict=False))
         self.assertEqual(values["2021-01-02"], 130)                 # 14-week Q4 = 440 - 3 * 110
         self.assertEqual(values["2022-04-09"], 130)                 # 98-day quarter taken as reported
         self.assertEqual(doc["quarterly"]["derived"][3], 1)
@@ -538,7 +538,7 @@ class SecondAuditRegressionTest(unittest.TestCase):
         self.assertEqual([q[end]["revenue"] for end in ends], [400, 300, 300, 300])
         self.assertEqual([q[end]["operatingCashFlow"] for end in ends], [40, 30, 30, 40])
         doc, _ = sec.merge_into_document(None, result, "TEST", NOW)
-        labels = list(zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"]))
+        labels = list(zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"], strict=False))
         self.assertEqual(labels[-4:], [(2024, 1), (2024, 2), (2024, 3), (2024, 4)])      # FY named by its end
 
     def test_yahoo_month_end_labels_of_52_53_week_quarters_are_all_replaced(self):
@@ -562,7 +562,7 @@ class SecondAuditRegressionTest(unittest.TestCase):
         # every Yahoo label of the same fiscal quarter goes (the second one, 2023-10-03, too: B3)
         self.assertEqual(ends, sec_ends)
         self.assertEqual(info["counts"]["replacedYahoo"], 1 + 5)
-        labels = list(zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"]))
+        labels = list(zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"], strict=False))
         self.assertEqual(len(labels), len(set(labels)))
         # annual sections keep the 10-day window (a Yahoo year 12 days off is another period)
         self.assertEqual(sec.YAHOO_MATCH_DAYS, 10)
@@ -702,7 +702,7 @@ class SecondAuditRegressionTest(unittest.TestCase):
         first = read_bytes(runner.path("CPTX.json"))
         document = json.loads(first)
         self.assertEqual(document["secConcepts"]["arbiter"]["revenue"][0], LEASE)
-        self.assertEqual(dict(zip(document["annual"]["end"], document["annual"]["values"]["revenue"]))["2024-12-31"], 1150)
+        self.assertEqual(dict(zip(document["annual"]["end"], document["annual"]["values"]["revenue"], strict=False))["2024-12-31"], 1150)
         code, text = runner.run(fake, "--tickers", "CPTX", "--no-splits", "--force", now=NOW + timedelta(days=3))
         self.assertEqual(code, 0, text)
         self.assertIn("CPTX unchanged", text)

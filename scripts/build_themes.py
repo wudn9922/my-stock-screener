@@ -16,7 +16,6 @@ Prices are plain `{symbol: [(YYYY-MM-DD, close), ...]}` lists in ascending date 
 """
 import argparse
 import importlib
-import json
 import os
 import statistics
 import sys
@@ -25,6 +24,7 @@ from datetime import date, datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import jsonio  # noqa: E402
 from themes_us import BENCHMARK, PARENTS, THEMES  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -237,7 +237,8 @@ def equal_weight_series(members, point_count, observed_members=None):
 def series_data_quality(members, observed_members, dates):
     """Optional gap diagnostics; pre-listing history is not counted as a carried or expired quote."""
     carried, expired = 0, 0
-    for values, observed in zip(members, observed_members):
+    # Only matching members and masks contribute to this diagnostic.
+    for values, observed in zip(members, observed_members, strict=False):
         started = False
         first_index = len(values) - len(dates)
         for index, real in enumerate(observed):
@@ -256,7 +257,7 @@ def series_data_quality(members, observed_members, dates):
         "expiredObservations": expired,
         # One count per interval; item zero ends at payload.dates[1].
         "seriesReturnContributors": contributors,
-        "seriesUnavailableDates": [day for day, count in zip(dates[1:], contributors) if count == 0],
+        "seriesUnavailableDates": [day for day, count in zip(dates[1:], contributors, strict=False) if count == 0],
     }}
 
 
@@ -572,11 +573,8 @@ def drop_open_session(prices, now, market="us"):
 
 def write_atomic(path, value):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    body = json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
-    with open(path + ".tmp", "w", encoding="utf-8") as file:
-        file.write(body)
-    os.replace(path + ".tmp", path)
-    return len(body.encode("utf-8"))
+    return jsonio.write_json_atomic(path, value, compact=True, newline=True, allow_nan=True,
+                                   create_dirs=False, mode=0o666)
 
 
 def all_symbols(config):

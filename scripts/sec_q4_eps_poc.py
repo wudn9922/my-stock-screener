@@ -326,7 +326,7 @@ def resolve_filing_map(sample_path=None, output_path=None):
         for index, form in enumerate(forms):
             if form not in ("10-K", "10-K/A", "8-K", "8-K/A"):
                 continue
-            def at(name):
+            def at(name, *, index=index, recent=recent):
                 items = recent.get(name) or []
                 return items[index] if index < len(items) else None
             filing = {
@@ -351,9 +351,10 @@ def resolve_filing_map(sample_path=None, output_path=None):
                     exact = approximate
                 source_doc = load_json(ROOT / period["financials_path"])
                 qsec = source_doc.get("quarterly") or {}
+                # Only complete legacy label/source tuples identify a mapped SEC Q3.
                 q3_ends = [qend for qend, qfy, qfq, qsrc in zip(
                     qsec.get("end", []), qsec.get("fy", []), qsec.get("fq", []),
-                    qsec.get("src", ["yahoo"] * len(qsec.get("end", [])))
+                    qsec.get("src", ["yahoo"] * len(qsec.get("end", []))), strict=False
                 ) if qfy == period["fy"] and qfq == 3 and qsrc == "sec"]
                 q4_start = None
                 if len(q3_ends) == 1:
@@ -363,7 +364,8 @@ def resolve_filing_map(sample_path=None, output_path=None):
                 annual_ends = annual.get("end", [])
                 annual_src = annual.get("src", ["yahoo"] * len(annual_ends))
                 annual_fys = annual.get("fy", [])
-                local_annual_dates = [aend for aend, afy, asrc in zip(annual_ends, annual_fys, annual_src)
+                # Only complete legacy label/source tuples identify a mapped SEC year.
+                local_annual_dates = [aend for aend, afy, asrc in zip(annual_ends, annual_fys, annual_src, strict=False)
                                       if afy == period["fy"] and asrc == "sec"]
                 annual_matches = []
                 for annual_end in local_annual_dates:
@@ -1544,7 +1546,7 @@ def document_period_rows(doc, ticker, cik, company, sic, sic_description, path):
             })
 
     sec_q_by_fy_q = defaultdict(list)
-    for index, (year, quarter) in enumerate(zip(fy, fq)):
+    for index, (year, quarter) in enumerate(zip(fy, fq, strict=False)):
         if qsrc[index] == "sec" and quarter in (1, 2, 3, 4):
             sec_q_by_fy_q[(year, quarter)].append(index)
 
@@ -1552,7 +1554,7 @@ def document_period_rows(doc, ticker, cik, company, sic, sic_description, path):
     split_events = split.get("events") if isinstance(split.get("events"), list) else []
     quality = doc.get("quality") if isinstance(doc.get("quality"), dict) else {}
     out = []
-    for index, (end, year, quarter, source, eps) in enumerate(zip(qends, fy, fq, qsrc, qeps)):
+    for index, (end, year, quarter, source, eps) in enumerate(zip(qends, fy, fq, qsrc, qeps, strict=False)):
         if quarter != 4 or source != "sec" or eps is not None:
             continue
         try:
@@ -1612,7 +1614,7 @@ def median_sec_revenue(doc):
     revenue = col(values, "revenue", len(ends))
     src = col(annual, "src", len(ends), "yahoo")
     years = col(annual, "fy", len(ends))
-    selected = [value for year, source, value in zip(years, src, revenue)
+    selected = [value for year, source, value in zip(years, src, revenue, strict=False)
                 if source == "sec" and value is not None and 2019 <= int(year) <= 2025]
     return statistics.median(selected) if selected else None
 
@@ -1653,7 +1655,8 @@ def main_grade_a_period(doc, ticker, end, fy, ledger, missing_keys):
     ends = quarterly.get("end") or []
     fys = quarterly.get("fy") or []
     fqs = quarterly.get("fq") or []
-    indices = [i for i, (row_end, year, quarter) in enumerate(zip(ends, fys, fqs))
+    # Incomplete stored labels must not be treated as period evidence.
+    indices = [i for i, (row_end, year, quarter) in enumerate(zip(ends, fys, fqs, strict=False))
                if row_end == end and year == fy and quarter == 4]
     if len(indices) != 1:
         return None
@@ -1829,7 +1832,8 @@ def freeze_sample(seed="20261018", output=None, *, classification_path=None, led
         ends = q.get("end") or []
         fys = q.get("fy") or []
         fqs = q.get("fq") or []
-        for end, year, quarter in zip(ends, fys, fqs):
+        # Incomplete stored labels must not be treated as period evidence.
+        for end, year, quarter in zip(ends, fys, fqs, strict=False):
             if quarter != 4 or not isinstance(year, int) or not (2012 <= year <= 2025):
                 continue
             audit = main_grade_a_period(doc, ticker, end, year, ledger, missing_keys)

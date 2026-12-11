@@ -35,6 +35,7 @@ Embed 只含 workflow、觸發事件、失敗 job／step、run URL、台北時�
 | `kline-archive-backfill.yml` | 失敗／取消 |
 | `kline-archive-five-years.yml` | 失敗／取消 |
 | `ma-recommendations.yml` | 失敗／取消 |
+| `insider-buys-us.yml` | 失敗／取消 |
 | `market-calendar.yml` | 失敗／取消 |
 | `market-extras.yml` | 失敗／取消 |
 | `q4-8k-backfill.yml` | 失敗／取消 |

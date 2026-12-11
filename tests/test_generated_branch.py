@@ -91,6 +91,28 @@ class GeneratedStorageTests(unittest.TestCase):
     def body(self, ref, path):
         return subprocess.check_output(["git", "show", f"{ref}:{path}"])
 
+    def test_status_publication_leaves_both_excluded_digest_files_at_their_existing_blobs(self):
+        status = "docs/report/data-status.json"
+        digest = "docs/report/stock-digest.json"
+        state = ".cache/stock-digest-state.json"
+        self.write(digest, b'{"oldDigest":true}')
+        self.write(state, b'{"oldState":true}')
+        self.store.publish("status")
+        self.store.restore()
+
+        self.write(status, b'{"inventory":"new"}')
+        self.write(digest, b'broke during rollback')
+        Path(state).unlink()  # A failed rollback can also leave a file missing.
+        self.store.publish("status", exclude_paths=[digest, state])
+        published = self.remote("generated")
+        self.assertEqual(self.body(published, status), b'{"inventory":"new"}')
+        self.assertEqual(self.body(published, digest), b'{"oldDigest":true}')
+        self.assertEqual(self.body(published, state), b'{"oldState":true}')
+        with self.assertRaises(ValueError):
+            self.store.publish("status", exclude_paths=["docs/report/*.json"])
+        with self.assertRaises(ValueError):
+            self.store.publish("status", exclude_paths=["docs/report/latest.json"])
+
     def test_seed_orphan_all_outputs_no_records_and_byte_identical_pages(self):
         self.assertEqual(self.git("rev-list", "--count", self.seed), "1")
         seed_paths = self.store.entries(self.seed)
@@ -226,6 +248,8 @@ class GeneratedStorageTests(unittest.TestCase):
         self.write("data/AAPL.csv", b"unrelated local edit must not be published")
         self.write("docs/report/financials/AAPL.json", b"unrelated financial edit")
         self.write("docs/report/data-status.json", b'{"version":1,"sources":[]}')
+        status_log = "docs/report/data-status-history.jsonl"
+        self.write(status_log, b'{"observedAt":"2026-10-28T00:00:00Z"}\n')
         self.write("docs/report/industry-rotation.json", b'{"version":1,"markets":{}}')
         history = "docs/report/screener-history/TW-2026-10-28.json"
         self.write(history, b'{"version":1,"dataDate":"2026-10-28"}')
@@ -235,14 +259,18 @@ class GeneratedStorageTests(unittest.TestCase):
         self.assertEqual(self.remote("main"), self.base)
         self.assertEqual(self.body(generated, "docs/report/latest.json"), b'{"reportDate":"2026-10-28"}')
         self.assertEqual(self.body(generated, history), b'{"version":1,"dataDate":"2026-10-28"}')
+        self.assertEqual(self.body(generated, status_log), b'{"observedAt":"2026-10-28T00:00:00Z"}\n')
         self.assertNotIn("data/AAPL.csv", self.store.entries(generated))
         self.assertEqual(self.body(self.base, "data/AAPL.csv"), self.files["data/AAPL.csv"])
         self.assertEqual(self.body(self.base, "docs/report/financials/AAPL.json"), self.files["docs/report/financials/AAPL.json"])
         # Snapshots are derived outputs: pruning an old date publishes a deletion.
         self.store.restore()
+        self.assertTrue(Path(status_log).is_file())
+        self.write(status_log, b'{"observedAt":"2026-11-27T00:00:00Z"}\n')
         Path(history).unlink()
         self.store.publish("status")
         self.assertNotIn(history, self.store.entries(self.remote("generated")))
+        self.assertEqual(self.body(self.remote("generated"), status_log), b'{"observedAt":"2026-11-27T00:00:00Z"}\n')
 
     def test_status_rollout_marker_and_v2_shard_are_restored_and_append_only(self):
         marker = "docs/report/signal-ledger-meta/ambush-v2.json"
@@ -724,7 +752,98 @@ class GeneratedStorageTests(unittest.TestCase):
         self.assertEqual(self.remote("main"), self.base)
 
 
+def owner_patterns_overlap(left, right):
+    """Check the intersection of this config's literal/*/** pattern subset."""
+    from functools import lru_cache
+
+    # Storage.matches() allows a wildcard to cross '/' only when the pattern
+    # uses **. Other patterns require the literal number of components.
+    left_cross, right_cross = "**" in left, "**" in right
+    left, right = left.replace("**", "*"), right.replace("**", "*")
+
+    @lru_cache(None)
+    def visit(i, j):
+        if i == len(left) and j == len(right):
+            return True
+        l = left[i] if i < len(left) else None
+        r = right[j] if j < len(right) else None
+        if l == "*" and visit(i + 1, j):
+            return True
+        if r == "*" and visit(i, j + 1):
+            return True
+        if l is None or r is None:
+            return False
+        if l == r == "*":
+            return False  # Both may match empty (above); consuming together never advances either.
+        if l == "*":
+            return (r != "/" or left_cross) and visit(i, j + 1)
+        if r == "*":
+            return (l != "/" or right_cross) and visit(i + 1, j)
+        return l == r and visit(i + 1, j + 1)
+
+    return visit(0, 0)
+
+
+def shared_owner_violations(config):
+    """Audit ownership as configuration, never as permission to merge a write."""
+    from itertools import combinations
+    from collections import defaultdict
+    import re
+
+    errors = []
+    actual = {}
+    shared = config.get("shared_paths", {})
+    for section in ("owners", "records"):
+        by_path = defaultdict(set)
+        for owner, paths in config[section].items():
+            for path in paths:
+                if not re.fullmatch(r"[A-Za-z0-9_.+/*-]+", path) or "***" in path:
+                    errors.append(f"{section}: unsupported route pattern {path}")
+                by_path[path].add(owner)
+        for path, other in combinations(sorted(by_path), 2):
+            if len(by_path[path] | by_path[other]) > 1 and owner_patterns_overlap(path, other):
+                errors.append(f"{section}: intersecting routes {path} and {other} across producers")
+        for path, writers in by_path.items():
+            if len(writers) < 2:
+                continue
+            # Reflect existing Storage conflict handling; this table is an
+            # audit record, not an input to publish(), and cannot relax it.
+            policy = "merge-per-market" if section == "owners" and path == gb.UNIVERSE else (
+                "merge-journal" if section == "records" and path in gb.UNION_JOURNALS else "reject")
+            actual.setdefault(section, {})[path] = {"writers": sorted(writers), "conflict": policy}
+        declared = shared.get(section, {})
+        expected = actual.get(section, {})
+        for path in sorted(declared.keys() | expected.keys()):
+            if declared.get(path) != expected.get(path):
+                errors.append(f"{section}: {path}: expected audited writers and strategy {expected.get(path)}")
+    return errors
+
+
 class InventoryTests(unittest.TestCase):
+    def test_shared_generated_and_durable_writers_are_explicit(self):
+        config = json.loads((REPO / ".github/generated-paths.json").read_text())
+        self.assertEqual(shared_owner_violations(config), [])
+        self.assertEqual(len(config["shared_paths"]["owners"]), 11)
+        self.assertEqual(len(config["shared_paths"]["records"]), 2)
+
+    def test_new_or_stale_declarations_do_not_authorize_overlap(self):
+        config = json.loads((REPO / ".github/generated-paths.json").read_text())
+        config["owners"]["calendar"].append("docs/report/universe.json")
+        config["owners"]["calendar"].append("docs/report/warrants/test.json")
+        config["owners"]["calendar"].append("docs/report/*-status.json")
+        config["shared_paths"]["owners"]["docs/index.html"]["conflict"] = "merge-per-market"
+        config["shared_paths"]["owners"]["docs/report/unknown.json"] = {"writers": ["daily", "atlas"], "conflict": "reject"}
+        errors = "\n".join(shared_owner_violations(config))
+        for path in ("universe.json", "warrants/test.json", "*-status.json", "docs/index.html", "unknown.json"):
+            self.assertIn(path, errors)
+        self.assertIn("intersecting routes", errors)
+
+    def test_route_intersection_handles_subtrees_and_filename_suffixes(self):
+        self.assertTrue(owner_patterns_overlap("docs/report/*-status.json", "docs/report/data-*.json"))
+        self.assertTrue(owner_patterns_overlap("docs/report/financials/**", "docs/report/financials/sub/*.json"))
+        self.assertFalse(owner_patterns_overlap("data/*.csv", "data/world/*.csv"))
+        self.assertFalse(owner_patterns_overlap("docs/report/rates.json", "docs/report/rates-history.json"))
+
     def test_main_tracks_only_frozen_pngs_and_ignore_rules_protect_records(self):
         import csv
         config = json.loads((REPO / ".github/generated-paths.json").read_text())

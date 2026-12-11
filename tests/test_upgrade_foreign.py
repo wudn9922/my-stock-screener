@@ -8,16 +8,13 @@ import io
 import json
 import os
 import shutil
-import sys
 import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 TESTS = os.path.dirname(os.path.abspath(__file__))
-for path in (SCRIPTS, TESTS):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_financials as fin  # noqa: E402
 import seed_financials_sec as sec  # noqa: E402
@@ -69,7 +66,7 @@ def tsm_yahoo(key="TSM", multipliers=None):
             "equity": rev * 4 // 10, "epsBasic": k * basic, "epsDiluted": k * (basic - 0.1),
             "dilutedShares": 5_200_000_000,
         }))
-    for end, rev in zip(TSM_QUARTERS, TSM_REVENUE_Q):
+    for end, rev in zip(TSM_QUARTERS, TSM_REVENUE_Q, strict=False):
         quarterly.append((end, {"revenue": rev, "netIncome": rev * 20 // 100, "epsBasic": ADR * 2.5,
                                 "epsDiluted": ADR * 2.4, "dilutedShares": 5_200_000_000}))
     return yahoo_file(key, "TWD", annual, quarterly)
@@ -84,7 +81,7 @@ def asml_yahoo(currency="EUR"):
                                          "equity": rev, "epsBasic": (year - 2020) * 1.5}))
     quarterly = []
     for end, rev in zip(["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"],
-                        [1_300_000_000, 1_400_000_000, 1_500_000_000, 1_600_000_000]):
+                        [1_300_000_000, 1_400_000_000, 1_500_000_000, 1_600_000_000], strict=False):
         quarterly.append((end, {"revenue": rev}))
     return yahoo_file("ASML", currency, annual, quarterly)
 
@@ -106,7 +103,8 @@ def asml_sec():
 def column(section, field):
     """{period end: value} of one stored field (None where the period has no value)."""
     values = section["values"].get(field, [None] * len(section["end"]))
-    return dict(zip(section["end"], values))
+    # Compare only end dates with supplied fixture values.
+    return dict(zip(section["end"], values, strict=False))
 
 
 def write_json(path, document):

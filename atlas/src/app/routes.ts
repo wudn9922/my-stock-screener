@@ -1,3 +1,5 @@
+import { isIndexSymbol } from '../market-data/MarketProfile';
+import { researchComparison, type ResearchComparison } from './stockResearchRoute';
 import { MARKET_KEYS, type MarketKey } from '../report/schema';
 import { validMexcPair, type MexcMarket } from '../holdings/mexcPair';
 import { parseLaunchTimeframe } from './LaunchParams';
@@ -7,14 +9,14 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
  * Site routes live in the query string so the static GitHub Pages deployment needs no rewrites:
  * `?page=markets&market=tw`, `?page=world` (US Treasuries and rates, the default; aliases `?page=rates`, `?page=bonds`,
  * old `&view=rates`), `?page=world&view=indices` (world indices),
- * `?page=themes&theme=ai-chips` (`&market=tw` for the Taiwan themes; the US ones are the default; `&v=map` for the heatmap view), `?page=screener&group=tw_g1`, `?page=chart&symbol=2330.TW&tf=1D`, `?page=console&view=status` (a phone 我的 sub-view),
+ * `?page=themes&theme=ai-chips` (`&market=tw` for the Taiwan themes; the US ones are the default; `&v=map` for the heatmap view), `?page=screener&group=tw_g1`, `?page=chart&symbol=2330.TW&tf=1D`, `?page=console&view=status` (a 我的 sub-view),
  * `?page=financials&symbol=AAPL&p=q` (not in the bottom bar; opened from the chart header). Legacy report links (`?symbol=…&tf=…`) open the chart.
  * LINE LIFF wraps the original path and query in `liff.state`, which is unwrapped first.
  */
 export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
 export type Page = (typeof PAGES)[number];
 
-/** Phone/tablet 我的 sub-views (`?page=console&view=status`); the desktop page keeps its tabs and ignores this. */
+/** 我的 sub-views (`?page=console&view=status`); desktop presents the corresponding settings as tabs. */
 export const CONSOLE_VIEWS = ['parameters', 'lists', 'notifications', 'app', 'status', 'backup', 'admin'] as const;
 /** Old 我的 links: 自訂分組 is now part of 清單. */
 const CONSOLE_VIEW_ALIASES: Record<string, ConsoleView> = { groups: 'lists' };
@@ -33,13 +35,19 @@ export type Route =
   | { page: 'watchlist'; list?: string }
   | { page: 'mexc'; market?: MexcMarket; pair?: string }
   | { page: 'warrants'; symbol?: string }
-  | { page: 'chart'; symbol?: string; tf?: Timeframe }
+  | ({ page: 'chart'; symbol?: string; tf?: Timeframe; view?: 'volume' | 'research' } & ResearchComparison)
   /** q/a stores the period choice; US defaults to quarters, Taiwan to annual. tf returns to the chart. */
   | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode; statement?: FinancialStatement };
 
 export const DEFAULT_MARKET: MarketKey = 'tw';
 const GROUP_KEY = /^[A-Za-z0-9_.:-]{1,80}$/;
 const THEME_KEY = /^[a-z0-9-]{1,40}$/;
+/** Changing charts keeps the stock subview, not another symbol's comparison. Indices have no stock subviews. */
+export function chartRouteForSymbol(route: Extract<Route, { page: 'chart' }>, symbol: string, tf = route.tf): Extract<Route, { page: 'chart' }> {
+  if (symbol === route.symbol) return { ...route, tf };
+  return { page: 'chart', symbol, tf, ...(route.view && !isIndexSymbol(symbol) ? { view: route.view } : {}) };
+}
+
 /** Screener filter conditions (pages/screenerFilters.ts encoding). */
 const FILTER_PARAM = /^[A-Za-z0-9:.,;_~-]{1,2000}$/;
 const MAX_SYMBOL = 32;
@@ -190,7 +198,11 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
       ? { page, market, pair } : { page };
   } else if (page === 'chart') {
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
-    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}) };
+    const rawView = params.get('view')?.trim().toLowerCase();
+    const rawSessions = params.get('sessions') ?? '';
+    const view = symbol && !isIndexSymbol(symbol) && (rawView === 'volume' || rawView === 'research') ? rawView : undefined;
+    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(view ? { view } : {}),
+      ...(view === 'research' ? researchComparison(symbol, params.get('benchmark'), /^\d+$/.test(rawSessions) ? Number(rawSessions) : undefined) : {}) };
   } else if (page === 'world') {
     // US rates (including the old `view=rates`) remains the default `{ page: 'world' }`.
     const view = resolved?.page === 'world' && resolved.view ? resolved.view : params.get('view')?.trim().toLowerCase();
@@ -232,6 +244,14 @@ export function serializeRoute(route: Route): string {
   if (route.page === 'chart') {
     if (route.symbol) params.set('symbol', route.symbol);
     if (route.tf) params.set('tf', route.tf);
+    if (route.view && route.symbol && !isIndexSymbol(route.symbol)) {
+      params.set('view', route.view);
+      if (route.view === 'research') {
+        const { benchmark, sessions } = researchComparison(route.symbol, route.benchmark, route.sessions);
+        if (benchmark) params.set('benchmark', benchmark);
+        if (sessions) params.set('sessions', String(sessions));
+      }
+    }
   }
   if (route.page === 'warrants' && route.symbol) params.set('symbol', route.symbol);
   if (route.page === 'financials') {

@@ -1,0 +1,4 @@
+-r archive-yahoo.txt
+pyyaml
+yfinance
+exchange-calendars>=4.5,<5.0

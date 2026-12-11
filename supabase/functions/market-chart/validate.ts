@@ -2,6 +2,8 @@
 // No Deno or browser globals beyond URLSearchParams, so Atlas unit-tests this file under Vitest
 // (atlas/tests/market-chart-function.test.ts) and the Deno entrypoint (index.ts) imports it.
 
+import { MAINLAND_INDEX_REGEX } from '../_shared/mainlandIndices.ts';
+
 /** US tickers incl. share classes (BRK-B, BF-B, BRK.B); one or two letter class suffix. */
 export const US_TICKER_REGEX = /^[A-Z][A-Z0-9]{0,6}(?:[.-][A-Z0-9]{1,2})?$/;
 /** Taiwan listed (.TW) and OTC (.TWO) codes, e.g. 2330.TW, 6488.TWO, 00632R.TW. */
@@ -9,7 +11,7 @@ export const TAIWAN_TICKER_REGEX = /^[0-9]{4,6}[A-Z]?\.(?:TW|TWO)$/;
 /** Yahoo index symbols such as ^TWII, ^TWOII, ^GSPC, ^SOX, ^N225, ^STOXX50E. */
 export const INDEX_TICKER_REGEX = /^\^[A-Z0-9][A-Z0-9.-]{0,14}$/;
 /** Shanghai / Shenzhen index codes as Yahoo spells them (000001.SS, 399001.SZ). */
-export const CHINA_INDEX_REGEX = /^[0-9]{6}\.(?:SS|SZ)$/;
+export const CHINA_INDEX_REGEX = MAINLAND_INDEX_REGEX;
 
 /**
  * Interval → allowed ranges. Atlas uses exactly one range per interval (src/market-data/YahooIntervals.ts:
@@ -28,12 +30,24 @@ export const ALLOWED_INTERVAL_RANGES: Readonly<Record<string, readonly string[]>
 
 const INTRADAY_INTERVALS = new Set(['5m', '15m', '30m', '60m']);
 
+/**
+ * Opt-in `prepost=1` (Yahoo `includePrePost=true`) is honored only for these intervals; on any other
+ * interval the parameter is ignored. `1m` itself is accepted only together with `prepost=1`, for one
+ * US ticker over `range=1d`: Atlas polls it for the live pre/post-market price of the open chart.
+ */
+export const PREPOST_INTERVALS: ReadonlySet<string> = new Set(['1m', '1d']);
+export const PREPOST_MINUTE_RANGES: readonly string[] = Object.freeze(['1d']);
+/** Browser cache lifetime of a `prepost=1` response (the site polls every 60 s). */
+export const PREPOST_CACHE_SECONDS = 20;
+
 export interface ChartRequest {
   symbol: string;
   interval: string;
   range: string;
   /** Include dividends and splits (`events=div,splits`). Default true; `events=0` turns it off. */
   events: boolean;
+  /** Yahoo `includePrePost=true`; only set for `prepost=1` on a PREPOST_INTERVALS interval. */
+  prepost?: true;
 }
 
 export type ValidationResult =
@@ -56,7 +70,10 @@ export function validateChartRequest(params: URLSearchParams): ValidationResult 
     return { ok: false, status: 400, code: 'invalid_symbol', message: 'Invalid or unsupported symbol' };
   }
   const interval = (params.get('interval') ?? '').trim();
-  const ranges = Object.hasOwn(ALLOWED_INTERVAL_RANGES, interval) ? ALLOWED_INTERVAL_RANGES[interval] : undefined;
+  const prepostRequested = params.get('prepost') === '1';
+  const ranges = interval === '1m'
+    ? (prepostRequested && US_TICKER_REGEX.test(symbol) ? PREPOST_MINUTE_RANGES : undefined)
+    : Object.hasOwn(ALLOWED_INTERVAL_RANGES, interval) ? ALLOWED_INTERVAL_RANGES[interval] : undefined;
   if (!ranges) {
     return { ok: false, status: 400, code: 'invalid_interval', message: 'Unsupported interval' };
   }
@@ -69,7 +86,9 @@ export function validateChartRequest(params: URLSearchParams): ValidationResult 
     return { ok: false, status: 400, code: 'invalid_events', message: 'events must be 0 or 1' };
   }
   const events = !(eventsParam === '0' || eventsParam === 'false');
-  return { ok: true, value: { symbol, interval, range, events } };
+  // Ignored (not rejected) on intervals other than 1m/1d, so those keep includePrePost=false.
+  const prepost = prepostRequested && PREPOST_INTERVALS.has(interval);
+  return { ok: true, value: { symbol, interval, range, events, ...(prepost ? { prepost: true as const } : {}) } };
 }
 
 export const YAHOO_HOSTS = ['query2.finance.yahoo.com', 'query1.finance.yahoo.com'] as const;
@@ -79,15 +98,19 @@ export function buildYahooChartUrl(host: (typeof YAHOO_HOSTS)[number], request: 
     `interval=${request.interval}`,
     `range=${request.range}`,
     ...(request.events ? ['events=div%2Csplits'] : []),
-    'includePrePost=false',
+    `includePrePost=${request.prepost ? 'true' : 'false'}`,
   ].join('&');
   return `https://${host}/v8/finance/chart/${encodeURIComponent(request.symbol)}?${query}`;
 }
 
-/** Browser cache lifetime: one minute for intraday bars, ten minutes for daily and longer. */
-export function cacheControlFor(interval: string): string {
+/**
+ * Browser cache lifetime: 20 s for a `prepost=1` response, one minute for intraday bars, ten minutes
+ * for daily and longer.
+ */
+export function cacheControlFor(interval: string, prepost = false): string {
   // private: every response is now per signed-in user (X-Atlas-Token), so shared caches must not keep it.
-  return INTRADAY_INTERVALS.has(interval) ? 'private, max-age=60' : 'private, max-age=600';
+  if (prepost) return `private, max-age=${PREPOST_CACHE_SECONDS}`;
+  return INTRADAY_INTERVALS.has(interval) || interval === '1m' ? 'private, max-age=60' : 'private, max-age=600';
 }
 
 export const DEFAULT_ALLOWED_ORIGINS: readonly string[] = Object.freeze(['https://wudn9922.github.io']);

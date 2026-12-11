@@ -23,6 +23,7 @@ on:
       - "MA Recommendations"
       - "Taiwan stock dividends backfill"
       - "Market trading calendar"
+      - "US SEC insider purchases"
       - "IPO and extended quotes"
       - "Taiwan warrant data"
       - "Conservative PE AI"
@@ -49,7 +50,7 @@ jobs:
       contains(fromJSON('["failure","cancelled","timed_out"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         continue-on-error: true

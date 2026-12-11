@@ -10,7 +10,6 @@ Run: python3 -m unittest discover -s tests
 import json
 import os
 import random
-import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -20,8 +19,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_fundamentals_tw as tw  # noqa: E402
 import build_fundamentals_tw_finmind as fm  # noqa: E402
@@ -39,7 +37,10 @@ def fixture(name):
         return json.load(file)
 
 
-def truth(seed, years=range(2016, 2026), extra=((2026, 1), (2026, 2)), shares=1000.0):
+DEFAULT_YEARS = range(2016, 2026)
+
+
+def truth(seed, years=DEFAULT_YEARS, extra=((2026, 1), (2026, 2)), shares=1000.0):
     """Synthetic single-quarter truth {(y, q): (rev, eps, ni)}: growing, seasonal, always profitable."""
     rng = random.Random(seed)
     level, margin = rng.uniform(1e6, 5e7), rng.uniform(0.05, 0.2)
@@ -518,7 +519,7 @@ class CombineTest(unittest.TestCase):
             summary = growth.run(fin, out, NOW, fundamentals, universe)
             with open(out, encoding="utf-8") as file:
                 data = json.load(file)
-        rows = {row[0]: dict(zip(data["fields"], row)) for row in data["rows"]}
+        rows = {row[0]: dict(zip(data["fields"], row, strict=False)) for row in data["rows"]}
         self.assertEqual((rows["2330.TW"]["src"], rows["2330.TW"]["srcY"]), ("finmind", "finmind"))
         self.assertIsNone(rows["2330.TW"]["lv"])                # the Yahoo file's level only when its block is used
         self.assertEqual(len(rows["2330.TW"]["epsQ"]), growth.QUARTER_SLOTS)  # 25 FinMind quarters fill the 12-quarter horizon

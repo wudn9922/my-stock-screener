@@ -51,7 +51,7 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(doc["annual"]["src"], ["sec"] * 5)
         self.assertEqual(doc["quarterly"]["src"], ["sec"] * 23)
         self.assertEqual(doc["quarterly"]["fq"][:4], [1, 2, 3, 4])
-        labels = dict(zip(doc["quarterly"]["end"], zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"])))
+        labels = dict(zip(doc["quarterly"]["end"], zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"], strict=False), strict=False))
         self.assertEqual(labels["2022-12-31"], (2023, 1))           # 53-week FY2023
         self.assertEqual(labels["2023-09-30"], (2023, 4))
         sections = fin.read_sections(json.loads(json.dumps(doc)))   # loads through the reader without error
@@ -81,10 +81,10 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(doc["quarterly"]["src"], ["sec"] * 23 + ["yahoo"] * 4)
         # newer Yahoo-only periods are preserved
         self.assertEqual(doc["quarterly"]["end"][-4:], ["2025-09-27", "2025-12-27", "2026-03-28", "2026-06-27"])
-        revenue = dict(zip(doc["annual"]["end"], doc["annual"]["values"]["revenue"]))
+        revenue = dict(zip(doc["annual"]["end"], doc["annual"]["values"]["revenue"], strict=False))
         self.assertEqual(revenue["2022-09-24"], annual("rev", 2022))            # SEC value wins
         self.assertEqual(revenue["2025-09-27"], 416 * B)                         # Yahoo-only year kept
-        fcf = dict(zip(doc["annual"]["end"], doc["annual"]["values"]["fcfYahoo"]))
+        fcf = dict(zip(doc["annual"]["end"], doc["annual"]["values"]["fcfYahoo"], strict=False))
         self.assertIsNone(fcf["2024-09-28"])                                    # no Yahoo values copied into SEC periods
         self.assertEqual(fcf["2025-09-27"], 108160000000)
         self.assertEqual(doc["_fixture"], self.yahoo["_fixture"])               # unknown top-level keys survive
@@ -1508,7 +1508,8 @@ class DueRunTest(unittest.TestCase):
 
 def section_column(section, field):
     """{end: value} of one column of a stored section (a dict with end and values)."""
-    return dict(zip(section["end"], section["values"].get(field) or [None] * len(section["end"])))
+    # The legacy fixture helper accepts shorter value columns.
+    return dict(zip(section["end"], section["values"].get(field) or [None] * len(section["end"]), strict=False))
 
 
 class AdrBasisSeedTest(unittest.TestCase):

@@ -63,12 +63,15 @@ export async function loadIpos(
     };
   }
 }
+/** `listed` holds tickers already in the US stock directory: a listed company is a stock, not a filing. */
 export function matchIpos(
   companies: readonly IpoCompany[],
   query: string,
+  listed: ReadonlySet<string> = new Set(),
 ): IpoCompany[] {
   const q = query.trim().toLocaleLowerCase();
   return companies
+    .filter((item) => !item.symbol || !listed.has(item.symbol.toUpperCase()))
     .filter(
       (item) =>
         !q ||

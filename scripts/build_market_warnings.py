@@ -156,6 +156,11 @@ def past_quantile(values, params=PARAMS):
     return values.shift(1).rolling(params["quantileWindow"], min_periods=params["quantileMinValid"]).quantile(params["countQuantile"])
 
 
+def latest_quantile_sample_count(values, params=PARAMS):
+    """Number of finite observations in the latest strictly prior P30 window."""
+    return int(np.isfinite(values.iloc[-(params["quantileWindow"] + 1):-1]).sum())
+
+
 def correction_segments(close, threshold=PARAMS["correctionDrop"]):
     """Retrospective percentage zigzag, NEVER used by warning calculation."""
     close = close.dropna()
@@ -301,6 +306,7 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None):
         row.update(avg60=v["avg60"], median756=v["median756"], vol60_weak=v["vol60_weak"] if market == "tw" else None)
         row.update(warning_flags(row, market))
     return {"asOf": str(as_of.date()), "universeCount": spec["listed"], "evaluated": evaluated,
+            "countP30PriorSamples": latest_quantile_sample_count(count, params),
             "listingAsOf": spec["listingAsOf"], "series": series, "latest": series[-1], "indices": index_out,
             "limitations": ["名單是目前上市股票，含存活者偏差；歷史也使用這份現有名單，並非當時上市成分。",
                              "個股歷史依快取實際覆蓋；已產生的突破家數沿用日期累積，三年分位數至少400個值，歷史不足保留缺值，不推定正常。",

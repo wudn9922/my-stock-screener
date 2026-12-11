@@ -9,11 +9,13 @@ const horizon = z.object({
   winRate: z.number().min(0).max(100).nullable(), benchmarkMean: number,
   insufficient: z.boolean(),
 });
+const pendingVerification = z.object({ count, symbols: z.array(z.string()).max(30), reasons: z.record(z.string(), count) });
 const window = z.object({
   samples: count, horizons: z.object({ '1': horizon, '5': horizon, '20': horizon }),
-  mfe: number, mae: number, unavailable: count.optional(),
+  mfe: number, mae: number, unavailable: count.optional(), pendingVerification: pendingVerification.optional(),
 }).refine(w => Object.values(w.horizons).every(h => h.mature + h.pending === w.samples));
 const signal = z.object({
+  pendingVerification: pendingVerification.optional(),
   startDate: day, lastSignalDate: day, capturedSessions: count,
   windows: z.object({ '1': window, '3': window, '6': window }),
 });
