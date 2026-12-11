@@ -1,6 +1,6 @@
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { formatDateTime } from '../format';
-import { periodSourceText, quarterStrip, type FinancialsView } from './financialsView';
+import { epsUnitText, periodSourceText, quarterStrip, type FinancialsView } from './financialsView';
 import { FinancialNote } from './FinancialNote';
 
 /**
@@ -12,6 +12,7 @@ import { FinancialNote } from './FinancialNote';
 export function QuarterStrip({ history, quarterly }: { history: FinancialHistory; quarterly: FinancialsView }) {
   const strip = quarterStrip(quarterly, history.currency);
   const series = history.quarterly;
+  const epsDisclosure = strip.index === null ? null : quarterly.metrics.eps.results[strip.index]?.epsDisclosure;
   const periodEnd = strip.index === null ? null
     : (series.src[strip.index] === 'sec' && series.secEnd?.[strip.index]) || series.end[strip.index];
   const bank = history.quality.issues.includes('financial-sector-format');
@@ -35,10 +36,11 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
         <ul className="fin-quarter-cells">
           {strip.cells.map((cell) => {
             const missing = cell.value === '—';
-            const label = cell.unit && cell.unit !== '%' ? `${cell.label}·${cell.unit}` : cell.label;
+            const unit = cell.id === 'eps' && !missing && strip.index !== null ? epsUnitText(history, 'quarterly', strip.index) : cell.unit;
+            const label = unit && unit !== '%' ? `${cell.label}·${unit}` : cell.label;
             return (
               <li key={cell.id} className="fin-quarter-cell" title={notApplicable(cell) ? '毛利率不適用' : cell.reason ?? undefined}>
-                <span className="fin-quarter-label">{label}</span>
+                <span className="fin-quarter-label" title={label}>{label}</span>
                 <b className={`fin-quarter-value${missing ? ' null' : ''}`}>
                   {cell.value}
                   {!missing && cell.unit === '%' && <small>%</small>}
@@ -60,6 +62,10 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
       {strip.index !== null && (
         <FinancialNote className="fin-quarter-caption" label="當季資料來源"><p>
           期末日 {formatDateTime(periodEnd, false)} · 資料來源：{periodSourceText(series, strip.index)}
+          {epsDisclosure && (
+            <>（稀釋 EPS：{epsDisclosure.source}{epsDisclosure.end
+              && `，公告期末 ${formatDateTime(epsDisclosure.end, false)}`}）</>
+          )}
         </p></FinancialNote>
       )}
     </section>

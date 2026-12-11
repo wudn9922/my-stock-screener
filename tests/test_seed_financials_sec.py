@@ -154,7 +154,7 @@ def build_companyfacts():
             add("LongTermDebtNoncurrent", "USD", dict(base, end=end, val=90 * B))
             add("LongTermDebtCurrent", "USD", dict(base, end=end, val=10 * B))
 
-    for fy, (start, ends) in FYS.items():
+    for fy, (_start, ends) in FYS.items():
         for q in range(min(3, len(ends))):
             filed = (D(ends[q]) + timedelta(days=35)).isoformat()
             accn = f"0000320193-{fy % 100:02d}-0000{q + 1}"
@@ -294,7 +294,7 @@ def world(entries):
         str(index): {"cik_str": cik, "ticker": ticker, "title": ticker + " Synthetic"}
         for index, (ticker, (cik, _)) in enumerate(entries.items())
     }))
-    for ticker, (cik, payload) in entries.items():
+    for _ticker, (cik, payload) in entries.items():
         url = sec.FACTS_URL.format(cik=sec.cik10(cik))
         fake.route(url, (payload, b"{}") if isinstance(payload, int) else ok(payload))
     return fake
@@ -777,7 +777,7 @@ class ExtractionTest(unittest.TestCase):
         annual_rows, quarter_rows = [], []
         for start, end, quarters in years:
             annual_rows.append(k(start, end, sum(quarters), filed=end[:4] + "-12-31", accn=end))
-        for (start, end, quarters), fy in zip(years[1:], (2020, 2021, 2022)):
+        for (start, _end, quarters), fy in zip(years[1:], (2020, 2021, 2022), strict=False):
             previous = start
             for q, quarter_end in enumerate(quarter_ends[fy]):
                 quarter_rows.append(k(previous, quarter_end, quarters[q], form="10-Q", filed=quarter_end, accn=quarter_end))
@@ -792,7 +792,7 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(doc["fyEndMonth"], 12)
         self.assertEqual(doc["annual"]["fy"], [fin.fiscal_year(e) for e in doc["annual"]["end"]])
         self.assertEqual(doc["annual"]["fy"], [2019, 2020, 2021, 2022])
-        labels = list(zip(doc["quarterly"]["end"], doc["quarterly"]["fy"], doc["quarterly"]["fq"]))
+        labels = list(zip(doc["quarterly"]["end"], doc["quarterly"]["fy"], doc["quarterly"]["fq"], strict=False))
         for end, fy, fq in labels:
             self.assertEqual((fy, fq), fin.fiscal_quarter(end, 12), end)
         self.assertEqual(labels, [
@@ -800,7 +800,7 @@ class ExtractionTest(unittest.TestCase):
             ("2021-04-03", 2021, 1), ("2021-07-03", 2021, 2), ("2021-10-02", 2021, 3), ("2022-01-01", 2021, 4),
             ("2022-04-09", 2022, 1), ("2022-07-02", 2022, 2), ("2022-10-01", 2022, 3), ("2022-12-31", 2022, 4),
         ])
-        values = dict(zip(doc["quarterly"]["end"], doc["quarterly"]["values"]["revenue"]))
+        values = dict(zip(doc["quarterly"]["end"], doc["quarterly"]["values"]["revenue"], strict=False))
         self.assertEqual(values["2021-01-02"], 130)                 # 14-week Q4 = 440 - 3 * 110
         self.assertEqual(values["2022-04-09"], 130)                 # 98-day quarter taken as reported
         self.assertEqual(doc["quarterly"]["derived"][3], 1)
@@ -840,7 +840,8 @@ def quarters(year, values, prefix="q", form="10-Q", filed_year=None):
     """3-month rows of Q1..Q3 of `year` (10-Q, filed after each quarter unless filed_year is given)."""
     return [k(f"{year}-{start}", f"{year}-{end}", value, form=form,
               filed=f"{filed_year or year}-{filed}", accn=f"{prefix}{year}{index}")
-            for index, ((start, end, filed), value) in enumerate(zip(Q_SPANS, values)) if value is not None]
+            # A short fixture can omit trailing quarters.
+            for index, ((start, end, filed), value) in enumerate(zip(Q_SPANS, values, strict=False)) if value is not None]
 
 
 def ytd(year, months, value, filed=None, accn=None):
@@ -1174,7 +1175,7 @@ class SecondAuditRegressionTest(unittest.TestCase):
         self.assertEqual([q[end]["revenue"] for end in ends], [400, 300, 300, 300])
         self.assertEqual([q[end]["operatingCashFlow"] for end in ends], [40, 30, 30, 40])
         doc, _ = sec.merge_into_document(None, result, "TEST", NOW)
-        labels = list(zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"]))
+        labels = list(zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"], strict=False))
         self.assertEqual(labels[-4:], [(2024, 1), (2024, 2), (2024, 3), (2024, 4)])      # FY named by its end
 
     def test_yahoo_month_end_labels_of_52_53_week_quarters_are_all_replaced(self):
@@ -1198,7 +1199,7 @@ class SecondAuditRegressionTest(unittest.TestCase):
         # every Yahoo label of the same fiscal quarter goes (the second one, 2023-10-03, too: B3)
         self.assertEqual(ends, sec_ends)
         self.assertEqual(info["counts"]["replacedYahoo"], 1 + 5)
-        labels = list(zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"]))
+        labels = list(zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"], strict=False))
         self.assertEqual(len(labels), len(set(labels)))
         # annual sections keep the 10-day window (a Yahoo year 12 days off is another period)
         self.assertEqual(sec.YAHOO_MATCH_DAYS, 10)
@@ -1338,7 +1339,7 @@ class SecondAuditRegressionTest(unittest.TestCase):
         first = read_bytes(runner.path("CPTX.json"))
         document = json.loads(first)
         self.assertEqual(document["secConcepts"]["arbiter"]["revenue"][0], LEASE)
-        self.assertEqual(dict(zip(document["annual"]["end"], document["annual"]["values"]["revenue"]))["2024-12-31"], 1150)
+        self.assertEqual(dict(zip(document["annual"]["end"], document["annual"]["values"]["revenue"], strict=False))["2024-12-31"], 1150)
         code, text = runner.run(fake, "--tickers", "CPTX", "--no-splits", "--force", now=NOW + timedelta(days=3))
         self.assertEqual(code, 0, text)
         self.assertIn("CPTX unchanged", text)
@@ -1372,7 +1373,7 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(doc["annual"]["src"], ["sec"] * 5)
         self.assertEqual(doc["quarterly"]["src"], ["sec"] * 23)
         self.assertEqual(doc["quarterly"]["fq"][:4], [1, 2, 3, 4])
-        labels = dict(zip(doc["quarterly"]["end"], zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"])))
+        labels = dict(zip(doc["quarterly"]["end"], zip(doc["quarterly"]["fy"], doc["quarterly"]["fq"], strict=False), strict=False))
         self.assertEqual(labels["2022-12-31"], (2023, 1))           # 53-week FY2023
         self.assertEqual(labels["2023-09-30"], (2023, 4))
         sections = fin.read_sections(json.loads(json.dumps(doc)))   # loads through the reader without error
@@ -1402,10 +1403,10 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(doc["quarterly"]["src"], ["sec"] * 23 + ["yahoo"] * 4)
         # newer Yahoo-only periods are preserved
         self.assertEqual(doc["quarterly"]["end"][-4:], ["2025-09-27", "2025-12-27", "2026-03-28", "2026-06-27"])
-        revenue = dict(zip(doc["annual"]["end"], doc["annual"]["values"]["revenue"]))
+        revenue = dict(zip(doc["annual"]["end"], doc["annual"]["values"]["revenue"], strict=False))
         self.assertEqual(revenue["2022-09-24"], annual("rev", 2022))            # SEC value wins
         self.assertEqual(revenue["2025-09-27"], 416 * B)                         # Yahoo-only year kept
-        fcf = dict(zip(doc["annual"]["end"], doc["annual"]["values"]["fcfYahoo"]))
+        fcf = dict(zip(doc["annual"]["end"], doc["annual"]["values"]["fcfYahoo"], strict=False))
         self.assertIsNone(fcf["2024-09-28"])                                    # no Yahoo values copied into SEC periods
         self.assertEqual(fcf["2025-09-27"], 108160000000)
         self.assertEqual(doc["_fixture"], self.yahoo["_fixture"])               # unknown top-level keys survive
@@ -2310,7 +2311,10 @@ def facts_of(points, name="Synthetic Seven"):
     return {"cik": 7, "entityName": name, "facts": {"us-gaap": gaap}}
 
 
-def plain_company(years=range(2015, 2025), shares=500 * M, income=250 * M):
+PLAIN_COMPANY_YEARS = range(2015, 2025)
+
+
+def plain_company(years=PLAIN_COMPANY_YEARS, shares=500 * M, income=250 * M):
     """SYNTHETIC calendar-year filer: 10-Q Q1-Q3 and 10-K years of revenue, net income, EPS, share count."""
     eps_q, eps_y = round(income / shares, 2), round(4 * income / shares, 2)
     rows = {"Revenues": [], "NetIncomeLoss": [], "EarningsPerShareDiluted": [], SHARES_CONCEPT: []}
@@ -2608,7 +2612,7 @@ def yahoo_payload(document):
         section = document[frequency]
         for name, yahoo_type in (("revenue", "TotalRevenue"), ("netIncome", "NetIncome")):
             points = [{"asOfDate": end, "periodType": kind, "currencyCode": "USD", "reportedValue": {"raw": value}}
-                      for end, value in zip(section["end"], section["values"][name]) if value is not None]
+                      for end, value in zip(section["end"], section["values"][name], strict=False) if value is not None]
             series.append({"meta": {"type": [prefix + yahoo_type]}, prefix + yahoo_type: points})
     return {"timeseries": {"result": series}}
 
@@ -2616,10 +2620,11 @@ def yahoo_payload(document):
 def labels_unique(test, document):
     for frequency in ("annual", "quarterly"):
         section = document[frequency]
-        labels = list(zip(section["fy"], section.get("fq", [0] * len(section["fy"]))))
+        labels = list(zip(section["fy"], section.get("fq", [0] * len(section["fy"])), strict=False))
         test.assertEqual(len(labels), len(set(labels)), (frequency, labels))
         gap = 340 if frequency == "annual" else 80
-        for a_, b_ in zip(section["end"], section["end"][1:]):
+        # Compare adjacent end dates for the minimum spacing check.
+        for a_, b_ in zip(section["end"], section["end"][1:], strict=False):
             test.assertGreaterEqual(fin.days_between(a_, b_), gap, (frequency, a_, b_))
 
 
@@ -3117,7 +3122,8 @@ class DueRunTest(unittest.TestCase):
 
 def section_column(section, field):
     """{end: value} of one column of a stored section (a dict with end and values)."""
-    return dict(zip(section["end"], section["values"].get(field) or [None] * len(section["end"])))
+    # The legacy fixture helper accepts shorter value columns.
+    return dict(zip(section["end"], section["values"].get(field) or [None] * len(section["end"]), strict=False))
 
 
 class AdrBasisSeedTest(unittest.TestCase):

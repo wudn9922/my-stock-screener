@@ -1,0 +1,116 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { IChartApi, ISeriesApi } from 'lightweight-charts';
+import { reserveForeignFlowSpace, retainForeignTimeWindow } from '../src/ui/mobileForeignFlow';
+
+afterEach(() => vi.unstubAllGlobals());
+
+function setup(otherWeights: number[] = [1]) {
+  let resize = () => {};
+  const disconnect = vi.fn();
+  const observe = vi.fn();
+  const pricePane = {};
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(update: () => void) { resize = update; }
+    observe = observe;
+    disconnect = disconnect;
+  });
+  let paneSpace = 0, baseline = 420, focus = false;
+  const viewport = { style: {
+    setProperty(name: string, value: string) {
+      expect(name).toBe('--foreign-pane-space');
+      paneSpace = Number.parseFloat(value);
+    },
+    removeProperty() { paneSpace = 0; },
+  } };
+  const host = {
+    get clientHeight() { return baseline + paneSpace; },
+    closest: (selector: string) => selector === '.chart-page-layout' ? viewport : focus ? {} : null,
+  };
+  const pane = (weight: number, index: number) => ({
+    getStretchFactor: () => weight, paneIndex: () => index, getHTMLElement: () => index === 0 ? pricePane : null,
+  });
+  let panes = [...otherWeights, 0.27].map(pane);
+  const chart = { chartElement: () => ({ closest: () => host }), panes: () => panes,
+    timeScale: () => ({ height: () => 20 }) } as unknown as IChartApi;
+  const series = { getPane: () => panes.at(-1) } as unknown as ISeriesApi<'Histogram'>;
+  const cleanup = reserveForeignFlowSpace(chart, series);
+  return { resize: () => resize(), setBase: (n: number) => { baseline = n; }, setFocus: (v: boolean) => { focus = v; },
+    size: () => paneSpace, cleanup, disconnect, host, observe, pricePane,
+    setExtraPane: (on: boolean) => { panes = [1, ...(on ? [0.3] : []), 0.27].map(pane); } };
+}
+
+it('adds only the new pane and its separator, without compounding on resize; cleanup restores the initial height', () => {
+  const view = setup();
+  expect(view.size()).toBe(109); // (420 - 20 axis) × 0.27 + 1 separator
+  view.resize();
+  expect(view.size()).toBe(109);
+  view.setBase(520); view.resize();
+  expect(view.size()).toBe(136);
+  view.cleanup?.();
+  expect(view.size()).toBe(0);
+  expect(view.disconnect).toHaveBeenCalledOnce();
+});
+
+it('preserves the existing distribution with another pane and does not extend a fixed full-screen viewport', () => {
+  const view = setup([1, 0.5]);
+  // Previous separator and time axis are not part of the drawable area.
+  expect(view.size()).toBe(73); // round((420 - 20 - 1) × 0.27 / 1.5) + 1
+  view.setFocus(true); view.resize();
+  expect(view.size()).toBe(0);
+  view.setFocus(false); view.resize(); view.resize();
+  expect(view.size()).toBe(73);
+});
+
+it('remeasures when a native indicator pane changes the price pane without resizing the host', () => {
+  const view = setup();
+  expect(view.observe.mock.calls).toEqual([[view.host], [view.pricePane]]);
+  expect(view.size()).toBe(109);
+  view.setExtraPane(true);
+  view.resize(); // Only the observed price pane changed; the host did not.
+  expect(view.size()).toBe(84);
+  view.setExtraPane(false);
+  view.resize();
+  expect(view.size()).toBe(109);
+  view.cleanup?.();
+  expect(view.disconnect).toHaveBeenCalledOnce();
+});
+
+it('holds only width-to-spacing protection through the deferred native redraw and does not replay an older zoom', () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.push(cb); });
+  let locked = false;
+  const apply = vi.fn(({ lockVisibleTimeRangeOnResize }: { lockVisibleTimeRangeOnResize: boolean }) => {
+    locked = lockVisibleTimeRangeOnResize;
+  });
+  const scale = { options: () => ({ lockVisibleTimeRangeOnResize: locked }), applyOptions: apply,
+    setVisibleLogicalRange: vi.fn() };
+  const chart = { timeScale: () => scale, chartElement: () => ({ isConnected: true }) } as unknown as IChartApi;
+  const first = retainForeignTimeWindow(chart);
+  first();
+  const next = retainForeignTimeWindow(chart);
+  while (frames.length) frames.shift()!(100);
+  expect(locked).toBe(true);
+  next();
+  frames.shift()!(110);
+  expect(locked).toBe(true);
+  frames.shift()!(120);
+  expect(locked).toBe(false);
+  expect(apply.mock.calls).toEqual([[{ lockVisibleTimeRangeOnResize: true }], [{ lockVisibleTimeRangeOnResize: false }]]);
+  expect(scale.setVisibleLogicalRange).not.toHaveBeenCalled();
+});
+
+it('does not undo a preexisting range lock or touch a detached chart after it is disposed', () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.push(cb); });
+  for (const preexisting of [true, false]) {
+    const element = { isConnected: true };
+    const apply = vi.fn();
+    const chart = { chartElement: () => element, timeScale: () => ({
+      options: () => ({ lockVisibleTimeRangeOnResize: preexisting }), applyOptions: apply,
+    }) } as unknown as IChartApi;
+    retainForeignTimeWindow(chart)();
+    element.isConnected = false;
+    while (frames.length) frames.shift()!(100);
+    expect(apply).toHaveBeenCalledTimes(preexisting ? 0 : 1);
+  }
+});

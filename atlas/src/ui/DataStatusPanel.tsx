@@ -3,6 +3,7 @@ import {
   DATA_STATUS_LABELS,
   HOLD_REASON_LABELS,
   WORKFLOW_CADENCE_LABELS,
+  WORKFLOW_DELIVERY_LABELS,
   formatWorkflowInterval,
   fetchDataStatus,
   groupDataStatus,
@@ -69,6 +70,26 @@ function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
   );
 }
 
+const digestOutcomeLabels = {
+  updated: "已更新",
+  unchanged: "驗證通過，內容未變",
+  kept: "本次更新失敗，保留上次有效資料",
+  refused: "本次拒絕發布，未確認有可用的舊資料",
+} as const;
+
+function DigestOutcome({ outcome }: { outcome: NonNullable<DataStatus["artifactOutcomes"]>["stockDigest"] }) {
+  return (
+    <section className="console-card" aria-label="個股摘要產出結果">
+      <h3>個股摘要產出結果</h3>
+      {!outcome ? <p>無法確認本次產出結果。</p> : <>
+        <p><b>{digestOutcomeLabels[outcome.status]}</b> · 本次檢查 {taipei(outcome.checkedAt)}（台灣時間）</p>
+        {outcome.artifactGeneratedAt && <p>可用資料產出於 {taipei(outcome.artifactGeneratedAt)}（台灣時間）</p>}
+        {outcome.reason && <p>原因：{outcome.reason === "invalid-input" ? "資料或上游輸入未通過檢查" : "寫入失敗"}</p>}
+      </>}
+    </section>
+  );
+}
+
 export function DataStatusPanel() {
   const [state, setState] = useState<DataStatusResult>();
   const [attempt, setAttempt] = useState(0);
@@ -93,13 +114,14 @@ export function DataStatusPanel() {
   const { data } = state;
   const counts = statusSummary(data.sources);
   const allOk = counts.ok === data.sources.length;
+  const digestWarning = data.artifactOutcomes && !["updated", "unchanged"].includes(data.artifactOutcomes.stockDigest?.status ?? "");
   const archiveWarning = Object.values(data.archiveHealth?.metrics ?? {}).some(metric => metric.state === "warning");
   return (
     <section className="data-status-panel" aria-label="資料狀態">
       <div className="console-card data-status-summary" role="status">
         <h2>
           {allOk
-            ? (archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
+            ? (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
               ? "新鮮度全部正常" : "全部正常")
             : `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </h2>
@@ -117,6 +139,7 @@ export function DataStatusPanel() {
       </div>
       {data.archiveHealth && <ArchiveHealthSection snapshot={data.archiveHealth} />}
       <HeldInputs holds={data.heldInputs} />
+      {data.artifactOutcomes && <DigestOutcome outcome={data.artifactOutcomes.stockDigest} />}
       {groupDataStatus(data.sources)
         .filter((group) => group.sources.length)
         .map((group) => (
@@ -183,11 +206,27 @@ export function DataStatusPanel() {
                 </small>
                 {run.cadence && (
                   <small title={`UTC cron: ${run.cadence.cron.join("；")}`}>
-                    <span className={`data-status-badge is-${run.cadence.status === "unknown" ? "missing" : run.cadence.status}`}>
+                    <span className={`data-status-badge is-${run.cadence.status}`}>
                       {WORKFLOW_CADENCE_LABELS[run.cadence.status]}
                     </span>{" "}
                     預期間隔 {run.cadence.expectedIntervalMinutes === null ? "無法判定" : formatWorkflowInterval(run.cadence.expectedIntervalMinutes)}
                     {" · "}最近成功 {taipei(run.cadence.lastSuccessAt)}
+                  </small>
+                )}
+                {run.delivery && (
+                  <small className="data-status-delivery">
+                    <span className={`data-status-badge is-${run.delivery.status}`}>
+                      {WORKFLOW_DELIVERY_LABELS[run.delivery.status]}
+                    </span>
+                    {run.delivery.status !== "not_expected" ? <>
+                      {" "}最近外部觸發 {taipei(run.delivery.lastDispatchAt)}
+                      {" · "}最近收據時段 {taipei(run.delivery.lastReceiptSlot)}
+                      {run.delivery.status === "missing" && run.delivery.missingSlots.length > 0 &&
+                        ` · 未抵達時段 ${run.delivery.missingSlots.map(taipei).join("、")}`}
+                    </> : <>
+                      {run.delivery.lastDispatchAt && ` 最近外部觸發 ${taipei(run.delivery.lastDispatchAt)}`}
+                      {run.delivery.lastReceiptSlot && ` 最近收據時段 ${taipei(run.delivery.lastReceiptSlot)}`}
+                    </>}
                   </small>
                 )}
                 {run.reason && <p>{run.reason}</p>}
@@ -197,7 +236,7 @@ export function DataStatusPanel() {
         )}
       </section>
       <HelpDisclosure label="狀態判定說明">
-        日更來源依交易所日曆、收盤後發布寬限及各來源正常延遲判定，週末與休市不計落後。TDCC 以每週最後營業日及已過擷取寬限的週觀測日判定，日曆天數僅供參考；籌碼整包快照時間不代表各來源更新時間。季度財報顯示擷取日期，不代表財報季度。排程以 GitHub 設定的相鄰執行間隔為準：距上次成功超過 1.5 倍為延遲，超過 3 倍為缺少。這是檢查時間當下的快照；重新載入不會觸發資料收集。
+        日更來源依交易所日曆、收盤後發布寬限及各來源正常延遲判定，週末與休市不計落後。TDCC 以每週最後營業日及已過擷取寬限的週觀測日判定，日曆天數僅供參考；籌碼整包快照時間不代表各來源更新時間。季度財報顯示擷取日期，不代表財報季度。排程以 GitHub 設定的相鄰執行間隔為準：距上次成功超過 1.5 倍為延遲，超過 3 倍為缺少。已設定外部觸發的時段超過 90 分鐘，仍沒有明確加入的外部觸發，也沒有該時段的 GitHub 排程收據，才列為外部觸發未抵達。該時段排程仍在等候或執行，或 Actions 查不到時，顯示無法判定。這是檢查時間當下的快照；重新載入不會觸發資料收集。
       </HelpDisclosure>
     </section>
   );

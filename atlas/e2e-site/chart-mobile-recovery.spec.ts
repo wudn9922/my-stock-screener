@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { searchSymbol } from '../e2e/site-helpers';
+import { openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 import { mockSite } from './mocks';
 
@@ -240,4 +240,59 @@ test('340px quarterly statements and cash flow explain horizontal scrolling and 
   await page.getByRole('group', { name: '期間', exact: true }).getByRole('button', { name: '年度', exact: true }).click();
   await expect(hint).toContainText('左右滑動查看其他年度');
   await expect(table.locator('thead th').nth(1)).not.toContainText('Q');
+});
+
+test('chart drawing space has no candle prices or indicator values; leaving restores the latest bar', async ({ page }) => {
+  await signedOutChart(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const legend = page.getByRole('group', { name: '2330.TW 圖例', exact: true });
+  const prices = legend.getByTestId('ohlc-header');
+  const ma = legend.locator('[data-default-indicator-id] [data-indicator-value]');
+  const volume = legend.locator('[data-legacy-volume] [data-volume-value]');
+  await expect(prices).toContainText('O ');
+  await expect(ma).toHaveText(/\d/);
+  await expect(volume).toHaveText(/\d/);
+  const latest = await Promise.all([prices, ma, volume].map(item => item.textContent()));
+  const plot = page.getByTestId('chart').locator('tr').first().locator('td').nth(1);
+  await plot.scrollIntoViewIfNeeded();
+  const box = (await plot.boundingBox())!;
+  // The plot, excluding its price scale, ends in the workspace's future drawing area.
+  const y = box.y + box.height * 0.7;
+  await page.mouse.move(box.x + box.width * 0.45, y);
+  await expect(prices).not.toHaveText(latest[0]!);
+  await expect(prices).toContainText('O ');
+  await expect(ma).toHaveText(/\d/);
+  await expect(volume).toHaveText(/\d/);
+  await page.mouse.move(box.x + box.width - 4, y);
+  await expect(prices).toHaveText('此處無 K 棒');
+  await expect(ma).toHaveText('N/A');
+  await expect(volume).toHaveText('N/A');
+  await expect(volume).not.toHaveAttribute('title', /./);
+  await page.mouse.move(0, 0);
+  await expect(prices).toHaveText(latest[0]!);
+  await expect(ma).toHaveText(latest[1]!);
+  await expect(volume).toHaveText(latest[2]!);
+});
+
+test('source details do not reuse the previous chart while the new instrument is loading', async ({ page }) => {
+  await signedOutChart(page, ['AAPL', 'NVDA']);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+  const index = '**/index/us/NVDA.json';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(index, async route => { await gate; await route.fallback(); });
+  try {
+    const requested = page.waitForRequest(index);
+    await searchSymbol(page, 'NVDA');
+    await requested;
+    await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+    await openStockMenu(page);
+    await page.getByTestId('source-info-toggle').click();
+    await expect(page.getByText('載入此圖表的行情資料…')).toBeVisible();
+    await expect(page.getByTestId('source-label')).toHaveCount(0);
+    await expect(page.locator('.source-details [title*="GitHub 永久封存"]')).toHaveCount(0);
+  } finally { release(); }
+  await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
+  await expect(page.getByText('載入此圖表的行情資料…')).toHaveCount(0);
 });

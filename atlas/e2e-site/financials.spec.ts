@@ -80,6 +80,67 @@ async function mockFinancials(
   });
 }
 
+test('company overview shows sourced business, exact Taiwan industry, and no guessed text', async ({ page }) => {
+  await mockFinancials(page);
+  let catalogReads = 0;
+  let catalogUnavailable = false;
+  await page.route('**/atlas/company-overview/us.json', route => {
+    catalogReads++;
+    return catalogUnavailable ? route.fulfill({ status: 503 }) : route.fallback();
+  });
+  await page.route('**/my-stock-screener/report/universe.json', (route) => route.fulfill({
+    json: {
+      fields: ['symbol', 'name', 'close', 'sector', 'industry'],
+      markets: {
+        TW: { rows: [['6488.TWO', '環球晶', 325, null, '半導體業']] },
+        US: { rows: [
+          ['NVO', 'Novo Nordisk', 55, 'Health Care', 'Drug Manufacturers - General'],
+          ['NFLX', 'Netflix', 59, 'Consumer Discretionary', 'Consumer Electronics/Video Chains'],
+        ] },
+      },
+    },
+  }));
+  const overview = page.getByRole('region', { name: '公司概況' });
+  await page.goto('./?page=chart&symbol=6488.TWO&tf=1D');
+  await expect(page.getByTestId('active-symbol')).toHaveText('6488.TWO');
+  expect(catalogReads).toBe(0);
+  await page.getByRole('navigation', { name: '個股頁面' }).getByRole('button', { name: '財務', exact: true }).click();
+  await expect(page).toHaveURL(/page=financials&symbol=6488\.TWO/);
+  await expect(overview).toContainText('產業：半導體業（櫃買中心）');
+  await expect(overview).toContainText('矽晶圓');
+  await expect(overview.getByRole('link', { name: '環球晶圓公司簡介' })).toHaveAttribute('href', 'https://www.sas-globalwafers.com/profile-tw/');
+
+  expect(catalogReads).toBe(1);
+  const stockNavigation = page.getByRole('navigation', { name: '個股頁面' });
+  await stockNavigation.getByRole('button', { name: 'K線', exact: true }).click();
+  await stockNavigation.getByRole('button', { name: '財務', exact: true }).click();
+  await expect(overview).toContainText('矽晶圓');
+  expect(catalogReads).toBe(1);
+
+  // Nasdaq's published industry is not a substitute for the company's actual business.
+  await page.goto('./?page=financials&symbol=NFLX');
+  await expect(overview).toContainText('產業：電子影音零售（Nasdaq）');
+  await expect(overview).toContainText('主要業務：影音串流與娛樂');
+  await expect(overview.getByRole('link', { name: '年報（Form 10-K，2026-01-23）' })).toHaveAttribute('href', 'https://www.sec.gov/Archives/edgar/data/1065280/000106528026000034/nflx-20251231.htm');
+
+  await page.goto('./?page=financials&symbol=NVO');
+  await expect(overview).toContainText('產業：製藥（Nasdaq）');
+  await expect(overview).toContainText('目前沒有已核對來源的公司簡介。');
+  await expect(overview).not.toContainText('矽晶圓');
+  await expect(overview.getByRole('link')).toHaveCount(0);
+  await expect.poll(() => noHorizontalScroll(page)).toBeLessThanOrEqual(1);
+
+  catalogUnavailable = true;
+  await page.goto('./?page=financials&symbol=NFLX');
+  await expect(overview).toContainText('產業：電子影音零售（Nasdaq）');
+  await expect(overview).toContainText('目前沒有已核對來源的公司簡介。');
+  await expect(overview.getByRole('link')).toHaveCount(0);
+
+  await page.goto('./?page=financials&symbol=%5ETWII');
+  await expect(page.getByText('沒有個股財報', { exact: true })).toBeVisible();
+  await expect(overview).toHaveCount(0);
+});
+
 const noHorizontalScroll = (page: Page) =>
   page.evaluate(() => {
     const main = document.getElementById('main')!;
@@ -393,7 +454,11 @@ test('bank, loss-maker, Taiwan and short-history files', async ({ page }) => {
   await page.goto('./?page=financials&symbol=NVO&p=a');
   await expect(page.locator('.fin-quality')).toHaveText('資料有限');
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
-  await expect(page.locator('.fin-card[data-group="growth"] .fin-card-note')).toContainText('非每 ADR');
+  // The short-history Yahoo fixture carries no verified share denominator.
+  const foreignGrowth = page.locator('.fin-card[data-group="growth"]');
+  await foreignGrowth.getByRole('button', { name: 'EPS', exact: true }).click();
+  await expect(foreignGrowth.locator('.fin-chart-title')).toHaveText('EPS（DKK）');
+  await expect(foreignGrowth).not.toContainText('非每 ADR');
 });
 
 test('missing, garbled and index symbols', async ({ page }) => {
@@ -871,6 +936,29 @@ test('foreign file with EPS on the ADR basis: the basis note replaces the per-or
   expect(errors).toEqual([]);
 });
 
+test('same FY2026 Q3 EPS keeps its own denominator on both the quarter strip and growth card', async ({ page }) => {
+  const tw = JSON.parse(fixtures['2330.TW']!);
+  tw.quarterly = { end: ['2026-09-30'], fy: [2026], fq: [3], src: ['mops'],
+    values: { epsDiluted: [29.40], revenue: [990000000000], netIncome: [150000000000] } };
+  const adr = { ...tw, market: 'US', symbol: 'TSM', foreignReporter: true, adrRatio: { epsFactor: 5, basis: 'ADR' },
+    quarterly: { ...tw.quarterly, src: ['sec'], values: { ...tw.quarterly.values, epsDiluted: [147] } } };
+  await mockFinancials(page, {}, { TSM: JSON.stringify(adr), '2330.TW': JSON.stringify(tw) });
+  for (const [symbol, value, unit] of [['TSM', '147', '元／ADR'], ['2330.TW', '29.4', '元／普通股']]) {
+    await page.goto(`./?page=financials&symbol=${symbol}&p=q`);
+    const strip = page.getByRole('region', { name: '當季財報' });
+    await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2026 Q3');
+    const cell = strip.locator('.fin-quarter-cell').first();
+    await expect(cell.locator('.fin-quarter-label')).toHaveText(`EPS·${unit}`);
+    await expect(cell.locator('.fin-quarter-value')).toHaveText(value!);
+    const growth = page.locator('[data-group="growth"]');
+    await growth.getByRole('button', { name: 'EPS', exact: true }).click();
+    await expect(growth.locator('.fin-headline .fin-big')).toHaveText(value!);
+    await expect(growth.locator('.fin-headline .fin-big-unit')).toHaveText(unit!);
+    await expect(growth.locator('.fin-headline .fin-period')).toHaveText('FY2026 Q3');
+    expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  }
+});
+
 test('layout: annual growth (EPS first) and profitability (ratios first), then folded sections', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
@@ -967,6 +1055,47 @@ test('Taiwan QuarterStrip on a 390px phone has one compact row without overflow'
   expect(overflowing).toBe(0);
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   await strip.screenshot({ path: info.outputPath('financials-strip-390.png') });
+});
+
+test('quarterly chart attributes only the selected disclosed EPS to its 8-K filing', async ({ page }) => {
+  const q4 = {
+    epsDiluted: 'C',
+    epsDilutedSource: 'SEC 8-K EX-99.1',
+    epsDilutedEnd: '2026-09-26',
+    epsDilutedFiled: '2026-11-02',
+  };
+  await mockFinancials(page, {}, { AAPL: JSON.stringify({
+    version: 1, symbol: 'AAPL', market: 'US', currency: 'USD', fyEndMonth: 9,
+    quarterly: {
+      end: ['2026-06-30', '2026-09-30', '2026-12-31'],
+      fy: [2026, 2026, 2027], fq: [3, 4, 1], src: ['yahoo', 'yahoo', 'yahoo'],
+      epsQuality: [q4, q4, null],
+      values: { epsDiluted: [null, 2.10, 2.31], epsBasic: [1.65, null, null], revenue: [100e9, 114.477e9, 124e9] },
+    },
+    split: { adjusted: true, events: [] },
+  }) });
+  await page.goto('./?page=financials&symbol=AAPL&p=q');
+  const growth = page.locator('.fin-card[data-group="growth"]');
+  const detail = growth.locator('.fin-detail');
+  const source = detail.locator('.fin-source');
+  const head = detail.locator('.fin-detail-head');
+  const q4Bar = growth.locator('.fin-bar[aria-label^="FY2026 Q4 "]');
+  await expect(source).toHaveText('Yahoo');
+  await q4Bar.click();
+  await expect(source).toHaveText('SEC 8-K EX-99.1');
+  await expect(head).toContainText('公告期末 2026/09/26');
+  await expect(head).not.toContainText('2026/09/30');
+  await expect(detail).toContainText('2.10 美元');
+  await growth.getByRole('button', { name: '營收', exact: true }).click();
+  await q4Bar.click();
+  await expect(source).toHaveText('Yahoo');
+  await expect(head).toContainText('期末 2026/09/30');
+  await expect(head).not.toContainText('2026/09/26');
+  await growth.getByRole('button', { name: 'EPS', exact: true }).click();
+  await growth.locator('.fin-bar[aria-label^="FY2026 Q3 "]').click();
+  await expect(detail).toContainText('1.65 美元');
+  await expect(source).toHaveText('Yahoo');
+  await expect(head).not.toContainText('2026/09/26');
 });
 
 test('annual provenance identifies Yahoo fields inside official rows', async ({ page }) => {

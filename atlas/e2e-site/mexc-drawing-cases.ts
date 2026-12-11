@@ -7,7 +7,7 @@ import { mockSite } from './mocks';
 
 const path = (market = 'spot', base = 'BTC') =>
   `./?page=mexc&market=${market}&pair=${encodeURIComponent(base + (market === 'spot' ? '/' : '_') + 'USDT')}`;
-const tools = (page: Page) => page.getByRole('combobox', { name: '繪圖工具' });
+const tools = (page: Page) => page.getByRole('button', { name: '繪圖工具', exact: true });
 const chart = (page: Page) => page.locator('.mexc-market-chart .drawable-candles');
 
 async function mockMarket(page: Page, mode: TestStorageMode, user = DEVICE_USER_ID) {
@@ -70,22 +70,25 @@ async function point(page: Page, x: number, y: number) {
 }
 
 async function place(page: Page, type: 'horizontal' | 'trend' | 'rectangle') {
-  await tools(page).selectOption(type);
+  await tools(page).click();
+  await page.getByRole('dialog', { name: '繪圖工具' }).getByRole('button', { name: ({ horizontal: '水平線', trend: '趨勢線', rectangle: '矩形' })[type], exact: true }).click();
   const anchors = type === 'horizontal' ? [[.40, .40]] : [[.25, .35], [.55, .6]];
   for (const [x, y] of anchors) {
     const p = await point(page, x!, y!);
     if (await page.evaluate(() => navigator.maxTouchPoints > 0)) await page.touchscreen.tap(p.x, p.y);
     else await page.mouse.click(p.x, p.y);
   }
-  await expect(tools(page)).toHaveValue('select');
+  await expect(tools(page)).toHaveAttribute('data-active-tool', 'select');
 }
 
 test('[mexc-chart] crypto drawings use ordinary chart gestures, persist only in their market, pair and account', async ({ page, context }) => {
   await mockMarket(page, 'device');
   await page.goto(path());
   const spot = await ready(page);
+  await tools(page).click();
   const magnet = chart(page).getByRole('button', { name: '磁吸' });
   if ((await magnet.getAttribute('aria-pressed')) === 'true') await magnet.click();
+  else await page.getByRole('button', { name: '關閉繪圖工具' }).click();
   await place(page, 'horizontal');
   await expect.poll(async () => (await records(page, spot)).map(d => d.type)).toEqual(['horizontal']);
   const first = (await records(page, spot))[0]!;
@@ -103,6 +106,7 @@ test('[mexc-chart] crypto drawings use ordinary chart gestures, persist only in 
   await chart(page).getByRole('button', { name: '解鎖', exact: true }).click();
   await chart(page).getByRole('button', { name: '刪除畫線' }).click();
   await expect.poll(async () => (await records(page, spot)).length).toBe(2);
+  await tools(page).click();
   await chart(page).getByRole('button', { name: '復原畫線' }).click();
   await expect.poll(async () => (await records(page, spot)).length).toBe(3);
   await page.reload();
@@ -139,7 +143,9 @@ test('[mexc-chart] no-grant drawings stay temporary; cloud saves use an isolated
   await expect(chart(page)).toContainText('僅本次瀏覽暫存');
   await page.reload();
   await ready(page);
+  await tools(page).click();
   await expect(chart(page).getByRole('button', { name: '復原畫線' })).toBeDisabled();
+  await page.getByRole('button', { name: '關閉繪圖工具' }).click();
   expect(await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name)))
     .not.toContain(accountDatabase(DEVICE_USER_ID, 'none'));
 
@@ -166,4 +172,37 @@ test('[mexc-chart] signed-out visitors cannot load or draw MEXC candles', async 
   await expect(page.locator('.mexc-market-chart')).toContainText(/登入(?: LINE )?後可查看/);
   await expect(tools(page)).toHaveCount(0);
   expect(requests).toEqual([]);
+});
+
+test('[mexc-chart] chart workspace fits the viewport and keeps the UTC pair and drawings when focusing the chart', async ({ page }, info) => {
+  await mockMarket(page, 'device');
+  await page.goto(path('futures'));
+  const symbol = await ready(page), workspace = chart(page), toolbar = workspace.locator('.chart-toolbar');
+  const plot = workspace.getByRole('img', { name: 'BTC_USDT MEXC 合約日 K 線圖' });
+  await expect(workspace).toHaveAttribute('data-session-calendar', 'continuous-utc');
+  await expect(workspace.getByRole('heading', { name: 'BTC_USDT' })).toBeVisible();
+  await expect(workspace.locator('.ws-header')).toContainText('MEXC 合約公開 API · 日 K（UTC）');
+  await expect(toolbar.getByText('1D', { exact: true })).toBeVisible();
+  await expect(workspace.getByRole('button', { name: /本益比|盤前盤後/ })).toHaveCount(0);
+  await settleLayout(page);
+  const box = (await plot.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(box.height).toBeGreaterThan(viewport.height * .4);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1);
+  const toolRect = (await tools(page).boundingBox())!;
+  expect(toolRect.y + toolRect.height).toBeLessThanOrEqual(viewport.height + 1);
+  if (info.project.name === 'iphone-webkit' && viewport.width === 390)
+    await page.screenshot({ scale: 'css', path: info.outputPath('mexc-chart-workspace-390.png') });
+  await toolbar.getByRole('button', { name: '全螢幕圖表' }).click();
+  await expect(workspace).toHaveClass(/chart-focus/);
+  await expect(plot).toBeVisible();
+  expect((await plot.boundingBox())!.height).toBeGreaterThan(box.height);
+  await tools(page).click();
+  await expect(page.getByRole('dialog', { name: '繪圖工具' })).toBeVisible();
+  await page.getByRole('button', { name: '關閉繪圖工具' }).click();
+  await workspace.getByRole('button', { name: '離開全螢幕' }).click();
+  await expect(workspace).not.toHaveClass(/chart-focus/);
+  await expect(workspace).toHaveAttribute('data-drawing-symbol', symbol);
+  await expect(page).toHaveURL(/page=mexc&market=futures&pair=BTC_USDT/);
 });
