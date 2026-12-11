@@ -157,17 +157,68 @@ test('closed large scan keeps static rows and resumes at open; regular no-book i
       Object.fromEntries(symbols.map(s => [s, book(null, null, null, 'no_book')]))) });
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
-  await expect(page.getByText(/其他權證尚未查價/)).toBeVisible();
+  await expect(page.getByText(/本頁已查詢 20／20 檔 · 20 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/末批非交易時段／收盤快照/)).toBeVisible();
   await page.clock.fastForward(65_000);
   expect(requests).toHaveLength(1);
-  await expect(page.getByText('符合 220 檔。目前依權證代號排序。')).toBeVisible();
+  await expect(page.getByText(/符合 220 檔。清單依代號分頁/)).toBeVisible();
   await page.getByRole('button', { name: '下一頁' }).click();
   await expect(list(page).first()).toHaveAttribute('aria-label', '066020.TW');
+  await expect.poll(() => requests.length).toBe(2);
+  await expect(page.getByText(/末批非交易時段／收盤快照/)).toBeVisible();
   await page.clock.fastForward(61_000);
-  await expect(page.getByText('分批載入中，排序尚未完成')).toBeVisible();
-  await page.clock.fastForward(4100);
-  await expect(page.getByText(/已查詢 40／220 檔/)).toBeVisible();
-  expect(requests).toHaveLength(3);
+  await expect(page.getByText(/末批交易時段/)).toBeVisible();
+  expect(requests).toEqual([rows.slice(0, 20).map(w => w.symbol), ...Array.from({ length: 2 }, () => rows.slice(20, 40).map(w => w.symbol))]);
+});
+
+test('large scopes rank only stable code pages, preserve fresh prices while refreshing and narrow without scanning the universe', async ({ page }) => {
+  await site(page, REGULAR);
+  const rows = Array.from({ length: 1_365 }, (_, i) => warrant(String(66000 + i).padStart(6, '0'), i < 1_362 ? 'call' : 'put'));
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', [...rows].reverse()) }));
+  const requests: string[][] = [];
+  const refreshing = deferred();
+  await page.route('**/functions/v1/market-chart**', async route => {
+    const symbols = new URL(route.request().url()).searchParams.get('warrantQuotes')?.split(',');
+    if (!symbols) return route.fallback();
+    requests.push(symbols);
+    if (requests.length === 2) await refreshing.promise;
+    const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
+    return route.fulfill({ json: reply(now, 'regular', Object.fromEntries(symbols.map((symbol, i) => [
+      symbol, i === 0 ? book(1, 2, now - 61) : i === 1 ? book(null, null, null, 'no_book') : book(1, 2 - i * 0.01, requests.length === 1 ? now - 27 : now),
+    ]))) });
+  });
+  const coverage = page.locator('.warrant-coverage');
+  const codes = (start: number, end: number) => rows.slice(start, end).map(w => w.symbol);
+  const visible = () => list(page).evaluateAll(items => items.map(el => el.getAttribute('aria-label')).sort());
+  try {
+    await page.goto('./?page=warrants&symbol=2330.TW');
+    await expect(page.getByText(/只比較本頁價差，不是全部權證排名/)).toBeVisible();
+    await expect(coverage).toContainText('本頁已查詢 20／20 檔 · 20 檔有來源結果 · 18 檔可比較');
+    await expect(coverage).toContainText('18 檔有有效掛價');
+    await expect(coverage).toContainText('取得時間（台北）');
+    await expect(row(page, rows[0]!.symbol)).toContainText('過期報價');
+    await expect(row(page, rows[1]!.symbol)).toContainText('無掛單');
+    await expect(list(page).first()).toHaveAttribute('aria-label', rows[19]!.symbol);
+    expect(await visible()).toEqual(codes(0, 20));
+    await page.clock.fastForward(30_100);
+    await expect.poll(() => requests.length).toBe(2);
+    await expect(row(page, rows[19]!.symbol)).toContainText('有掛單');
+    await page.clock.fastForward(7_000);
+    await expect(coverage).toContainText('0 檔可比較');
+    await expect(row(page, rows[19]!.symbol)).toContainText('過期報價');
+    expect(requests).toEqual([codes(0, 20), codes(0, 20)]);
+    refreshing.resolve();
+    await expect(coverage).toContainText('18 檔可比較');
+    await page.getByRole('button', { name: '下一頁' }).click();
+    await expect(coverage).toContainText('本頁已查詢 20／20 檔');
+    expect(await visible()).toEqual(codes(20, 40));
+    await page.getByLabel('認購／認售').selectOption('put');
+    await page.clock.fastForward(4_100);
+    await expect(coverage).toContainText('已查詢 3／3 檔');
+    expect(await visible()).toEqual(codes(1_362, 1_365));
+    // Small groups keep the official file's existing request order.
+    expect(requests).toEqual([codes(0, 20), codes(0, 20), codes(20, 40), codes(1_362, 1_365).reverse()]);
+  } finally { refreshing.resolve(); }
 });
 
 test('shows calendar days until expiry and updates at Taipei midnight', async ({ page }) => {
