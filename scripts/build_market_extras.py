@@ -246,24 +246,27 @@ def retention_anchor(snapshot, now):
         pass
     return None
 
+def listed_us_symbols(universe):
+    """Only exact US symbols in the published universe count as listing evidence."""
+    if not isinstance(universe, dict) or universe.get('version') != 1:
+        return set()
+    fields, markets = universe.get('fields'), universe.get('markets')
+    if not isinstance(fields, list) or fields.count('symbol') != 1 or not isinstance(markets, dict):
+        return set()
+    market = markets.get('US')
+    if not isinstance(market, dict) or not isinstance(market.get('rows'), list):
+        return set()
+    column = fields.index('symbol')
+    return {row[column] for row in market['rows'] if isinstance(row, list) and len(row) > column
+              and isinstance(row[column], str) and SYMBOL.fullmatch(row[column])}
+
 def previously_quoted_listings(dest, current, now):
     """Retain public quote coverage for still-listed symbols after report membership rotates."""
     former = {p.stem: p for p in (dest / 'extended-quotes').glob('*.json')
               if SYMBOL.fullmatch(p.stem) and p.stem not in current}
     if not former:
         return {}
-    universe = read(dest / 'universe.json', {})
-    if not isinstance(universe, dict) or universe.get('version') != 1:
-        return {}
-    fields, markets = universe.get('fields'), universe.get('markets')
-    if not isinstance(fields, list) or fields.count('symbol') != 1 or not isinstance(markets, dict):
-        return {}
-    market = markets.get('US')
-    if not isinstance(market, dict) or not isinstance(market.get('rows'), list):
-        return {}
-    column = fields.index('symbol')
-    listed = {row[column] for row in market['rows'] if isinstance(row, list) and len(row) > column
-              and isinstance(row[column], str)}
+    listed = listed_us_symbols(read(dest / 'universe.json', {}))
     result = {}
     for symbol in sorted(former.keys() & listed):
         old = read(former[symbol], {})
@@ -339,7 +342,9 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
         ipo_failed = True
     else:
         ipo_failed = False
-        write(dest / 'ipo-watch.json', {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': list(companies.values())[:1000]})
+        listed = listed_us_symbols(read(dest / 'universe.json', {}))
+        pending = [company for company in companies.values() if company.get('symbol') not in listed]
+        write(dest / 'ipo-watch.json', {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': pending[:1000]})
     trending = read(dest / 'trending-stocks.json')
     report = read(dest / 'latest.json')
     validated = roster(trending, report)
