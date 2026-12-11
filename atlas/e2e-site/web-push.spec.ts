@@ -287,3 +287,86 @@ test('reopening the chart by notification keeps the requested stock in the URL f
   await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D/);
   await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
 });
+
+test('foreground inbox confirms a visible reminder and keeps it unread through chart navigation', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true, subscribed: true });
+  await mockSite(page, { report: buildReport(20) });
+  await cloudAccount(page, true);
+  const notice = { title: '離線測試提醒', body: 'NVDA', eventId: '00000000-0000-4000-8000-000000000011',
+    ticket: '00000000-0000-4000-8000-000000000012',
+    url: 'https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&symbol=NVDA&tf=1D' };
+  let claimed = false;
+  let shown = false;
+  let read = false;
+  await page.route('**/functions/v1/user-settings', async route => {
+    const body = route.request().postDataJSON();
+    if (!body.action.startsWith('push.inbox.')) return route.fallback();
+    let data: unknown = null;
+    if (body.action === 'push.inbox.status') data = { enabled: true };
+    if (body.action === 'push.inbox.claim' && !claimed) {
+      claimed = true;
+      data = notice;
+    }
+    if (body.action === 'push.inbox.shown') {
+      expect(body).toMatchObject({ endpoint: ENDPOINT, ticket: notice.ticket, eventId: notice.eventId });
+      shown = true;
+    }
+    if (body.action === 'push.inbox.unread') data = read ? [] : [notice];
+    if (body.action === 'push.inbox.read') read = true;
+    await route.fulfill({ json: { ok: true, data } });
+  });
+  await openPanel(page);
+  const toast = page.getByRole('status', { name: '站內提醒' });
+  await expect(toast).toBeVisible();
+  await expect.poll(() => shown).toBe(true);
+  await toast.getByRole('link').click();
+  await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  await openPanel(page);
+  await expect(page.getByRole('region', { name: '未讀站內通知' })).toContainText(notice.title);
+  await page.getByRole('button', { name: '標為已讀' }).click();
+  await expect(page.getByRole('region', { name: '未讀站內通知' })).toHaveCount(0);
+});
+
+test('hiding during a claim cancels confirmation and reconnecting restores unread without a push subscription', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
+  await mockSite(page);
+  await cloudAccount(page, false);
+  const notice = { title: '斷線期間提醒', body: 'NVDA', eventId: '00000000-0000-4000-8000-000000000021',
+    ticket: '00000000-0000-4000-8000-000000000022',
+    url: 'https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&symbol=NVDA&tf=1D' };
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let claimed = 0, shown = 0, restored = false;
+  await page.route('**/functions/v1/user-settings', async route => {
+    const body = route.request().postDataJSON();
+    if (!body.action.startsWith('push.inbox.')) return route.fallback();
+    let data: unknown = null;
+    if (body.action === 'push.inbox.status') data = { enabled: true };
+    if (body.action === 'push.inbox.claim' && ++claimed === 1) {
+      expect(body.endpoint).toBeNull();
+      await gate;
+      data = notice;
+    }
+    if (body.action === 'push.inbox.shown') shown++;
+    if (body.action === 'push.inbox.unread') data = restored ? [notice] : [];
+    await route.fulfill({ json: { ok: true, data } });
+  });
+  await openPanel(page);
+  await expect.poll(() => claimed).toBe(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  release();
+  await page.context().setOffline(true);
+  restored = true;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.context().setOffline(false);
+  await expect(page.getByRole('region', { name: '未讀站內通知' })).toContainText(notice.title);
+  await expect(page.getByRole('status', { name: '站內提醒' })).toHaveCount(0);
+  expect(shown).toBe(0);
+  expect(await page.evaluate(() => (window as unknown as { pushLog: string[] }).pushLog)).toEqual([]);
+});

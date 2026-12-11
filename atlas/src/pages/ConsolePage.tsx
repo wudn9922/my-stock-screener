@@ -489,7 +489,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                 value="自選・分組・收藏" />
               <MeRow label="個股均線參數" route={{ page: 'console', view: 'parameters' }} navigate={go}
                 value={<><span className="num">{Object.keys(fixedParameters).length}</span> 檔</>} />
-              {webPushEnabled() && <MeRow label="手機通知" route={{ page: 'console', view: 'notifications' }} navigate={go} />}
+              {(webPushEnabled() || cloudAllowed) && <MeRow label="手機通知" route={{ page: 'console', view: 'notifications' }} navigate={go} />}
             </MeGroup>
             <MeGroup label="顯示">
               <MeColorRow />

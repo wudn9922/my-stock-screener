@@ -1,3 +1,4 @@
+import { ForegroundInbox } from '../push/Inbox';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { accessState, startAccessRefresh } from './access';
 import { LoginGate, loginGateState } from './LoginGate';
@@ -15,5 +16,7 @@ export function AccessBoundary() {
   const gate = loginGateState(access, guestEpoch === access.epoch);
   if (gate === 'wait') return <p className="login-gate" role="status">正在登入…</p>;
   if (gate === 'gate') return <LoginGate onboarding={!!access.emailAccount} onGuest={() => setGuestEpoch(access.epoch)} />;
-  return <Site key={access.epoch} />;
+  return <><Site key={access.epoch} />
+    {access.userId && access.storageMode === 'cloud' && <ForegroundInbox key={access.epoch} />}
+  </>;
 }

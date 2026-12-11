@@ -58,7 +58,7 @@ export interface PushDeps {
   fetch: typeof fetch;
   now?: () => number;
 }
-export interface PushMessage { title: string; body: string; url: string; tag: string }
+export interface PushMessage { eventId?: string; title: string; body: string; url: string; tag: string }
 interface Target { id: string; endpoint: string; p256dh: string; auth: string }
 interface DeviceRow { id: string; label: string | null; host: string; created_at: string; last_success_at: string | null; failure_count: number; current: boolean }
 
@@ -272,20 +272,58 @@ async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload:
   }
 }
 
+async function inbox(deps: PushDeps, account: string, operation: string, payload: Record<string, unknown>) {
+  const result = await deps.db.rpc('atlas_notification_inbox', { account, operation, payload });
+  if (result.error) throw new WebPushError(503, '站內通知暫時無法使用。');
+  return result.data;
+}
+
 /** Send one message to every device of one account and record the outcome per device. */
 export async function sendToUser(deps: PushDeps, lineUserId: string, message: Partial<PushMessage>) {
   const { payload, tag } = buildPayload(message, deps.now?.() ?? Date.now());
-  const keys = await vapid(deps.env);
+  const eventId = message.eventId;
+  let offered = false;
+  if (eventId && UUID.test(eventId)) {
+    try {
+      offered = await inbox(deps, lineUserId, 'offer', { eventId, message: JSON.parse(new TextDecoder().decode(payload)) }) === true;
+    } catch { /* Unavailable inbox leaves existing delivery eligible. */ }
+  }
+  // Preserve legacy preflight, including its not-configured result.
+  const legacyKeys = offered ? null : await vapid(deps.env);
+  if (offered) await new Promise(resolve => setTimeout(resolve, 3000));
+  // Resolve subscriptions after the offer window so a removed subscription cannot receive a fallback.
   const targets = await rpc(deps.db, 'targets', lineUserId) as Target[] | null;
-  const list = Array.isArray(targets) ? targets.slice(0, MAX_SUBSCRIPTIONS_PER_USER) : [];
-  if (!list.length) return { devices: 0, sent: 0, removed: 0, failed: 0 };
+  const devices = Array.isArray(targets) ? targets.slice(0, MAX_SUBSCRIPTIONS_PER_USER) : [];
+  const attempt = crypto.randomUUID();
+  let handled: unknown, busy: unknown;
+  if (offered && devices.length) {
+    try {
+      const reservation = await inbox(deps, lineUserId, 'reservePush', { eventId, attempt, ids: devices.map(d => d.id) }) as { handled: string[]; busy: string[] } | null;
+      handled = reservation?.handled;
+      busy = reservation?.busy;
+    }
+    catch { /* No reliable receipt: send the eligible push. */ }
+  }
+  const pending = devices.filter(device => !(Array.isArray(handled) && handled.includes(device.id)));
+  const list = pending.filter(device => !(Array.isArray(busy) && busy.includes(device.id)));
+  const displayed = devices.length - pending.length;
+  const inFlight = pending.length - list.length;
+  if (!list.length) return { devices: devices.length, sent: displayed, removed: 0, failed: inFlight };
+  const keys = legacyKeys ?? await vapid(deps.env);
   const topic = await topicFor(tag);
   const tagClass = tagForLog(tag);
   const outcomes = await Promise.all(list.map((target) => deliver(deps, keys, target, payload, topic, tagClass)));
   const ids = (kind: Outcome) => list.filter((_, index) => outcomes[index] === kind).map((target) => target.id);
   const report = { ok: ids('ok'), gone: ids('gone'), failed: ids('failed') };
+  if (offered && report.ok.length) {
+    try { await inbox(deps, lineUserId, 'pushed', { eventId, ids: report.ok }); }
+    catch { /* A missing receipt must not suppress a later retry. */ }
+  }
+  if (offered && report.failed.length) {
+    try { await inbox(deps, lineUserId, 'release', { eventId, attempt }); } catch { /* lease expires */ }
+  }
   try { await rpc(deps.db, 'report', lineUserId, report); } catch { /* delivery already happened; bookkeeping retries next time */ }
-  return { devices: list.length, sent: report.ok.length, removed: report.gone.length, failed: report.failed.length };
+  return { devices: devices.length, sent: displayed + report.ok.length, removed: report.gone.length, failed: inFlight + report.failed.length };
 }
 
 const serviceName = (host: string) => SERVICE_NAMES.find(([pattern]) => pattern.test(host))?.[1] ?? '瀏覽器';
@@ -300,6 +338,16 @@ export const TEST_MESSAGE: PushMessage = {
 /** Browser actions; the caller has verified the account identity and the cloud grant. */
 export async function handlePushAction(action: string, lineUserId: string, body: Record<string, unknown>, deps: PushDeps) {
   if (!ACCOUNT_KEY_PATTERN.test(lineUserId)) throw new WebPushError(401, '帳號驗證失敗。');
+  if (action.startsWith('push.inbox.')) {
+    const operation = action.slice('push.inbox.'.length);
+    if (!['save','status','unread','read','claim','shown'].includes(operation)
+        || (operation === 'save' && typeof body.enabled !== 'boolean')
+        || (['shown','read'].includes(operation) && !UUID.test(String(body.eventId)))
+        || (operation === 'shown' && !UUID.test(String(body.ticket))))
+      throw new WebPushError(400, '站內通知操作格式錯誤。');
+    return inbox(deps, lineUserId, operation, { enabled: body.enabled, eventId: body.eventId,
+      ticket: body.ticket, browserId: UUID.test(String(body.browserId)) ? body.browserId : null, endpoint: body.endpoint == null ? null : validateEndpoint(body.endpoint) });
+  }
   if (action === 'push.subscribe') {
     const subscription = await validateSubscription(body.subscription);
     const result = await rpc(deps.db, 'subscribe', lineUserId, { ...subscription, label: deviceLabel(body.label), limit: MAX_SUBSCRIPTIONS_PER_USER }) as { id?: string; count?: number } | null;
@@ -376,7 +424,7 @@ export async function handlePushNotify(
   // Same rule as every private table: a revoked cloud grant also stops notifications.
   try { await requireCloud(lineUserId); }
   catch { return { devices: 0, sent: 0, removed: 0, failed: 0, skipped: 'storage' }; }
-  const message = { title: clip(body.title, 100), body: clip(body.body, 400), url: validateAtlasUrl(body.url), tag: String(body.tag ?? '') };
+  const message = { ...(typeof body.eventId === 'string' && UUID.test(body.eventId) ? { eventId: body.eventId } : {}), title: clip(body.title, 100), body: clip(body.body, 400), url: validateAtlasUrl(body.url), tag: String(body.tag ?? '') };
   if (!sendLine) return sendToUser(deps, lineUserId, message);
   buildPayload(message, deps.now?.() ?? Date.now());
   const [web] = await Promise.allSettled([sendToUser(deps, lineUserId, message), sendLine(lineUserId, message)]);
