@@ -2134,6 +2134,11 @@ h3 {
     font-size: 11px;
     color: var(--text-3);
   }
+  .markets-page .index-card-quote small.index-card-observation {
+    grid-column: 1 / -1;
+    justify-self: start;
+    white-space: normal;
+  }
   /* Candles get about 150px above a 26px time axis; the zoom row hangs directly under it (44px reserved). */
   .markets-page .index-card .mini-chart {
     --mini-chart-height: 176px;
