@@ -78,16 +78,15 @@ test('world index rows have native chart links and preserve comparison navigatio
     const newTab = context.waitForEvent('page');
     // Click a price cell, not just the name: the entire row used to hijack Ctrl+click.
     await settleLayout(page);
+    // The row's stretched chart link covers the price cell. Click that link at the cell's
+    // offset: Playwright waits for it to be stable and to receive the pointer, and an offset
+    // within the link survives the table moving after measurement (absolute page
+    // coordinates did not, so the click could miss and no tab opened).
     const price = row.locator('td').first();
     await price.scrollIntoViewIfNeeded();
-    const cell = await price.boundingBox();
-    expect(cell).not.toBeNull();
-    await page.keyboard.down('Control');
-    try {
-      await page.mouse.click(cell!.x + cell!.width / 2, cell!.y + cell!.height / 2);
-    } finally {
-      await page.keyboard.up('Control');
-    }
+    const cell = (await price.boundingBox())!, box = (await link.boundingBox())!;
+    await link.click({ modifiers: ['Control'],
+      position: { x: cell.x + cell.width / 2 - box.x, y: cell.y + cell.height / 2 - box.y } });
     const chart = await newTab;
     expect(chart).not.toBe(page);
     await expect(chart).toHaveURL(isNikkeiChart);
