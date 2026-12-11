@@ -1367,8 +1367,11 @@ test.describe('financial peer comparison', () => {
     await page.locator('.fin-peers > summary').click();
     await expect(table.getByRole('button', { name: '移除比較 BBB' })).toBeVisible();
     await expect(table.getByRole('button', { name: '移除比較 AAPL' })).toBeVisible();
+    // AAA has no quarterly file, so the page falls back to annual; peers follow the shown period.
     await page.goto('./?page=financials&symbol=AAA&p=q');
     await page.locator('.fin-peers > summary').click();
-    await expect(table.getByText('這檔股票沒有可對齊的期間')).toBeVisible();
+    await expect(page.locator('.fin-peers')).toContainText('目前比較年度');
+    await expect(table.getByText('這檔股票沒有可對齊的期間')).toHaveCount(0);
+    await expect(table.getByRole('row', { name: /所選同業中位數/ })).toBeVisible();
   });
 });
