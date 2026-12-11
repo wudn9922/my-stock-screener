@@ -9,7 +9,7 @@
  * message to a resumed Home Screen app, and openWindow does not move it. So a tap also records the chart
  * URL in a small IndexedDB store that the page takes (and deletes) when it comes to the foreground.
  * iOS may also bring the app forward without firing notificationclick at all (a tap while Atlas is open,
- * or just after leaving it), so each push also records { id, url } of its notification: the iOS Home
+ * or just after leaving it), so each push records a bounded set of coexisting notifications: the iOS Home
  * Screen app treats that notification disappearing within two minutes as a tap (see pushConfig.ts).
  * Push requires the account's cloud storage grant (user-settings checks it on every push request), and the
  * records are only public chart URLs that expire within minutes.
@@ -23,6 +23,20 @@ const TAP_DB = 'atlas-push-tap';
 const TAP_STORE = 'tap';
 const TAP_KEY = 'latest';
 const PUSH_KEY = 'push';
+const MAX_RECENT = 16;
+const PUSH_TTL_MS = 120000;
+
+// Keep the newest record at the top level so older pages/workers still understand it.
+function updatePush(store, update) {
+  const read = store.get(PUSH_KEY);
+  read.onsuccess = () => {
+    const row = read.result;
+    const { previous = [], ...latest } = row || {};
+    const rows = update(row ? [latest, ...previous] : []);
+    if (rows.length) store.put({ ...rows[0], previous: rows.slice(1, MAX_RECENT) }, PUSH_KEY);
+    else store.delete(PUSH_KEY);
+  };
+}
 
 function atlasURL(value) {
   try {
@@ -49,10 +63,10 @@ function tapStore(mode, run) {
     };
   });
 }
-// A recorded tap replaces the push record: the page must not treat the same notification as tapped twice.
-const saveTap = (url) => tapStore('readwrite', (store) => {
+// An explicit tap consumes only its own fallback record; other stock notifications can still be tapped.
+const saveTap = (url, id) => tapStore('readwrite', (store) => {
   store.put({ url, at: Date.now() }, TAP_KEY);
-  store.delete(PUSH_KEY);
+  updatePush(store, (rows) => rows.filter(row => id ? row.id !== id : row.url !== url));
 }).catch(() => {});
 const clearTap = () => tapStore('readwrite', (store) => store.delete(TAP_KEY)).catch(() => {});
 
@@ -87,12 +101,18 @@ self.addEventListener('push', (event) => {
 
 /** Record the shown notification; `listed` says whether this platform reports it in getNotifications(). */
 async function rememberPush(id, url) {
-  let listed = false;
+  let shownIds = new Set();
   try {
     const shown = await self.registration.getNotifications();
-    listed = shown.some((notification) => notification.data && notification.data.pushId === id);
+    shownIds = new Set(shown.map(notification => notification.data && notification.data.pushId));
   } catch { /* Without a listing the page never guesses a tap from this push. */ }
-  await tapStore('readwrite', (store) => store.put({ id, url, at: Date.now(), listed }, PUSH_KEY)).catch(() => {});
+  const at = Date.now();
+  // A tag replacement removes the old notification without a tap. Retain only earlier IDs
+  // still observed together with the newly shown notification.
+  await tapStore('readwrite', (store) => updatePush(store, (rows) => [
+    { id, url, at, listed: shownIds.has(id) },
+    ...rows.filter(row => row.id !== id && shownIds.has(row.id) && at - row.at <= PUSH_TTL_MS),
+  ])).catch(() => {});
 }
 
 function routeInWindow(client, url) {
@@ -113,7 +133,7 @@ self.addEventListener('notificationclick', (event) => {
   const url = atlasURL(event.notification.data && event.notification.data.url);
   event.waitUntil((async () => {
     // Record first: on iOS this is the only path that reaches a resumed app.
-    await saveTap(url);
+    await saveTap(url, event.notification.data && event.notification.data.pushId);
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const open = windows.find((client) => {
       try { return new URL(client.url).pathname.startsWith(atlasRoot.pathname); } catch { return false; }
