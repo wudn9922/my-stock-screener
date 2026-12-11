@@ -4,10 +4,24 @@
   height: 44px;
 }
 
-.chart-date-jump-form input {
+/* Scope the native dialog to this tool; keep the panel inside the usable viewport,
+   including a landscape notch or home indicator. Other dialogs keep their own layout. */
+.parameter-dialog:has(.chart-date-jump-form) {
+  position: fixed;
+  inset: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  margin: auto;
+  inline-size: min(36rem, calc(100% - var(--safe-left) - var(--safe-right) - 24px));
+  max-block-size: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 24px);
+  box-sizing: border-box;
+  overflow: auto;
+}
+
+.chart-date-jump-form label { min-inline-size: 0; }
+.chart-date-jump-form input[type='date'] {
   box-sizing: border-box;
   min-width: 0;
   width: 100%;
+  max-width: 100%;
   min-height: 44px;
   padding: 8px 12px;
   color: var(--text);
@@ -15,10 +29,16 @@
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   font: inherit;
+  /* A smaller native date control zooms the viewport when focused in iOS. */
+  font-size: max(1rem, 16px);
+  text-align: center;
 }
+
+.chart-date-jump-form input::-webkit-date-and-time-value { text-align: center; }
 
 .chart-date-jump-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
 }

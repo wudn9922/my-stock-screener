@@ -424,6 +424,48 @@ describe('push-only worker', () => {
     expect(closed.opened).toEqual(['https://wudn9922.github.io/my-stock-screener/atlas/']);
   });
 
+  it('opens the older of two listed iPhone alerts without notificationclick, and never guesses after a group clear', async () => {
+    const factory = new IDBFactory();
+    vi.stubGlobal('indexedDB', factory);
+    const { takeDismissedPush } = await import('../src/push/pushConfig');
+    const sw = worker([], factory);
+    const url = (symbol: string) => `https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&symbol=${symbol}`;
+    const show = (symbol: string) => sw.dispatch('push', { data: { json: () => ({ title: symbol, url: url(symbol), tag: symbol }) } });
+    const registration = { getNotifications: async () => sw.shown.map(({ options }) => ({ data: options.data }) as Notification) };
+    await show('2330.TW');
+    await show('NVDA');
+    expect(await takeDismissedPush(registration)).toBeNull();
+    sw.shown.shift(); // tapped first banner; iOS resumed without notificationclick; NVDA is still displayed.
+    expect(await takeDismissedPush(registration)).toBe(url('2330.TW'));
+    expect(await takeDismissedPush(registration)).toBeNull();
+    await show('AAPL');
+    sw.shown.length = 0; // two disappear together: no evidence for any single chart.
+    expect(await takeDismissedPush(registration)).toBeNull();
+    expect(await takeDismissedPush(registration)).toBeNull();
+  });
+
+  it('same-tag replacement is not a tap; an explicit click does not discard an unrelated alert', async () => {
+    const factory = new IDBFactory();
+    vi.stubGlobal('indexedDB', factory);
+    const { takeRecordedTap, takeDismissedPush } = await import('../src/push/pushConfig');
+    const sw = worker([], factory);
+    const hint = (tag: string, symbol: string) => ({ tag, url: `https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&symbol=${symbol}` });
+    const a = hint('a', '2330.TW');
+    const b = hint('b', 'NVDA');
+    const registration = { getNotifications: async () => sw.shown.map(({ options }) => ({ data: options.data }) as Notification) };
+    const show = (data: typeof a) => sw.dispatch('push', { data: { json: () => data } });
+    await show(a);
+    sw.shown.length = 0; // simulate the OS replacing the earlier notification with the same tag
+    await show(a);
+    await show(b);
+    expect(await takeDismissedPush(registration)).toBeNull();
+    const notification = sw.shown.pop()!;
+    await sw.dispatch('notificationclick', { notification: { close: vi.fn(), data: notification.options.data } });
+    expect(await takeRecordedTap()).toBe(b.url);
+    sw.shown.length = 0; // separately tap the still-existing 2330 alert
+    expect(await takeDismissedPush(registration)).toBe(a.url);
+  });
+
   it('records each shown notification for the page, and a tap replaces that record', async () => {
     const factory = new IDBFactory();
     const url = 'https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=1D&symbol=2330.TW';

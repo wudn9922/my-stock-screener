@@ -126,36 +126,31 @@ export function DataHealthPanel({ report }: { report: ReportState }) {
           {checking ? '檢查中…' : '重新檢查'}
         </button>
         <ul className="health-entries">
-          {[reportEntry, ...recorded].map((entry) => {
-            const age = healthAge(entry.date);
-            const state =
-              entry.status === 'ok'
-                ? age === null
-                  ? '日期不明'
-                  : age > 4
-                    ? `已 ${age} 天未更新`
-                    : '可讀取'
-                : { loading: '檢查中', missing: '資料缺少', invalid: '格式異常', error: '讀取失敗' }[entry.status];
-            return (
-              <li key={entry.id}>
-                <div>
-                  <b>{entry.label}</b>
-                  <span className={entry.status !== 'ok' || age === null || age > 4 ? 'health-warning' : ''}>{state}</span>
-                </div>
-                <small>
-                  {entry.date ? formatDateTime(entry.date) : '更新時間未知'}
-                  {entry.source ? ` · ${entry.source}` : ''}
-                </small>
-                {entry.detail && <p>{entry.detail}</p>}
-              </li>
-            );
-          })}
+          {[reportEntry, ...recorded].map(entry => <HealthEntryRow key={entry.id} entry={entry} />)}
         </ul>
         <p className="muted">
-          「可讀取」表示來源格式可辨識，不代表每檔股票的所有指標都完整；超過 4
-          個日曆日會提示舊資料。個股財報在開啟後列入下方，資料更新日不等於財報期末日。
+          「可讀取」不代表所有指標都完整。每日資料超過 4 個日曆日會提示舊資料；個股財報另外列出檔案產生時間與檔內最新期末，不依檔齡判斷是否漏了申報。
         </p>
       </div>
     </details>
   );
+}
+
+export function HealthEntryRow({ entry }: { entry: HealthEntry }) {
+  const periods = entry.statementPeriods;
+  const age = healthAge(entry.date);
+  const state = entry.status !== 'ok'
+    ? { loading: '檢查中', missing: '資料缺少', invalid: '格式異常', error: '讀取失敗' }[entry.status]
+    : periods ? '財報檔可讀' : age === null ? '日期不明' : age > 4 ? `已 ${age} 天未更新` : '可讀取';
+  const warning = entry.status !== 'ok' || (!periods && (age === null || age > 4));
+  return <li>
+    <div><b>{entry.label}</b><span className={warning ? 'health-warning' : ''}>{state}</span></div>
+    <small>
+      {periods ? `檔案產生時間：${entry.date ? formatDateTime(entry.date) : '未知'}`
+        : entry.date ? formatDateTime(entry.date) : '更新時間未知'}
+      {entry.source ? ` · ${entry.source}` : ''}
+    </small>
+    {periods && <p>檔內最新季報期末：{periods.quarter ?? '未收錄'}；年報期末：{periods.annual ?? '未收錄'}</p>}
+    {entry.detail && <p>{entry.detail}</p>}
+  </li>;
 }

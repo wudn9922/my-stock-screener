@@ -9,6 +9,7 @@ import {
   type LiveExtendedPrices,
 } from "../market-data/extendedQuotes";
 import type { Quote } from "../market-data/MarketDataProvider";
+import { postAxisUntil } from '../chart/PostMarketAxis';
 import { formatPercent, formatPrice } from "./format";
 function useSnapshot(symbol: string, active: boolean, attempt = 0) {
   const [state, setState] = useState<{ symbol: string; data?: ExtendedSnapshot; error?: string }>();
@@ -53,16 +54,26 @@ export function extendedLineText(value: SelectedExtendedPrice, compact = false, 
 }
 
 /** Visible price, not a popup trigger. No valid trade means no placeholder or reserved height. */
-export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, active = true, compact = false, expanded = false, onToggle }: {
+export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, onPostPrice, active = true, compact = false, expanded = false, onToggle }: {
   symbol: string; quote: Quote | null | undefined; live?: LiveExtendedPrices | null; closeQuotes?: readonly (Quote | null | undefined)[];
+  onPostPrice?: (price: number | null) => void;
   active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void;
 }) {
   const state = useSnapshot(symbol, active);
   const value = selectExtendedQuote(symbol, quote, state?.data, undefined, { live, closeQuotes });
+  // Share the selected header observation; the axis must not initiate a second request.
+  const until = onPostPrice ? postAxisUntil(value, Date.now() / 1000) : null;
+  const postPrice = until !== null && value ? value.price : null;
+  useEffect(() => {
+    if (!onPostPrice) return;
+    onPostPrice(postPrice);
+    const expiry = until === null ? undefined : window.setTimeout(() => onPostPrice(null), Math.max(0, until * 1000 - Date.now()));
+    return () => { clearTimeout(expiry); onPostPrice(null); };
+  }, [onPostPrice, postPrice, until]);
   if (!value) return null;
   const text = extendedLineText(value, compact);
   if (compact) return <span className="wb-extended" data-testid="board-extended-quote" title={`${text} · ${value.source}`}>{value.mode === 'pre' ? '盤前' : '盤後'} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>;
-  return <button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle" aria-label={`盤前盤後報價：${text}`} aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{text}</button>;
+  return <button type="button" className={`ws-extended-line${postPrice !== null ? ' with-post-axis' : ''}`} data-testid="extended-quotes-toggle" aria-label={`盤前盤後報價：${text}`} aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{text}</button>;
 }
 export function ExtendedQuotes({
   symbol,

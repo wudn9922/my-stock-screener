@@ -116,7 +116,7 @@ describe('universe.json', () => {
       fields,
       markets: {
         US: {
-          counts: { anomalies: 2 },
+          scope: 'full', counts: { listed: 4, rows: 3, anomalies: 2 },
           rows: [
             ['FCHL', 1.48, null, null, null, 'changePct,range20'],
             ['NIVF', 1.25, 200, 99, 29790720000, 'atrPct'],
@@ -129,6 +129,8 @@ describe('universe.json', () => {
     if (result.status !== 'ok') throw new Error('healthy rows must still parse');
     expect(universeGroup(result.universe.markets.US!).items.map(row => row.symbol)).toEqual(['AAPL']);
     expect(result.universe.markets.TW!.items.map(row => row.symbol)).toEqual(['2330.TW']);
+    expect(result.universe.markets.US!.rosterCounts).toEqual({ listed: 4, rows: 3, anomalies: 2 });
+    expect(result.universe.markets.TW!.rosterCounts).toBeUndefined();
   });
 
   it('reads average volume in shares and keeps old files missing it as null', () => {
