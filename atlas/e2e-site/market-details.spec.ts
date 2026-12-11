@@ -528,3 +528,45 @@ test('mainland stock deep links explain the unsupported market without loading a
   await page.getByRole('button', { name: '查看世界指數' }).click();
   await expect(page).toHaveURL(/page=world&view=indices/);
 });
+
+test('unpublished text shows the existing public screenshots and retries to a full digest', async ({page}) => {
+  await mockSite(page);
+  let checks = 0, indices = 0;
+  await page.route('**/report/news-digest.json', r => ++checks === 1 ? r.fulfill({status:404,body:'missing'}) :
+    r.fulfill({json:{version:1,latest:{generatedAt:'2026-12-11T09:40:00Z',text:'已發布摘要',screenshots:[]},history:[]}}));
+  await page.route('**/news/state.json', r => {
+    indices++;
+    return r.fulfill({json:{version:1,sources:{
+      WSJ:{file:'docs/news/wsj-20261211-448253833c59.jpg',sentAt:'2026-12-11T09:29:38Z',snapshot:'2026-12-11T04:39:13Z'},
+      "Barron's":{file:'docs/news/barrons-20261208-1b954817c785.jpg',sentAt:'2026-12-08T09:30:54Z',snapshot:'2026-12-07T04:58:12Z'}
+    }}});
+  });
+  await page.route('**/news/*.jpg', r => r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"></svg>'}));
+  await page.clock.setFixedTime(new Date('2026-12-11T09:40:00Z'));
+  await page.goto('./?page=markets&market=us');
+  const card = page.getByRole('region',{name:'華爾街新聞'});
+  await expect(card.getByRole('status')).toContainText('文字摘要尚未發布');
+  await expect(card.locator('figure').filter({hasText:"Barron's"})).toContainText('（舊）');
+  await expect(card.locator('figure').filter({hasText:'WSJ'})).not.toContainText('（舊）');
+  await card.getByRole('button',{name:'WSJ 放大截圖'}).click();
+  const viewer = page.getByRole('dialog',{name:'WSJ 新聞截圖'});
+  await expect(viewer).toBeVisible();
+  await viewer.getByRole('button',{name:'關閉',exact:true}).click();
+  await card.getByRole('button',{name:'重新載入新聞'}).click();
+  await expect(card.getByText('已發布摘要',{exact:true})).toBeVisible();
+  await expect(card.locator('figure')).toHaveCount(0);
+  expect(indices).toBe(1);
+});
+
+test('missing public index is distinct from a valid empty digest; broken index is retryable', async ({page}) => {
+  await mockSite(page);
+  await page.route('**/report/news-digest.json', r => r.fulfill({status:404,body:'missing'}));
+  let attempts = 0;
+  await page.route('**/news/state.json', r => r.fulfill({status:++attempts === 1 ? 503 : 404,body:'unavailable'}));
+  await page.goto('./?page=markets&market=us');
+  const card = page.getByRole('region',{name:'華爾街新聞'});
+  await expect(card.getByRole('alert')).toContainText('新聞載入失敗');
+  await card.getByRole('button',{name:'重新載入新聞'}).click();
+  await expect(card.getByRole('status')).toHaveText('文字摘要尚未發布，目前沒有可用的公開截圖。');
+  await expect(card.locator('img')).toHaveCount(0);
+});

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { fetchNewsDigest, newsImageUrl, staleSnapshot, type NewsEntry, type NewsImage } from '../report/newsDigest';
+import { fetchNewsDigest, newsImageUrl, staleSnapshot, type NewsDigestResult, type NewsImage } from '../report/newsDigest';
 import './newsDigest.css';
 
 function NewsThumbnail({ image, onOpen }: { image: NewsImage; onOpen: () => void }) {
@@ -58,7 +58,7 @@ function ImageViewer({ image, onClose }: { image: NewsImage; onClose: () => void
   </dialog>;
 }
 
-type NewsDigestState = { status: 'loading' } | { status: 'ready'; entries: NewsEntry[] } | { status: 'error' };
+type NewsDigestState = { status: 'loading' } | NewsDigestResult | { status: 'error' };
 
 export function NewsDigestCard() {
   const [load, setLoad] = useState<NewsDigestState>({ status: 'loading' });
@@ -68,7 +68,7 @@ export function NewsDigestCard() {
   useEffect(() => {
     const controller = new AbortController();
     void fetchNewsDigest(controller.signal).then(data => {
-      if (!controller.signal.aborted) setLoad({ status: 'ready', entries: data });
+      if (!controller.signal.aborted) setLoad(data);
     }).catch(() => {
       if (!controller.signal.aborted) setLoad({ status: 'error' });
     });
@@ -81,6 +81,7 @@ export function NewsDigestCard() {
   };
   const entries = load.status === 'ready' ? load.entries : null;
   const entry = entries?.find(row => row.generatedAt === selected) ?? entries?.[0];
+  const images = entry?.screenshots ?? (load.status === 'unpublished' ? load.images : []);
   return <section className="card news-digest-card" aria-label="華爾街新聞">
     <h2>華爾街新聞</h2>
     {entry ? <>
@@ -88,14 +89,18 @@ export function NewsDigestCard() {
         {entries?.map(row => <option key={row.generatedAt} value={row.generatedAt}>{new Date(row.generatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}</option>)}
       </select></label>
       <p className="news-digest-text">{entry.text}</p>
-      <div className="news-digest-images">{entry.screenshots.map(item => <figure key={`${entry.generatedAt}:${item.file}`}>
-        <NewsThumbnail image={item} onOpen={() => setImage(item)} />
-        <figcaption>{item.source} · {item.snapshot ? new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : 'snapshot 時間未提供'} {staleSnapshot(item) ? '（舊）' : ''}</figcaption>
-      </figure>)}</div>
+    </> : load.status === 'unpublished' ? <>
+      <p role="status">{load.images.length ? '文字摘要尚未發布，以下是最近已公開的新聞截圖。' : '文字摘要尚未發布，目前沒有可用的公開截圖。'}</p>
+      <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
     </> : load.status === 'error' ? <>
       <p role="alert">新聞載入失敗，請稍後重試。</p>
       <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
     </> : <p role="status">{load.status === 'ready' ? '目前沒有新聞報告。' : '正在載入新聞…'}</p>}
+    {images.length > 0 &&
+      <div className="news-digest-images">{images.map(item => <figure key={`${entry?.generatedAt ?? 'public'}:${item.file}`}>
+        <NewsThumbnail image={item} onOpen={() => setImage(item)} />
+        <figcaption>{item.source} · {item.snapshot ? '快照 ' + new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '快照時間未提供'} {staleSnapshot(item) ? '（舊）' : ''}</figcaption>
+      </figure>)}</div>}
     {image && <ImageViewer key={image.file} image={image} onClose={() => setImage(null)} />}
   </section>;
 }
