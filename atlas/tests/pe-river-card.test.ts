@@ -40,9 +40,22 @@ describe('PeRiverPanel states', () => {
     const html = renderToStaticMarkup(createElement(PeRiverPanel, { history: us, load: ok(bars), onRetry: () => undefined }));
     expect(html).toContain('data-state="ok"');
     expect(html).toContain('本益比河流圖');
-    expect(html).toMatch(/目前本益比 [\d.]+x · 自身歷史第 \d+ 百分位/);
-    expect(html).not.toContain('目前本益比</span>');
+    expect(html).toMatch(/近四季本益比（TTM） [\d.]+x · EPS 期末 2025-06-28 · 自身歷史第 \d+ 百分位/);
+    expect(html).not.toContain('fin-big-unit');
     expect(html).not.toContain('pe-river-legend');
+  });
+
+  it('preserves the US annual-only calculation even with eligible quarters; identifies the denominator while folded and open', () => {
+    expect(us.quarterly.end.length).toBeGreaterThanOrEqual(4);
+    for (const defaultOpen of [false, true]) {
+      const html = renderToStaticMarkup(createElement(PeRiverPanel, { history: us, annualOnly: true, load: ok(bars), defaultOpen }));
+      expect(html).toMatch(/年度本益比 [\d.]+x · EPS 期末 2024-09-28 · 自身歷史第 \d+ 百分位/);
+      expect(html).not.toContain('季度資料不足');
+      if (defaultOpen) {
+        expect(html).toContain('年度 EPS 6.12 · 期末 2024-09-28');
+        expect(html).toContain('本頁美股河流採年度 EPS，不以季報計算 TTM');
+      }
+    }
   });
 
   it('loading: a status placeholder, no numbers', () => {
@@ -64,7 +77,7 @@ describe('PeRiverPanel states', () => {
   it('ok: headline, percentile, premium, five legend rows and the full basis block', () => {
     const html = render(us, ok(bars));
     expect(html).toContain('data-state="ok"');
-    expect(html).toContain('目前本益比');
+    expect(html).toContain('近四季本益比（TTM）');
     expect(html).toMatch(/自身歷史第 \d+ 百分位/);
     expect(html).toMatch(/相對歷史中位數（[\d.]+x）(溢價|折價) [\d.]+%/);
     expect(html.match(/<li>/g)).toHaveLength(5);
