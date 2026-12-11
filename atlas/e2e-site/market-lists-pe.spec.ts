@@ -463,11 +463,12 @@ test('fragmented historical P/E still paints weekly trend strokes separated by r
   const daily = yahooChart(symbol, '1d');
   const data = daily.chart.result[0]!;
   const volumes = data.indicators.quote[0]!.volume;
-  let fridays = 0;
-  data.timestamp.forEach((time, index) => {
-    if (new Date(time * 1000).getUTCDay() === 5 && ++fridays % 3 === 0) volumes[index] = 0;
-  });
-  expect(Math.floor(fridays / 3)).toBeGreaterThan(24);
+  const fridays = data.timestamp.flatMap((time, index) => new Date(time * 1000).getUTCDay() === 5 ? [index] : []);
+  // Keep plenty of historical gaps, then build longer recent runs so the
+  // strokes remain unambiguous even in a narrow mobile Chromium viewport.
+  const gaps = fridays.filter((_, i) => i < fridays.length - 25 ? i % 3 === 0 : (fridays.length - i) % 5 === 0);
+  gaps.forEach(index => { volumes[index] = 0; });
+  expect(gaps.length).toBeGreaterThan(24);
   await page.route('**/functions/v1/market-chart**', route => {
     const query = new URL(route.request().url()).searchParams;
     return query.get('symbol') === symbol && query.get('interval') === '1d'
