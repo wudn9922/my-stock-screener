@@ -1,5 +1,6 @@
+import { alertPriceError, validAlertPrice } from '../alerts/alertPrice';
 import { HelpDisclosure } from './HelpDisclosure';
-import { useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useId, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 import type { Drawing } from '../drawing/DrawingModel';
 import type { AlertDefinition } from '../storage/schema';
@@ -43,6 +44,11 @@ export function AlertPanel({
   const [kind, setKind] = useState<AlertKind>('level');
   const [direction, setDirection] = useState<AlertDirection>('cross');
   const [level, setLevel] = useState('');
+  const [levelEdited, setLevelEdited] = useState(false);
+  const levelErrorId = useId();
+  const levelValue = Number(level);
+  const invalidLevel = kind === 'level' && !validAlertPrice(levelValue);
+  const showLevelError = invalidLevel && levelEdited;
   const [maType, setMaType] = useState<'SMA' | 'EMA'>('SMA');
   const [period, setPeriod] = useState('20');
   const [drawingId, setDrawingId] = useState('');
@@ -53,6 +59,7 @@ export function AlertPanel({
   const create = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError('');
+    if (invalidLevel) { setLevelEdited(true); return; }
     try {
       const definition: AlertDefinition = {
         id: crypto.randomUUID(),
@@ -60,7 +67,7 @@ export function AlertPanel({
         timeframe,
         kind,
         direction: kind === 'level' ? direction : 'cross',
-        ...(kind === 'level' ? { level: Number(level) } : {}),
+        ...(kind === 'level' ? { level: levelValue } : {}),
         ...(kind === 'ma' ? { maType, period: Number(period) } : {}),
         ...(kind === 'drawing' ? { drawingId } : {}),
         enabled: true,
@@ -72,6 +79,7 @@ export function AlertPanel({
       };
       store.addAlert(definition);
       setLevel('');
+      setLevelEdited(false);
       setError('');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -133,7 +141,12 @@ export function AlertPanel({
           <>
             <label>
               價格
-              <input aria-label="提醒價格" type="number" step="any" value={level} onChange={(event) => setLevel(event.target.value)} required />
+              <input aria-label="提醒價格" type="number" step="any" min="0" value={level} required
+                aria-invalid={showLevelError} aria-describedby={showLevelError ? levelErrorId : undefined}
+                ref={node => { node?.setCustomValidity(invalidLevel ? alertPriceError : ''); }}
+                onChange={(event) => { setLevelEdited(true); setLevel(event.target.value); }}
+                onBlur={() => setLevelEdited(true)} />
+              {showLevelError && <small id={levelErrorId} className="research-error" role="alert">{alertPriceError}</small>}
             </label>
             <label>
               觸發方向
@@ -174,7 +187,7 @@ export function AlertPanel({
             {!alertDrawings.length && <small className="small muted">請先在此股票畫一條水平線或水平射線。</small>}
           </label>
         )}
-        <button className="primary-button" type="submit" disabled={kind === 'drawing' && !alertDrawings.length} style={{ minHeight: 44 }}>建立提醒</button>
+        <button className="primary-button" type="submit" disabled={invalidLevel || (kind === 'drawing' && !alertDrawings.length)} style={{ minHeight: 44 }}>建立提醒</button>
       </form>
       {error && <p className="research-error" role="alert">{error}</p>}
       {discordNotice && <p className="small" role="status">{discordNotice}</p>}

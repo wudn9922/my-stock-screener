@@ -3,6 +3,7 @@ import { expect, type Page } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
+import { restoreViewRange } from '../src/chart/ChartPreferences';
 import { settleLayout } from './layout';
 import { closePanel, openPanel } from '../e2e/site-helpers';
 import { clickDrawingUtility } from '../e2e/drawing-picker-helper';
@@ -21,11 +22,19 @@ async function switchStock(page: Page, symbol: string) {
 async function openForeignDetails(flow: ReturnType<Page['getByRole']>) {
   const disclosure = flow.locator('.foreign-flow-disclosure');
   if (await disclosure.isVisible() && await disclosure.getAttribute('aria-expanded') === 'false') {
-    await disclosure.click();
+    if (await disclosure.evaluate(() => navigator.maxTouchPoints > 0)) await disclosure.tap();
+    else await disclosure.click();
     await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
   }
 }
 
+// Project the center of a known fixture candle in the initial chart window.
+// Widely separated taps are individual gestures, unlike a sweep of nearby taps
+// which can become double-taps and skip entire categories on a narrow screen.
+function sessionX(box: { x: number; width: number }, count: number, index: number) {
+  const range = restoreViewRange(undefined, count);
+  return Math.round(box.x + box.width * (index - range.from + .5) / (range.to - range.from + 1) - 1);
+}
 test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and market isolation', async ({ page, isMobile }) => {
   await page.addInitScript(() => {
     const tracked = window as Window & { __foreignFlowOnlineListeners?: number };
@@ -64,6 +73,12 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     flow[field(flow, 'net')] = value;
     record[rowsAt].push(row);
   }
+  const days = [...expected.keys()];
+  const ownershipDates = [8, 9, 22, 83].map(i => days[i]!);
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1, axes: { foreignShares: ownershipDates }, sources: { tpexShares: { status: 'ok' } },
+    stocks: { [symbol]: { foreignShares: { count: 11000, asOf: days[83], series: [10400, 10600, 0, 11000] } } },
+  } }));
   const body = JSON.stringify(record);
   spec.records[symbol] = [2, Buffer.byteLength(body), 0];
   let requests = 0;
@@ -86,8 +101,8 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const header = page.getByTestId('ohlc-header');
   await expect(header).toContainText('O ');
   await expect(flow).toContainText('資料無法取得');
-  // The error can paint before React runs the effect that subscribes to online.
-  await expect.poll(onlineListeners).toBeGreaterThan(listenersBeforeError);
+  // The pane subscribes to online before it requests, so a reconnect after the error paints is never missed.
+  expect(listenersBeforeError).toBeGreaterThan(0);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(flow).toContainText('75 日');
   const readout = flow.locator('.foreign-flow-value');
@@ -110,21 +125,36 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const foreignCanvas = plot.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(1)
     .locator('td:nth-child(2) canvas').last();
   await expect(foreignCanvas).toBeVisible();
+  await clickDrawingUtility(page, '重設圖表視圖');
+  await settleLayout(page);
+  await foreignCanvas.scrollIntoViewIfNeeded();
   const box = (await foreignCanvas.boundingBox())!;
   const y = box.y + box.height / 2;
-  const seen = new Set<string>();
-  for (let x = box.x + box.width * .25; seen.size < 4 && x < box.x + box.width * .9; x += 3) {
-    if (isMobile) await page.touchscreen.tap(x, y);
-    else await page.mouse.move(x, y);
-    const [day, value] = (await readout.innerText()).split(' · ');
-    const sample = expected.get(day!);
-    if (sample && !seen.has(value!)) {
-      expect(value).toBe(sample.text);
-      if (!isMobile) await expect(header).toContainText(`O ${sample.open}`);
-      seen.add(value!);
+  const toggle = flow.getByRole('button', { name: '總持股趨勢' });
+  const total = flow.getByLabel('外資及陸資總持股（股）');
+  for (const [i, ownership] of [[8, '10,400 股'], [65, null], [22, '0 股'], [83, '11,000 股']] as const) {
+    const day = days[i]!, sample = expected.get(day)!;
+    const area = (await foreignCanvas.boundingBox())!;
+    const x = sessionX(area, bars.length, bars.length - 100 + i);
+    if (isMobile) await page.touchscreen.tap(x, area.y + area.height / 2);
+    else await page.mouse.move(x, area.y + area.height / 2);
+    await expect(readout).toHaveText(`${day} · ${sample.text}`);
+    if (!isMobile) await expect(header).toContainText(`O ${sample.open}`);
+    if (i === 8) {
+      // Turning on the series triggers real native chart reprojections, without
+      // touching a different candle. It must inherit the already selected day.
+      if (isMobile) await toggle.tap();
+      else await toggle.press('Enter');
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      await settleLayout(page);
     }
+    await expect(total).toHaveText(ownership === null ? '該交易日無總持股紀錄' : `${day} · ${ownership}`);
+    await expect(readout).toHaveText(`${day} · ${sample.text}`);
   }
-  expect([...seen].sort()).toEqual([...signed].sort());
+  if (!isMobile) {
+    await page.mouse.move(0, 0);
+    await expect(readout).toHaveText('2026-10-08 · 無資料');
+  }
   if (!isMobile) {
     const x = box.x + box.width * .4;
     await page.mouse.move(x, y);
@@ -186,30 +216,36 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   await expect.poll(() => pending.has(first)).toBe(true);
   await switchStock(page, second);
   await expect.poll(() => pending.has(second)).toBe(true);
+  // Wait for the new stock's price series, not only its concurrent research request.
+  await expect(page.getByTestId('ohlc-header')).toContainText(`O ${dailyBars(second).at(-1)!.open.toFixed(2)}`);
   await pending.get(first)!();
   const flow = page.getByRole('region', { name: '外資買賣超' });
   await expect(flow).toContainText('載入中');
   const plot = page.getByTestId('chart');
   await plot.scrollIntoViewIfNeeded();
-  const box = (await plot.boundingBox())!;
-  const x = box.x + box.width * 0.46, y = box.y + box.height * 0.40;
+  const canvas = plot.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').first()
+    .locator('td:nth-child(2) canvas').last();
+  const box = (await canvas.boundingBox())!;
+  const bars = dailyBars(second), indexOfDay = bars.length - 61;
+  const bar = bars[indexOfDay]!, day = new Date((bar.time + shift) * 1000).toISOString().slice(0, 10);
+  const x = sessionX(box, bars.length, indexOfDay), y = box.y + box.height / 2;
   const header = page.getByTestId('ohlc-header');
-  const latest = (await header.innerText()).trim();
-  if (isMobile) await page.touchscreen.tap(x, y);
-  else {
+  if (isMobile) {
+    await plot.evaluate(host => host.addEventListener('touchend', event => {
+      if (event.isTrusted && (event.target as Element).closest('.tv-lightweight-charts')) host.dataset.tappedSession = 'yes';
+    }, { capture: true, once: true }));
+    await page.touchscreen.tap(x, y);
+    await expect(plot).toHaveAttribute('data-tapped-session', 'yes');
+  } else {
     await page.mouse.move(x, y);
-    await expect(header).not.toHaveText(latest);
+    await expect(header).toContainText(`O ${bar.open.toFixed(2)}`);
   }
   await pending.get(second)!();
   const readout = flow.locator('.foreign-flow-value');
   await expect(flow).toContainText('2026-10-20 至 2026-10-22 · 2 日');
   await openForeignDetails(flow);
-  await expect(readout).toContainText('無資料');
-  if (!isMobile) {
-    const date = (await readout.innerText()).split(' · ')[0];
-    const bar = dailyBars(second).find(bar => new Date((bar.time + shift) * 1000).toISOString().slice(0, 10) === date)!;
-    await expect(header).toContainText(`O ${bar.open.toFixed(2)}`);
-  }
+  await expect(readout).toHaveText(`${day} · 無資料`);
+
 });
 
 test('[foreign-flow] indicator can be hidden per stock and the latest holding reports its own date', async ({ page }) => {
@@ -555,6 +591,38 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
   }
 });
 
+test('[foreign-flow] a reconnect before the failed request settles is not lost or duplicated', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const symbol = '1240.TWO';
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const [offset, length] = index.storage.markets.TWO.records[symbol];
+  const shard = researchFixtureBody('institutions/TWO.json');
+  let requests = 0;
+  let abortFirst: (() => Promise<void>) | undefined;
+  await page.route('**/research/institutions.json', route => {
+    if (++requests === 1) {
+      abortFirst = () => route.abort('internetdisconnected');
+      return;
+    }
+    return route.fulfill({ json: index });
+  });
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({
+    status: 206, contentType: 'application/json', body: shard.subarray(offset, offset + length),
+  }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect.poll(() => !!abortFirst).toBe(true);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(requests).toBe(1); // Never replace a live request solely because connectivity returned.
+  await abortFirst!();
+  await expect(flow).toContainText('目前 K 線區間無資料');
+  expect(requests).toBe(2);
+});
+
 test('[foreign-flow] official total shares use the existing pane and keep dates and units independent', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page);
@@ -608,6 +676,7 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   await expect(readout).toHaveText(`${dates[3]} · 1,040,103 股`);
   await readout.press('ArrowLeft');
   await expect(readout).toHaveText(`${dates[2]} · 1,000,000 股`);
+  await expect(flow.locator('.foreign-flow-value')).toContainText(dates[2]!);
   await readout.press('ArrowLeft');
   await expect(readout).toHaveText(`${dates[0]} · 0 股`);
   await expect(rows).toHaveCount(panes);

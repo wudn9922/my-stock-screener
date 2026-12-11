@@ -50,6 +50,7 @@ import yahoo_splits  # noqa: E402
 import kline_integrity as kline  # noqa: E402
 import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
+import kline_archive_hold_diagnostics as hold_diag  # noqa: E402
 from market_holds import AdjustmentHold, archive_blocks  # noqa: E402
 
 TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
@@ -372,6 +373,7 @@ class AdjustmentTelemetry:
                         and src.US_SYMBOL.fullmatch(s)}
         self.due = {s for s in self.blocked if uc.can_retry(entries[s], today)}
         self.queued = set()
+        self.due_not_in_listing = set()
         self.fetched = set()
         self.proofs = set()
         self.revalidated_without_minor_proof = set()
@@ -382,6 +384,9 @@ class AdjustmentTelemetry:
         waiting = self.queued - self.fetched
         return {"blockedAtStart": len(self.blocked), "dueByToday": len(self.due),
                 "queued": len(self.queued), "dueNotQueued": len(self.due - self.queued),
+                "dueNotInListing": len(self.due_not_in_listing),
+                "dueListedNotQueued": len(self.due - self.queued - self.due_not_in_listing),
+                "dueNotInListingSamples": sorted(self.due_not_in_listing)[:10],
                 "refetched": len(self.fetched), "proofsWritten": len(self.proofs),
                 "revalidatedWithoutMinorProof": len(self.revalidated_without_minor_proof),
                 "heldByReason": dict(sorted(Counter(self.holds.values()).items())),
@@ -855,7 +860,7 @@ class Run:
                             [{k: bar.get(k.lower()) for k in uc.PRICE_COLUMNS}],
                             index=pd.to_datetime([bar['date']]))
                         checked = kline.accept_frame(raw, symbol,
-                            refetch=lambda: (self.fetch_raw_chart_once(symbol, RECENT_RANGE),
+                            refetch=lambda symbol=symbol: (self.fetch_raw_chart_once(symbol, RECENT_RANGE),
                                              'https://query1.finance.yahoo.com/v8/finance/chart/' + symbol, kline.utcnow()), now=self.now,
                             source_url='https://query1.finance.yahoo.com/v7/finance/quote',
                             retained_path=uc.bars_path(self.cache_dir, symbol))
@@ -868,7 +873,7 @@ class Run:
                         path = uc.bars_path(self.cache_dir, symbol)
                         frame = uc.append_row(uc.read_bars(path), detail)
                         uc.record_frame(self.state, symbol, uc.write_bars(
-                            path, frame, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
+                            path, frame, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                             exclude_dates=closed), self.today)
                         self.stats[f"{market}.appended"] += 1
                     elif action == "adjusted":
@@ -913,6 +918,7 @@ class Run:
         )
         metrics = self.adjustment_telemetry
         metrics.queued = metrics.due.intersection(s for s, _, _ in queue)
+        metrics.due_not_in_listing = (metrics.due - metrics.queued) - set(self.listing.get("US") or {})
         self.save()
         return queue
 
@@ -968,7 +974,7 @@ class Run:
                     # Index-only archive refresh uses the chart, not Yahoo's v7 quote.
                     # The official conversion is a second line of defense for v8 zeros.
                     observations = [(day.strftime('%Y-%m-%d'), *values)
-                                    for day, values in zip(raw.index, raw.itertuples(index=False, name=None))]
+                                    for day, values in zip(raw.index, raw.itertuples(index=False, name=None), strict=False)]
                     filled = twii_volume.fill_yahoo_rows(
                         symbol, observations, lambda url: self.net.get_json(url), self.log)
                     if filled is not observations:
@@ -1050,6 +1056,15 @@ class Run:
         def observed(source):
             return {row[0]: row for row in archive.frame_rows(source)}
 
+        def diagnosed(reason, message, old, source, *, comparison="archive/source"):
+            # Build details only after a pre-existing hold decision; diagnostics cannot change it.
+            error = AdjustmentHold(reason, message)
+            try:
+                error.diagnostic = hold_diag.compare(old, source() if callable(source) else source, comparison, reason)
+            except Exception:
+                error.diagnostic = None
+            return error
+
         fresh = observed(frame)
         if archived.keys() - fresh.keys():
             if self.time_left() < 30:
@@ -1068,7 +1083,8 @@ class Run:
                 raise AdjustmentHold("history-unavailable", "Empty retained daily history")
             overlap = uc.compare_overlap(frame, complete)
             if overlap is None or not overlap["ok"] or complete.index[-1] < frame.index[-1]:
-                raise AdjustmentHold("inconsistent-history", "Daily history endpoints disagree or are stale")
+                raise diagnosed("inconsistent-history", "Daily history endpoints disagree or are stale",
+                                fresh, lambda: observed(complete), comparison="source/period")
             frame, fresh = complete, observed(complete)
         missing = archived.keys() - fresh.keys()
         yahoo_dates = fresh.keys() & archived.keys()
@@ -1081,8 +1097,8 @@ class Run:
                 extra, proofs = self._official_gap.recover(symbol, missing, archived, fresh, archive.normalize)
             except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, OSError) as exc:
                 reason = str(exc) if isinstance(exc, official_gap.EvidenceError) else type(exc).__name__
-                raise AdjustmentHold("incomplete-history", f"Daily source missing {len(missing)} retained sessions "
-                                     f"(first {min(missing)}); official evidence: {reason}") from exc
+                raise diagnosed("incomplete-history", f"Daily source missing {len(missing)} retained sessions "
+                                     f"(first {min(missing)}); official evidence: {reason}", archived, fresh) from exc
             if extra:
                 part = pd.DataFrame([[float(x) for x in r[1:]] for r in extra],
                                     index=pd.to_datetime([r[0] for r in extra]), columns=uc.PRICE_COLUMNS)
@@ -1091,7 +1107,7 @@ class Run:
                 fresh = observed(frame)
                 missing = archived.keys() - fresh.keys()
         if missing:
-            raise AdjustmentHold("incomplete-history", f"Daily source missing {len(missing)} retained sessions (first {min(missing)})")
+            raise diagnosed("incomplete-history", f"Daily source missing {len(missing)} retained sessions (first {min(missing)})", archived, fresh)
 
         # Never reuse the old receipt's close or infer a split multiple. Read the original
         # close from permanent history and the replacement from the actual transport.
@@ -1114,7 +1130,7 @@ class Run:
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
             return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
         if any(fresh[d] != row for d, row in archived.items()):
-            raise AdjustmentHold("inconsistent-history", "Retained OHLCV differs without a price adjustment witness")
+            raise diagnosed("inconsistent-history", "Retained OHLCV differs without a price adjustment witness", archived, fresh)
         return frame, None  # stale receipt or corrupt rolling cache; source already matches archive
 
     def execute(self, queue):
@@ -1252,6 +1268,12 @@ class Run:
                         exc.reason if isinstance(exc, AdjustmentHold) else
                         "history-unavailable" if isinstance(exc, RateLimited) else "verification-required"
                     )
+                    # No old details on a different/new hold without a fresh comparison.
+                    entry.pop(hold_diag.KEY, None)
+                    detail = hold_diag.project(getattr(exc, "diagnostic", None), entry["archiveAdjustmentBlockReason"])
+                    if detail is not None:
+                        entry[hold_diag.KEY] = detail
+                        self.log(f"Archive hold detail {symbol}: {json.dumps(detail, allow_nan=False)}")
                     if tracked:
                         reason_code = self.entry(symbol)["archiveAdjustmentBlockReason"]
                         detail = str(exc.__cause__ or "")
@@ -1273,7 +1295,7 @@ class Run:
             else:
                 merged = uc.merge_full(old, frame) if kind == "full" else uc.merge_incremental(old, frame)
                 merged = self.apply_pending(symbol, merged)
-                written = uc.write_bars(path, merged, refetch=lambda: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
+                written = uc.write_bars(path, merged, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                                         exclude_dates=self.closed_dates(market_of(symbol)))
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
             if reason == "quality":
@@ -1292,6 +1314,7 @@ class Run:
                 self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)
                 self.entry(symbol).pop("archiveAdjustmentBlockReason", None)
+                self.entry(symbol).pop(hold_diag.KEY, None)
                 self.entry(symbol)["archiveAdjustmentChecked"] = self.today
                 if (minor or not archive_adjustment) and pending_receipt:
                     receipt_path = Path(self.cache_dir) / "archive-adjustments" / (symbol + ".json")

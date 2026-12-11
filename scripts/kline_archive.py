@@ -139,7 +139,7 @@ def frame_rows(frame):
     """Serialize source observations, not the calculation frame's zero fallback."""
     source = uc._volume_source_frame(frame)
     return [normalize((day.strftime("%Y-%m-%d"), *row))
-            for day, row in zip(source.index, source.itertuples(index=False, name=None))]
+            for day, row in zip(source.index, source.itertuples(index=False, name=None), strict=False)]
 
 
 def read_rows(path, strict=False):
@@ -165,6 +165,38 @@ def _read_rows(stream, path, strict=False):
     if strict and not result:
         raise ValueError(f"Empty archive CSV: {path}")
     return result
+
+
+def indexed_witness_rows(root, symbol, years):
+    """Additional split evidence only: the strict parser sees the exact bytes that matched the pinned index."""
+    if not years:
+        return []
+    market = market_of(symbol)
+    try:
+        index = json.loads((root / "index" / (instrument_url_path(symbol) + ".json")).read_bytes())
+        if (not isinstance(index, dict) or index.get("version") != 1 or index.get("symbol") != symbol
+                or index.get("market") != market or index.get("path") != instrument_url_path(symbol)
+                or not isinstance(index.get("years"), dict)):
+            return []
+    except (OSError, ValueError):
+        return []
+    witnesses = []
+    for year in sorted(years):
+        try:
+            meta = index["years"].get(year)
+            if not isinstance(meta, dict):
+                continue
+            path = root / market / symbol / f"{year}.csv"
+            body = path.read_bytes()
+            if digest(body) != meta.get("sha256"):
+                continue
+            rows = _read_rows(io.StringIO(body.decode("utf-8")), path, strict=True)
+            if all(row[0][:4] == year for row in rows):
+                witnesses.extend(rows)
+        except (OSError, ValueError, IndexError, csv.Error):
+            # A damaged witness cannot authorize a projection or hide requested bars.
+            continue
+    return witnesses
 
 
 def archive_files(root):
@@ -252,7 +284,7 @@ def closed_session_evidence(observations, positive=None, references=None, policy
 
 
 def values(row):
-    return {field: (None if value == "" else float(value)) for field, value in zip(FIELDS[1:], row[1:])}
+    return {field: (None if value == "" else float(value)) for field, value in zip(FIELDS[1:], row[1:], strict=False)}
 
 
 def event(symbol, row, old, status, reason, fetched_at=None):
@@ -486,7 +518,8 @@ def put_symbol(root, symbol, incoming, mode="daily", correction=None, fetched_at
     if mode not in ("daily", "backfill"):
         raise ValueError("Invalid import mode")
     incoming = [normalize(row) for row in incoming]
-    if any(b[0] <= a[0] for a, b in zip(incoming, incoming[1:])):
+    # Compare adjacent incoming rows to check sort order.
+    if any(b[0] <= a[0] for a, b in zip(incoming, incoming[1:], strict=False)):
         raise ValueError("Incoming dates must be sorted and unique")
     years = {r[0][:4] for r in incoming}
     paths = sorted((Path(root) / market_of(symbol) / symbol).glob("*.csv"))
@@ -1393,7 +1426,7 @@ def _validate_scale_changes(symbol, baseline_rows, entries):
                     raise ValueError("Established trading history does not match positive-volume baseline rows")
             days, observations = segment_limits.checked_observations(
                 symbol, previous, following, None, proof, normalize)
-        for current, item in zip(currents, group):
+        for current, item in zip(currents, group, strict=False):
             day = item["date"]
             if tuple(item["old"]) != current:
                 raise ValueError("Scale correction old row mismatch")
@@ -1440,6 +1473,9 @@ def correct_scale_rows(root, symbol, entries):
     return len(replacements)
 
 
+TW_GAP_NO_BARS = "tw-gap-no-bars.json"
+
+
 def verify(root, base=None, summary=None, refresh_manifest=False):
     """Validate all CSVs once; baseline diffs use one batch, never per-file Git.
 
@@ -1448,7 +1484,8 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
     """
     started = time.perf_counter()
     root = Path(root)
-    allowed = {"README.md", "manifest.json", LOG, CONFLICTS, PROGRESS, INSTRUMENTS_STATE}
+    allowed = {"README.md", "manifest.json", LOG, CONFLICTS, PROGRESS, INSTRUMENTS_STATE,
+               TW_GAP_NO_BARS}
     for path in root.rglob("*"):
         relative = path.relative_to(root)
         if ".git" in relative.parts:
@@ -1459,6 +1496,12 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
             raise ValueError(f"Unexpected archive file: {relative}")
     if not (root / "README.md").is_file() or not (root / LOG).is_file():
         raise ValueError("Archive not initialized")
+    if (root / TW_GAP_NO_BARS).exists():
+        if __package__:
+            from .tw_gap_receipts import read as read_gap_receipts
+        else:
+            from tw_gap_receipts import read as read_gap_receipts
+        read_gap_receipts(root, strict=True)
     files = archive_files(root)
     object_format = _git(root, "rev-parse", "--show-object-format") if base else "sha1"
     current = {}
@@ -1510,7 +1553,7 @@ def verify(root, base=None, summary=None, refresh_manifest=False):
                     or evidence["medianRelativeDeviation"] > 0.06
                     or evidence["p90RelativeDeviation"] > 0.15):
                 raise ValueError("Invalid FMTQIK TWII volume audit")
-            for day, witness in yahoo.items():
+            for _day, witness in yahoo.items():
                 if (not isinstance(witness, dict) or set(witness) != {"volume", "close"}
                         or type(witness["volume"]) is not int or witness["volume"] <= 0):
                     raise ValueError("Invalid Yahoo v8 TWII volume witness")

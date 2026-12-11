@@ -181,7 +181,7 @@ class WorkflowCoverageTest(unittest.TestCase):
                     continue
                 steps = producer.get('steps', [])
 
-                def retried(step):
+                def retried(step, *, steps=steps):
                     # A tolerated first attempt is fine only when a later, non-tolerated step
                     # retries the same action on its failure, so a second failure still fails the job.
                     return any(later.get('uses') == step.get('uses') and later.get('continue-on-error') != 'true'

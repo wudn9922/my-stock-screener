@@ -226,7 +226,8 @@ def tw_symbol(code):
 
 def _bands(words, anchors, stop, default):
     middles = [(a["top"] + a["bottom"]) / 2 for a in anchors]
-    gaps = [b - a for a, b in zip(middles, middles[1:])]
+    # Estimate spacing only between neighboring anchors.
+    gaps = [b - a for a, b in zip(middles, middles[1:], strict=False)]
     half = (statistics.median(gaps) if gaps else default) / 2
     for index, anchor in enumerate(anchors):
         low, high = middles[index] - half, min(middles[index] + half, stop)

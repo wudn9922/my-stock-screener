@@ -127,7 +127,7 @@ def prefetch(symbols, start, end, adjustment=LATEST_ADJUSTMENT):
                             day = trading_day(item["t"])
                             if start <= day <= end and day.weekday() < 5 and session_complete(day, names[name], now):
                                 values = dict(zip(("Open", "High", "Low", "Close", "Volume"),
-                                                  (item.get(k) for k in ("o", "h", "l", "c", "v"))))
+                                                  (item.get(k) for k in ("o", "h", "l", "c", "v")), strict=False))
                                 staged[(names[name], day.isoformat(), adjustment)] = (values, source, fetched)
                     token = payload.get("next_page_token")
                     if not token:

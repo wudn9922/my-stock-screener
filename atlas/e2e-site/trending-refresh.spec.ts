@@ -47,12 +47,15 @@ test('LINE stocks open a chart and repeated updates request only that stock; fai
   await update.click();
   await expect(page.getByRole('status').filter({ hasText: 'NVDA 1D：最後一根價量已更新，尚無更新時段' })).toBeVisible();
   await expect(header).not.toHaveText(originalPrice);
+  // Phone/tablet: the menu closes so the result notice is visible; reopen it for the next refresh.
+  await openStockMenu(page);
   await expect(update).toBeEnabled();
   await update.click();
   await expect.poll(() => refreshed.length).toBe(2);
   await expect(page.getByRole('status').filter({ hasText: 'NVDA 1D：已重新查詢，沒有較新的 K 線；最後一根' })).toBeVisible();
   expect(refreshed.every(url => url.searchParams.get('symbol') === 'NVDA')).toBe(true);
   const price = (await header.textContent())!;
+  await openStockMenu(page);
   await expect(update).toBeEnabled();
   fail = true;
   await update.click();
@@ -88,6 +91,7 @@ test('Yageo 5m manual refresh reports unchanged coverage, then a genuinely newer
   await refresh.click();
   await expect(status.filter({ hasText: /沒有較新的 K 線.*11:55–12:00 台北/ })).toBeVisible();
   hasLater = true;
+  await openStockMenu(page);
   await refresh.click();
   await expect(status.filter({ hasText: /已有較新的 K 線.*12:00–12:05 台北/ })).toBeVisible();
 });
@@ -209,7 +213,9 @@ test('switching symbols while refreshing cancels the result for the old chart', 
     dispatchEvent(new PopStateEvent('popstate'));
   });
   const nextUpdate = page.getByRole('button', { name: '更新 AAPL K 線', exact: true });
+  await openStockMenu(page);
   await expect(nextUpdate).toBeEnabled();
+  await expect(page.getByRole('status').filter({ hasText: 'NVDA 1D：正在重新抓取' })).toHaveCount(0);
   const nextPrice = (await page.getByTestId('header-quote').textContent())!;
   release();
   await expect(page.getByTestId('header-quote')).toHaveText(nextPrice);

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from scripts.output_guard import require, finite, unique_keys
 from scripts.market_sessions import exchange_sessions as calendar_sessions, verified_closures, read_policy
-from scripts.kline_archive import symbol_rows, market_of, instrument_url_path, LOG
+from scripts.kline_archive import symbol_rows, indexed_witness_rows, market_of, instrument_url_path, LOG
 from scripts import tw_archive_split_basis as tw_split_basis
 import kline_integrity as ki
 from scripts.build_screener_history import write
@@ -85,7 +85,8 @@ def snapshot_cohorts(snapshot, market, stamp, *, ambush_type="ambush-v1"):
     if field is not None:
         required.add(field)
     require(required <= set(fields), LABEL, "snapshot missing preset columns")
-    rows = [dict(zip(fields, row)) for row in source["rows"]]
+    # Packed snapshots can predate trailing fields, which remain absent.
+    rows = [dict(zip(fields, row, strict=False)) for row in source["rows"]]
     require(bool(rows), LABEL, "empty full universe")
     counts = source.get("counts")
     if counts is not None:
@@ -294,7 +295,7 @@ def pending_summary(results):
             "reasons": {key: len(items) for key, items in sorted(reasons.items())}}
 
 
-def archive_reader(archive, start, end, *, factors_journal=None, adjustment_blocks=()):
+def archive_reader(archive, start, end, *, factors_journal=None, adjustment_blocks=(), policy=None):
     """One coherent archive revision for all dates, including the trigger close."""
     journal = archive / LOG
     require(journal.is_file(), LABEL, "archive quarantine journal missing")
@@ -311,15 +312,26 @@ def archive_reader(archive, start, end, *, factors_journal=None, adjustment_bloc
         blocked[row["symbol"]].add(row["date"])
     years = {str(y) for y in range(start.year, end.year + 1)}
     factors = ki.tw_price_factors(factors_journal) if factors_journal is not None else {}
+    closed_tw = set(verified_closures("tw")) | set((policy or {}).get("tw", {}))
     cache = {}
 
     def bars(symbol):
         if symbol not in cache:
             archived = symbol_rows(archive, symbol, years=years)
+            # Coverage and missing-volume classification use only the originally requested years.
             raw_ends[symbol] = archived[-1][0] if archived else None
             unknown_volume[symbol] = {row[0] for row in archived if row[5] == ""}
             raw = [row for row in archived if row[0] not in blocked[symbol]]
-            rows = tw_split_basis.apply_rows(raw, factors.get(symbol))
+            proofs = factors.get(symbol)
+            rows = raw
+            if proofs:
+                raw = [row for row in raw if row[0] not in closed_tw]
+                first_day = next((row[0] for row in raw if first <= row[0] <= last), None)
+                relevant = [f for f in proofs if first_day is not None and first_day <= f["throughDate"]]
+                extra = {f[key][:4] for f in relevant for key in ("preDate", "effectiveDate")} - years
+                witnesses = (row for row in indexed_witness_rows(archive, symbol, extra)
+                             if row[0] not in blocked[symbol] and row[0] not in closed_tw) if extra else ()
+                rows = tw_split_basis.apply_rows(raw, relevant, witness_rows=witnesses)
             # The archive preserves source-null volume as a blank, not a 0. An OHLC
             # bar alone is insufficient to establish trading in a stock. The market
             # benchmarks only supply a reference price, so their volume is immaterial.
@@ -483,9 +495,9 @@ def build(root, archive):
     # Limit archive reads to the rolling six-month report plus future horizon.
     earliest = max(start, months_before(latest, 6) - timedelta(days=14))
     end = datetime.now(timezone.utc).date() + timedelta(days=40)
-    bars = archive_reader(archive, earliest, end, factors_journal=root / LOG,
-                          adjustment_blocks=current_adjustment_blocks(root / ".cache/universe-full/state.json"))
     policy = read_policy(report / "market-closures.json")
+    bars = archive_reader(archive, earliest, end, factors_journal=root / LOG, policy=policy,
+                          adjustment_blocks=current_adjustment_blocks(root / ".cache/universe-full/state.json"))
     markets = {}
     for market, benchmark in MARKETS.items():
         stamps = [stamp for (m, _), rows in cohorts.items() if m == market for stamp, _ in rows]
@@ -556,4 +568,4 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except Exception as error:
         print(f"::error::Signal outcomes not updated: {error}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None

@@ -648,7 +648,7 @@ class BackfillTests(_ArchiveCase):
                     def connect_yahoo(self):
                         pass
 
-                    def chart(self, symbol, _range):
+                    def chart(self, symbol, _range, *, payload=payload):
                         return payload
 
                 output = self.payload / name

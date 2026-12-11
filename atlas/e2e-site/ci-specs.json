@@ -86,9 +86,14 @@
     "share-stock.spec.ts",
     "csp-browser.spec.ts",
     "web-push.spec.ts",
-    "network-boundary.spec.ts"
+    "network-boundary.spec.ts",
+    "insider-buys.spec.ts"
   ],
   "focused": {
+    "financials-report-layout.spec.ts": {
+      "projects": ["iphone-webkit"],
+      "reason": "Measure reading-position stability as delayed Taiwan monthly revenue and chips resolve on a phone."
+    },
     "chips.spec.ts": {
       "projects": [
         "iphone-webkit"

@@ -28,12 +28,14 @@ export function IndicatorPanel({
   timeframe,
   indicators,
   foreignFlow,
+  peHistory,
   maReturnOverlay,
 }: {
   store: AppStore;
   symbol: string;
   timeframe: Timeframe;
   indicators: IndicatorInstance[];
+  peHistory?: { enabled: boolean; supportedTimeframe: boolean; onToggle: () => void };
   foreignFlow?: { enabled: boolean; onToggle: () => void };
   maReturnOverlay?: { excursionEnabled: boolean; wickEnabled: boolean; onToggle: (kind: 'close' | 'wick') => void; min: number; onMin: (value: number) => void };
 }) {
@@ -236,6 +238,15 @@ export function IndicatorPanel({
           <input type="checkbox" checked={foreignFlow.enabled} onChange={foreignFlow.onToggle} />
           外資買賣超（日線副圖）
         </label>
+      )}
+      {peHistory && (
+        <div>
+          <label className="foreign-flow-control">
+            <input type="checkbox" checked={peHistory.enabled} disabled={!peHistory.supportedTimeframe} onChange={peHistory.onToggle} />
+            歷史本益比（副圖）
+          </label>
+          {!peHistory.supportedTimeframe && <p className="muted small">週收盤本益比請切至日 K 或週 K 查看。</p>}
+        </div>
       )}
       {maReturnOverlay && (
         <div className="ma-return-panel-control">

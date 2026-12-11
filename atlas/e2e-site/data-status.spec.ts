@@ -83,6 +83,26 @@ const payload = {
   ],
 };
 
+test("我的 status selection survives reload and browser Back/Forward", async ({ page }) => {
+  await mockSite(page);
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: payload }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const panel = page.getByRole("region", { name: "資料狀態", exact: true });
+  await expect(page).toHaveURL(/page=console&view=status$/);
+  await expect(panel).toBeVisible();
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/page=console$/);
+  await expect(panel).toBeHidden();
+  if (isCompactConsole(page)) await expect(page.getByRole("link", { name: /^資料狀態/ })).toBeVisible();
+  else await expect(page.getByRole("button", { name: "均線參數", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.goForward();
+  await expect(page).toHaveURL(/page=console&view=status$/);
+  await expect(panel).toBeVisible();
+});
+
 test("status tab groups all states, Taiwan time, explanations and Actions links without loading large inputs", async ({
   page,
 }, info) => {
@@ -385,4 +405,37 @@ test("archive health compares the observed flat fraction with its own historical
   await expect(row).toContainText("目前 2.5% / 基準 無法判定");
   await expect(row).toContainText("歷史封存檔案缺少或無法驗證");
   await expect(row).not.toContainText("超過警示門檻");
+});
+
+test("stock digest reports the outcome independently from source freshness", async ({ page }) => {
+  await mockSite(page);
+  let stockDigest: Record<string, string | null> | null = {
+    status: "kept", checkedAt: "2026-10-29T00:00:00Z",
+    artifactGeneratedAt: "2026-10-28T00:00:00Z", reason: "invalid-input",
+  };
+  await page.route("**/report/data-status.json", route => route.fulfill({
+    json: { ...payload, sources: [sources[0]], artifactOutcomes: { stockDigest } },
+  }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const outcome = page.getByRole("region", { name: "個股摘要產出結果" });
+  await expect(outcome).toContainText("本次更新失敗，保留上次有效資料");
+  await expect(outcome).toContainText("可用資料產出於 2026/10/28 08:00");
+  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  const reload = page.getByRole("button", { name: "重新載入狀態" });
+
+  stockDigest = { ...stockDigest, status: "refused", artifactGeneratedAt: null };
+  await reload.click();
+  await expect(outcome).toContainText("本次拒絕發布，未確認有可用的舊資料");
+  await expect(outcome.getByText(/可用資料產出於/)).toHaveCount(0);
+
+  stockDigest = { ...stockDigest, status: "unchanged", artifactGeneratedAt: "2026-10-28T00:00:00Z", reason: null };
+  await reload.click();
+  await expect(outcome).toContainText("驗證通過，內容未變");
+  await expect(page.getByRole("heading", { name: "全部正常", exact: true })).toBeVisible();
+
+  stockDigest = null;
+  await reload.click();
+  await expect(outcome).toContainText("無法確認本次產出結果");
+  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
 });

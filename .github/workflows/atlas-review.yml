@@ -14,6 +14,7 @@ on:
       - 'scripts/build_bond_research.py'
       - 'tests/test_bond_research.py'
       - 'scripts/build_data_status.py'
+      - 'scripts/data_status_history.py'
       - 'scripts/universe_eligibility_policy.py'
       - 'scripts/build_screener_history.py'
       - 'scripts/build_industry_rotation.py'
@@ -79,6 +80,7 @@ on:
       - 'tests/test_breakout_warning.py'
       - 'scripts/swing_breakouts.py'
       - 'scripts/breakout_outcomes.py'
+      - 'scripts/breakout_regimes.py'
       - 'scripts/preview_swing_breakouts.py'
       - 'tests/test_swing_breakouts.py'
       - 'tests/test_breakout_outcomes.py'
@@ -291,6 +293,7 @@ jobs:
           python -m unittest discover -s tests -p test_bond_research.py -v
           python -m unittest discover -s tests -p test_rates.py -v
           python -m unittest discover -s tests -p test_data_status.py -v
+          python -m unittest discover -s tests -p test_stock_digest.py -v
           python -m unittest discover -s tests -p test_upcoming_events.py -v
           python -m unittest discover -s tests -p test_screener_history.py -v
           python -m unittest discover -s tests -p test_industry_rotation.py -v

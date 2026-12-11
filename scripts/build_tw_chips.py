@@ -559,7 +559,7 @@ def history_from_payload(axis, stocks, section, symbol_ok, clean=to_number):
         series = (entry.get(section) or {}).get("series") if isinstance(entry.get(section), dict) else None
         if not isinstance(series, list) or len(series) != len(axis):
             continue
-        for day, value in zip(axis, series):
+        for day, value in zip(axis, series, strict=False):
             number = clean(value)
             if number is not None:
                 history.values.setdefault(match.group(1), {})[day] = number
@@ -572,7 +572,8 @@ def _round_change(value, digits):
 
 def _latest_and_changes(dates, series, *, digits, m1=False, gap_limit=None):
     """最新值與變化。回傳 dict 或 None（序列全空）。"""
-    present = [(day, value) for day, value in zip(dates, series) if value is not None]
+    # Only observations with both a date and a value can be used.
+    present = [(day, value) for day, value in zip(dates, series, strict=False) if value is not None]
     if not present:
         return None
     day, value = present[-1]
@@ -1068,6 +1069,31 @@ class Reporter:
 REJECTED_EXIT = 2
 
 
+def record_delivery_eligibility(payload, reporter):
+    """A scheduled receipt must cover the original Taipei trading date on both exchanges."""
+    slot = reporter.env.get("CHIPS_DELIVERY_SLOT")
+    output = reporter.env.get("GITHUB_OUTPUT")
+    if not slot or not output:
+        return
+    try:
+        scheduled = datetime.fromisoformat(slot)
+        if scheduled.utcoffset() is None:
+            raise ValueError("missing timezone")
+        day = scheduled.astimezone(TAIPEI).date().isoformat()
+    except ValueError:
+        reporter.row("排程收據", "partial", None, "排程時段不明，不產生完成收據")
+        return
+    # An exact dated axis entry proves collection, even when this run also
+    # looked at newer dates. Neither a newer asOf nor two empty reports proves a closure.
+    axes = payload["axes"]["foreign"]
+    missing = [SOURCE_LABELS[key] for key in ("twse", "tpex") if day not in axes[key]]
+    if missing:
+        reporter.row("排程收據", "partial", day, "缺少" + "、".join(missing) + "；保留備援執行")
+        return
+    with open(output, "a", encoding="utf-8") as handle:
+        handle.write("delivery_ready=true\n")
+
+
 def run(args, fetch=None, now=None, env=None) -> int:
     reporter = Reporter(env)
     now = now or datetime.now(timezone.utc)
@@ -1192,6 +1218,8 @@ def run(args, fetch=None, now=None, env=None) -> int:
             write_text_atomic(args.out, text)
             print(f"✅ 輸出 {args.out}：{len(payload['stocks'])} 檔有資料，{len(text) / 1024:.0f} KiB")
             reporter.row("輸出", "written", None, f"{len(payload['stocks'])} 檔有資料，{len(text) / 1024:.0f} KiB")
+    if not problems and not args.dry_run and not unexpected_errors:
+        record_delivery_eligibility(payload, reporter)
     reporter.write_summary()
     if rejected:
         return REJECTED_EXIT
