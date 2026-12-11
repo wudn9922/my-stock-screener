@@ -12,12 +12,13 @@ import {
 } from '../../fundamentals/peRiver';
 
 /** Which EPS the river is built on, in words. */
-export function epsBasisText(model: PeRiverModel): string {
+export function epsBasisText(model: PeRiverModel, annualOnly = false): string {
   const { ttm, annual } = model.basisCounts;
   const type = model.usedBasic ? '稀釋 EPS（缺值期別以基本 EPS 代替）' : '稀釋 EPS';
+  if (annualOnly) return `年度${type}（本頁美股河流按年度計算，不使用季度資料）`;
   if (annual === 0) return `近四季單季${type}合計（TTM）`;
-  if (ttm === 0) return `年度${type}（季度資料不足連續 4 季，無法合計 TTM）`;
-  return `近四季單季${type}合計（TTM）${ttm} 週＋年度 EPS ${annual} 週（季度不足連續 4 季時以最新已公布的年度 EPS 代替）`;
+  if (ttm === 0) return `年度${type}（未能以符合計算條件的連續四季 EPS 合計 TTM）`;
+  return `近四季單季${type}合計（TTM）${ttm} 週＋年度 EPS ${annual} 週（無可用 TTM 時採用符合條件的年度 EPS）`;
 }
 
 export const years = (value: number) => `${value.toFixed(1)} 年`;
@@ -70,3 +71,5 @@ export function unavailableDetail(reason: PeRiverUnavailableReason, extra: { val
   if (extra.coverageYears !== undefined && extra.coverageYears > 0) parts.push(`可用歷史 ${years(extra.coverageYears)}`);
   return parts.join(' · ') || null;
 }
+
+export const currentBasisLabel = (current: CurrentPe): string => current.basis === 'ttm' ? '近四季本益比（TTM）' : '年度本益比';
