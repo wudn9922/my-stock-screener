@@ -46,6 +46,7 @@ import { createChartRuntime, useChartWorkspaceState, type ProviderId } from './c
 import { initializeChartStore } from './chartStore';
 import { canPersist } from '../auth/storage';
 import type { CloudSyncState } from '../cloud/startDrawingSync';
+import { CandleReader } from '../ui/CandleReader';
 import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { ChartEngine } from '../chart/ChartEngine';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
@@ -1240,7 +1241,13 @@ export function App({
       {panel === 'watchlist' ? (
         watchPanel
       ) : panel === 'indicators' ? (
-        indicatorPanel
+        <>
+          {active && currentSeries && result && !dataError && !showMarketLogin && (
+            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
+              market={result.market ?? market} precision={asset?.precision} />
+          )}
+          {indicatorPanel}
+        </>
       ) : panel === 'drawings' ? (
         <>
           {drawingPanel}
@@ -1515,7 +1522,7 @@ export function App({
               </span>
             )}
           </div>
-          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
@@ -1561,7 +1568,7 @@ export function App({
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
         </div>
-        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
         {!isIndex && providerId !== 'demo' && (
           <div className="ws-stock-statistics">

@@ -313,6 +313,31 @@ test('a currently loss-making stock keeps historical P/E and explicitly says cur
   await expect(section.locator('.chart-pe-heading')).toContainText('目前本益比不適用');
 });
 
+test('WTI backtest explains invalid amounts and fees before a run', async ({ page }) => {
+  await setup(page);
+  await page.goto('./?page=world&view=commodities');
+  await page.getByRole('button', { name: /WTI 原油/ }).click();
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openPanel(page, 'backtest');
+  const panel = page.locator('.backtest-panel');
+  const capital = panel.getByLabel('初始資金', { exact: true });
+  const fee = panel.getByLabel('手續費基點', { exact: true });
+  const run = panel.getByRole('button', { name: '執行回測', exact: true });
+  await capital.fill('0');
+  await fee.fill('-50');
+  await expect(capital).toHaveAccessibleDescription('初始資金至少為 0.01。');
+  await expect(fee).toHaveAccessibleDescription('手續費請輸入 0 到 10000 個基點，或留空。');
+  await expect(run).toBeDisabled();
+  await fee.press('Enter');
+  await expect(panel.locator('.backtest-results')).toHaveCount(0);
+  await capital.fill('10000');
+  await expect(run).toBeDisabled();
+  await fee.fill('');
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(panel.getByRole('heading', { name: '模擬結果' })).toBeVisible();
+});
+
 test('historical P/E is opt-in below price and coexists with OTC foreign flow on a shared chart', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page);

@@ -21,7 +21,7 @@ try:
 
     from statement_sync.parser import StatementError, parse_statement
 except ImportError as missing:  # the statement-sync workflow installs these; other suites skip
-    raise unittest.SkipTest(f"statement sync test dependencies unavailable: {missing.name}")
+    raise unittest.SkipTest(f"statement sync test dependencies unavailable: {missing.name}") from None
 
 # Subset of WenQuanYi Zen Hei (GPL with font-embedding exception) holding only the fixture's characters.
 FONT = Path(__file__).resolve().parent / "fixtures/statement/cjk-subset.ttf"

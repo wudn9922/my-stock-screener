@@ -28,7 +28,7 @@ class WorldCandleCiRecords(unittest.TestCase):
             repo_records.mkdir(parents=True)
 
             def commit(name, bodies):
-                for file, body in zip(paths, bodies):
+                for file, body in zip(paths, bodies, strict=False):
                     (repo_records / file).write_bytes(body)
                 git(repo, "add", "data/world")
                 git(repo, "commit", "-m", name)
@@ -41,7 +41,7 @@ class WorldCandleCiRecords(unittest.TestCase):
             def pair(dest, cmd, fx, valid=True):
                 index = {"version": 1, "series": {p: {"symbol": Path(p).stem,
                          "csvSha256": hashlib.sha256(body).hexdigest() if valid else "bad"}
-                         for p, body in zip(paths, [cmd, fx])}}
+                         for p, body in zip(paths, [cmd, fx], strict=False)}}
                 (research / "world-assets.json").write_text(json.dumps(index))
                 return subprocess.run([sys.executable, str(RESOLVER), str(root / dest)],
                                       cwd=pr, capture_output=True, text=True)
