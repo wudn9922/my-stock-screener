@@ -370,6 +370,30 @@ class MarketExtrasTests(unittest.TestCase):
             self.assertNotIn('sensitive', path.read_text())
             self.assertEqual(len(list((report / 'extended-quotes').glob('*.json'))), 1)
             self.assertEqual(permanent.read_text(), 'do not change')
+    def test_only_exact_listed_us_tickers_leave_merged_ipo_watch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / 'docs/report'
+            (root / 'config').mkdir()
+            report.mkdir(parents=True)
+            def seed(ticker, name):
+                return {'id': name, 'name': name, 'symbol': ticker, 'aliases': ['alias-' + name],
+                        'checkedAt': '2026-11-01T00:00:00Z', 'price': None}
+            (root / 'config/ipo-watch.json').write_text(json.dumps([
+                seed('ANT', 'Anthropic'), seed('ANTX', 'Pending'), seed('', 'Noticker')]))
+            (report / 'universe.json').write_text(json.dumps({'version': 1, 'fields': ['name', 'symbol'],
+                'markets': {'US': {'rows': [['Listed', 'ANT'], ['Another', 'XYZ'], ['Malformed', '']]},
+                           'TW': {'rows': [['Not evidence', 'ANTX']]}}}))
+            offering = calendar(priced={'rows': [
+                {'companyName': 'Anthropic PBC', 'proposedTickerSymbol': 'ANT'},
+                {'companyName': 'Second Listed', 'proposedTickerSymbol': 'XYZ'},
+                {'companyName': 'Pending Inc', 'proposedTickerSymbol': 'ANTX'},
+                {'companyName': 'No listing yet', 'proposedTickerSymbol': 'QNEW'}]})
+            collect(root, lambda url: offering if '/ipo/' in url else payload(), NOW, limit=1)
+            actual = json.loads((report / 'ipo-watch.json').read_text())['companies']
+            self.assertEqual([item['symbol'] for item in actual], ['ANTX', '', 'QNEW'])
+            self.assertEqual(actual[0]['aliases'], ['alias-Pending'])
+
     def test_priced_issuer_keeps_pricing_and_listing_dates_distinct(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); (root / 'config').mkdir()
