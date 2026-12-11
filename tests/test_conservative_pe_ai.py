@@ -320,6 +320,8 @@ class ScenarioTests(unittest.TestCase):
                 with self.subTest(family=family, reason=reason, mode=mode):
                     session = Mock()
                     attempts = 3 if reason in ("http-503", "timeout", "connection") else 1
+                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input"):
+                        attempts = 2  # One corrective request; a twice-invalid answer stays a hard failure.
                     session.post.side_effect = [outcome] * attempts
                     config = [row for row in m.load_providers() if row["id"] ==
                               ("gemini-hydrogen" if family == "gemini" else "groq-qwen")]

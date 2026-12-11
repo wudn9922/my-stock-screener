@@ -924,6 +924,17 @@ def refund_provider(state, row, reserved_at, publish):
     publish(state)
 
 
+# The retry substitutes a static instruction (never the rejected answer). Keeping
+# each hint no longer than the original preserves the exact trimmed evidence,
+# including each URL/date pair, without requiring a larger free-token budget.
+NEWS_COPY_RULE = "Copy url and date verbatim from the SAME input news item. Omit title and never rewrite citations."
+RISK_COPY_RULE = "For a filing-only estimate, cite BOTH the exact full riskFactors entry and exact segment facts key."
+EVIDENCE_REPAIR = {
+    "validation:citation-not-in-input": (NEWS_COPY_RULE, "Retry: use the EXACT url AND date from the SAME news item. Do not rewrite either."),
+    "validation:risk-not-in-input": (RISK_COPY_RULE, "Retry: copy a WHOLE riskFactors entry verbatim, not a paraphrase; if inapplicable use null."),
+}
+
+
 def build_prompt(public, news, segments, row=None):
     company = {key: public[key] for key in ("symbol", "market", "companyName")}
     company["baseline"] = {key: public["baseline"][key] for key in BASELINE_FIELDS}
@@ -932,7 +943,7 @@ def build_prompt(public, news, segments, row=None):
               "downside concern and its plausible share of total baseline net earnings lost, NOT its share of revenue. "
               "A company-disclosed risk plus a segment fact may support an explicitly hypothetical conservative ratio, "
               "not a claim that the risk occurred. Without a concrete recent corroborating headline, confidence MUST be low. "
-              "For a filing-only estimate, cite BOTH the exact full riskFactors entry and exact segment facts key. "
+              f"{RISK_COPY_RULE} "
               f"Without concrete corroborating news, the loss ratio cannot exceed {FILING_ONLY_MAX_SHARE:.0%} of that segment fact value. "
               "With corroborating news, the segment fact value remains the ceiling. Never assume the whole segment loses all profit "
               "unless concrete cited news supports that. In evidence state the assumed segment profit decline and the resulting "
@@ -941,8 +952,8 @@ def build_prompt(public, news, segments, row=None):
               "Do not calculate EPS or PE. Return JSON only with exactly concern (Traditional Chinese), "
               "evidence (Traditional Chinese, explicit assumptions), affectedEarningsRatio (0..1 or null), confidence (low/medium/high), "
               "news (array of 0 to 20 {url,date} objects), segmentEvidence (exact facts key or null), "
-              "riskEvidence (exact complete riskFactors entry or null). Copy url and date verbatim from the SAME input news item. "
-              "Omit title and never rewrite citations. Use news: [] ONLY with BOTH exact, non-null filing quotes. "
+              f"riskEvidence (exact complete riskFactors entry or null). {NEWS_COPY_RULE} "
+              "Use news: [] ONLY with BOTH exact, non-null filing quotes. "
               "Otherwise news MUST cite at least one supplied item. If none supports a downside, cite the closest supplied "
               "headline as context only, say it does not support a downside, and set affectedEarningsRatio to null. "
               "Each segment fact is a ceiling, not a net-earnings share. "
@@ -1000,6 +1011,7 @@ class Providers:
         self.rows = {}
         self.used = {}
         self.failures = {}
+        self.repair_eligible = self.repair_posts = self.repair_recovered = 0
         self.retries = {}
         self.groq_windows = {}
         self.tpm_wait_count = 0
@@ -1104,7 +1116,7 @@ class Providers:
             print(f"provider_validation provider={provider} symbol={normalize(symbol) or '-'} status={error}", flush=True)
             raise self.failure(provider, str(error), ProviderInvalid) from None
 
-    def call(self, provider, prompt, symbol="-"):
+    def call(self, provider, prompt, symbol="-", *, single_attempt=False):
         if provider not in self.rows:
             raise Invalid("Provider is not configured")
         if provider not in self.available(prompt):
@@ -1174,7 +1186,7 @@ class Providers:
                 # Leave any already persisted pre-request reservation intact, fail closed.
                 raise last_error or StopRun()
             self.used[provider] = self.used.get(provider, 0) + 1
-            if attempt:
+            if attempt or single_attempt:
                 self.retries[provider] = self.retries.get(provider, 0) + 1
             self.next[provider] = self.clock() + row["min_interval_seconds"]
             started = self.clock()
@@ -1214,7 +1226,7 @@ class Providers:
                 if provider == "gemini-flash" and elapsed > SLOW_FLASH_SECONDS:
                     self.slow_flash = True
                 print(f"provider_request provider={provider} symbol={normalize(symbol) or '-'} "
-                      f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt)).lower()}", flush=True)
+                      f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt) or single_attempt).lower()}", flush=True)
             last_error = self.failure(provider, reason, ProviderTransient)
             if reason == "http-429" and row["secret"] == "GROQ_API_KEY":
                 print(f"provider_rate_limit provider={provider} symbol={normalize(symbol) or '-'} "
@@ -1231,7 +1243,7 @@ class Providers:
                 # retry by itself, but its reset is still a cooldown floor.
                 wait = max(retry_after or 0, reported_reset or 0)
                 has_hint = retry_after is not None or token_reset is not None
-                if (has_hint and wait <= PROVIDER_MAX_WAIT and not retried_rate_limit
+                if (not single_attempt and has_hint and wait <= PROVIDER_MAX_WAIT and not retried_rate_limit
                         and self.fits_groq_bucket(provider, prompt)
                         and provider_available(self.state, row, self.current(), prompt)):
                     delay = wait
@@ -1247,7 +1259,7 @@ class Providers:
             refund_provider(self.state, row, reserved_at, self.publish)
             # Cloudflare has already spent its upstream timeout on this stock.
             # Refund our reservation but keep the gross physical-attempt cap.
-            if transient_failures == 3 or reason == "http-408":
+            if single_attempt or transient_failures == 3 or reason == "http-408":
                 self.cool_down(provider, symbol)
                 raise last_error
             wait = retry_seconds(retry_after, self.current())
@@ -1297,8 +1309,28 @@ class Providers:
             except (Transient, Skipped) as error:
                 errors.append(error)
                 continue
-            # Invalid answer is not an outage. Never ask another model.
-            return dict(self.validate(provider, raw, sources, included, public["symbol"]), provider=provider, model=model)
+            try:
+                answer = self.validate(provider, raw, sources, included, public["symbol"])
+            except ProviderInvalid as original:
+                correction = EVIDENCE_REPAIR.get(str(original))
+                if not correction:
+                    raise
+                self.repair_eligible += 1
+                before = self.used.get(provider, 0)
+                try:
+                    # Same provider, same evidence, normal reservation/deadline,
+                    # at most one more physical POST. No switch on bad evidence.
+                    retry_prompt = prompt.replace(*correction, 1)
+                    retry_raw, _ = self.call(provider, retry_prompt, public["symbol"], single_attempt=True)
+                    answer = self.validate(provider, retry_raw, sources, included, public["symbol"])
+                except (ProviderInvalid, Transient, StopRun):
+                    # A later 429, elapsed deadline, etc. must not reclassify
+                    # the known bad evidence as capacity-only or a normal skip.
+                    raise original from None
+                finally:
+                    self.repair_posts += self.used.get(provider, 0) - before
+                self.repair_recovered += 1
+            return dict(answer, provider=provider, model=model)
         try:
             candidates = self.candidates()
         except StopRun:
@@ -1609,6 +1641,9 @@ def provider_failure_summary(providers):
             lines.append(f"| {key} | none | 0 |")
         for reason, count in sorted(reasons.items()):
             lines.append(f"| {key} | {reason} | {count} |")
+    lines.extend(["", "Evidence repairs: "
+                  f"eligible={providers.repair_eligible}, posted={providers.repair_posts}, "
+                  f"validated={providers.repair_recovered}, unresolved={providers.repair_eligible - providers.repair_recovered}"])
     return "\n".join(lines)
 
 
