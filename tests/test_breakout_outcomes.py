@@ -1,11 +1,9 @@
 """四種成功口徑：共同分母、日線事件順序、開盤跳空與缺資料。"""
-import sys
-from pathlib import Path
 import unittest
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from breakout_outcomes import OUTCOME_KEYS, evaluate_attempt, first_hit_result, summarize_attempts
 
 

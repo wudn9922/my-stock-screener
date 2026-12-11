@@ -285,7 +285,7 @@ class InputSnapshotTest(unittest.TestCase):
             for env, need in mapping.items():
                 self.assertEqual(step["env"][env], "${{ needs." + need + ".result }}")
             success = dict.fromkeys(mapping, "success")
-            def run(**overrides):
+            def run(step=step, extra=extra, success=success, **overrides):
                 return subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]],
                                       env={**os.environ, **extra, **success, **overrides},
                                       capture_output=True).returncode
@@ -357,7 +357,7 @@ class InputSnapshotTest(unittest.TestCase):
                 changed = self.root / "changed.zip"
                 shutil.copyfile(original, changed)
 
-                def transform(members):
+                def transform(members, name=name, mutate=mutate, reason=reason):
                     members[name] = mutate(members[name])
                     if reason == "Unexpected snapshot member":
                         members["../../outside"] = members.pop("docs/report/latest.json")

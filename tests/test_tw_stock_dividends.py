@@ -3,7 +3,6 @@ build_stock_dividends_tw_finmind.py and build_growth's use of it. Offline, synth
 Run: python3 -m unittest discover -s tests"""
 import json
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date
@@ -13,7 +12,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "atlas", "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_growth as growth  # noqa: E402
 import build_stock_dividends_tw_finmind as builder  # noqa: E402

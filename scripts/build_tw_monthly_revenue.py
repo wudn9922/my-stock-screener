@@ -197,7 +197,7 @@ def build(sources, previous=None, *, now=None):
     start = month_offset(as_of, -23)
     output = {}
     for symbol, history in items.items():
-        def prior(row, key, offset):
+        def prior(row, key, offset, *, history=history):
             # Prefer the published same-period comparison; fall back to actual history.
             value = row.get(key)
             return value if value is not None else history.get(month_offset(row["month"], offset), {}).get("revenue")

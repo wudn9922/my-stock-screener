@@ -210,7 +210,8 @@ def apply_periods(document, proposed):
             original = document.get(kind) or {}
             ends = original.get("end", [])
             fiscal_quarters = original.get("fq", []) if kind == "quarterly" else [None] * len(ends)
-            labels = dict(zip(ends, zip(original.get("fy", []), fiscal_quarters)))
+            # Underspecified historical labels still fall back to the computed fiscal period.
+            labels = dict(zip(ends, zip(original.get("fy", []), fiscal_quarters, strict=False), strict=False))
             for period in periods:
                 period["fy"], period["fq"] = labels.get(period["end"], fin.fiscal_quarter(period["end"], 12))
             result[kind] = fin.write_section(periods, extras, kind == "quarterly")

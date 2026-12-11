@@ -1,5 +1,8 @@
+import type { IndexObservation } from './foreignIndex';
 import {
   CANONICAL_SYMBOL_REGEX,
+  MAINLAND_UNSUPPORTED_MESSAGE,
+  unsupportedMainlandSymbol,
   getMarketProfile,
   isCanonicalSymbol,
   calendarPeriodStart,
@@ -33,8 +36,11 @@ export interface Bar {
   noTrade?: true;
   /** Display uses a zero sentinel; the underlying archive value was absent. */
   volumeUnknown?: true;
+  /** Unchanged native volume; the only completed bucket that could explain a session discrepancy. */
+  volumeSuspect?: true;
 }
 export interface Quote {
+  indexObservation?: IndexObservation;
   symbol: string;
   price: number;
   change: number;
@@ -46,6 +52,8 @@ export interface Quote {
   retrievedAt?: number;
   cacheStatus?: CacheStatus;
   market?: MarketProfile;
+  /** Source-reported regular trade time, corroborated by the same day's daily close. */
+  regularSessionPrint?: { price: number; asOf: number };
   extended?: Partial<Record<'pre' | 'post', { price: number; asOf: number }>>;
 }
 export interface BarNormalization {
@@ -71,13 +79,27 @@ export interface BarNormalization {
     native?: Bar;
   };
 }
+/** Yahoo session total observed at a known time; never a reconstructed daily volume. */
+export interface YahooVolumeBound {
+  symbol: string;
+  date: string;
+  start: number;
+  asOf: number;
+  shares: number;
+}
 export interface BarResult {
+  yahooVolumeBounds?: YahooVolumeBound[];
+  /** Server-authorized provenance of the visible Taiwan intraday chart. Never persisted on disk. */
+  realtime?: import('./twRealtimeStatus').RealtimeStatus;
+  indexObservation?: IndexObservation;
   /** Derived market-wide closures excluded from this projection; raw CSV stays immutable. */
   closedSessions?: string[];
   /** Read-only permanent history provenance; live failures never discard these bars. */
   archive?: { lastDate: string; status: 'archive' | 'live' | 'unavailable' | 'split'; incomplete?: boolean };
   /** Unknown volume is distinct from an observed zero for intraday comparisons. */
   missingVolumeAt?: number[];
+  /** Exchange-local dates that cannot be used on either side of a same-time volume ratio. */
+  volumeConflictDates?: string[];
   bars: Bar[];
   source: string;
   session: 'regular' | 'extended';
@@ -91,11 +113,15 @@ export interface BarResult {
   /** Explicit timestamp of the last normalized bar. */
   latestBarAt?: number;
   dataState?: DataState;
+  /** Published source marked this snapshot as carried forward, independent of our local cache. */
+  sourceStale?: boolean;
   /** Set by CachedMarketDataProvider; stale results always carry `stale`. */
   cacheStatus?: CacheStatus;
   market?: MarketProfile;
   /** Actual Yahoo Taiwan 13:30 close-only rows; not regular interval OHLC bars. */
   sessionCloseObservations?: number[];
+  /** A verified USD quote snapshot returned as a trailing row, not a five-minute candle. */
+  intradayQuoteObservation?: { time: number; price: number };
 }
 export interface MarketDataProvider {
   /** Normalization changes must not reuse an older incompatible cache. */
@@ -110,6 +136,8 @@ export interface MarketDataProvider {
     signal?: AbortSignal,
   ): Promise<BarResult>;
   getQuote(symbol: string, signal?: AbortSignal): Promise<Quote>;
+  /** Optional private, non-persisted intraday read. Only called from the visible chart. */
+  getTwChartBars?(symbol: string, timeframe: Timeframe, signal: AbortSignal): Promise<BarResult>;
   /** Optional background extension: keeps archive periods on screen while older data loads. */
   getOlderBars?(symbol: string, timeframe: Timeframe, current: BarResult, signal?: AbortSignal): Promise<BarResult>;
   /** Explicit single-symbol refresh; bypass caches and report failure instead of returning stale data. */
@@ -156,6 +184,7 @@ export type CorporateEventsResult =
 
 export function normalizeSymbol(value: string): string {
   const symbol = value.trim().toUpperCase();
+  if (unsupportedMainlandSymbol(symbol)) throw new Error(MAINLAND_UNSUPPORTED_MESSAGE);
   if (!CANONICAL_SYMBOL_REGEX.test(symbol)) throw new Error('請輸入有效的股票或指數代號（例如 NVDA、BRK-B、2330.TW、6488.TWO、^TWII）');
   return symbol;
 }

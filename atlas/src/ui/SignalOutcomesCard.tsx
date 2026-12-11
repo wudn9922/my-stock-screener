@@ -39,10 +39,17 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
           const signal = entry.signals[kind];
           if (!signal) return <p key={kind} className="bo-note">{NAMES[kind]}：尚無可確認的訊號日期。</p>;
           const result = signal.windows[months];
+          const pending = result.pendingVerification ?? signal.pendingVerification;
+          const legacyScope = !result.pendingVerification && months !== '6';
           return <section key={kind} className="signal-cohort" aria-label={NAMES[kind]}>
             <h3>{NAMES[kind]}</h3>
             <p className="bo-note">自 {signal.startDate} 開始累積 · 最近紀錄 {signal.lastSignalDate} · {signal.capturedSessions} 個已記錄交易日</p>
             <p className="bo-ratio"><strong>{result.samples.toLocaleString()}</strong> 筆訊號</p>
+            {pending && <p className="bo-note" role="note" aria-label={legacyScope ? '近 6 月待查證訊號（舊版資料）' : `近 ${months} 月待查證訊號`}>
+              {legacyScope ? `舊版資料未分列近 ${months} 月；近 6 月` : `近 ${months} 月`}
+              {pending.count ? `有 ${pending.count.toLocaleString()} 筆訊號因除息／資料待查證，暫不計入` : '沒有待查證訊號'}
+              {pending.symbols.length > 0 && `（${pending.symbols.join('、')}）`}。
+            </p>}
             {!!result.unavailable && <p className="bo-note">另有 {result.unavailable.toLocaleString()} 筆因停牌、零成交或缺少 K 線而未計入。</p>}
             {HORIZONS.map(n => {
               const h = result.horizons[n];

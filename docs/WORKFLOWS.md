@@ -2,6 +2,12 @@
 
 排程以 UTC cron 表示，括號內是台灣時間（UTC+8）。「手動」指 `workflow_dispatch`。「失敗通知」欄記錄是否直接呼叫 [`notify-failure.yml`](../.github/workflows/notify-failure.yml)，通知規則與備援機制見 [系統故障與資料未更新通知](SYSTEM_FAILURE_NOTICES.md)。
 
+## 外部排程抵達狀態
+
+資料狀態頁用 Actions 唯讀紀錄顯示每支支援 `delivery` 的 workflow 最近一次明確加入的外部觸發時間、最後一筆成功收據時段。對已設定外部觸發的流程，每個固定時間各檢查最近一次已過 90 分鐘的時段（同一 cron 有多個時間也分開判定）；只有找不到該時段的外部觸發和 GitHub cron 收據，才顯示「外部觸發未抵達」。同夜 04:23 外部觸發亦可涵蓋 Official Fundamentals 的 03:37 GitHub 備援；01:23 與 04:23 仍各跑自己的外部時段。
+
+抵達不表示發布成功；驗證開始前的標記可以認出後來失敗或去重的外部觸發。GitHub 排程仍排隊／執行中而未取得收據時，該時段是「無法判定」，不報未抵達；不會抹掉其他已確定未抵達的時段。Actions API 不可用、外部 dispatch 仍排隊且無法辨識輸入、或近期紀錄不足時，也不據此通知。每日 watchdog 只針對已設定外部排程的 11 支 workflow 合併提示，依台灣日期最多一則，沿用 Discord／LINE fallback，純 GitHub 排程沒有對應的外部抵達要求，照常監看排程與收據，不顯示或通知「外部觸發未抵達」。
+
 ## 核心每日管線
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
@@ -20,9 +26,15 @@
 
 資料狀態列出每個 GitHub cron 工作流程最近一次成功完成的時間。預期間隔使用最近成功時間前後兩個 GitHub 排程時點的間距，所以不把預定的週末或跨月份間隔誤報。距成功時間超過 1.5 倍間隔標為延遲、超過 3 倍標為缺少；Actions API 無回應則標為無法確認。手動或外部成功觸發仍可刷新「最近成功」時間，但不另作 GitHub cron 時點。執行成功不等於所有來源都更新，仍應另看資料來源狀態。
 
+### 資料狀態歷史
+
+`generated` 分支的 `docs/report/data-status-history.jsonl` 與 `data-status.json` 同由 `status` 發布，不影響 Atlas 畫面。每行是一次公開觀測：`observedAt` 為 UTC 觀測時間，`kind` 為 `source` 或 `workflow`，`id` 為資料源 ID 或工作流程檔名，`status` 為資料源健康狀態或工作流程最新結果，`reasonCode` 是固定的原因代碼（如 `upstream-retained`、`runs-unavailable`、`schedule-late`）。`lastSuccessAt` 是觀測時已知的最近成功；資料源使用通過檢查的產出時間；有獨立來源狀態的資料（例如籌碼快照）使用該來源的有效資料日，不拿整包更新時間充當各來源的成功時間。工作流程使用 Actions 成功時間。不明時不猜測（保留前次已知值，否則為 null）；同精度的新觀測不會覆蓋較新的已知成功。
+
+以台北日曆保留今天和前 29 天。同一天同一項目的狀態、原因不變就不新增；若先失敗又恢復，兩次轉換都保留。損毀列略過，歷史檔讀寫失敗只發警告，主要快照仍可發布。歷史不含原始錯誤、請求資料或帳號資訊。
+
 ### Pages 組裝的上游
 
-Daily Stock Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Research public data、Market trading calendar、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Squash generated snapshot。
+Daily Stock Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Research public data、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Squash generated snapshot。
 
 ## 定期資料更新
 
@@ -31,12 +43,13 @@ Daily Stock Screener、Atlas Research Terminal、Financial Statement History、O
 | [`breadth-calibration.yml`](../.github/workflows/breadth-calibration.yml) | Recalibrate US breadth signals | 定期資料更新 | cron `0 8 1 1,4,7,10 *`（每季首月 1 日 16:00）；手動 | 重新校準美股市場寬度訊號並檢查樣本與成交覆蓋。 | 是 |
 | [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）、`17 7 3 * *`（3 日同時段備援）；手動 | 分批重算股票的建議均線參數。 | 是 |
 | [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（週一～週五 22:30）；手動 | 更新台股融資溫度快照。 | 是 |
+| [`insider-buys-us.yml`](../.github/workflows/insider-buys-us.yml) | US SEC insider purchases | 定期資料更新 | cron `13 8 * * 2-6`（台灣二至六 16:13）；手動 | 台灣下午在 EDGAR 已完成前一美國工作日索引後，接續讀 Form 4；僅在 90 日窗完整時發布。 | 是 |
 | [`market-calendar.yml`](../.github/workflows/market-calendar.yml) | Market trading calendar | 定期資料更新 | cron `20 0 * * *`（每日 08:20）；手動 | 產生並發布未來台美股交易日曆。 | 是 |
 | [`market-extras.yml`](../.github/workflows/market-extras.yml) | IPO and extended quotes | 定期資料更新 | cron `41 1 * * 1-6`、`41 12 * * 1-6`、`41 13 * * 1-6`、`41 21 * * 1-6`、`41 22 * * 1-6`（週一～週六 09:41、20:41、21:41，週二～週日 05:41、06:41）；手動 | 在美股交易日更新 IPO 和盤前盤後報價快照。 | 是 |
 | [`warrant-data.yml`](../.github/workflows/warrant-data.yml) | Taiwan warrant data | 定期資料更新 | 每日 20:24（台北時間）、手動、PR 驗證 | 讀取 TWSE、TPEx 與 MOPS，按標的產出權證清單。使用 generated 分支的 `warrants` owner 發布。 | 是（發布工作） |
 | [`conservative-pe-ai.yml`](../.github/workflows/conservative-pe-ai.yml) | Conservative PE AI | 定期資料更新 | 每日 UTC 03:17、15:43（台北 11:17、23:43）、手動（含 probe）、PR 驗證 | 只在明確啟用時，為符合 W6 的全市場公開財報代號產生市場擔憂情境。 | 是（發布工作） |
 | [`refresh-us-rates.yml`](../.github/workflows/refresh-us-rates.yml) | Refresh US Rates | 定期資料更新 | push `main` 的 `.github/workflows/refresh-us-rates.yml`、`scripts/build_rates.py`、`scripts/rates_analytics.py`、`scripts/rates_config.py`、`tests/test_rates.py`、`scripts/build_bond_research.py`、`tests/test_bond_research.py`、`atlas/data/yield-band-params.json`；手動 | 重建美國公債利率與債券研究報告。 | 是 |
-| [`research-data.yml`](../.github/workflows/research-data.yml) | Research public data | 定期資料更新 | cron `23 11 * * 1-5`（週一～週五 19:23）、`23 5 * * 2-6`（週二～週六 13:23）；push `main` 的 `scripts/*research*.py`、`scripts/build_sec_radar.py`、`scripts/build_world_assets.py`、`.github/workflows/research-data.yml`；手動 | 更新法人動向、成交量、警示、全球資產與 SEC 研究資料。 | 是 |
+| [`research-data.yml`](../.github/workflows/research-data.yml) | Research public data | 定期資料更新 | cron `23 11 * * 1-5`（週一～週五 19:23）、`23 5 * * 2-6`（週二～週六 13:23）、`23 5 * * 0,1`（週日、週一 13:23，限原生排程）；push `main` 的 `scripts/*research*.py`、`scripts/build_sec_radar.py`、`scripts/build_world_assets.py`、`.github/workflows/research-data.yml`；手動 | 更新法人動向、成交量、警示、全球資產與 SEC 研究資料；週日和週一的原生排程只補上一個已完成的 BTC/USDT UTC 日 K。 | 是 |
 | [`tw-chips.yml`](../.github/workflows/tw-chips.yml) | Taiwan Chips | 定期資料更新 | cron `41 11 * * 1-5`（週一～週五 19:41）；手動 | 更新台股籌碼資料，包含外資持股。 | 是 |
 
 ## 部署
@@ -69,7 +82,6 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 |---|---|---|---|---|---|
 | [`generated-squash.yml`](../.github/workflows/generated-squash.yml) | Squash generated snapshot | 維護 | cron `11 22 * * *`（每日 06:11，UTC 隔日）；手動 | 壓縮 `generated` 分支歷史並保留當前檔案樹。 | 是 |
 | [`generated-verify.yml`](../.github/workflows/generated-verify.yml) | Generated storage verification | 維護 | PR 至 `main`（無路徑篩選）；手動 | 驗證產出物分支的儲存規則、Pages 組裝內容與網址。 | 否 |
-
 | [`dependency-audit.yml`](../.github/workflows/dependency-audit.yml) | Dependency vulnerability audit | 維護 | cron `20 3 * * 0`（每週日 11:20 台北）；手動 | 稽核全部 Python requirements 與 Atlas 正式 npm 依賴；Python 已知漏洞（保守）或 npm high 以上漏洞使執行失敗。 | 是 |
 
 ## 一次性／手動回補
@@ -98,7 +110,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 ### 故障通知備援的上游
 
-Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
+Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
 
 ### 每日權證清單
 

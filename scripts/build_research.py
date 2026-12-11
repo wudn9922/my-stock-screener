@@ -9,6 +9,7 @@ import argparse
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import time
+from urllib.parse import parse_qs, urlsplit
 from research_io import (
     ROOT,
     Http,
@@ -226,7 +227,8 @@ def institutional(args):
         ordered = sorted(p, key=lambda x: x["date"])
         breaks = [
             b["date"]
-            for a, b in zip(ordered, ordered[1:])
+            # Only compare consecutive prices; the final price has no successor.
+            for a, b in zip(ordered, ordered[1:], strict=False)
             if a.get("close")
             and b.get("close")
             and abs(b["close"] / a["close"] - 1) > 0.4
@@ -427,14 +429,46 @@ def volume(args):
     )
 
 
+def retained_tpex_disposal_history(old, rows, previous_events, as_of):
+    """Allow one short, bridged gap in the official history feed, not an empty feed."""
+    if not old or old.get("status") not in ("ok", "stale") or not rows:
+        return None
+    try:
+        url = urlsplit(old["historyUrl"])
+        if (url.scheme, url.netloc, url.path) != (
+            "https", "www.tpex.org.tw", "/www/zh-tw/bulletin/disposal",
+        ):
+            return None
+        query = parse_qs(url.query)
+        start = date.fromisoformat(query["startDate"][0].replace("/", "-"))
+        through = date.fromisoformat(query["endDate"][0].replace("/", "-"))
+        row_days = [date.fromisoformat(r["date"]) for r in rows]
+        latest = max(row_days)
+        periods = [(date.fromisoformat(r["start"]), date.fromisoformat(r["end"])) for r in rows]
+    except (KeyError, ValueError, TypeError):
+        return None
+    if (old.get("historyFrom") != start.isoformat() or start >= through
+            or not 0 <= (as_of - through).days <= 2
+            or not 0 <= (as_of - latest).days <= 1
+            or any(start_date > end_date for start_date, end_date in periods)):
+        return None
+    if not any(start <= day <= through and r["id"] in previous_events
+               for r, day in zip(rows, row_days, strict=True)):
+        return None
+    return {"through": through.isoformat(), "latestAsOf": latest.isoformat(),
+            "checkedOn": as_of.isoformat()}
+
+
 def alerts(args):
     http = Http(delay=1)
     previous = read(args.out / "alerts.json", {})
     events = {r["id"]: r for r in previous.get("events", [])}
+    previous_event_ids = set(events)
     sources = dict(previous.get("sources", {}))
     for key, url in ALERT_URLS.items():
         market, kind = key.split(":")
         old = sources.get(key)
+        retained_history = None
         try:
             latest_error = None
             try:
@@ -456,9 +490,16 @@ def alerts(args):
                 history_url = f'https://www.tpex.org.tw/www/zh-tw/bulletin/{"attention" if kind == "notice" else "disposal"}?startDate={begin:%Y/%m/%d}&endDate={args.as_of:%Y/%m/%d}&response=json'
             else:
                 history_url = f'https://www.twse.com.tw/announcement/{"notice" if kind == "notice" else "punish"}?startDate={begin:%Y%m%d}&endDate={args.as_of:%Y%m%d}&response=json'
-            history_rows = parse_alerts(
-                http.json(history_url), market, kind, history_url, stamp()
-            )
+            try:
+                history_rows = parse_alerts(
+                    http.json(history_url), market, kind, history_url, stamp()
+                )
+            except SourceError:
+                if key == "TWO:disposal" and latest_error is None:
+                    retained_history = retained_tpex_disposal_history(
+                        old, rows, previous_event_ids, args.as_of
+                    )
+                raise
             latest_ids = {r["id"] for r in rows}
             for r in history_rows:
                 # Re-ingest official history corrections; this run's latest feed retains priority.
@@ -483,6 +524,11 @@ def alerts(args):
                 )
         except SourceError as exc:
             sources[key] = retain(old, "TWSE/TPEx official announcement", url, exc)
+            sources[key].pop("latestWithRetainedHistory", None)
+            if retained_history:
+                sources[key]["latestWithRetainedHistory"] = retained_history
+                print("::warning::TPEx disposal history unavailable; current official feed "
+                      "overlaps retained history through " + retained_history["through"])
     # Keep historical notices; snapshot size bounded to 400 calendar days. Dispositions are
     # retained even beyond scheduled end: suspensions can extend them, never infer "released".
     cutoff = (args.as_of - timedelta(days=400)).isoformat()

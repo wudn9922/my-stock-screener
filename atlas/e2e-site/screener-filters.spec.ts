@@ -1,11 +1,39 @@
+import './screener-display-group.scenario';
 import { accessEnvelope, accountPreference, installLineAccount, mockDeviceAccount } from './account-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { buildReport, mockSite, screenerFixtures } from './mocks';
+import { buildReport, mockSite, NO_LIVE_QUOTES, screenerFixtures, yahooChart } from './mocks';
 import './screener-volatility-filters.scenario';
 
 // Set SCREENSHOT_DIR to keep a picture of the sheet (used for manual visual checks, not by CI).
 const shotDir = process.env.SCREENSHOT_DIR;
+
+test('saving a rule watchlist explains that a quick keyword is not saved', async ({ page }) => {
+  await mockDeviceAccount(page);
+  const universe = screenerFixtures.universe();
+  const us = universe.markets.US;
+  us.rows = us.rows.slice(0, 3); // AAPL and MSFT meet the rule; NVDA does not.
+  us.rows[2][universe.fields.indexOf('volumeAvg20')] = 600_000;
+  await mockSite(page, { universe });
+  await page.goto('./?page=screener&group=universe-us&f=vol:700000');
+  const rows = page.locator('.screener-row .row-id b');
+  await expect(rows).toHaveText(['AAPL', 'MSFT']);
+  await page.getByRole('searchbox', { name: '在群組內篩選' }).fill('AAPL');
+  await expect(rows).toHaveText(['AAPL']);
+
+  await page.getByRole('button', { name: '存成自選清單', exact: true }).click();
+  const notice = '搜尋關鍵字不會儲存。清單會依「篩選條件」更新。';
+  await expect(page.getByText(notice, { exact: true })).toBeVisible();
+  const submit = page.getByRole('button', { name: '儲存並追蹤清單' });
+  await expect(submit).toHaveAccessibleDescription(notice);
+  await page.getByRole('textbox', { name: '自選清單名稱' }).fill('美股成交量測試');
+  await submit.click();
+  const result = page.getByRole('region', { name: '清單追蹤結果' });
+  await expect(result).toContainText('美股成交量測試');
+  await expect(result).toContainText('AAPL');
+  await expect(result).toContainText('MSFT');
+  await expect(result).not.toContainText('NVDA');
+});
 
 test('growth grades and sources can be read by tapping a growth value', async ({ page }, info) => {
   await mockSite(page, { report: buildReport(20), fundamentals: true });
@@ -285,7 +313,33 @@ test('an old vr link and retired MA tokens are read with the new meaning', async
   if (shotDir) await page.screenshot({ path: `${shotDir}/filters-legacy-${info.project.name}.png` });
 });
 
-test('saved individual minimum MA overrides EMA20 and survives opening the same saved strategy', async ({ page }) => {
+test('saved individual minimum MA overrides EMA20 and survives opening the same saved strategy', async ({ page, baseURL }) => {
+  // The board starts decorative chart reads as the saved result appears, just before
+  // this test reloads. Keep those known synthetic GETs on loopback so a canceled
+  // navigation cannot leave a pathless WebKit CONNECT to the test-only HTTPS host.
+  const fixture = new URL('/__atlas_e2e/saved-ma/market-chart', baseURL);
+  const symbols = ['2330.TW', '1101.TW'];
+  const days = new Map(symbols.map(symbol => [`?symbol=${symbol}&interval=1d&range=5y&events=1`, symbol]));
+  const searches = [...days.keys(), ...symbols.map(symbol => `?quotes=${symbol}`),
+    `?quotes=${symbols.join(',')}`, `?quotes=${[...symbols].reverse().join(',')}`];
+  await page.addInitScript(({ origin, path, searches }) => {
+    if (location.origin !== origin) return;
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const endpoint = 'https://edge.test/functions/v1/market-chart';
+      if (typeof input !== 'string' || !input.startsWith(endpoint + '?') || (init?.method ?? 'GET').toUpperCase() !== 'GET')
+        return original(input, init);
+      const search = input.slice(endpoint.length);
+      return original(searches.includes(search) ? path + search : input, init);
+    };
+  }, { origin: fixture.origin, path: fixture.pathname, searches });
+  await page.route(url => url.origin === fixture.origin && url.pathname === fixture.pathname, route => {
+    const search = new URL(route.request().url()).search;
+    expect(route.request().method()).toBe('GET');
+    expect(searches).toContain(search);
+    const symbol = days.get(search);
+    return route.fulfill({ json: symbol ? yahooChart(symbol, '1d') : NO_LIVE_QUOTES });
+  });
   await mockDeviceAccount(page);
   await page.addInitScript(({ key }) => localStorage.setItem(key, JSON.stringify({
     version: 1, nextId: 2, groups: [], stocks: [{ id: 1, ticker: '2330.TW', group_id: 'ungrouped', ma1: 50, ma2: 3, ma3: 20, ma4: 0 }],
@@ -297,6 +351,12 @@ test('saved individual minimum MA overrides EMA20 and survives opening the same 
     { symbol: '1101.TW', name: '預設參數股', close: 110, changePct: 1, maList: [20], maValues: { 20: 130 }, metrics: { ema20: 5 } },
   ];
   await mockSite(page, { report });
+  const unexpectedMarketRequests: string[] = [];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    // Do not let any unrecognized method, selector or interval reach the broad fixture.
+    unexpectedMarketRequests.push(route.request().method());
+    return route.abort('blockedbyclient');
+  });
   await page.goto('./?page=screener&group=tw_g1&f=ema20:0:20');
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330', '1101']);
   await expect(page.locator('.screener-row').first()).toContainText('MA3 +10.0%');
@@ -315,6 +375,7 @@ test('saved individual minimum MA overrides EMA20 and survives opening the same 
   await page.reload();
   await expect(result).toContainText('固定參數股');
   await expect(result).toContainText('預設參數股');
+  expect(unexpectedMarketRequests).toEqual([]);
 });
 
 test('unavailable full-market data with a moving-average filter never loops parameter reads', async ({ page }) => {

@@ -558,7 +558,8 @@ def merge_interest(document, amounts, differences, *, previous=None):
         prior_rows = prior.get("src") or ["yahoo"] * len(prior_ends)
         prior_fields = prior.get("fieldSrc") or [None] * len(prior_ends)
         protected = set()
-        for end, row_source, fields in zip(prior_ends, prior_rows, prior_fields):
+        # Retain matching provenance on the shared prefix of old columns.
+        for end, row_source, fields in zip(prior_ends, prior_rows, prior_fields, strict=False):
             source = (fields or {}).get(INTEREST_FIELD)
             if row_source in ("mops", "sec") or source in ("mops", "sec"):
                 protected.add(end)
@@ -571,7 +572,8 @@ def merge_interest(document, amounts, differences, *, previous=None):
         row_sources = section.get("src") or ["yahoo"] * len(ends)
         yahoo_backfill = section.get("yahooAnnualBackfill")
         section_changed = False
-        for index, (end, year) in enumerate(zip(ends, section["fy"])):
+        # Only periods that already have fiscal-year labels can add FinMind interest.
+        for index, (end, year) in enumerate(zip(ends, section["fy"], strict=False)):
             if end in protected:
                 continue
             key = year if kind == "annual" else (year, section["fq"][index])
@@ -643,7 +645,8 @@ def merge_historical_section(section, incoming, kind, protected):
         return section
     section = section or {}
     ends = section.get("end", [])
-    labels = dict(zip(ends, zip(section.get("fy", []), section.get("fq", [None] * len(ends)))))
+    # Keep the computed fallback for periods without a full historical label.
+    labels = dict(zip(ends, zip(section.get("fy", []), section.get("fq", [None] * len(ends)), strict=False), strict=False))
     for end, item in by_end.items():
         item["fy"], item["fq"] = labels.get(end, fin.fiscal_quarter(end, 12))
     result = fin.write_section([by_end[end] for end in sorted(by_end)], extras, kind == "quarterly")

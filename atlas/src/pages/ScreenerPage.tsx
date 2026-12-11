@@ -1,7 +1,9 @@
+import { useInsiderBuys } from '../ui/useInsiderBuys';
 import { useMonthlyRevenue } from '../ui/useMonthlyRevenue';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { screenerCsv, screenerCsvName } from './screenerCsv';
+import { SCREENER_DISPLAY_GROUPS, ScreenerDisplayMetrics, ScreenerDisplaySelector, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type UIEvent } from 'react';
 import { ArrowDownUp, ChevronRight, Globe2, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { PageProps } from './pageProps';
@@ -44,6 +46,7 @@ import {
   activeChips,
   ambushLiquidityUnavailable,
   applyFilters,
+  insiderBuysUnavailable,
   filterAvailability,
   growthQualityAvailability,
   growthRecordFor,
@@ -226,6 +229,7 @@ function Row({
   marketDate,
   compact = false,
   barScale,
+  displayMode,
 }: {
   item: GroupItem;
   pe: PeFigures | undefined;
@@ -240,12 +244,13 @@ function Row({
   /** Phone and tablet grid: distance bar, P/E column, ▲/▼ change; the MA list and the note move into the title. */
   compact?: boolean;
   barScale?: number;
+  displayMode: ScreenerDisplayMode;
 }) {
   const [growthDetail, setGrowthDetail] = useState<PillContent['growth']>();
   const tone = toneClass(item.changePct);
   const status = itemStatusOf(item);
   const ticker = <b>{displayTicker(item.symbol)}</b>;
-  const metricPills = pills.flatMap((key) => {
+  const metricPills = (displayMode === 'default' ? pills : []).flatMap((key) => {
     const pill = metricPill(item, key, growth, filters.turn, gateForPill(filters, key), fixedMAs);
     return pill ? [{ key, pill }] : [];
   });
@@ -260,6 +265,8 @@ function Row({
   const shownPills = compact
     ? [...metricPills.filter(({ pill }) => pill.growth), ...metricPills.filter(({ pill }) => !pill.growth)].slice(0, 2)
     : metricPills;
+  const peEligible = status !== 'failed' && !item.symbol.startsWith('^');
+  const pePending = peEligible && pe === undefined;
   const ttmMissing = pe?.peTtmMissing;
   const hasPe = !!pe && (ttmMissing || pe.pe !== null || pe.peTtm !== null || pe.peTtmLoss || pe.peLoss);
   const peBasis = ttmMissing || pe?.peTtmLoss || pe?.peTtm != null ? '近四季' : '年度';
@@ -267,6 +274,7 @@ function Row({
     `近四季本益比：${pe.peTtmLoss ? '虧損，不適用' : pe.peTtm === null ? '暫無資料' : formatRatio(pe.peTtm)}`,
     `${pe.fiscalYear == null ? '' : `${pe.fiscalYear} `}年度本益比：${pe.peLoss ? '虧損，不適用' : pe.pe === null ? '暫無資料' : formatRatio(pe.pe)}`,
   ].join('；') : pe.reason);
+  const unresolvedPeText = pePending ? '本益比載入中' : peEligible && !hasPe ? peDescription ?? '本益比暫無資料' : null;
   const compactTitle = compact
     ? [distances.length ? `距 ${distances.map(({ period, distance }) => `MA${period} ${formatPercent(distance, 1)}`).join('、')}` : '', note]
       .filter(Boolean)
@@ -306,8 +314,7 @@ function Row({
       )}
     </span>
   );
-  const cells = (
-    <>
+  const defaultMetricCell = displayMode === 'default' && (
       <span className={shownPills.length ? 'row-mas has-metrics' : 'row-mas'}>
         {shownPills.map(({ key, pill }) => pill.growth ? (
           <button
@@ -339,7 +346,11 @@ function Row({
         {/* Repeats the close and MA pills, so it is hidden; search still reads the note. */}
         {note && <span className="row-note">{note}</span>}
       </span>
-      <span className="row-pe" title={peDescription ?? undefined}>
+  );
+  const cells = (
+    <>
+      {displayMode === 'default' ? defaultMetricCell : <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} />}
+      <span className="row-pe" title={unresolvedPeText ?? peDescription ?? undefined}>
         {hasPe && pe ? (
           <>
             <span className="sr-only">{peDescription}</span>
@@ -354,6 +365,11 @@ function Row({
             {pe.peTtm !== null && pe.peLoss && (
               <small className="pe-other-basis" aria-hidden="true">年度虧損</small>
             )}
+          </>
+        ) : unresolvedPeText ? (
+          <>
+            <span className="sr-only">{unresolvedPeText}</span>
+            <span className="row-pe-none" aria-hidden="true">{pePending ? '…' : '—'}</span>
           </>
         ) : compact ? (
           <span className="row-pe-none">—</span>
@@ -543,6 +559,7 @@ function ScreenerView({
   const [query, setQuery] = useState('');
   const [view, setView] = useState<StatusView>('all');
   const [sort, setSort] = useState<SortMode>('default');
+  const [displayMode, setDisplayMode] = useState<ScreenerDisplayMode>('default');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [charts, setCharts] = useState(false);
   const chartParameters = useStockParameters(charts);
@@ -589,8 +606,13 @@ function ScreenerView({
   const monthlyRevenue = useMonthlyRevenue(market === 'TW' && (sheetOpen || needsMonthlyRevenue(filters)), monthlyRevenueAttempt);
   // Source-wide loading/failure is not a per-stock missing value: no result can be verified yet.
   const monthlyRevenueBlocked = market === 'TW' && needsMonthlyRevenue(filters) && !monthlyRevenue;
+  const [insiderAttempt, setInsiderAttempt] = useState(0);
+  const insiderBuys = useInsiderBuys(market === 'US' && (sheetOpen || !!filters.insiderCluster), insiderAttempt);
+  const insiderSourceStatus = insiderBuysUnavailable({ market, insiderBuys });
+  const insiderBlocked = !!filters.insiderCluster && insiderSourceStatus !== null;
+
   // Sorting by EPS, opening the sheet, or displaying a growth pill alone does not apply a growth filter.
-  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
+  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, insiderBuys, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, insiderBuys, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
   // Preserve the strict group-wide reasons for saved-watchlist baseline protection.
   // The screener evaluates missing comparisons per stock once the required source fields exist.
   const sourceAvailability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
@@ -632,7 +654,7 @@ function ScreenerView({
   }, [peFigures, peRiver, availability.per]);
   const valuationStatus = valuationStatusFor(filters);
   const ambushUnavailable = ambushLiquidityUnavailable(filters, market, availability);
-  const resultsBlocked = monthlyRevenueBlocked || growthBlocked || valuationStatus !== null || ambushUnavailable !== null;
+  const resultsBlocked = insiderBlocked || monthlyRevenueBlocked || growthBlocked || valuationStatus !== null || ambushUnavailable !== null;
   useEffect(() => {
     if (resultsBlocked) setCharts(false);
   }, [resultsBlocked]);
@@ -646,10 +668,10 @@ function ScreenerView({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
+      (draft.insiderCluster && insiderSourceStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [market, monthlyRevenue, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
+    [market, monthlyRevenue, insiderSourceStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({
@@ -766,7 +788,7 @@ function ScreenerView({
   const scopedResults = fixedDailyGroup || !!universeMarket;
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
   const reportDay = report.reportDate ? formatDateTime(report.reportDate, false) : '未提供';
-  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? ambushUnavailable ??
+  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? ambushUnavailable ??
     (universeMarket && universePending ? '全市場名單尚未取得' : resultCountText(items, viewItems.length, activeView, hasUnmatched));
   const switchMarket = (next: UniverseMarketKey) => {
     if (next === market) return;
@@ -794,7 +816,11 @@ function ScreenerView({
   };
   const csvTitle = '下載目前列表（已套用篩選與排序）';
   const showChartToggle = !actionsBlocked && (items.length > 0 || charts);
-  const saveForm = savingList && !actionsBlocked && <form className="save-watchlist" onSubmit={(event) => {
+  const saveQueryNoteId = 'screener-save-query-note';
+  const saveQueryNote = !manualList && query.trim() ? (isTrending
+    ? '會儲存原本的 LINE 熱門名單，不會儲存搜尋關鍵字。'
+    : '搜尋關鍵字不會儲存。清單會依「篩選條件」更新。') : null;
+  const saveForm = savingList && !actionsBlocked && <form className={saveQueryNote ? 'save-watchlist with-query-note' : 'save-watchlist'} onSubmit={(event) => {
     event.preventDefault();
     if (actionsBlocked || (manualList && !items.length)) return;
     try {
@@ -804,8 +830,12 @@ function ScreenerView({
           : isTrending ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
       store.save(list); navigate({ page: 'watchlist', list: list.id });
     } catch (error) { setSaveError(error instanceof Error ? error.message : '清單儲存失敗'); }
-  }}><input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required /><button type="submit" className="primary-button">儲存並追蹤清單</button></form>;
-  const changes = !isTrending && !manualList && !resultsBlocked && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
+  }}>
+    {saveQueryNote && <p id={saveQueryNoteId} className="muted-text save-query-note">{saveQueryNote}</p>}
+    <input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required />
+    <button type="submit" className="primary-button" aria-describedby={saveQueryNote ? saveQueryNoteId : undefined}>儲存並追蹤清單</button>
+  </form>;
+  const changes = !isTrending && !manualList && !resultsBlocked && !filters.insiderCluster && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
   const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
@@ -956,7 +986,7 @@ function ScreenerView({
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
           <span className="active-filters-count" aria-live="polite">
-            {resultsBlocked ? (monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : ambushUnavailable ? '潛伏流動性條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
+            {resultsBlocked ? (insiderBlocked ? '內部人買進條件尚未驗證' : monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : ambushUnavailable ? '潛伏流動性條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
               ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非營收達標）</>
               : growthKeepMissing
                 ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非全數有數值達標）</>
@@ -1038,20 +1068,21 @@ function ScreenerView({
         aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
         {charts ? '返回篩選結果' : `連續看全部股票圖表（${items.length} 檔）`}
       </button>}
-      {!charts && growth && pills.some(isGrowthPill) && (
+      {!charts && <ScreenerDisplaySelector mode={displayMode} onSelect={setDisplayMode} />}
+      {!charts && displayMode === 'default' && growth && pills.some(isGrowthPill) && (
         <p className="screener-growth-legend">推＝含推算第 4 季，低＝低信心 EPS 排除，{LEVEL_TEXT.partial}／{LEVEL_TEXT.limited}＝財報品質。點成長率查看來源。</p>
       )}
       {!charts && (compact ? (
         <div className="screener-head" aria-hidden="true">
           <span>代號／名稱</span>
-          <span className="head-ma">{pills.length ? '指標' : firstMa ? `距 MA${firstMa}` : '均線乖離'}</span>
+          <span className="head-ma">{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標' : firstMa ? `距 MA${firstMa}` : '均線乖離'}</span>
           <span className="num">本益比</span>
           <span className="num">收盤／漲跌</span>
         </div>
       ) : (
         <div className="screener-head" aria-hidden="true">
           <span>代號／名稱</span>
-          <span>{pills.length ? '指標・均線乖離' : '均線乖離・備註'}</span>
+          <span>{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標・均線乖離' : '均線乖離・備註'}</span>
           <span className="num">本益比</span>
           <span className="num">收盤／漲跌</span>
           <span />
@@ -1062,6 +1093,11 @@ function ScreenerView({
           onRetry={trending ? retryTrending : undefined} />
       ) : universePending ? (
         <UniverseStatus state={universe} market={sourceMarket!} onRetry={retryUniverse} />
+      ) : insiderBlocked ? (
+        <PageState kind={market === 'US' && insiderBuys === undefined ? 'loading' : 'error'}
+          title={insiderSourceStatus ?? ''}
+          message="內部人集體買進條件尚未驗證，不會顯示未經篩選的結果。"
+          onRetry={insiderBuys === null ? () => setInsiderAttempt(attempt => attempt + 1) : undefined} />
       ) : monthlyRevenueBlocked ? (
         <PageState
           kind={monthlyRevenue === undefined ? 'loading' : 'error'}
@@ -1116,6 +1152,7 @@ function ScreenerView({
                     top={(start + offset) * ROW_HEIGHT}
                     compact={compact}
                     barScale={barScale}
+                    displayMode={displayMode}
                     onOpen={() => openChart({ symbol: item.symbol, name: item.name, tf: '1D', maList: item.maList, list: chartListContext })}
                   />
                 </div>
@@ -1177,6 +1214,7 @@ function ScreenerView({
         availability={availability}
         countFor={countFor}
         valuationStatusFor={valuationStatusFor}
+        insiderAsOf={insiderBuys?.asOf}
         retryPe={peFigures === null ? retryPe : undefined}
         retryPeRiver={peRiver === null ? retryPeRiver : undefined}
         growth={growth}
