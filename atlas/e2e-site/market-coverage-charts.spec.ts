@@ -35,7 +35,12 @@ test('world index archive restores guest period returns without replacing the da
   const n225 = page.getByRole('row', { name: /日經225/ });
   await expect(n225).toContainText('封存至 2026-12-02');
   await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
-  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, '+2.65%', '0.00%', '+5.77%', '+10.00%', /./]);
+  const table = page.getByRole('region', { name: '世界指數表現' });
+  await expect(table.getByRole('columnheader', { name: '收盤快照' })).toBeVisible();
+  await expect(table.getByRole('columnheader', { name: '1日快照' })).toBeVisible();
+  await expect(table.getByText(/不是即時報價/)).toBeVisible();
+  await expect(n225.locator('td').nth(1).getByText('日報 2026-12-03')).toBeVisible();
+  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, /\+2\.65%\s*日報 2026-12-03$/, '0.00%', '+5.77%', '+10.00%', /./]);
   await expect(page.getByRole('row', { name: /英國富時100/ })).toContainText('暫無資料');
   const legend = page.getByRole('list', { name: '圖例（點選顯示或隱藏）' });
   const n225Toggle = legend.getByRole('button', { name: '日經225', exact: true });

@@ -5,7 +5,7 @@ import { reportUrl } from '../report/loadReport';
 import { filterBarsByRange, getMarketProfile, normalizeMarketRange, type Bar, type BarResult, type MarketDataProvider, type MarketRange, type Quote, type Timeframe } from './MarketDataProvider';
 import { worldAssetFor } from './worldAssets';
 
-export function worldAssetFreshness(asset: WorldAsset, now = Date.now()) {
+export function worldAssetFreshness<T extends Pick<WorldAsset, 'asOf' | 'symbol' | 'status'>>(asset: T, now = Date.now()) {
   // Binance labels a completed 24/7 session by the UTC date on which it opened.
   // An OK fetch (or today's fetchedAt) does not prove yesterday's bar was published.
   if (asset.symbol === 'CRYPTO-BTCUSDT' && asset.asOf && (asset.status === 'ok' || asset.status === 'stale')) {
@@ -18,6 +18,13 @@ export function worldAssetFreshness(asset: WorldAsset, now = Date.now()) {
   if (asset.status === 'stale') return '沿用有效報價';
   if (asset.asOf && now - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
   return '';
+}
+
+export function worldQuoteStamp(symbol: string, session: Quote['researchSession'], now = Date.now()) {
+  // Older cached quotes lack manifest provenance: never infer a date from retrieval/bar timestamps.
+  if (!session?.asOf) return '資料日不詳';
+  const freshness = worldAssetFreshness({ ...session, symbol }, now);
+  return ['資料日 ' + session.asOf + (symbol === 'CRYPTO-BTCUSDT' ? ' UTC' : ''), freshness || '日線快照'].join(' · ');
 }
 
 function quoteSource(asset: WorldAsset) {
@@ -98,6 +105,7 @@ export class WorldAssetProvider implements MarketDataProvider {
     // With only one source row there is no daily change; do not invent a previous close.
     if (previous === undefined) throw new Error('缺少前一日報價，暫無法計算漲跌。');
     return { symbol: worldAssetFor(symbol)!.symbol, price: last.close, change: last.close - previous, changePercent: (last.close / previous - 1) * 100,
+      researchSession: { asOf: asset.asOf, status: asset.status },
       asOf: last.time, retrievedAt: sourceRetrievedAt(asset), source: quoteSource(asset), dataState: 'delayed' };
   }
   async getQuote(symbol: string, signal?: AbortSignal) {
