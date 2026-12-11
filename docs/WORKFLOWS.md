@@ -26,6 +26,12 @@
 
 資料狀態列出每個 GitHub cron 工作流程最近一次成功完成的時間。預期間隔使用最近成功時間前後兩個 GitHub 排程時點的間距，所以不把預定的週末或跨月份間隔誤報。距成功時間超過 1.5 倍間隔標為延遲、超過 3 倍標為缺少；Actions API 無回應則標為無法確認。手動或外部成功觸發仍可刷新「最近成功」時間，但不另作 GitHub cron 時點。執行成功不等於所有來源都更新，仍應另看資料來源狀態。
 
+### 資料狀態歷史
+
+`generated` 分支的 `docs/report/data-status-history.jsonl` 與 `data-status.json` 同由 `status` 發布，不影響 Atlas 畫面。每行是一次公開觀測：`observedAt` 為 UTC 觀測時間，`kind` 為 `source` 或 `workflow`，`id` 為資料源 ID 或工作流程檔名，`status` 為資料源健康狀態或工作流程最新結果，`reasonCode` 是固定的原因代碼（如 `upstream-retained`、`runs-unavailable`、`schedule-late`）。`lastSuccessAt` 是觀測時已知的最近成功；資料源使用通過檢查的產出時間；有獨立來源狀態的資料（例如籌碼快照）使用該來源的有效資料日，不拿整包更新時間充當各來源的成功時間。工作流程使用 Actions 成功時間。不明時不猜測（保留前次已知值，否則為 null）；同精度的新觀測不會覆蓋較新的已知成功。
+
+以台北日曆保留今天和前 29 天。同一天同一項目的狀態、原因不變就不新增；若先失敗又恢復，兩次轉換都保留。損毀列略過，歷史檔讀寫失敗只發警告，主要快照仍可發布。歷史不含原始錯誤、請求資料或帳號資訊。
+
 ### Pages 組裝的上游
 
 Daily Stock Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Research public data、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Squash generated snapshot。
