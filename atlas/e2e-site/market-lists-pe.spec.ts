@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { dailyBars, mockSite } from './mocks';
+import { dailyBars, mockSite, yahooChart } from './mocks';
 import { mockDeviceAccount, accountDatabase, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
 import { openPanel, closePanel } from '../e2e/site-helpers';
@@ -454,6 +454,62 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await expect(valuation).toContainText(/週收盤.*倍/);
   await openPanel(page, 'indicators');
   await expect(control).toBeChecked();
+});
+
+test('fragmented historical P/E still paints weekly trend strokes separated by real no-trade gaps', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '2330.TW';
+  const daily = yahooChart(symbol, '1d');
+  const data = daily.chart.result[0]!;
+  const volumes = data.indicators.quote[0]!.volume;
+  let fridays = 0;
+  data.timestamp.forEach((time, index) => {
+    if (new Date(time * 1000).getUTCDay() === 5 && ++fridays % 3 === 0) volumes[index] = 0;
+  });
+  expect(Math.floor(fridays / 3)).toBeGreaterThan(24);
+  await page.route('**/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    return query.get('symbol') === symbol && query.get('interval') === '1d'
+      ? route.fulfill({ json: daily }) : route.fallback();
+  });
+  await page.route(`**/report/financials/${symbol}.json`, route => route.fulfill({ json: {
+    version: 1, symbol, market: 'TW', currency: 'TWD', split: { adjusted: false, events: [] },
+    annual: { end: ['2021-12-31', '2022-12-31', '2023-12-31', '2024-12-31', '2025-12-31'],
+      fy: [2021, 2022, 2023, 2024, 2025], fq: [null, null, null, null, null], values: { epsDiluted: [100, 100, 100, 100, 100] } },
+    quarterly: { end: [], fy: [], fq: [], values: {} },
+  } }));
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openPanel(page, 'indicators');
+  await page.getByRole('checkbox', { name: '歷史本益比（副圖）' }).check();
+  await closePanel(page);
+  await expect(page.getByTestId('pe-history-pane')).toContainText(/週收盤.*倍/);
+  const canvas = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)').last().locator('td:nth-child(2) canvas').first();
+  // Inspect the rendered series, not just the DOM readout. Ignore the watermark
+  // at the upper left and require two strokes wider than a 4px isolated marker
+  // with a genuine unpainted interval between them (devicePixelRatio aware).
+  await expect.poll(() => canvas.evaluate(el => {
+    const c = el as HTMLCanvasElement;
+    const scale = c.width / c.getBoundingClientRect().width;
+    const pixels = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+    const runs: { first: number; last: number }[] = [];
+    for (let x = 0; x < c.width; x++) {
+      let lit = false;
+      for (let y = 0; y < c.height; y++) {
+        if (x < 205 * scale && y < 37 * scale) continue;
+        const n = (y * c.width + x) * 4;
+        if (Math.abs(pixels[n]! - 123) <= 3 && Math.abs(pixels[n + 1]! - 170) <= 3 && Math.abs(pixels[n + 2]! - 244) <= 3 && pixels[n + 3]! > 200) { lit = true; break; }
+      }
+      if (lit) {
+        const prior = runs.at(-1);
+        if (prior && prior.last === x - 1) prior.last = x;
+        else runs.push({ first: x, last: x });
+      }
+    }
+    const strokes = runs.filter(r => (r.last - r.first) / scale > 7);
+    return strokes.some((r, i) => i > 0 && (r.first - strokes[i - 1]!.last) / scale > 7);
+  })).toBe(true);
 });
 
 for (const width of [375, 390]) {

@@ -55,3 +55,22 @@ export function alignPePane(
   }
   return segments;
 }
+
+/** The native simple line paints an edge with the starting point's color. The
+ * last point of each run therefore keeps its incoming line but no outgoing line
+ * across missing weeks. Isolated real observations have no edge to draw. */
+export function pePaneStrokes(segments: readonly (readonly PePanePoint[])[]) {
+  const line: { time: number; value: number; color?: string }[] = [];
+  const isolated: { time: number; value: number }[] = [];
+  for (const segment of segments) {
+    if (segment.length === 1) {
+      const { time, value } = segment[0]!;
+      isolated.push({ time, value });
+    } else {
+      segment.forEach(({ time, value }, index) => {
+        line.push(index === segment.length - 1 ? { time, value, color: 'transparent' } : { time, value });
+      });
+    }
+  }
+  return { line, isolated };
+}
