@@ -1,6 +1,6 @@
 import { test, expect } from '../e2e-support/test';
 import { mockDeviceAccount } from './account-fixture';
-import { mockSite } from './mocks';
+import { dailyBars, mockSite } from './mocks';
 
 test('date dialog stays centered and one tap reveals the historical chart', async ({ page }, info) => {
   await mockDeviceAccount(page);
@@ -40,6 +40,21 @@ test('date dialog stays centered and one tap reveals the historical chart', asyn
   await expect(trigger).toBeFocused();
   await expect(latest).toBeVisible();
   await expect(page.locator('.notice')).toContainText('已定位至 2025-08-12');
+  // Inspect the center of the actual price plot, not the date text in the notice.
+  const plot = await page.getByTestId('chart').locator('tr').first().locator('canvas').evaluateAll(elements => {
+    const canvas = elements.map(element => element.getBoundingClientRect()).sort((a, b) => b.width - a.width)[0]!;
+    return { x: canvas.left + canvas.width / 2, y: canvas.top + canvas.height / 2 };
+  });
+  const expected = dailyBars('AAPL').find(b => new Date(b.time * 1000).toISOString().startsWith('2025-08-12'))!;
+  const readouts: string[] = [];
+  // At phone width candles can be less than two CSS pixels apart. Probe the
+  // central five pixels to account for pointer-coordinate rounding in WebKit.
+  for (const dx of [0, -1, 1, -2, 2]) {
+    await page.mouse.move(plot.x + dx, plot.y);
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    readouts.push(await page.getByTestId('ohlc-header').innerText());
+  }
+  expect(readouts.some(text => text.includes(`O ${expected.open.toFixed(2)}`) && text.includes(`C ${expected.close.toFixed(2)}`))).toBe(true);
   await trigger.click();
   await date.fill('');
   await dialog.getByRole('button', { name: '前往日期' }).click();
