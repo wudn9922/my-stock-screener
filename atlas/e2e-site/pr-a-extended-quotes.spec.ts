@@ -102,6 +102,18 @@ test('A3 missing extended data reserves no space; source details retain the expl
   await page.getByTestId('source-info-toggle').click();
   await expect(page.getByRole('region', { name: '行情資料說明', exact: true })).toContainText('此股票尚未收錄延長時段快照');
 });
+test('closed intraday chart distinguishes the header trade from its last candle', async ({ page }) => {
+  await setup(page, false);
+  await page.goto('./?page=chart&symbol=AAPL&tf=5m');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
+  await expect(page.getByTestId('live-time')).toHaveText('已收盤 · 最後成交 11/05 05:00 台北');
+  await openStockMenu(page);
+  await page.getByTestId('source-info-toggle').click();
+  const source = page.getByRole('region', { name: '行情資料說明', exact: true }).locator('.data-source');
+  await expect(source).toContainText('已收盤');
+  await expect(source).toContainText('最後 K 棒');
+  await expect(source).not.toContainText('最後成交');
+});
 test('A3 an actually empty monthly IPO calendar is explained without losing curated filings', async ({ page }) => {
   await mockSite(page);
   await page.route('**/report/ipo-watch.json', route => route.fulfill({ json: { version: 1, generatedAt: now, reason: '本月行事曆暫無資料', companies: INITIAL_IPOS } }));
