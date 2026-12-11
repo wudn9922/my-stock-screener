@@ -181,7 +181,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
         title={'日漲跌比對：' + historyNote}
         data-quote-history-window="6mo"
         href={`?page=chart&symbol=${encodeURIComponent(row.symbol)}`}
-        aria-describedby={[quoteDay && quoteDayId, sparkId].filter(Boolean).join(' ')}
+        aria-describedby={quoteDay ? quoteDayId : sparkId}
         aria-label={`${row.name === row.symbol ? ticker : `${row.name} ${ticker}`} 行情，開啟個股`}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

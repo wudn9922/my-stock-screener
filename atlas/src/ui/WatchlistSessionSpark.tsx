@@ -6,6 +6,7 @@ import type { Quote } from '../market-data/MarketDataProvider';
 import { queueSessionSeed, sessionPath, sessionSeed, watchlistPrint, type Sample } from './watchlistSession';
 import { toneClass } from './format';
 
+const serverAccess = { status: 'pending' } as const;
 const subscribeVisibility = (notify: () => void) => {
   document.addEventListener('visibilitychange', notify);
   return () => document.removeEventListener('visibilitychange', notify);
@@ -26,8 +27,8 @@ export function WatchlistSessionSpark({
   dailyBarTime?: number;
   history: { points: string; trend: number | null } | null;
 }) {
-  const visible = useSyncExternalStore(subscribeVisibility, () => document.visibilityState === 'visible');
-  const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
+  const visible = useSyncExternalStore(subscribeVisibility, () => document.visibilityState === 'visible', () => false);
+  const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, () => serverAccess);
   const print =
     !isIndexSymbol(symbol) && access.status === 'ready'
       ? watchlistPrint(symbol, quote, Date.now() / 1000, dailyBarTime)
