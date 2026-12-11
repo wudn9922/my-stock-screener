@@ -3,7 +3,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { chooseDrawingTool, clickDrawingUtility } from '../e2e/drawing-picker-helper';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
-import { mockMarketLogin } from './account-fixture';
+import { accountDatabase, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { archives } from './archive-fixture';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { buildReport, mockSite, yahooChart } from './mocks';
@@ -498,6 +498,63 @@ test('[chart-resume] browser Back leaves fullscreen and Forward restores the inl
   await expect(page).toHaveURL(chartUrl);
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
+});
+
+test('[chart-resume] inspecting history keeps the latest price line and can return without resetting zoom', async ({ page }, info) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  // Observe the real chart canvas rather than a second DOM copy of the line price.
+  await page.addInitScript(() => {
+    const original = CanvasRenderingContext2D.prototype.fillText;
+    const labels = new Set<string>();
+    Object.defineProperty(window, 'readChartLabels', { value: () => Array.from(labels) });
+    CanvasRenderingContext2D.prototype.fillText = function(text, ...args: [number, number, number?]) {
+      if (this.canvas.closest('.chart-host')) labels.add(text.trim());
+      return original.call(this, text, ...args);
+    };
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const latest = page.getByRole('button', { name: '回到最新 K 棒' });
+  await expect(latest).toBeHidden();
+  // Read only this mock account's saved view. Deliberately choose a non-default zoom so resetView cannot pass.
+  const savedView = () => page.evaluate(async database => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open(database);
+      open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error);
+    });
+    try {
+      return await new Promise<{ from: number; to: number; anchor?: unknown } | null>((resolve, reject) => {
+        const read = db.transaction('symbols').objectStore('symbols').get('AAPL');
+        read.onsuccess = () => resolve(read.result?.preferences.views['1D'] ?? null);
+        read.onerror = () => reject(read.error);
+      });
+    } finally { db.close(); }
+  }, accountDatabase());
+  await clickDrawingUtility(page, '放大圖表');
+  const chart = page.getByTestId('chart');
+  await chart.scrollIntoViewIfNeeded();
+  await settleLayout(page);
+  const box = (await chart.boundingBox())!;
+  const y = box.y + box.height * .45;
+  await page.mouse.move(box.x + box.width * .12, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * .75, y, { steps: 10 });
+  await page.mouse.up();
+  await expect(latest).toBeVisible();
+  await expect.poll(async () => !!(await savedView())?.anchor).toBe(true);
+  const before = (await savedView())!;
+  if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
+    await info.attach('historical-view-390', { body: await page.screenshot(), contentType: 'image/png' });
+  }
+  await latest.click();
+  await expect(latest).toBeHidden();
+  await expect(chart).toBeFocused();
+  await expect.poll(async () => (await savedView())?.to ?? 0).toBeGreaterThan(before.to);
+  const after = (await savedView())!;
+  expect(after.to - after.from).toBeCloseTo(before.to - before.from, 3);
+  await expect.poll(() => page.evaluate(() =>
+    (window as Window & { readChartLabels?: () => string[] }).readChartLabels?.().some(s => s.includes('最新 K 棒')))).toBe(true);
 });
 
 test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change beside the indicators', async ({ page }, info) => {

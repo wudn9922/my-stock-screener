@@ -155,6 +155,14 @@
   -webkit-user-select: none;
   position: relative;
 }
+.chart-return-latest {
+  position: absolute;
+  right: 76px;
+  bottom: 32px;
+  z-index: 2;
+  min-height: 44px;
+}
+.chart-host:not([data-away-from-latest]) + .chart-return-latest { display: none; }
 .chart-overlay {
   position: relative;
   z-index: 2;

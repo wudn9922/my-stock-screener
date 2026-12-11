@@ -1866,7 +1866,10 @@ export function App({
                 </ForeignFlowRegion>
               )}
               {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
-              <div className="chart-host" ref={hostRef} data-testid="chart" />
+              <div className="chart-host" ref={hostRef} tabIndex={-1} data-testid="chart" />
+              {/* The return button must stay the plot's next sibling: its CSS hides it while the plot is at the latest bar. */}
+              <button type="button" className="chart-return-latest ghost-button" onClick={() => { engine.current?.returnToLatest(); hostRef.current?.focus({ preventScroll: true }); }}
+                title="保留縮放，回到最後一根 K 棒">回到最新 K 棒</button>
               {active && state.ready && pePaneSupported && pePaneEnabled && pePaneTimeframe(tf) && currentSeries && engine.current && (
                 <Suspense fallback={null}>
                   <ChartPePane key={`${symbol}:${tf}`} symbol={symbol} timeframe={tf}
