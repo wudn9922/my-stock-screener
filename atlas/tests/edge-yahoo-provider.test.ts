@@ -83,11 +83,52 @@ describe('US five-minute quote tails', () => {
     ['different meta price', us5mTail(0, 129.72), '5m'],
     ['without a scheduled candle in the same bucket', us5mTail(0, 129.71, us5mPrint, us5mGrid - 600), '5m'],
     ['on the grid', us5mTail(0, 129.71, us5mGrid + 300), '5m'],
-    ['other period', us5mTail(), '15m'],
+    ['15m without native interval/session evidence', us5mTail(), '15m'],
   ] as const)('preserves the last source row for %s', (_, raw, timeframe) => {
     const value = normalizeYahooResponse(raw, us5mGrid + 301, timeframe, 'NVDA');
     expect(value.latestBarAt).toBe(raw.chart.result[0]!.timestamp.at(-1));
     expect(value.intradayQuoteObservation).toBeUndefined();
+  });
+});
+
+describe('US native interval quote timestamps', () => {
+  const at = (s: string) => Date.parse(s) / 1000;
+  function response(tf: '15m'|'30m'|'1H', open: number, end: number, grid: number, time: number, volume: number|null = 0) {
+    const interval = tf === '1H' ? '60m' : tf;
+    return { chart: { result: [{ meta: { symbol:'AAPL', currency:'USD', exchangeTimezoneName:'America/New_York',
+      regularMarketPrice:341.52, regularMarketTime:time, dataGranularity:interval, currentTradingPeriod:{regular:{start:open,end}} },
+      timestamp:[grid,time], indicators:{quote:[{open:[341,Math.fround(341.52)],high:[343,Math.fround(341.52)],
+        low:[340,Math.fround(341.52)],close:[342,Math.fround(341.52)],volume:[1500,volume]}]} }] } };
+  }
+  const open=at('2026-12-11T14:30Z'), end=open+390*60, print=at('2026-12-11T18:11:56Z');
+  it.each([['15m','18:00'], ['30m','18:00'], ['1H','17:30']] as const)('uses the %s regular-session grid and preserves the print separately', async (tf,clock) => {
+    const grid=at('2026-12-11T'+clock+'Z');
+    const raw=response(tf,open,end,grid,print);
+    const {fetcher}=edgeFetch({[tf==='1H'?'60m':tf]:raw});
+    const provider=new EdgeYahooProvider(PROXY,{fetcher,now:()=>(print+1)*1000});
+    const value=await provider.getBars('AAPL',tf);
+    expect(value.bars).toEqual([{time:grid,open:341,high:343,low:340,close:342,volume:1500}]);
+    expect(value.latestBarAt).toBe(grid);
+    expect(value.intradayQuoteObservation).toEqual({time:print,price:341.52});
+  });
+  it('uses the half-hour grid in summer, including the shortened final half hour of an early close', () => {
+    const start=at('2026-07-02T13:30Z'), close=start+210*60, grid=close-1800;
+    for (const time of [close-1,close,close+1]) {
+      const x=normalizeYahooResponse(response('1H',start,close,grid,time),time,'1H','AAPL');
+      expect(x.latestBarAt).toBe(time<close?grid:time);
+      expect(x.intradayQuoteObservation?.time).toBe(time<close?time:undefined);
+    }
+  });
+  it.each([null,75])('does not discard an off-grid tail with volume %s', volume => {
+    const x=normalizeYahooResponse(response('15m',open,end,at('2026-12-11T18:00Z'),print,volume),print,'15m','AAPL');
+    expect(x.bars.at(-1)?.time).toBe(print);
+    expect(x.intradayQuoteObservation).toBeUndefined();
+  });
+  it('preserves an actual on-grid candle even if it is flat, zero-volume and matches the quote',()=>{
+    const time=at('2026-12-11T18:15Z');
+    const x=normalizeYahooResponse(response('15m',open,end,time-900,time),time,'15m','AAPL');
+    expect(x.latestBarAt).toBe(time);
+    expect(x.intradayQuoteObservation).toBeUndefined();
   });
 });
 

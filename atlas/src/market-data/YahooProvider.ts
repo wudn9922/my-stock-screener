@@ -1,3 +1,4 @@
+import { usGridStart } from './usIntradayGrid';
 import type {
   CorporateEventsResult,
   MarketRange,
@@ -77,7 +78,7 @@ export class YahooProvider implements MarketDataProvider {
     return {
       ...barData,
       bars,
-      ...(intradayQuoteObservation && lastTime === intradayQuoteObservation.time - (intradayQuoteObservation.time % 300)
+      ...(intradayQuoteObservation && lastTime === usGridStart(intradayQuoteObservation.time, timeframe)
         ? { intradayQuoteObservation } : {}),
       ...(result.sessionCloseObservations !== undefined ? { sessionCloseObservations } : {}),
       market: result.market ?? market,
