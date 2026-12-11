@@ -3,7 +3,6 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
