@@ -63,7 +63,7 @@ def analyze(root, payload):
                 g["both" if price and volume else "ohlcOnly" if price else "volumeOnly"] += 1
                 if len(g["samples"]) < 3:
                     g["samples"].append(dict(symbol=symbol, old=list(before), incoming=list(row)))
-                for field, a, b in zip(archive.FIELDS[1:], before[1:], row[1:]):
+                for field, a, b in zip(archive.FIELDS[1:], before[1:], row[1:], strict=False):
                     if a == b:
                         continue
                     f = g["fields"].setdefault(field, dict(count=0, unknown=0, zeroOld=0,

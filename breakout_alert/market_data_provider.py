@@ -776,7 +776,7 @@ class MarketDataProvider:
                 local_datetime.date()
             )
 
-            for ticker, config in (
+            for ticker, _config in (
                 unique_configs.items()
             ):
                 quote = quotes.get(ticker)

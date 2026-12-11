@@ -99,7 +99,8 @@ function validateIndicatorWidthMode(indicator: { type: 'SMA' | 'EMA' | 'Volume';
 }
 export const indicatorSchema = indicatorWithWidthModeSchema.superRefine(validateIndicatorWidthMode);
 const legacyIndicatorSchema = v3IndicatorSchema.extend({ scope: z.object({ timeframe: tf.optional() }) });
-const range = z.object({ from: finite, to: finite, barCount: z.number().int().positive().optional() })
+const range = z.object({ from: finite, to: finite, barCount: z.number().int().positive().optional(),
+  anchor: z.object({ time: finite, index: z.number().int().nonnegative() }).optional() })
   .refine(v => v.to > v.from && v.to - v.from <= 100000);
 const ownershipMigrationSchema = z.object({
   fromVersion: z.union([z.literal(1), z.literal(2)]),

@@ -3,7 +3,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { chooseDrawingTool, clickDrawingUtility } from '../e2e/drawing-picker-helper';
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
-import { mockMarketLogin } from './account-fixture';
+import { accountDatabase, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { archives } from './archive-fixture';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { buildReport, mockSite, yahooChart } from './mocks';
@@ -500,6 +500,102 @@ test('[chart-resume] browser Back leaves fullscreen and Forward restores the inl
   await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
 });
 
+test('[chart-resume] inspecting history keeps the latest price line and can return without resetting zoom', async ({ page }, info) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  // Observe the real chart canvas rather than a second DOM copy of the line price.
+  await page.addInitScript(() => {
+    const original = CanvasRenderingContext2D.prototype.fillText;
+    const labels = new Set<string>();
+    Object.defineProperty(window, 'readChartLabels', { value: () => Array.from(labels) });
+    CanvasRenderingContext2D.prototype.fillText = function(text, ...args: [number, number, number?]) {
+      if (this.canvas.closest('.chart-host')) labels.add(text.trim());
+      return original.call(this, text, ...args);
+    };
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const latest = page.getByRole('button', { name: '回到最新 K 棒' });
+  await expect(latest).toBeHidden();
+  // Read only this mock account's saved view. Deliberately choose a non-default zoom so resetView cannot pass.
+  const savedView = () => page.evaluate(async database => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open(database);
+      open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error);
+    });
+    try {
+      return await new Promise<{ from: number; to: number; anchor?: unknown } | null>((resolve, reject) => {
+        const read = db.transaction('symbols').objectStore('symbols').get('AAPL');
+        read.onsuccess = () => resolve(read.result?.preferences.views['1D'] ?? null);
+        read.onerror = () => reject(read.error);
+      });
+    } finally { db.close(); }
+  }, accountDatabase());
+  await clickDrawingUtility(page, '放大圖表');
+  const chart = page.getByTestId('chart');
+  await chart.scrollIntoViewIfNeeded();
+  await settleLayout(page);
+  const box = (await chart.boundingBox())!;
+  const y = box.y + box.height * .45;
+  await page.mouse.move(box.x + box.width * .12, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * .75, y, { steps: 10 });
+  await page.mouse.up();
+  await expect(latest).toBeVisible();
+  await expect.poll(async () => !!(await savedView())?.anchor).toBe(true);
+  const before = (await savedView())!;
+  if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
+    await info.attach('historical-view-390', { body: await page.screenshot(), contentType: 'image/png' });
+  }
+  await latest.click();
+  await expect(latest).toBeHidden();
+  await expect(chart).toBeFocused();
+  await expect.poll(async () => (await savedView())?.to ?? 0).toBeGreaterThan(before.to);
+  const after = (await savedView())!;
+  expect(after.to - after.from).toBeCloseTo(before.to - before.from, 3);
+  await expect.poll(() => page.evaluate(() =>
+    (window as Window & { readChartLabels?: () => string[] }).readChartLabels?.().some(s => s.includes('最新 K 棒')))).toBe(true);
+});
+
+test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change beside the indicators', async ({ page }, info) => {
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({ width: 1363, height: 933 });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '2454.TW' &&
+    url.searchParams.get('interval') === '5m', route => {
+    const packet = yahooChart('2454.TW', '5m');
+    const data = packet.chart.result[0]!;
+    const start = Date.parse('2026-12-07T09:00:00+08:00') / 1000;
+    data.timestamp = [start, start + 300];
+    data.meta.regularMarketTime = start + 300;
+    data.meta.regularMarketPrice = 1245;
+    data.indicators.quote = [{ open: [1200, 1230], high: [1230, 1250], low: [1190, 1220], close: [1230, 1245], volume: [40000, 50000] }];
+    return route.fulfill({ json: packet });
+  });
+  await page.goto('./?page=chart&symbol=2454.TW&tf=5m');
+  const legend = page.getByRole('group', { name: '2454.TW 圖例' });
+  const readout = legend.getByTestId('ohlc-header');
+  await expect(readout).toContainText('+15.00 (1.22%)');
+  await expect(legend.locator('.indicator-chips')).toBeVisible();
+  await settleLayout(page);
+  // DOM text alone passes even when the signed change is behind an ellipsis.
+  const clipped = await readout.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const bounds = el.getBoundingClientRect();
+    const overlay = el.parentElement!.getBoundingClientRect();
+    return [...range.getClientRects()].some(r => r.left < bounds.left - 1 || r.right > bounds.right + 1 ||
+      r.top < overlay.top - 1 || r.bottom > overlay.bottom + 1);
+  });
+  expect(clipped).toBe(false);
+  if ((page.viewportSize()?.width ?? Infinity) <= 390) {
+    // The legend must not grow a separate indicator row at the expense of the plot.
+    expect((await legend.boundingBox())!.height).toBeLessThanOrEqual(24);
+    expect((await legend.locator('.indicator-chips').boundingBox())!.width).toBeGreaterThan(0);
+  }
+  if (info.project.name === 'iphone-webkit') await page.screenshot({ path: info.outputPath('stock-five-minute-legend-390.png') });
+});
+
 const setPageHidden = (page: Page, hidden: boolean) => page.evaluate(value => {
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value ? 'hidden' : 'visible' });
@@ -625,6 +721,9 @@ test('[chart-resume] intraday bars do not refresh the timestamp of an unchanged 
 
   await page.clock.resume();
   await chooseDrawingTool(page, '水平線');
+  // Park the pointer off the plot: Chromium can replay hover after a layout change, and a cursor
+  // left over the empty future area reads 「此處無 K 棒」 instead of the latest candle.
+  await page.mouse.move(0, 0);
   generation = 2;
   await page.clock.fastForward(61_000);
   await expect.poll(() => refreshes).toContain(2);

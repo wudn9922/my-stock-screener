@@ -2,7 +2,7 @@ import { isTaiwanNativeInterval } from '../market-data/taiwanIntradayClock';
 import { indexCandleDay } from '../market-data/indexCandleDay';
 import { foreignIndexDailyDate, indexUnit, indexZone } from '../market-data/foreignIndex';
 import { worldAssetFor } from '../market-data/worldAssets';
-import { quoteStatus } from '../market-data/quoteStatus';
+import { chartQuoteStatus } from '../market-data/quoteStatus';
 import {
   createChart,
   createSeriesMarkers,
@@ -15,12 +15,14 @@ import {
   ColorType,
   CrosshairMode,
   type IChartApi,
+  type IPriceLine,
+  LineStyle,
   type ISeriesApi,
   type UTCTimestamp,
   type MouseEventParams,
 } from 'lightweight-charts';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
-import { restoreViewRange, type ViewRange } from './ChartPreferences';
+import { captureViewRange, latestViewRange, restoreViewRange, type ViewRange } from './ChartPreferences';
 import { TimeMapper, type SessionCalendar } from './TimeMapper';
 import { ChartTransform } from './ChartTransform';
 import { DrawingStateMachine } from '../drawing/DrawingStateMachine';
@@ -62,6 +64,7 @@ export interface ChartCallbacks {
 export class ChartEngine {
   readonly chart: IChartApi;
   readonly candles: ISeriesApi<'Candlestick'>;
+  private latestCandleLine: IPriceLine | null = null;
   readonly volume: ISeriesApi<'Histogram'>;
   readonly volumeAverage: ISeriesApi<'Line'>;
   readonly indicators: IndicatorEngine;
@@ -156,7 +159,9 @@ export class ChartEngine {
       borderVisible: false,
       wickUpColor: '#FF5A5F',
       wickDownColor: '#2BC8A8',
-      priceLineColor: '#6b7587',
+      // The native axis badge is the last *visible* close, even if priceLineSource is LastBar.
+      lastValueVisible: false,
+      priceLineVisible: false,
     });
     this.markers = createSeriesMarkers(this.candles, [], { autoScale: false });
     this.candles.attachPrimitive(this.maReturnMarks);
@@ -215,7 +220,22 @@ export class ChartEngine {
     this.chart.applyOptions({ localization: { priceFormatter: formatter ?? ((v: number) => v.toLocaleString('en-US', { minimumFractionDigits: this.pricePrecision, maximumFractionDigits: this.pricePrecision })) } });
     this.renderHeader();
   }
+  private setLatestCandleLine(bar?: Bar) {
+    if (!bar) {
+      if (this.latestCandleLine) this.candles.removePriceLine(this.latestCandleLine);
+      this.latestCandleLine = null;
+    } else if (this.latestCandleLine) {
+      this.latestCandleLine.applyOptions({ price: bar.close });
+    } else {
+      this.latestCandleLine = this.candles.createPriceLine({
+        price: bar.close, color: '#6b7587', lineWidth: 1, lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true, title: '最新 K 棒',
+      });
+    }
+  }
   clear() {
+    this.setLatestCandleLine();
+    delete this.host.dataset.awayFromLatest;
     this.flushView();
     this.cancelOhlcFrame();
     this.activePointers.clear();
@@ -300,6 +320,7 @@ export class ChartEngine {
       ...result.bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
       ...this.mapper.futureWhitespace().map((b) => ({ time: b.time as UTCTimestamp })),
     ]);
+    this.setLatestCandleLine(result.bars.at(-1));
     this.syncVolumeData(result.bars);
     this.chart.applyOptions({
       ...marketTimeOptions(market, timeframe),
@@ -331,7 +352,10 @@ export class ChartEngine {
     this.maReturnResult = result;
     this.refreshMaReturns();
     this.syncLegacyVolumeVisibility(indicators, legacyVolume);
-    this.chart.timeScale().setVisibleLogicalRange(restoreViewRange(range, result.bars.length));
+    const viewport = restoreViewRange(range, result.bars.length, result.bars);
+    this.chart.timeScale().setVisibleLogicalRange(viewport);
+    // A new dataset can change which candle is latest without changing the numeric viewport.
+    this.updateLatestVisibility(viewport);
     // Native price-axis dragging disables autoscale on the reused series. That
     // manual scale belongs to the old symbol/timeframe, not the next instrument.
     if (contextChanged) this.candles.priceScale().applyOptions({ autoScale: true });
@@ -361,6 +385,7 @@ export class ChartEngine {
       ...bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
       ...this.mapper.futureWhitespace().map((b) => ({ time: b.time as UTCTimestamp })),
     ]);
+    this.setLatestCandleLine(bars.at(-1));
     this.syncVolumeData(bars);
     this.syncIndicators(this.indicatorInstances, bars, this.timeframe);
     this.maReturnResult = result;
@@ -387,7 +412,10 @@ export class ChartEngine {
   ) {
     const kept = [this.researchMarkers, this.eventMarkers];
     const actions = this.corporateActions;
-    this.load(this.symbol, this.timeframe, result, drawings, indicators, range, legacyVolume, calendar);
+    // Read the actual viewport: UI persistence is debounced and can lag a just-finished pan.
+    const current = this.chart.timeScale().getVisibleLogicalRange();
+    const view = current && this.bars.length ? captureViewRange(current, this.bars) : range;
+    this.load(this.symbol, this.timeframe, result, drawings, indicators, view, legacyVolume, calendar);
     const valid = <T extends { time: unknown }>(markers: T[]) => markers.filter((marker) => this.barIndices.has(marker.time as number));
     this.researchMarkers = valid(kept[0]!);
     this.eventMarkers = valid(kept[1]!);
@@ -413,7 +441,7 @@ export class ChartEngine {
     const lastCandle = asset ? new Date(lastTime * 1000).toISOString().slice(0, 10) : foreignDay ?? time(lastTime);
     const unit = indexUnit(this.symbol, result.quote?.indexObservation ?? result.indexObservation);
     const sessionText = indexZone(this.symbol) ? '指數行情' : asset ? asset.calendar === 'continuous-utc' ? '全天交易 UTC 日線' : '來源日 K（日曆標籤）' : result.session === 'regular' ? '一般交易時段' : '含盤前盤後';
-    const status = asset ? stateText : quoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state, indexObservation: result.indexObservation }, result.asOf ? result.asOf * 1000 : undefined);
+    const status = asset ? stateText : chartQuoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state, indexObservation: result.indexObservation }, result.asOf ? result.asOf * 1000 : undefined);
     const uncertainUsTail = !asset && state !== 'simulated' && market.market === 'US'
       && this.timeframe === '5m' && lastTime % 300 !== 0;
     const lastLabel = uncertainUsTail ? '最後一筆（非 5 分鐘格點，未確認為 K 棒）' : '最後 K 棒';
@@ -659,6 +687,13 @@ export class ChartEngine {
       .filter((y): y is number => typeof y === 'number' && Number.isFinite(y));
     return ys.length ? { top: Math.min(...ys), bottom: Math.max(...ys) } : null;
   }
+  returnToLatest() {
+    const scale = this.chart.timeScale();
+    const range = scale.getVisibleLogicalRange();
+    if (!range || !this.bars.length) return;
+    scale.setVisibleLogicalRange(latestViewRange(range, this.bars.length));
+    this.scheduleView();
+  }
   resetView() {
     const n = this.bars.length - 1;
     this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 40 });
@@ -685,7 +720,9 @@ export class ChartEngine {
       this.maReturnSelectedTime = param.time;
     }
     const data = param.seriesData.get(this.candles);
-    this.ohlcBar = data && 'open' in data ? (data as unknown as Bar) : (this.bars.at(-1) ?? null);
+    // Missing point means the crosshair left the pane. A point with no candle is drawing space.
+    this.ohlcBar = !param.point ? (this.bars.at(-1) ?? null)
+      : data && 'open' in data ? (data as unknown as Bar) : null;
     this.scheduleVisualFrame();
   };
   private scheduleVisualFrame() {
@@ -731,14 +768,26 @@ export class ChartEngine {
     this.scheduleStrokeRefresh();
   };
   private scaleInput = () => this.scheduleStrokeRefresh();
-  private logicalRangeChanged = () => this.scheduleStrokeRefresh();
+  private updateLatestVisibility(range: { from: number; to: number } | null) {
+    const last = this.bars.length - 1;
+    const away = !!range && last >= 0 && (range.to < last || range.from > last);
+    if (away !== ('awayFromLatest' in this.host.dataset)) {
+      if (away) this.host.dataset.awayFromLatest = 'true';
+      else delete this.host.dataset.awayFromLatest;
+    }
+  }
+  private logicalRangeChanged = (range: { from: number; to: number } | null) => {
+    this.updateLatestVisibility(range);
+    this.scheduleStrokeRefresh();
+  };
   private scaleSizeChanged = () => this.scheduleStrokeRefresh();
   private renderHeader() {
     this.renderMaReturnReadout();
     this.refreshStrokeWidths();
     const b = this.ohlcBar;
     if (!b) {
-      this.header.textContent = '';
+      this.header.textContent = this.bars.length ? '此處無 K 棒' : '';
+      this.header.style.color = '';
       this.renderLegend();
       return;
     }
@@ -758,7 +807,7 @@ export class ChartEngine {
   }
   private renderLegend() {
     if (!this.legend) return;
-    const bar = this.ohlcBar ?? this.bars.at(-1) ?? null;
+    const bar = this.ohlcBar;
     const taiwanLots = marketVolumeUnit(this.symbol) === '張';
     const setValue = (
       target: Element | null,
@@ -843,11 +892,7 @@ export class ChartEngine {
     if (this.bars.length) {
       const r = this.chart.timeScale().getVisibleLogicalRange();
       if (r)
-        this.callbacks.view(this.symbol, this.timeframe, {
-          from: Number(r.from),
-          to: Number(r.to),
-          barCount: this.bars.length,
-        });
+        this.callbacks.view(this.symbol, this.timeframe, captureViewRange(r, this.bars));
     }
   }
   flushView() {

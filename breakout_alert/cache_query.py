@@ -352,7 +352,7 @@ class CacheQueryService:
             )
         ]
 
-        for group_id, group_rows in (
+        for _group_id, group_rows in (
             grouped_rows.items()
         ):
             group_rows.sort(

@@ -44,6 +44,7 @@ export function DrawableCandleChart({
   priceFormatter,
   plotLabel,
   dailyOnly = false,
+  onTimeframeChange,
   calendar = 'regular',
   marketSymbol,
   showVolume = false,
@@ -60,6 +61,7 @@ export function DrawableCandleChart({
   priceFormatter?: (price: number) => string;
   plotLabel?: string;
   dailyOnly?: boolean;
+  onTimeframeChange?: (timeframe: Timeframe) => void;
   calendar?: 'regular' | 'continuous-utc';
   marketSymbol?: string;
   showVolume?: boolean;
@@ -139,6 +141,9 @@ export function DrawableCandleChart({
       if (!dailyOnly && ["1D", "1W", "1M"].includes(tf)) setTimeframe(tf);
     }
   }, [state.ready, symbol, dailyOnly]);
+  useEffect(() => {
+    onTimeframeChange?.(timeframe);
+  }, [timeframe, onTimeframeChange]);
   useEffect(() => {
     const chart = engine.current;
     if (!chart || !shown.length) return;

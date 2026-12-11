@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { INSIDER_CLUSTER_LABEL } from '../report/insiderBuys';
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { BarChart3, Check, ChevronDown, Layers3, Plus, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useDialogFocus } from './useDialogFocus';
@@ -40,6 +41,7 @@ import {
   toggleVolume,
   volumeThresholdOf,
   trendFlagUnavailable,
+  type ChipId,
   type FilterAvailability,
   type FilterRange,
   type FilterState,
@@ -72,6 +74,7 @@ export interface FilterSheetProps {
   growth: GrowthFile | null | undefined;
   growthLoading: boolean;
   monthlyRevenueNotice?: string | null;
+  insiderAsOf?: string;
   /** How many of the group's rows have the data a growth condition needs (the rest are excluded, or kept with `nd:keep`). */
   coverage: (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => { covered: number; total: number };
   /** The draft uses a fundamental condition: load the growth file. */
@@ -259,6 +262,14 @@ const GROWTH_SOURCE_TEXT: Record<'TW' | 'US', string> = {
   US: 'SEC 財報（companyfacts）與 SEC XBRL frames（全市場），其次為 Yahoo 財報／Yahoo 季資料（S&P 500）',
 };
 
+type TermEdit = { text: string; invalid: boolean };
+type TermEdits = Record<string, Record<string, TermEdit>>;
+interface TermEditor {
+  value: TermEdit | undefined;
+  change: (edit: TermEdit) => void;
+  clear: () => void;
+}
+
 /**
  * A typed number of a growth term (periods, threshold or share). Only a valid value is committed; partial input such
  * as `-` stays on screen with the hint. An empty threshold is 「不限」 (`allowEmpty`).
@@ -272,6 +283,7 @@ function TermInput({
   integer = false,
   allowEmpty = false,
   hint,
+  editor,
   onCommit,
 }: {
   label: string;
@@ -282,10 +294,12 @@ function TermInput({
   integer?: boolean;
   allowEmpty?: boolean;
   hint: string;
+  editor: TermEditor;
   onCommit: (value: number | null) => void;
 }) {
-  const [text, setText] = useState(value === null ? '' : String(value));
-  const [invalid, setInvalid] = useState(false);
+  const errorId = useId();
+  const text = editor.value?.text ?? (value === null ? '' : String(value));
+  const invalid = editor.value?.invalid ?? false;
   const parse = (raw: string): { ok: true; value: number | null } | { ok: false } => {
     const trimmed = raw.trim();
     if (trimmed === '') return allowEmpty ? { ok: true, value: null } : { ok: false };
@@ -293,14 +307,6 @@ function TermInput({
     if (!Number.isFinite(number) || (integer && !Number.isInteger(number)) || number < min || number > max) return { ok: false };
     return { ok: true, value: number };
   };
-  // An outside change (a preset, a reset, another link) rewrites the text; the value just committed does not,
-  // so a typed 「1.」 or 「-」 survives its own commit.
-  useEffect(() => {
-    const current = parse(text);
-    if (current.ok && current.value === value) return;
-    setText(value === null ? '' : String(value));
-    setInvalid(false);
-  }, [value]);
   return (
     <label className={`fs-term-input ${invalid ? 'is-invalid' : ''}`}>
       <input
@@ -311,16 +317,16 @@ function TermInput({
         value={text}
         aria-label={label}
         aria-invalid={invalid}
+        aria-describedby={invalid ? errorId : undefined}
         onChange={(event) => {
           const next = event.target.value.replace(/[^\d.+-]/g, '').slice(0, 7);
-          setText(next);
           const parsed = parse(next);
-          setInvalid(!parsed.ok);
+          editor.change({ text: next, invalid: !parsed.ok });
           if (parsed.ok && parsed.value !== value) onCommit(parsed.value);
         }}
       />
       <span className="fs-unit">{unit}</span>
-      {invalid && <span className="fs-term-error">{hint}</span>}
+      {invalid && <span id={errorId} className="fs-term-error">{hint}</span>}
     </label>
   );
 }
@@ -336,6 +342,7 @@ function GrowthGateBlock({
   note,
   coverageSummary,
   coveredOf,
+  termEditor,
   onTerms,
   onMin,
   onRemove,
@@ -353,6 +360,7 @@ function GrowthGateBlock({
   coverageSummary: string | null;
   /** Rows with enough periods for a period count (null while loading). */
   coveredOf: ((count: number) => number) | null;
+  termEditor: (field: 'periods' | 'min' | 'share') => TermEditor;
   onTerms: (patch: Partial<GateTerms>) => void;
   onMin: (min: number | null) => void;
   onRemove?: () => void;
@@ -368,6 +376,9 @@ function GrowthGateBlock({
   const maxPeriods = unit === '季' ? 12 : 10;
   const { periods, share } = terms;
   const min = gate?.min ?? null;
+  const periodInput = termEditor('periods');
+  const minInput = termEditor('min');
+  const shareInput = termEditor('share');
   return (
     <div className={`fs-block fs-gate-card ${gate ? 'is-active' : ''}`} role="group" aria-label={title}>
       <div className="fs-gate-head">
@@ -376,7 +387,7 @@ function GrowthGateBlock({
       </div>
       <div className="fs-term">
         <span className="fs-term-name">期數</span>
-        <Choice label={`${title} · 期數`} value={periods} onChange={(count) => onTerms({ periods: count ?? 1 })} options={periodChoices(unit, periods, coveredOf)} compact />
+        <Choice label={`${title} · 期數`} value={periods} onChange={(count) => { periodInput.clear(); onTerms({ periods: count ?? 1 }); }} options={periodChoices(unit, periods, coveredOf)} compact />
         <TermInput
           label={`${title} · 期數（${unit}）`}
           value={periods}
@@ -384,13 +395,14 @@ function GrowthGateBlock({
           min={1}
           max={maxPeriods}
           integer
+          editor={periodInput}
           hint={`請輸入 1–${maxPeriods} 的整數`}
           onCommit={(count) => count !== null && onTerms({ periods: count })}
         />
       </div>
       <div className="fs-term">
         <span className="fs-term-name">成長幅度</span>
-        <Choice label={`${title} · 幅度`} value={min} onChange={onMin} options={allowUnlimited ? GROWTH_OPTIONS : GROWTH_OPTIONS.filter((option) => option.value !== null)} compact />
+        <Choice label={`${title} · 幅度`} value={min} onChange={(next) => { minInput.clear(); onMin(next); }} options={allowUnlimited ? GROWTH_OPTIONS : GROWTH_OPTIONS.filter((option) => option.value !== null)} compact />
         <TermInput
           label={`${title} · 幅度 X（%）`}
           value={min}
@@ -398,19 +410,21 @@ function GrowthGateBlock({
           min={-10000}
           max={10000}
           allowEmpty={allowUnlimited}
+          editor={minInput}
           hint={allowUnlimited ? '請輸入數字（可負數、小數），留空即不限' : '請輸入數字（可負數、小數）'}
           onCommit={onMin}
         />
       </div>
       <div className="fs-term">
         <span className="fs-term-name">成長期數佔比</span>
-        <Choice label={`${title} · 成長佔比`} value={share} onChange={(next) => onTerms({ share: next ?? SHARE_DEFAULT })} options={SHARE_OPTIONS} compact />
+        <Choice label={`${title} · 成長佔比`} value={share} onChange={(next) => { shareInput.clear(); onTerms({ share: next ?? SHARE_DEFAULT }); }} options={SHARE_OPTIONS} compact />
         <TermInput
           label={`${title} · 成長佔比 P（%）`}
           value={share}
           unit="%"
           min={1}
           max={SHARE_DEFAULT}
+          editor={shareInput}
           hint="請輸入 1–100（預設 100＝每一期都要成長）"
           onCommit={(next) => next !== null && onTerms({ share: next })}
         />
@@ -476,6 +490,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const [perUpper, setPerUpper] = useState(String(value.per?.max ?? ''));
   const [monthlyCount, setMonthlyCount] = useState(value.mrev?.months ?? 3);
   const [terms, setTerms] = useState<GateTermsMap>(() => termsOf(value));
+  const [termEdits, setTermEdits] = useState<TermEdits>({});
   const [category, setCategory] = useState<'all' | 'technical' | 'fundamental'>('all');
   const sheetRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
@@ -491,6 +506,7 @@ export function FilterSheet(props: FilterSheetProps) {
     setPerLower(String(value.per?.min ?? ''));
     setPerUpper(String(value.per?.max ?? ''));
     setTerms(termsOf(value));
+    setTermEdits({});
     setMonthlyCount(value.mrev?.months ?? 3);
   }, [open]);
   useDialogFocus(open, DIALOG_ID);
@@ -525,16 +541,50 @@ export function FilterSheet(props: FilterSheetProps) {
   useEffect(() => {
     if (open) onNeedGrowth();
   }, [open, onNeedGrowth]);
-  const count = useMemo(() => (open ? props.countFor(draft) : null), [open, draft, props.countFor]);
-  if (!open) return null;
-
-  const valuationDraftStatus = props.valuationStatusFor(draft);
-  const update = (patch: Partial<FilterState>) => setDraft((previous) => ({ ...previous, ...patch }));
   const volumeUnit = marketVolumeUnit(market);
   const volumeInvalid = volumeThresholdOf(volumeText, market) === undefined;
   const amountInvalid = amountThresholdOf(amountText) === undefined;
   const amountCurrency = amountUnit(market);
   const peInvalid = peRangeOf(peLower, peUpper) === undefined;
+  const perInvalid = peRiverRangeOf(perLower, perUpper) === undefined;
+  // The last valid number stays in draft while typing, but must not stand in for an invalid edit.
+  const invalidDraft = volumeInvalid || amountInvalid || peInvalid || perInvalid
+    || Object.values(termEdits).some((group) => Object.values(group).some(({ invalid }) => invalid));
+  const count = useMemo(() => (open && !invalidDraft ? props.countFor(draft) : null), [open, invalidDraft, draft, props.countFor]);
+  if (!open) return null;
+
+  const valuationDraftStatus = props.valuationStatusFor(draft);
+  const update = (patch: Partial<FilterState>) => setDraft((previous) => ({ ...previous, ...patch }));
+  const termEditor = (scope: string, field = 'min'): TermEditor => ({
+    value: termEdits[scope]?.[field],
+    change: (edit) => setTermEdits((previous) => ({ ...previous, [scope]: { ...previous[scope], [field]: edit } })),
+    clear: () => setTermEdits((previous) => {
+      const group = { ...previous[scope] };
+      delete group[field];
+      return { ...previous, [scope]: group };
+    }),
+  });
+  const removeDraftFilter = (id: ChipId) => {
+    const next = removeFilter(draft, id);
+    const extras = draft.extraGates ?? [];
+    setDraft(next);
+    setTermEdits((previous) => {
+      // Extra rules are renumbered after a removal. Move drafts with their rules, or to the primary
+      // slot on promotion; otherwise removing a different rule could silently discard an invalid edit.
+      const remaining = Object.fromEntries(Object.entries(previous).filter(([scope]) => scope !== id && !scope.startsWith('growth:')));
+      (next.extraGates ?? []).forEach((entry, index) => {
+        const edited = previous[`growth:${extras.indexOf(entry)}`];
+        if (edited) remaining[`growth:${index}`] = edited;
+      });
+      if (id === 'eps' || id === 'rev' || id === 'epsY' || id === 'revY') {
+        const promoted = previous[`growth:${extras.findIndex(({ kind }) => kind === id)}`];
+        if (promoted) remaining[id] = promoted;
+      }
+      return remaining;
+    });
+    return next;
+  };
+
   const setPeRange = (range: FilterRange | null) => {
     setPeLower(String(range?.min ?? ''));
     setPeUpper(String(range?.max ?? ''));
@@ -545,8 +595,6 @@ export function FilterSheet(props: FilterSheetProps) {
     const range = peRangeOf(lower, upper);
     if (range !== undefined) update({ pe: range });
   };
-  const perInvalid = peRiverRangeOf(perLower, perUpper) === undefined;
-  const invalidDraft = volumeInvalid || amountInvalid || peInvalid || perInvalid;
   const setPerRange = (range: FilterRange | null) => {
     setPerLower(String(range?.min ?? ''));
     setPerUpper(String(range?.max ?? ''));
@@ -659,11 +707,11 @@ export function FilterSheet(props: FilterSheetProps) {
         note={blocked ? null : coverageText(key, terms[key].periods, draft[key] !== null)}
         coverageSummary={coverageSummary(terms[key].periods)}
         coveredOf={growthPending ? null : (periods) => props.coverage(key, periods, draft.turn).covered}
+        termEditor={(field) => termEditor(key, field)}
         onTerms={(patch) => setGateTerms(key, patch)}
         onMin={(min) => setGateMin(key, min)}
         onRemove={draft[key] ? () => {
-          const next = removeFilter(draft, key);
-          setDraft(next);
+          const next = removeDraftFilter(key);
           setTerms((previous) => ({ ...previous, [key]: termsOf(next)[key] }));
         } : undefined}
       />
@@ -673,7 +721,7 @@ export function FilterSheet(props: FilterSheetProps) {
         const extraTerms = { periods: 'years' in gate ? gate.years : gate.quarters, share: gate.share };
         const extraTitle = `${title} · 條件 ${1 + (draft.extraGates ?? []).slice(0, index + 1).filter((item) => item.kind === key).length}`;
         const replace = (nextGate: GrowthGate | YearGate | null) => {
-          if (!nextGate) setDraft(removeFilter(draft, `growth:${index}`));
+          if (!nextGate) removeDraftFilter(`growth:${index}`);
           else update({ extraGates: (draft.extraGates ?? []).map((item, i) => i === index ? { kind: key, gate: nextGate } as ExtraGrowthGate : item) });
         };
         return <GrowthGateBlock
@@ -687,6 +735,7 @@ export function FilterSheet(props: FilterSheetProps) {
           note={coverageText(key, extraTerms.periods, true)}
           coverageSummary={coverageSummary(extraTerms.periods)}
           coveredOf={growthPending ? null : (periods) => props.coverage(key, periods, draft.turn).covered}
+          termEditor={(field) => termEditor(`growth:${index}`, field)}
           onTerms={(patch) => replace(gateFor(key, { ...extraTerms, ...patch }, gate.min))}
           onMin={(min) => replace(min === null ? null : gateFor(key, extraTerms, min))}
           onRemove={() => replace(null)}
@@ -710,7 +759,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const revenueChips = draftChips.filter((chip) => chip.key === 'rev' || chip.key === 'revY');
   const revenueCount = revenueChips.length;
   const revenueSummary = revenueChips.map((chip) => chip.label).join('；');
-  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'fq', 'fqeps', 'mrev', 'mrev3'].includes(chip.key)).length;
+  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'fq', 'fqeps', 'mrev', 'mrev3', 'insiderCluster'].includes(chip.key)).length;
 
   return createPortal(
     <div className="fs-backdrop" ref={backdropRef} onClick={onClose}>
@@ -755,8 +804,7 @@ export function FilterSheet(props: FilterSheetProps) {
         {draftChips.length > 0 && <div className="fs-selection" aria-label="草稿條件">
           <span>{invalidDraft ? '上一次有效條件：' : '已選 '}{draftChips.length} 項<span className="fs-and">全部滿足</span></span>
           <div>{draftChips.map((chip) => <button key={chip.id} type="button" title={chip.unavailable ?? chip.detail} aria-description={chip.unavailable ? undefined : chip.detail} aria-label={`移除${chip.label}`} onClick={() => {
-            const next = removeFilter(draft, chip.id);
-            setDraft(next);
+            const next = removeDraftFilter(chip.id);
             if (chip.id === 'vol') setVolumeText('');
             if (chip.id === 'amt') setAmountText('');
             if (chip.id === 'pe') { setPeLower(''); setPeUpper(''); }
@@ -768,7 +816,7 @@ export function FilterSheet(props: FilterSheetProps) {
           <div hidden={category === 'fundamental'}>
           <Section title="快速組合" unavailable={presetBlocked}>
             <div className="fs-chips" role="group" aria-label="快速組合">
-              <button type="button" className="fs-chip" onClick={() => props.onPreset(ambushPreset(market))}>
+              <button type="button" className="fs-chip" disabled={invalidDraft} onClick={() => { if (!invalidDraft) props.onPreset(ambushPreset(market)); }}>
                 {AMBUSH_PRESET_LABEL}
               </button>
             </div>
@@ -834,11 +882,12 @@ export function FilterSheet(props: FilterSheetProps) {
             ) : (
               <div key={key} className="fs-term" role="group" aria-label={title}>
                 <span className="fs-term-name">{title} ≤</span>
-                <Choice label={choiceLabel} value={draft[key] ?? null} onChange={(next) => update({ [key]: next === draft[key] ? null : next })} options={upperBoundOptions(presets)} compact />
+                <Choice label={choiceLabel} value={draft[key] ?? null} onChange={(next) => { termEditor(key).clear(); update({ [key]: next === draft[key] ? null : next }); }} options={upperBoundOptions(presets)} compact />
                 <TermInput
                   label={`${title} 上限（%）`}
                   value={draft[key] ?? null}
                   unit="%"
+                  editor={termEditor(key)}
                   {...VOLATILITY_EDITOR_BOUNDS}
                   allowEmpty
                   hint="請輸入大於 0 的數字，留空即不限"
@@ -1001,6 +1050,11 @@ export function FilterSheet(props: FilterSheetProps) {
             {perInvalid && <p id="fs-per-error" className="fs-unavailable" role="alert">請輸入 0～100（最多一位小數），下限不可大於上限。</p>}
             <p className="fs-hint">上下限皆包含；留白表示不限。歷史太短畫不出河流、虧損或目前沒有可用 EPS 的股票不會入選。</p>
           </Section>
+          {market === 'US' && <Section title="內部人買進" notice={availability.insiderCluster ?? (props.insiderAsOf ? `SEC 資料截至 ${props.insiderAsOf}` : null)} hint="SEC Form 4：近 30 天至少三組獨立內部人申報買進。">
+            <label className="fs-switch"><input type="checkbox" role="switch" aria-label={INSIDER_CLUSTER_LABEL}
+              checked={!!draft.insiderCluster} onChange={event => update({ insiderCluster: event.target.checked })} />
+              <span className="fs-switch-track" aria-hidden="true" /><span>{INSIDER_CLUSTER_LABEL}</span></label>
+          </Section>}
           <Section title="財報品質" unavailable={availability.fq && availability.fqeps && !growthPending ? availability.fq : null}
             hint="良好／部分缺漏／有限取自 growth.json。非財報檔來源或沒有品質標籤的股票預設保留；低信心開關只排除近四個季度有 gQ 排除紀錄的股票。">
             {availability.fq && !growthPending ? <p className="fs-unavailable">{availability.fq}</p> :
@@ -1021,9 +1075,9 @@ export function FilterSheet(props: FilterSheetProps) {
                 setMonthlyCount(months);
                 if (draft.mrev) update({ mrev: { ...draft.mrev, months } });
               }}>{Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}</select></label>
-              <TermInput label="月營收年增率門檻" value={draft.mrev?.min ?? null} unit="%" min={-100} max={1000000} allowEmpty hint="留白為不限" onCommit={min => update({ mrev: min === null ? null : { months: monthlyCount, min } })} />
+              <TermInput label="月營收年增率門檻" editor={termEditor('mrev')} value={draft.mrev?.min ?? null} unit="%" min={-100} max={1000000} allowEmpty hint="留白為不限" onCommit={min => update({ mrev: min === null ? null : { months: monthlyCount, min } })} />
             </div>}
-            {!availability.mrev3 && <TermInput label="三月累計營收年增率門檻" value={draft.mrev3 ?? null} unit="%" min={-100} max={1000000} allowEmpty hint="留白為不限" onCommit={mrev3 => update({ mrev3 })} />}
+            {!availability.mrev3 && <TermInput label="三月累計營收年增率門檻" editor={termEditor('mrev3')} value={draft.mrev3 ?? null} unit="%" min={-100} max={1000000} allowEmpty hint="留白為不限" onCommit={mrev3 => update({ mrev3 })} />}
             {fundamentalsBlocked && <label className="fs-switch"><input type="checkbox" role="switch" checked={!draft.keepMissing} aria-label="資料不足時排除" onChange={event => update({ keepMissing: !event.target.checked })} /><span className="fs-switch-track" aria-hidden="true" /><span>資料不足時排除</span></label>}
           </Section>
           <Section title="基本面（EPS／營收成長）" unavailable={fundamentalsBlocked}>
@@ -1162,7 +1216,7 @@ export function FilterSheet(props: FilterSheetProps) {
         </div>
         </div>
         <footer className="fs-foot">
-          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); setPerLower(''); setPerUpper(''); }}>
+          <button type="button" className="ghost-button" onClick={() => { setDraft({ ...EMPTY_FILTERS, tr: [] }); setTerms(termsOf(EMPTY_FILTERS)); setTermEdits({}); setMonthlyCount(3); setVolumeText(''); setAmountText(''); setPeLower(''); setPeUpper(''); setPerLower(''); setPerUpper(''); }}>
             重設
           </button>
           <button type="button" className="primary-button fs-apply" disabled={invalidDraft || valuationDraftStatus !== null} onClick={() => {

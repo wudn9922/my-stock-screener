@@ -86,7 +86,8 @@ def aligned_columns(block: Any, names: tuple[str, ...]) -> list[tuple[Any, ...]]
     for name in names:
         values = block.get(name)
         lists.append(values if isinstance(values, list) else [])
-    return list(zip(*lists))
+    # Absent or shorter legacy columns leave only a shared prefix of complete rows.
+    return list(zip(*lists, strict=False))
 
 
 def read_annual(document: dict[str, Any]) -> list[tuple[int, date | None]]:
@@ -186,7 +187,8 @@ def analyze(document: dict[str, Any]) -> dict[str, Any]:
         key=lambda i: (quarters[i]["end"], quarters[i]["fy"], quarters[i]["fq"], i),
     )
     previous_of: dict[int, int] = {}
-    for before, after in zip(dated, dated[1:]):
+    # Use consecutive dated rows; the last row has no successor.
+    for before, after in zip(dated, dated[1:], strict=False):
         previous_of[after] = before
         if spacing_breaks(quarters[before], quarters[after]):
             flags[after].add(QUARTER_SPACING)

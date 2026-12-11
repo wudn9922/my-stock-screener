@@ -302,7 +302,7 @@ class CoverageGateTest(unittest.TestCase):
                         "failedStocks": failed, "methods": methods, "closes": [{"date": row["date"], "close": 100}]}
             for evaluated, failed in [(0, 200), (169, 0), (180, 21)]:
                 out.write_bytes(raw)
-                with patch.object(bw, "build_market", side_effect=lambda root, market, workers: candidate(market, evaluated, failed) if market == "tw" else candidate(market, 200, 0)):
+                with patch.object(bw, "build_market", side_effect=lambda root, market, workers, evaluated=evaluated, failed=failed: candidate(market, evaluated, failed) if market == "tw" else candidate(market, 200, 0)):
                     self.assertEqual(bw.main(args), 1)
                 self.assertEqual(out.read_bytes(), raw)
             out.write_bytes(raw)

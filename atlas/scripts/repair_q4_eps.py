@@ -199,7 +199,8 @@ def _q4_rows(document):
     fqs = quarterly.get("fq") or []
     ends = quarterly.get("end") or []
     values = quarterly.get("values") or {}
-    for index, (fy, fq, end) in enumerate(zip(fys, fqs, ends)):
+    # Do not derive a period from incomplete legacy fiscal labels.
+    for index, (fy, fq, end) in enumerate(zip(fys, fqs, ends, strict=False)):
         if fq != 4:
             continue
         current = {field: _column_value(values, field, index) for field in EPS_CONCEPTS}
@@ -214,8 +215,9 @@ def _column_value(values, field, index):
 
 def _q3_diluted_shares(document, fy):
     quarterly = document.get("quarterly") or {}
+    # Without both fiscal labels a row cannot identify the requested Q3.
     matches = [index for index, (row_fy, fq) in enumerate(zip(quarterly.get("fy") or [],
-                                                              quarterly.get("fq") or []))
+                                                              quarterly.get("fq") or [], strict=False))
                if row_fy == fy and fq == 3]
     if len(matches) != 1:
         return None

@@ -225,7 +225,7 @@ class DiscordNotifier:
             }
         }
 
-        for attempt in range(3):
+        for _attempt in range(3):
             response = self.session.post(
                 self.webhook_url,
                 json=payload,
@@ -295,7 +295,7 @@ class DiscordNotifier:
             }
         }
 
-        for attempt in range(3):
+        for _attempt in range(3):
             response = self.session.post(
                 self.webhook_url,
                 json=payload,
