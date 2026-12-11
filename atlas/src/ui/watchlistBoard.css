@@ -221,3 +221,28 @@
   .watchlist-page .wb-list-toolbar { box-sizing: border-box; height: 52px; min-height: 52px; padding: 4px 0; }
   .watchlist-page .wb-action-sheet { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* Each visual owns its column, including long extended-session labels. */
+.wb-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(36px,72px) minmax(0,max-content); }
+.wb-spark-cell { min-width:0; display:grid; justify-items:center; align-content:center; overflow:hidden; }
+.wb-spark-cell > small { font-size:9px; color:var(--text-2); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.wb-spark-cell .wb-spark, .wb-row:has(.wb-extended) .wb-spark-cell .wb-spark {width:100%; max-width:100%;min-width:0; height:22px;}
+.wb-spark circle { fill:currentColor; }
+.wb-detail-toggle { flex:none; min-height:44px; padding:0 8px; }
+.wb-detail { min-width:0; }
+.wb-detail-scroll { overflow-x:auto; max-width:100%; }
+.wb-detail table { width:100%; border-collapse:separate; border-spacing:0; font-variant-numeric:tabular-nums; }
+.wb-detail td,.wb-detail th { white-space:nowrap; padding:7px 9px; text-align:right; border-bottom:1px solid var(--border); }
+.wb-detail th:first-child { text-align:left; position:sticky; left:0; background:var(--surface); z-index:1; }
+.wb-detail a { display:flex; min-height:44px; flex-direction:column; justify-content:center; color:var(--text); }
+.wb-detail a small { max-width:14ch; overflow:hidden; text-overflow:ellipsis; }
+.wb-detail small { display:block; color:var(--text-2); font-size:11px; }
+.wb-detail .up { color:var(--up-text); }
+.wb-detail .down { color:var(--down-text); }
+@media (max-width:1099px) {
+  .watchlist-page .wb-row { grid-template-columns:minmax(0,1fr) minmax(42px,.82fr) minmax(104px,1.15fr); }
+  .watchlist-page .wb-row .wb-quote, .watchlist-page .wb-row:has(.wb-extended) .wb-quote {width:100%; min-width:0; max-width:100%; }
+  .watchlist-page .wb-quote-detail { flex-wrap:wrap; justify-content:flex-end; }
+  .watchlist-page .wb-extended { white-space:normal; text-align:right; overflow-wrap:anywhere; }
+  .watchlist-page .wb-spark-cell .wb-spark,.watchlist-page .wb-row:has(.wb-extended) .wb-spark-cell .wb-spark {width:100%;min-width:0;max-width:100%;height:28px;}
+}
