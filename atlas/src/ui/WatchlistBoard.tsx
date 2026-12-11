@@ -17,6 +17,8 @@ import { PageFooterNote } from './PageFooterNote';
 import { loadFailureReason } from '../market-data/loadFailureReason';
 import { isMarketLoginRequired } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
+import { WatchlistDetailTable } from './WatchlistDetailTable';
+import { WatchlistSessionSpark } from './WatchlistSessionSpark';
 import { StockChartList } from './StockChartList';
 import type { ParameterStock } from '../cloud/settingsApi';
 import { usePageActive } from '../app/pageActivity';
@@ -112,6 +114,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
     }).catch(() => { if (alive.current) setHistoryNote('封存價格差異超過 2%，暫顯示較短的 Yahoo 範圍；較長歷史暫時無法取得'); });
   };
   const [regularQuote, setRegularQuote] = useState<Quote>();
+  const [dailyBarTime, setDailyBarTime] = useState<number>();
   const [historyQuote, setHistoryQuote] = useState<Quote>();
   const [resolvedName, setResolvedName] = useState<{ symbol: string; name: string }>();
   useEffect(() => {
@@ -156,7 +159,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   useEffect(() => {
     if (!live) return;
     return liveQuotes().subscribe(row.symbol, (value) =>
-      { setFailure(null); setRegularQuote(value.quote);
+      { setFailure(null); setRegularQuote(value.quote); setDailyBarTime(value.bars.at(-1)?.time);
         const current = barsRef.current;
         const merged = current && fromArchive.current ? mergeArchiveDaily(current, value.bars, row.symbol, archivedThrough.current) : null;
         const next = (merged?.bars ?? (current ? mergeDailyBars(current, value.bars) : value.bars)).slice(-126);
@@ -167,7 +170,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   const quote = Array.isArray(bars) ? rowQuote(bars) : null;
   const profile = getMarketProfile(row.symbol);
   const quoteDay = quote?.time == null ? null : calendarDate(quote.time, profile);
-  const quoteDayId = useId();
+  const quoteDayId = useId(), sparkId = useId();
   const ticker = displayTicker(row.symbol);
   const fullName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
   const tone = toneClass(quote?.changePct);
@@ -175,10 +178,10 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
     <li ref={ref}>
       <a
         className="wb-row"
-        title={historyNote}
-        data-history-window="6mo"
+        title={'日漲跌比對：' + historyNote}
+        data-quote-history-window="6mo"
         href={`?page=chart&symbol=${encodeURIComponent(row.symbol)}`}
-        aria-describedby={quoteDay ? quoteDayId : undefined}
+        aria-describedby={[quoteDay && quoteDayId, sparkId].filter(Boolean).join(' ')}
         aria-label={`${row.name === row.symbol ? ticker : `${row.name} ${ticker}`} 行情，開啟個股`}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -190,9 +193,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <svg className={`wb-spark ${toneClass(quote?.trend)}`} viewBox="0 0 72 24" aria-hidden="true">
-          {quote?.points && <polyline points={quote.points} />}
-        </svg>
+        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBarTime={dailyBarTime} descriptionId={sparkId}/>
         <span className="wb-quote">
           <b>{formatPrice(quote?.close)}</b>
           <span className="wb-quote-detail">
@@ -249,12 +250,13 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
   const [tab, setTab] = useState<BoardTab>(hasLists ? 'list' : 'trending');
   const [expanded, setExpanded] = useState(false);
   const [charts, setCharts] = useState(false);
+  const [details, setDetails] = useState(false);
   // A row without static data needs a LINE login; one prompt for the board (rows are links).
   const [loginRequired, setLoginRequired] = useState(false);
   const chooseTab = (key: BoardTab) => { onShowLists?.(); setTab(key); };
   const { state: trending, retry } = useTrending(tab === 'trending');
   const liveAt = useLiveUpdatedAt();
-  useEffect(() => { setExpanded(false); setCharts(false); setLoginRequired(false); }, [tab, list?.id]);
+  useEffect(() => { setExpanded(false); setCharts(false); setDetails(false); setLoginRequired(false); }, [tab, list?.id]);
   // The first saved list becomes the default source.
   useEffect(() => {
     if (hasLists) setTab('list');
@@ -304,7 +306,8 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
           {lists.map(entry => <option key={entry.id} value={entry.id}>{entry.name}（{entry.market === 'TW' ? '台股' : '美股'}）</option>)}
         </select></label>
       </div>}
-      {rows.length > 0 && <button type="button" className="ghost-button wb-chart-toggle" aria-label={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} title={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} aria-pressed={charts} onClick={() => setCharts(value => !value)}>
+      {rows.length > 0 && <button type="button" className="ghost-button wb-detail-toggle" aria-label={details ? '返回簡易行情' : '開啟行情明細'} aria-pressed={details} onClick={() => {setCharts(false); setDetails(v=>!v);}}>{details ? '簡易' : '明細'}</button>}
+      {rows.length > 0 && <button type="button" className="ghost-button wb-chart-toggle" aria-label={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} title={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} aria-pressed={charts} onClick={() => {setDetails(false); setCharts(value => !value);}}>
         {charts ? '清單' : '圖表'}
       </button>}
       {liveAt > 0 && <time className="wb-live-time" data-testid="board-live-time" dateTime={new Date(liveAt).toISOString()}>{quoteStatus(statusSymbol, latestQuote, liveAt)}</time>}
@@ -316,7 +319,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
       {charts && parameterError && <p role="status">{parameterError}</p>}
       {!charts && !empty && loginRequired && <div className="wb-login"><MarketLoginPrompt compact /></div>}
       {empty ? <div className="wb-empty" role="status">{empty}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
-        parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : (
+        parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <ul className="wb-rows" aria-label="自選行情列表">
           {shown.map((row) => <QuoteRow key={row.symbol} row={row} onOpen={open} onLoginRequired={() => setLoginRequired(true)} />)}
         </ul>
