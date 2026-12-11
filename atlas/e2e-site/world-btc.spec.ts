@@ -2,6 +2,7 @@ import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
 import { mockSite } from './mocks';
+import { researchDrawingSymbol } from '../src/market-data/researchIdentity';
 import { openStockMenu } from '../e2e/site-helpers';
 
 for (const savedOnly of [false, true]) {
@@ -128,8 +129,8 @@ test('EUR/USD exposes its retained Dec 9 quote beside the price without inventin
       { status: 'stale', asOf: '2026-12-09', latest: 1.0866, fetchedAt: '2026-12-11T08:00:00Z' });
     return route.fulfill({ json: body });
   });
-  await page.goto('./?page=world&view=fx');
-  await page.getByRole('button', { name: /^EUR\/USD .*沿用有效報價/ }).click();
+  // Direct link isolates full-chart requests; the FX overview intentionally loads all five mini charts.
+  await page.goto('./?page=chart&symbol=' + encodeURIComponent(researchDrawingSymbol('world:FX-EURUSD')) + '&tf=1D');
   const price = page.getByTestId('header-quote'), stamp = page.getByTestId('world-quote-stamp');
   await expect(price).toContainText('1.0866');
   await expect(price).toContainText('-0.05%');
@@ -137,5 +138,5 @@ test('EUR/USD exposes its retained Dec 9 quote beside the price without inventin
   await expect(stamp).toHaveText('資料日 2026-12-09 · 沿用有效報價');
   await expect(stamp).toBeInViewport();
   expect(await stamp.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true);
-  expect(requests.filter(path => path.startsWith('candles/')).every(path => path === 'candles/eurusd.json')).toBe(true);
+  expect([...new Set(requests)].sort()).toEqual(['candles/eurusd.json', 'world-assets.json']);
 });
