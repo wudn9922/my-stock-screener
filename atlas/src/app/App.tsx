@@ -1710,7 +1710,7 @@ export function App({
           <ChevronsRight size={18} aria-hidden="true" />
         </button>
         <span className="toolbar-divider" aria-hidden="true" />
-        <ChartDateJump key={chartContext} enabled={!!currentSeries && !loading && !dataError}
+        <ChartDateJump key={chartContext} onLocated={setNotice} enabled={!!currentSeries && !loading && !dataError}
           onJump={date => engine.current?.jumpToDate(date) ?? { status: 'unavailable' }} />
         <button
           type="button"
