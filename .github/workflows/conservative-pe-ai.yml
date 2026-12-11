@@ -19,6 +19,7 @@ on:
       - 'scripts/build_conservative_pe.py'
       - 'scripts/build_us_segments.py'
       - 'atlas/scripts/seed_financials_sec.py'
+      - 'atlas/scripts/sec_client.py'
       - 'config/conservative-pe-providers.json'
       - 'atlas/src/ui/financials/ConservativePeAiPanel.tsx'
       - 'atlas/src/ui/financials/ConservativePeCard.tsx'
