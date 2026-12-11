@@ -241,6 +241,34 @@ test('iPhone standalone display mode opens a chart when a notification disappear
   await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D/);
 });
 
+test('iPhone opens the selected older alert while a newer stock is still in Notification Center', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, subscribed: true, remembered: true });
+  await mockSite(page, { report: buildReport(20) });
+  await cloudAccount(page, true);
+  await page.goto('./?page=watchlist');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration(new URL('push/', location.href));
+    if (!registration) throw new Error('Missing fake push registration');
+    registration.getNotifications = async () => [{ data: { pushId: 'still-visible' } } as Notification];
+    const row = (id: string, symbol: string) => ({ id, url: new URL(`?page=chart&symbol=${symbol}&tf=1D`, location.href).href, at: Date.now(), listed: true });
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open('atlas-push-tap', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('tap');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('tap', 'readwrite');
+        tx.objectStore('tap').put({ ...row('still-visible', '2330.TW'), previous: [row('tapped-first', 'NVDA')] }, 'push');
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      };
+    });
+  });
+  await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
+});
+
 async function tapNotification(page: Page, symbol: string) {
   return page.evaluate(symbol => {
     document.documentElement.dataset.originalPage = 'yes';

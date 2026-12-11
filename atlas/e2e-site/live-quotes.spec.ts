@@ -13,7 +13,7 @@ const LIVE_PRICE = 1234.5;
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
 /** Answers `market-chart?quotes=` with the chart's own rows, the latest close moved to LIVE_PRICE. */
-async function liveQuotes(page: Page) {
+async function liveQuotes(page: Page, sourceTime?: number) {
   const batches: string[][] = [];
   await page.route('https://edge.test/functions/v1/market-chart**', (route) => {
     const symbols = new URL(route.request().url()).searchParams.get('quotes');
@@ -27,6 +27,7 @@ async function liveQuotes(page: Page) {
       quote.close[last] = LIVE_PRICE;
       quote.high[last] = Math.max(quote.high[last]!, LIVE_PRICE);
       data.meta.regularMarketPrice = LIVE_PRICE;
+      if (sourceTime) data.meta.regularMarketTime = sourceTime;
       return [symbol, payload];
     }));
     return route.fulfill({ json: { asOf: 0, results, errors: {} } });
@@ -172,13 +173,19 @@ test('during the session the chart price and its update time move again a minute
 });
 
 test('market index cards follow the live refresh without rebuilding their chart', async ({ page }) => {
+  // A Saturday fetch must show Friday's source observation, not Saturday's request time.
+  await page.clock.install({ time: new Date('2026-12-12T10:00:00+08:00') });
   await mockSite(page);
-  const batches = await liveQuotes(page);
+  const batches = await liveQuotes(page, Date.parse('2026-12-11T13:33:00+08:00') / 1000);
   await page.goto('./?page=markets&market=tw');
   const card = page.locator('article.index-card').first();
   await expect(card).toBeVisible();
   await expect(card.locator('.index-card-quote b')).toHaveText(/1,?234\.50/);
-  await expect(card.getByTestId('index-live-time')).toHaveText(/^更新於 \d{2}:\d{2}:\d{2}$/);
+  const stamp = card.getByTestId('index-observation');
+  await expect(stamp).toHaveText('報價 2026/12/11 13:33 台北');
+  await expect(stamp).toBeVisible();
+  await expect(card.locator('.index-card-link').first()).toHaveAccessibleDescription('報價 2026/12/11 13:33 台北');
+  expect(await stamp.evaluate(el => el.getBoundingClientRect().right <= document.documentElement.clientWidth)).toBe(true);
   await expect(card.locator('.mini-chart')).toHaveAttribute('data-status', 'ready');
   expect(batches.flat().length).toBeGreaterThan(0);
 });

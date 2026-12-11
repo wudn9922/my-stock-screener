@@ -84,3 +84,20 @@ test('Taiwan full-market list shows the official scope and the note without over
   expect(overflow).toBeLessThanOrEqual(0);
   if (shotDir) await page.screenshot({ path: `${shotDir}/universe-tw-${info.project.name}.png` });
 });
+
+test('US roster, quoted rows and available stocks stay distinct from the current filtered result', async ({ page }) => {
+  const base = buildLargeUniverse(5, 3);
+  const US = { ...base.markets.US, counts: { listed: 4, rows: 3, anomalies: 1 },
+    note: '名單 4 檔、列出 3 檔。排除近 5 個交易日無 K 線。',
+    rows: base.markets.US.rows.map((row, i) => [...row, i === 2 ? 'range20' : null]) };
+  await mockSite(page, { report: buildReport(10), universe: { ...base, fields: [...base.fields, 'dataAnomaly'], markets: { ...base.markets, US } } });
+  await page.goto('./?page=screener&group=universe-us');
+  const meta = page.locator('.screener-meta');
+  await expect(meta).toContainText('原始名單 4 檔 · 有資料 3 檔（含指標異常 1 檔） · 篩選前可用 2 檔');
+  await expect(page.locator('.result-count')).toHaveText('2 檔');
+  await page.getByRole('searchbox', { name: '在群組內篩選' }).fill('Company 1');
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.result-count')).toHaveText('1 / 2 檔');
+  await expect(meta).toContainText('篩選前可用 2 檔');
+  expect(await meta.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
