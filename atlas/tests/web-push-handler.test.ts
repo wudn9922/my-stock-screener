@@ -389,3 +389,18 @@ it.each([
   await webPush.sendToUser(offline.deps, A, { ...webPush.TEST_MESSAGE, eventId: crypto.randomUUID() });
   expect(offline.sent.map(post => new URL(post.url).pathname.slice(1)).sort()).toEqual(expected);
 });
+
+it('stores an opted-in digest with no subscriptions and performs no external push', async () => {
+  const offline = fixture({ env: { WEB_PUSH_VAPID_PUBLIC_KEY: '' } });
+  const rpc = offline.deps.db.rpc.bind(offline.deps.db);
+  const offers: unknown[] = [];
+  offline.deps.db.rpc = async (name, params) => {
+    if (name !== 'atlas_notification_inbox') return rpc(name, params);
+    expect(params.operation).toBe('offer');
+    offers.push(params.account);
+    return { data: true, error: null };
+  };
+  expect(await sendDigestWeb(offline.deps, A, { ...webPush.TEST_MESSAGE, eventId: crypto.randomUUID() })).toBe('accepted');
+  expect(offers).toEqual([A]);
+  expect(offline.sent).toEqual([]);
+});

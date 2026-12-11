@@ -121,11 +121,14 @@ export function InboxSettings() {
     refresh();
     window.addEventListener('online', refresh);
     window.addEventListener('focus', refresh);
+    const resume = () => { if (document.visibilityState === 'visible') refresh(); };
+    document.addEventListener('visibilitychange', resume);
     window.addEventListener('atlas-inbox-refresh', refresh);
     return () => {
       controller.abort();
       window.removeEventListener('online', refresh);
       window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('atlas-inbox-refresh', refresh);
     };
   }, []);

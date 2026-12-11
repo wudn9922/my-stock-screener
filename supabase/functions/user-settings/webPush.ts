@@ -272,10 +272,17 @@ async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload:
   }
 }
 
-async function inbox(deps: PushDeps, account: string, operation: string, payload: Record<string, unknown>) {
-  const result = await deps.db.rpc('atlas_notification_inbox', { account, operation, payload });
-  if (result.error) throw new WebPushError(503, '站內通知暫時無法使用。');
-  return result.data;
+async function inbox(deps: PushDeps, account: string, operation: string, payload: Record<string, unknown>, timeout = 10000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unavailable = () => new WebPushError(503, '站內通知暫時無法使用。');
+  try {
+    const result = await Promise.race([
+      deps.db.rpc('atlas_notification_inbox', { account, operation, payload }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(unavailable()), timeout); }),
+    ]);
+    if (result.error) throw unavailable();
+    return result.data;
+  } finally { clearTimeout(timer); }
 }
 
 /** Send one message to every device of one account and record the outcome per device. */
@@ -285,7 +292,7 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
   let offered = false;
   if (eventId && UUID.test(eventId)) {
     try {
-      offered = await inbox(deps, lineUserId, 'offer', { eventId, message: JSON.parse(new TextDecoder().decode(payload)) }) === true;
+      offered = await inbox(deps, lineUserId, 'offer', { eventId, message: JSON.parse(new TextDecoder().decode(payload)) }, 750) === true;
     } catch { /* Unavailable inbox leaves existing delivery eligible. */ }
   }
   // Preserve legacy preflight, including its not-configured result.
@@ -298,7 +305,7 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
   let handled: unknown, busy: unknown;
   if (offered && devices.length) {
     try {
-      const reservation = await inbox(deps, lineUserId, 'reservePush', { eventId, attempt, ids: devices.map(d => d.id) }) as { handled: string[]; busy: string[] } | null;
+      const reservation = await inbox(deps, lineUserId, 'reservePush', { eventId, attempt, ids: devices.map(d => d.id) }, 750) as { handled: string[]; busy: string[] } | null;
       handled = reservation?.handled;
       busy = reservation?.busy;
     }
@@ -308,7 +315,8 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
   const list = pending.filter(device => !(Array.isArray(busy) && busy.includes(device.id)));
   const displayed = devices.length - pending.length;
   const inFlight = pending.length - list.length;
-  if (!list.length) return { devices: devices.length, sent: displayed, removed: 0, failed: inFlight };
+  if (!list.length) return { devices: devices.length, sent: displayed, removed: 0, failed: inFlight,
+    ...(offered ? { inboxStored: true } : {}) };
   const keys = legacyKeys ?? await vapid(deps.env);
   const topic = await topicFor(tag);
   const tagClass = tagForLog(tag);

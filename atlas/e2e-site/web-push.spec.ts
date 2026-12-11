@@ -370,3 +370,42 @@ test('hiding during a claim cancels confirmation and reconnecting restores unrea
   expect(shown).toBe(0);
   expect(await page.evaluate(() => (window as unknown as { pushLog: string[] }).pushLog)).toEqual([]);
 });
+
+test('two tabs take one offer and switching accounts removes the displayed reminder', async ({ page, context }) => {
+  const otherTab = await context.newPage();
+  const secondUser = 'U' + '3'.repeat(32), secondToken = 'atlasdev.' + 's'.repeat(43);
+  let claims = 0, shown = 0;
+  const notice = { title: '第一個帳號的提醒', body: 'NVDA', eventId: '00000000-0000-4000-8000-000000000031',
+    ticket: '00000000-0000-4000-8000-000000000032',
+    url: 'https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&symbol=NVDA&tf=1D' };
+  for (const tab of [page, otherTab]) {
+    await browser(tab, { ua: IPHONE_SAFARI, standalone: true, remembered: true, subscribed: true });
+    await mockSite(tab);
+    await cloudAccount(tab, true);
+    await tab.route('**/functions/v1/user-settings', async route => {
+      const body = route.request().postDataJSON();
+      if (body.idToken === secondToken && body.action === 'access.get')
+        return route.fulfill({ json: accessEnvelope(secondUser, 'cloud') });
+      if (!body.action.startsWith('push.inbox.')) return route.fallback();
+      let data: unknown = null;
+      if (body.action === 'push.inbox.status') data = { enabled: body.idToken === TOKEN };
+      if (body.action === 'push.inbox.unread') data = body.idToken === TOKEN ? [notice] : [];
+      if (body.action === 'push.inbox.claim' && ++claims === 1) data = notice;
+      if (body.action === 'push.inbox.shown') shown++;
+      await route.fulfill({ json: { ok: true, data } });
+    });
+  }
+  await openPanel(page);
+  await expect.poll(() => shown).toBe(1);
+  await openPanel(otherTab);
+  await expect.poll(() => claims).toBeGreaterThan(1);
+  await expect(otherTab.getByRole('status', { name: '站內提醒' })).toHaveCount(0);
+  expect(shown).toBe(1);
+  await page.evaluate(session => {
+    localStorage.setItem('atlas-device-session-v1', JSON.stringify(session));
+    window.dispatchEvent(new Event('focus'));
+  }, { userId: secondUser, token: secondToken });
+  await expect(page.getByRole('checkbox', { name: '使用 Atlas 時優先顯示站內通知' })).not.toBeChecked();
+  await expect(page.getByText(notice.title)).toHaveCount(0);
+  await otherTab.close();
+});
