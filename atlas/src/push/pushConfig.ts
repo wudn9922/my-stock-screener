@@ -17,7 +17,7 @@ const WORKER_REFRESH_MS = 10 * 60 * 1000;
 /** When a foregrounded app asks the push worker for a pending tap. */
 const TAP_PULL_DELAYS_MS = [0, 500, 1500, 3000, 6000, 10000];
 
-/** Same store as public/push-sw.js: a tap record { url, at } and the last push { id, url, at, listed }. */
+/** Same store as public/push-sw.js: a tap record { url, at } and recent coexisting pushes { id, url, at, listed }. */
 const TAP_DB = 'atlas-push-tap';
 const TAP_STORE = 'tap';
 const TAP_KEY = 'latest';
@@ -82,38 +82,47 @@ export function takeRecordedTap(now = () => Date.now()): Promise<string | null> 
 export async function takeDismissedPush(
   registration: Pick<ServiceWorkerRegistration, 'getNotifications'>, now = () => Date.now(),
 ): Promise<string | null> {
-  const record = await tapStore('readonly', (store) => {
-    let value: Stored | null = null;
+  const rows = await tapStore('readonly', (store) => {
+    let rows: Stored[] = [];
     const read = store.get(PUSH_KEY);
-    read.onsuccess = () => { value = (read.result as Stored | undefined) ?? null; };
-    return () => value;
-  }, null as Stored | null);
-  if (!record) return null;
-  const url = freshURL(record, now(), PUSH_TTL_MS);
-  if (!url || typeof record.id !== 'string' || record.listed !== true) {
-    // Expired, or a platform that does not list its notifications: nothing to guess from.
-    if (!url) await removePush(record.id);
-    return null;
+    read.onsuccess = () => { rows = pushRows(read.result); };
+    return () => rows;
+  }, [] as Stored[]);
+  if (!rows.length) return null;
+  const at = now();
+  const valid = rows.filter(row => freshURL(row, at, PUSH_TTL_MS) && typeof row.id === 'string' && row.listed === true);
+  const expired = rows.filter(row => !freshURL(row, at, PUSH_TTL_MS));
+  let missing: Stored[] = [];
+  if (valid.length) {
+    let shown: Notification[];
+    try { shown = await registration.getNotifications(); } catch { return null; }
+    const shownIds = new Set(shown.map(notification => (notification.data as { pushId?: unknown } | null)?.pushId));
+    missing = valid.filter(record => !shownIds.has(record.id));
   }
-  let shown: Notification[];
-  try { shown = await registration.getNotifications(); } catch { return null; }
-  if (shown.some((notification) => (notification.data as { pushId?: unknown } | null)?.pushId === record.id)) return null;
-  return await removePush(record.id) ? url : null;
-}
-
-/** Delete the push record if it is still the one with `id` (a newer push may have replaced it). */
-function removePush(id: unknown): Promise<boolean> {
+  if (!missing.length && !expired.length) return null;
+  // Multiple simultaneous disappearances (e.g. Clear All) do not identify a chart.
+  const candidate = missing.length === 1 ? missing[0] : null;
+  const discard = new Set([...missing, ...expired].map(row => row.id));
   return tapStore('readwrite', (store) => {
-    let removed = false;
+    let url: string | null = null;
     const read = store.get(PUSH_KEY);
     read.onsuccess = () => {
-      const record = read.result as Stored | undefined;
-      if (!record || record.id !== id) return;
-      store.delete(PUSH_KEY);
-      removed = true;
+      const current = pushRows(read.result);
+      if (candidate && current.some(row => row.id === candidate.id)) url = freshURL(candidate, now(), PUSH_TTL_MS);
+      const keep = current.filter(row => !discard.has(row.id));
+      if (keep.length === current.length) return;
+      if (keep.length) store.put({ ...keep[0], previous: keep.slice(1) }, PUSH_KEY);
+      else store.delete(PUSH_KEY);
     };
-    return () => removed;
-  }, false);
+    return () => url;
+  }, null as string | null);
+}
+
+/** Legacy workers wrote one record; new workers keep a small list of coexisting notifications. */
+function pushRows(value: (Stored & { previous?: Stored[] }) | undefined): Stored[] {
+  if (!value) return [];
+  const { previous, ...latest } = value;
+  return [latest, ...(Array.isArray(previous) ? previous : [])];
 }
 
 /** Capture taps at startup and defer URL changes until LINE has consumed any OAuth return. */
@@ -174,8 +183,9 @@ export function startPushNavigation() {
     pulling = true;
     Promise.resolve(navigator.serviceWorker?.getRegistration?.(pushScope())).then(async (registration) => {
       if (!registration) return;
-      take(await takeRecordedTap());
-      if (iosHomeScreen) take(await takeDismissedPush(registration));
+      const explicit = await takeRecordedTap();
+      take(explicit);
+      if (!explicit && iosHomeScreen) take(await takeDismissedPush(registration));
     }).catch(() => {}).finally(() => { pulling = false; });
   };
   // iOS gives a page that stays open no event for a notification tap: check while the Home Screen app is visible.
