@@ -501,20 +501,39 @@ test('[chart-resume] browser Back leaves fullscreen and Forward restores the inl
 });
 
 test('[chart-resume] inspecting history keeps the latest price line and can return without resetting zoom', async ({ page }, info) => {
+  if (info.project.name === 'mobile-chromium') await page.setViewportSize({ width: 375, height: 812 });
   await mockDeviceAccount(page);
   await mockSite(page);
   // Observe the real chart canvas rather than a second DOM copy of the line price.
   await page.addInitScript(() => {
     const original = CanvasRenderingContext2D.prototype.fillText;
-    const labels = new Set<string>();
+    const labels = new Set<string>(), axis = new Map<string, number>();
     Object.defineProperty(window, 'readChartLabels', { value: () => Array.from(labels) });
+    Object.defineProperty(window, 'readAxisLabels', { value: () => Object.fromEntries(axis) });
     CanvasRenderingContext2D.prototype.fillText = function(text, ...args: [number, number, number?]) {
-      if (this.canvas.closest('.chart-host')) labels.add(text.trim());
+      const host = this.canvas.closest('.chart-host');
+      if (host) {
+        labels.add(text.trim());
+        const canvas = this.canvas.getBoundingClientRect(), plot = host.getBoundingClientRect();
+        if (canvas.width > 0 && canvas.width < plot.width / 2 && Math.abs(canvas.right - plot.right) < 2) {
+          axis.set(text.trim(), args[1]);
+        }
+      }
       return original.call(this, text, ...args);
     };
   });
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const readAxis = () => page.evaluate(() =>
+    (window as Window & { readAxisLabels?: () => Record<string, number> }).readAxisLabels?.() ?? {});
+  const close = /C ([\d.]+)/.exec((await page.getByTestId('ohlc-header').textContent())!)![1];
+  await expect.poll(async () => Object.keys(await readAxis())).toContain(close);
+  const ma = page.getByTestId('default-ma-chip').locator('[data-indicator-value]');
+  await expect(ma).toHaveText(/^\d+\.\d+$/);
+  const maText = (await ma.textContent())!;
+  await expect.poll(async () => Object.keys(await readAxis())).toContain(maText);
+  expect(maText).not.toBe(close);
+  expect(Math.abs((await readAxis())[maText]! - (await readAxis())[close]!)).toBeGreaterThan(6);
   const latest = page.getByRole('button', { name: '回到最新 K 棒' });
   await expect(latest).toBeHidden();
   // Read only this mock account's saved view. Deliberately choose a non-default zoom so resetView cannot pass.
@@ -544,6 +563,12 @@ test('[chart-resume] inspecting history keeps the latest price line and can retu
   await expect(latest).toBeVisible();
   await expect.poll(async () => !!(await savedView())?.anchor).toBe(true);
   const before = (await savedView())!;
+  const buttonBox = (await latest.boundingBox())!, historicalPlot = (await chart.boundingBox())!;
+  expect(buttonBox.y + buttonBox.height <= historicalPlot.y + 1 ||
+    buttonBox.y >= historicalPlot.y + historicalPlot.height - 1).toBe(true);
+  expect(buttonBox.x).toBeGreaterThanOrEqual(0);
+  expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
     await info.attach('historical-view-390', { body: await page.screenshot(), contentType: 'image/png' });
   }
@@ -554,7 +579,7 @@ test('[chart-resume] inspecting history keeps the latest price line and can retu
   const after = (await savedView())!;
   expect(after.to - after.from).toBeCloseTo(before.to - before.from, 3);
   await expect.poll(() => page.evaluate(() =>
-    (window as Window & { readChartLabels?: () => string[] }).readChartLabels?.().some(s => s.includes('最新 K 棒')))).toBe(true);
+    (window as Window & { readChartLabels?: () => string[] }).readChartLabels?.().some(s => s.includes('最新 K 棒')))).toBe(false);
 });
 
 test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change beside the indicators', async ({ page }, info) => {

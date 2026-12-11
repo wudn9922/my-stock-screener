@@ -69,6 +69,8 @@ export interface UniverseMarket {
   scope: 'full' | 'liquid';
   /** What the list leaves out and where the profile columns come from (full lists only), or null. */
   note: string | null;
+  /** Producer counts, before anomaly removal or the user's filters. Optional in historical snapshots. */
+  rosterCounts?: { listed: number; rows: number; anomalies: number };
   items: GroupItem[];
 }
 
@@ -171,10 +173,12 @@ export function parseUniverse(data: unknown, url = ''): UniverseLoadResult {
     const asOf = textOrNull(entry.asOf);
     const items: GroupItem[] = [];
     const seen = new Set<string>();
-    for (const row of Array.isArray(entry.rows) ? entry.rows : []) {
+    const sourceRows = Array.isArray(entry.rows) ? entry.rows : [];
+    let marked = 0;
+    for (const row of sourceRows) {
       // Marked source rows are retained for diagnostics, not for screeners,
       // rule watchlists, or rankings (including keep-missing filters).
-      if (market === 'US' && Array.isArray(row) && 'dataAnomaly' in index && textOrNull(row[index.dataAnomaly!])) continue;
+      if (market === 'US' && Array.isArray(row) && 'dataAnomaly' in index && textOrNull(row[index.dataAnomaly!])) { marked++; continue; }
       const item = universeRowToItem(row, index, { benchmark, asOf });
       if (item && !seen.has(item.symbol)) {
         seen.add(item.symbol);
@@ -182,7 +186,13 @@ export function parseUniverse(data: unknown, url = ''): UniverseLoadResult {
       }
     }
     if (!items.length) continue;
+    const counts = entry.counts as Record<string, unknown> | null | undefined;
+    const rosterCounts = market === 'US' && entry.scope === 'full' && counts
+      && typeof counts.listed === 'number' && Number.isSafeInteger(counts.listed) && counts.listed >= sourceRows.length
+      && counts.rows === sourceRows.length && counts.anomalies === marked
+      ? { listed: counts.listed, rows: sourceRows.length, anomalies: marked } : undefined;
     markets[market] = {
+      ...(rosterCounts ? { rosterCounts } : {}),
       market,
       benchmark,
       asOf,

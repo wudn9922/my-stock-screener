@@ -2,7 +2,7 @@ import { PageFooterNote } from '../ui/PageFooterNote';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
-import { useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react';
+import { useId, useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { ChartAttribution, ReportGate, TrendBadge } from './ReportGate';
@@ -19,6 +19,7 @@ import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneClass } from '../ui/format';
 import { serializeRoute } from '../app/routes';
 import { useLiveQuote } from '../ui/useLiveQuote';
+import { taiwanIndexObservation } from './taiwanIndexObservation';
 import { formatLiveTime } from '../market-data/LiveQuotes';
 import { marketIndexPeriods, useIndexMaParameters } from '../cloud/indexMaParameters';
 
@@ -37,6 +38,8 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const maList = marketIndexPeriods(useIndexMaParameters(), reported.symbol, reported.maList);
   const quoted = live?.quote ? { ...reported, close: live.quote.price, changePct: live.quote.changePercent } : reported;
   const index = { ...quoted, maList };
+  const observation = taiwanIndexObservation(reported.symbol, reported.asOf, live);
+  const observationId = useId();
   const tone = toneClass(index.changePct);
   // Phone and tablet draw ▲/▼ plus the unsigned value; the signed text stays for the desktop card.
   const change = formatPercent(index.changePct);
@@ -50,7 +53,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const href = serializeRoute({ page: 'chart', symbol: index.symbol, tf: '1D' });
   return (
     <article className="card index-card" aria-label={index.name}>
-      <a className="index-card-link" href={href} onClick={open} aria-label={`${index.name} ${formatPrice(index.close)}，開啟完整圖表`}>
+      <a className="index-card-link" aria-describedby={observation ? observationId : undefined} href={href} onClick={open} aria-label={`${index.name} ${formatPrice(index.close)}，開啟完整圖表`}>
       <div className="index-card-head">
         <div className="index-card-name">
           <b>{index.name}</b>
@@ -59,7 +62,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
         <div className={`index-card-quote ${tone}`}>
           <b>{formatPrice(index.close)}</b>
           <span className="index-card-change"><i className="index-card-sign">{changeSign}</i>{changeValue}</span>
-          {live && <small className="index-card-live" data-testid="index-live-time">更新於 {formatLiveTime(live.retrievedAt * 1000)}</small>}
+          {observation ? <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation">{observation}</small> : live && <small className="index-card-live" data-testid="index-live-time">更新於 {formatLiveTime(live.retrievedAt * 1000)}</small>}
         </div>
       </div>
       <TrendBadge trend={index.trend} label={index.trendLabel} />

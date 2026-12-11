@@ -63,6 +63,7 @@
     "line-sdk-contract.spec.ts",
     "navigation-recovery.spec.ts",
     "market-chart-controls.spec.ts",
+    "chart-date-jump.spec.ts",
     "world-btc.spec.ts",
     "analysis-panel-layout.spec.ts",
     "notes-density.spec.ts",
