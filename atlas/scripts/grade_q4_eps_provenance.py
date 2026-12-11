@@ -38,7 +38,8 @@ def _derivation(document, index):
     quarterly = document["quarterly"]
     fy = quarterly["fy"][index]
     annual_rows = [i for i, year in enumerate(document.get("annual", {}).get("fy") or []) if year == fy]
-    piece_rows = [i for i, (year, fq) in enumerate(zip(quarterly.get("fy") or [], quarterly.get("fq") or []))
+    # Missing historical labels are not evidence of a quarter.
+    piece_rows = [i for i, (year, fq) in enumerate(zip(quarterly.get("fy") or [], quarterly.get("fq") or [], strict=False))
                   if year == fy and fq in (1, 2, 3)]
     annual_eps = audit.value(document["annual"], "epsDiluted", annual_rows[0]) if len(annual_rows) == 1 else None
     pieces = [audit.value(quarterly, "epsDiluted", i) for i in piece_rows]

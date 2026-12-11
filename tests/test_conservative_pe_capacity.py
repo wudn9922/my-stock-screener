@@ -108,7 +108,7 @@ class CapacityTests(unittest.TestCase):
             with TemporaryDirectory() as directory, self.subTest(status=status):
                 session = Mock()
                 provider, _, publish, clock = self.provider(session, deadline=200)
-                def expire(*args, **kwargs):
+                def expire(*args, clock=clock, provider=provider, status=status, **kwargs):
                     clock[0] = provider.deadline
                     return response(status)
                 session.post.side_effect = expire

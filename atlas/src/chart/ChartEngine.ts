@@ -2,7 +2,7 @@ import { isTaiwanNativeInterval } from '../market-data/taiwanIntradayClock';
 import { indexCandleDay } from '../market-data/indexCandleDay';
 import { foreignIndexDailyDate, indexUnit, indexZone } from '../market-data/foreignIndex';
 import { worldAssetFor } from '../market-data/worldAssets';
-import { quoteStatus } from '../market-data/quoteStatus';
+import { chartQuoteStatus } from '../market-data/quoteStatus';
 import {
   createChart,
   createSeriesMarkers,
@@ -413,7 +413,7 @@ export class ChartEngine {
     const lastCandle = asset ? new Date(lastTime * 1000).toISOString().slice(0, 10) : foreignDay ?? time(lastTime);
     const unit = indexUnit(this.symbol, result.quote?.indexObservation ?? result.indexObservation);
     const sessionText = indexZone(this.symbol) ? '指數行情' : asset ? asset.calendar === 'continuous-utc' ? '全天交易 UTC 日線' : '來源日 K（日曆標籤）' : result.session === 'regular' ? '一般交易時段' : '含盤前盤後';
-    const status = asset ? stateText : quoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state, indexObservation: result.indexObservation }, result.asOf ? result.asOf * 1000 : undefined);
+    const status = asset ? stateText : chartQuoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state, indexObservation: result.indexObservation }, result.asOf ? result.asOf * 1000 : undefined);
     const uncertainUsTail = !asset && state !== 'simulated' && market.market === 'US'
       && this.timeframe === '5m' && lastTime % 300 !== 0;
     const lastLabel = uncertainUsTail ? '最後一筆（非 5 分鐘格點，未確認為 K 棒）' : '最後 K 棒';

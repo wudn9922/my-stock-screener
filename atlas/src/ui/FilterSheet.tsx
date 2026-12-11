@@ -1,3 +1,4 @@
+import { INSIDER_CLUSTER_LABEL } from '../report/insiderBuys';
 import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { BarChart3, Check, ChevronDown, Layers3, Plus, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -73,6 +74,7 @@ export interface FilterSheetProps {
   growth: GrowthFile | null | undefined;
   growthLoading: boolean;
   monthlyRevenueNotice?: string | null;
+  insiderAsOf?: string;
   /** How many of the group's rows have the data a growth condition needs (the rest are excluded, or kept with `nd:keep`). */
   coverage: (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => { covered: number; total: number };
   /** The draft uses a fundamental condition: load the growth file. */
@@ -757,7 +759,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const revenueChips = draftChips.filter((chip) => chip.key === 'rev' || chip.key === 'revY');
   const revenueCount = revenueChips.length;
   const revenueSummary = revenueChips.map((chip) => chip.label).join('；');
-  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'fq', 'fqeps', 'mrev', 'mrev3'].includes(chip.key)).length;
+  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'fq', 'fqeps', 'mrev', 'mrev3', 'insiderCluster'].includes(chip.key)).length;
 
   return createPortal(
     <div className="fs-backdrop" ref={backdropRef} onClick={onClose}>
@@ -1048,6 +1050,11 @@ export function FilterSheet(props: FilterSheetProps) {
             {perInvalid && <p id="fs-per-error" className="fs-unavailable" role="alert">請輸入 0～100（最多一位小數），下限不可大於上限。</p>}
             <p className="fs-hint">上下限皆包含；留白表示不限。歷史太短畫不出河流、虧損或目前沒有可用 EPS 的股票不會入選。</p>
           </Section>
+          {market === 'US' && <Section title="內部人買進" notice={availability.insiderCluster ?? (props.insiderAsOf ? `SEC 資料截至 ${props.insiderAsOf}` : null)} hint="SEC Form 4：近 30 天至少三組獨立內部人申報買進。">
+            <label className="fs-switch"><input type="checkbox" role="switch" aria-label={INSIDER_CLUSTER_LABEL}
+              checked={!!draft.insiderCluster} onChange={event => update({ insiderCluster: event.target.checked })} />
+              <span className="fs-switch-track" aria-hidden="true" /><span>{INSIDER_CLUSTER_LABEL}</span></label>
+          </Section>}
           <Section title="財報品質" unavailable={availability.fq && availability.fqeps && !growthPending ? availability.fq : null}
             hint="良好／部分缺漏／有限取自 growth.json。非財報檔來源或沒有品質標籤的股票預設保留；低信心開關只排除近四個季度有 gQ 排除紀錄的股票。">
             {availability.fq && !growthPending ? <p className="fs-unavailable">{availability.fq}</p> :

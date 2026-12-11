@@ -849,7 +849,8 @@ def shares_of(item):
 def share_jump(sections):
     for periods in sections:
         counts = [shares_of(p) for p in sorted(periods, key=lambda p: p["end"]) if shares_of(p)]
-        for older, newer in zip(counts, counts[1:]):
+        # Adjacent pairs end at the last observed count.
+        for older, newer in zip(counts, counts[1:], strict=False):
             ratio = newer / older
             if ratio >= SHARE_JUMP_UP or ratio <= SHARE_JUMP_DOWN:
                 return True
@@ -1331,7 +1332,8 @@ def reconcile(annual, quarterly):
             continue
         if abs(sum(values) - total) > MISMATCH_TOLERANCE * abs(total):
             issues.add("quarter-annual-mismatch")
-            increasing = all(a < b for a, b in zip(values, values[1:]))
+            # Compare adjacent quarters, not the unpaired final quarter.
+            increasing = all(a < b for a, b in zip(values, values[1:], strict=False))
             if increasing and abs(values[3] - total) <= MISMATCH_TOLERANCE * abs(total):
                 issues.add("quarterly-ytd-suspected")
     return issues
@@ -1428,7 +1430,8 @@ def currency_history_issue(candidate, active, stored, today):
     if len(recent) != CURRENCY_MIN_YEARS or not all(has_income(candidate["annual"][end]) for end in recent):
         return "need three annual revenue and net-income statements"
     days = [parse_day(end) for end in recent]
-    if any(not 300 <= (b - a).days <= 430 for a, b in zip(days, days[1:])):
+    # Check only adjacent fiscal-year dates.
+    if any(not 300 <= (b - a).days <= 430 for a, b in zip(days, days[1:], strict=False)):
         return "non-consecutive fiscal years"
     if (today - days[-1]).days > CURRENCY_MAX_ANNUAL_AGE:
         return "latest complete annual statement is stale"

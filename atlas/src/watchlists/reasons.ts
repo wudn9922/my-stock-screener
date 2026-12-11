@@ -1,3 +1,4 @@
+import { insiderBuysFor } from '../report/insiderBuys';
 import { monthlyYoYs } from '../report/monthlyRevenue';
 import type { GroupItem } from '../report/schema';
 import type { SavedWatchlist, WatchlistVisit } from './model';
@@ -45,6 +46,7 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
     return figures?.peTtmLoss ? '近四季虧損，本益比不適用'
       : figures?.peTtmMissing ? '近四季 EPS 資料不足' : `本益比 ${number(screenerPeValue(figures), ' 倍')}`;
   }
+  if (chip.id === 'insiderCluster') return insiderBuysFor(context.insiderBuys, item.symbol)?.clusterBuy ? '近 30 天達集體買進' : '近 30 天未達集體買進';
   if (chip.id === 'mrev' && state.mrev) return monthlyYoYs(context.monthlyRevenue, item.symbol, state.mrev.months).map(value => number(value, '%')).join('／');
   if (chip.id === 'mrev3') return `近三月累計營收年增 ${number(context.monthlyRevenue?.items[item.symbol]?.yoy3, '%')}`;
   const record = growthRecordFor(item, context.growth);

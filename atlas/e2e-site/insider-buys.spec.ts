@@ -1,0 +1,58 @@
+import { expect } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { buildReport, mockSite } from './mocks';
+
+const seen = '2026-11-27';
+const buyers = ['Alex Example', 'Bailey Example', 'Casey Example'].map(name => ({ name, title: 'Director', amount: 400, lastDate: seen }));
+const report = { version: 1, source: 'SEC Form 4', asOf: seen, stocks: {
+  AAPL: { insiderCount: 3, totalAmount: 1200, lastDate: seen, clusterBuy: true, insiders: buyers },
+  NVDA: { insiderCount: 1, totalAmount: 400, lastDate: seen, clusterBuy: false, insiders: buyers.slice(0, 1) },
+} };
+
+test('renders SEC insider buys with role, amount and cluster status only on US financials', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/report/insider-buys-us.json', route => route.fulfill({ json: report }));
+  await page.goto('./?page=financials&symbol=AAPL');
+  const card = page.getByRole('article', { name: '美股內部人買進' });
+  await expect(card).toContainText('SEC Form 4 · 2026-11-27');
+  await expect(card).toContainText('3 組申報內部人，合計 1,200');
+  await expect(card).toContainText('Alex Example（Director）：400');
+  await expect(card).toContainText('近 30 天內部人集體買進');
+  await page.goto('./?page=financials&symbol=2330.TW');
+  await expect(page.getByRole('region', { name: '籌碼', exact: true })).toBeVisible();
+  await expect(card).toHaveCount(0);
+});
+
+test('filters US rows by current cluster status and does not show unfiltered rows when the source fails', async ({ page }) => {
+  const siteReport = buildReport(3);
+  const group = (siteReport.groups as { market: string; key: string; items: unknown[] }[]).find(group => group.market === 'US')!;
+  group.items = ['AAPL', 'NVDA', 'META'].map(symbol => ({
+    symbol, name: symbol, status: 'matched', close: 100, changePct: 1,
+    maList: [20], maValues: { 20: 95 }, asOf: siteReport.reportDate,
+  }));
+  await mockSite(page, { report: siteReport });
+  let available = true;
+  await page.route('**/report/insider-buys-us.json', route => available
+    ? route.fulfill({ json: report })
+    : route.fulfill({ status: 503, body: 'Unavailable' }));
+  await page.goto(`./?page=screener&group=${group.key}`);
+  await expect(page.locator('.screener-row')).toHaveCount(3);
+  await page.getByRole('button', { name: '篩選條件', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: '篩選條件' });
+  const toggle = page.getByRole('switch', { name: '近 30 天內部人集體買進' });
+  await sheet.locator('label.fs-switch').filter({ has: toggle }).click();
+  await expect(toggle).toBeChecked();
+  await sheet.getByRole('button', { name: '套用（1 檔）' }).click();
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.screener-row')).toContainText('AAPL');
+  expect(new URL(page.url()).searchParams.get('f')).toBe('ib:1');
+  available = false;
+  await page.reload();
+  const alert = page.getByRole('alert').filter({ hasText: 'SEC 內部人買進資料尚未產生或暫時無法取得' });
+  await expect(alert).toBeVisible();
+  await expect(page.locator('.screener-row')).toHaveCount(0);
+  available = true;
+  await alert.getByRole('button', { name: '重新載入' }).click();
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.screener-row')).toContainText('AAPL');
+});
