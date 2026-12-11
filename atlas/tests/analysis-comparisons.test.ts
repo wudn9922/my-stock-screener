@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { relativeStrength, stockRs } from "../src/pages/relativeStrength";
+import { customComparisonSymbol, hasComparableMarkets, hasPublishedComparisonListing, relativeStrength, stockRs, supportsCustomComparison } from "../src/pages/relativeStrength";
 import {
   compareScreenerResults,
   snapshotReferenceBars,
@@ -17,7 +17,7 @@ import {
   sortIndustryRotation,
 } from "../src/report/industryRotation";
 import { parseUniverse, universeRowToItem } from "../src/report/universe";
-import type { Bar } from "../src/market-data/MarketDataProvider";
+import { getMarketProfile, type Bar, type BarResult } from "../src/market-data/MarketDataProvider";
 
 const bar = (date: string, close: number) =>
   ({
@@ -56,6 +56,7 @@ describe("relative performance", () => {
       21,
     )!;
     expect(result.sessions).toBe(1);
+    expect(result.points[0]).toMatchObject({ stock: 0, benchmark: 0 });
     expect(result.points.map((point) => point.time)).toEqual([
       "2026-10-20",
       "2026-10-22",
@@ -85,6 +86,41 @@ describe("relative performance", () => {
     ).toBeNull();
   });
 });
+describe('custom relative comparison', () => {
+  it('accepts only explicit same-market securities and rejects ambiguous, foreign, or identical symbols', () => {
+    expect(customComparisonSymbol(' 6488.two ', '2330.TW')).toEqual({ symbol: '6488.TWO' });
+    expect(customComparisonSymbol(' brk-b ', 'AAPL')).toEqual({ symbol: 'BRK-B' });
+    for (const input of ['2330', '2330.TW', 'GOOG.TO', '^HSI', 'BTC-USD', 'USD/TWD', '']) {
+      expect(customComparisonSymbol(input, 'AAPL').error).toBeTruthy();
+    }
+    expect(customComparisonSymbol(' aapl ', 'AAPL').error).toContain('不可');
+    expect(supportsCustomComparison('^HSI')).toBe(false);
+  });
+
+  it('accepts published US listings and pre-existing major US ETFs, not unverified tickers', () => {
+    const parsed = parseUniverse({ fields: ['symbol'], markets: { US: { rows: [['AAPL'], ['NVDA']] } } });
+    if (parsed.status !== 'ok') throw new Error('Invalid test universe');
+    expect(hasPublishedComparisonListing('AAPL', 'NVDA', parsed.universe)).toBe(true);
+    expect(hasPublishedComparisonListing('AAPL', 'QQQ', parsed.universe)).toBe(true);
+    expect(hasPublishedComparisonListing('TLT', 'QQQ')).toBe(true);
+    expect(hasPublishedComparisonListing('AAPL', 'SOXX')).toBe(false);
+    expect(hasPublishedComparisonListing('AAPL', 'UNKNOWN', parsed.universe)).toBe(false);
+    expect(hasPublishedComparisonListing('2330.TW', '6488.TWO')).toBe(true);
+  });
+
+  it('requires same-market/currency metadata', () => {
+    const result = (symbol?: string): BarResult => ({
+      bars: [], source: 'test', session: 'regular', delayed: true, adjusted: true,
+      ...(symbol ? { market: getMarketProfile(symbol) } : {}),
+    });
+    expect(hasComparableMarkets('2330.TW', result('2330.TW'), result('6488.TWO'))).toBe(true);
+    expect(hasComparableMarkets('AAPL', result('AAPL'), result())).toBe(false);
+    expect(hasComparableMarkets('AAPL', result('AAPL'), result('2330.TW'))).toBe(false);
+    const wrongCurrency = { ...getMarketProfile('AAPL'), currency: 'TWD' as const };
+    expect(hasComparableMarkets('AAPL', result('AAPL'), { ...result('NVDA'), market: wrongCurrency })).toBe(false);
+  });
+});
+
 describe("historical screener results", () => {
   it("rejects a split-adjusted historical reference that disagrees with the frozen close", () => {
     const captured = item("2330.TW", "2026-10-27", 1.2);

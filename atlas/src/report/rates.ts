@@ -146,6 +146,7 @@ export interface RatesEtf {
   /** Annual expense ratio in percent. */
   expenseRatio: number | null;
   expenseNote: string | null;
+  expenseReview?: { checkedOn: string; source: string; netRatio: number | null };
   /** Issuer-published effective duration (years) of the unlevered portfolio, when known. */
   effectiveDuration: number | null;
   maturityRange: string | null;
@@ -283,6 +284,15 @@ function etfOf(item: unknown): RatesEtf | null {
   const symbol = textOrNull(raw?.symbol)?.toUpperCase();
   if (!raw || !symbol) return null;
   const leverage = finiteOrNull(raw.leverage);
+  const fee = recordOf(raw.expenseReview);
+  const checkedOn = dateOrNull(fee?.checkedOn);
+  const feeSource = textOrNull(fee?.source);
+  const expenseRatio = finiteOrNull(raw.expenseRatio);
+  const netRatio = finiteOrNull(fee?.netRatio);
+  const expenseReview = checkedOn && feeSource && /^https:\/\/[A-Za-z0-9.-]+\.[a-z]{2,}\//.test(feeSource)
+    && expenseRatio !== null && expenseRatio >= 0 && (fee?.netRatio == null || (netRatio !== null && netRatio >= 0 && netRatio <= expenseRatio))
+    ? { checkedOn, source: feeSource, netRatio }
+    : undefined;
   const model = recordOf(raw.model);
   const price = recordOf(raw.price);
   const returns = recordOf(raw.returns) ?? {};
@@ -295,7 +305,8 @@ function etfOf(item: unknown): RatesEtf | null {
     index: textOrNull(raw.index),
     inception: dateOrNull(raw.inception),
     leverage: leverage !== null && leverage > 0 ? leverage : 1,
-    expenseRatio: finiteOrNull(raw.expenseRatio),
+    expenseRatio,
+    expenseReview,
     expenseNote: textOrNull(raw.expenseNote),
     effectiveDuration: finiteOrNull(raw.effectiveDuration),
     maturityRange: textOrNull(raw.maturityRange),

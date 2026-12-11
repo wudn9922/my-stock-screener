@@ -138,6 +138,46 @@ test("a half-drawn trend line survives a research round trip on the same stock",
   await expect(selection).toBeVisible();
 });
 
+test("custom comparison requests only a verified symbol and preserves market RS", async ({ page }) => {
+  await mockMarketLogin(page);
+  const requested = await mockSite(page, { universe: {
+    fields: ["symbol", "name", "rsRank", "asOf"],
+    markets: { US: { scope: "full", asOf: "2026-10-28", benchmark: "SPY", rows: [["AAPL", "Apple", 76, "2026-10-28"]] } },
+  } });
+  await page.goto("./?page=chart&symbol=AAPL&tf=1D");
+  await expect(page.getByTestId("ohlc-header")).toContainText("O ");
+  await page.getByTestId("stock-tab-research").click();
+  const panel = page.getByRole("region", { name: "個股與大盤強弱比較" });
+  const result = panel.getByTestId("relative-strength-result");
+  const rank = panel.getByTestId("stock-rs");
+  const benchmark = panel.getByLabel("比較基準", { exact: true });
+  await expect(result).toContainText("SPY");
+  await expect(rank).toContainText("76");
+  await benchmark.selectOption({ label: "自訂股票／ETF" });
+  const input = panel.getByLabel("比較股票代號");
+  const taiwanPrefetch = requested.filter(symbol => symbol === "2330.TW").length;
+  await input.fill("2330.TW");
+  await panel.getByRole("button", { name: "套用比較" }).click();
+  await expect(panel.getByRole("alert")).toContainText("只能比較同市場、同幣別");
+  expect(requested.filter(symbol => symbol === "2330.TW")).toHaveLength(taiwanPrefetch);
+  await input.fill("NOTLISTED");
+  await input.press("Enter");
+  await expect(panel.getByRole("status")).toContainText("無法確認這兩檔的美股掛牌");
+  expect(requested).not.toContain("NOTLISTED");
+  await input.fill(" qqq ");
+  expect(requested).not.toContain("QQQ");
+  await input.press("Enter");
+  await expect(result).toContainText("QQQ");
+  await expect(panel.getByRole("img", { name: "AAPL 與 QQQ 累積報酬比較" })).toBeVisible();
+  await expect(rank).toContainText("76");
+  await expect(rank).toContainText("基準 SPY");
+  await benchmark.selectOption("SPY");
+  await expect(result).toContainText("SPY");
+  await benchmark.selectOption({ label: "自訂股票／ETF" });
+  await expect(result).toContainText("QQQ");
+  expect(requested.filter(symbol => symbol === "QQQ")).toHaveLength(1);
+});
+
 test("historical screener uses the same condition for entries, retained and exits", async ({
   page,
 }) => {
