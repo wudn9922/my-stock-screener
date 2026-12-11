@@ -1,0 +1,1 @@
+.foreign-ownership-value{display:inline-grid;vertical-align:baseline;white-space:nowrap;font-variant-numeric:tabular-nums}.foreign-ownership-value:before,.foreign-ownership-value>*{grid-area:1 / 1}.foreign-ownership-value:before{content:attr(data-measure);visibility:hidden}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "source": "Yahoo Finance US trending · LINE 財經報告",
+  "fetchedAt": "2026-12-11T09:30:19.148154+00:00",
+  "sentAt": "2026-12-11T09:30:35.453545+00:00",
+  "symbols": [
+    "DELL",
+    "RH",
+    "COST",
+    "GME",
+    "CAT"
+  ]
+}
