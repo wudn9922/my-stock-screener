@@ -52,7 +52,7 @@ def site_universe() -> list[str]:
         sys.path.insert(0, os.getcwd())
         from scripts.universe_sources import parse_us_listed
     except ImportError as exc:  # 不在 repo 內：請用 --universe-file
-        raise SystemExit(f"找不到 scripts.universe_sources（請在 my-stock-screener 根目錄執行，或用 --universe-file）：{exc}")
+        raise SystemExit(f"找不到 scripts.universe_sources（請在 my-stock-screener 根目錄執行，或用 --universe-file）：{exc}") from None
     return sorted(parse_us_listed(texts[0], texts[1], {}))
 
 
@@ -213,7 +213,7 @@ def main(argv=None):
     with open(os.path.join(a.out_dir, "breadth-us-calibration.json"), "w", encoding="utf-8") as f:
         json.dump(cal, f, ensure_ascii=False, indent=1)
     print(json.dumps({k: cal[k] for k in ("sample", "thresholds")}, ensure_ascii=False, indent=1))
-    for t, s in cal["indices"].items():
+    for _t, s in cal["indices"].items():
         print(f"{s['name']}: {s['trades']} 筆，抓到低點 {s['hitRate']:.0%}（前段 {s['hitRateEarly']:.0%}／後段 {s['hitRateLate']:.0%}），"
               f"隨便進場 {s['baseRate']:.0%}")
     return 0

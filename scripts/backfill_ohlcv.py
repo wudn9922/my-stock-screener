@@ -116,7 +116,7 @@ def tpex(start, end, cache):
         if target.exists():
             frame = pd.read_csv(target, index_col=0, parse_dates=True)
         else:
-            def fetch(url, params, kind):
+            def fetch(url, params, kind, *, month=month):
                 url += "?" + urllib.parse.urlencode(params)
                 raw_target = cache / f"tpex-{month}-{kind}.json"
                 if raw_target.exists():

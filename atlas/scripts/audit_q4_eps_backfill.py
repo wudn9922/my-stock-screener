@@ -49,7 +49,8 @@ def annual_rows_by_fy(block):
 
 def quarter_rows_by_fy(block):
     result = {}
-    for index, (fy, fq) in enumerate(zip(block.get("fy") or [], block.get("fq") or [])):
+    # Older snapshots can lack fiscal-quarter labels; only complete pairs count.
+    for index, (fy, fq) in enumerate(zip(block.get("fy") or [], block.get("fq") or [], strict=False)):
         if fq in (1, 2, 3, 4):
             result.setdefault(fy, {}).setdefault(fq, []).append(index)
     return result
@@ -101,7 +102,7 @@ def method_a_rejection(document, fy):
                         item["values"].get("epsDiluted"))
         for item in periods
     ]
-    for item, basis in zip(periods, bases):
+    for item, basis in zip(periods, bases, strict=False):
         if basis is not None and basis > 0:
             continue
         if item["values"].get("dilutedShares") is None:
@@ -135,7 +136,8 @@ def classify_missing_q4(document, symbol):
     annual_by_fy = annual_rows_by_fy(annual)
     quarter_by_fy = quarter_rows_by_fy(quarterly)
     rows = []
-    for index, (fy, fq) in enumerate(zip(quarterly.get("fy") or [], quarterly.get("fq") or [])):
+    # Audit only complete fiscal-year/quarter pairs in legacy snapshots.
+    for index, (fy, fq) in enumerate(zip(quarterly.get("fy") or [], quarterly.get("fq") or [], strict=False)):
         if fq != 4 or value(quarterly, "netIncome", index) is None:
             continue
         if value(quarterly, "epsDiluted", index) is not None:

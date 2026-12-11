@@ -450,7 +450,7 @@ def parse_tpex_index_payload(payload):
 
         return 1
 
-    for title, fields, rows in sorted(
+    for _title, fields, rows in sorted(
         tables,
         key=table_rank
     ):
@@ -553,7 +553,7 @@ def parse_tpex_index_payload(payload):
 
 def parse_tpex_trading_payload(payload):
     """解析櫃買市場每日成交量值 → Series(index=Date, 成交股數)。"""
-    for title, fields, rows in extract_tpex_tables(
+    for _title, fields, rows in extract_tpex_tables(
         payload
     ):
         records, mapping = (
@@ -630,7 +630,7 @@ def _tpex_request_json(
     sleep=time.sleep
 ):
     # 櫃買中心偶爾回 HTTP 520／502／503 或逾時（2026-10-09 實測），屬暫時錯誤，稍候重試
-    for attempt, delay in enumerate(
+    for _attempt, delay in enumerate(
         TPEX_RETRY_DELAYS + (None,)
     ):
         try:

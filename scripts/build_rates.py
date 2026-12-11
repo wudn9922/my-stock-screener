@@ -268,7 +268,8 @@ def series_from_history(history):
         dates = part.get("dates") or []
         for series_id, values in (part.get("series") or {}).items():
             target = merged.setdefault(series_id, {})
-            for day, value in zip(dates, values or []):
+            # An absent or shorter historical series contributes only its known dated values.
+            for day, value in zip(dates, values or [], strict=False):
                 if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
                     target[day] = float(value)
     for series_id, points in merged.items():
