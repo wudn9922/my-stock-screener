@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignPePane, pePaneTimeframe, tradedPeCandles } from '../src/chart/PePaneData';
+import { alignPePane, pePaneStrokes, pePaneTimeframe, tradedPeCandles } from '../src/chart/PePaneData';
 import { getMarketProfile, marketDateTime } from '../src/market-data/MarketProfile';
 
 const tw = getMarketProfile('1240.TWO');
@@ -49,6 +49,21 @@ describe('chart historical P/E alignment', () => {
       { ...example, noTrade: true }, { ...example, volumeUnknown: true },
       { ...example, volume: 0 }, example,
     ])).toEqual([example]);
+  });
+
+  it('draws all valid weekly stretches even past 24 gaps; only an actual singleton becomes a dot', () => {
+    const point = (n: number) => ({ time: n * 604800, value: n + 1, label: String(n) });
+    const runs = Array.from({ length: 27 }, (_, i) => [point(i * 3), point(i * 3 + 1)]);
+    runs.splice(1, 0, [point(2)]);
+    const { line, isolated } = pePaneStrokes(runs);
+    expect(isolated).toEqual([{ time: point(2).time, value: 3 }]);
+    expect(line).toHaveLength(54);
+    expect(line.map(p => p.time)).toEqual(runs.filter(s => s.length > 1).flat().map(p => p.time));
+    for (let i = 0; i < 27; i++) {
+      expect(line[2 * i]).toEqual({ time: point(3 * i).time, value: point(3 * i).value });
+      expect(line[2 * i + 1]).toEqual({ time: point(3 * i + 1).time, value: point(3 * i + 1).value, color: 'transparent' });
+    }
+    expect(pePaneStrokes([])).toEqual({ line: [], isolated: [] });
   });
 
   it('does not display a weekly valuation as an intraday or monthly indicator', () => {

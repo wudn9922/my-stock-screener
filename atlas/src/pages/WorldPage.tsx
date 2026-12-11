@@ -27,6 +27,7 @@ import {
   sortRows,
   windowStart,
   worldIndexClose,
+  worldIndexDayReturn,
   type PerformanceRow,
   type PerformanceWindow,
   type SortKey,
@@ -163,8 +164,8 @@ function OverlayChart({
 
 const COLUMNS: { key: SortKey; label: string; numeric: boolean }[] = [
   { key: 'name', label: '指數', numeric: false },
-  { key: 'last', label: '最新', numeric: true },
-  { key: 'r1d', label: '1日', numeric: true },
+  { key: 'last', label: '收盤快照', numeric: true },
+  { key: 'r1d', label: '1日快照', numeric: true },
   { key: 'r1w', label: '1週', numeric: true },
   { key: 'r1m', label: '1月', numeric: true },
   { key: 'ytd', label: '今年', numeric: true },
@@ -212,7 +213,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         // The archive can close a session behind the daily report. Do not
         // silently replace the report quote with that older close/one-day change.
         ...worldIndexClose(index, perf, archiveDate),
-        r1d: archiveDate ? index.changePct : perf?.r1d ?? index.changePct,
+        ...worldIndexDayReturn(index, perf, archiveDate),
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
         ytd: perf?.ytd ?? null,
@@ -326,6 +327,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         )}
       </section>
       <section className="card world-table-card" aria-label="世界指數表現">
+        <p className="source-note">各列是日報或日 K 快照，不是即時報價。收盤與 1 日漲跌各標資料日；週、月、今年報酬使用歷史日 K。</p>
         <div className="table-scroll">
           <table className="data-table">
             <thead>
@@ -367,7 +369,9 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   </td>
                   {row.status === 'error' ? (
                     <>
-                      <td className={`num ${toneClass(row.r1d)}`}>{formatPercent(row.r1d)}</td>
+                      <td className={`num ${toneClass(row.r1d)}`}>{formatPercent(row.r1d)}
+                        {row.dayStamp && <small className="index-price-stamp">{row.dayStamp}</small>}
+                      </td>
                       <td className="num no-data" colSpan={3}>
                         暫無資料
                       </td>
@@ -376,6 +380,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                     (['r1d', 'r1w', 'r1m', 'ytd'] as const).map((key) => (
                       <td key={key} className={`num ${toneClass(row[key])}`}>
                         {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : formatPercent(row[key])}
+                        {key === 'r1d' && row.dayStamp && <small className="index-price-stamp">{row.dayStamp}</small>}
                       </td>
                     ))
                   )}

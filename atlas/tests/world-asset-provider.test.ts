@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { researchFixtureBody } from '../e2e-site/research-fixtures';
 import * as integrity from '../src/market-data/KlineIntegrity';
-import { WorldAssetProvider } from '../src/market-data/WorldAssetProvider';
+import { WorldAssetProvider, worldQuoteStamp } from '../src/market-data/WorldAssetProvider';
 import { createScreenerMarketProvider } from '../src/market-data/createScreenerMarketProvider';
 import { WORLD_ASSETS } from '../src/market-data/worldAssets';
 import { researchDrawingSymbol } from '../src/report/researchCandles';
@@ -58,6 +58,8 @@ describe('read-only world asset workbench provider', () => {
     const yen = WORLD_ASSETS.find(asset => asset.id === 'usdjpy')!;
     const result = await provider.getBars(yen.symbol, '1D');
     const expected = fetchedAt?.includes('T') ? Date.parse(fetchedAt) / 1000 : undefined;
+    expect(result.quote?.researchSession).toEqual({ asOf: '2026-10-22', status: 'stale' });
+    expect(worldQuoteStamp(yen.sourceSymbol, result.quote?.researchSession)).toBe('資料日 2026-10-22 · 沿用有效報價');
     expect(result.sourceStale).toBe(true);
     expect(result.source).toContain('沿用有效報價');
     expect(result.asOf).toBe(expected);
@@ -65,6 +67,12 @@ describe('read-only world asset workbench provider', () => {
     expect(result.latestBarAt).toBe(result.bars.at(-1)?.time);
     expect(result.quote?.asOf).toBe(result.latestBarAt);
     expect(result.asOf).not.toBe(result.latestBarAt);
+  });
+  it('re-evaluates BTC freshness using completed UTC sessions, not a cached label or a fetched-at date', () => {
+    const session = { asOf: '2026-12-09', status: 'ok' as const };
+    expect(worldQuoteStamp('CRYPTO-BTCUSDT', session, Date.parse('2026-12-10T23:59Z'))).toBe('資料日 2026-12-09 UTC · 日線快照');
+    expect(worldQuoteStamp('CRYPTO-BTCUSDT', session, Date.parse('2026-12-11T00:00Z'))).toBe('資料日 2026-12-09 UTC · 已落後 1 根 UTC 日 K，非即時報價');
+    expect(worldQuoteStamp('FX-EURUSD', undefined)).toBe('資料日不詳');
   });
   it('routes recognized assets directly and never falls back to live stocks when published data is missing', async () => {
     const request = vi.fn<typeof fetch>(async () => new Response('', { status: 404 }));
