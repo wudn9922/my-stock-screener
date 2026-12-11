@@ -64,24 +64,31 @@ export async function closePanel(page: Page): Promise<void> {
   if (await close.isVisible()) await close.click();
 }
 
-/** Types into the global stock search (top bar on desktop, 搜尋 sheet on phones) and confirms. */
-export async function searchSymbol(page: Page, text: string): Promise<void> {
+/**
+ * Types into the global stock search (top bar on desktop, 搜尋 sheet on phones) and confirms.
+ * Pass optionName when the test must wait for a particular keyboard-active option.
+ */
+export async function searchSymbol(page: Page, text: string, optionName?: RegExp): Promise<void> {
   await closePanel(page);
   if (await isMobileShell(page)) {
-    const input = page.getByRole('dialog', { name: '搜尋股票' }).getByRole('combobox', { name: '搜尋股票' });
+    const dialog = page.getByRole('dialog', { name: '搜尋股票' });
+    const input = dialog.getByRole('combobox', { name: '搜尋股票' });
     if (!(await input.isVisible())) {
       const topSearch = page.locator('.site-topbar').getByRole('button', { name: '搜尋股票', exact: true });
       if (await topSearch.isVisible()) await topSearch.click();
       else await page.getByRole('button', { name: /^切換股票（目前/ }).click();
     }
     await input.fill(text);
-    await expect(page.locator('.search-results [role="option"]').first()).toBeVisible();
+    const option = dialog.getByRole('option', { name: optionName, selected: true });
+    await expect(option.first()).toBeVisible();
     await input.press('Enter');
     return;
   }
-  const input = page.locator('.site-topbar').getByRole('combobox', { name: '搜尋股票' });
+  const topbar = page.locator('.site-topbar');
+  const input = topbar.getByRole('combobox', { name: '搜尋股票' });
   await input.fill(text);
-  await expect(page.locator('.site-topbar .search-results [role="option"]').first()).toBeVisible();
+  const option = topbar.getByRole('option', { name: optionName, selected: true });
+  await expect(option.first()).toBeVisible();
   await input.press('Enter');
 }
 

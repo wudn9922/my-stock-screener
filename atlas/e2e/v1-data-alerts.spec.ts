@@ -348,6 +348,15 @@ test('visible active alerts baseline history, trigger once on a newly closed bar
 
 test('backtest cannot reuse another series while the selected history is pending', async ({ page }) => {
   await installYahooRoutes(page);
+  let releaseDirectory!: () => void;
+  const directoryPending = new Promise<void>(resolve => { releaseDirectory = resolve; });
+  await page.route('**/symbols/directory.json', async route => {
+    await directoryPending;
+    await route.fulfill({ json: {
+      version: 1, generatedAt: '2026-10-05T00:00:00Z',
+      items: [['NVDA', 'NVIDIA Corporation', 'NASDAQ']],
+    } });
+  });
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   await page.route(/\/api\/yahoo\?/, async route => {
@@ -369,7 +378,15 @@ test('backtest cannot reuse another series while the selected history is pending
     await run.click();
     await expect(panel).toContainText('已選用 3 根');
     await closePanel(page);
-    await searchSymbol(page, 'NVDA');
+    const search = searchSymbol(page, 'NVDA', /NVDA.*NVIDIA Corporation/);
+    try {
+      // A direct ticker placeholder is visible before the verified option can be selected.
+      await expect(page.getByRole('option', { name: /NVDA.*直接開啟代號/ })).toBeVisible();
+      await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+    } finally {
+      releaseDirectory();
+      await search;
+    }
     await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
     const request = page.waitForRequest(req => new URL(req.url()).searchParams.get('timeframe') === '1W' &&
       new URL(req.url()).searchParams.get('symbol') === 'NVDA');
@@ -385,6 +402,7 @@ test('backtest cannot reuse another series while the selected history is pending
     await run.click();
     await expect(panel).toContainText('已選用 12 根');
   } finally {
+    releaseDirectory();
     release();
   }
 });

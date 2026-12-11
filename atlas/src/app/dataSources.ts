@@ -3,7 +3,7 @@
  * valuation). Pages and the chart workspace import from here only.
  */
 import { createScreenerMarketProvider } from '../market-data/createScreenerMarketProvider';
-import { loadSymbolDirectory, loadSymbolCatalog, searchSymbols } from '../market-data/SymbolCatalog';
+import { loadSymbolDirectory, loadSymbolCatalog, searchChartSymbols, searchSymbols } from '../market-data/SymbolCatalog';
 import { getStorageContextKey } from '../auth/storage';
 import { DEFAULT_YAHOO_TTL_MS } from '../market-data/CachedMarketDataProvider';
 import type { Bar, BarResult, MarketDataProvider } from '../market-data/MarketDataProvider';
@@ -145,14 +145,19 @@ export function getWatchlistDailyBars(symbol: string): Promise<Bar[]> {
   return getWatchlistDailyResult(symbol).then(result => result.bars);
 }
 
-export async function searchStocks(query: string, limit = 20): Promise<StockSearchEntry[]> {
-  await loadSymbolDirectory();
-  return searchSymbols(query, limit).map((entry) => ({
-    symbol: entry.symbol,
-    name: entry.name,
-    exchange: entry.exchange,
-    market: entry.market,
-  }));
+export async function searchStocks(
+  query: string,
+  limit = 20,
+  { includeTaiwanFunds = false, onDirectory }: {
+    includeTaiwanFunds?: boolean;
+    onDirectory?: (entries: StockSearchEntry[]) => void;
+  } = {},
+): Promise<StockSearchEntry[]> {
+  const mapEntry = ({ symbol, name, exchange, market }: StockSearchEntry) => ({ symbol, name, exchange, market });
+  const entries = includeTaiwanFunds
+    ? await searchChartSymbols(query, limit, onDirectory && (rows => onDirectory(rows.map(mapEntry))))
+    : await loadSymbolDirectory().then(() => searchSymbols(query, limit));
+  return entries.map(mapEntry);
 }
 
 /** US tickers in the full-market directory; empty when only the Taiwan fallback catalog loaded. */
@@ -161,13 +166,6 @@ export async function listedUsSymbols(): Promise<ReadonlySet<string>> {
   return new Set(directory.source === 'directory'
     ? directory.entries.filter((entry) => entry.market === 'US').map((entry) => entry.symbol.toUpperCase())
     : []);
-}
-
-/** Warms the directory so the first keystroke has results. Failures are silent. */
-export function preloadSymbolDirectory(): void {
-  void Promise.resolve()
-    .then(() => loadSymbolDirectory())
-    .catch(() => undefined);
 }
 
 /** Public symbol metadata only; portfolio quantities/costs never enter the provider layer. */

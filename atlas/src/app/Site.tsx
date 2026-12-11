@@ -375,7 +375,7 @@ export function Site() {
         <h1 className="site-page-title">{pageTitleOf(route)}</h1>
         {!mobile && (
           <div className="site-search">
-            <SymbolSearch mode="dropdown" localSymbols={localSymbols} onSelect={onSearchSelect} />
+            <SymbolSearch mode="dropdown" includeTaiwanFunds localSymbols={localSymbols} onSelect={onSearchSelect} />
           </div>
         )}
         <div className="site-topbar-end">
@@ -498,6 +498,7 @@ export function Site() {
             <div className="search-sheet-head">
               <SymbolSearch
                 mode="sheet"
+                includeTaiwanFunds
                 autoFocus
                 localSymbols={localSymbols}
                 onSelect={onSearchSelect}
