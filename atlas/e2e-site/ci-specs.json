@@ -1,0 +1,153 @@
+{
+  "required": [
+    "entry-risk.spec.ts",
+    "foreign-flow.spec.ts",
+    "rut-volume.spec.ts",
+    "chart-resume.spec.ts",
+    "chart-mobile-recovery.spec.ts",
+    "chart-corporate-events.spec.ts",
+    "market-closures.spec.ts",
+    "market-calendar.spec.ts",
+    "archive-intraday-fill.spec.ts",
+    "archive-first.spec.ts",
+    "archive-board.spec.ts",
+    "archive-sidebar.spec.ts",
+    "archive-mini-charts.spec.ts",
+    "pr-a-live-clock.spec.ts",
+    "pr-a-quote-status.spec.ts",
+    "pr-a-extended-quotes.spec.ts",
+    "pr-a-legacy-location.spec.ts",
+    "pr-a-price-alert.spec.ts",
+    "startup-watchlist.spec.ts",
+    "market-details.spec.ts",
+    "live-quotes.spec.ts",
+    "timeframe-fixed-studies.spec.ts",
+    "watchlist-reasons.spec.ts",
+    "screener-pe.spec.ts",
+    "eps-share-basis.spec.ts",
+    "breadth-signals.spec.ts",
+    "market-lists-pe.spec.ts",
+    "market-coverage-charts.spec.ts",
+    "market-bond-drawing.spec.ts",
+    "warrants.spec.ts",
+    "layout-followups.spec.ts",
+    "rates.spec.ts",
+    "stock-parameter-consistency.spec.ts",
+    "stock-ma-parameter-sync.spec.ts",
+    "index-ma-parameter-sync.spec.ts",
+    "chart-watchlist-followups.spec.ts",
+    "monitor-signals.spec.ts",
+    "screener-health-layout.spec.ts",
+    "watchlist-board.spec.ts",
+    "mexc.spec.ts",
+    "sinopac.spec.ts",
+    "holdings.spec.ts",
+    "holdings-hide.spec.ts",
+    "data-status.spec.ts",
+    "analysis-comparisons.spec.ts",
+    "nav-inventory.spec.ts",
+    "stock-views.spec.ts",
+    "account-privacy.spec.ts",
+    "legacy-import.spec.ts",
+    "parameter-console.spec.ts",
+    "unified-console.spec.ts",
+    "screener-filters.spec.ts",
+    "screener-monthly-revenue.spec.ts",
+    "screener-growth-source.spec.ts",
+    "data-integrity.spec.ts",
+    "closed-market.spec.ts",
+    "pwa-install.spec.ts",
+    "pwa-login.spec.ts",
+    "pwa-update.spec.ts",
+    "line-handoff.spec.ts",
+    "line-sdk-contract.spec.ts",
+    "navigation-recovery.spec.ts",
+    "market-chart-controls.spec.ts",
+    "world-btc.spec.ts",
+    "analysis-panel-layout.spec.ts",
+    "notes-density.spec.ts",
+    "financials.spec.ts",
+    "pe-river.spec.ts",
+    "screener-pe-river.spec.ts",
+    "themes.spec.ts",
+    "themes-map.spec.ts",
+    "breakouts.spec.ts",
+    "breakout-warning.spec.ts",
+    "index-volume.spec.ts",
+    "stock-volatility.spec.ts",
+    "research-modules.spec.ts",
+    "drawable-research.spec.ts",
+    "ma-recommendation.spec.ts",
+    "trending-refresh.spec.ts",
+    "workspace-refinements.spec.ts",
+    "margin-temperature.spec.ts",
+    "me-page.spec.ts",
+    "unified-lists.spec.ts",
+    "share-stock.spec.ts",
+    "csp-browser.spec.ts",
+    "web-push.spec.ts",
+    "network-boundary.spec.ts",
+    "insider-buys.spec.ts"
+  ],
+  "focused": {
+    "financials-report-layout.spec.ts": {
+      "projects": ["iphone-webkit"],
+      "reason": "Measure reading-position stability as delayed Taiwan monthly revenue and chips resolve on a phone."
+    },
+    "chips.spec.ts": {
+      "projects": [
+        "iphone-webkit"
+      ],
+      "reason": "Real shareholding and unavailable-source cases on the phone layout."
+    },
+    "financials-finmind.spec.ts": {
+      "projects": [
+        "desktop-chromium"
+      ],
+      "reason": "Checks statements and provenance on desktop and explicitly resizes to a phone."
+    },
+    "same-time-volume.spec.ts": {
+      "projects": [
+        "iphone-webkit"
+      ],
+      "reason": "Same-unit source verification in daily and intraday chart workspace."
+    },
+    "screener-universe-full.spec.ts": {
+      "projects": [
+        "desktop-chromium"
+      ],
+      "reason": "6,000-row filtering and Taiwan count/overflow; one browser suffices for scope and performance."
+    },
+    "news-digest.spec.ts": {
+      "projects": [
+        "desktop-chromium"
+      ],
+      "reason": "Text, history selection and expanded screenshot contract can use one browser."
+    }
+  },
+  "auxiliary": {
+    "email-account.spec.ts": {
+      "projects": [
+        "desktop-chromium",
+        "iphone-webkit"
+      ],
+      "reason": "OTP fixture key; dedicated email-account-regressions step."
+    },
+    "statement-sync.spec.ts": {
+      "projects": [
+        "desktop-chromium",
+        "iphone-webkit"
+      ],
+      "reason": "Independent statement-linking fixture; dedicated email-account-regressions step."
+    }
+  },
+  "excluded": {
+    "holdings-all-accounts.spec.ts": "Not previously selected. Revalidate multi-account import, preference and chart navigation with the latest holdings and list routes before adding to the dedicated holdings smoke run.",
+    "list-navigation.spec.ts": "Not previously selected. Rehearse legacy list-detail and repeated-tab paths against the current consolidated lists before assigning desktop and mobile lanes.",
+    "login-gate.spec.ts": "Not previously selected. Compare standalone launch and server rejection fixtures with current PWA and LINE handoff tests before restoring these independent cases.",
+    "market-access.spec.ts": "Not previously selected. Revalidate the legacy 401/429, guest and bearer request fixtures against the current provider before assigning a narrow browser lane.",
+    "screener-fundamentals.spec.ts": "Not previously selected. This 17-case legacy screener matrix needs fixture/selector revalidation against the current filter sheet; existing focused fundamentals availability cases remain required.",
+    "screener-status.spec.ts": "Not previously selected. Revalidate old fixed-group match/failure controls against the unified list and full-market states.",
+    "site.spec.ts": "Not previously selected. The legacy omnibus startup suite overlaps navigation, charts and screener checks. Verify and extract its distinctive cases instead of automatically rerunning every browser."
+  }
+}

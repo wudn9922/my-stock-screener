@@ -8,7 +8,6 @@ Run: python3 -m unittest discover -s tests
 """
 import json
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
@@ -17,8 +16,7 @@ from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_fundamentals_tw as tw  # noqa: E402
 
@@ -398,7 +396,7 @@ class RunTest(unittest.TestCase):
 
         result = tw.run_mops(store_with({}), Http(), TODAY, 200, (), self.fail,
                              lambda: elapsed, lambda _: None)
-        self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 20))))
+        self.assertEqual(calls, list(zip(tw.MOPS_URLS, (180, 20), strict=False)))
         self.assertEqual(result["done"], [])
         self.assertIn("time budget before retry", result["stopped"])
 

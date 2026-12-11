@@ -12,11 +12,12 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
-    from .workflow_cadence import SCHEDULES, parse_cron
+    from .workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
 else:
-    from workflow_cadence import SCHEDULES, parse_cron
+    from workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
 
 UTC = timezone.utc
+EARLY_DISPATCH = timedelta(minutes=3)
 RECEIPT = "Scheduled delivery receipt"
 EXTERNAL_OPT_IN = "External scheduled delivery opt-in"
 
@@ -55,6 +56,7 @@ class Publication:
         opted_in = set()
         receipt_jobs = {}
         prefix = RECEIPT + " "
+        lead = EARLY_DISPATCH if external else timedelta(0)
         for job in jobs:
             if job.get("status") != "completed" or (self.healthy_jobs and job.get("conclusion") != "success"):
                 continue
@@ -69,7 +71,7 @@ class Publication:
                 if step.get("status") != "completed" or step.get("conclusion") != "success":
                     continue
                 stamp = step.get("completed_at")
-                if stamp and (completed := parse_timestamp(stamp)) >= since:
+                if stamp and (completed := parse_timestamp(stamp)) >= since - lead:
                     if name == EXTERNAL_OPT_IN:
                         opted_in.add(attempt)
                     if named_receipt:
@@ -78,7 +80,7 @@ class Publication:
                         if not name[len(prefix):].strip():
                             continue
                         receipt_slot = parse_timestamp(name[len(prefix):])
-                        if receipt_slot not in receipt_slots or completed < receipt_slot:
+                        if receipt_slot not in receipt_slots or completed < receipt_slot - lead:
                             continue
                         name = RECEIPT
                     steps.add((job_name, name))
@@ -144,6 +146,7 @@ POLICIES = {
     "fundamentals.yml": proof("build", RECEIPT),
     "generated-squash.yml": proof("squash", "Replace generated history with exactly the same current tree"),
     "ma-recommendations.yml": proof("build", RECEIPT),
+    "insider-buys-us.yml": proof("collect", "Publish only the US insider report"),
     "margin-temperature.yml": proof("update", "Commit updated snapshots"),
     "market-calendar.yml": proof("calendar", "Publish only the calendar owner"),
     "market-extras.yml": proof("refresh", RECEIPT),
@@ -176,13 +179,16 @@ FUNDAMENTALS_BACKUP_CRON = "37 19 * * *"
 FUNDAMENTALS_LATE_DISPATCH = time(20, 23)
 
 
-def clock_for(workflow):
+def clock_for(workflow, *, external=False):
     if workflow == "schedule.yml":
         return DAILY
     if workflow == "ma-recommendations.yml":
         # The 2nd and 3rd are primary/fallback for one monthly shard.
         return CronClock(("0 0 1 * *",))
-    return CronClock(SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ()))
+    crons = SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
+    if external and workflow == "research-data.yml":
+        crons = tuple(cron for cron in crons if cron != RESEARCH_BTC_ONLY_CRON)
+    return CronClock(crons)
 
 
 def cron_for_slot(workflow, slot):
@@ -220,7 +226,12 @@ def paginate(fetch, path, kind, **query):
     raise RuntimeError("Actions listing exceeded the guard's pagination limit")
 
 
-def delivery_slot(fetch, clock, run_id, event_schedule=None):
+def dispatch_slot(clock, when):
+    # Only an explicit external dispatch gets the small early-arrival window.
+    return clock.containing_slot(when + EARLY_DISPATCH)
+
+
+def delivery_slot(fetch, clock, run_id, event_schedule=None, *, opted_in_dispatch=False):
     current = fetch(f"actions/runs/{run_id}")
     when = parse_timestamp(current["created_at"])
     # A delayed cron expression can cross a different expression's slot.
@@ -228,7 +239,7 @@ def delivery_slot(fetch, clock, run_id, event_schedule=None):
     # decision for later readers of the REST API.
     if event_schedule and isinstance(clock, CronClock) and event_schedule in clock.crons:
         clock = CronClock((event_schedule,))
-    return clock.containing_slot(when)
+    return dispatch_slot(clock, when) if opted_in_dispatch else clock.containing_slot(when)
 
 
 def allowed_receipt_slots(workflow, slot, event_schedule, prior_event):
@@ -239,16 +250,20 @@ def allowed_receipt_slots(workflow, slot, event_schedule, prior_event):
     return {slot}
 
 
-def published_run(fetch, workflow, clock, publication, run_id, run_attempt, event_schedule=None):
-    slot = delivery_slot(fetch, clock, run_id, event_schedule)
+def published_run(fetch, workflow, clock, publication, run_id, run_attempt, event_schedule=None,
+                  *, opted_in_dispatch=False):
+    slot = delivery_slot(fetch, clock, run_id, event_schedule, opted_in_dispatch=opted_in_dispatch)
     events = {"schedule", "workflow_dispatch"}
-    created_since = slot.strftime("%Y-%m-%dT%H:%M:%SZ")
+    created_since = (slot - EARLY_DISPATCH).strftime("%Y-%m-%dT%H:%M:%SZ")
     # A later contender may have acquired the workflow lock first.
     for run in paginate(fetch, f"actions/workflows/{workflow}/runs", "workflow_runs",
                         branch="main", created=f">={created_since}"):
         if (run.get("head_branch") != "main" or run.get("event") not in events
-                or run.get("status") not in {"completed", "in_progress"}
-                or parse_timestamp(run["created_at"]) < slot):
+                or run.get("status") not in {"completed", "in_progress"}):
+            continue
+        external = run["event"] == "workflow_dispatch"
+        lead = EARLY_DISPATCH if external else timedelta(0)
+        if parse_timestamp(run["created_at"]) < slot - lead:
             continue
         receipt_slots = allowed_receipt_slots(workflow, slot, event_schedule, run["event"])
         other_id = int(run["id"])
@@ -263,7 +278,7 @@ def published_run(fetch, workflow, clock, publication, run_id, run_attempt, even
             if publication.present(
                 paginate(fetch, path, "jobs"), slot,
                 receipt_slots=receipt_slots,
-                external=run["event"] == "workflow_dispatch",
+                external=external,
             ):
                 return slot, other_id
     return slot, None
@@ -290,7 +305,7 @@ def main():
     else:
         try:
             fetch = github_request(os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN"))
-            clock = clock_for(args.workflow)
+            clock = clock_for(args.workflow, external=args.delivery)
             event_schedule = None
             if event_name == "schedule" and os.environ.get("GITHUB_EVENT_PATH"):
                 with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
@@ -298,7 +313,7 @@ def main():
             run_id = int(os.environ["GITHUB_RUN_ID"])
             slot, result = published_run(fetch, args.workflow, clock, POLICIES[args.workflow],
                                          run_id, int(os.environ["GITHUB_RUN_ATTEMPT"]),
-                                         event_schedule=event_schedule)
+                                         event_schedule=event_schedule, opted_in_dispatch=args.delivery)
         except Exception as error:
             # This is an operational failure, not successful publication. Do
             # not risk replacing newer output when the read API is unavailable.

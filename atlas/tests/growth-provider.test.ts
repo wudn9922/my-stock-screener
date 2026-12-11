@@ -1,12 +1,25 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { GrowthProvider, growthKey, mergeGrowth, parseGrowthFile, parseGrowthRecord, parseReportGrowth } from '../src/fundamentals/GrowthProvider';
+import { GrowthProvider, growthItemCountForMarket, growthKey, mergeGrowth, parseGrowthFile, parseGrowthRecord, parseReportGrowth } from '../src/fundamentals/GrowthProvider';
 
 const fixtureText = readFileSync('tests/fixtures/screener/us-growth.json', 'utf8');
 
 function response(body: string, status = 200) {
   return new Response(body, { status, headers: { 'content-type': 'application/json' } });
 }
+
+it('counts per market after merging a mixed report and US-only supplements', () => {
+  const report = parseReportGrowth({
+    version: 1, fields: ['symbol'],
+    rows: [['2330.TW'], ['6488.TWO'], ['AAPL'], ['ACME-TW']],
+  })!;
+  const yahoo = parseGrowthFile({ version: 1, market: 'US', items: { AAPL: {}, MSFT: {} } });
+  const merged = mergeGrowth(yahoo, report)!;
+  expect(growthItemCountForMarket(report, 'TW')).toBe(2);
+  expect(growthItemCountForMarket(merged, 'US')).toBe(3);
+  expect(growthItemCountForMarket(merged, 'TW')).toBe(2);
+  expect(merged.items.size).toBe(5);
+});
 
 describe('us-growth.json', () => {
   it('parses the contract fixture', () => {

@@ -335,7 +335,7 @@ it('publishes snapshot interval coverage by symbol and the cache forwards that c
   const cached = new CachedMarketDataProvider(snapshot, { dbName: `taiwan-cache-${Math.random()}` });
   expect(await cached.getSymbolTimeframes('2330.TW')).toEqual(['1D', '1W', '1M']);
   expect((await cached.getBars('2330.TW', '1D')).market).toEqual(getMarketProfile('2330.TW'));
-  expect(new YahooProvider().cacheVersion).toBe('marketprofile-v4');
+  expect(new YahooProvider().cacheVersion).toBe('marketprofile-v4:us-5m-quote-v1');
   expect(snapshot.cacheVersion).toBe('marketprofile-v4');
 });
 

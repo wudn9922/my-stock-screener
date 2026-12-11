@@ -7,7 +7,7 @@ from unittest.mock import patch
 try:
     from test_statement_sync_app import ENV, SECRET, FakeRepository, report, service
 except ImportError as missing:
-    raise unittest.SkipTest(f"statement sync test dependencies unavailable: {missing.name}")
+    raise unittest.SkipTest(f"statement sync test dependencies unavailable: {missing.name}") from None
 
 
 class StatementOrderBridge(unittest.TestCase):

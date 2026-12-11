@@ -58,6 +58,58 @@ class LatestReportGateTest(unittest.TestCase):
                         report_json.write_report_json(candidate, directory, source_user_id="owner")
                     self.assertEqual(path.read_bytes(), raw)
 
+    def candidate_report(self, n, *, requested=500, usable=500, session="2026-11-27"):
+        report = fixture(n=n)
+        for market in report["markets"]:
+            market["indices"][0]["asOf"] = session
+        grouped = {market: (requested, {session: usable}) for market in ("TW", "US")}
+        with patch.object(report_json, "build_report_indices",
+                          return_value=(report["markets"], report["worldIndices"])):
+            built = report_json.build_report_payload(report["reportDate"], {}, {}, [], {}, {}, {}, {}, {},
+                                                     scan_candidates=grouped)
+        report["scanCoverage"] = built["scanCoverage"]
+        return report
+
+    def test_170_to_100_matches_publish_with_complete_candidates_even_on_upgrade(self):
+        candidate = self.candidate_report(100)
+        for prior in (fixture(n=170), self.candidate_report(170)):
+            with self.subTest(legacy="scanCoverage" not in prior):
+                report_json.validate_report(candidate, prior)
+
+    def test_current_and_prior_candidate_coverage_are_independent_guards(self):
+        prior = self.candidate_report(170)
+        for candidate in (self.candidate_report(170, usable=400),  # healthy match count, missing bars
+                          self.candidate_report(100, requested=100, usable=100),  # truncated directory
+                          self.candidate_report(170, usable=0)):  # every cached bar stale
+            with self.assertRaisesRegex(OutputRejected, "scan coverage"):
+                report_json.validate_report(candidate, prior)
+        # First rollout also rejects a directory fallback without a stored coverage count.
+        with self.assertRaisesRegex(OutputRejected, "scan coverage"):
+            report_json.validate_report(self.candidate_report(2, requested=3, usable=3), fixture(n=170))
+        for previous in (None, fixture(n=0)):
+            for requested in (0, 3, 5):
+                with self.subTest(requested=requested), self.assertRaisesRegex(OutputRejected, "requested candidates"):
+                    report_json.validate_report(self.candidate_report(0, requested=requested, usable=requested), previous)
+        # Exactly 85% is sufficient; genuine zero output is still protected.
+        report_json.validate_report(self.candidate_report(100, usable=425), prior)
+        with self.assertRaisesRegex(OutputRejected, "groups"):
+            report_json.validate_report(self.candidate_report(0), prior)
+
+    def test_missing_or_stale_evidence_cannot_downgrade_the_gate(self):
+        prior = self.candidate_report(170)
+        for mutate in (lambda p: p.pop("scanCoverage"),
+                       lambda p: p["scanCoverage"].pop("US"),
+                       lambda p: p["scanCoverage"]["US"].update(evaluable=True),
+                       lambda p: p["scanCoverage"]["US"].update(evaluable=600),
+                       lambda p: p["scanCoverage"]["US"].update(asOf="2026-11-26"),
+                       lambda p: p["markets"][-1]["indices"][0].update(asOf=None)):
+            candidate = self.candidate_report(170)
+            mutate(candidate)
+            with self.assertRaisesRegex(OutputRejected, "scan coverage"):
+                report_json.validate_report(candidate, prior)
+        with self.assertRaisesRegex(OutputRejected, "session regressed"):
+            report_json.validate_report(self.candidate_report(170, session="2026-11-26"), prior)
+
     def test_boundary_group_changes_and_cold_start(self):
         prior = fixture()
         candidate = fixture("2026-11-28", 17)
@@ -107,7 +159,7 @@ class DailyOutputStatusTest(unittest.TestCase):
             mocks = dict(
                 is_public_report_owner=Mock(return_value=True), load_configs_from_supabase=Mock(return_value=({}, {}, {})),
                 get_tw_tickers=Mock(return_value=[]), get_us_tickers=Mock(return_value=[]),
-                collect_market_frames=Mock(return_value={}), scan_market=Mock(return_value=[]),
+                collect_market_frames=Mock(return_value={}),
                 BACKFILL_ENABLED=False, update_tpex_otc_index_history=Mock(),
                 process_index_charts=Mock(return_value=[]), process_sector_weekly_charts=Mock(return_value=([], {})),
                 build_report_universe=Mock(return_value=({}, {})), _market_scan_report=Mock(return_value=[]),

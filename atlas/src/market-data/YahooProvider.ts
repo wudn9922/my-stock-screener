@@ -26,7 +26,7 @@ function periodSource(source: string, result: CalendarBarResult, bars: BarResult
 
 export class YahooProvider implements MarketDataProvider {
   readonly id = 'yahoo';
-  readonly cacheVersion = 'marketprofile-v4';
+  readonly cacheVersion = 'marketprofile-v4:us-5m-quote-v1';
   readonly supportedTimeframes = ['5m', '15m', '30m', '1H', '1D', '1W', '1M'] as const;
   readonly capabilities = { corporateEvents: 'available' } as const;
   async getBars(
@@ -72,9 +72,13 @@ export class YahooProvider implements MarketDataProvider {
     const source = result.sessionCloseObservations?.length && !sessionCloseObservations?.length
       ? result.source.replace(` · ${SESSION_CLOSE_SOURCE_QUALIFIER}`, '')
       : result.source;
+    const { intradayQuoteObservation, ...barData } = result;
+    const lastTime = bars.at(-1)!.time;
     return {
-      ...result,
+      ...barData,
       bars,
+      ...(intradayQuoteObservation && lastTime === intradayQuoteObservation.time - (intradayQuoteObservation.time % 300)
+        ? { intradayQuoteObservation } : {}),
       ...(result.sessionCloseObservations !== undefined ? { sessionCloseObservations } : {}),
       market: result.market ?? market,
       source: periodSource(source, result, bars),

@@ -1,13 +1,12 @@
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 import requests
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from build_market_extras import CORE_QUOTES, collect, extended_quote, ipo_companies
 
 NOW = datetime(2026, 11, 4, 2, tzinfo=timezone.utc)
@@ -294,6 +293,28 @@ class MarketExtrasTests(unittest.TestCase):
             run(returned + timedelta(days=32))
             self.assertFalse(path.exists())
 
+    def test_validated_membership_renews_unquoted_symbols_and_bad_rows_do_not_hide_the_roster(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); dest = root / 'docs/report'; folder = dest / 'extended-quotes'
+            folder.mkdir(parents=True)
+            path = folder / 'LIVE.json'
+            path.write_text(json.dumps({'version': 1, 'symbol': 'LIVE', 'checkedAt': NOW.isoformat(),
+                                        'lastActiveAttemptAt': (NOW - timedelta(days=25)).isoformat()}))
+            def run(when, items):
+                (dest / 'latest.json').write_text(json.dumps({
+                    'version': 1, 'groups': [{'items': items}], 'generatedAt': when.isoformat()}))
+                (dest / 'trending-stocks.json').write_text(json.dumps({
+                    'version': 1, 'fetchedAt': when.isoformat(), 'symbols': []}))
+                collect(root, lambda _: calendar(), when, limit=1, budget=0)
+                return json.loads((dest / 'extended-quotes-status.json').read_text())
+            run(NOW, [{'symbol': 'LIVE'}])
+            self.assertEqual(json.loads(path.read_text())['lastObservedActiveAt'], NOW.isoformat())
+            self.assertTrue(run(NOW + timedelta(days=6), [])['rosterValidated'])
+            self.assertTrue(path.exists())  # left the roster 6 days ago, not 31
+            status = run(NOW + timedelta(days=7), [{'symbol': ''}, {'symbol': 'LIVE'}])
+            self.assertFalse(status['rosterValidated'])
+            self.assertEqual(status['activeSymbols'], 8)  # 7 core + LIVE despite one malformed row
+
     def test_actual_calendar_shape_includes_new_priced_issuers(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/market-extras/nasdaq-calendar-shape.json').read_text())
         companies = ipo_companies(fixture, NOW.isoformat())
@@ -374,7 +395,7 @@ class MarketExtrasTests(unittest.TestCase):
             before = path.read_bytes()
             for bad in ({}, [], None, {'data': {}}, calendar(filed={}), calendar(priced={'rows': 0}), calendar(upcoming={'rows': 'bad'}), calendar(filed=None), calendar(priced=[]), calendar(upcoming={'upcomingTable': {}}), {'data': {'filed': {'rows': []}, 'priced': {'rows': []}}}):
                 with self.subTest(bad=bad):
-                    self.assertEqual(collect(root, lambda url: bad if '/ipo/' in url else payload(), NOW, limit=1), 1)
+                    self.assertEqual(collect(root, lambda url, bad=bad: bad if '/ipo/' in url else payload(), NOW, limit=1), 1)
                     self.assertEqual(path.read_bytes(), before)
             self.assertEqual(collect(root, lambda url: calendar() if '/ipo/' in url else payload(), NOW, limit=1), 0)
             self.assertEqual(json.loads(path.read_text())['companies'], [])

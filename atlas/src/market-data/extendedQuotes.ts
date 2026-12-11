@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { reportUrl } from "../report/loadReport";
 import type { Quote } from './MarketDataProvider';
+import { marketCalendar, type MarketCalendarStore } from './MarketCalendar';
+import { getMarketProfile, sessionDate } from './MarketProfile';
 export interface ExtendedPrice {
   price: number;
   asOf: number;
@@ -53,22 +55,89 @@ export function loadExtendedSnapshot(symbol: string, retry = false): Promise<Ext
   return value;
 }
 
+/** A regular-session observation later than an extended trade supersedes it (e.g. a trade from a past session). */
+export const EXTENDED_SUPERSEDED_AFTER_SECONDS = 300;
+export function extendedSuperseded(value: ExtendedPrice, quote: Quote | null | undefined, symbol: string): boolean {
+  return quote?.symbol === symbol && Number.isFinite(quote.asOf) && quote.asOf > 0
+    && quote.asOf > value.asOf + EXTENDED_SUPERSEDED_AFTER_SECONDS;
+}
+
+const REFRESH_EVENT = 'atlas:extended-refresh';
+/** Ask mounted extended-quote views for `symbol` to bypass the shared cache once. */
+export function requestExtendedRefresh(symbol: string): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(REFRESH_EVENT, { detail: symbol }));
+}
+export function onExtendedRefresh(symbol: string, listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const handle = (event: Event) => { if ((event as CustomEvent<string>).detail === symbol) listener(); };
+  window.addEventListener(REFRESH_EVENT, handle);
+  return () => window.removeEventListener(REFRESH_EVENT, handle);
+}
+
 export interface SelectedExtendedPrice extends ExtendedPrice {
   mode: 'pre' | 'post';
   changePercent?: number;
 }
-/** Reject invalid/future observations before choosing the freshest source, then freshest session. */
-export function selectExtendedQuote(symbol: string, quote: Quote | null | undefined, snapshot?: ExtendedSnapshot, now = Date.now() / 1000): SelectedExtendedPrice | undefined {
-  const valid = (value: ExtendedPrice | undefined): value is ExtendedPrice => !!value && Number.isFinite(value.price) && value.price > 0 && Number.isFinite(value.asOf) && value.asOf > 0 && value.asOf <= now + 300;
+type SessionCalendar = Pick<MarketCalendarStore, 'session' | 'recentSessions'>;
+const noClosures: ReadonlySet<string> = new Set();
+
+function regularClosePercent(symbol: string, quotes: readonly (Quote | null | undefined)[], mode: 'pre' | 'post',
+  value: ExtendedPrice, calendar: SessionCalendar): number | undefined {
+  const market = getMarketProfile(symbol);
+  if (market.market !== 'US') return;
+
+  const tradeDay = sessionDate(value.asOf, market);
+  const tradeSession = calendar.session(market, value.asOf * 1000);
+  if (!tradeSession) return; // Without the calendar we cannot rule out a holiday/early close.
+  if (mode === 'pre' ? value.asOf >= tradeSession.open : value.asOf < tradeSession.close) return;
+
+  const expectedDay = mode === 'post' ? tradeDay : calendar.recentSessions('US', tradeDay, 2, noClosures).at(-2);
+  if (!expectedDay) return;
+  let finalPrint: Quote['regularSessionPrint'];
+  for (const quote of quotes) {
+    const print = quote?.regularSessionPrint;
+    if (quote?.symbol !== symbol || quote.dataState === 'simulated' || !print
+      || !Number.isFinite(print.price) || print.price <= 0
+      || !Number.isFinite(print.asOf) || print.asOf <= 0 || print.asOf > value.asOf
+      || sessionDate(print.asOf, market) !== expectedDay || (finalPrint && print.asOf <= finalPrint.asOf)) continue;
+    const regularSession = calendar.session(market, print.asOf * 1000);
+    // The market feed gives late closing prints a 15-minute window. A price
+    // before the exchange's close or an evening timestamp cannot be the close.
+    if (!regularSession || print.asOf < regularSession.close || print.asOf > regularSession.close + 15 * 60) continue;
+    finalPrint = print;
+  }
+  return finalPrint ? (value.price / finalPrint.price - 1) * 100 : undefined;
+}
+
+/** Live Yahoo extended trades of one symbol (liveExtendedQuotes.ts), keyed by session. */
+export type LiveExtendedPrices = { symbol: string } & Partial<Record<'pre' | 'post', ExtendedPrice>>;
+const validExtended = (value: ExtendedPrice | undefined, now: number): value is ExtendedPrice =>
+  !!value && Number.isFinite(value.price) && value.price > 0 && Number.isFinite(value.asOf) && value.asOf > 0 && value.asOf <= now + 300;
+/** The newer valid Yahoo observation of a session: the live 1-minute poll or the chart quote's meta. */
+export function inlineExtended(symbol: string, mode: 'pre' | 'post', quote: Quote | null | undefined, live?: LiveExtendedPrices | null, now = Date.now() / 1000): ExtendedPrice | undefined {
+  const candidates = [live?.symbol === symbol ? live[mode] : undefined, quote?.symbol === symbol ? quote.extended?.[mode] : undefined]
+    .filter((value): value is ExtendedPrice => validExtended(value, now));
+  return candidates.sort((a, b) => b.asOf - a.asOf)[0];
+}
+/**
+ * Reject invalid/future observations before choosing the freshest source, then freshest session.
+ * `live` (the open chart's once-a-minute Yahoo poll) competes with the chart quote and the snapshot
+ * by trade time; without it, or when it failed, the snapshot still applies with the same stale rule.
+ * `closeQuotes` are extra quotes that may carry the matched New York regular close for the percent.
+ */
+export function selectExtendedQuote(symbol: string, quote: Quote | null | undefined, snapshot?: ExtendedSnapshot,
+  now = Date.now() / 1000, { calendar = marketCalendar, closeQuotes = [], live }: {
+    calendar?: SessionCalendar; closeQuotes?: readonly (Quote | null | undefined)[]; live?: LiveExtendedPrices | null;
+  } = {}): SelectedExtendedPrice | undefined {
+  const valid = (value: ExtendedPrice | undefined): value is ExtendedPrice => validExtended(value, now);
   const values: SelectedExtendedPrice[] = [];
   for (const mode of ['pre', 'post'] as const) {
-    const inline = quote?.symbol === symbol ? quote.extended?.[mode] : undefined;
+    const inline = inlineExtended(symbol, mode, quote, live, now);
     const slot = snapshot?.symbol === symbol ? snapshot[mode] : undefined;
     const recorded = slot?.status !== 'unavailable' && slot?.price && slot.asOf ? { price: slot.price, asOf: Date.parse(slot.asOf) / 1000, source: snapshot?.source } : undefined;
     const value = valid(inline) && (!valid(recorded) || inline.asOf >= recorded.asOf) ? { ...inline, source: 'Yahoo 延遲行情' } : valid(recorded) ? recorded : undefined;
-    if (!value) continue;
-    // Never compare an old extended trade with a regular price observed later than that trade.
-    const changePercent = quote?.symbol === symbol && quote.price > 0 && quote.asOf > 0 && quote.asOf <= value.asOf ? (value.price / quote.price - 1) * 100 : undefined;
+    if (!value || extendedSuperseded(value, quote, symbol)) continue;
+    const changePercent = regularClosePercent(symbol, [quote, ...closeQuotes], mode, value, calendar);
     values.push({ ...value, mode, ...(Number.isFinite(changePercent) ? { changePercent } : {}) });
   }
   return values.sort((a, b) => b.asOf - a.asOf)[0];

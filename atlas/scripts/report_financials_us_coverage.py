@@ -132,7 +132,8 @@ def gap_rows(ends: list[str], kind: str) -> list[dict[str, Any]]:
             parsed.append(date.fromisoformat(end))
         except (TypeError, ValueError):
             continue
-    for before, after in zip(parsed, parsed[1:]):
+    # A gap is measured only between adjacent valid dates.
+    for before, after in zip(parsed, parsed[1:], strict=False):
         days = (after - before).days
         if days < minimum or days > maximum:
             gaps.append({"from": before.isoformat(), "to": after.isoformat(), "days": days})

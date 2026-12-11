@@ -1,8 +1,9 @@
 {
   "branch": "generated",
   "owners": {
+    "insiderBuysUs": ["docs/report/insider-buys-us.json"],
     "calendar": ["docs/report/market-calendar.json"],
-    "status": ["docs/report/data-status.json", "docs/report/industry-rotation.json", "docs/report/screener-history/*.json", "docs/report/signal-ledger/*.json", "docs/report/signal-ledger-meta/ambush-v2.json", "docs/report/signal-outcomes.json", "docs/report/upcoming-events.json", "docs/report/tw-cash-dividends.json", "docs/report/stock-digest.json", ".cache/stock-digest-state.json"],
+    "status": ["docs/report/data-status.json", "docs/report/data-status-history.jsonl", "docs/report/industry-rotation.json", "docs/report/screener-history/*.json", "docs/report/signal-ledger/*.json", "docs/report/signal-ledger-meta/ambush-v2.json", "docs/report/signal-outcomes.json", "docs/report/upcoming-events.json", "docs/report/tw-cash-dividends.json", "docs/report/stock-digest.json", ".cache/stock-digest-state.json"],
     "screenshots": ["docs/wsj.png", "docs/barrons.png", "docs/wsj.jpg", "docs/barrons.jpg", "docs/news/*.jpg", "docs/news/state.json"],
     "daily": ["docs/index.html", "docs/wsj.png", "docs/barrons.png", "docs/wsj.jpg", "docs/barrons.jpg", "docs/report/latest.json", "docs/report/trending-stocks.json", "docs/report/news-digest.json", "docs/report/universe.json", "docs/report/series/**", "docs/report/themes.json", "docs/report/rates.json", "docs/report/rates-history.json", "docs/report/jp-rates.json", "docs/report/yield-band-params.json"],
     "atlas": ["docs/atlas/**", "docs/index.html"],
@@ -43,5 +44,24 @@
     "fundamentals": ["docs/report/financials/**", "docs/report/fundamentals/tw-financials-finmind.json"],
     "atlas": ["docs/.nojekyll"],
     "rates": ["tests/fixtures/rates/sample-rates.json", "tests/fixtures/rates/sample-rates-history.json", "atlas/tests/fixtures/rates/backend-sample-rates.json", "atlas/tests/fixtures/rates/backend-sample-rates-history.json"]
+  },
+  "shared_paths": {
+    "owners": {
+      "docs/barrons.jpg": {"writers": ["daily", "screenshots"], "conflict": "reject"},
+      "docs/barrons.png": {"writers": ["daily", "screenshots"], "conflict": "reject"},
+      "docs/index.html": {"writers": ["atlas", "daily"], "conflict": "reject"},
+      "docs/report/growth.json": {"writers": ["financials", "fundamentals"], "conflict": "reject"},
+      "docs/report/jp-rates.json": {"writers": ["daily", "rates"], "conflict": "reject"},
+      "docs/report/rates-history.json": {"writers": ["daily", "rates"], "conflict": "reject"},
+      "docs/report/rates.json": {"writers": ["daily", "rates"], "conflict": "reject"},
+      "docs/report/universe.json": {"writers": ["daily", "universe"], "conflict": "merge-per-market"},
+      "docs/report/yield-band-params.json": {"writers": ["daily", "rates"], "conflict": "reject"},
+      "docs/wsj.jpg": {"writers": ["daily", "screenshots"], "conflict": "reject"},
+      "docs/wsj.png": {"writers": ["daily", "screenshots"], "conflict": "reject"}
+    },
+    "records": {
+      "docs/report/kline-corrections.json": {"writers": ["daily", "research", "universe"], "conflict": "merge-journal"},
+      "docs/report/financials/**": {"writers": ["financials", "fundamentals"], "conflict": "reject"}
+    }
   }
 }

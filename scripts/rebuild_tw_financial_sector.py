@@ -169,7 +169,8 @@ def rebuild(report, cache, apply=False):
     for row in after_growth['rows']:
         previous = old_growth.get(row[0])
         if previous is not None:
-            for field, old, new in zip(after_growth['fields'], previous, row):
+            # Old and new packed growth rows can come from different schemas.
+            for field, old, new in zip(after_growth['fields'], previous, row, strict=False):
                 if old != new:
                     growth_changes.append(dict(symbol=row[0], period='growth-snapshot', field=field, old=old, new=new))
     receipt = dict(version=1, generatedAt=now.isoformat(), applied=apply, symbols=len(members),

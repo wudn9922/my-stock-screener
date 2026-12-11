@@ -161,7 +161,7 @@ class StoreGateTest(unittest.TestCase):
                 store.user_id = OWNER
                 selections = []
 
-                def request(method, table, params):
+                def request(method, table, params, *, fields=fields, missing=missing, selections=selections):
                     self.assertEqual((method, table, params["line_user_id"]), ("GET", "atlas_alert_settings", f"eq.{OWNER}"))
                     selections.append(params["select"])
                     if missing and "settings_v2" in params["select"]:

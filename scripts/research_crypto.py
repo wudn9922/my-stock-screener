@@ -52,7 +52,7 @@ def parse_klines(payload, now=None):
             values = [float(raw[i]) for i in (1, 2, 3, 4, 5)]
             if any(not math.isfinite(v) for v in values) or values[-1] < 0:
                 raise SourceError("Invalid BTC/USDT source prices or base volume")
-            if kline.violation(dict(zip(FIELDS[1:], values))):
+            if kline.violation(dict(zip(FIELDS[1:], values, strict=False))):
                 raise SourceError("Invalid BTC/USDT source OHLC bounds")
             if values[-1].is_integer():
                 values[-1] = int(values[-1])
@@ -63,16 +63,22 @@ def parse_klines(payload, now=None):
     return rows
 
 
-def build_btc_usdt(out, data_dir, http, old=None, now=None):
+def build_btc_usdt(out, data_dir, http, old=None, now=None, *, append_only=False):
     """Build just this genuine pair; source failure retains its existing record."""
     out, data_dir = Path(out), Path(data_dir)
     clock = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     path = data_dir / (SYMBOL + ".csv")
     try:
-        parse_spot_pair(http.json(API + "/exchangeInfo?symbol=BTCUSDT"))
         retained = read_csv(path)
+        if append_only and not retained:
+            raise SourceError("No durable BTC/USDT record; bootstrap through the normal world collector")
+        parse_spot_pair(http.json(API + "/exchangeInfo?symbol=BTCUSDT"))
         start = (datetime.fromisoformat(retained[-1][0]).replace(tzinfo=timezone.utc) - timedelta(days=30)
                  if retained else clock.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=5 * 366))
+        if append_only:
+            # Recheck the latest durable day after an interrupted two-branch publish,
+            # then fetch only the new tail. Do not revise already-retained prices.
+            start = datetime.fromisoformat(retained[-1][0]).replace(tzinfo=timezone.utc)
         start_ms = int(start.timestamp() * 1000)
         fresh = []
         # Five years fit in two 1,000-day pages; cap catch-up requests as well.
@@ -92,12 +98,27 @@ def build_btc_usdt(out, data_dir, http, old=None, now=None):
         if not fresh:
             raise SourceError("No completed UTC BTC/USDT daily candles")
         merged = {r[0]: r for r in retained}
-        merged.update({r[0]: r for r in fresh})
+        if append_only:
+            previous = retained[-1][0]
+            for row in fresh:
+                if row[0] <= previous:
+                    continue
+                if row[0] != (datetime.fromisoformat(previous) + timedelta(days=1)).date().isoformat():
+                    raise SourceError("BTC/USDT source returned a gap in completed UTC sessions")
+                merged[row[0]] = row
+                previous = row[0]
+            yesterday = (clock.date() - timedelta(days=1)).isoformat()
+            if previous != yesterday or yesterday not in {r[0] for r in fresh}:
+                raise SourceError("BTC/USDT source did not supply the latest completed UTC day")
+        else:
+            merged.update({r[0]: r for r in fresh})
         save_csv(path, [merged[d] for d in sorted(merged)], now=clock, zone="UTC", source_url=API + "/klines?symbol=BTCUSDT&interval=1d")
         blocked = kline.quarantined_dates(SYMBOL)
         usable = [r for r in read_csv(path) if r[0] not in blocked
-                  and not kline.violation(dict(zip(FIELDS[1:], r[1:])))
+                  and not kline.violation(dict(zip(FIELDS[1:], r[1:], strict=False)))
                   and kline.session_complete(r[0], SYMBOL, now=clock, zone="UTC")]
+        if append_only and (not usable or usable[-1][0] != yesterday):
+            raise SourceError("Latest completed BTC/USDT candle is quarantined")
         if not usable:
             raise SourceError("No usable completed BTC/USDT spot candles")
         relative = "candles/btcusdt.json"

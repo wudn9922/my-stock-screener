@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getDailyBarResult } from "../app/dataSources";
 import type { BarResult } from "../market-data/MarketDataProvider";
 import { getMarketProfile } from "../market-data/MarketProfile";
+import { researchBenchmarks, researchComparison, researchPeriods, type ResearchComparison } from '../app/stockResearchRoute';
 import { customComparisonSymbol, hasComparableMarkets, hasPublishedComparisonListing, relativeStrength, stockRs, supportsCustomComparison } from "../pages/relativeStrength";
 import { loadUniverse, type UniverseLoadResult } from '../report/universe';
 import { TimeChart } from "./rates/TimeChart";
@@ -11,15 +12,29 @@ import "./analysisComparisons.css";
 
 const percent = (value: number) => `${value.toFixed(1)}%`;
 const CUSTOM = 'custom-stock';
-export function RelativeStrengthPanel({ symbol }: { symbol: string }) {
+export function RelativeStrengthPanel({ symbol, options, onChange }: {
+  symbol: string; options?: ResearchComparison; onChange?: (choice: ResearchComparison) => void;
+}) {
   const tw = getMarketProfile(symbol).market === "TW";
-  const [selected, setSelected] = useState(tw ? "^TWII" : "SPY");
+  const [local, setLocal] = useState<ResearchComparison>({});
+  const choices = researchBenchmarks(symbol);
+  // Keep the mounted, hidden panel's choices when switching tabs.
+  const lastOptions = useRef<ResearchComparison | undefined>(undefined);
+  useEffect(() => {
+    if (options !== undefined) lastOptions.current = { benchmark: options.benchmark, sessions: options.sessions };
+  }, [options]);
+  const selectedOptions = options ?? lastOptions.current ?? local;
+  // Only the fixed benchmarks and period are shareable; a custom ticker stays local and is never read from the URL.
+  const { benchmark: fixedBenchmark = choices[0][0], sessions = 63 } = researchComparison(symbol, selectedOptions.benchmark, selectedOptions.sessions);
+  const select = (choice: ResearchComparison) => {
+    setLocal(choice);
+    onChange?.(choice);
+  };
+  const [custom, setCustom] = useState(false);
   const [draftSymbol, setDraftSymbol] = useState("");
   const [customSymbol, setCustomSymbol] = useState("");
   const [inputError, setInputError] = useState("");
-  const custom = selected === CUSTOM;
-  const benchmark = custom ? customSymbol : selected;
-  const [sessions, setSessions] = useState(63);
+  const benchmark = custom ? customSymbol : fixedBenchmark;
   const [loadState, setLoadState] = useState<{
     key: string;
     result: { stock: BarResult; benchmark: BarResult } | null;
@@ -104,20 +119,14 @@ export function RelativeStrengthPanel({ symbol }: { symbol: string }) {
           比較基準
           <select
             aria-label="比較基準"
-            value={selected}
-            onChange={(event) => setSelected(event.target.value)}
+            value={custom ? CUSTOM : fixedBenchmark}
+            onChange={(event) => {
+              if (event.target.value === CUSTOM) return setCustom(true);
+              setCustom(false);
+              select({ benchmark: event.target.value, sessions });
+            }}
           >
-            {(tw
-              ? [
-                  ["^TWII", "加權指數"],
-                  ["^TWOII", "櫃買指數"],
-                ]
-              : [
-                  ["SPY", "標普 500（SPY）"],
-                  ["^IXIC", "NASDAQ"],
-                  ["^GSPC", "標普 500 指數"],
-                ]
-            ).map(([value, label]) => (
+            {choices.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
@@ -130,14 +139,9 @@ export function RelativeStrengthPanel({ symbol }: { symbol: string }) {
           <select
             aria-label="相對強弱期間"
             value={sessions}
-            onChange={(event) => setSessions(Number(event.target.value))}
+            onChange={(event) => select({ benchmark: fixedBenchmark, sessions: Number(event.target.value) })}
           >
-            {[
-              [21, "1 個月"],
-              [63, "3 個月"],
-              [126, "6 個月"],
-              [252, "1 年"],
-            ].map(([value, label]) => (
+            {researchPeriods.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>

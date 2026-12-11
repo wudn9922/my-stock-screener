@@ -1,0 +1,7 @@
+# Research refresh/recollection: HTTP, spreadsheets and HTML/XML inputs.
+-c requirements.research-constraints.txt
+pandas
+requests
+openpyxl
+xlrd
+lxml

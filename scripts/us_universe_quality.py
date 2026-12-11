@@ -27,7 +27,8 @@ def previous_candidates(document, fields):
     for row in us.get("rows") or ():
         if not isinstance(row, list):
             continue
-        value = dict(zip(fields, row))
+        # Legacy snapshots can be missing optional trailing fields.
+        value = dict(zip(fields, row, strict=False))
         symbol = value.get("symbol")
         if isinstance(symbol, str) and (value.get(FLAG) or anomaly_fields(value)):
             candidates.add(symbol)

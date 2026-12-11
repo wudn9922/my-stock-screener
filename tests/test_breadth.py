@@ -5,7 +5,6 @@ import io
 import json
 import math
 import os
-import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -13,7 +12,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_breadth as bb  # noqa: E402
 
@@ -48,7 +47,7 @@ def write_csv(directory, name, closes, last="2026-10-09", volumes=None):
     path = os.path.join(directory, name)
     with open(path, "w", encoding="utf-8") as file:
         file.write("Date,Open,High,Low,Close,Volume\n")
-        for day, close, volume in zip(dates, closes, volumes):
+        for day, close, volume in zip(dates, closes, volumes, strict=False):
             file.write(f"{day.isoformat()},{close},{close},{close},{close},{volume}\n")
     return path
 
@@ -261,7 +260,7 @@ class HistoryTest(unittest.TestCase):
             above, total = history[f"ma{period}Above"], history[f"ma{period}Total"]
             self.assertEqual(len(above), len(history["dates"]))
             self.assertEqual(len(total), len(history["dates"]))
-            self.assertEqual(history[f"ma{period}Pct"], [round(a / t * 100, 1) if t else None for a, t in zip(above, total)])
+            self.assertEqual(history[f"ma{period}Pct"], [round(a / t * 100, 1) if t else None for a, t in zip(above, total, strict=False)])
             self.assertEqual(above[-1], market["segments"]["all"][f"ma{period}"]["above"])
             self.assertEqual(total[-1], market["segments"]["all"][f"ma{period}"]["total"])
         self.assertEqual(history["ma20Total"][-1], 2)

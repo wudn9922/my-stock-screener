@@ -1,3 +1,4 @@
+import { loadInsiderBuys } from '../report/insiderBuys';
 import { loadMonthlyRevenue } from '../report/monthlyRevenue';
 import { DataFacts, DisplaySettings } from '../ui/DisplaySettings';
 import { rememberConsoleListScroll } from '../app/consoleListScroll';
@@ -62,7 +63,7 @@ type CloudList = CloudWatchlist;
 export default function ConsolePage({ report, navigate, openChart, list: requested, section = 'settings', view }: PageProps & {
   list?: string;
   section?: 'lists' | 'settings';
-  /** Phone/tablet 我的 sub-view (`?page=console&view=…`); the desktop page keeps its tabs. */
+  /** Validated 我的 sub-view, shared by compact links and desktop tabs. */
   view?: ConsoleView;
 }) {
   const compact = useCompactLayout();
@@ -73,15 +74,13 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const sync = watchlistCloudSync(store);
   const { document, error: storageError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const selected = document.lists.find((entry) => entry.id === requested) ?? document.lists[0];
-  const [settingsTab, setTab] = useState<'parameters' | 'manage' | 'admin' | 'display' | 'status'>(view === 'lists' ? 'manage' : 'parameters');
   const [listsView, setListsView] = useState<'lists' | 'holdings'>('lists');
-  // A 「管理清單」 link from the chart opens the desktop 清單 tab even when this page was kept mounted.
-  const [shownView, setShownView] = useState(view);
-  if (shownView !== view) {
-    setShownView(view);
-    if (view === 'lists') setTab('manage');
-  }
-  const tab = section === 'lists' ? listsView : settingsTab === 'admin' && !access.isAdmin ? 'parameters' : settingsTab;
+  // Desktop and compact layouts share the existing sub-view URLs. Do not shadow
+  // browser history in component state: a reload, shared link and Back must agree.
+  const settingsTab = view === 'lists' ? 'manage'
+    : view === 'app' || view === 'notifications' ? 'display'
+    : view === 'status' || (view === 'admin' && access.isAdmin) ? view : 'parameters';
+  const tab = section === 'lists' ? listsView : settingsTab;
   const [visit, setVisit] = useState<(WatchlistVisit & { reasons?: WatchlistChangeReasons }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -205,7 +204,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       const peRiver = parseFilters(selected.filters).per ? await loadPeRiverFile(selected.market) : undefined;
       const filters = parseFilters(selected.filters);
       const monthlyRevenue = selected.market === 'TW' && (filters.mrev || filters.mrev3 != null) ? await loadMonthlyRevenue() : undefined;
-      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue);
+      const insiderBuys = selected.market === 'US' && filters.insiderCluster ? await loadInsiderBuys() : undefined;
+      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys);
       if (!active) return;
       const latest = store.getSnapshot().document.lists.find((entry) => entry.id === selected.id);
       if (!latest || latest.filters !== selected.filters || latest.group !== selected.group) return;
@@ -224,7 +224,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         members,
         dataDate.slice(0, 10),
       );
-      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe, monthlyRevenue });
+      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe, monthlyRevenue, insiderBuys });
       store.save(result.list);
       setVisit({ ...result, reasons });
       try {
@@ -546,22 +546,22 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           type="button"
           aria-pressed={tab === 'parameters'}
           className={tab === 'parameters' ? 'active' : ''}
-          onClick={() => setTab('parameters')}
+          onClick={() => navigate({ page: 'console', view: 'parameters' })}
         >
           均線參數
         </button>
-        <button type="button" aria-pressed={tab === 'manage'} className={tab === 'manage' ? 'active' : ''} onClick={() => setTab('manage')}>
+        <button type="button" aria-pressed={tab === 'manage'} className={tab === 'manage' ? 'active' : ''} onClick={() => navigate({ page: 'console', view: 'lists' })}>
           清單
         </button>
         {access.isAdmin && (
-          <button type="button" aria-pressed={tab === 'admin'} className={tab === 'admin' ? 'active' : ''} onClick={() => setTab('admin')}>
+          <button type="button" aria-pressed={tab === 'admin'} className={tab === 'admin' ? 'active' : ''} onClick={() => navigate({ page: 'console', view: 'admin' })}>
             管理員
           </button>
         )}
-        <button type="button" aria-pressed={tab === 'display'} className={tab === 'display' ? 'active' : ''} onClick={() => setTab('display')}>
+        <button type="button" aria-pressed={tab === 'display'} className={tab === 'display' ? 'active' : ''} onClick={() => navigate({ page: 'console', view: 'app' })}>
           顯示與App
         </button>
-        <button type="button" aria-pressed={tab === 'status'} className={tab === 'status' ? 'active' : ''} onClick={() => setTab('status')}>
+        <button type="button" aria-pressed={tab === 'status'} className={tab === 'status' ? 'active' : ''} onClick={() => navigate({ page: 'console', view: 'status' })}>
           資料狀態
         </button>
       </div>}

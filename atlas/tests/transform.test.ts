@@ -59,7 +59,7 @@ it('null conversion cannot create an invalid anchor or drawing', () => {
   expect(t.toAnchor({ x: 10, y: 10 })).toBeNull();
 });
 
-import { restoreViewRange } from '../src/chart/ChartPreferences';
+import { captureViewRange, latestViewRange, restoreViewRange } from '../src/chart/ChartPreferences';
 it('restores tail-relative view when switching providers with shorter history', () => {
   expect(restoreViewRange({ from: 2350, to: 2539, barCount: 2500 }, 1254)).toEqual({
     from: 1104,
@@ -70,4 +70,35 @@ it('restores tail-relative view when switching providers with shorter history', 
     from: 2300,
     to: 2400,
   });
+});
+
+it('keeps the same historical candles on append, prepend, and a rolling fixed-size provider window', () => {
+  const bars = Array.from({ length: 1000 }, (_, time) => ({ time }));
+  const range = captureViewRange({ from: 320.25, to: 400.75 }, bars);
+  for (const [next, shift] of [
+    [[...bars, { time: 1000 }], 0],
+    [[{ time: -2 }, { time: -1 }, ...bars], 2],
+    [[{ time: -1 }, ...bars, { time: 1000 }], 1],
+    [[...bars.slice(30), ...Array.from({ length: 30 }, (_, n) => ({ time: 1000 + n }))], -30],
+  ] as const) {
+    expect(restoreViewRange(range, next.length, next)).toEqual({ from: 320.25 + shift, to: 400.75 + shift });
+  }
+  expect(restoreViewRange(captureViewRange({ from: 920, to: 1010 }, bars), 1001, [...bars, { time: 1000 }]))
+    .toEqual({ from: 921, to: 1011 });
+});
+it('returns to the last real candle without resetting a narrow or wide zoom', () => {
+  for (const span of [7, 80.5, 360]) {
+    const view = latestViewRange({ from: 10, to: 10 + span }, 1000);
+    expect(view.to - view.from).toBeCloseTo(span);
+    expect(view.from).toBeLessThan(999);
+    expect(view.to).toBeGreaterThanOrEqual(999);
+  }
+});
+
+it('when the anchored session is entirely missing, shows real bars at the nearest edge, not an empty historical view', () => {
+  const bars = Array.from({ length: 120 }, (_, time) => ({ time }));
+  const view = captureViewRange({ from: 10, to: 42 }, bars);
+  expect(restoreViewRange(view, 60, bars.slice(60))).toEqual({ from: 0, to: 32 });
+  expect(restoreViewRange(view, 60, bars.slice(60).map(({ time }) => ({ time: time - 200 }))))
+    .toEqual(latestViewRange(view, 60));
 });

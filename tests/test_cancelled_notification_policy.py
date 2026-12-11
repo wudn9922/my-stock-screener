@@ -4,17 +4,15 @@ import copy
 import io
 import json
 from pathlib import Path
-import sys
 import unittest
 from urllib.error import URLError
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / '.github/actions/notify-failure'))
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import notify
 from run_policy import decide
-sys.path.insert(0, str(ROOT / 'scripts'))
 from replay_cancelled_notifications import replay
 
 RUN = dict(id=12345, workflow_id=1, head_branch='main', event='workflow_run',

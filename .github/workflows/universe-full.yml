@@ -167,7 +167,15 @@ jobs:
         timeout-minutes: 15
         run: python -u scripts/scan_tw_archive_splits.py --archive-dir .cache/kline-archive --write
 
+      # Diagnostic-only failures join the explicit partial-failure notification below.
+      - name: Capture blocked-state audit before collection
+        id: blocked_snapshot_before
+        if: steps.archive_checkout.outcome == 'success' && steps.archive_bootstrap.outcome == 'success'
+        continue-on-error: true
+        run: python -m scripts.archive_block_snapshot .cache/universe-full/state.json "$RUNNER_TEMP/blocked-state-audit/before.json"
+
       - name: Build full-market universe
+        id: universe_collect
         if: steps.archive_checkout.outcome == 'success' && steps.archive_bootstrap.outcome == 'success'
         env:
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
@@ -199,6 +207,12 @@ jobs:
         if: always() && !cancelled() && steps.archive_bootstrap.outcome == 'success'
         continue-on-error: true
         run: python -u scripts/refresh_archive_instruments.py --archive-dir .cache/kline-archive --refresh-public-reports --budget 300
+
+      - name: Capture blocked-state audit after collection before cache save
+        id: blocked_snapshot_after
+        if: always() && !cancelled() && (steps.universe_collect.outcome == 'success' || steps.universe_collect.outcome == 'failure')
+        continue-on-error: true
+        run: python -m scripts.archive_block_snapshot .cache/universe-full/state.json "$RUNNER_TEMP/blocked-state-audit/after.json"
 
       - name: Save daily-bar cache
         id: cache_save
@@ -322,13 +336,26 @@ jobs:
           done
           exit 1
 
+      - name: Upload sanitized blocked-state audit only
+        id: blocked_snapshot_upload
+        if: always() && !cancelled() && (steps.universe_collect.outcome == 'success' || steps.universe_collect.outcome == 'failure')
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: universe-blocked-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/blocked-state-audit/before.json
+            ${{ runner.temp }}/blocked-state-audit/after.json
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Collect partial failure outcomes without changing this job result
         id: collect_notification_outcomes
         if: always() && !cancelled()
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "notice_soft_05": "Build breadth trading signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning"}'
+          NOTIFY_STEP_NAMES: '{"blocked_snapshot_before": "Capture initial blocked-state audit", "blocked_snapshot_after": "Capture final blocked-state audit", "blocked_snapshot_upload": "Upload blocked-state audit", "archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "notice_soft_05": "Build breadth trading signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning"}'
         run: |
           python - <<'PY'
           import json, os

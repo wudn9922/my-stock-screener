@@ -5,7 +5,6 @@ import io
 import json
 import os
 import re
-import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -14,8 +13,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "q4_8k")
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import backfill_q4_eps_8k as bq  # noqa: E402
 
@@ -713,7 +711,7 @@ class CompactOutputTests(unittest.TestCase):
         self.assertEqual(document["rowCount"], 4)
         self.assertEqual(sum(document["classCounts"].values()), document["rowCount"])
         self.assertEqual(set(document["classes"]), set(bq.S1_CLASS_NAMES))
-        for cls, entry in document["classes"].items():
+        for _cls, entry in document["classes"].items():
             self.assertEqual(set(entry), {"name", "count", "examples", "disposition"})
         self.assertEqual(document["classes"]["L9"]["disposition"], "needs Opus")
         self.assertEqual(document["classes"]["L8"]["disposition"], "out of scope")
