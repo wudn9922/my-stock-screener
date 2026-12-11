@@ -11,6 +11,7 @@ Discord 提醒成功後，另外請 Supabase user-settings 函式（push.notify�
 import math
 import os
 import re
+import uuid
 from urllib.parse import urlparse
 
 import requests
@@ -58,6 +59,7 @@ def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume
     if volume_ratio is not None and volume_ratio > 0:
         parts.append(f"量比 {volume_ratio:.2f}")
     return {
+        "eventId": str(uuid.uuid4()),
         "title": _title("🚨" if up else "⚠️", ticker, display_name, f"{'向上突破' if up else '向下跌破'} MA{period}"),
         "body": "｜".join(parts) or "點開查看 Atlas 圖表",
         "url": push_chart_url(ticker),
@@ -80,6 +82,7 @@ def drawing_message(*, ticker, symbol, display_name, label, level, price, direct
         body.append(text)
     body.append(f"週期 {timeframe}")
     return {
+        "eventId": str(uuid.uuid4()),
         "title": _title("🚨" if up else "⚠️", ticker, display_name, action),
         "body": "｜".join(body),
         "url": push_chart_url(symbol or ticker, timeframe),

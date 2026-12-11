@@ -157,6 +157,7 @@ export async function sendDigestWeb(push: PushDeps, owner: string, message: Push
   const transport: PushDeps = { ...push, fetch: async (input, init) => { await beforePost?.(); started = true; return push.fetch(input, init); } };
   try {
     const sent = await sendToUser(transport, owner, message);
+    if (!sent.devices && 'inboxStored' in sent && sent.inboxStored) return 'accepted';
     if (sent.sent) return sent.failed ? 'partial' : 'accepted';
     return sent.failed ? (started ? 'unknown' : 'retryable') : 'no-target';
   } catch { return started ? 'unknown' : 'retryable'; }

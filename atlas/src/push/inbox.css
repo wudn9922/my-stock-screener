@@ -1,0 +1,15 @@
+.atlas-inbox-toast {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: 12px;
+  z-index: 9999;
+  display: flex;
+  gap: 12px;
+  max-width: calc(100vw - 24px);
+  padding: 12px;
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+  box-shadow: 0 2px 12px #0005;
+}
+.atlas-inbox-toast small { display: block; }

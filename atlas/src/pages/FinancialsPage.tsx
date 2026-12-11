@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PageProps } from './pageProps';
 import type { FinancialStatement, FinancialsDisplayMode } from '../app/routes';
 import { PageState, Skeleton } from '../ui/PageState';
-import { emptySeries, financialsKey, loadFinancials, type FinancialsLoadResult, type PeriodKind } from '../fundamentals/FinancialHistory';
+import { financialsKey, loadFinancials, type FinancialsLoadResult, type PeriodKind } from '../fundamentals/FinancialHistory';
 import { METRIC_GROUPS, type MetricGroupId, type MetricId } from '../fundamentals/financialMetrics';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 import { twListingForAdr } from '../fundamentals/adrListings';
@@ -38,7 +38,7 @@ import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
 import { CHART_PERIODS, adrEpsNote, buildView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
 import '../ui/financials.css';
-import { dataHealth } from '../report/dataHealth';
+import { dataHealth, financialHistoryEntry } from '../report/dataHealth';
 
 export interface FinancialsPageProps extends PageProps {
   /** Normalized upper-case symbol from `?symbol=`; absent when the URL names none. */
@@ -177,7 +177,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   useEffect(() => {
     if (!symbol || !result) return;
     dataHealth.record(result.status === 'ok'
-      ? { id: 'financials', label: `${symbol} 財報`, status: 'ok', date: result.data.generatedAt, source: result.data.source, detail: `${result.data.quarterly.end.length} 季、${result.data.annual.end.length} 年；品質 ${result.data.quality.level ?? '未評定'}；缺值仍以「—」呈現` }
+      ? financialHistoryEntry(result.data)
       : { id: 'financials', label: `${symbol} 財報`, status: result.status, detail: result.message });
   }, [symbol, result]);
   // Preserve each source's quarterly periods; missing quarters are never filled from annual EPS.
@@ -323,7 +323,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           <ConservativePeCard history={displayHistory} />
           <KeyMetrics history={displayHistory} view={view} />
           <SummaryChips history={displayHistory} annual={annualView} current={view} />
-          <PeRiverCard history={history.market === 'US' ? { ...displayHistory, quarterly: emptySeries() } : displayHistory} />
+          <PeRiverCard history={displayHistory} annualOnly={history.market === 'US'} />
           {mode === 'table' ? null : folded.map(metricCard)}
         </div>
         <FinancialNote className="fin-notes" label="資料來源與備註">
