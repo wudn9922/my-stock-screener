@@ -1,5 +1,5 @@
 import { CalendarDays } from 'lucide-react';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { DateJumpResult } from '../chart/ChartDateJump';
 import { ConsoleDialog } from './ConsoleDialog';
 import './chartDateJump.css';
@@ -15,17 +15,41 @@ function outcome(result: DateJumpResult | null, requested: string): string {
   }
 }
 
-export function ChartDateJump({ enabled, onJump }: { enabled: boolean; onJump: (date: string) => DateJumpResult }) {
+export function ChartDateJump({ enabled, onJump, onLocated }: {
+  enabled: boolean; onJump: (date: string) => DateJumpResult; onLocated: (message: string) => void;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState('');
   const [result, setResult] = useState<DateJumpResult | null>(null);
+  useLayoutEffect(() => {
+    if (!open && restoreFocus.current) {
+      trigger.current?.focus({ preventScroll: true });
+      restoreFocus.current = false;
+    }
+  }, [open]);
+  function close() {
+    restoreFocus.current = true;
+    setOpen(false);
+    setResult(null);
+  }
   return <>
-    <button type="button" className="icon-button chart-date-jump-trigger" aria-label="跳到日期"
+    <button ref={trigger} type="button" className="icon-button chart-date-jump-trigger" aria-label="跳到日期"
       aria-haspopup="dialog" aria-expanded={open} title="跳到日期" disabled={!enabled} onClick={() => setOpen(true)}>
       <CalendarDays aria-hidden="true" size={17} />
     </button>
-    {open && <ConsoleDialog title="跳到日期" onClose={() => setOpen(false)}>
-      <form className="chart-date-jump-form" noValidate onSubmit={event => { event.preventDefault(); setResult(onJump(date)); }}>
+    {open && <ConsoleDialog title="跳到日期" onClose={close}>
+      <form className="chart-date-jump-form" noValidate onSubmit={event => {
+        event.preventDefault();
+        const target = onJump(date);
+        if (target.status !== 'ok') {
+          setResult(target);
+          return;
+        }
+        close();
+        onLocated(outcome(target, date));
+      }}>
         <p>只定位目前週期已載入的 K 線。範圍內沒有該日期的 K 線時，定位至前一個可用日期。</p>
         <label>圖表日期
           <input type="date" value={date} onChange={event => { setDate(event.currentTarget.value); setResult(null); }} />
@@ -33,7 +57,7 @@ export function ChartDateJump({ enabled, onJump }: { enabled: boolean; onJump: (
         <p role="status">{outcome(result, date)}</p>
         <div className="chart-date-jump-actions">
           <button type="submit" className="ghost-button">前往日期</button>
-          <button type="button" className="ghost-button" onClick={() => setOpen(false)}>回圖表</button>
+          <button type="button" className="ghost-button" onClick={close}>回圖表</button>
         </div>
       </form>
     </ConsoleDialog>}

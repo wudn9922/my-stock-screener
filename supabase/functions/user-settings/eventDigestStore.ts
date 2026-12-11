@@ -77,6 +77,8 @@ export function eventDigestStore(db: SupabaseClient, push: PushDeps, adminId: st
     },
     async canSend(owner, channel) {
       if (channel === 'line') return !!lineToken && !!(await resolveLineRecipient(db, owner));
+      const preference = await db.rpc('atlas_notification_inbox', { operation: 'status', account: owner, payload: {} });
+      if (!preference.error && preference.data?.enabled === true) return true;
       if (!push.env('WEB_PUSH_VAPID_PUBLIC_KEY') || !push.env('WEB_PUSH_VAPID_PRIVATE_KEY') || !push.env('WEB_PUSH_SUBJECT')) return false;
       const result = await db.rpc('atlas_web_push', { operation: 'list', account: owner, payload: {} });
       const devices = requireData(result);
@@ -125,7 +127,7 @@ export function eventDigestStore(db: SupabaseClient, push: PushDeps, adminId: st
         if (!marker) throw fail();
       })();
       if (channel === 'line') return lineToken ? sendLinePushResult(db, owner, message, lineToken, push.fetch, id, beforePost) : 'no-target';
-      return sendDigestWeb(push, owner, message, beforePost);
+      return sendDigestWeb(push, owner, { ...message, eventId: id }, beforePost);
     },
   };
 }

@@ -111,10 +111,15 @@ test('stock chart jumps within loaded K lines, explains weekends and bounds, and
   const go = dialog.getByRole('button', { name: '前往日期' });
   await date.fill('2026-10-01');
   await go.click();
-  await expect(dialog.getByRole('status')).toContainText('已定位至 2026-10-01');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(page.locator('.notice')).toContainText('已定位至 2026-10-01');
+  await trigger.click();
   await date.fill('2026-10-03');
   await go.click();
-  await expect(dialog.getByRole('status')).toHaveText('2026-10-03 沒有已載入的 K 線，已定位至前一個可用日期 2026-10-02');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.notice')).toContainText('2026-10-03 沒有已載入的 K 線，已定位至前一個可用日期 2026-10-02');
+  await trigger.click();
   await date.fill('2099-01-01');
   await go.click();
   await expect(dialog.getByRole('status')).toContainText('日期超出已載入的 K 線範圍');
