@@ -248,6 +248,8 @@ class GeneratedStorageTests(unittest.TestCase):
         self.write("data/AAPL.csv", b"unrelated local edit must not be published")
         self.write("docs/report/financials/AAPL.json", b"unrelated financial edit")
         self.write("docs/report/data-status.json", b'{"version":1,"sources":[]}')
+        status_log = "docs/report/data-status-history.jsonl"
+        self.write(status_log, b'{"observedAt":"2026-10-28T00:00:00Z"}\n')
         self.write("docs/report/industry-rotation.json", b'{"version":1,"markets":{}}')
         history = "docs/report/screener-history/TW-2026-10-28.json"
         self.write(history, b'{"version":1,"dataDate":"2026-10-28"}')
@@ -257,14 +259,18 @@ class GeneratedStorageTests(unittest.TestCase):
         self.assertEqual(self.remote("main"), self.base)
         self.assertEqual(self.body(generated, "docs/report/latest.json"), b'{"reportDate":"2026-10-28"}')
         self.assertEqual(self.body(generated, history), b'{"version":1,"dataDate":"2026-10-28"}')
+        self.assertEqual(self.body(generated, status_log), b'{"observedAt":"2026-10-28T00:00:00Z"}\n')
         self.assertNotIn("data/AAPL.csv", self.store.entries(generated))
         self.assertEqual(self.body(self.base, "data/AAPL.csv"), self.files["data/AAPL.csv"])
         self.assertEqual(self.body(self.base, "docs/report/financials/AAPL.json"), self.files["docs/report/financials/AAPL.json"])
         # Snapshots are derived outputs: pruning an old date publishes a deletion.
         self.store.restore()
+        self.assertTrue(Path(status_log).is_file())
+        self.write(status_log, b'{"observedAt":"2026-11-27T00:00:00Z"}\n')
         Path(history).unlink()
         self.store.publish("status")
         self.assertNotIn(history, self.store.entries(self.remote("generated")))
+        self.assertEqual(self.body(self.remote("generated"), status_log), b'{"observedAt":"2026-11-27T00:00:00Z"}\n')
 
     def test_status_rollout_marker_and_v2_shard_are_restored_and_append_only(self):
         marker = "docs/report/signal-ledger-meta/ambush-v2.json"

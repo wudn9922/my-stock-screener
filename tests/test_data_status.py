@@ -1,6 +1,7 @@
 import sys
 import json
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ import io
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json, WORKFLOWS
 from market_holds import archive_blocks
+from data_status_history import FILENAME, update as update_history
 
 
 def now(text):
@@ -17,6 +19,104 @@ def now(text):
 
 
 class DataStatusTests(unittest.TestCase):
+    def test_history_retains_thirty_taipei_calendar_days_across_midnight(self):
+        source = {"kind": "source", "id": "rates", "status": "ok",
+                  "reasonCode": "within-window", "lastSuccessAt": "2026-10-31"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / FILENAME
+            older = now("2026-10-31T15:59:59Z")  # Oct 31, Taipei.
+            boundary = older + timedelta(seconds=1)  # Nov 1, Taipei.
+            update_history(path, older, [source])
+            update_history(path, boundary, [source])
+            update_history(path, now("2026-11-30T15:59:59Z"), [source])
+            rows = list(map(json.loads, path.read_text().splitlines()))
+            self.assertEqual([r["observedAt"] for r in rows], [
+                "2026-10-31T16:00:00+00:00", "2026-11-30T15:59:59+00:00"])
+            new_day = now("2026-11-30T16:00:00Z")  # Dec 1, Taipei.
+            update_history(path, new_day, [])
+            self.assertEqual(len(path.read_text().splitlines()), 1)
+
+    def test_history_same_day_dedupes_time_only_changes_and_keeps_recovery(self):
+        start = now("2026-12-04T05:00:00Z")
+        success = {"kind": "workflow", "id": "schedule.yml", "status": "success",
+                   "reasonCode": "schedule-ok", "lastSuccessAt": "2026-12-04T04:20:00Z"}
+        failed = {**success, "status": "failure", "lastSuccessAt": "2026-12-03T04:20:00Z"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / FILENAME
+            update_history(path, start, [success])
+            first = path.read_bytes()
+            update_history(path, start + timedelta(minutes=1), [{**success, "lastSuccessAt": start.isoformat()}])
+            self.assertEqual(path.read_bytes(), first)
+            update_history(path, start + timedelta(minutes=2), [failed])
+            update_history(path, start + timedelta(minutes=3), [success])
+            rows = list(map(json.loads, path.read_text().splitlines()))
+            self.assertEqual([r["status"] for r in rows], ["success", "failure", "success"])
+            self.assertEqual(rows[1]["lastSuccessAt"], success["lastSuccessAt"])
+            latest = path.read_bytes()
+            update_history(path, start, [failed])
+            self.assertEqual(path.read_bytes(), latest)  # No truncation on a replay.
+
+    def test_history_only_projects_stable_source_and_workflow_fields(self):
+        as_of = now("2026-12-04T10:00:00Z")
+        history = []
+        def request(path, repository, token):
+            return {"workflow_runs": [{
+                "status": "completed", "conclusion": "success", "updated_at": "2026-12-04T09:15:00Z",
+                "actor": {"login": "secret-test-actor"}, "run_started_at": "2026-12-04T09:00:00Z",
+            }]}
+        runs = workflow_status("a/b", "secret-test-token", request, as_of, history)
+        with tempfile.TemporaryDirectory() as directory:
+            output = build(directory, as_of, workflows=runs, history=history)
+            self.assertEqual(output, build(directory, as_of, workflows=runs))
+        self.assertEqual(len(history), len(WORKFLOWS) + len(SOURCES))
+        index = {(row["kind"], row["id"]): row for row in history}
+        self.assertEqual(index[("workflow", "schedule.yml")], {
+            "kind": "workflow", "id": "schedule.yml", "status": "success",
+            "lastSuccessAt": "2026-12-04T09:15:00+00:00", "reasonCode": "schedule-ok"})
+        self.assertEqual(index[("workflow", "financials.yml")]["lastSuccessAt"], "2026-12-04T09:15:00+00:00")
+        self.assertEqual(index[("source", "rates")]["reasonCode"], "input-unavailable")
+        self.assertNotIn("secret-test", json.dumps(history))
+
+    def test_source_history_never_attributes_wrapper_refresh_to_one_source(self):
+        tpex_source = next(s for s in SOURCES if s.id == "chips-tpex")
+        # Even a bundle exposing its own generatedAt cannot prove a per-source refresh.
+        source = replace(tpex_source, generated_field="generatedAt")
+        history = []
+        for at, status, day in (
+                ("2026-10-27T14:00:00Z", "ok", "2026-10-27"),
+                ("2026-10-28T14:00:00Z", "stale", "2026-10-27"),
+                ("2026-10-29T14:00:00Z", "ok", "2026-10-29")):
+            payload = {"generatedAt": at, "sources": {
+                "tpex": {"asOf": day, "status": status},
+                "twse": {"asOf": at[:10], "status": "ok"},
+            }}
+            row = evaluate(source, payload, now(at), history=history)
+            self.assertEqual(row, evaluate(source, payload, now(at)))
+            self.assertEqual(row["generatedAt"], now(at).isoformat())
+        self.assertEqual([row["lastSuccessAt"] for row in history],
+                         ["2026-10-27", "2026-10-27", "2026-10-29"])
+        self.assertEqual([row["reasonCode"] for row in history],
+                         ["within-window", "upstream-retained", "within-window"])
+
+    def test_corrupt_history_does_not_change_cli_snapshot_or_repeat_corrupt_payload(self):
+        from build_data_status import main
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "data-status.json"
+            history = report.with_name(FILENAME)
+            args = ["build_data_status.py", "--root", directory, "--output", str(report),
+                    "--now", "2026-12-04T10:00:00Z", "--offline"]
+            with patch.object(sys, "argv", args):
+                main()
+                expected = report.read_bytes()
+                before = history.read_bytes()
+                history.write_bytes(before + b"incomplete-private-detail-\xff")
+                main()
+                self.assertEqual(report.read_bytes(), expected)
+                self.assertEqual(history.read_bytes(), before)
+                with patch("build_data_status.data_status_history.update", side_effect=OSError("secret")):
+                    main()
+                self.assertEqual(report.read_bytes(), expected)
+
     def test_unrepresentable_cron_only_marks_affected_schedule_unknown(self):
         timestamp = "2026-12-04T09:35:00Z"
         def request(path, repository, token):
