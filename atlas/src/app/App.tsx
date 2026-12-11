@@ -121,6 +121,7 @@ import { displayTicker, formatPercent, formatPe, formatPrice, toneClass } from '
 import type { ChartRequest } from './chartRequest';
 import { marketVolumeUnit } from '../ui/format';
 import { worldAssetFor } from '../market-data/worldAssets';
+import { worldQuoteStamp } from '../market-data/WorldAssetProvider';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
@@ -773,6 +774,9 @@ export function App({
     && market.market === 'US' && !isIndex && !asset && isLiveSymbol(symbol) && quoteAccess.status === 'ready');
   const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
   const unit = asset?.unit ?? indexUnit(symbol, headerQuote?.indexObservation ?? result?.indexObservation) ?? market.currency;
+  const worldSnapshot = asset && headerQuote && providerId !== 'demo' ? (
+    <small className="ws-world-snapshot" data-testid="world-quote-stamp">{worldQuoteStamp(asset.sourceSymbol, headerQuote.researchSession)}</small>
+  ) : null;
   const headerPrice = headerQuote?.price ?? null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
@@ -1494,6 +1498,7 @@ export function App({
             </span>
             <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{unit}</small>
           </div>
+          {worldSnapshot}
           <div className={compactLiveStatus?.startsWith('已收盤 · 延遲來源') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
             <span className="ws-meta-item">{compactQuoteBadge}</span>
             {compactLiveStatus !== null && (
@@ -1569,6 +1574,7 @@ export function App({
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
           {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
         </div>
+        {worldSnapshot}
         {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
         {!isIndex && providerId !== 'demo' && (

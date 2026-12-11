@@ -98,6 +98,10 @@ test('retained currency on its full chart is not presented as a fresh quote', as
   await expect(yen).toBeVisible();
   await yen.click();
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const stamp = page.getByTestId('world-quote-stamp');
+  await expect(stamp).toBeVisible();
+  await expect(stamp).toHaveText('資料日 2026-10-22 · 沿用有效報價');
+  await expect(page.getByTestId('header-quote')).toContainText('JPY／USD');
   await openStockMenu(page);
   await page.getByTestId('source-info-toggle').click();
   const detail = page.getByRole('region', { name: '行情資料說明', exact: true }).locator('.data-source');
@@ -106,4 +110,32 @@ test('retained currency on its full chart is not presented as a fresh quote', as
   await expect(detail).not.toContainText('· 最新 ·');
   await expect(detail).toContainText('取得 —');
   await expect(detail).toContainText(/最後 K 棒 \d{4}-\d{2}-\d{2}$/);
+});
+
+test('EUR/USD exposes its retained Dec 9 quote beside the price without inventing a trade time', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T09:10:00Z'));
+  await mockSite(page);
+  const requests: string[] = [];
+  await page.route('**/my-stock-screener/report/research/**', route => {
+    const path = new URL(route.request().url()).pathname.split('/research/')[1]!;
+    requests.push(path);
+    if (path === 'candles/eurusd.json') return route.fulfill({ json: { version: 1, symbol: 'FX-EURUSD', interval: '1D', bars: [
+      ['2026-12-08', 1.0871, 1.09, 1.08, 1.0871, null],
+      ['2026-12-09', 1.0871, 1.09, 1.08, 1.0866, null],
+    ] } });
+    const body = JSON.parse(researchFixtureBody(path).toString());
+    if (path === 'world-assets.json') Object.assign(body.series.eurusd,
+      { status: 'stale', asOf: '2026-12-09', latest: 1.0866, fetchedAt: '2026-12-11T08:00:00Z' });
+    return route.fulfill({ json: body });
+  });
+  await page.goto('./?page=world&view=fx');
+  await page.getByRole('button', { name: /^EUR\/USD .*沿用有效報價/ }).click();
+  const price = page.getByTestId('header-quote'), stamp = page.getByTestId('world-quote-stamp');
+  await expect(price).toContainText('1.0866');
+  await expect(price).toContainText('-0.05%');
+  await expect(price).toContainText('USD／EUR');
+  await expect(stamp).toHaveText('資料日 2026-12-09 · 沿用有效報價');
+  await expect(stamp).toBeInViewport();
+  expect(await stamp.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  expect(requests.filter(path => path.startsWith('candles/')).every(path => path === 'candles/eurusd.json')).toBe(true);
 });

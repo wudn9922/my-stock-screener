@@ -9,6 +9,7 @@ import {
   sortRows,
   windowStart,
   worldIndexClose,
+  worldIndexDayReturn,
   yearStart,
   type CloseBar,
 } from '../src/pages/worldPerformance';
@@ -161,5 +162,22 @@ describe('世界指數最新欄的行情日期', () => {
     }
     expect(worldIndexClose({close: 42, asOf: null}, null)).toEqual({last: 42, stamp: '日報 日期不詳'});
     expect(worldIndexClose({close: null, asOf: '2026-12-04'}, null)).toEqual({last: null, stamp: null});
+  });
+});
+
+describe('world one-day snapshot source follows the value, separately from the longer returns', () => {
+  const report = { symbol: '^AXJO', close: 8500, changePct: 0.13, asOf: '2026-12-10' };
+  const history = { ...performanceRow(bars([['2026-12-10', 8200], ['2026-12-11', 8000]])),
+    asOf: Date.parse('2026-12-10T23:00:00Z') / 1000 };
+  it('does not move a daily-report quote or return onto a newer archive session', () => {
+    expect(worldIndexClose(report, history, '2026-12-11')).toEqual({ last: 8500, stamp: '日報 2026-12-10' });
+    expect(worldIndexDayReturn(report, history, '2026-12-11')).toEqual({ r1d: 0.13, dayStamp: '日報 2026-12-10' });
+  });
+  it('uses the Sydney session for native daily rows and labels a report-only fallback separately', () => {
+    expect(worldIndexClose(report, history)).toEqual({ last: 8000, stamp: '日 K 2026-12-11' });
+    expect(worldIndexDayReturn(report, history)).toEqual({ r1d: history.r1d, dayStamp: '日 K 2026-12-11' });
+    expect(worldIndexDayReturn(report, { ...history, r1d: null })).toEqual({ r1d: 0.13, dayStamp: '日報 2026-12-10' });
+    expect(worldIndexDayReturn({ ...report, asOf: null }, null)).toEqual({ r1d: 0.13, dayStamp: '日報 日期不詳' });
+    expect(worldIndexDayReturn({ ...report, changePct: null }, null)).toEqual({ r1d: null, dayStamp: null });
   });
 });

@@ -1,3 +1,4 @@
+import type { ResearchMeta } from '../report/research';
 import type { IndexObservation } from './foreignIndex';
 import {
   CANONICAL_SYMBOL_REGEX,
@@ -40,6 +41,8 @@ export interface Bar {
   volumeSuspect?: true;
 }
 export interface Quote {
+  /** Validated daily research manifest; neither its calendar anchor nor fetchedAt is a trade time. */
+  researchSession?: Pick<ResearchMeta, 'asOf' | 'status'>;
   indexObservation?: IndexObservation;
   symbol: string;
   price: number;

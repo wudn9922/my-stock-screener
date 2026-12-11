@@ -1025,6 +1025,7 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.ws-world-snapshot { color: var(--text-2); font-size: 12px; line-height: 1.35; }
 .ws-price-block { grid-area: quote; display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .ws-extended-line { border: 0; padding: 1px 0; color: var(--text-2); font-size: 11px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
 .ws-extended-line:hover { color: var(--text); text-decoration: underline; }
