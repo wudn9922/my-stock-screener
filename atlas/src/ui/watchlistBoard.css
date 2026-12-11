@@ -235,6 +235,7 @@
 .wb-detail td,.wb-detail th { white-space:nowrap; padding:7px 9px; text-align:right; border-bottom:1px solid var(--border); }
 .wb-detail th:first-child { text-align:left; position:sticky; left:0; background:var(--surface); z-index:1; }
 .wb-detail a { display:flex; min-height:44px; flex-direction:column; justify-content:center; color:var(--text); }
+.wb-detail a small { max-width:14ch; overflow:hidden; text-overflow:ellipsis; }
 .wb-detail small { display:block; color:var(--text-2); font-size:11px; }
 .wb-detail .up { color:var(--up-text); }
 .wb-detail .down { color:var(--down-text); }

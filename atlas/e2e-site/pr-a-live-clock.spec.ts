@@ -66,7 +66,7 @@ test('visible session spark advances with real print timestamps and detailed wat
     const p=calls>1?103:101, raw=yahooChart(member.symbol,min?'5m':'1d'), rec=raw.chart.result[0]!;
     rec.timestamp=min ? [dayOpen,dayOpen+300] : [dayOpen-86400,dayOpen];
     rec.indicators.quote=[{open:[100,100],high:[102,104],low:[98,98],close:min?[99,100]:[100,p],volume:[1050,2200]}];
-    Object.assign(rec.meta,{regularMarketTime:now+(calls-1)*60,regularMarketPrice:p,...(batch?{atlasLiveSource:'twse-mis'}:{})});
+    Object.assign(rec.meta,{regularMarketTime:now+(calls-1)*60,regularMarketPrice:p,chartPreviousClose:100,...(batch?{atlasLiveSource:'twse-mis'}:{})});
     return route.fulfill({json:batch?{results:{[member.symbol]:raw},errors:{}}:raw});
   });
   await page.goto('./?page=watchlist');
@@ -83,6 +83,12 @@ test('visible session spark advances with real print timestamps and detailed wat
   await page.getByRole('button',{name:'開啟行情明細'}).click();
   const table=page.getByRole('table',{name:'自選行情明細'});
   await expect(table.getByRole('columnheader')).toHaveCount(7);
+  await expect(table.getByRole('row').nth(1)).toContainText('+3.00%');
+  await expect(table.getByRole('cell').first()).toContainText('103.00');
+  if (page.viewportSize()!.width <= 420) {
+    const sticky = await table.getByRole('rowheader').boundingBox();
+    expect(sticky!.width).toBeLessThan(page.viewportSize()!.width / 3);
+  }
   await expect(table.getByRole('cell',{name:'P0歷史偏短'}).or(table.getByRole('cell',{name:/P0.*歷史偏短/}))).toBeVisible();
   await expect(table.getByRole('row').nth(1)).toContainText('90');
   const link=table.getByRole('link',{name:/2330/}); await link.click();

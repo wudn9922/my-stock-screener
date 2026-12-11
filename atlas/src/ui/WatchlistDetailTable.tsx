@@ -128,6 +128,7 @@ function DetailRow({
     };
   }, [active, visible, unsupported, row.symbol, price]);
   const figures = pe?.price === price ? pe?.result : undefined;
+  const displayName = row.name !== row.symbol ? row.name : item?.name !== row.symbol ? item?.name : '';
   const quoteDate = quote
     ? new Intl.DateTimeFormat('zh-TW', {
         timeZone: profile.timezone,
@@ -155,7 +156,7 @@ function DetailRow({
             }}
           >
             {displayTicker(row.symbol)}
-            <small>{row.name !== row.symbol ? row.name : item?.name !== row.symbol ? item?.name : ''}</small>
+            <small title={displayName}>{displayName}</small>
           </a>
         )}
       </th>
