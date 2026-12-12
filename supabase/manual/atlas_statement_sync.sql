@@ -70,6 +70,10 @@ create table if not exists public.atlas_statement_layouts (
 -- Set by atlas_statement_skip: the owner corrected this account by hand to the broker's figures at
 -- the end of this date, so statement rows dated on or before it are already reflected.
 alter table public.atlas_statement_links add column if not exists reconciled_through date;
+-- Only future successful ledger applications can prove their pre/post book quantities.
+-- Never infer them for old rows or make a partial/oversold/late trade look like an exit.
+alter table public.atlas_statement_trades add column if not exists book_before numeric(36,18);
+alter table public.atlas_statement_trades add column if not exists book_after numeric(36,18);
 -- Older applied_at markers cannot distinguish a ledger application from reconciliation.
 alter table public.atlas_statement_trades add column if not exists disposition text
   check (disposition in ('applied', 'skipped'));
@@ -189,6 +193,9 @@ declare
   last_applied_trade date;
   last_pending date;
   applied text[] := '{}';
+  book_evidence jsonb := '{}'::jsonb;
+  before_q numeric;
+  history_enabled boolean := false;
   snapshots date[] := '{}';
   reconciled_trades text[] := '{}';
   reconciled_snapshots date[] := '{}';
@@ -206,6 +213,12 @@ begin
   select * into link from public.atlas_statement_links l
     where l.line_user_id = owner_id and l.broker = broker_code and l.market = market_code;
   if not found then return jsonb_build_object('status','no-account'); end if;
+  -- Optional manual migration: do not record extra financial history silently.
+  if to_regclass('atlas_private.position_history_capture') is not null then
+    perform pg_advisory_xact_lock(hashtextextended('atlas-holdings:'||owner_id,0));
+    select exists(select 1 from atlas_private.position_history_capture cap
+      where cap.owner_id=link.line_user_id and cap.account_id=link.account_id) into history_enabled;
+  end if;
   select max(s.report_date) filter (where s.applied_at is not null and s.account_id = link.account_id and s.positions <> '{}'::jsonb),
       max(s.report_date) filter (where s.applied_at is null and s.positions <> '{}'::jsonb)
     into baseline, last_pending from public.atlas_statement_snapshots s
@@ -287,6 +300,7 @@ begin
     applied := applied || event.ref;
     q := coalesce((book->event.symbol->>'q')::numeric, 0);
     c := coalesce((book->event.symbol->>'c')::numeric, 0);
+    before_q := q;
     if event.side = 'buy' then
       q := q + event.quantity;
       c := c + event.amount;
@@ -300,6 +314,9 @@ begin
     else
       c := c * (q - event.quantity) / q;
       q := q - event.quantity;
+    end if;
+    if history_enabled and (event.side = 'buy' or event.quantity <= before_q) then
+      book_evidence := book_evidence || jsonb_build_object(event.ref, jsonb_build_array(before_q, q));
     end if;
     book := book || jsonb_build_object(event.symbol, jsonb_build_object(
       'id', coalesce(book->event.symbol->>'id', pg_catalog.gen_random_uuid()::text),
@@ -323,6 +340,8 @@ begin
   end if;
   with settled as (
     update public.atlas_statement_trades t set applied_at = clock_timestamp(), account_id = link.account_id,
+      book_before = (book_evidence->t.trade_key->>0)::numeric,
+      book_after = (book_evidence->t.trade_key->>1)::numeric,
       disposition = case when t.trade_key = any(reconciled_trades) then 'skipped' else 'applied' end
       where t.line_user_id = owner_id and t.broker = broker_code and t.market = market_code
         and t.trade_key = any(applied || reconciled_trades)

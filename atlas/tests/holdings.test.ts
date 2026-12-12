@@ -270,3 +270,25 @@ describe('replacement, valuation and conversion', () => {
     );
   });
 });
+
+describe('private holdings review boundary', () => {
+  it('binds the weekly read to the verified owner, not a caller-supplied identity', async () => {
+    const { handleHoldings } = await import('../../supabase/functions/user-settings/holdings');
+    const calls: unknown[] = [];
+    const db = { rpc: async (name: string, args: unknown) => { calls.push([name, args]); return {data:{rows:[],next:null},error:null}; } };
+    await expect(handleHoldings(db, 'verified', {action:'holdings.historyWeek', owner:'ignored', week:'2026-12-07', accountId:tw.id})).resolves.toEqual({rows:[],next:null});
+    expect(calls).toEqual([['atlas_position_history_week',{actor:'verified',monday:'2026-12-07',account_key:tw.id,after_key:null}]]);
+    for (const week of ['2026-12-08','2026-02-30','', 'not a date'])
+      await expect(handleHoldings(db,'verified',{action:'holdings.historyWeek',week})).rejects.toThrow();
+    expect(calls).toHaveLength(1);
+  });
+  it('changes capture only for a specified owned account with an explicit boolean', async () => {
+    const { handleHoldings } = await import('../../supabase/functions/user-settings/holdings');
+    const calls: unknown[] = [];
+    const db = { rpc: async (name: string, args: unknown) => { calls.push([name, args]); return {data:true,error:null}; } };
+    for (const enabled of [undefined, null, 'true', 1])
+      await expect(handleHoldings(db,'verified',{action:'holdings.historyCapture',accountId:tw.id,enabled})).rejects.toThrow();
+    await expect(handleHoldings(db,'verified',{action:'holdings.historyCapture',accountId:tw.id,owner:'ignored',enabled:true})).resolves.toEqual({saved:true});
+    expect(calls).toEqual([['atlas_position_history_capture',{actor:'verified',account_key:tw.id,enabled:true}]]);
+  });
+});
