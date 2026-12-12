@@ -6,6 +6,7 @@ import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { useLiveExtendedQuote } from '../ui/useLiveExtendedQuote';
 import { requestExtendedRefresh } from '../market-data/extendedQuotes';
 import { quoteStatus } from '../market-data/quoteStatus';
+import { isUsIndexDailyHeadline, newestIndexQuote, usIndexHeadlineStatus } from '../market-data/usIndexHeadline';
 import { pePaneTimeframe } from '../chart/PePaneData';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -759,12 +760,12 @@ export function App({
     liveState.current.result = next;
     setResult(next);
   }, [indexVolume, symbol, tf]);
-  const fallbackQuote =
-    quote && quote.symbol === symbol && quote.provider === providerId
-      ? quote.quote
-      : result?.quote && result.quote.symbol === symbol
-        ? result.quote
-        : null;
+  const dedicatedQuote = quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null;
+  const barQuote = result?.quote?.symbol === symbol ? result.quote : null;
+  const usIndexHeadline = isUsIndexDailyHeadline(symbol, tf, providerId);
+  const fallbackQuote = usIndexHeadline
+    ? newestIndexQuote(symbol, dedicatedQuote, currentSeries ? barQuote : null)
+    : dedicatedQuote ?? barQuote;
   const entryQuote = useTaiwanQuoteFeed && quoteAccess.status === 'ready' && taiwanQuote?.symbol === symbol ? taiwanQuote : null;
   const loadingTaiwanQuote = useTaiwanQuoteFeed && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
@@ -1392,7 +1393,9 @@ export function App({
   };
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
-  const compactLiveStatus = !asset && headerQuote ? quoteStatus(symbol, headerQuote) : null;
+  const compactLiveStatus = !asset && headerQuote
+    ? usIndexHeadline ? usIndexHeadlineStatus(headerQuote) : quoteStatus(symbol, headerQuote)
+    : null;
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
@@ -1576,7 +1579,7 @@ export function App({
           </span>
           <small>{unit}</small>
           {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
-          {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{quoteStatus(symbol, headerQuote)}</small>}
+          {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{compactLiveStatus}</small>}
         </div>
         {worldSnapshot}
         {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
