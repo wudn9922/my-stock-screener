@@ -87,6 +87,8 @@ test('2330 shows the source fiscal year next to its TTM valuation in the chart h
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   const header = page.getByTestId('valuation');
   await expect(header.locator('dt').first()).toHaveText('本益比 FY2025');
+  await expect(header.getByText('FY2025', { exact: true })).toBeVisible();
+  await expect(header.getByText('TTM', { exact: true })).toBeVisible();
   await expect(header.locator('dt').last()).toContainText('TTM');
   await expect(header.locator('dd').last()).toHaveText('22.6');
   await page.getByTestId('valuation-help-toggle').click();

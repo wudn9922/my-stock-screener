@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { AppStore } from '../app/AppStore';
 import { accessState } from '../auth/access';
-import { getStorageContextKey } from '../auth/storage';
+import { getStorageContextKey, userStorage } from '../auth/storage';
+import { LocalParameters } from '../cloud/localParameters';
 import { saveStockParameters } from '../cloud/saveStockParameters';
 import { settingsApi, type ParameterGroup, type ParameterStock } from '../cloud/settingsApi';
 import { stockParameterRows } from '../cloud/stockParameters';
@@ -33,6 +34,22 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 };
+
+// The backup row is a passive observer: do not fetch group members on opening 我的.
+// Reuse only a successful list load for this account/version, never guess a cloud count.
+let knownGroups: { context: string; version: number; count: number } | undefined;
+export function useKnownCustomGroupCount() {
+  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  return useSyncExternalStore(subscribe, () => {
+    if (access.storageMode === 'cloud')
+      return knownGroups?.context === getStorageContextKey() && knownGroups.version === revision ? knownGroups.count : undefined;
+    try {
+      return (new LocalParameters(userStorage).call('groups.list', {}) as ParameterGroup[]).length;
+    } catch {
+      return undefined;
+    }
+  });
+}
 
 const recommendations = new Map<string, Promise<number[] | null>>();
 /** The 「建議均線」 file for this symbol (the same ma-selector JSON the chart card reads), cached per page load. */
@@ -147,9 +164,16 @@ export function useUnifiedLists(enabled: boolean, appStore?: AppStore) {
   const [state, setState] = useState<{ context: string; groups: ParameterGroup[]; stocks: ParameterStock[]; error: string | null }>();
   const reload = useCallback(async () => {
     const current = getStorageContextKey();
+    const requested = revision;
     try {
       const [groups, stocks] = await Promise.all([settingsApi<ParameterGroup[]>('groups.list'), settingsApi<ParameterStock[]>('stocks.list')]);
-      if (current === getStorageContextKey()) setState({ context: current, groups, stocks, error: null });
+      if (current === getStorageContextKey()) {
+        if (requested === revision) {
+          knownGroups = { context: current, version: requested, count: groups.length };
+          listeners.forEach((listener) => listener());
+        }
+        setState({ context: current, groups, stocks, error: null });
+      }
     } catch (error) {
       if (current === getStorageContextKey())
         setState((previous) => ({

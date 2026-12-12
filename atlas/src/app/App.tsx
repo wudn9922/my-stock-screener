@@ -1338,7 +1338,10 @@ export function App({
     onClick: () => setListPickerOpen(true),
   };
   const fiscalYear = peFigures?.fiscalYear;
-  const annualPeLabel = fiscalYear == null ? '年度本益比' : `本益比 FY${fiscalYear}`;
+  // Keep both periods visible in the compact quote row; the full P/E term
+  // remains available to screen readers and in the valuation explanation.
+  const annualPeLabel = fiscalYear == null ? '年度本益比'
+    : <><span className={mobile ? 'sr-only' : undefined}>本益比 </span><span>FY{fiscalYear}</span></>;
   const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（${fiscalYear} 年度 EPS）`;
   const peTitle = (label: string, value: number | null, ttm = false) =>
     value !== null
@@ -1595,7 +1598,7 @@ export function App({
                 <dd className={peFigures?.peLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.pe, !!peFigures?.peLoss)}</dd>
               </div>
               <div>
-                <dt>本益比 TTM</dt>
+                <dt>TTM</dt>
                 <dd className={peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss)}</dd>
               </div>
             </dl>

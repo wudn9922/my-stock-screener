@@ -211,6 +211,29 @@ test('Console backup distinguishes the seven default list cards and eight chart 
   await expect(card).toContainText('備份清單 0 份');
 });
 
+test('Console backup uses local favourites without starting a cloud drawing pull or loading groups', async ({ page }) => {
+  if (!isCompactConsole(page)) await page.setViewportSize({ width: 390, height: 844 });
+  await mockSite(page);
+  await owner(page);
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/chart-drawings')) requests.push('chart-drawings');
+    if (request.url().endsWith('/user-settings') && request.method() === 'POST') requests.push(request.postDataJSON().action);
+  });
+  await page.goto('./?page=console');
+  const row = page.getByRole('link', { name: /^備份與還原/ });
+  await expect(row).toContainText('備份清單 0・收藏 8・條件 0');
+  await row.click();
+  await expect(page.getByRole('region', { name: '清單備份' })).toContainText('圖表收藏 8 檔與分組不在這份備份中。');
+  expect(requests).not.toContain('chart-drawings');
+  expect(requests).not.toContain('groups.list');
+  await page.getByRole('button', { name: '返回我的', exact: true }).click();
+  await openConsoleSection(page, 'lists');
+  await expect(page.locator('.list-manager-lists .list-card')).toHaveCount(7);
+  await page.getByRole('button', { name: '返回我的', exact: true }).click();
+  await expect(row).toContainText('清單 7・收藏 8・條件 0');
+});
+
 test('Console backup and restore show counts for the actual watchlist file', async ({ page }) => {
   if (!isCompactConsole(page)) await page.setViewportSize({ width: 390, height: 844 });
   await mockSite(page);

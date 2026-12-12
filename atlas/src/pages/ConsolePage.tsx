@@ -22,8 +22,8 @@ import type { PageProps } from './pageProps';
 import { SecRadar } from '../ui/research/SecRadar';
 import { ParameterConsole } from '../ui/ParameterConsole';
 import { symbolMarket } from '../lists/unifiedLists';
-import { useUnifiedLists } from '../lists/listActions';
-import { getChartStore, initializeChartStore } from '../app/chartStore';
+import { useKnownCustomGroupCount } from '../lists/listActions';
+import { getChartStore } from '../app/chartStore';
 import { ListManager } from '../ui/ListManager';
 import { watchlistStore } from '../watchlists/store';
 import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistSchema, type WatchlistDocument, type WatchlistVisit } from '../watchlists/model';
@@ -35,6 +35,7 @@ import { activeChips, countFilters, needsGrowth, parseFilters } from './screener
 import { loadUniverse, UNIVERSE_GROUP_KEYS, universeMarketOf } from '../report/universe';
 import { loadMarketGrowth } from '../fundamentals/GrowthProvider';
 import {
+  FIXED_PARAMETER_GROUPS,
   parameterStorageMessage,
   parseMovingAverages,
   settingsApi,
@@ -63,18 +64,30 @@ import { watchlistActionsRequest } from '../app/watchlistActionsRequest';
 type CloudList = CloudWatchlist;
 
 function BackupCounts({ document: { lists }, compact = false }: { document: WatchlistDocument; compact?: boolean }) {
-  // Use the same account-scoped view as ListManager. Only SavedWatchlist rows
-  // belong to atlas-watchlists.json; the favourites and groups are separate.
-  const chartStore = getChartStore();
-  useEffect(() => { void initializeChartStore(chartStore); }, [chartStore]);
-  const data = useUnifiedLists(true, chartStore);
-  const favorites = chartStore.getSnapshot().storageError ? undefined : data.lists.find(list => list.kind === 'favorites')?.symbols.length;
-  const total = data.loading || data.error || favorites === undefined ? '—' : data.lists.length;
+  // Initializing the chart also starts cloud drawing sync. Read only the
+  // local copy on a cold open; a live store always wins once ready.
+  const chart = getChartStore();
+  const snapshot = useSyncExternalStore(chart.subscribe, chart.getSnapshot);
+  const [local, setLocal] = useState<{ chart: typeof chart; count: number }>();
+  useEffect(() => {
+    if (snapshot.ready) return;
+    let current = true;
+    void chart.storage.load().then(({ app }) => {
+      if (current) setLocal({ chart, count: app.watchlist.length });
+    }).catch(() => { /* Unknown is not an empty watchlist. */ });
+    return () => { current = false; };
+  }, [chart, snapshot.ready]);
+  const favorites = snapshot.ready ? (snapshot.storageError ? undefined : snapshot.app.watchlist.length)
+    : local?.chart === chart ? local.count : undefined;
+  const custom = useKnownCustomGroupCount();
+  // As in buildUnifiedLists, the favourites card itself counts as one list.
+  const total = custom === undefined || favorites === undefined ? undefined
+    : lists.length + Object.keys(FIXED_PARAMETER_GROUPS).length + custom + 1;
   const manual = lists.filter(list => list.kind === 'manual').length;
   const conditions = lists.reduce((sum, list) => sum + countFilters(parseFilters(list.filters)), 0);
-  if (compact) return <>清單 {total}・收藏 {favorites ?? '—'}・條件 {conditions}</>;
+  if (compact) return <>{total === undefined ? `備份清單 ${lists.length}` : `清單 ${total}`}・收藏 {favorites ?? '—'}・條件 {conditions}</>;
   return <>
-    <p>清單頁共 {total} 份。圖表收藏 {favorites ?? '—'} 檔與分組不在這份備份中。</p>
+    <p>{total !== undefined && `清單頁共 ${total} 份。`}圖表收藏 {favorites ?? '—'} 檔與分組不在這份備份中。</p>
     <ul aria-label="匯出備份內容">
       <li>備份清單 {lists.length} 份（手動 {manual} 份、條件清單 {lists.length - manual} 份）</li>
       <li>篩選條件 {conditions} 個</li>
