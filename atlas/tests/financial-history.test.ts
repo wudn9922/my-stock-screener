@@ -246,16 +246,71 @@ describe('FinancialsProvider', () => {
     expect(fetcher.mock.calls[0]![0]).toBe('/f/2330.TW.json');
   });
 
-  it('does not pin errors and falls back to the last good copy', async () => {
-    let fail = true;
-    const fetcher = vi.fn(async () => (fail ? response(503, 'busy') : response(200, body)));
-    const provider = new FinancialsProvider({ fetcher: fetcher as typeof fetch, now: () => 0, urlOf: (key) => key });
+  it.each([
+    ['AAPL', 'NVDA'], ['AAPL', ''], ['AAPL', undefined], ['AAPL', 'AAPL.TW'],
+    ['TSM', '2330.TW'], ['2330.TW', '2330.TWO'], ['2330.TW', '2330'],
+  ])('rejects %s receiving %s before either cache can serve it', async (requested, symbol) => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...fixture('us-full.json'), symbol }))
+      .mockResolvedValueOnce(response(503, 'busy'));
+    const provider = new FinancialsProvider({ fetcher });
+    const invalid = await provider.load(requested!);
+    expect(invalid).toMatchObject({ status: 'invalid', message: expect.stringContaining('代號') });
+    expect(invalid).not.toHaveProperty('data');
+    expect(await provider.load(requested!)).toMatchObject({ status: 'error' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares only the supported class-share alias and never overwrites it with another issuer', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...fixture('us-full.json'), symbol: ' brk.b ' }))
+      .mockResolvedValueOnce(Response.json({ ...fixture('us-full.json'), symbol: 'BRK-A' }))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    const provider = new FinancialsProvider({ fetcher });
+    const original = await provider.load(' brk-b ');
+    expect(original).toMatchObject({ status: 'ok', data: { symbol: 'BRK.B' } });
+    expect(await provider.load('BRK.B')).toEqual(original);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await provider.load('BRK-B', true)).toMatchObject({ status: 'invalid' });
+    expect(await provider.load('BRK.B')).toMatchObject({ status: 'stale', data: { symbol: 'BRK.B' } });
+  });
+
+  it('rechecks both an existing memory hit and the last good copy before reuse', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response(200, body))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    const provider = new FinancialsProvider({ fetcher });
+    const first = await provider.load('2330.TW');
+    if (first.status !== 'ok') throw Error('expected a valid financial history');
+    first.data.symbol = 'NVDA'; // Simulate an already polluted entry.
+    expect(await provider.load('2330.TW')).toMatchObject({ status: 'invalid' });
+    expect(await provider.load('2330.TW')).toMatchObject({ status: 'error' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not pin errors or advance the last successful read until recovery', async () => {
+    let now = 1000;
+    const interrupted = new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('interrupted')); } }));
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response(503, 'busy'))
+      .mockResolvedValueOnce(response(200, body))
+      .mockResolvedValueOnce(response(503, 'busy'))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(interrupted)
+      .mockResolvedValueOnce(response(200, body));
+    const provider = new FinancialsProvider({ fetcher, now: () => now, urlOf: (key) => key });
     expect((await provider.load('2330.TW')).status).toBe('error');
-    fail = false;
-    expect((await provider.load('2330.TW')).status).toBe('ok');
-    fail = true;
-    expect((await provider.load('2330.TW', true)).status).toBe('ok');
+    const fresh = await provider.load('2330.TW');
+    if (fresh.status !== 'ok') throw Error('expected a valid financial history');
+    now += 5000;
+    const stale = { status: 'stale', data: fresh.data, loadedAt: 1000 };
+    expect(await provider.load('2330.TW', true)).toMatchObject({ ...stale, message: expect.stringContaining('503') });
     expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(await provider.load('2330.TW')).toMatchObject({ ...stale, message: expect.stringContaining('無法連線') });
+    expect(await provider.load('2330.TW')).toMatchObject({ ...stale, message: expect.stringContaining('傳輸中斷') });
+    expect(await provider.load('2330.TW', true)).toEqual(fresh);
+    expect(await provider.load('2330.TW')).toEqual(fresh);
+    expect(fetcher).toHaveBeenCalledTimes(6);
   });
 
   it('answers indices without a request', async () => {

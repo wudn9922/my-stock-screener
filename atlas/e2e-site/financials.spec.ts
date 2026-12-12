@@ -11,14 +11,14 @@ import { mockMissingTaiwanArchiveIndex } from './financials-fixture';
 const fixtures: Record<string, string> = Object.fromEntries(
   [
     ['AAPL', 'us-full.json'],
-    ['BRK-B', 'us-full.json'],
     ['2330.TW', 'tsmc-twd.json'],
     ['JPM', 'bank.json'],
     ['ZLOS', 'loss-maker.json'],
     ['NVO', 'short-history.json'],
-    ['TSM', 'tsmc-twd.json'],
+    ['TSM', 'adr-rescaled.json'],
   ].map(([key, file]) => [key, readFileSync(resolve(import.meta.dirname, '../tests/fixtures/financials', file!), 'utf8')]),
 );
+fixtures['BRK-B'] = JSON.stringify({ ...JSON.parse(fixtures.AAPL!), symbol: 'BRK-B' });
 // These FY2025 layout assertions must not follow the daily-updated report file.
 const stableAAPL2025 = readFileSync(resolve(import.meta.dirname, '../tests/fixtures/financials/aapl-through-fy2025.json'), 'utf8');
 const trackedAAPL = readFileSync(resolve(import.meta.dirname, '../../docs/report/financials/AAPL.json'), 'utf8');
@@ -123,7 +123,22 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
   await expect(overview).toContainText('主要業務：影音串流與娛樂');
   await expect(overview.getByRole('link', { name: '年報（Form 10-K，2026-01-23）' })).toHaveAttribute('href', 'https://www.sec.gov/Archives/edgar/data/1065280/000106528026000034/nflx-20251231.htm');
 
+  // Render the overview before the report so a sibling-key collision on the next render cannot hide behind timing.
+  let releaseReport!: () => void;
+  const reportReady = new Promise<void>((resolve) => { releaseReport = resolve; });
+  await page.route('**/report/financials/NVO.json', async (route) => {
+    await reportReady;
+    return route.fallback();
+  });
   await page.goto('./?page=financials&symbol=NVO');
+  try {
+    await expect(page.getByRole('status', { name: '載入財報中' })).toBeVisible();
+    await expect(overview).toContainText('產業：製藥（Nasdaq）');
+  } finally {
+    releaseReport();
+  }
+  await expect(page.getByRole('status', { name: '載入財報中' })).toHaveCount(0);
+  await expect(overview).toHaveCount(1);
   await expect(overview).toContainText('產業：製藥（Nasdaq）');
   await expect(overview).toContainText('目前沒有已核對來源的公司簡介。');
   await expect(overview).not.toContainText('矽晶圓');
@@ -291,6 +306,7 @@ test('US financials retain quarterly figures and safe web and app links', async 
   await expect(page.locator('.financials-page a[href^="ftnn://"]')).toHaveCount(1);
 
   await page.goto('./?page=financials&symbol=BRK.B');
+  await expect(page.locator('.fin-quarter')).toBeVisible();
   await page.locator('.fin-other-queries > summary').click();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報', exact: true })).toHaveAttribute(
     'href',
@@ -299,6 +315,7 @@ test('US financials retain quarterly figures and safe web and app links', async 
   await expect(page.getByRole('link', { name: '在富途 App 開啟', exact: true })).toHaveAttribute('href', 'ftnn://quote/2/BRK.B/');
 
   await page.goto('./?page=financials&symbol=BRK-B');
+  await expect(page.locator('.fin-quarter')).toBeVisible();
   await page.locator('.fin-other-queries > summary').click();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報', exact: true })).toHaveAttribute(
     'href',

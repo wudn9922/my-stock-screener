@@ -173,11 +173,11 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const name = reportName ?? (directoryName && directoryName.symbol === symbol ? directoryName.name : null);
 
   const result = loaded && loaded.symbol === symbol ? loaded.result : null;
-  const history = result?.status === 'ok' ? result.data : null;
+  const history = result && 'data' in result ? result.data : null;
   useEffect(() => {
     if (!symbol || !result) return;
-    dataHealth.record(result.status === 'ok'
-      ? financialHistoryEntry(result.data)
+    dataHealth.record('data' in result
+      ? financialHistoryEntry(result.data, result.status === 'stale' ? result.message : undefined)
       : { id: 'financials', label: `${symbol} 財報`, status: result.status, detail: result.message });
   }, [symbol, result]);
   // Preserve each source's quarterly periods; missing quarters are never filled from annual EPS.
@@ -251,6 +251,13 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     navigate(symbol ? { page: 'chart', symbol, ...(tf ? { tf } : {}) } : { page: 'chart' });
   };
 
+  const retry = () => {
+    if (!symbol) return;
+    pendingRetry.current = symbol;
+    setLoaded(null);
+    setAttempt((n) => n + 1);
+  };
+
   let body;
   if (!symbol) body = <PageState kind="empty" title="選擇一檔股票" message="用上方搜尋輸入代號或名稱，或從圖表頁按「財務」開啟。" />;
   else if (!key && !/^\d{4,6}[A-Z]?$/.test(symbol))
@@ -267,12 +274,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     body = (
       <PageState kind="empty" title="財報資料尚未產生" message={`${result.message}排程每天更新，新加入的股票約需一兩天；指數、ETF 沒有財報。`} />
     );
-  else if (result.status !== 'ok')
-    body = <PageState kind="error" title={result.status === 'invalid' ? '財報資料無法辨識' : '財報資料載入失敗'} message={result.message} onRetry={() => {
-      pendingRetry.current = symbol;
-      setLoaded(null);
-      setAttempt((n) => n + 1);
-    }} />;
+  else if (!('data' in result))
+    body = <PageState kind="error" title={result.status === 'invalid' ? '財報資料無法辨識' : '財報資料載入失敗'} message={result.message} onRetry={retry} />;
   else if (history && displayHistory && view && annualView && (!showQuarterly || quarterlyView)) {
     const issues = history.quality.issues;
     const splitEvents = history.split.events;
@@ -370,12 +373,23 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         onHomeListing={onHomeListing}
       />
       <div className="page financials-page-body">
-        {symbol && key && <CompanyOverview key={symbol} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />}
+        {result?.status === 'stale' && (
+          <div className="fin-warn card" role="alert">
+            <strong>財報更新失敗，沿用舊資料（{symbol}）。</strong> {result.message}
+            <p>
+              {result.data.generatedAt && `檔案產生時間：${formatDateTime(result.data.generatedAt)} · `}
+              {result.data.checkedAt && `資料更新日：${formatDateTime(result.data.checkedAt, false)} · `}
+              上次成功讀取：{formatDateTime(result.loadedAt / 1000)}
+            </p>
+            <button type="button" className="ghost-button" onClick={retry}>重試載入財報</button>
+          </div>
+        )}
+        {symbol && key && <CompanyOverview key={`overview-${symbol}`} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />}
         {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
         {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
         {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
-        {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={symbol} symbol={symbol} />}
+        {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={`insiders-${symbol}`} symbol={symbol} />}
         {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
         {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
         {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
