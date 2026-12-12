@@ -211,9 +211,10 @@
 .ohlc-header {
   font:
     11px var(--font-num);
-  /* Size to the actual prices: a 280px column clipped four-digit TW quotes. */
+  /* In the 40px desktop legend, reserve two lines for grouped four-digit
+     prices and the signed change. The indicator strip scrolls independently. */
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: min(36ch, 50%);
   max-width: 100%;
   white-space: normal;
   line-height: 1.35;
