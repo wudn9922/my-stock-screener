@@ -24,6 +24,7 @@ import {
 } from '../report/themes';
 import {
   MIN_VALID_FOR_RANK,
+  MOMENTUM_RANK_HINT,
   breadthLabel,
   dataAgeDays,
   defaultDirection,
@@ -120,7 +121,7 @@ function Tile({
     >
       <span className="tile-top">
         <b className="tile-name">{theme.name}</b>
-        {isRanked(theme) && <span className="tile-rank" title="動能排名">#{theme.rank}</span>}
+        {isRanked(theme) && <span className="tile-rank" title={MOMENTUM_RANK_HINT}>動能 #{theme.rank}</span>}
       </span>
       <span className="tile-value">{formatPercent(value, 1)}</span>
       <Sparkline values={values} tone={tone.side} />
@@ -198,7 +199,7 @@ function ThemeTable({
     <table className="themes-table">
       <thead>
         <tr>
-          {header('rank', '#', 'col-rank')}
+          {header('rank', '動能排名', 'col-rank', MOMENTUM_RANK_HINT)}
           {header('name', '題材', 'col-name')}
           {columns.map((column) => header(column.key, column.label, '', column.hint))}
         </tr>
@@ -240,7 +241,7 @@ function ThemeCards({ themes, label, onOpen }: { themes: Theme[]; label: string;
           <button type="button" className="theme-card" onClick={() => onOpen(theme.key)}>
             <span className="card-top">
               <span className="card-title">
-                {isRanked(theme) && <i className="card-rank">#{theme.rank}</i>}
+                {isRanked(theme) && <i className="card-rank" title={MOMENTUM_RANK_HINT}>動能 #{theme.rank}</i>}
                 <b>{theme.name}</b>
               </span>
               <ChevronRight size={16} aria-hidden="true" />

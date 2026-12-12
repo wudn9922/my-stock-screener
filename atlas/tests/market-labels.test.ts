@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TickMarkType, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { marketTimeOptions } from '../src/chart/MarketTimeLabels';
+import { marketIndexTick, marketTimeOptions } from '../src/chart/MarketTimeLabels';
 import type { Drawing, DrawingProjection } from '../src/drawing/DrawingModel';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { measurementLabel } from '../src/tools/Measurement';
@@ -47,6 +47,13 @@ describe('market-aware chart and measurement labels', () => {
     drawing.points[1].price = 1.1e-9;
     expect(measurementLabel(drawing, { ...projection, formatPrice: v => `${v.toFixed(10)} USDT` }))
       .toBe('+0.0000000001 USDT (+10.00%)');
+  });
+
+  it('distinguishes index month boundaries from daily ticks, even on the third', () => {
+    const time = (Date.parse('2025-11-03T01:00:00Z') / 1000) as UTCTimestamp;
+    expect(marketIndexTick(time, TickMarkType.Month)).toBe('11月');
+    expect(marketIndexTick(time, TickMarkType.DayOfMonth)).toBe('11/3');
+    expect(marketIndexTick('2026-01-02', TickMarkType.Year)).toBeNull();
   });
 
   it('uses Taipei calendar dates for Taiwan monthly crosshair and month ticks', () => {

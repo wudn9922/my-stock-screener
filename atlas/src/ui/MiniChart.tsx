@@ -9,6 +9,7 @@ import {
   type IChartApi,
   type ISeriesApi,
   type LogicalRange,
+  type TickMarkFormatter,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { getDailyBarResult, getLegacyDailyResult, getWatchlistDailyResult } from '../app/dataSources';
@@ -79,6 +80,7 @@ export function MiniChart({
   wheelZoom = true,
   initialMonths,
   displayMonths,
+  tickMarkFormatter,
   live = false,
 }: {
   symbol: string;
@@ -92,6 +94,7 @@ export function MiniChart({
   initialMonths?: number;
   /** Viewport-only period: never changes the history source or reloads bars. */
   displayMonths?: number;
+  tickMarkFormatter?: TickMarkFormatter;
   /** Keep the latest daily bar moving with the site's once-a-minute live refresh (market cards). */
   live?: boolean;
 }) {
@@ -198,7 +201,7 @@ export function MiniChart({
       grid: { vertLines: { visible: false }, horzLines: { color: '#1E232B' } },
       crosshair: { mode: interactive ? CrosshairMode.Normal : CrosshairMode.Hidden },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: drawVolume ? 0.25 : 0.08 } },
-      timeScale: { borderVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true },
+      timeScale: { borderVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true, tickMarkFormatter },
       handleScroll: interactive ? { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false,
       handleScale: interactive ? { mouseWheel: wheelZoom, pinch: true, axisPressedMouseMove: { time: true, price: false } } : false,
       localization: { locale: 'zh-TW' },
@@ -283,7 +286,7 @@ export function MiniChart({
       drawnRef.current = null;
       chart.remove();
     };
-  }, [bars, colors, maKey, usesDefaultMa, interactive, drawVolume, wheelZoom, initialMonths]);
+  }, [bars, colors, maKey, usesDefaultMa, interactive, drawVolume, wheelZoom, initialMonths, tickMarkFormatter]);
   useEffect(() => {
     if (displayMonths === undefined || !bars?.length) return;
     const current = barsRef.current ?? bars;

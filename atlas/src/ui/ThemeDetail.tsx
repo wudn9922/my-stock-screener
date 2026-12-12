@@ -13,6 +13,7 @@ import { PERIODS, PERIOD_LABELS, type PeriodKey, type Theme, type ThemeConstitue
 import type { OpenChartOptions } from '../app/Site';
 import {
   MIN_VALID_FOR_RANK,
+  MOMENTUM_RANK_HINT,
   breadthLabel,
   relativeTo,
 } from '../pages/themesView';
@@ -274,8 +275,8 @@ export function ThemeDetail({
               <p>
                 {parent && <span className="sheet-tag">{parent}</span>}
                 {theme.rank !== null && (
-                  <span>
-                    動能排名 <b>{theme.rank}</b> / {rankedCount}
+                  <span title={MOMENTUM_RANK_HINT}>
+                    動能排名 <b>#{theme.rank}</b> / {rankedCount}
                   </span>
                 )}
               </p>

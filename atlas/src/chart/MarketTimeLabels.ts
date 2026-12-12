@@ -8,6 +8,16 @@ function asDate(time: Time): Date {
   return new Date(Date.UTC(time.year, time.month - 1, time.day));
 }
 
+// Market cards store TW/US daily bars on UTC calendar dates. Keep day ticks
+// unambiguous when the chart selects one instead of a nearby month boundary.
+export function marketIndexTick(time: Time, type: TickMarkType): string | null {
+  const date = asDate(time);
+  const month = date.getUTCMonth() + 1;
+  if (type === TickMarkType.Month) return `${month}月`;
+  if (type === TickMarkType.DayOfMonth) return `${month}/${date.getUTCDate()}`;
+  return null;
+}
+
 /** UTC preserves accepted US calendar anchors; Taiwan labels use the exchange wall clock. */
 export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): DeepPartial<ChartOptions> {
   const timeZone = market.market === 'TW' ? market.timezone : 'UTC';
