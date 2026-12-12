@@ -17,6 +17,7 @@ import type { SymbolState } from '../src/storage/schema';
 test.use({ serviceWorkers: 'block' });
 
 const base = '/lightweight-drawing-lab/';
+const candlePrice = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fixture = (name: string) =>
   JSON.parse(readFileSync(resolve('tests/fixtures', name), 'utf8')) as unknown;
 const taiwanProvenance = fixture('market/taiwan/provenance.json') as {
@@ -226,7 +227,7 @@ test('Pages resolves official Taiwan symbols and keeps TWD snapshots, state, and
   await expect(page.locator('.ws-quote')).toContainText('TWD');
   await expect(page.getByRole('button', { name: '週期 4H', exact: true })).toHaveCount(0);
   await expect(page.getByTestId('ohlc-header')).toContainText(
-    `C ${packs['2330.TW'].quote.price.toFixed(2)}`,
+    `C ${candlePrice.format(packs['2330.TW'].quote.price)}`,
   );
   await addBareWatchlistTicker(page, '2330', '2330.TW');
 
@@ -234,13 +235,13 @@ test('Pages resolves official Taiwan symbols and keeps TWD snapshots, state, and
   await loaded(page);
   await expect(page.locator('.data-source')).toContainText('本週 K由日 K彙總');
   await expect(page.getByTestId('ohlc-header')).toContainText(
-    `C ${packs['2330.TW'].quote.price.toFixed(2)}`,
+    `C ${candlePrice.format(packs['2330.TW'].quote.price)}`,
   );
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
   await loaded(page);
   await expect(page.locator('.data-source')).toContainText('本月 K由日 K彙總');
   await expect(page.getByTestId('ohlc-header')).toContainText(
-    `C ${packs['2330.TW'].quote.price.toFixed(2)}`,
+    `C ${candlePrice.format(packs['2330.TW'].quote.price)}`,
   );
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await loaded(page);
@@ -299,7 +300,7 @@ test('Pages resolves official Taiwan symbols and keeps TWD snapshots, state, and
   await expect(page.locator('.chart-heading')).toContainText('上市');
   await expect(page.locator('.ws-quote')).toContainText('TWD');
   await expect(page.getByTestId('ohlc-header')).toContainText(
-    `C ${packs['0050.TW'].quote.price.toFixed(2)}`,
+    `C ${candlePrice.format(packs['0050.TW'].quote.price)}`,
   );
   await expect(page.getByRole('button', { name: '週期 4H', exact: true })).toHaveCount(0);
 
@@ -308,7 +309,7 @@ test('Pages resolves official Taiwan symbols and keeps TWD snapshots, state, and
   await expect(page.locator('.chart-heading')).toContainText('上櫃');
   await expect(page.locator('.ws-quote')).toContainText('TWD');
   await expect(page.getByTestId('ohlc-header')).toContainText(
-    `C ${packs['6488.TWO'].quote.price.toFixed(2)}`,
+    `C ${candlePrice.format(packs['6488.TWO'].quote.price)}`,
   );
   await addBareWatchlistTicker(page, '6488', '6488.TWO');
 
@@ -377,7 +378,7 @@ test('Pages resolves official Taiwan symbols and keeps TWD snapshots, state, and
   await expect(page.locator('.data-source')).toContainText(
     `${auctionTimes.length} 筆收盤競價觀測點（瞬時樣本）`,
   );
-  await expect(page.getByTestId('ohlc-header')).toContainText(`C ${auctionClose.close.toFixed(2)}`);
+  await expect(page.getByTestId('ohlc-header')).toContainText(`C ${candlePrice.format(auctionClose.close)}`);
   await openPanel(page, 'backtest');
   const fiveMinuteBacktest = page.getByRole('region', { name: '2330.TW 策略回測', exact: true });
   await expect(fiveMinuteBacktest).toContainText('2330.TW · 5m · TWD');

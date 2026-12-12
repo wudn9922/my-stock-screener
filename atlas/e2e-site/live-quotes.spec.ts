@@ -231,7 +231,7 @@ for (const symbol of ['2330.TW', '6488.TWO', '^TWII', '^TWOII']) {
     await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=1D`);
     const formatted = (value: number) => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     await expect(page.getByTestId('header-quote')).toContainText(formatted(price));
-    await expect(page.getByTestId('ohlc-header')).toContainText(price.toFixed(2));
+    await expect(page.getByTestId('ohlc-header')).toContainText(formatted(price));
     await expect(page.getByTestId('live-time')).toContainText('即時報價');
     await expect(page.getByTestId('chart-data-state')).toHaveText('即時');
     await openStockMenu(page);
@@ -245,7 +245,7 @@ for (const symbol of ['2330.TW', '6488.TWO', '^TWII', '^TWOII']) {
     price += symbol.startsWith('^') ? 0.1 : 1;
     await page.clock.fastForward(61_000);
     await expect(page.getByTestId('header-quote')).toContainText(formatted(price));
-    await expect(page.getByTestId('ohlc-header')).toContainText(price.toFixed(2));
+    await expect(page.getByTestId('ohlc-header')).toContainText(formatted(price));
     expect(requests).toHaveLength(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (symbol === '^TWII' || symbol === '2330.TW') await page.screenshot({ path: info.outputPath(`mis-${symbol === '^TWII' ? 'index' : 'stock'}.png`) });

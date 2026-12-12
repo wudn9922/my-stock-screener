@@ -414,6 +414,21 @@ test('US annual EPS marked as quarter-summed is hidden from statements and P/E',
   await expect(epsRow.locator('.fin-cell-value')).toHaveText(Array(10).fill('—'));
   const river = page.locator('.pe-river');
   await openFold(river);
+  // The annual flag cannot suppress independently usable single-quarter filings. A leaked
+  // annual fallback would contribute earlier years and make the basis mixed, not TTM-only.
+  await expect(river).toHaveAttribute('data-state', 'ok');
+  await expect(river.locator('.pe-river-basis dd').nth(1)).toHaveText('近四季單季稀釋 EPS合計（TTM）');
+});
+
+test('US quarter-summed annual EPS cannot supply a P/E fallback without usable quarterly EPS', async ({ page }) => {
+  const file = JSON.parse(annualEpsSummed);
+  file.quarterly.values.epsDiluted.fill(null);
+  file.quarterly.values.epsBasic.fill(null);
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: JSON.stringify(file) });
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const river = page.locator('.pe-river');
+  await openFold(river);
   await expect(river).toHaveAttribute('data-state', 'unavailable');
   await expect(river.locator('.pe-river-empty')).toHaveAttribute('data-reason', 'no-eps');
   await expect(river).not.toContainText('TTM');
