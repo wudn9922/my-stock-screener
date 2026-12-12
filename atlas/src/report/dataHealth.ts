@@ -30,10 +30,10 @@ export function healthAge(date: string | null | undefined, now = Date.now()): nu
   return Number.isFinite(time) ? Math.max(0, Math.floor((now - time) / 86400000)) : null;
 }
 
-export function financialHistoryEntry(history: FinancialHistory): HealthEntry {
+export function financialHistoryEntry(history: FinancialHistory, refreshError?: string): HealthEntry {
   return {
-    id: 'financials', label: `${history.symbol} 財報`, status: 'ok', date: history.generatedAt, source: history.source,
+    id: 'financials', label: `${history.symbol} 財報`, status: refreshError ? 'error' : 'ok', date: history.generatedAt, source: history.source,
     statementPeriods: { quarter: history.quarterly.end.at(-1) ?? null, annual: history.annual.end.at(-1) ?? null },
-    detail: `${history.quarterly.end.length} 季、${history.annual.end.length} 年；品質 ${history.quality.level ?? '未評定'}；缺值仍以「—」呈現`,
+    detail: refreshError ? `${refreshError}沿用上次成功讀取的舊資料。` : `${history.quarterly.end.length} 季、${history.annual.end.length} 年；品質 ${history.quality.level ?? '未評定'}；缺值仍以「—」呈現`,
   };
 }
