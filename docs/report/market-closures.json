@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-11T09:37:41.533133+00:00",
+  "generatedAt": "2026-12-12T03:26:32.832900+00:00",
   "threshold": 0.95,
   "method": "calendar-session-guard-v3",
   "markets": {
@@ -9,7 +9,7 @@
         "symbol": "^TWII",
         "source": "kline-archive",
         "firstDate": "2021-01-04",
-        "lastDate": "2026-12-10"
+        "lastDate": "2026-12-11"
       },
       "closedSessions": [
         {
@@ -2262,27 +2262,9 @@
         "comparison": "strictly-greater",
         "eligibility": "ordinary-stock archive firstDate <= session; no assumed pre-firstDate history",
         "primaryFirstDate": "2021-01-04",
-        "primaryLastDate": "2026-12-10",
+        "primaryLastDate": "2026-12-11",
         "reason": null,
-        "sessions": [
-          {
-            "date": "2026-12-11",
-            "reason": "missing-session-data",
-            "reasons": [
-              "primary-index-missing",
-              "majority-stock-rows-missing"
-            ],
-            "calendar": "XTAI",
-            "calendarSession": true,
-            "primaryIndexMissing": true,
-            "eligibleSymbols": 1990,
-            "observedSymbols": 0,
-            "missingSymbols": 1990,
-            "missingShare": 1.0,
-            "coveragePosition": "after-primary-coverage",
-            "officialSources": []
-          }
-        ]
+        "sessions": []
       }
     },
     "us": {
@@ -2290,7 +2272,7 @@
         "symbol": "^GSPC",
         "source": "kline-archive",
         "firstDate": "2021-01-04",
-        "lastDate": "2026-12-09"
+        "lastDate": "2026-12-10"
       },
       "closedSessions": [
         {
@@ -3439,28 +3421,29 @@
       "dataGaps": {
         "status": "ok",
         "startDate": "2021-01-01",
-        "through": "2026-12-10",
+        "through": "2026-12-11",
         "calendar": "XNYS",
         "missingStockThreshold": 0.5,
         "comparison": "strictly-greater",
         "eligibility": "ordinary-stock archive firstDate <= session; no assumed pre-firstDate history",
         "primaryFirstDate": "2021-01-04",
-        "primaryLastDate": "2026-12-09",
+        "primaryLastDate": "2026-12-10",
         "reason": null,
         "sessions": [
           {
-            "date": "2026-12-10",
+            "date": "2026-12-11",
             "reason": "missing-session-data",
             "reasons": [
-              "primary-index-missing"
+              "primary-index-missing",
+              "majority-stock-rows-missing"
             ],
             "calendar": "XNYS",
             "calendarSession": true,
             "primaryIndexMissing": true,
             "eligibleSymbols": 5516,
-            "observedSymbols": 4865,
-            "missingSymbols": 651,
-            "missingShare": 0.11802030456852793,
+            "observedSymbols": 0,
+            "missingSymbols": 5516,
+            "missingShare": 1.0,
             "coveragePosition": "after-primary-coverage",
             "officialSources": []
           }
@@ -3469,14 +3452,14 @@
     }
   },
   "scan": {
-    "archiveCommit": "c7e1430b3328252be513bd4486c643e7b62f2bbb",
+    "archiveCommit": "082152ecf93bfa3d1eac2b99f3a22584f4313575",
     "symbols": 7835,
-    "rows": 9998672,
+    "rows": 10000931,
     "yearFiles": 41761,
     "invalidRows": 0,
     "errors": [],
     "suspectedDatesWithRows": 0,
     "suspectedRows": 0,
-    "seconds": 52.807
+    "seconds": 35.053
   }
 }
