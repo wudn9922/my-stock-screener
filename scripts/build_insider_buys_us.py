@@ -94,6 +94,8 @@ def retry_wait(headers, wall_clock):
 
 def transport_fault(error):
     cause = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(cause, ssl.SSLEOFError):
+        return RequestFault("tls-eof", RETRY_WAIT_SECONDS)
     if isinstance(cause, ssl.SSLError):
         return RequestFault("certificate" if isinstance(cause, ssl.SSLCertVerificationError) else "tls")
     if isinstance(cause, socket.gaierror):
@@ -104,6 +106,13 @@ def transport_fault(error):
         return RequestFault("incomplete-read", RETRY_WAIT_SECONDS)
     if isinstance(cause, (ConnectionResetError, ConnectionAbortedError, ConnectionRefusedError, BrokenPipeError)):
         return RequestFault("connection-interrupted", RETRY_WAIT_SECONDS)
+    if isinstance(cause, OSError) and cause.errno == errno.ENETRESET:
+        return RequestFault("connection-interrupted", RETRY_WAIT_SECONDS)
+    # An unterminated HTTP/1 status line cut off before its three-digit code
+    # is a short read. Do not retry other protocol errors or log response text.
+    if (isinstance(cause, http.client.BadStatusLine) and isinstance(cause.line, str)
+            and re.fullmatch(r"HTTP/1\.[01] [0-9]{0,2}", cause.line)):
+        return RequestFault("incomplete-status", RETRY_WAIT_SECONDS)
     if isinstance(cause, http.client.HTTPException):
         return RequestFault("http-protocol")
     if isinstance(cause, ValueError):
