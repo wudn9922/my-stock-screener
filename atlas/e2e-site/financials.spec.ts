@@ -1342,6 +1342,23 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   expect(stressRequests).toBe(2);
 });
 
+test('statement YoY: zero buybacks and tax changes are not company profits or losses', async ({ page }) => {
+  const financials = {
+    version: 1, symbol: 'AVGO', market: 'US', currency: 'USD',
+    annual: {
+      end: ['2023-10-31', '2024-10-31', '2025-10-31'],
+      values: { revenue: [90, 110, 130], taxProvision: [1, -1, 8.5], buybacks: [0, 0, 78.5], netIncome: [-3, -2, 3] },
+    },
+  };
+  await mockFinancials(page, {}, { AVGO: JSON.stringify(financials) });
+  await page.goto('./?page=financials&symbol=AVGO&p=a&view=table&statement=cashflow');
+  const yoy = (label: string) => page.locator('.fin-table tbody tr').filter({ has: page.getByText(label, { exact: true }) }).locator('.fin-cell-yoy');
+  await expect(yoy('庫藏股')).toHaveText(['轉正', '兩期皆零', '—']);
+  await page.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表' }).click();
+  await expect(yoy('所得稅').first()).toHaveText('轉正');
+  await expect(yoy('淨利').first()).toHaveText('轉盈');
+});
+
 test.describe('financial peer comparison', () => {
   test('peer median shows the valid count per metric and recalculates when a peer is removed', async ({ page }) => {
     const symbols = ['AAPL', 'AAA', 'BBB', 'CCC', 'DDD'];
@@ -1384,6 +1401,11 @@ test.describe('financial peer comparison', () => {
     await expect(table.getByText('計算中')).toBeVisible();
     await expect.poll(() => requests.includes('DDD')).toBe(true);
     releaseLast();
+    const peers = page.locator('.fin-peers');
+    const limit = peers.getByText(/已選滿 4 家，請先在表格右側移除一家/);
+    await expect(limit).toBeVisible();
+    await expect(limit).toContainText('目前未納入中位數：DDD。');
+    await expect(peers.getByRole('combobox')).toHaveCount(0);
     const excluded = table.getByRole('row', { name: /DDD.*2025-08-02/ });
     await expect(excluded).toContainText('報表日期 2025-09-27');
     await expect(excluded).toContainText('不納入：沒有期末日相差 14 天內的資料');
@@ -1395,6 +1417,8 @@ test.describe('financial peer comparison', () => {
 
     await table.getByRole('button', { name: '移除比較 BBB' }).click();
     await expect(table.getByRole('button', { name: 'BBB' })).toHaveCount(0);
+    await expect(limit).toHaveCount(0);
+    await expect(peers.getByRole('combobox')).toBeVisible();
     await expect(median.getByRole('cell').nth(0)).toHaveText('— （2 家）');
     await expect(median.getByRole('cell').nth(2)).toHaveText('— （2 家）');
     expect([...requests].sort()).toEqual([...symbols].sort());

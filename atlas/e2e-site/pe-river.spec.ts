@@ -64,6 +64,12 @@ test('US stock: annual-only river with five labelled multiples, percentile, basi
   // Folded head: the current multiple and its percentile in one line (before the chart mounts).
   await expect(card(page).locator('.fin-fold-summary')).toContainText(/年度本益比 [\d.]+x · EPS 期末 \d{4}-\d{2}-\d{2} · 自身歷史第 \d+ 百分位/);
   await expect(card(page).locator('.fin-big-unit')).toHaveText('年度本益比');
+  const price = card(page).locator('.fin-headline .pe-river-price');
+  await expect(price).toBeVisible();
+  await expect(price).toHaveText(/^股價至 \d{4}-\d{2}-\d{2} · [\d.]+ USD$/);
+  const priceDate = (await price.innerText()).split(' · ')[0]!;
+  await expect(card(page).locator('.fin-fold-summary')).toContainText(priceDate);
+  await expect(card(page).locator('.pe-river-basis')).toContainText(priceDate);
   const epsEnd = (await card(page).locator('.fin-fold-summary').innerText()).match(/EPS 期末 (\d{4}-\d{2}-\d{2})/)![1]!;
   await expect(card(page).locator('.fin-period')).toContainText(`期末 ${epsEnd}`);
   await expect(card(page)).toContainText('本頁美股河流採年度 EPS，不以季報計算 TTM');

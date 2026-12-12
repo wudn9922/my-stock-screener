@@ -1,4 +1,4 @@
-import { itemStatusOf, type GroupItem } from '../report/schema';
+import { ITEM_STATUSES, itemStatusOf, type GroupItem, type ItemStatus } from '../report/schema';
 import type { GrowthFile, GrowthOrigin, GrowthRecord } from '../fundamentals/GrowthProvider';
 import { formatPercent, toneClass } from '../ui/format';
 import { LEVEL_TEXT } from '../ui/financials/qualityLabels';
@@ -88,32 +88,30 @@ export function filterAndSortItems(
     : filtered;
 }
 
-// ---------------------------------------------------------------- matched / unmatched view
+// ---------------------------------------------------------------- report status view
 
-/** Which rows of a fixed or custom group are listed: all, only the matched ("成功") or only the rest. */
-export type StatusView = 'all' | 'matched' | 'unmatched';
-export const STATUS_VIEWS: readonly StatusView[] = ['all', 'matched', 'unmatched'];
-export const STATUS_VIEW_LABELS: Record<StatusView, string> = { all: '全部', matched: '成功', unmatched: '未成功' };
-export const STATUS_BADGE_LABELS = { unmatched: '未符合', failed: '失敗' } as const;
+export type StatusView = 'all' | ItemStatus;
+export const STATUS_VIEWS: readonly StatusView[] = ['all', ...ITEM_STATUSES];
+export const STATUS_VIEW_LABELS: Record<StatusView, string> = {
+  all: '全部', matched: '符合', unmatched: '未符合', failed: '資料無法判定',
+};
 
-/** Matched rows ("成功股票") and unmatched + failed rows ("未成功股票") of a group. */
-export function statusCounts(items: readonly GroupItem[]): { matched: number; unmatched: number } {
-  let unmatched = 0;
-  for (const item of items) if (itemStatusOf(item) !== 'matched') unmatched += 1;
-  return { matched: items.length - unmatched, unmatched };
+export function statusCounts(items: readonly GroupItem[]): Record<ItemStatus, number> {
+  const counts = { matched: 0, unmatched: 0, failed: 0 };
+  for (const item of items) counts[itemStatusOf(item)] += 1;
+  return counts;
 }
 
 /** The rows of a group for the chosen view; the report's order (matched, unmatched, failed) is kept. */
 export function itemsForView(items: readonly GroupItem[], view: StatusView): readonly GroupItem[] {
   if (view === 'all') return items;
-  return items.filter((item) => (itemStatusOf(item) === 'matched') === (view === 'matched'));
+  return items.filter((item) => itemStatusOf(item) === view);
 }
 
-/** `result-count` text: the "7 檔成功＋2 檔未成功" form for the all-rows view of a group that has unmatched rows. */
-export function resultCountText(shown: readonly GroupItem[], total: number, view: StatusView, hasUnmatched: boolean): string {
-  if (view === 'all' && hasUnmatched) {
-    const { matched, unmatched } = statusCounts(shown);
-    return `${matched} 檔成功＋${unmatched} 檔未成功`;
+export function resultCountText(shown: readonly GroupItem[], total: number, view: StatusView, showStatusViews: boolean): string {
+  if (view === 'all' && showStatusViews) {
+    const counts = statusCounts(shown);
+    return ITEM_STATUSES.map(status => `${STATUS_VIEW_LABELS[status]} ${counts[status]} 檔`).join(' · ');
   }
   return shown.length === total ? `${shown.length} 檔` : `${shown.length} / ${total} 檔`;
 }

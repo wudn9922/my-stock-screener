@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { buildReport, mockSite, screenerFixtures } from './mocks';
 
-test('switching result columns only changes visible values, not screening, order, downloads or requests', async ({ page }) => {
+test('switching result columns keeps screening, sort order and CSV while loading growth data once', async ({ page }) => {
   const report = buildReport(20);
   const group = (report.groups as { key: string; market: string; items: unknown[] }[]).find(row => row.market === 'US')!;
   group.items = [
@@ -60,10 +60,11 @@ test('switching result columns only changes visible values, not screening, order
   await selector.selectOption('technical');
   await expect(alpha.locator('.screener-display-metrics')).toHaveText('近月報酬 +4.6%量比 1.5');
   await expect(beta.locator('.screener-display-metrics')).toHaveText('近月報酬 —量比 2.0');
-  await selector.selectOption('fundamental');
-  await expect(beta.locator('.screener-display-metrics')).toHaveText('EPS年增 —營收年增 —');
-  await expect(page.getByText('只顯示已載入資料；— 為未載入或缺值。')).toBeVisible();
   expect(growthRequests).toBe(0);
+  await selector.selectOption('fundamental');
+  await expect(beta.locator('.screener-display-metrics')).toHaveText('EPS年增 +45.0%營收年增 +8.0%');
+  await expect(page.getByText('— 表示缺少可比較資料。')).toBeVisible();
+  expect(growthRequests).toBe(2);
   await expect(sort).toHaveValue('gain');
   await expect(rows.nth(0)).toContainText('RIVN');
   await expect(rows).toHaveCount(2);
@@ -72,13 +73,69 @@ test('switching result columns only changes visible values, not screening, order
   await exportButton.click();
   await expect(page.locator('body')).toHaveAttribute('data-screener-csv', expectedCsv!);
 
-  // An existing sort, not the display mode, triggers growth data.
   await sort.selectOption('eps');
   await expect(beta.locator('.screener-display-metrics')).toHaveText('EPS年增 +45.0%營收年增 +8.0%');
-  const fetched = growthRequests;
-  expect(fetched).toBeGreaterThan(0);
   await selector.selectOption('default');
   await expect(alpha.locator('.row-mas')).toContainText('MA20');
   await expect(page).toHaveURL(url);
-  expect(growthRequests).toBe(fetched);
+  expect(growthRequests).toBe(2);
+});
+
+test('US full-market ambush loads visible fundamentals in report order and distinguishes missing values', async ({ page }) => {
+  const report = buildReport(5);
+  const group = (report.groups as { key: string; items: unknown[] }[]).find(row => row.key === 'us_all')!;
+  const symbols = ['NVDA', 'AAPL', ...Array.from({ length: 20 }, (_, i) => `FIX${i}`)];
+  group.items = symbols.map(symbol => ({ symbol, close: 100, changePct: 1, maList: [20] }));
+  await mockSite(page, { report, fundamentals: true });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const requests: string[] = [];
+  for (const path of ['**/report/growth.json', '**/atlas/valuation/us-growth.json']) {
+    await page.route(path, async route => {
+      requests.push(path);
+      await pending;
+      await route.fallback();
+    });
+  }
+
+  await page.goto('./?page=screener&group=us_all');
+  await expect(page.getByRole('button', { name: /^全市場潛伏/, pressed: true })).toBeVisible();
+  const rows = page.locator('.screener-row');
+  const firstSymbols = rows.locator('.row-id b');
+  await expect(firstSymbols.nth(0)).toHaveText('NVDA');
+  await expect(firstSymbols.nth(1)).toHaveText('AAPL');
+  expect(requests).toHaveLength(0);
+
+  const selector = page.getByRole('combobox', { name: '選股結果欄位' });
+  const sort = page.getByRole('combobox', { name: '排序' });
+  const firstMetrics = rows.first().locator('.screener-display-metrics');
+  await selector.selectOption('fundamental');
+  try {
+    await expect(firstMetrics).toHaveText('EPS年增 載入中營收年增 載入中');
+    await expect.poll(() => requests.length).toBe(2);
+  } finally {
+    release();
+  }
+  await expect(firstMetrics).toHaveText(/EPS年增 [+-]?\d+\.\d%營收年增 [+-]?\d+\.\d%/);
+  await expect(rows.nth(2).locator('.screener-display-metrics')).toHaveText('EPS年增 —營收年增 —');
+  await expect(sort).toHaveValue('default');
+  await expect(firstSymbols.nth(0)).toHaveText('NVDA');
+  await expect(firstSymbols.nth(1)).toHaveText('AAPL');
+
+  await page.locator('.screener-list').evaluate(list => list.scrollTo(0, list.scrollHeight));
+  await expect(firstSymbols.last()).toHaveText('FIX19');
+  await expect(rows.last().locator('.screener-display-metrics')).toHaveText('EPS年增 —營收年增 —');
+  expect(requests).toHaveLength(2);
+});
+
+test('a failed growth load keeps report rows visible and labels the failed cells', async ({ page }) => {
+  await mockSite(page, { fundamentals: { growth: 'missing' } });
+  await page.route('**/atlas/valuation/us-growth.json', route => route.fulfill({ status: 503 }));
+  await page.goto('./?page=screener&group=us_all');
+  const rows = page.locator('.screener-row');
+  await expect(rows).toHaveCount(9);
+  await page.getByRole('combobox', { name: '選股結果欄位' }).selectOption('fundamental');
+  await expect(rows.first().locator('.screener-display-metrics')).toHaveText('EPS年增 讀取失敗營收年增 讀取失敗');
+  await expect(rows).toHaveCount(9);
+  await expect(page.getByRole('combobox', { name: '排序' })).toHaveValue('default');
 });

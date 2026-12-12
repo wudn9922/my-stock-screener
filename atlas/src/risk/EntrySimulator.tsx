@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Activity, useEffect, useState, useSyncExternalStore } from 'react';
 import { formatAmount } from '../holdings/model';
 import { accessState } from '../auth/access';
 import { getStorageContextKey, userStorage } from '../auth/storage';
@@ -29,11 +29,14 @@ function saved(market: 'TW' | 'US'): Inputs {
 
 interface Props { symbol: string; provider: MarketDataProvider; daily: BarResult | null; indicators: IndicatorInstance[]; drawings: Drawing[]; quote: Quote | null; tickRule: TickRule }
 export function EntrySimulator(props: Props) {
-  const [open, setOpen] = useState(false);
+  // Mount only on first use, then suspend effects while folded without losing the draft.
+  const [open, setOpen] = useState<boolean | null>(null);
   const context = useSyncExternalStore(accessState.subscribe, getStorageContextKey);
   return <details className="risk-entry" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>進場模擬計算器</summary>
-    {open && <EntryForm key={props.symbol + ':' + context} {...props} />}
+    {open !== null && <Activity mode={open ? 'visible' : 'hidden'}>
+      <EntryForm key={props.symbol + ':' + context} {...props} />
+    </Activity>}
   </details>;
 }
 function EntryForm({ symbol, provider, daily, indicators, drawings, quote, tickRule }: Props) {
@@ -41,6 +44,7 @@ function EntryForm({ symbol, provider, daily, indicators, drawings, quote, tickR
   const [nowMs, setNowMs] = useState(Date.now);
   useEffect(() => {
     const tick = () => setNowMs(Date.now());
+    tick();
     const id = window.setInterval(tick, LIVE_INTERVAL_MS);
     document.addEventListener('visibilitychange', tick);
     return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', tick); };
