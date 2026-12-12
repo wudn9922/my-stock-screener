@@ -127,7 +127,7 @@ def test_official_signed_revenue_round_trips_through_workflow_output(tmp_path):
     item = run(output, fetch=fetch)["items"]["6901.TW"]
     assert item["rows"][-1] == {
         "month": "2026-10", "revenue": -689729000, "priorMonthRevenue": 341457000,
-        "priorYearRevenue": -125906000, "reported": True, "mom": -301.995859, "yoy": None,
+        "priorYearRevenue": -125906000, "reported": True, "mom": -301.995859, "yoy": None, "flags": ["negative-revenue"],
     }
     assert item["rows"][-2]["priorMonthRevenue"] == -1000000
     assert item["rows"][-2]["mom"] is None
@@ -312,3 +312,34 @@ def test_history_budget_keeps_completed_months_for_next_run(monkeypatch, capsys)
     assert result["items"]["2330.TW"]["rows"][-2]["reported"]
     assert not result["items"]["6488.TWO"]["rows"][-2]["reported"]
     assert "budget reached; resume at TWO 2026-09" in capsys.readouterr().out
+
+def test_growing_cohort_never_exceeds_full_coverage():
+    feed = sources()
+    feed["TWO"] += [row(str(code)) for code in range(7000, 7897)]
+    feed["TW"] += [row(str(code)) for code in range(4000, 5071)]
+    baseline = build(feed, now=NOW)
+    assert baseline["coverage"]["expected"] == 1989
+    feed["TWO"] += [row("7897"), row("7898")]
+    result = build(feed, baseline, now=NOW)
+    for scope, count in [(result["coverageByMarket"]["TWO"], 900), (result["coverage"], 1991)]:
+        assert scope["reported"] == scope["expected"] == count
+
+
+def test_anomaly_flags_keep_the_amount_but_omit_growth_from_screening():
+    previous = build(sources("11509"), build(sources("11508"), now=NOW), now=NOW)
+    feed = sources()
+    feed["TW"][0] = row("2330", revenue="-22")
+    feed["TW"][1] = row("2317", prior="1", year="1")
+    feed["TW"][2] = row("3000", revenue="1100")
+    feed["TW"][3] = row("3001", revenue="-22", year="1")
+    output = build(feed, previous, now=NOW)
+    neg, jump, boundary = (output["items"][k + ".TW"] for k in ("2330", "2317", "3000"))
+    assert output["items"]["3001.TW"]["rows"][-1]["flags"] == ["negative-revenue", "extreme-yoy"]
+    assert neg["rows"][-1]["revenue"] == -22000
+    assert neg["rows"][-1]["flags"] == ["negative-revenue"]
+    assert jump["rows"][-1]["flags"] == ["extreme-mom", "extreme-yoy"]
+    assert jump["rows"][-1]["mom"] is None
+    for item in (neg, jump):
+        assert item["rows"][-1]["yoy"] is None and item["yoy3"] is None
+    assert boundary["rows"][-1]["yoy"] == 1000 and "flags" not in boundary["rows"][-1]
+    assert "flags" not in build(sources(), output, now=NOW)["items"]["2330.TW"]["rows"][-1]

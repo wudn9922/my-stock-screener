@@ -91,6 +91,28 @@ class BondResearchTests(unittest.TestCase):
             self.assertEqual(br.run(tmp, get=get, today=date(2026, 10, 29)), 1)
             self.assertFalse((Path(tmp) / 'jp-rates.json').exists())
 
+    def test_jp_unchanged_release_checks_only_tail_and_warns_on_third_day(self):
+        params = dict(SEED, US=dict(SEED["US"], fittedAt="2026-12-02"),
+                      JP=dict(SEED["JP"], fittedAt="2026-11-17", last="2026-10-01"))
+        calls = []
+
+        def get(url, query, timeout):
+            if url.startswith(br.MOF_URL):
+                return 200, MOF
+            calls.append(query)
+            return 200, "observation_date,IRLTLT01JPM156N\n2026-10-01,2.755\n"
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(br.os.environ, {}, clear=True), patch.object(br.fred.time, "sleep"):
+            out = Path(tmp)
+            (out / "yield-band-params.json").write_text(json.dumps(params))
+            for day in (10, 10, 11, 12):
+                br.run(out, get=get, today=date(2026, 12, day))
+                fit = json.loads((out / "jp-rates.json").read_text())["monthlyFit"]
+                self.assertEqual(fit["status"], "stale" if day == 12 else "ok")
+                self.assertEqual(fit["reason"], "waiting")
+            self.assertEqual(calls, [{"id": "IRLTLT01JPM156N", "cosd": "2026-10-01"}] * 3)
+            self.assertEqual(json.loads((out / "yield-band-params.json").read_text()), params)
+
     def test_partial_mof_input_never_regresses_a_retained_date(self):
         previous = br.japan_payload({'2026-10-28': 2.867}, None, date(2026, 10, 29), 'old', [])
         kept = br.japan_payload({'2026-09-30': 3.057}, previous, date(2026, 10, 29), 'new', ['current'])

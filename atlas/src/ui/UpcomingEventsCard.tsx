@@ -1,9 +1,10 @@
+import { listSnapshot } from '../watchlists/listSnapshot';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { accessState } from '../auth/access';
 import { usePageActive } from '../app/pageActivity';
 import { holdingsStore } from '../holdings/store';
 import type { SavedWatchlist } from '../watchlists/model';
-import { EVENTS_UNAVAILABLE, fetchUpcomingEvents, generatedDateTaipei, fomcSource, fomcTime, groupUpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
+import { EVENTS_UNAVAILABLE, eventDayLabel, fetchUpcomingEvents, generatedDateTaipei, fomcSource, fomcTime, groupUpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
 import { initialUpcomingEventsRefresh, refreshUpcomingEvents } from '../events/UpcomingEventsRefresh';
 import './upcoming-events.css';
 
@@ -34,7 +35,7 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
   }, [open, active, retry]);
   // This is a projection only: never visit, evaluate, persist or sync a list.
   const symbols = [...lists.flatMap(list => list.kind === 'manual' ? list.symbols
-    : (list.history.at(-1) ?? list.lastViewed)?.members.map(member => member.symbol) ?? []),
+    : listSnapshot(list)?.members.map(member => member.symbol) ?? []),
     ...snapshot.document.accounts.flatMap(account => account.holdings.map(row => row.symbol))];
   const groups = data ? groupUpcomingEvents(data.events, symbols, Date.now()) : [];
   return <details className="console-card upcoming-events" onToggle={event => setOpen(event.currentTarget.open)}>
@@ -60,7 +61,7 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
             const move = row.kind === 'earnings' && row.symbol ? data.moves[row.symbol] : undefined;
             const link = fomcSource(row), time = fomcTime(row);
             return <li key={i}>
-              <div className="upcoming-event-head"><b>{row.symbol ?? (row.market === 'TW' ? '台股' : '美股')} · {labels[row.kind]}</b><span>{row.days === 0 ? '今天' : row.days === 1 ? '明天' : row.days + ' 天後'}</span></div>
+              <div className="upcoming-event-head"><b>{row.symbol ?? (row.market === 'TW' ? '台股' : '美股')} · {labels[row.kind]}</b><span>{eventDayLabel(row)}</span></div>
               {time && <p><time dateTime={row.startsAt}>{time}</time></p>}
               <p>{row.detail} · {link ? <a href={link} target="_blank" rel="noopener noreferrer">聯準會官方日程</a> : row.source}</p>
               {row.kind === 'earnings' && <p className="upcoming-move">{move?.samples && move.gapPct !== null && move.dayPct !== null

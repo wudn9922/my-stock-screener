@@ -7,6 +7,10 @@ Daily master index discovers market-wide filings, submissions prioritise report/
 
 from __future__ import annotations
 import argparse
+import gzip
+from http.client import HTTPException
+from email.utils import parsedate_to_datetime
+import math
 import os
 from datetime import date, timedelta
 from html.parser import HTMLParser
@@ -16,11 +20,13 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 from research_io import ROOT, SourceError, meta, read, stamp, universe, write
 from research_store import MarketStore
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
 from seed_financials_sec import parse_ticker_map, TICKERS_URL
+from sec_client import MIN_INTERVAL, resolve_user_agent, sec_request
 
 ITEMS = {
     "1.01": ("agreement", "重大正式協議"),
@@ -52,50 +58,76 @@ class NotPublished(SourceError):
     """A missing official index (404) must not advance the index cursor."""
 
 
+def cooldown_seconds(exc, retries, limited):
+    # Preserve the existing five-minute floor; allow at least ten minutes
+    # after an explicit rate limit, and always honour a longer Retry-After.
+    floor = 600 if limited else 300 + retries * 60
+    retry_after = (exc.headers or {}).get("Retry-After", "0")
+    try:
+        return max(floor, int(retry_after))
+    except ValueError:
+        try:
+            return max(floor, math.ceil(parsedate_to_datetime(retry_after).timestamp() - time.time()))
+        except (ValueError, TypeError, OverflowError):
+            return 900
+
+
 class SecHttp:
     def __init__(self, state, opener=urllib.request.urlopen, sleeper=time.sleep):
         self.state, self.opener, self.sleep, self.last = state, opener, sleeper, 0
-        self.agent = os.environ.get("SEC_USER_AGENT", "").strip()
-        if not self.agent:
+        if not os.environ.get("SEC_USER_AGENT", "").strip():
             raise ValueError(
                 "SEC_USER_AGENT is required; no fallback identity is permitted"
             )
+        self.agent = resolve_user_agent(os.environ)
+        if not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", self.agent):
+            raise ValueError("SEC_USER_AGENT must include a contact email")
         self.successful = 0
+        self.retries = 0
+        self.deadline = None
 
     def get(self, url):
         if self.state.get("cooldownUntil", 0) > time.time():
             raise Cooldown(
                 "SEC cooldown active; retry after " + str(self.state["cooldownUntil"])
             )
-        self.sleep(max(0, 0.7 - (time.monotonic() - self.last)))
-        self.last = time.monotonic()
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": self.agent,
-                "Accept": "application/json,text/html,text/plain",
-            },
-        )
-        try:
-            with self.opener(req, timeout=30) as response:
-                body = response.read()
-                self.successful += 1
-                return body
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise NotPublished("SEC HTTP 404") from exc
-            if exc.code in (403, 429):
-                try:
-                    wait = max(300, int(exc.headers.get("Retry-After", "300")))
-                except ValueError:
-                    wait = 900
+        while True:
+            self.sleep(max(0, max(MIN_INTERVAL, 0.7) - (time.monotonic() - self.last)))
+            self.last = time.monotonic()
+            req = sec_request(url, self.agent, "application/json,text/html,text/plain")
+            try:
+                with self.opener(req, timeout=30) as response:
+                    body = response.read()
+                    if body.startswith(b"\x1f\x8b"):
+                        body = gzip.decompress(body)
+                    self.successful += 1
+                    return body
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    raise NotPublished("SEC HTTP 404") from exc
+                if exc.code not in (403, 429):
+                    raise SourceError(f"SEC HTTP {exc.code}") from exc
+                limited = exc.code == 429
+                if not limited:
+                    # SEC also answers 403 when its fair-access threshold is exceeded.
+                    try:
+                        limited = b"rate threshold exceeded" in exc.read(8192).lower()
+                    except (OSError, HTTPException):
+                        limited = True
+                exc.close()
+                wait = cooldown_seconds(exc, self.retries, limited)
                 self.state["cooldownUntil"] = time.time() + wait
-                raise Cooldown(
-                    f"SEC HTTP {exc.code}; persisted {wait}s cooldown"
-                ) from exc
-            raise SourceError(f"SEC HTTP {exc.code}") from exc
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
-            raise SourceError(str(exc)) from exc
+                # No identity rotation, no in-run retry on explicit rate
+                # limits or when the collector can't complete the full backoff.
+                if (limited or self.retries >= 2
+                        or (self.deadline is not None and time.monotonic() + wait + 30 >= self.deadline)):
+                    raise Cooldown(f"SEC HTTP {exc.code}; persisted {wait}s cooldown") from exc
+                self.retries += 1
+                print(f"SEC HTTP 403; waiting {wait}s before retry {self.retries}/2", flush=True)
+                self.sleep(wait)
+                self.state.pop("cooldownUntil", None)
+            except (urllib.error.URLError, OSError, TimeoutError, HTTPException, EOFError, zlib.error) as exc:
+                raise SourceError(f"SEC transport error ({type(exc).__name__})") from exc
 
     def json(self, url):
         try:
@@ -309,6 +341,7 @@ def build(args):
     previous = read(args.out / "sec-radar.json", {})
     http = SecHttp(state)
     start = time.monotonic()
+    http.deadline = start + args.budget
     mapping = read(args.cache / "sec-tickers.json", {})
     error = None
     # A date counts as indexed only once the published radar carries it too: the cache state is saved even
@@ -454,6 +487,7 @@ def build(args):
                 enrich(row, http)
     except (SourceError, ValueError) as exc:
         error = str(exc)
+        print(f"::warning::SEC radar refresh incomplete ({type(exc).__name__}); previous coverage retained", flush=True)
         print(error, flush=True)
     for symbol, group in rows.items():
         values = sorted(

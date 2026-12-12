@@ -114,13 +114,13 @@ export function resolveSymbolInput(input: string, entries: readonly SymbolCatalo
       const choices = matches
         .map((entry) => entry.symbol)
         .sort()
-        .join(' or ');
+        .join(' 或 ');
       throw new Error(
-        `Taiwan ticker ${normalized} is listed on more than one exchange; choose ${choices}.`,
+        `代號 ${normalized} 對應多個市場，請選擇 ${choices}。`,
       );
     }
     throw new Error(
-      `No Taiwan listing found for ${normalized}; enter an explicit .TW or .TWO suffix.`,
+      `查無台股代號 ${normalized}，請加上 .TW 或 .TWO 後綴。`,
     );
   }
   return normalizeSymbol(normalized);

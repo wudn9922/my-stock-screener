@@ -145,8 +145,10 @@ class Storage:
         bad = [p for p in entries if p != RELAY and not self.moved(p)]
         if bad:
             raise ValueError("Records/code are forbidden on generated: " + repr(bad))
-        if RELAY not in entries or git("cat-file", "blob", entries[RELAY][1]) != RELAY_BODY:
-            raise ValueError("Missing or changed main-only Pages relay")
+        # Accept only the exact legacy relay until it is removed on generated.
+        # New seeds and ordinary publications must not recreate that workflow.
+        if RELAY in entries and git("cat-file", "blob", entries[RELAY][1]) != RELAY_BODY:
+            raise ValueError("Changed legacy Pages relay")
 
     def fetch(self, branch="generated"):
         git("fetch", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
@@ -210,7 +212,6 @@ class Storage:
     def seed(self, ref):
         source = self.entries(ref)
         entries = {p: e for p, e in source.items() if self.moved(p)}
-        entries[RELAY] = ("100644", git("hash-object", "-w", "--stdin", data=RELAY_BODY).decode().strip())
         self.validate(entries)
         if not any(p.startswith("docs/atlas/") for p in entries) or "docs/report/latest.json" not in entries:
             raise ValueError("Seed must contain current outputs, not an empty checkout")

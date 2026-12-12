@@ -263,10 +263,51 @@ class DataStatusTests(unittest.TestCase):
     def test_early_close_uses_calendar(self):
         self.assertEqual(expected_date(self.us, now("2026-11-28T00:01:00Z")), "2026-11-27")
 
+    def test_sec_generated_utc_date_at_new_york_midnight_boundary(self):
+        sec = next(s for s in SOURCES if s.id == "sec")
+        # data-status-history: first observation, then lastSuccessAt on same file.
+        for produced, observed, expected in [
+            ("2026-12-11T02:01:08Z", "2026-12-11T04:36:10.842165Z", "2026-12-10"),
+            ("2026-12-12T01:56:42Z", "2026-12-12T04:40:11.922318Z", "2026-12-11"),
+        ]:
+            row = evaluate(sec, {"asOf": produced[:10], "generatedAt": produced}, now(observed))
+            self.assertEqual((row["status"], row["dataDate"]), ("ok", expected))
+        future = evaluate(sec, {"asOf": "2026-12-13", "generatedAt": produced}, now(observed))
+        self.assertEqual(future["status"], "missing")
+
+    def test_index_freshness_uses_each_exchange_and_own_date(self):
+        observed = now("2026-11-03T20:00:00Z")
+        doc = {"generatedAt": observed.isoformat(), "worldIndices": [
+            {"symbol": symbol, "asOf": "2026-11-02"} for symbol in ("^N225", "^KS11")]}
+        rows = {s.id: evaluate(s, doc, observed) for s in SOURCES if s.id.startswith("index-")}
+        self.assertEqual(rows["index-jp"]["status"], "ok")
+        self.assertEqual(rows["index-kr"]["status"], "late")
+        self.assertEqual(rows["index-au"]["status"], "missing")
+
+    def test_stale_research_sources_override_recent_dates_without_poisoning_other_assets(self):
+        observed = now("2026-12-12T10:42:17Z")
+        doc = {"series": {"usdtwd": {"asOf": "2026-12-10", "status": "stale"},
+                          "gold": {"asOf": "2026-12-11", "status": "ok"},
+                          "btcusdt": {"asOf": "2026-12-09", "status": "ok"}}}
+        rows = {s.id: evaluate(s, doc, observed) for s in SOURCES if s.id.startswith("world-")}
+        self.assertEqual(rows["world-usdtwd"]["status"], "stale")
+        self.assertEqual(rows["world-gold"]["status"], "ok")
+        self.assertEqual(rows["world-btcusdt"]["status"], "late")
+        self.assertEqual(rows["world-eurusd"]["status"], "missing")
+        radar = next(s for s in SOURCES if s.id == "sec-radar")
+        self.assertEqual(evaluate(radar, {"asOf": "2026-12-11", "status": "stale"}, observed)["status"], "stale")
+        band = next(s for s in SOURCES if s.id == "jp-band")
+        row = evaluate(band, {"generatedAt": observed.isoformat(), "monthlyFit": {
+            "asOf": "2026-11-17", "status": "stale", "reason": "waiting"}}, observed)
+        self.assertEqual(row["status"], "stale")
+        self.assertIn("FRED", row["reason"])
+
     def test_fred_grace(self):
         source = next(s for s in SOURCES if s.id == "rates")
         row = evaluate(source, {"asOf": "2026-10-23", "generatedAt": "2026-10-28T09:00:00Z"}, now("2026-10-28T12:00:00Z"))
-        self.assertEqual(row["status"], "ok")
+        self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
+        row = evaluate(source, {"asOf": "2026-10-26", "generatedAt": "2026-10-28T09:00:00Z"}, now("2026-10-28T12:00:00Z"))
+        self.assertEqual((row["status"], row["lagTradingDays"]), ("ok", 1))
 
     def test_missing_field_invalid_date_and_unreadable_file(self):
         for doc in [{}, {"asOf": "2026-02-30"}, {"asOf": "20261027"}, {"asOf": "2027-01-01"}]:

@@ -27,14 +27,15 @@ export function StockVolatility({ symbol, provider, reloadToken, tabStyle = fals
   const current = loaded?.symbol === symbol && loaded.provider === provider && loaded.token === reloadToken ? loaded : undefined;
   const result = current?.result;
   const market = result?.market ?? getMarketProfile(symbol);
-  const stats = result ? stockVolatility(closedBars({ ...result, market }, '1D', Date.now() / 1000)) : null;
+  const bars = result ? closedBars({ ...result, market }, '1D', Date.now() / 1000) : [];
+  const stats = stockVolatility(bars);
   const date = stats ? new Intl.DateTimeFormat('sv-SE', { timeZone: market.timezone }).format(stats.time * 1000) : null;
   const status = !current
     ? '日線載入中'
     : !result
       ? '日線暫時無法取得'
       : !stats
-        ? '日線不足或資料無效（至少需 21 根完整日線）'
+        ? bars.filter(bar => !bar.noTrade).length < 21 ? '日線不足（至少需 21 根完整日線）' : '近期日線資料無效，無法計算'
         : `日線至 ${date}${result.cacheStatus === 'stale' ? ' · 離線舊快取' : ''}`;
   const atrFormula =
     'ATR(20)%＝Wilder ATR(20) ÷ 同日收盤價 × 100；TR＝max(最高−最低、|最高−前收|、|最低−前收|)。前 20 個 TR 取平均後，每日以 (前 ATR×19＋當日 TR)÷20 更新。封存台股中已辨識為無成交的平盤 K 線不列入。';

@@ -1,4 +1,4 @@
-"""Read exchange-calendars; publish only a disposable TW/US session calendar.
+"""Read exchange-calendars; publish only a disposable session calendar.
 
 No prices, credentials, archive records or notifications are read or written.
 The --is-session mode gates public US extended-quote jobs by New York's date,
@@ -17,6 +17,10 @@ import exchange_calendars as xcals
 MARKETS = {
     "TW": ("XTAI", "Asia/Taipei", 13 * 60 + 30),
     "US": ("XNYS", "America/New_York", 16 * 60),
+    "JP": ("XTKS", "Asia/Tokyo", 15 * 60 + 30),
+    "KR": ("XKRX", "Asia/Seoul", 15 * 60 + 30),
+    "HK": ("XHKG", "Asia/Hong_Kong", 16 * 60),
+    "AU": ("XASX", "Australia/Sydney", 16 * 60),
 }
 
 

@@ -70,6 +70,20 @@ function GroupDetail({ group, onBack, openChart }: { group: MonitorGroup; onBack
   </section>;
 }
 
+export function watchSignalReturn(opened: { current: number }, onReturn: () => void) {
+  const refresh = () => {
+    if (document.visibilityState !== 'visible' || Date.now() - opened.current < 60_000) return;
+    opened.current = Date.now();
+    onReturn();
+  };
+  document.addEventListener('visibilitychange', refresh);
+  window.addEventListener('focus', refresh);
+  return () => {
+    document.removeEventListener('visibilitychange', refresh);
+    window.removeEventListener('focus', refresh);
+  };
+}
+
 function CloudSignals({ openChart }: { openChart: (options: OpenChartOptions) => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [result, setResult] = useState<MonitorResult>();
@@ -77,7 +91,6 @@ function CloudSignals({ openChart }: { openChart: (options: OpenChartOptions) =>
   const [selected, setSelected] = useState<string | null>(null);
   useEffect(() => {
     const abort = new AbortController();
-    setResult(undefined);
     void fetchMonitorSignals(abort.signal).then(value => { if (!abort.signal.aborted) setResult(value); });
     return () => abort.abort();
   }, [attempt]);
@@ -86,16 +99,14 @@ function CloudSignals({ openChart }: { openChart: (options: OpenChartOptions) =>
   const opened = useRef(Date.now());
   useEffect(() => {
     if (!pageActive) return;
-    let last = opened.current;
-    const refresh = () => { if (document.visibilityState === 'visible' && Date.now() - last >= 60_000) { last = opened.current = Date.now(); setAttempt(value => value + 1); } };
-    document.addEventListener('visibilitychange', refresh); window.addEventListener('focus', refresh);
-    return () => { document.removeEventListener('visibilitychange', refresh); window.removeEventListener('focus', refresh); };
+    return watchSignalReturn(opened, () => setAttempt(value => value + 1));
   }, [pageActive]);
+  const reload = () => { setResult(undefined); setAttempt(value => value + 1); };
   const group = result?.status === 'ok' ? result.groups.find(group => group.key === selected) : undefined;
   return <section className="monitor-signals" aria-label="Discord 突破跌破監控">
-    <div className="monitor-summary"><h3 ref={heading} tabIndex={-1}>突破／跌破</h3><button type="button" className="text-button" onClick={() => setAttempt(value => value + 1)}>重新整理</button></div>
+    <div className="monitor-summary"><h3 ref={heading} tabIndex={-1}>突破／跌破</h3><button type="button" className="text-button" onClick={reload}>重新整理</button></div>
     {!result ? <p role="status">讀取已成功發送到 Discord 的訊號…</p> : result.status === 'error'
-      ? <div role="alert"><p>{result.message}</p><button type="button" className="ghost-button" onClick={() => setAttempt(value => value + 1)}>重試</button></div>
+      ? <div role="alert"><p>{result.message}</p><button type="button" className="ghost-button" onClick={reload}>重試</button></div>
       : <>
         <div className="monitor-caption">最新一天{sessionLabel(result.sessions)} · 更新 {formatDateTime(result.data.generatedAt)}
           <details><summary>訊號範圍</summary><p>與 Discord 共用成功發送紀錄。台股、美股各自只顯示最近一個有訊號的交易日（依當地日期），下一個交易日有新訊號就換成新的一天；休市時保留最後一天。每組、每檔、每條均線只保留最後一次訊號；這不是完整訊息歷史。圖表為延遲日 K，觸發價是發送當時的價格。</p></details>

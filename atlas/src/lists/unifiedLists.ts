@@ -1,3 +1,4 @@
+import { listSnapshot } from '../watchlists/listSnapshot';
 import { FIXED_PARAMETER_GROUPS, type ParameterGroup, type ParameterStock } from '../cloud/settingsApi';
 import { FIXED_STOCK_GROUP, parameterMAs, parameterTickerKey, stockParameterRows } from '../cloud/stockParameters';
 import { TAIWAN_INDEX_EXCHANGES } from '../market-data/MarketProfile';
@@ -61,7 +62,7 @@ export function buildUnifiedLists(input: {
       key: watchlistKey(list.id),
       kind: list.kind === 'manual' ? 'watchlist' : 'rules',
       name: list.name,
-      symbols: list.kind === 'manual' ? [...list.symbols] : ((list.lastViewed ?? list.history.at(-1))?.members.map((m) => m.symbol) ?? []),
+      symbols: list.kind === 'manual' ? [...list.symbols] : (listSnapshot(list)?.members.map((m) => m.symbol) ?? []),
       feedsAlerts: false,
       editable: list.kind === 'manual',
       watchlistId: list.id,

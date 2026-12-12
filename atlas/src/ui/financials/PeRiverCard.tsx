@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { emptySeries, type FinancialHistory } from '../../fundamentals/FinancialHistory';
+import { type FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { ZONE_TEXT, buildPeRiver, formatMultiple, zoneOf, type PriceBar } from '../../fundamentals/peRiver';
 import { calendarDate, getMarketProfile } from '../../market-data/MarketProfile';
 import { PanelBoundary } from '../PanelBoundary';
@@ -44,7 +44,7 @@ export async function loadWeeklyPrices(symbol: string, signal: AbortSignal): Pro
 }
 
 /** Fetches the weekly price history for the file's symbol and shows the P/E river (folded by default). */
-export function PeRiverCard({ history, annualOnly = false, defaultOpen = false }: { history: FinancialHistory; annualOnly?: boolean; defaultOpen?: boolean }) {
+export function PeRiverCard({ history, defaultOpen = false }: { history: FinancialHistory; defaultOpen?: boolean }) {
   const symbol = history.symbol;
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{ symbol: string; attempt: number; load: PriceLoad } | null>(null);
@@ -56,27 +56,25 @@ export function PeRiverCard({ history, annualOnly = false, defaultOpen = false }
     return () => controller.abort();
   }, [symbol, attempt]);
   const load: PriceLoad = loaded && loaded.symbol === symbol && loaded.attempt === attempt ? loaded.load : { status: 'loading' };
-  return <PeRiverPanel history={history} annualOnly={annualOnly} load={load} onRetry={() => setAttempt((n) => n + 1)} defaultOpen={defaultOpen} />;
+  return <PeRiverPanel history={history} load={load} onRetry={() => setAttempt((n) => n + 1)} defaultOpen={defaultOpen} />;
 }
 
 /** The card itself (no fetching), so every state can be rendered and tested. The chart mounts once it is opened. */
 export function PeRiverPanel({
   history,
-  annualOnly = false,
   load,
   onRetry,
   defaultOpen = false,
 }: {
   history: FinancialHistory;
-  annualOnly?: boolean;
   load: PriceLoad;
   onRetry?: () => void;
   defaultOpen?: boolean;
 }) {
   const market = useMemo(() => getMarketProfile(history.symbol), [history.symbol]);
   const result = useMemo(
-    () => (load.status === 'ok' ? buildPeRiver(annualOnly ? { ...history, quarterly: emptySeries() } : history, load.bars, { asOfSec: load.asOfSec, priceBasis: load.priceBasis }) : null),
-    [history, annualOnly, load],
+    () => (load.status === 'ok' ? buildPeRiver(history, load.bars, { asOfSec: load.asOfSec, priceBasis: load.priceBasis }) : null),
+    [history, load],
   );
   const chartData = useMemo(() => (result?.status === 'ok' ? buildRiverChartData(result.model, market) : null), [result, market]);
   const state = load.status !== 'ok' ? load.status : result!.status === 'ok' ? 'ok' : 'unavailable';
@@ -131,9 +129,7 @@ export function PeRiverPanel({
               <span className="pe-river-price">{priceDate} · {current.close.toFixed(2)} {market.currency}</span>
               <span className="fin-period">{current.basis === 'ttm' ? 'TTM' : '年度'} EPS {current.eps.toFixed(2)} · 期末 {current.epsPeriodEnd}</span>
             </div>
-            {current.basis === 'annual' && <p className="pe-river-fine">{annualOnly
-              ? '本頁美股河流採年度 EPS，不以季報計算 TTM。若財報檔未載年度 EPS 的申報日，期末後滿 90 天才納入。'
-              : '未能以符合條件的連續四季 EPS 計算 TTM，改採年度 EPS。'}</p>}
+            {current.basis === 'annual' && <p className="pe-river-fine">未能以符合條件的連續四季 EPS 計算 TTM，改採年度 EPS。</p>}
             <div className="fin-chips">
               <span className="fin-chip pe-percentile">{percentileText(current)}</span>
               <span className="fin-chip">{premiumText(current)}</span>
@@ -175,7 +171,7 @@ export function PeRiverPanel({
           <div>
             <dt>EPS 口徑</dt>
             <dd>
-              {epsBasisText(model, annualOnly)}
+              {epsBasisText(model)}
               {current ? `；最新一期 ${current.epsPeriodEnd}` : ''}
             </dd>
           </div>

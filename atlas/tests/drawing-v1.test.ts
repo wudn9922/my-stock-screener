@@ -180,7 +180,7 @@ describe('Range measurements', () => {
   it('reports signed price change and percent, with N/A for a zero P1 price', () => {
     const range = drawing('price-range', [mapper.anchor(10, 0), mapper.anchor(14, 5)]);
     expect(measurementValues(range, projection)?.priceDelta).toBe(5);
-    expect(measurementLabel(range, projection)).toBe('+$5.00 (N/A)');
+    expect(measurementLabel(range, projection)).toBe('+$5.00 （不適用）');
     const reverse = drawing('price-range', [mapper.anchor(14, 10), mapper.anchor(10, 5)]);
     expect(measurementLabel(reverse, projection)).toBe('−$5.00 (−50.00%)');
   });
@@ -192,16 +192,18 @@ describe('Range measurements', () => {
     const values = measurementValues(dateRange, projection)!;
     expect(values.barDelta).toBe(6);
     expect(values.elapsedSeconds).toBe(6 * 86_400);
-    expect(values.humanDuration).toBe('+6d');
-    expect(measurementLabel(dateRange, projection)).toBe('+6 bars · wall +518400s (+6d)');
+    expect(values.humanDuration).toBe('+6 天');
+    const overnight = drawing('date-range', [p1, { ...p2, time: p1.time + 104400 }]);
+    expect(measurementValues(overnight, projection)?.humanDuration).toBe('+1 天 5 小時');
+    expect(measurementLabel(dateRange, projection)).toBe('+6 根 K 棒 · 經過時間 +6 天');
     const reverse = drawing('date-range', [p2, p1]);
-    expect(measurementLabel(reverse, projection)).toBe('−6 bars · wall −518400s (−6d)');
+    expect(measurementLabel(reverse, projection)).toBe('−6 根 K 棒 · 經過時間 −6 天');
   });
 
   it('combines price, percent, bar distance and wall time; supports rectangle body hit and snapshot movement', () => {
     const combined = drawing('price-date-range', [mapper.anchor(10, 10), mapper.anchor(15, 12.5)]);
     expect(measurementLabel(combined, projection)).toBe(
-      '+$2.50 (+25.00%) · +5 bars · wall +432000s (+5d)',
+      '+$2.50 (+25.00%) · +5 根 K 棒 · 經過時間 +5 天',
     );
     expect(hitTest([combined], { x: 125, y: 110 }, projection, false, null)?.part).toBe('body');
     const moved = moveDrawing(

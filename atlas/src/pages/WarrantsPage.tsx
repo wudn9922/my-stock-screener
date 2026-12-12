@@ -1,3 +1,4 @@
+import { formatPrice } from '../ui/format';
 import { useEffect, useMemo, useState } from 'react';
 import { usePageActive } from '../app/pageActivity';
 import type { PageProps } from './pageProps';
@@ -123,11 +124,11 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
           return <article className="card warrant-row" key={row.symbol} aria-label={row.symbol}>
             <header><b>{row.code} {row.name}</b><span>{row.type === 'call' ? '認購' : '認售'} · {row.market === 'TWSE' ? '上市' : '上櫃'}</span></header>
             {!guest && <dl className="warrant-book">
-              <div><dt>最佳買價</dt><dd>{amount(book?.bid)}</dd></div><div><dt>最佳賣價</dt><dd>{amount(book?.ask)}</dd></div>
+              <div><dt>最佳買價</dt><dd>{formatPrice(book?.bid, 2)}</dd></div><div><dt>最佳賣價</dt><dd>{formatPrice(book?.ask, 2)}</dd></div>
               <div><dt>價差率</dt><dd>{spread === null ? '—' : spread.toFixed(2) + '%'}</dd></div>
             </dl>}
             <dl className="warrant-details">
-              <div><dt>履約價</dt><dd>{amount(row.strikePrice)}</dd></div><div><dt>行使比例</dt><dd>{amount(row.exerciseRatio)}</dd></div>
+              <div><dt>履約價</dt><dd>{formatPrice(row.strikePrice, 2)}</dd></div><div><dt>行使比例</dt><dd>{amount(row.exerciseRatio)}</dd></div>
               <div><dt>到期日</dt><dd>{row.expiryDate}{expiry && <span className="muted"> · {expiry}</span>}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}</dd></div>
               <div><dt>發行商</dt><dd>{row.issuer ?? '—'}</dd></div>{!guest && <div><dt>買量／賣量</dt><dd>{amount(book?.bidSize)}／{amount(book?.askSize)}</dd></div>}
             </dl>

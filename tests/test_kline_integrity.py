@@ -33,6 +33,28 @@ class KlineIntegrityTest(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
 
+    def test_asian_index_close_uses_venue_not_new_york_without_relaxing_ohlc(self):
+        # Yahoo 1d, 2026-12-11, rounded to cents for readability.
+        bars = {
+            "^N225": (58816.42, 58869.91, 57559.83, 57564.61),
+            "^KS11": (5139.76, 5192.66, 5064.08, 5064.32),
+            "^HSI": (22278.24, 22278.24, 21892.99, 22227.41),
+            "^AXJO": (9096.50, 9096.50, 8874.10, 8874.80),
+        }
+        report_time = datetime(2026, 12, 11, 9, 29, tzinfo=timezone.utc)
+        for symbol, (opened, high, low, close) in bars.items():
+            with self.subTest(symbol=symbol):
+                raw = frame("2026-12-11", Open=opened, High=high, Low=low, Close=close)
+                self.assertFalse(k.session_complete("2026-12-11", symbol, report_time.replace(hour=4)))
+                self.assertEqual(k.accept_frame(raw, symbol, now=report_time).iloc[-1].Close, close)
+                self.assertTrue(k.accept_frame(raw.assign(Low=close + 1), symbol, now=report_time,
+                                               us_source=None).empty)
+        self.assertFalse(k.session_complete("2026-12-11", "^GSPC", report_time))
+        self.assertTrue(k.session_complete("2026-12-11", "^TWII", report_time))
+        self.assertFalse(k.session_complete("2026-01-01", "^N225", report_time.replace(month=1, day=1)))
+        self.assertFalse(k.session_complete("2026-12-11", "^N225", report_time.replace(hour=6, minute=59)))
+        self.assertTrue(k.session_complete("2026-12-11", "^N225", report_time.replace(hour=7, minute=0)))
+
     def test_csv_readers_keep_round_trip_floats_on_every_pandas_version(self):
         # pandas 2.x's default parser reads this CMD-SILVER open as 23.84499931335449; 3.1+ only
         # gets it right by default, so ROUND_TRIP must ask for it on older versions.

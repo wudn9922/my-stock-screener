@@ -1,5 +1,6 @@
 import os
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import kline_integrity as kline
 from breakout_alert.account_permissions import is_public_report_owner
@@ -40,6 +41,10 @@ from report_json import build_report_payload, write_report_json
 from report_universe import build_report_universe, write_report_universe, write_tpex_otc_series
 from custom_groups import process_group_for_data_dict
 from scripts.report_run_status import reset_status, record_failure
+
+
+def report_day():
+    return datetime.now(ZoneInfo("Asia/Taipei")).date()
 
 
 def main():
@@ -107,7 +112,7 @@ def main():
             "Supabase 查詢將使用 LINE_USER_ID"
         )
 
-    today = datetime.now()
+    today = report_day()
     today_str = today.strftime(
         "%Y-%m-%d"
     )

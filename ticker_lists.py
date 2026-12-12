@@ -5,6 +5,7 @@ import pandas as pd
 import requests
 
 from screener_common import register_tw_stock_name
+from scripts.report_run_status import record_skip
 from screener_config import HTTP_HEADERS
 
 
@@ -53,6 +54,7 @@ def get_tw_tickers():
             )
 
             for _, row in df_twse.iterrows():
+                ticker = "?"
                 try:
                     code = str(
                         row[code_col]
@@ -75,7 +77,8 @@ def get_tw_tickers():
 
                     tickers.append(ticker)
 
-                except Exception:
+                except Exception as exc:
+                    record_skip("twse-list", ticker, exc)
                     continue
 
             break

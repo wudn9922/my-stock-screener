@@ -2,6 +2,7 @@ import pandas as pd
 import yfinance as yf
 
 from market_data import extract_yfinance_data
+from scripts.report_run_status import record_skip
 from screener_common import clean_ohlcv_dataframe
 from tpex_otc import TPEX_OTC_SYMBOL, get_tpex_otc_history
 
@@ -61,7 +62,7 @@ def download_index_history(
             ),
             "source": "Yahoo"
         }
-    except Exception:
-        pass
+    except Exception as exc:
+        record_skip("index-history-cache", normalized_ticker, exc)
 
     return downloaded

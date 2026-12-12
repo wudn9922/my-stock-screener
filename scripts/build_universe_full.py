@@ -72,6 +72,7 @@ PUBLISH_COVERAGE = 0.9
 LIST_MAX_AGE_DAYS = 14
 PROFILE_MAX_AGE_DAYS = 45
 DEFAULT_BUDGET_SECONDS = 2400
+RETAINED_HISTORY_SECONDS = 30
 REQUEST_DELAY = 0.3
 QUOTE_BATCH = 200
 QUOTE_DELAY = 0.5
@@ -375,13 +376,14 @@ class AdjustmentTelemetry:
         self.queued = set()
         self.due_not_in_listing = set()
         self.fetched = set()
+        self.time_deferred = set()
         self.proofs = set()
         self.revalidated_without_minor_proof = set()
         self.holds = {}
         self.stop = None
 
     def summary(self):
-        waiting = self.queued - self.fetched
+        waiting = self.queued - self.fetched - self.time_deferred
         return {"blockedAtStart": len(self.blocked), "dueByToday": len(self.due),
                 "queued": len(self.queued), "dueNotQueued": len(self.due - self.queued),
                 "dueNotInListing": len(self.due_not_in_listing),
@@ -390,7 +392,7 @@ class AdjustmentTelemetry:
                 "refetched": len(self.fetched), "proofsWritten": len(self.proofs),
                 "revalidatedWithoutMinorProof": len(self.revalidated_without_minor_proof),
                 "heldByReason": dict(sorted(Counter(self.holds.values()).items())),
-                "notReachedTimeBudget": len(waiting) if self.stop == "time-budget" else 0,
+                "notReachedTimeBudget": len(self.time_deferred) + (len(waiting) if self.stop == "time-budget" else 0),
                 "notReachedRateLimit": len(waiting) if self.stop == "rate-limit" else 0,
                 "notReachedOther": len(waiting) if self.stop not in ("time-budget", "rate-limit") else 0}
 
@@ -866,7 +868,8 @@ class Run:
                             retained_path=uc.bars_path(self.cache_dir, symbol))
                         if checked.empty:
                             continue
-                        bar = dict(bar, **{k.lower():float(checked.iloc[-1][k]) for k in uc.PRICE_COLUMNS})
+                        bar = dict(bar, quoteRepaired=True,
+                                   **{k.lower():float(checked.iloc[-1][k]) for k in uc.PRICE_COLUMNS})
                     action, detail = uc.snapshot_action(entry, bar, calendar, market)
 
                     if action == "append":
@@ -902,6 +905,12 @@ class Run:
                 elif uc.verify_due(entry, self.today):
                     tasks["verify"].append(symbol)
 
+        # Only already-eligible entries reach this queue. Work oldest observed
+        # blocks first, preserving market/cap order on ties and for new requests.
+        tasks["adjusted"].sort(key=lambda symbol: (
+            block_age.parsed_stamp(self.entry(symbol).get(block_age.BLOCKED_AT))
+            if self.entry(symbol).get("archiveAdjustmentBlocked") else None
+        ) or self.now)
         tasks["verify"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["quality"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["verify"] = tasks["verify"][:max(0, VERIFY_PER_RUN - len(tasks["quality"]))]
@@ -994,14 +1003,19 @@ class Run:
 
         raise RateLimited(429, symbol)
 
-    def apply_pending(self, symbol, frame):
+    def apply_pending(self, symbol, frame, *, daily=None):
         """逐檔抓完後，若官方／報價的當日 K 比 Yahoo 新就接上去。"""
         bar = self.pending.pop(symbol, None)
 
         if bar is None or frame.empty:
             return frame
 
-        if kline.violation({k:bar.get(k.lower()) for k in uc.PRICE_COLUMNS}):
+        market = market_of(symbol)
+        if market == "US" and not uc.session_done(bar["date"], market, self.now):
+            return frame
+        # Never compare a replacement quote to its own repair source.
+        repaired = bool(kline.violation({k:bar.get(k.lower()) for k in uc.PRICE_COLUMNS}))
+        if repaired:
             raw = pd.DataFrame([{k:bar.get(k.lower()) for k in uc.PRICE_COLUMNS}], index=pd.to_datetime([bar['date']]))
             checked = kline.accept_frame(raw, symbol, now=self.now,
                 refetch=lambda: (frame, 'https://query1.finance.yahoo.com/v8/finance/chart/' + symbol, kline.utcnow()),
@@ -1010,18 +1024,21 @@ class Run:
                 return frame
             bar = dict(bar, **{k.lower():float(checked.iloc[-1][k]) for k in uc.PRICE_COLUMNS})
 
-        market = market_of(symbol)
-
-        if bar.get("close") and bar["date"] in frame.index.strftime("%Y-%m-%d"):
-            # 同一天 Yahoo 與官方／報價都有：記錄收盤與成交量的一致程度（日誌中的口徑檢查）
-            # The compatible calculation frame uses zero for unknown shares;
-            # source comparisons must recover the attrs-based missing cells.
-            yahoo = uc._volume_source_frame(frame).loc[bar["date"]]
+        # Compare the actual v8 daily Close (not Adj Close or cached rows) to
+        # the v7 regularMarketPrice. Neither side includes extended trading.
+        source = frame if daily is None or market != "US" else daily
+        if (not (market == "US" and (repaired or bar.get("quoteRepaired"))) and bar.get("close")
+                and bar["date"] in source.index.strftime("%Y-%m-%d")):
+            yahoo = uc._volume_source_frame(source).loc[bar["date"]]
+            difference = abs(bar["close"] / float(yahoo["Close"]) - 1)
             self.agreement.append((
-                market,
-                abs(bar["close"] / float(yahoo["Close"]) - 1),
+                market, difference,
                 (bar["volume"] / float(yahoo["Volume"])) if bar.get("volume") is not None and float(yahoo["Volume"]) > 0 else None,
             ))
+            if market == "US" and difference > uc.PRICE_TOLERANCE:
+                self.log(f"US sameDayCheck {symbol} {bar['date']}: regularMarketPrice={bar['close']} "
+                         f"dailyClose={float(yahoo['Close'])} gap={difference:.3%} "
+                         f"regularMarketTime={bar.get('regularMarketTime')} observedAt={self.observed_at().isoformat()}")
 
         summary = uc.summarize(frame)
         action, detail = uc.snapshot_action(
@@ -1067,7 +1084,7 @@ class Run:
 
         fresh = observed(frame)
         if archived.keys() - fresh.keys():
-            if self.time_left() < 30:
+            if self.time_left() < RETAINED_HISTORY_SECONDS:
                 raise AdjustmentHold("insufficient-budget", "Insufficient budget for retained daily history")
             # range=max can omit individual sessions. Request the exact retained period once;
             # pad the leading UTC boundary to include the exchange-local opening session.
@@ -1139,6 +1156,7 @@ class Run:
         metrics = self.adjustment_telemetry
         failed_minor = set()  # a rejected candidate cannot take another lane in this batch
 
+        deferred = 0
         for index, (symbol, kind, reason) in enumerate(queue):
             if self.time_left() <= 0:
                 metrics.stop = "time-budget"
@@ -1147,9 +1165,18 @@ class Run:
 
             if symbol in failed_minor:
                 continue
+            entry = self.entry(symbol)
+            # Leave the tail of the budget to ordinary updates. Starting another
+            # blocked history check here would create a new cooldown for no fault
+            # of the source, pushing the oldest names back for up to two weeks.
+            if (reason == "adjusted" and entry.get("archiveAdjustmentBlocked")
+                    and self.time_left() < RETAINED_HISTORY_SECONDS):
+                if symbol in metrics.queued:
+                    metrics.time_deferred.add(symbol)
+                deferred += 1
+                continue
             path = uc.bars_path(self.cache_dir, symbol)
             old = uc.read_bars(path)
-            entry = self.entry(symbol)
             pending_minor = (entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY) or
                              (market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
                               and us_revision.proof_path(self.cache_dir,symbol).exists()))
@@ -1258,6 +1285,13 @@ class Run:
                         written = uc.write_bars(path, frame, now=self.now, verify_accepted=exact_rows,
                                                 exclude_dates=self.closed_dates(market_of(symbol)))
                 except (ValueError, RuntimeError, OSError) as exc:
+                    if (isinstance(exc, AdjustmentHold) and exc.reason == "insufficient-budget"
+                            and entry.get("archiveAdjustmentBlocked")):
+                        # Budget ran out between the initial and retained-period requests.
+                        if tracked:
+                            metrics.holds[symbol] = exc.reason
+                        deferred += 1
+                        continue
                     if isinstance(exc, AdjustmentHold) and exc.reason == "us-source-revision":
                         failed_minor.add(symbol)
                     if not self.entry(symbol).get("archiveAdjustmentBlocked"):
@@ -1294,7 +1328,7 @@ class Run:
                 self.pending.pop(symbol, None)
             else:
                 merged = uc.merge_full(old, frame) if kind == "full" else uc.merge_incremental(old, frame)
-                merged = self.apply_pending(symbol, merged)
+                merged = self.apply_pending(symbol, merged, daily=frame)
                 written = uc.write_bars(path, merged, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                                         exclude_dates=self.closed_dates(market_of(symbol)))
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
@@ -1334,6 +1368,8 @@ class Run:
             bool(entry.get("archiveAdjustmentBlocked")) for entry in self.state["symbols"].values()
         )
         self.log(f"永久封存調整待復原：{self.stats['chart.adjustmentBlocked']} 檔（含冷卻中）")
+        if deferred:
+            self.warnings.append(f"封存查核時間預算不足：延後 {deferred} 檔，保留原冷卻期限")
         if self.chart_stopped:
             self.warnings.append(self.chart_stopped)
 
@@ -1656,7 +1692,8 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
             ages[market] = block_age.measure(entries, market, at, job.closed_dates(market))
             if ages[market]["overdueCount"]:
                 job.warnings.append(f"{market} 永久 K 線封存：{ages[market]['overdueCount']} 檔阻擋超過 "
-                                    f"{block_age.THRESHOLD_SESSIONS} 個交易日（個股請見步驟摘要）")
+                                    f"{block_age.THRESHOLD_SESSIONS} 個交易日（個股請見步驟摘要）"
+                                    + "：" + "、".join(row["symbol"] for row in ages[market]["samples"]))
         if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(summary_path, "a", encoding="utf-8") as stream:
                 stream.write(block_age.markdown(ages))
@@ -1668,6 +1705,9 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
                 with open(summary_path, "a", encoding="utf-8") as stream:
                     stream.write("\n" + line + "\n")
 
+    agreement = agreement_summary(job.agreement)
+    if "US" in built and "US" in agreement:
+        built["US"]["sameDayCheck"] = agreement["US"]
     if ages:
         write_markets(args.report_dir, built, job.today, ages=ages)
     elif built:
@@ -1675,7 +1715,7 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
 
     summary = {
         "built": {market: entry["counts"] for market, entry in built.items()},
-        "sameDayCheck": agreement_summary(job.agreement),
+        "sameDayCheck": agreement,
         "lists": job.list_info,
         "stats": dict(job.stats),
         "warnings": job.warnings,

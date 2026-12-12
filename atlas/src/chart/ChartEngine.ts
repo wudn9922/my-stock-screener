@@ -52,9 +52,9 @@ import type { FilingEvent } from '../events/FilingEvents';
 import { coloredVolume, setVolumeColors, volumeSma } from '../indicators/Volume';
 import { averageTrueRange } from '../indicators/AverageTrueRange';
 import { getMarketProfile, type MarketProfile } from '../market-data/MarketProfile';
-import { marketTimeOptions } from './MarketTimeLabels';
+import { chartTimeZone, marketTimeOptions } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice } from './AxisAppearance';
-import { formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
+import { formatPrice, formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface ChartCallbacks {
   defaults?: (type: ToolKind) => Partial<DrawingStyle>;
@@ -457,7 +457,8 @@ export class ChartEngine {
     const foreignDay = this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, result.bars.at(-1)?.time) : null;
     const cacheText = { fresh: twInterval || foreignDay ? '本次取得' : '最新', cached: '快取', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
     const basisText = { 'split-adjusted': '分割已調整', unadjusted: '未調整', unknown: '調整方式未知' }[result.priceBasis ?? 'unknown'];
-    const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false, ...(twInterval ? { timeZone: 'Asia/Taipei' } : {}) }) + (twInterval ? ' 台北' : '');
+    const intraday = !['1D', '1W', '1M'].includes(this.timeframe);
+    const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false, ...(intraday ? { timeZone: 'Asia/Taipei' } : {}) }) + (twInterval ? ' 台北' : '');
     const asset = worldAssetFor(this.symbol);
     const lastTime = result.bars.at(-1)!.time;
     const lastCandle = asset ? new Date(lastTime * 1000).toISOString().slice(0, 10) : foreignDay ?? time(lastTime);
@@ -468,7 +469,7 @@ export class ChartEngine {
     const uncertainUsTail = !asset && state !== 'simulated' && market.market === 'US'
       && minutes !== undefined && usGridStart(lastTime, this.timeframe) !== lastTime;
     const lastLabel = uncertainUsTail ? `最後一筆（非 ${minutes} 分鐘格點，未確認為 K 棒）` : '最後 K 棒';
-    this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${result.source} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText} · ${stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
+    this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${result.source} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText}${intraday && !twInterval ? '（台北時間）' : ''} · ${stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
     const observation = result.intradayQuoteObservation;
     if (observation && usGridStart(observation.time, this.timeframe) === lastTime) {
       const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
@@ -669,11 +670,11 @@ export class ChartEngine {
       (id, time) => observations.has(time) ? null : this.indicators.valueAt(id, time), gaps)
       .filter(event => event.kind === 'close' ? this.excursionEnabled : this.wickEnabled);
     const date = new Intl.DateTimeFormat('zh-TW', {
-      timeZone: market.market === 'TW' ? market.timezone : 'UTC',
+      timeZone: chartTimeZone(market, this.timeframe),
       year: 'numeric', month: '2-digit', day: '2-digit',
       ...(!['1D', '1W', '1M'].includes(this.timeframe) ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const : {}),
     });
-    const formatTime = (time: number) => date.format(new Date(time * 1000));
+    const formatTime = (time: number) => date.format(new Date(time * 1000)) + (date.resolvedOptions().hour ? ' 台北' : '');
     this.maReturnDetails.clear();
     this.maReturnTotal = events.length;
     const marks: ReturnMark[] = [];
@@ -847,7 +848,7 @@ export class ChartEngine {
     const index = this.barIndices.get(b.time) ?? -1,
       previous = index > 0 ? this.bars[index - 1].close : b.open,
       change = b.close - previous;
-    const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
+    const price = this.priceFormatter ?? ((value: number) => formatPrice(value, this.pricePrecision));
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time)
       ?? (this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, b.time) : null);
     this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
@@ -875,7 +876,7 @@ export class ChartEngine {
           ? 'N/A'
           : format === 'volume'
             ? formatMarketVolume(value, this.symbol)
-            : value.toFixed(2);
+            : formatPrice(value, 2);
       if (format === 'volume' && taiwanLots && !hidden && value !== null && Math.abs(value) >= 1000) {
         target.setAttribute('title', formatMarketVolumeDetail(value, this.symbol));
       } else if (target.hasAttribute('title')) {

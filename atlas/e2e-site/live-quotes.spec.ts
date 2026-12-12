@@ -39,7 +39,7 @@ test('the open chart takes the fresh price at once, keeping its loaded history',
   await mockSite(page);
   const batches = await liveQuotes(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
-  await expect(page.getByTestId('ohlc-header')).toContainText('1234.50');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,234.50');
   expect(batches).toContainEqual(['AAPL']);
 });
 
@@ -83,7 +83,7 @@ test('leaving aborts the pending quote and pageshow refreshes it without a late 
     expect(requests).toBe(1);
     await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
     await page.clock.fastForward(600);
-    await expect(page.getByTestId('ohlc-header')).toContainText('1234.50');
+    await expect(page.getByTestId('ohlc-header')).toContainText('1,234.50');
     expect(requests).toBe(2);
     expect(errors).toEqual([]);
   } finally {
@@ -162,11 +162,11 @@ test('during the session the chart price and its update time move again a minute
     return route.fulfill({ json: { asOf: 0, results, errors: {} } });
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  await expect(page.getByTestId('ohlc-header')).toContainText('1000.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,000.00');
   await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 12:20:\d{2}$/);
   price = 1010;
   await page.clock.fastForward(61_000);
-  await expect(page.getByTestId('ohlc-header')).toContainText('1010.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,010.00');
   await expect(page.getByTestId('header-quote')).toContainText('1,010.00');
   await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 12:21:\d{2}$/);
   await page.screenshot({ path: test.info().outputPath('live-time-header.png') });

@@ -40,6 +40,18 @@ def ghost(frame, day='2026-10-23', close=102.):
 
 
 class ClosureRulesTest(unittest.TestCase):
+    def test_missing_policy_is_optional_but_malformed_policy_is_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ms.POLICY_FILE
+            for reader in (ms.read_policy, ms.read_trading_policy):
+                self.assertEqual(reader(path), {})
+            for bad in ('{', '{}', '[]', '{"version":1,"threshold":0.95,"markets":{"tw":{"closedSessions":[{"date":"2026-02-30"}]}}}'):
+                path.write_text(bad)
+                for reader in (ms.read_policy, ms.read_trading_policy):
+                    with self.subTest(reader=reader, bad=bad), self.assertRaisesRegex(ValueError, "market-closures.json"):
+                        reader(path)
+
+
     def test_calendar_dependency_is_installed_before_the_scan_and_archive_contracts(self):
         workflow=(ROOT/'.github/workflows/universe-full.yml').read_text()
         before=workflow.split('- name: Build market closure evidence from read-only archive',1)[0]

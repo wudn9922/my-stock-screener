@@ -382,6 +382,22 @@ class SignalOutcomesTests(unittest.TestCase):
             so.check_availability("US", "daily-scan-v1", pending[:10] + unknown * 5 + valid * 85)
         so.check_availability("US", "daily-scan-v1", pending[:10] + unknown * 4 + valid * 86)
 
+    def test_retired_ambush_blocked_signals_are_not_unavailable_or_in_win_rate(self):
+        # Reconstruct the 2026-12-11 US counts with synthetic +/-1 returns.
+        day = "2026-12-01"
+        cohort = ([(day, so.PendingVerification(f"S{i % 87}", frozenset({"archiveAdjustmentBlocked"})))
+                   for i in range(194)] + [(day, None)] * 380 + [(day, so.ZERO_VOLUME)] * 481
+                  + [(day, {1: (1., 0.)})] * 2671 + [(day, {1: (-1., 0.)})] * 3353)
+        log = io.StringIO()
+        with redirect_stdout(log):
+            so.check_availability("US", "ambush-v1", cohort)
+        self.assertIn("861/6885 signals unavailable", log.getvalue())
+        stats = so.window_summary(cohort, day)
+        self.assertEqual(stats["pendingVerification"]["count"], 194)
+        self.assertEqual(stats["pendingVerification"]["reasons"], {"archiveAdjustmentBlocked": 87})
+        self.assertEqual((stats["unavailable"], stats["samples"]), (861, 6024))
+        self.assertAlmostEqual(stats["horizons"]["1"]["winRate"], 44.33930942895)
+
     def test_pending_exclusions_share_each_windows_inclusive_signal_date_cutoff(self):
         dates = ["2026-06-04", "2026-09-03", "2026-09-04", "2026-11-03", "2026-11-04"]
         results = []

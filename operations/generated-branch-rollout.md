@@ -58,7 +58,7 @@
 - `keepalive.yml` 僅每月提交 root `keepalive.txt` 到 main，沒有搬移範圍，保留原行為。
 - 每日 UTC **22:11**（台北隔日 **06:11**）執行 squash，避開晚間研究流程與 UTC 19:37 fundamentals 的 90 分鐘預算；使用最新 generated tree 建立無 parent commit，驗證 tree SHA 相等，且只執行 `--force-with-lease=refs/heads/generated:<已讀取 SHA>`。遇到併發更新重新讀取再做；程式沒有 force main 的路徑。
 - Pages workflow 以 main 靜態文件加上 generated 的 docs 白名單組裝 `_site/`，用 `actions/upload-pages-artifact@v3`、`actions/deploy-pages@v4` 部署。main 與 generated 的 push、所有現有 main writer 的 `workflow_run`、squash 完成、手動觸發都支援；失敗流程也可能已儲存有效的部分輸出，因此完成時仍檢查最新 tree。
-- `GITHUB_TOKEN` 的 push 不會引發另一個 push workflow，所以 producer 的 `workflow_run` 是必要的。純 orphan 分支不含 main workflows，故 seed 另放一個固定的最小 `.github/workflows/generated-pages-relay.yml`；外部使用者／token push generated 時，relay 呼叫 **main 上**的 reusable Pages workflow。generated 除再生輸出之外只允許這個固定 relay；restore／assemble／squash 發現 code、K 線、財報或人工紀錄混入就拒絕；20 日勝率快照則是明確允許留在 generated 的永久檔案。
+- `generated-pages.yml` 保留對 main／generated 的 push 設定；`GITHUB_TOKEN` 的 push 不會觸發另一個 push workflow，發布仍靠 main 上各 producer 的 `workflow_run`。新 seed 不再建立 `.github/workflows/generated-pages-relay.yml`；過渡期間只接受內容完全相符的舊 relay。合併後由維護者從 generated 移除舊檔，純 orphan 分支的外部直接 push 不應依賴該分支觸發 Pages，必要時在 main 手動觸發。restore／assemble／squash 仍會拒絕混入的程式碼、K 線、財報及人工紀錄；20 日勝率快照依既有規則保留。
 - Pages 共用 `assembled-pages` concurrency，取消較舊 run，每次讀最新 main／generated tip，讓最後一次部署反映最新資料。
 
 ## Reader 查核

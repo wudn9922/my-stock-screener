@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { parseFinancials } from '../src/fundamentals/FinancialHistory';
+import { emptySeries, parseFinancials } from '../src/fundamentals/FinancialHistory';
 import { DAY_SECONDS, buildPeRiver, dateToSec, type PeRiverModel, type PriceBar } from '../src/fundamentals/peRiver';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { PeRiverPanel, type PriceLoad } from '../src/ui/financials/PeRiverCard';
@@ -46,16 +46,16 @@ describe('PeRiverPanel states', () => {
     expect(html).not.toContain('pe-river-legend');
   });
 
-  it('preserves the US annual-only calculation even with eligible quarters; identifies the denominator while folded and open', () => {
+  it('falls back to annual US EPS without eligible quarters; identifies the denominator while folded and open', () => {
     expect(us.quarterly.end.length).toBeGreaterThanOrEqual(4);
     for (const defaultOpen of [false, true]) {
-      const html = renderToStaticMarkup(createElement(PeRiverPanel, { history: us, annualOnly: true, load: ok(bars), defaultOpen }));
+      const html = renderToStaticMarkup(createElement(PeRiverPanel, { history: { ...us, quarterly: emptySeries() }, load: ok(bars), defaultOpen }));
       expect(html).toMatch(/年度本益比 [\d.]+x · EPS 期末 2024-09-28 · 自身歷史第 \d+ 百分位/);
       expect(html).not.toContain('季度資料不足');
       if (defaultOpen) {
         expect(html).toContain('股價至 2025-10-01 · ' + bars.at(-1)!.close.toFixed(2) + ' USD');
         expect(html).toContain('年度 EPS 6.12 · 期末 2024-09-28');
-        expect(html).toContain('本頁美股河流採年度 EPS，不以季報計算 TTM');
+        expect(html).toContain('未能以符合條件的連續四季 EPS 計算 TTM，改採年度 EPS');
       }
     }
   });

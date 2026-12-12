@@ -22,10 +22,36 @@ FIELDS = ["symbol", "fromHi52", "changePct", "atrPct", "range20", "dataAnomaly"]
 class UniverseQualityTest(unittest.TestCase):
     def test_report_quality_threshold_boundaries_and_missing_are_distinct(self):
         self.assertEqual(quality.anomaly_fields(dict(fromHi52=-99, changePct=150, atrPct=100, range20=2000)),
-                         ["fromHi52"])
+                         ["fromHi52", "changePct"])
+        self.assertEqual(quality.anomaly_fields(dict(changePct=80, r63=500)), [])
+        self.assertEqual(quality.anomaly_fields(dict(changePct=-80)), [])
+        self.assertEqual(quality.anomaly_fields(dict(changePct=-80.01, r63=500.01)), ["changePct", "r63"])
         self.assertEqual(quality.anomaly_fields(dict(fromHi52=-98.99, changePct=150.01, atrPct=100.01, range20=2000.01)),
                          ["changePct", "atrPct", "range20"])
         self.assertEqual(quality.anomaly_fields(dict(fromHi52=None, changePct=None, atrPct=None, range20=None)), [])
+
+    def test_us_extremes_are_unranked_and_scheduled_for_split_verification(self):
+        # Generated universe, 2026-12-11. Today's change alone misses AOMC.
+        rows = [["AOMC", -11.29, 1382.48], ["GNLN", 137.11, -58.63], ["OK", 10, 20]]
+        us = {"scope": "full", "rows": rows}
+        self.assertEqual(quality.previous_candidates(
+            {"markets": {"US": us}}, ["symbol", "changePct", "r63"]), {"AOMC", "GNLN"})
+        records = [{"symbol": symbol, "changePct": change, "asOf": ASOF,
+                    "metrics": {"rsScore": score, "r63": score, "rsRank": 99}}
+                   for symbol, change, score in rows]
+        records.extend({"symbol": f"PEER{i}", "changePct": 1, "asOf": ASOF, "metrics": {"rsScore": i}}
+                       for i in range(9))
+        self.assertEqual(quality.guard(records, rm.assign_rs_rank, rm.RS_SCORE_FIELD),
+                         {"AOMC": "r63", "GNLN": "changePct"})
+        for record in records[:2]:
+            self.assertNotIn("rsRank", record["metrics"])
+            self.assertNotIn("rsScore", record["metrics"])
+        self.assertEqual(records[2]["metrics"]["rsRank"], 95)
+        # A batch quote alone cannot bypass split checks for a +137.11% day.
+        previous = {"last": "2026-12-02", "close": 100, "full": "x"}
+        quote = {"date": ASOF, "close": 237.11, "previousClose": 100}
+        self.assertEqual(uc.snapshot_action(previous, quote, uc.TradingCalendar(
+            ["2026-12-02", ASOF]), "US")[0], "adjusted")
 
     def test_existing_legacy_and_flagged_outliers_get_budgeted_daily_chart_work(self):
         with TemporaryDirectory() as tmp:

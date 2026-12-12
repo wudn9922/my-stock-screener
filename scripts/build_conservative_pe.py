@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import datetime as dt
 from decimal import Decimal
 import email.utils
@@ -230,7 +230,7 @@ def news_items(session, symbol, market, name, today):
     return sorted(found.values(), key=lambda row: row["date"], reverse=True)[:8]
 
 
-SEGMENT_PARSER_VERSION = 3
+SEGMENT_PARSER_VERSION = 4
 RISK_MAX_ITEMS = 15
 RISK_MAX_ITEM_CHARS = 250
 RISK_MAX_CHARS = 3000
@@ -521,6 +521,32 @@ def segment_count(fact, measure):
     return int(raw) if re.fullmatch(r"[1-9][0-9]?", raw) else None
 
 
+def single_segment_note(fact, issuer, period_end):
+    # Preserve boundaries between note headings and text in the inline XBRL.
+    text = " ".join(" ".join(fact.itertext()).split())
+    if SINGLE_SEGMENT_DISCLOSURE.search(text):
+        return True
+    # Only match affirmative issuer-wide statements, never an unnamed division
+    # or a past reporting period. Numeric segment counts take precedence.
+    if re.search(r"(?:^|[.!?]\s+|segment reporting:?\s+)the company['’]s business is conducted "
+                 r"through one reportable (?:business )?segment[,.;]", text, re.I):
+        return True
+    if re.search(r"(?:^|[.!?]\s+)the presentation of financial results as one reportable segment "
+                 r"is consistent with the way we operate our business\b", text, re.I):
+        return True
+    end = dt.date.fromisoformat(period_end)
+    if re.search(r"(?:^|[.,;]\s+)the company had one operating segment and reportable segment as of "
+                 + end.strftime("%B ") + str(end.day) + end.strftime(", %Y") + r"\.", text, re.I):
+        return True
+    if issuer and len(issuer) >= 3:
+        # An exact DEI registrant (minus its legal suffix) can stand for
+        # "the company" at the start of a disclosure, not a subsidiary.
+        text = re.sub(r"^(?:segment reporting:?\s+)?" + re.escape(issuer) + r"\s+",
+                      "The Company ", text, count=1, flags=re.I)
+        return bool(SINGLE_SEGMENT_DISCLOSURE.match(text))
+    return False
+
+
 def operating_segments(body, period_end, currency, *, cik=None):
     """Parse comparable annual profits and identify why a filing has no usable evidence."""
     if not date(period_end):
@@ -556,12 +582,19 @@ def operating_segments(body, period_end, currency, *, cik=None):
             groups[name][context].append(value)
 
     if not reportable:
+        registrants = defaultdict(set)
         for fact in tree.iter("ix:nonnumeric"):
             context = contexts.get(fact.get("contextref"))
-            if (context and context[1] is None
-                    and fact.get("name") in {"us-gaap:SegmentReportingDisclosureTextBlock",
-                                             "us-gaap:SegmentReportingPolicyPolicyTextBlock"}
-                    and SINGLE_SEGMENT_DISCLOSURE.search(" ".join(fact.text_content().split()))):
+            if context and context[1] is None and fact.get("name") == "dei:EntityRegistrantName":
+                registrants[context[0]].add(company_term(fact.text_content()))
+        for fact in tree.iter("ix:nonnumeric"):
+            context = contexts.get(fact.get("contextref"))
+            if (not context or context[1] is not None or fact.get("name") not in {
+                "us-gaap:SegmentReportingDisclosureTextBlock", "us-gaap:SegmentReportingPolicyPolicyTextBlock"
+            }):
+                continue
+            names = registrants[context[0]]
+            if single_segment_note(fact, next(iter(names)) if len(names) == 1 else None, period_end):
                 reportable[context[0]].add(1)
 
     failures = set()
@@ -653,14 +686,14 @@ def valid_segment_row(row):
     if not url.startswith(prefix) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.html?", url[len(prefix):]):
         return False
     parser = row.get("parser", 1)
-    if type(parser) is not int or parser not in (1, 2, SEGMENT_PARSER_VERSION):
+    if type(parser) is not int or parser not in (1, 2, 3, SEGMENT_PARSER_VERSION):
         return False
     risks = row.get("riskFactors", [])
     risk_reason = row.get("riskReason")
     if (not valid_risk_factors(risks)
             or risk_reason is not None and (not isinstance(risk_reason, str) or risk_reason not in RISK_REASONS)
             or risks and risk_reason is not None
-            or parser == SEGMENT_PARSER_VERSION and ("riskFactors" not in row or not risks and risk_reason is None)):
+            or parser >= 3 and ("riskFactors" not in row or not risks and risk_reason is None)):
         return False
     if parser == 1:
         return "alternativeFacts" not in row and "metric" not in row
@@ -1020,6 +1053,7 @@ class Providers:
         self.disabled = set()
         self.cooling = {}
         self.transient_streak = {}
+        self.rate_limit_streak = Counter()
         self.last_failed_symbol = {}
         self.rows = {}
         self.used = {}
@@ -1225,6 +1259,7 @@ class Providers:
                     token_reset = self.remember_groq(provider, rate_headers, started)
                 if response.status_code == 200:
                     self.transient_streak.pop(provider, None)
+                    self.rate_limit_streak.pop(provider, None)
                     self.last_failed_symbol.pop(provider, None)
                     self.cooling.pop(provider, None)
                     break
@@ -1263,7 +1298,12 @@ class Providers:
                     retry_token_wait = reported_reset or 0
                     retried_rate_limit = True
                     continue
-                self.cooling[provider] = self.clock() + max(row["min_interval_seconds"], wait)
+                # A continuing throttle should not spend another request every
+                # minute. Honor longer upstream waits and never grow the budget.
+                self.rate_limit_streak[provider] += 1
+                factor = 2 ** min(3, self.rate_limit_streak[provider] - 1)
+                backoff = min(PROVIDER_COOLDOWN, row["min_interval_seconds"] * factor)
+                self.cooling[provider] = self.clock() + max(backoff, wait)
                 raise last_error
             if not retryable:
                 self.disabled.add(provider)
@@ -1431,11 +1471,39 @@ def validate_selection(selected, allowed, current):
     return result
 
 
+def fill_us_names(selected, universe_path):
+    """Use only exact US listing matches when the public directory missed a name."""
+    missing = {s for s, row in selected.items() if row["market"] == "US" and not row["companyName"]}
+    if not missing:
+        return
+    try:
+        doc = json.loads(universe_path.read_text(encoding="utf-8"))
+        if doc["version"] != 1:
+            return
+        symbol_at, name_at = (doc["fields"].index(field) for field in ("symbol", "name"))
+        names = defaultdict(set)
+        for row in doc["markets"]["US"]["rows"]:
+            if not isinstance(row, list) or len(row) <= max(symbol_at, name_at):
+                continue
+            symbol, name = normalize(row[symbol_at]), row[name_at]
+            if (symbol in missing and isinstance(name, str) and 0 < len(name.strip()) <= 200
+                    and name.strip().upper() != symbol and name.isprintable()):
+                names[symbol].add(name.strip())
+        for symbol, candidates in names.items():
+            if len(candidates) == 1:
+                selected[symbol]["companyName"] = next(iter(candidates))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        # The validated local SEC cache is still available as the final fallback.
+        return
+
+
 def select_public(selector, current, *, root=None):
     eligible = public_symbols(FINANCIALS if root is None else root / "docs/report/financials")
     raw = json.loads(subprocess.run(["node", selector], cwd=root or ROOT, input=json.dumps(eligible),
                                     text=True, check=True, capture_output=True, timeout=120).stdout)
-    return validate_selection(raw, set(eligible), current)
+    selected = validate_selection(raw, set(eligible), current)
+    fill_us_names(selected, (root or ROOT) / "docs/report/universe.json")
+    return selected
 
 
 def empty_budget(current):

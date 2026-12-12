@@ -70,7 +70,7 @@ test('global includes Japanese spreads and both countries use the attached reaso
   expect(Math.max(...tabBoxes.map(box => box.top)) - Math.min(...tabBoxes.map(box => box.top))).toBeLessThanOrEqual(1);
   for (const box of tabBoxes) { expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(43.5); }
   await expect(page.getByLabel('重點數字').locator('.rates-key-value')).toHaveText(['2.83%', '1.58%', '1.25%']);
-  await expect(page.getByLabel('重點數字')).toContainText('日銀目標區間');
+  await expect(page.getByLabel('重點數字')).toContainText('日銀政策利率');
   const order = () => page.locator('.rates-grid > section > .card-head > h2').evaluateAll(headings => headings.slice(0, 2).map(h => h.firstChild?.textContent));
   expect(await order()).toEqual(['10 年債殖利率合理區間', '利差']);
   await page.screenshot({ path: testInfo.outputPath('japan-bond-summary.png') });

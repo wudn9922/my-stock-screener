@@ -151,3 +151,31 @@ test('previous successful sends remain visible after market closure; unavailable
   await expect(panel(page)).toContainText('未對應代號'); await expect(panel(page)).toContainText('代號尚未對應行情來源');
   await expect(panel(page)).toContainText('觸發價 150.00');
 });
+
+test('returning to the tab keeps the selected direction while a background refresh is pending', async ({ page }) => {
+  await setup(page);
+  const now = Date.parse('2026-10-28T10:00:00Z');
+  await page.clock.setFixedTime(now);
+  const values = [signal(), signal({ ticker: 'AAPL', name: 'Apple', direction: 'breakout_down' })];
+  let calls = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/functions/v1/monitor-signals', async route => {
+    if (++calls === 2) await pending;
+    await route.fulfill({ json: { ok: true, data: snapshot(values) } });
+  });
+  await page.goto('./?page=watchlist');
+  await source(page).click();
+  await panel(page).getByRole('button', { name: '美股權值精選 詳細', exact: true }).click();
+  await panel(page).getByRole('group', { name: '訊號方向' }).getByRole('button', { name: '突破', exact: true }).click();
+  const rows = panel(page).locator('.monitor-stock');
+  await expect(rows).toHaveCount(1);
+  await page.clock.setFixedTime(now + 61_000);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  try {
+    await expect.poll(() => calls).toBe(2);
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('NVIDIA');
+  } finally { release(); }
+  await expect(rows).toHaveCount(1);
+});

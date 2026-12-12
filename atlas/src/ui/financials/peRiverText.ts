@@ -12,10 +12,9 @@ import {
 } from '../../fundamentals/peRiver';
 
 /** Which EPS the river is built on, in words. */
-export function epsBasisText(model: PeRiverModel, annualOnly = false): string {
+export function epsBasisText(model: PeRiverModel): string {
   const { ttm, annual } = model.basisCounts;
   const type = model.usedBasic ? '稀釋 EPS（缺值期別以基本 EPS 代替）' : '稀釋 EPS';
-  if (annualOnly) return `年度${type}（本頁美股河流按年度計算，不使用季度資料）`;
   if (annual === 0) return `近四季單季${type}合計（TTM）`;
   if (ttm === 0) return `年度${type}（未能以符合計算條件的連續四季 EPS 合計 TTM）`;
   return `近四季單季${type}合計（TTM）${ttm} 週＋年度 EPS ${annual} 週（無可用 TTM 時採用符合條件的年度 EPS）`;

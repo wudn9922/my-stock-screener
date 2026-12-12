@@ -195,6 +195,25 @@ class USSourceRevisionIntegration(_ArchiveCase):
         self.assertEqual(summary["proofsWritten"], 0)
         self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
 
+    def test_due_ohl_hold_rebuilds_from_complete_verified_period_not_an_unchecked_replacement(self):
+        job = self.job
+        job.entry(self.symbol).update(
+            archiveAdjustmentBlockReason="us-source-revision",
+            failReason="US source revision held: ohl-outside-tolerance", retryAfter=job.today)
+        partial = deepcopy(self.payload_data)
+        part = partial["chart"]["result"][0]
+        part["timestamp"].pop(0)
+        for column in part["indicators"]["quote"][0].values():
+            column.pop(0)
+        job.net.chart.return_value = partial
+        job.net.chart_period.return_value = self.payload_data
+        job.execute(job.plan())
+        job.net.chart.assert_called_once_with(self.symbol, bu.FULL_RANGE)
+        job.net.chart_period.assert_called_once()
+        self.assertFalse(job.entry(self.symbol).get("archiveAdjustmentBlocked"))
+        self.assertTrue(rev.proof_path(self.cache, self.symbol).is_file())
+        self.assertEqual(ka.symbol_rows(self.archive, self.symbol), self.prior)
+
     def test_apply_rejects_concurrent_prefix_change(self):
         self.stage()
         ka.put_symbol(self.archive, self.symbol, [ka.normalize([self.days[-1], 1, 1, 1, 1, 1])])

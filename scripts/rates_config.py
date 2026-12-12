@@ -9,18 +9,12 @@ inception as YYYY-MM-DD. Convexity is deliberately NOT stored: it is computed fr
 (scripts/rates_analytics.py) because published convexity figures are low-confidence and come in a
 different unit (iShares shows e.g. 3.6, which is 360 years² in this project's unit).
 
-UNCERTAIN NUMBERS (check these first):
-- TLT  effectiveDuration 16.5: changes daily on the issuer page; recent range roughly 16-17 years.
-- EDV  effectiveDuration 24.5: approximate (range roughly 24-25 years).
-- ZROZ effectiveDuration 26.5: approximate (range roughly 26-27 years).
-- GOVZ effectiveDuration 26.5 is approximate; its official product page confirms inception September 22, 2020.
-- TMF swap financing is not part of the expense ratio; the expense check is not an index history review.
-- TMF  effectiveDuration: not published as a single fund number; left null (the model value of the
-  underlying index is used, scenarios apply leverage 3 separately).
-- holdings descriptions are qualitative only.
+The manual profile check uses the issuer's observation date, not the request date.
+EDV is Vanguard's published average duration. For TMF the issuer lists the underlying
+index's duration, not fund duration; never substitute or multiply that figure.
+Holdings descriptions are qualitative only.
 """
 
-STATIC_AS_OF = "2026-10-11"
 EXPENSE_CHECKED_ON = "2026-12-05"
 
 # Model proxies (keys of rates_analytics.MODEL_PROXIES): equal-par ladders priced off today's
@@ -30,7 +24,7 @@ ETFS = [
         "symbol": "TLT",
         "name": "iShares 20+ Year Treasury Bond ETF",
         "issuer": "iShares (BlackRock)",
-        "index": "ICE U.S. Treasury 20+ Year Index",
+        "index": "ICE U.S. Treasury 20+ Year Bond Index",
         "inception": "2002-07-22",
         "leverage": 1,
         "expenseRatio": 0.15,
@@ -38,12 +32,12 @@ ETFS = [
         "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
                           "source": "https://www.ishares.com/us/products/239454/ishares-20-year-treasury-bond-etf",
                           "netRatio": None},
-        "effectiveDuration": 16.5,
+        "effectiveDuration": 14.97,
         "maturityRange": "20 年以上",
         "holdings": "剩餘年限 20 年以上的美國公債（附息）",
-        "staticAsOf": STATIC_AS_OF,
+        "staticAsOf": "2026-12-10",
         "staticSource": "https://www.ishares.com/us/products/239454/ishares-20-year-treasury-bond-etf",
-        "verified": False,
+        "verified": True,
         "modelProxy": "par-20-30",
     },
     {
@@ -58,12 +52,12 @@ ETFS = [
         "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
                           "source": "https://advisors.vanguard.com/investments/products/edv/vanguard-extended-duration-treasury-etf",
                           "netRatio": None},
-        "effectiveDuration": 24.5,
+        "effectiveDuration": 23.9,
         "maturityRange": "20–30 年",
         "holdings": "20–30 年美國公債本金與利息分離零息債（STRIPS），等面額",
-        "staticAsOf": STATIC_AS_OF,
-        "staticSource": "https://investor.vanguard.com/investment-products/etfs/profile/edv",
-        "verified": False,
+        "staticAsOf": "2026-10-31",
+        "staticSource": "https://advisors.vanguard.com/investments/products/edv/vanguard-extended-duration-treasury-etf?manInfo=true",
+        "verified": True,
         "modelProxy": "zero-20-30",
     },
     {
@@ -78,12 +72,12 @@ ETFS = [
         "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
                           "source": "https://www.ishares.com/us/products/315911/",
                           "netRatio": None},
-        "effectiveDuration": 26.5,
+        "effectiveDuration": 26.51,
         "maturityRange": "25 年以上",
         "holdings": "剩餘年限 25 年以上的美國公債本金零息債（Principal STRIPS）",
-        "staticAsOf": STATIC_AS_OF,
+        "staticAsOf": "2026-12-10",
         "staticSource": "https://www.ishares.com/us/products/315911/",
-        "verified": False,
+        "verified": True,
         "modelProxy": "zero-25-30",
     },
     {
@@ -98,19 +92,19 @@ ETFS = [
         "expenseReview": {"checkedOn": EXPENSE_CHECKED_ON,
                           "source": "https://www.pimco.com/us/en/investments/etf/pimco-25-year-zero-coupon-u-s-treasury-index-exchange-traded-fund/usetf-usd",
                           "netRatio": None},
-        "effectiveDuration": 26.5,
+        "effectiveDuration": 27.17,
         "maturityRange": "25 年以上",
         "holdings": "剩餘年限 25 年以上的美國公債本金零息債（Principal STRIPS）",
-        "staticAsOf": STATIC_AS_OF,
+        "staticAsOf": "2026-11-30",
         "staticSource": "https://www.pimco.com/us/en/investments/etf/pimco-25-year-zero-coupon-u-s-treasury-index-exchange-traded-fund/usetf-usd",
-        "verified": False,
+        "verified": True,
         "modelProxy": "zero-25-30",
     },
     {
         "symbol": "TMF",
         "name": "Direxion Daily 20+ Year Treasury Bull 3X Shares",
         "issuer": "Direxion",
-        "index": "ICE U.S. Treasury 20+ Year Index（每日 3 倍）",
+        "index": "ICE U.S. Treasury 20+ Year Bond Index（每日 3 倍）",
         "inception": "2009-04-16",
         "leverage": 3,
         "expenseRatio": 1.01,
@@ -120,10 +114,10 @@ ETFS = [
                           "netRatio": 0.90},
         "effectiveDuration": None,
         "maturityRange": "20 年以上（透過交換合約取得 3 倍曝險）",
-        "holdings": "美國公債、TLT 等 ETF 與總報酬交換合約；每日重設 3 倍槓桿",
-        "staticAsOf": STATIC_AS_OF,
+        "holdings": "以衍生工具取得長天期美國公債曝險；每日重設 3 倍槓桿",
+        "staticAsOf": "2026-12-10",
         "staticSource": "https://www.direxion.com/product/daily-20-year-treasury-bull-bear-3x-etfs",
-        "verified": False,
+        "verified": True,
         "modelProxy": "par-20-30",
     },
 ]
@@ -179,8 +173,10 @@ def validate_config(etfs, proxies=None):
         source = etf.get("staticSource")
         if not isinstance(source, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+\.[a-z]{2,}/\S*", source):
             problems.append(f"{symbol}: staticSource must be an https URL")
-        if etf.get("verified") is not False:
-            problems.append(f"{symbol}: verified must stay False until checked by hand")
+        if type(etf.get("verified")) is not bool or (etf["verified"] and (
+                not valid_date(etf.get("staticAsOf")) or not isinstance(source, str) or not source.startswith("https://")
+                or (duration is None) != (symbol == "TMF"))):
+            problems.append(f"{symbol}: verified requires a dated issuer source and correct fund duration basis")
         if proxies is not None and etf.get("modelProxy") not in proxies:
             problems.append(f"{symbol}: unknown modelProxy")
     return problems

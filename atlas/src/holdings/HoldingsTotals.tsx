@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { formatDateTime, toneClass } from '../ui/format';
 import { formatAmount, type Holding, type HoldingValue, type FxRate } from './model';
+import { roundedPnl } from './Signed';
 import { portfolioTotals, type PortfolioAmount, type FuturesTotalInput } from './portfolioTotals';
 import { PrincipalGroupSummary } from './PrincipalSummary';
 import type { PrincipalMetrics } from './principal';
@@ -36,16 +37,16 @@ export function HoldingsTotals({
         </dd>
       </div>
       <div>
-        <dt>總成本／權益本金</dt>
+        <dt>總成本／權益本金{value.missing ? '（含未報價持股成本）' : ''}</dt>
         <dd title={value.cost}>
           {formatAmount(value.cost)} {currency}
         </dd>
       </div>
       <div>
         <dt>{value.missing ? '未實現盈虧（有報價部分）' : '未實現盈虧'}</dt>
-        <dd title={value.profit} className={toneClass(Number(value.profit))}>
-          {formatAmount(value.profit)} {currency}{' '}
-          <small title={value.percent ?? undefined}>（{value.percent === null ? '—' : formatAmount(value.percent) + '%'}）</small>
+        <dd title={value.profit} className={toneClass(Number(roundedPnl(value.profit)))}>
+          {formatAmount(roundedPnl(value.profit))} {currency}{' '}
+          <small title={value.percent ?? undefined}>（{value.percent === null ? '—' : formatAmount(roundedPnl(value.percent)) + '%'}）</small>
         </dd>
       </div>
     </dl>
@@ -87,7 +88,7 @@ export function HoldingsTotals({
         </section>
       </div>
       {(pending || total.tw.missing + total.foreign.missing > 0) && (
-        <p role="note">{pending ? '總計尚未完整：部分 MEXC 餘額與成本尚未確認，暫不納入總計。' : '總計尚未完整：缺少報價的持股未納入。'}</p>
+        <p role="note">{pending ? '總計尚未完整：部分 MEXC 餘額與成本尚未確認，暫不納入總計。' : '總計尚未完整：缺少報價的持股只計成本，不計入市值與盈虧。'}</p>
       )}
       {hidden > 0 && (
         <p className="holdings-muted" data-testid="holdings-hidden-total-note">

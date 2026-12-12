@@ -577,6 +577,24 @@ class ScenarioTests(unittest.TestCase):
 
 
 class InputTests(unittest.TestCase):
+    def test_us_names_fall_back_to_universe_only_for_unambiguous_missing_tickers(self):
+        selected = {s: dict(PUBLIC, symbol=s, companyName=None) for s in ("A", "BRK-B", "DUP", "GONE", "KEEP")}
+        selected["KEEP"]["companyName"] = "Directory"
+        selected["2330.TW"] = dict(PUBLIC, symbol="2330.TW", companyName=None, market="TW")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "universe.json"
+            m.fill_us_names(selected, path)
+            path.write_text(json.dumps({"version": 1, "fields": ["name", "symbol"], "markets": {
+                "US": {"rows": [[None], ["A", "A"], ["Issuer Inc.", "BRK.B"], ["One", "DUP"], ["Two", "DUP"],
+                                ["Override", "KEEP"], ["Taiwan", "2330.TW"]]}
+            }}))
+            m.fill_us_names(selected, path)
+        self.assertEqual(selected["BRK-B"]["companyName"], "Issuer Inc.")
+        self.assertEqual(selected["KEEP"]["companyName"], "Directory")
+        for symbol in ("A", "DUP", "GONE", "2330.TW"):
+            self.assertIsNone(selected[symbol]["companyName"])
+
+
     def test_public_selection_and_w6_baseline_contract(self):
         self.assertEqual(m.validate_selection([PUBLIC], ["TEST"], NOW), {"TEST": PUBLIC})
         for row in (dict(PUBLIC, symbol="PRIVATE"), dict(PUBLIC, baseline=dict(BASELINE, shareBasis="adr")),
@@ -823,6 +841,27 @@ class SegmentParserTests(unittest.TestCase):
             with self.subTest(concept=forbidden):
                 self.assertFalse(self.parse(*contexts, f("t", "100", forbidden), f("s", "40", forbidden)).facts)
 
+    def test_single_segment_note_requires_exact_issuer_or_company_wide_statement(self):
+        c, f = self.context, self.fact
+        issuer = '<ix:nonNumeric name="dei:EntityRegistrantName" contextRef="t">Example, Inc.</ix:nonNumeric>'
+
+        def parse(note, *other):
+            return self.parse(c("t"), f("t", "100"), issuer,
+                              '<ix:nonNumeric name="us-gaap:SegmentReportingDisclosureTextBlock" contextRef="t">'
+                              + note + '</ix:nonNumeric>', *other)
+
+        for text in ["Segment Reporting: Example is comprised of a single reportable segment.",
+                     "<b>Segment reporting</b><p>The company's business is conducted through one reportable business segment.</p>",
+                     "The Company had one operating segment and reportable segment as of December 31, 2025.",
+                     "The presentation of financial results as one reportable segment is consistent with the way we operate our business."]:
+            with self.subTest(note=text):
+                self.assertEqual(parse(text).reason, "single-segment")
+                self.assertFalse(parse(text, f("t", "2", "us-gaap:NumberOfReportableSegments", unit="c")).facts)
+        for text in ("The Company had one operating segment and reportable segment as of December 31, 2024.",
+                     "Subsidiary is comprised of a single reportable segment.",
+                     "Example is comprised of a single reportable segment for its US division."):
+            self.assertFalse(parse(text).facts)
+
     def test_single_reportable_segment_requires_positive_total_and_affirmative_filing_evidence(self):
         c, f = self.context, self.fact
         count = f("t", "one", "us-gaap:NumberOfReportableSegments", unit="c", format="ixt-sec:numwordsen")
@@ -856,6 +895,40 @@ class SegmentBuilderTests(unittest.TestCase):
         self.assertEqual(builder.cik_map({"fields": ["cik", "symbol"], "rows": [
             [320193, "AAPL"], ["0000001234", "BRK.B"], [None, "BAD"], ["x", "OTHER"]]}),
             {"AAPL": 320193, "BRK-B": 1234})
+
+    def test_segment_refresh_only_supplements_missing_ciks_and_stops_on_throttle(self):
+        builder = self.builder()
+        seed = Mock(refusal_reason=Mock(return_value=None), resolve_user_agent=Mock(return_value="fixture"))
+        sec = Mock(TICKERS_URL="directory", parse_ticker_map=Mock(return_value={"A": "0000000002", "B": "0000000003"}))
+        selected = {symbol: dict(PUBLIC, symbol=symbol) for symbol in ("A", "B", "C")}
+        path = Mock()
+        path.read_text.return_value = json.dumps({"fields": ["symbol", "cik"], "rows": [["A", 1]]})
+        with (patch.dict(sys.modules, {"seed_financials_sec": seed, "sec_client": sec}),
+              patch.object(sys, "path", sys.path.copy()), patch.object(builder.pe, "select_public", return_value=selected),
+              patch.object(builder, "US_SEC", path), patch.object(builder, "Client") as client,
+              patch.object(builder, "refresh", return_value=0) as refresh):
+            client.return_value.get.return_value = b'{}'
+            self.assertEqual(builder.main(["--selector", "offline"]), 0)
+            client.return_value.get.assert_called_once_with("directory")
+            self.assertEqual(refresh.call_args.args[1], {"A": 1, "B": 3})
+            client.return_value.get.side_effect = builder.StopFetch("SEC HTTP 429")
+            self.assertEqual(builder.main(["--selector", "offline"]), 2)
+            self.assertEqual(refresh.call_count, 1)
+
+    def test_reparse_empty_v3_evidence_without_redownloading_verified_v3_facts(self):
+        builder = self.builder()
+        selected = {symbol: dict(PUBLIC, symbol=symbol) for symbol in ("A", "B")}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "segments.json"
+            old = cached_row(parser=3, metric="operating-income", riskFactors=[], riskReason="risk-section-not-found")
+            write_cache(path, {"A": old, "B": dict(old, facts={}, metric=None, reason="no-segment-facts")})
+            client = Mock()
+            client.get.side_effect = [self.submissions(), self.submissions(), IXBRL_TOTAL]
+            self.assertEqual(builder.refresh(selected, {"A": 320193, "B": 320193}, path, client, NOW), 0)
+            rows = json.loads(path.read_text())["rows"]
+            self.assertEqual(rows["A"], old)
+            self.assertEqual(rows["B"]["parser"], 4)
+            self.assertEqual(client.get.call_count, 3)
 
     def test_same_accession_skips_document_even_with_no_facts(self):
         builder = self.builder()

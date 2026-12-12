@@ -35,10 +35,10 @@ function humanDuration(seconds: number): string {
   const minutes = Math.floor((total % 3_600) / 60);
   const secs = total % 60;
   const parts: string[] = [];
-  if (days) parts.push(`${days}d`);
-  if (hours) parts.push(`${hours}h`);
-  if (minutes && parts.length < 2) parts.push(`${minutes}m`);
-  if (!parts.length) parts.push(`${secs}s`);
+  if (days) parts.push(`${days} 天`);
+  if (hours) parts.push(`${hours} 小時`);
+  if (minutes && parts.length < 2) parts.push(`${minutes} 分鐘`);
+  if (!parts.length) parts.push(`${secs} 秒`);
   return parts.slice(0, 2).join(' ');
 }
 
@@ -84,11 +84,11 @@ export function measurementLabel(
 
   const priceDeltaSign = values.priceDelta > 0 ? '+' : values.priceDelta < 0 ? '−' : '';
   const price = `${priceDeltaSign}${formatDrawingPrice(projection, drawing.symbol, Math.abs(values.priceDelta))} ${
-    values.pricePercent === null ? '(N/A)' : `(${signedNumber(values.pricePercent, 2)}%)`
+    values.pricePercent === null ? '（不適用）' : `(${signedNumber(values.pricePercent, 2)}%)`
   }`;
   const barsDecimals = Number.isInteger(values.barDelta) ? 0 : 1;
-  const bars = `${signedNumber(values.barDelta, barsDecimals)} bars`;
-  const wall = `wall ${signedNumber(values.elapsedSeconds)}s (${values.humanDuration})`;
+  const bars = `${signedNumber(values.barDelta, barsDecimals)} 根 K 棒`;
+  const wall = `經過時間 ${values.humanDuration}`;
   if (drawing.type === 'price-range') return price;
   if (drawing.type === 'date-range') return `${bars} · ${wall}`;
   return `${price} · ${bars} · ${wall}`;

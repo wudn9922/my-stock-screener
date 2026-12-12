@@ -75,6 +75,14 @@ for (const outcome of ['populated', 'no records', 'invalid payload'] as const) {
           test.info().annotations.push({ type: 'compact-height', description: String(height) });
         }
         expect(afterChips).toBeLessThan(before);
+        if (outcome === 'invalid payload') {
+          await page.route('**/report/tw-monthly-revenue.json', route => route.fulfill({ json: {
+            version: 1, unit: 'TWD', asOf: month, generatedAt: '2026-11-10', items: {},
+          } }));
+          await monthCard.getByRole('button', { name: '重試' }).click();
+          await expect(monthCard).toContainText('目前沒有這檔股票的月營收紀錄');
+        }
+        await expect(monthCard.getByRole('button', { name: '重試' })).toHaveCount(0);
       }
     } finally {
       monthly.release(); chips.release();

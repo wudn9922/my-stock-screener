@@ -414,10 +414,20 @@ class ConfigTest(unittest.TestCase):
         funds = {etf["symbol"]: etf for etf in rates_config.ETFS}
         self.assertEqual(funds["EDV"]["expenseRatio"], 0.05)
         self.assertEqual(funds["TMF"]["expenseReview"]["netRatio"], 0.90)
-        self.assertTrue(all(not etf["verified"] for etf in funds.values()))
+        self.assertTrue(all(etf["expenseReview"]["checkedOn"] != etf["staticAsOf"] for etf in funds.values()))
         self.assertEqual(len({etf["expenseReview"]["source"] for etf in funds.values()}), 5)
         bad = dict(funds["TMF"], expenseReview=dict(funds["TMF"]["expenseReview"], netRatio=9))
         self.assertTrue(any("netRatio" in problem for problem in rates_config.validate_config([bad])))
+
+    def test_manual_issuer_duration_review_does_not_substitute_a_leveraged_index(self):
+        self.assertEqual({e["symbol"]: (e["staticAsOf"], e["effectiveDuration"], e["verified"])
+                          for e in rates_config.ETFS}, {
+            "TLT": ("2026-12-10", 14.97, True), "EDV": ("2026-10-31", 23.9, True),
+            "GOVZ": ("2026-12-10", 26.51, True), "ZROZ": ("2026-11-30", 27.17, True),
+            "TMF": ("2026-12-10", None, True),
+        })
+        wrong = dict(rates_config.ETFS[-1], effectiveDuration=15.10)
+        self.assertTrue(any("verified" in item for item in rates_config.validate_config([wrong])))
 
     def test_validator_catches_problems(self):
         bad = dict(rates_config.ETFS[0], expenseRatio=2.5, effectiveDuration=70, staticAsOf="2026-13-01",
@@ -465,7 +475,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual([e["symbol"] for e in rates["etfs"]], ["TLT", "EDV", "GOVZ", "ZROZ", "TMF"])
         for etf in rates["etfs"]:
             self.assertEqual(set(etf), ETF_KEYS, etf["symbol"])
-            self.assertFalse(etf["verified"])
+            self.assertTrue(etf["verified"])
             self.assertEqual(set(etf["model"]), {"duration", "convexity", "proxy"})
         self.assertEqual(set(rates["notes"]), {"rates", "spreads", "model", "static", "tmf", "disclaimer"})
         self.assertEqual(set(history), {"version", "generatedAt", "asOf", "weekly", "daily"})

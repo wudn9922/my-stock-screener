@@ -6,7 +6,8 @@ from report_metrics import UNIVERSE_QUALITY_FIELD as FLAG
 
 LAST_REVIEW = "usIndicatorQualityChecked"
 # User-facing percentages are already in percentage points, not fractions.
-LIMITS = {"fromHi52": lambda v: v <= -99, "changePct": lambda v: v > 150,
+LIMITS = {"fromHi52": lambda v: v <= -99, "changePct": lambda v: abs(v) > 80,
+          "r63": lambda v: v > 500,
           "atrPct": lambda v: v > 100, "range20": lambda v: v > 2000}
 
 

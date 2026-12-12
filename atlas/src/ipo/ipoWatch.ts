@@ -33,7 +33,7 @@ export type IpoCompany = z.infer<typeof ipoSchema>;
 const schema = z.object({
   version: z.literal(1),
   generatedAt: z.string(),
-  companies: z.array(ipoSchema).max(1000),
+  companies: z.array(z.unknown()).max(1000),
   reason: z.string().nullable().optional(),
 });
 export async function loadIpos(
@@ -51,8 +51,13 @@ export async function loadIpos(
     }
     failure = "IPO 更新檔的 JSON 或資料格式無效";
     const value = schema.parse(await response.json());
+    const companies = value.companies.flatMap((entry) => {
+      const row = ipoSchema.safeParse(entry);
+      return row.success ? [row.data] : [];
+    });
+    if (value.companies.length && !companies.length) throw new Error("invalid-ipo-rows");
     return {
-      companies: value.companies,
+      companies,
       ...(value.reason ? { reason: value.reason } : {}),
     };
   } catch {

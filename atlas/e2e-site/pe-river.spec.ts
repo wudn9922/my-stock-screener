@@ -53,7 +53,7 @@ const unstick = (page: Page) => page.addStyleTag({ content: '.fin-head{position:
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
-test('US stock: annual-only river with five labelled multiples, percentile, basis block, no horizontal scroll', async ({ page }, info) => {
+test('US stock: trailing-four-quarter river with five labelled multiples, percentile, basis block, no horizontal scroll', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await mockPeRiver(page);
@@ -62,8 +62,8 @@ test('US stock: annual-only river with five labelled multiples, percentile, basi
   await expect(card(page)).toHaveAttribute('data-state', 'ok');
   await expect(card(page).locator('h2')).toHaveText('本益比河流圖');
   // Folded head: the current multiple and its percentile in one line (before the chart mounts).
-  await expect(card(page).locator('.fin-fold-summary')).toContainText(/年度本益比 [\d.]+x · EPS 期末 \d{4}-\d{2}-\d{2} · 自身歷史第 \d+ 百分位/);
-  await expect(card(page).locator('.fin-big-unit')).toHaveText('年度本益比');
+  await expect(card(page).locator('.fin-fold-summary')).toContainText(/近四季本益比（TTM） [\d.]+x · EPS 期末 \d{4}-\d{2}-\d{2} · 自身歷史第 \d+ 百分位/);
+  await expect(card(page).locator('.fin-big-unit')).toHaveText('近四季本益比（TTM）');
   const price = card(page).locator('.fin-headline .pe-river-price');
   await expect(price).toBeVisible();
   await expect(price).toHaveText(/^股價至 \d{4}-\d{2}-\d{2} · [\d.]+ USD$/);
@@ -72,15 +72,15 @@ test('US stock: annual-only river with five labelled multiples, percentile, basi
   await expect(card(page).locator('.pe-river-basis')).toContainText(priceDate);
   const epsEnd = (await card(page).locator('.fin-fold-summary').innerText()).match(/EPS 期末 (\d{4}-\d{2}-\d{2})/)![1]!;
   await expect(card(page).locator('.fin-period')).toContainText(`期末 ${epsEnd}`);
-  await expect(card(page)).toContainText('本頁美股河流採年度 EPS，不以季報計算 TTM');
-  await expect(card(page).locator('.fin-period')).not.toContainText('TTM');
+  await expect(card(page)).not.toContainText('改採年度 EPS');
+  await expect(card(page).locator('.fin-period')).toContainText('TTM');
   await expect(card(page).locator('.fin-chip').first()).toContainText(/自身歷史第 \d+ 百分位/);
   await expect(card(page).locator('.fin-chip').nth(1)).toContainText(/相對歷史中位數（[\d.]+x）(溢價|折價)/);
   await expect(card(page).locator('.pe-river-legend li')).toHaveCount(5);
   await expect(card(page).locator('.pe-river-chart canvas').first()).toBeVisible();
   const basis = card(page).locator('.pe-river-basis');
   await expect(basis).toContainText('資料日');
-  await expect(basis).toContainText('年度稀釋 EPS');
+  await expect(basis).toContainText('近四季單季稀釋 EPS');
   await expect(basis).toContainText('有效樣本');
   await expect(basis).toContainText('涵蓋');
   await expect(card(page)).toContainText('歷史本益比不代表未來，僅供研究參考');
@@ -111,6 +111,8 @@ test('NVDA (split-adjusted file): river is drawn and split-adjustment is stated'
   await page.goto('./?page=financials&symbol=NVDA');
   await openCard(card(page));
   await expect(card(page)).toHaveAttribute('data-state', 'ok');
+  await expect(card(page).locator('.fin-big-unit')).toHaveText('近四季本益比（TTM）');
+  await expect(card(page).locator('.fin-period')).toContainText('TTM EPS 7.91 · 期末 2026-07-26');
   await expect(page.locator('.fin-notes')).toContainText('已依股票分割還原');
   await expect(card(page).locator('.pe-river-basis')).toContainText('已還原分割');
   await unstick(page);

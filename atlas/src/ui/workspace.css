@@ -2433,6 +2433,17 @@
   .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
   .chart-overlay .manage-indicators { display: none; }
 
+  /* Give the default MA and volume their full row instead of clipping the
+     volume midway through a number. Intraday coverage keeps its own scroller. */
+  .chart-overlay:not([data-index-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) {
+    display: grid;
+    grid-template: 'ohlc' auto 'indicators' 20px / minmax(0, 1fr);
+  }
+  .chart-overlay:not([data-index-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) .indicator-chips {
+    width: 100%;
+    height: 20px;
+  }
+
   /* On a narrow index chart the candle date must not push C and the move behind an ellipsis. */
   .chart-overlay[data-index-day] {
     display: grid; grid-template: 'ohlc' auto 'indicators' 24px / minmax(0, 1fr);

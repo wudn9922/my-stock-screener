@@ -10,7 +10,8 @@ import {
   Minus,
 } from 'lucide-react';
 import { IconButton } from './IconButton';
-import { toolNames, type Drawing } from '../drawing/DrawingModel';
+import { drawingLabel, drawingPrice } from './drawingLabel';
+import type { Drawing } from '../drawing/DrawingModel';
 export function DrawingPanel({
   drawings,
   selected,
@@ -44,12 +45,12 @@ export function DrawingPanel({
           <button onClick={() => onSelect(d.id)} className="drawing-name">
             {d.type === 'trend' ? <TrendingUp size={16} /> : <Minus size={16} />}
             <span>
-              {toolNames[d.type]} {i + 1}
+              {drawingLabel(drawings, d)}
               <small>
                 {d.type === 'vertical'
                   ? new Date(d.points[0].time * 1000).toLocaleDateString('zh-TW')
-                  : d.points[0].price.toFixed(2)}
-                {d.points.length > 1 ? ` → ${d.points[1].price.toFixed(2)}` : ''}
+                  : drawingPrice(d.symbol, d.points[0].price)}
+                {d.points.length > 1 ? ` → ${drawingPrice(d.symbol, d.points[1].price)}` : ''}
               </small>
             </span>
           </button>

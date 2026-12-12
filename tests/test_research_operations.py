@@ -180,6 +180,45 @@ class StablePublication(unittest.TestCase):
         with patch.dict(os.environ, {"SEC_USER_AGENT": "Research test@example.com"}):
             self.assertEqual(SecHttp({}).agent, "Research test@example.com")
 
+    def test_radar_recovers_after_two_bounded_403s_with_an_index_event(self):
+        import time
+        import urllib.error
+        from unittest.mock import Mock
+        index = (b"CIK|Company Name|Form Type|Date Filed|File Name\n----\n"
+                 b"320193|Apple|8-K|20261211|edgar/data/320193/0000320193-26-000009.txt\n")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"SEC_USER_AGENT": "Test test@example.com"}):
+            root = Path(tmp)
+            write(root / "cache/sec-tickers.json", {"AAPL": "0000320193"})
+            write(root / "cache/sec-radar-state.json", {"tickerMapAt": time.time()})
+            refusals = [urllib.error.HTTPError("url", 403, "denied", {}, None) for _ in range(2)]
+            opener = Mock(side_effect=[*refusals, io.BytesIO(index), io.BytesIO(b"<html>short</html>")])
+            delays = []
+            http = SecHttp({}, opener=opener, sleeper=delays.append)
+            with patch("build_sec_radar.SecHttp", return_value=http), patch("build_sec_radar.universe",
+                       return_value={"US": {"AAPL"}}):
+                sec_build(SimpleNamespace(out=root, cache=root / "cache", as_of=date(2026, 12, 12),
+                                          days=1, budget=840, limit=0, symbols=""))
+            self.assertEqual(opener.call_count, 4)  # two retries, index, filing
+            self.assertEqual([d for d in delays if d > 1], [300, 360])
+            result = read(root / "sec-radar.json")
+            self.assertEqual((result["status"], result["asOf"]), ("ok", "2026-12-11"))
+
+    def test_radar_http_refusal_is_an_actions_warning_not_successful_coverage(self):
+        import urllib.error
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"SEC_USER_AGENT": "Test test@example.com"}):
+            root = Path(tmp)
+            write(root / "sec-radar.json", {"version": 1, "events": [], "status": "ok"})
+            output = io.StringIO()
+            opener = Mock(side_effect=urllib.error.HTTPError("url", 403, "denied", {}, None))
+            http = SecHttp({}, opener=opener, sleeper=lambda seconds: None)
+            with patch("build_sec_radar.SecHttp", return_value=http), patch("build_sec_radar.universe",
+                       return_value={"US": set()}), redirect_stdout(output):
+                sec_build(SimpleNamespace(out=root, cache=root / "cache", as_of=date(2026, 12, 12), days=1, budget=5))
+            self.assertEqual(opener.call_count, 1)
+            self.assertIn("::warning::", output.getvalue())
+            self.assertEqual(read(root / "sec-radar.json")["status"], "stale")
+
     def test_sec_rebuild_preserves_index_receipts_without_archiving_clocks(self):
         from build_sec_radar import event
         import time

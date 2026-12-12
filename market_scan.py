@@ -7,6 +7,7 @@ import pandas as pd
 import kline_integrity as kline
 import screener_config
 from chart_data import build_stock_data
+from scripts.report_run_status import record_skip
 from market_data import extract_yfinance_data, write_kline_csv
 from screener_common import clean_ohlcv_dataframe, get_tw_stock_name, safe_float
 from screener_config import BACKFILL_MAX_PER_RUN, BACKFILL_MIN_ROWS, MAX_DAYS, REPORT_NON_TRADING_DATES
@@ -627,7 +628,8 @@ def backfill_short_csvs(
                     parse_dates=True
                 )
             )
-        except Exception:
+        except Exception as exc:
+            record_skip("csv-backfill", ticker, exc)
             continue
 
         if len(local_data) < BACKFILL_MIN_ROWS:

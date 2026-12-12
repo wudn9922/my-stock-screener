@@ -5,7 +5,7 @@ import { expect, type Page } from '@playwright/test';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 import { mockDeviceAccount, accountDatabase, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
-import { openPanel, closePanel } from '../e2e/site-helpers';
+import { openPanel, closePanel, searchSymbol } from '../e2e/site-helpers';
 import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
 import { universeBody } from '../tests/fixtures/industry/universeGen';
 import { isCompactConsole } from './console-nav';
@@ -609,3 +609,49 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
   expect(Math.abs((initial.priceH ?? 0) - (restored.priceH ?? 0))).toBeLessThanOrEqual(1);
 });
 }
+
+test('temporary directory failure never classifies a fund as a company and retries on return', async ({ page }) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  let offline = true;
+  const attempts: boolean[] = [];
+  await page.route('**/symbols/taiwan.json', route => {
+    attempts.push(offline);
+    return offline ? route.fulfill({ status: 503 }) : route.fallback();
+  });
+  await page.goto('./?page=chart&symbol=0050.TW&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect.poll(() => attempts.includes(true)).toBe(true);
+  const fund = page.getByRole('region', { name: '0050.TW 本益比走勢' });
+  await expect(fund).toHaveCount(0);
+  await searchSymbol(page, 'AAPL');
+  await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+  offline = false;
+  await searchSymbol(page, '0050.TW');
+  await expect(page.getByTestId('active-symbol')).toHaveText('0050.TW');
+  await expect(fund).toContainText('ETF 不適用以單一公司歷史 EPS 計算的本益比走勢');
+  expect(attempts).toContain(false);
+});
+
+test('date measurement shows Chinese duration on the plot and in drawing details', async ({ page }, info) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await chooseDrawingTool(page, '日期區間');
+  const box = (await page.getByTestId('chart').locator('canvas').first().boundingBox())!;
+  for (const [fractionX, fractionY] of [[0.3, 0.3], [0.65, 0.55]]) {
+    const x = box.x + box.width * fractionX, y = box.y + box.height * fractionY;
+    await page.mouse.move(x - 6, y - 6);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 5 });
+    await page.mouse.up();
+  }
+  await expect(page.getByRole('toolbar', { name: '所選畫線操作' })).toBeVisible();
+  await openPanel(page, 'drawings');
+  const measurement = page.getByLabel('測量資訊');
+  await expect(measurement).toContainText(/根 K 棒 · 經過時間 [＋+−]?\d+ 天/);
+  await expect(measurement).not.toContainText('.0 根 K 棒');
+  await measurement.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath('measurement.png') });
+});

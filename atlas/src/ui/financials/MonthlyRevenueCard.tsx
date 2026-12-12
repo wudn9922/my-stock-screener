@@ -4,7 +4,8 @@ import { useMonthlyRevenue } from '../useMonthlyRevenue';
 import { BarChart } from './BarChart';
 
 export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
-  const file = useMonthlyRevenue(true);
+  const [attempt, setAttempt] = useState(0);
+  const file = useMonthlyRevenue(true, attempt);
   const [selected, setSelected] = useState<number | null>(null);
   const item = file?.items[symbol];
   const notice = monthlyRevenueCoverageNotice(file);
@@ -12,7 +13,9 @@ export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
     const loading = file === undefined;
     return <section className="card fin-monthly-card" aria-label="台股月營收" data-reserve={loading || undefined} aria-busy={loading}>
       <h2>月營收（億元）</h2>
-      <p role="status">{loading ? '載入月營收資料中…' : file ? '目前沒有這檔股票的月營收紀錄。' : '月營收資料暫時無法取得。'}{notice && ` ${notice}`}</p>
+      <p role="status">{loading ? '載入月營收資料中…' : file ? '目前沒有這檔股票的月營收紀錄。' : '月營收資料暫時無法取得。'}{notice && ` ${notice}`}
+        {file === null && <button type="button" onClick={() => setAttempt(n => n + 1)}>重試</button>}
+      </p>
       {loading && <div className="fin-report-skeleton" aria-hidden="true" />}
     </section>;
   }
@@ -27,6 +30,7 @@ export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
     <h2>月營收（億元）</h2>
     {notice && <p>{notice}</p>}
     <p>{months[active]}：{format(values[active])} 億元 · 月增 {percent(rows[active]?.mom)} · 年增 {percent(yoy[active])}</p>
+    {rows[active]?.flags?.length ? <p>本月{rows[active]?.flags?.includes('negative-revenue') ? '營收為負' : '增幅超過 1,000%'}，不列入成長率篩選。</p> : null}
     <p>近三月累計年增：{percent(item.yoy3)}</p>
     <BarChart title="月營收與年增率" values={values} texts={values.map(value => value === null ? null : format(value))}
       axis={months.map(month => ({ main: month.slice(5), sub: month.endsWith('-01') ? month.slice(0, 4) : undefined, startSub: month.slice(0, 4) }))}

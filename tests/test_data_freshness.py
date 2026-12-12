@@ -255,10 +255,24 @@ class DedupeRecoveryTest(unittest.TestCase):
         issues, checked = health.daily_report_issue([*others, dict(failed, conclusion='success')], now)
         self.assertEqual([event['kind'] for event in health.plan(state, issues, checked, now)[1]], ['recovered'])
 
+    def test_watchdog_checks_every_research_asset_and_radar(self):
+        at = clock("2026-11-06T09:33:00Z")
+        current = {"asOf": "2026-11-05", "status": "ok"}
+        series = dict.fromkeys(health.research.ASSET_NAMES, current)
+        series["usdtwd"] = dict(current, status="stale")
+        series["btcusdt"] = dict(current, asOf="2026-11-02")
+        issues, checked = health.research_issues(calendar(), {"series": series}, dict(current, status="stale"), at)
+        self.assertEqual(set(issues), {"world/usdtwd", "world/btcusdt", "sec-radar"})
+        self.assertEqual(len(checked), 13)
+        self.assertNotIn("sec-radar", health.research_issues(None, None, current, at)[1])
+
     def test_cli_prepares_without_persisting_until_explicit_delivery_commit(self):
         data = sources('2026-11-02')
         by_path = {path: data[name] for name, (_, path, _) in health.DATASETS.items()}
         by_path['docs/report/market-calendar.json'] = calendar()
+        current = {"status": "ok", "asOf": "2026-11-05"}
+        by_path['docs/report/research/world-assets.json'] = {'series': dict.fromkeys(health.research.ASSET_NAMES, current)}
+        by_path['docs/report/research/sec-radar.json'] = current
         fetched = []
         def fetch(repo, ref, path, token):
             self.assertEqual(repo, 'example/repository')

@@ -424,7 +424,7 @@ def snapshot_action(entry, bar, calendar, market, tolerance=PRICE_TOLERANCE, che
     # The batch quote's previousClose can itself be on the old basis. Never
     # append an extreme US transition from one quote; let the existing chart
     # request see the preceding candles and explicit split events first.
-    if market == "US" and last_close and close and not 0.4 <= close / last_close <= 2.5:
+    if market == "US" and last_close and close and not 0.4 <= close / last_close <= 1.8:
         return ("adjusted", "美股報價相鄰收盤口徑待日線確認")
 
     if not check_reference:

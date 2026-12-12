@@ -3,10 +3,10 @@ import { test } from '../e2e-support/test';
 import { buildReport, mockSite } from './mocks';
 
 const seen = '2026-11-27';
-const buyers = ['Alex Example', 'Bailey Example', 'Casey Example'].map(name => ({ name, title: 'Director', amount: 400, lastDate: seen }));
+const buyers = ['Alex Example', 'Bailey Example', 'Casey Example'].map(name => ({ name, title: 'Director', amount: 400.69, lastDate: seen }));
 const report = { version: 1, source: 'SEC Form 4', asOf: seen, stocks: {
-  AAPL: { insiderCount: 3, totalAmount: 1200, lastDate: seen, clusterBuy: true, insiders: buyers },
-  NVDA: { insiderCount: 1, totalAmount: 400, lastDate: seen, clusterBuy: false, insiders: buyers.slice(0, 1) },
+  AAPL: { insiderCount: 3, totalAmount: 1202.07, lastDate: seen, clusterBuy: true, insiders: buyers },
+  NVDA: { insiderCount: 1, totalAmount: 400.69, lastDate: seen, clusterBuy: false, insiders: buyers.slice(0, 1) },
 } };
 
 test('renders SEC insider buys with role, amount and cluster status only on US financials', async ({ page }) => {
@@ -15,8 +15,8 @@ test('renders SEC insider buys with role, amount and cluster status only on US f
   await page.goto('./?page=financials&symbol=AAPL');
   const card = page.getByRole('article', { name: '美股內部人買進' });
   await expect(card).toContainText('SEC Form 4 · 2026-11-27');
-  await expect(card).toContainText('3 組申報內部人，合計 1,200');
-  await expect(card).toContainText('Alex Example（Director）：400');
+  await expect(card).toContainText('3 組申報內部人，合計 US$1,202');
+  await expect(card).toContainText('Alex Example（Director）：US$401');
   await expect(card).toContainText('近 30 天內部人集體買進');
   await page.goto('./?page=financials&symbol=2330.TW');
   await expect(page.getByRole('region', { name: '籌碼', exact: true })).toBeVisible();
@@ -55,4 +55,18 @@ test('filters US rows by current cluster status and does not show unfiltered row
   await alert.getByRole('button', { name: '重新載入' }).click();
   await expect(page.locator('.screener-row')).toHaveCount(1);
   await expect(page.locator('.screener-row')).toContainText('AAPL');
+});
+
+test('failed insider report can be retried without treating it as no purchases', async ({ page }) => {
+  await mockSite(page);
+  let ready = false;
+  await page.route('**/report/insider-buys-us.json', route => ready
+    ? route.fulfill({ json: report }) : route.fulfill({ status: 503 }));
+  await page.goto('./?page=financials&symbol=AAPL');
+  const card = page.getByRole('article', { name: '美股內部人買進' });
+  await expect(card).toContainText('暫時無法取得');
+  await expect(card).not.toContainText('未查到');
+  ready = true;
+  await card.getByRole('button', { name: '重試' }).click();
+  await expect(card).toContainText('合計 US$1,202');
 });

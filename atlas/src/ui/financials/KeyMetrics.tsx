@@ -11,6 +11,7 @@ import {
   keyChangeText,
   keyMetricsSummary,
   keySummary,
+  headlineQuarter,
   moneyScale,
   unitText,
   type FinancialsView,
@@ -23,7 +24,8 @@ import {
  * the newest-period headline and YoY unchanged. Pure formatting lives in financialsView.ts.
  */
 export function KeyMetrics({ history, view }: { history: FinancialHistory; view: FinancialsView }) {
-  const summary = useMemo(() => keySummary(view), [view]);
+  const quarter = useMemo(() => view.kind === 'quarterly' ? headlineQuarter(history, view) : null, [history, view]);
+  const summary = useMemo(() => keySummary(view, quarter?.strip.index), [view, quarter]);
   const period = summary.index === null ? null : (view.labels[summary.index] ?? null);
   const total = summary.index === null ? 0 : summary.index + 1;
   const resetKey = `${history.symbol}|${view.kind}|${total}`;
@@ -37,11 +39,11 @@ export function KeyMetrics({ history, view }: { history: FinancialHistory; view:
     spark: view.metrics[tile.id].values.slice(viewport.start, viewport.end).map((value, index) => ({ index: viewport.start + index, value })),
   }));
   return (
-    <FoldCard className="fin-key" title="關鍵指標" summary={keyMetricsSummary(view, history.currency)}>
+    <FoldCard className="fin-key" title="關鍵指標" summary={keyMetricsSummary(view, history.currency, summary)}>
       {period && (
         <div className="fin-key-head">
           <span className="fin-key-period">
-            {period.long} <small>最新期</small>
+            {period.long} <small>{quarter && quarter.strip.index !== quarter.latest.index ? '最近完整季度' : '最新期'}</small>
           </span>
         </div>
       )}

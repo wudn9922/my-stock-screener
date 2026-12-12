@@ -116,7 +116,7 @@ class GeneratedStorageTests(unittest.TestCase):
     def test_seed_orphan_all_outputs_no_records_and_byte_identical_pages(self):
         self.assertEqual(self.git("rev-list", "--count", self.seed), "1")
         seed_paths = self.store.entries(self.seed)
-        self.assertIn(gb.RELAY, seed_paths)
+        self.assertNotIn(gb.RELAY, seed_paths)
         for path in self.files:
             self.assertEqual(path in seed_paths, self.store.moved(path), path)
         with tempfile.TemporaryDirectory() as t:
@@ -124,6 +124,16 @@ class GeneratedStorageTests(unittest.TestCase):
             self.store.assemble(self.base, None, a)
             self.store.assemble(self.base, self.seed, b)
             self.assertEqual(gb.digest_tree(a), gb.digest_tree(b))
+
+    def test_legacy_relay_is_optional_but_cannot_be_replaced_or_reintroduced(self):
+        entries = self.store.entries(self.seed)
+        legacy = gb.git("hash-object", "-w", "--stdin", data=gb.RELAY_BODY).decode().strip()
+        self.store.validate({**entries, gb.RELAY: ("100644", legacy)})
+        with self.assertRaisesRegex(ValueError, "Changed legacy Pages relay"):
+            self.store.validate({**entries, gb.RELAY: entries["docs/atlas/index.html"]})
+        self.write("docs/report/data-status.json", b'{"status":"ok"}')
+        self.store.publish("status")
+        self.assertNotIn(gb.RELAY, self.store.entries(self.remote("generated")))
 
     def test_conservative_pe_reserves_before_reports_and_assembles_partial_results(self):
         budget = "docs/report/conservative-pe-budget.json"

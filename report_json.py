@@ -12,6 +12,7 @@ from screener_common import clean_json_value, get_tw_stock_name, safe_float, saf
 from screener_config import REPORT_DIR, REPORT_JSON_VERSION
 from sector_weekly import SECTOR_WEEKLY_MA_LIST
 from scripts import jsonio
+from scripts.report_run_status import skip_warnings
 from scripts.output_guard import finite, require, retain_count, unique_keys
 
 
@@ -1051,6 +1052,8 @@ def build_report_payload(
             payload["scanCoverage"][market] = {
                 "asOf": index_day, "requested": requested, "evaluable": dates.get(index_day, 0)
             }
+    if warnings := skip_warnings():
+        payload["warnings"] = warnings
     return payload
 
 

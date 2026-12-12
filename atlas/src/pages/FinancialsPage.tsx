@@ -326,7 +326,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           <ConservativePeCard history={displayHistory} />
           <KeyMetrics history={displayHistory} view={view} />
           <SummaryChips history={displayHistory} annual={annualView} current={view} />
-          <PeRiverCard history={displayHistory} annualOnly={history.market === 'US'} />
+          <PeRiverCard history={displayHistory} />
           {mode === 'table' ? null : folded.map(metricCard)}
         </div>
         <FinancialNote className="fin-notes" label="資料來源與備註">

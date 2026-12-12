@@ -124,6 +124,7 @@ class BlockRecoveryTests(_ArchiveCase):
             result, _ = bu.run(job.args, net=dummy_network, now=at, clock=lambda: 0, sleep=lambda _: None, log=logs.append)
         self.assertEqual(result, 0)
         self.assertTrue(any(line.startswith("::warning::US") and "1 檔" in line for line in logs))
+        self.assertTrue(any(line.startswith("::warning::US") and "AAPL" in line for line in logs))
         self.assertIn("AAPL：4 個交易日", summary.read_text())
         market = json.loads((self.root / "universe.json").read_text())["markets"]["US"]
         self.assertEqual(market["asOf"], "2026-11-25")

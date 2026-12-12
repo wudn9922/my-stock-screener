@@ -395,6 +395,44 @@ class SecAndWorld(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertTrue(state["cooldownUntil"] > 0)
 
+    def test_forbidden_retries_honour_cooldown_and_keep_identity(self):
+        import gzip
+        calls, waits = [], []
+
+        def opener(req, **kw):
+            calls.append(req)
+            if len(calls) <= 2:
+                raise urllib.error.HTTPError(req.full_url, 403, "forbidden", {"Retry-After": "330"}, None)
+            return io.BytesIO(gzip.compress(b'{"ok":true}'))
+
+        with patch.dict("os.environ", {"SEC_USER_AGENT": "Test tests@example.com"}):
+            client = SecHttp({}, opener=opener, sleeper=waits.append)
+        self.assertEqual(client.json("https://www.sec.gov/test"), {"ok": True})
+        self.assertEqual([n for n in waits if n >= 1], [330, 360])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual({r.get_header("Host") for r in calls}, {"www.sec.gov"})
+        self.assertEqual({r.get_header("User-agent") for r in calls}, {"Test tests@example.com"})
+        self.assertNotIn("cooldownUntil", client.state)
+        calls.clear()
+        with self.assertRaises(Cooldown):
+            client.get("https://www.sec.gov/test")
+        self.assertEqual(len(calls), 1)  # cap is per run, not per URL
+        self.assertGreater(client.state["cooldownUntil"], 0)
+
+    def test_sec_rate_block_403_stops_without_retry(self):
+        calls = []
+
+        def opener(req, **kw):
+            calls.append(req)
+            raise urllib.error.HTTPError(req.full_url, 403, "limited", {},
+                                         io.BytesIO(b"Request Rate Threshold Exceeded"))
+
+        with patch.dict("os.environ", {"SEC_USER_AGENT": "Test tests@example.com"}):
+            client = SecHttp({}, opener=opener, sleeper=lambda _: None)
+        with self.assertRaisesRegex(Cooldown, "600s"):
+            client.get("https://www.sec.gov/test")
+        self.assertEqual(len(calls), 1)
+
     def test_share_classes_share_one_global_accession(self):
         filing = dict(
             form="8-K", accessionNumber="0000320193-26-000001", filingDate="2026-10-21"

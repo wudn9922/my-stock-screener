@@ -1,7 +1,7 @@
 name: Taiwan warrant data
 on:
   schedule:
-    - cron: '24 12 * * *' # 20:24 Asia/Taipei, after the daily exchange releases
+    - cron: '24 12 * * 1-5' # 20:24 Asia/Taipei, after the daily exchange releases
   workflow_dispatch:
     inputs:
       delivery:

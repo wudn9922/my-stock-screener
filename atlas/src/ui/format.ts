@@ -14,7 +14,7 @@ export function formatPrice(value: number | null | undefined, precision?: number
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
   if (precision !== undefined) return priceFormat(precision).format(value);
   const abs = Math.abs(value);
-  return priceFormat(abs >= 1000 ? 2 : abs >= 1 ? 2 : 4).format(value);
+  return priceFormat(abs >= 1 ? 2 : 4).format(value);
 }
 
 export function formatPercent(value: number | null | undefined, digits = 2): string {
@@ -39,18 +39,20 @@ export function toneClass(value: number | null | undefined): 'up' | 'down' | 'fl
   return value > 0 ? 'up' : 'down';
 }
 
-/** `2026-10-08` / ISO timestamps → `2026/10/08 14:30` (local time); unknown text is kept. */
+const taipeiTime = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+  hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
+});
+/** Keep date-only values as calendar dates; display instants in Taiwan time. */
 export function formatDateTime(value: string | number | null | undefined, withTime = true): string {
   if (value === null || value === undefined || value === '') return '—';
   const date = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   const dateOnly = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const y = dateOnly ? date.getUTCFullYear() : date.getFullYear();
-  const m = dateOnly ? date.getUTCMonth() + 1 : date.getMonth() + 1;
-  const d = dateOnly ? date.getUTCDate() : date.getDate();
-  const day = `${y}/${pad(m)}/${pad(d)}`;
-  return withTime && !dateOnly ? `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}` : day;
+  if (dateOnly) return value.replaceAll('-', '/');
+  const parts = Object.fromEntries(taipeiTime.formatToParts(date).map(({ type, value }) => [type, value]));
+  const day = `${parts.year}/${parts.month}/${parts.day}`;
+  return withTime ? `${day} ${parts.hour}:${parts.minute}` : day;
 }
 
 /** Strips the exchange suffix for compact display: `2330.TW` → `2330`. */

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -261,14 +262,35 @@ def archive_official_days(root, market, now=None):
         return {}
 
 
+def _closure_markets(path):
+    try:
+        raw = Path(path).read_text()
+    except FileNotFoundError:
+        return None
+    value = json.loads(raw)
+    if (not isinstance(value, dict) or value.get('version') != 1 or value.get('threshold') != CLOSURE_SHARE
+            or not isinstance(value.get('markets'), dict)):
+        raise ValueError('Invalid market-closures policy header')
+    for market in ('tw', 'us'):
+        part = value['markets'].get(market, {})
+        for key in ('closedSessions', 'indexGapsWithTrading', 'missingSessions'):
+            rows = part.get(key, [])
+            if not isinstance(rows, list):
+                raise ValueError('Invalid market-closures policy rows')
+            for row in rows:
+                if date.fromisoformat(row['date']).isoformat() != row['date']:
+                    raise ValueError('Invalid market-closures date')
+    return value['markets']
+
+
 def read_policy(path):
     try:
-        value = json.loads(Path(path).read_text())
-        if value.get('version') != 1 or value.get('threshold') != CLOSURE_SHARE:
+        markets = _closure_markets(path)
+        if markets is None:
             return {}
         result = {}
         for market in ('tw', 'us'):
-            part = value['markets'].get(market, {})
+            part = markets.get(market, {})
             traded = {g['date'] for g in part.get('indexGapsWithTrading', [])}
             veto = {g['date'] for g in part.get('missingSessions', [])}
             rows = part.get('closedSessions', [])
@@ -276,16 +298,18 @@ def read_policy(path):
             result[market] = {r['date']: r for r in rows if r['date'] not in traded and (r['date'] not in veto or market == 'tw' and valid_closure_proof(r))
                               and (r['date'] not in days or _emergency_proof(r) or market == 'tw' and valid_closure_proof(r))}
         return result
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError, RuntimeError):
-        return {}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError, RuntimeError) as exc:
+        raise ValueError(f"Unable to read closure policy {Path(path).name}: {type(exc).__name__}") from exc
 
 
 def read_trading_policy(path):
     try:
-        value = json.loads(Path(path).read_text())
-        return {m:{r['date']:r for r in value.get('markets',{}).get(m,{}).get('indexGapsWithTrading',[])} for m in ('tw','us')}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return {}
+        markets = _closure_markets(path)
+        if markets is None:
+            return {}
+        return {m:{r['date']:r for r in markets.get(m,{}).get('indexGapsWithTrading',[])} for m in ('tw','us')}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise ValueError(f"Unable to read trading policy {Path(path).name}: {type(exc).__name__}") from exc
 
 
 def snapshot_statistics(bars, listed):

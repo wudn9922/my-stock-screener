@@ -214,6 +214,10 @@ test('the strip identifies the prior full fiscal quarter when the latest contain
   const strip = page.getByRole('region', { name: '當季財報' });
   await expect(strip).toContainText('FY2025 Q3 僅有 EPS 2.70，改列最近完整季度 FY2025 Q2');
   await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
+  const key = page.locator('.fin-key');
+  await expect(key.locator('.fin-fold-summary')).toContainText('FY2025 Q2：EPS 1.76');
+  await key.locator('summary').first().click();
+  await expect(key.locator('.fin-key-period')).toContainText('FY2025 Q2 最近完整季度');
   await expect(strip).toContainText('本季主要欄位可用 4/4');
   await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
   await strip.getByText('當季資料來源', { exact: true }).click();

@@ -182,8 +182,7 @@ function latestMetricIndex(view: FinancialsView, ids: readonly MetricId[]): numb
   return index;
 }
 
-export function keySummary(view: FinancialsView): KeySummary {
-  const index = latestMetricIndex(view, KEY_METRIC_IDS);
+export function keySummary(view: FinancialsView, index = latestMetricIndex(view, KEY_METRIC_IDS)): KeySummary {
   const tiles = KEY_METRIC_IDS.map((id): KeyTile => {
     const data = view.metrics[id];
     if (index === null)
@@ -277,9 +276,28 @@ export function quarterStrip(view: FinancialsView, currency: string, index = lat
   return { index, period: index === null ? null : (view.labels[index]?.long ?? null), cells };
 }
 
+/** Share the same EPS-only fallback between the strip and quarterly key metrics. */
+export function headlineQuarter(history: FinancialHistory, quarterly: FinancialsView) {
+  const latest = quarterStrip(quarterly, history.currency);
+  const bank = history.quality.issues.includes('financial-sector-format');
+  // Apply the same structural exclusion when looking for a complete prior quarter.
+  const noGrossProfit = history.quarterly.values.grossProfit.every(value => value === null);
+  const grossMarginUnavailable = quarterly.metrics.grossMargin.latestIndex === null && (bank || noGrossProfit);
+  let strip = latest;
+  if (history.market === 'US' && latest.index !== null && quarterly.metrics.eps.values[latest.index] != null
+      && latest.cells.every(cell => cell.id === 'eps' || cell.value === '—')) {
+    for (let i = latest.index - 1; i >= 0; i--) {
+      if (STRIP_METRIC_IDS.every(id => (id === 'grossMargin' && grossMarginUnavailable) || quarterly.metrics[id].values[i] != null)) {
+        strip = quarterStrip(quarterly, history.currency, i);
+        break;
+      }
+    }
+  }
+  return { latest, strip, bank, grossMarginUnavailable };
+}
+
 /** Folded-card line for the key metrics: 「FY2025 Q4：營收 1,205億美元、淨利 …、EPS 2.53美元」. */
-export function keyMetricsSummary(view: FinancialsView, currency: string): string {
-  const summary = keySummary(view);
+export function keyMetricsSummary(view: FinancialsView, currency: string, summary = keySummary(view)): string {
   if (summary.index === null) return '沒有可用的期別';
   const text = (id: MetricId) => {
     const tile = summary.tiles.find((item) => item.id === id);
