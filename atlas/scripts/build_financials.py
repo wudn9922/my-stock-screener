@@ -2092,6 +2092,8 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
             item["lastListed"] = last_listed
             if isinstance(previous.get(SEC_CHECKED_KEY), str):
                 item[SEC_CHECKED_KEY] = previous[SEC_CHECKED_KEY]
+            if isinstance(previous.get("secGapCheckedAt"), str):
+                item["secGapCheckedAt"] = previous["secGapCheckedAt"]
             final[key] = item
         elif previous:
             final[key] = dict(previous, lastListed=last_listed)

@@ -71,6 +71,13 @@ jobs:
         working-directory: atlas
         run: python -u scripts/build_financials.py
 
+      - name: Check confirmed US EPS gaps after the normal refresh
+        if: github.event_name == 'workflow_run'
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/refresh_sec_eps_gaps.py
+
       - name: Fill one reviewed missing fourth-quarter EPS from SEC
         id: q4_fill
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.q4_fill != ''

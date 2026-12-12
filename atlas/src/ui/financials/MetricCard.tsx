@@ -85,6 +85,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
   const second = data.cagr ? cagrText(data.cagr) : averageText(data.average, data.unit, history.currency);
   const empty = data.values.every((value) => value === null);
   const quarterly = view.kind === 'quarterly';
+  const missingEps = metric === 'eps' && history.market === 'US' ? data.values.filter((v) => v === null).length : 0;
   // More than ten annual bars: two-digit years so neighbouring labels do not collide on a phone.
   const shortYears = !quarterly && data.values.length > CHART_PERIODS.annual;
   const axis = view.labels.map((label, index) => {
@@ -145,6 +146,11 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
             ) : (
               '年增率：此區間沒有可計算的點（去年同期缺值或 ≤ 0）'
             )}
+          </p>
+        )}
+        {!empty && missingEps > 0 && (
+          <p className="fin-sub">
+            已收錄的 {data.values.length} {quarterly ? '季' : '年'}中，{missingEps} {quarterly ? '季' : '年'}缺少可比 EPS，留白不代表 0。
           </p>
         )}
         {empty ? (
