@@ -1,3 +1,4 @@
+import { usGridStart, usGridMinutes } from './usIntradayGrid';
 import { YAHOO_SOURCE } from './YahooSource';
 import { foreignIndexDailyDate, foreignIndexPrintDate, observeIndex, indexZone } from './foreignIndex';
 import { z } from 'zod';
@@ -320,12 +321,16 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   if (!bars.length) throw new Error(firstInvalidTime === undefined ? 'No valid bars' : `Invalid Yahoo OHLCV values at ${firstInvalidTime}`);
   const meta = result.meta;
   let intradayQuoteObservation: BarResult['intradayQuoteObservation'];
-  if (timeframe === '5m' && market.market === 'US' && canonicalSymbol && US_SYMBOL_REGEX.test(canonicalSymbol)
+  const intervalMinutes = usGridMinutes(timeframe);
+  if (intervalMinutes && market.market === 'US' && canonicalSymbol && US_SYMBOL_REGEX.test(canonicalSymbol)
     && meta?.exchangeTimezoneName === market.timezone && bars.length > 1) {
     const tail = bars.at(-1)!;
     // Yahoo sometimes appends the exact quote as a no-trade row between interval starts.
     // Never infer this from a missing volume, an off-grid stamp alone, or a rounded price match.
-    if (tail.time % 300 !== 0 && explicitlyZeroVolume.has(tail.time)
+    const grid = usGridStart(tail.time, timeframe);
+    const native = meta.dataGranularity;
+    const matchingInterval = native === intervalMinutes + 'm' || (timeframe === '1H' && native === '1h');
+    if ((matchingInterval || (!native && timeframe === '5m')) && grid !== tail.time && explicitlyZeroVolume.has(tail.time)
       && tail.time === meta.regularMarketTime && meta.regularMarketPrice !== undefined
       // Yahoo's raw OHLC may carry the exact float32 expansion of the metadata price.
       && (tail.close === meta.regularMarketPrice || tail.close === Math.fround(meta.regularMarketPrice))
@@ -334,8 +339,12 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       const day = sessionDate(tail.time, market);
       const open = marketDateTime(day, market.sessionOpenMinutes, market);
       const close = marketDateTime(day, market.sessionCloseMinutes, market);
-      if (tail.time >= open && tail.time < close && day === sessionDate(asOf, market)
-        && bars.at(-2)!.time === tail.time - (tail.time % 300)) {
+      const regular = meta.currentTradingPeriod?.regular;
+      // Without a matching source session the longer intervals stay unconfirmed.
+      // For older 5m payloads keep the established no-schedule fallback.
+      const inSourceSession = regular ? regular.start === open && regular.end > open && regular.end <= close && tail.time < regular.end : timeframe === '5m';
+      if (inSourceSession && tail.time >= open && tail.time < close && day === sessionDate(asOf, market)
+        && bars.at(-2)!.time === grid) {
         intradayQuoteObservation = { time: tail.time, price: meta.regularMarketPrice };
         bars.pop();
         missingVolumeAt.delete(tail.time);

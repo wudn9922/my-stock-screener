@@ -1,3 +1,4 @@
+import { usGridMinutes, usGridStart } from '../market-data/usIntradayGrid';
 import { isTaiwanNativeInterval } from '../market-data/taiwanIntradayClock';
 import { indexCandleDay } from '../market-data/indexCandleDay';
 import { foreignIndexDailyDate, indexUnit, indexZone } from '../market-data/foreignIndex';
@@ -463,12 +464,13 @@ export class ChartEngine {
     const unit = indexUnit(this.symbol, result.quote?.indexObservation ?? result.indexObservation);
     const sessionText = indexZone(this.symbol) ? '指數行情' : asset ? asset.calendar === 'continuous-utc' ? '全天交易 UTC 日線' : '來源日 K（日曆標籤）' : result.session === 'regular' ? '一般交易時段' : '含盤前盤後';
     const status = asset ? stateText : chartQuoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state, indexObservation: result.indexObservation }, result.asOf ? result.asOf * 1000 : undefined);
+    const minutes = usGridMinutes(this.timeframe);
     const uncertainUsTail = !asset && state !== 'simulated' && market.market === 'US'
-      && this.timeframe === '5m' && lastTime % 300 !== 0;
-    const lastLabel = uncertainUsTail ? '最後一筆（非 5 分鐘格點，未確認為 K 棒）' : '最後 K 棒';
+      && minutes !== undefined && usGridStart(lastTime, this.timeframe) !== lastTime;
+    const lastLabel = uncertainUsTail ? `最後一筆（非 ${minutes} 分鐘格點，未確認為 K 棒）` : '最後 K 棒';
     this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${result.source} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText} · ${stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
     const observation = result.intradayQuoteObservation;
-    if (observation && observation.time - (observation.time % 300) === lastTime) {
+    if (observation && usGridStart(observation.time, this.timeframe) === lastTime) {
       const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
       this.sourceLabel.textContent += ` · 盤中報價觀測 ${time(observation.time)} ${price(observation.price)}（不列入 K 棒）`;
     }

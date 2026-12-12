@@ -135,3 +135,26 @@ it('broadcasts a forced snapshot refresh only to views of the same symbol', () =
   requestExtendedRefresh('ANT');
   expect(ant).toHaveBeenCalledTimes(1);
 });
+
+it('expires an 08:29 New York premarket headline at the open even with no new regular quote', async () => {
+  const { extendedHeadlineUntil } = await import('../src/market-data/extendedHeadline');
+  const pre = { mode:'pre' as const,price:100,asOf:unix('2026-12-04T13:29:00Z') };
+  for (const store of [calendar,new MarketCalendarStore()]) {
+    expect(extendedHeadlineUntil(pre,unix('2026-12-04T14:29:59Z'),store)).toBe(unix('2026-12-04T14:30:00Z'));
+    expect(extendedHeadlineUntil(pre,unix('2026-12-04T14:30:00Z'),store)).toBeNull();
+    expect(extendedHeadlineUntil(pre,unix('2026-12-04T18:10:00Z'),store)).toBeNull();
+    expect(extendedHeadlineUntil(pre,unix('2026-12-07T13:30:00Z'),store)).toBeNull();
+  }
+});
+
+it('retains genuine post-market trades across a confirmed holiday, not invented premarket prints', async () => {
+  const { extendedHeadlineUntil } = await import('../src/market-data/extendedHeadline');
+  const post = {mode:'post' as const,price:105,asOf:unix('2026-11-25T21:05:00Z')};
+  const holidayPre = {mode:'pre' as const,price:120,asOf:unix('2026-11-26T13:30:00Z')};
+  expect(extendedHeadlineUntil(holidayPre,holidayPre.asOf,calendar)).toBeNull();
+  expect(extendedHeadlineUntil(post,holidayPre.asOf,calendar)).toBe(unix('2026-11-27T14:30:00Z'));
+  expect(extendedHeadlineUntil(post,holidayPre.asOf,new MarketCalendarStore())).toBeNull();
+  const early = {...post,asOf:unix('2026-11-27T18:01:00Z')};
+  expect(extendedHeadlineUntil(early,early.asOf,calendar)).toBeGreaterThan(early.asOf);
+  expect(extendedHeadlineUntil({...early,asOf:unix('2026-11-27T23:01:00Z')},unix('2026-11-27T23:02:00Z'),calendar)).toBeNull();
+});

@@ -245,3 +245,31 @@ test('the shared after-hours header trade paints only its numeric price on the r
     (window as Window & { paintedRightPrices?: () => string[] }).paintedRightPrices?.())).toContain('100.53');
   expect(reads).toBe(1);
 });
+
+test('a retained 08:29 premarket trade moves to details at the 09:30 open without a new regular print', async ({page}) => {
+  await mockSite(page);
+  await page.clock.install({time:new Date('2026-12-11T14:29:30Z')});
+  await page.route('**/report/market-calendar.json', route => route.fulfill({json:calendar}));
+  const raw = yahooChart('NVDA','1d');
+  const result = raw.chart.result[0]!;
+  result.timestamp = ['2026-12-09','2026-12-10'].map(day => Date.parse(day+'T14:30Z') / 1000);
+  result.indicators.quote = [{open:[100,100],high:[101,101],low:[99,99],close:[100,100],volume:[100,100]}];
+  Object.assign(result.meta,{regularMarketTime:Date.parse('2026-12-10T21:00Z')/1000,regularMarketPrice:100});
+  await page.route('https://edge.test/functions/v1/market-chart**', route => route.fulfill({
+    json:new URL(route.request().url()).searchParams.has('quotes') ? {results:{NVDA:raw},errors:{}} : raw,
+  }));
+  await page.route('**/report/extended-quotes/NVDA.json', route => route.fulfill({json:{...snapshot,symbol:'NVDA',
+    checkedAt:'2026-12-11T13:30:00Z',pre:{status:'ok',price:103.25,asOf:'2026-12-11T13:29:00Z'},post:{status:'unavailable'}}}));
+  await page.goto('./?page=chart&symbol=NVDA');
+  const header = page.getByTestId('extended-quotes-toggle');
+  await expect(header).toContainText('盤前 103.25');
+  const regular = page.getByTestId('header-quote').locator('b');
+  await expect(regular).toHaveText('100.00');
+  await page.clock.fastForward(31_000);
+  await expect(header).toHaveText('查看歷史延長時段報價');
+  await page.clock.fastForward(220*60_000);
+  await expect(header).not.toContainText('103.25');
+  await header.click();
+  await expect(page.getByRole('region',{name:'盤前盤後報價'})).toContainText('103.25 USD');
+  await expect(regular).toHaveText('100.00');
+});

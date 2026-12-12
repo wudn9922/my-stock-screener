@@ -323,3 +323,21 @@ it('an older in-flight download cannot overwrite manually refreshed bars', async
   await older;
   expect((await cache.getBars('AAPL', '5m')).bars[0].close).toBe(30);
 });
+
+it('round-trips a NY hourly quote in its opening half-hour bucket, without using the unversioned 1H cache', async () => {
+  const dbName=uniqueDbName(), grid=Date.parse('2026-12-11T17:30Z')/1000, time=grid+41*60+56;
+  let calls=0;
+  const provider={...testProvider('us-hourly',async()=>{
+    calls++;
+    const r=sampleResult();
+    return {...r,bars:r.bars.map(b=>({...b,time:grid})),asOf:time,latestBarAt:grid,intradayQuoteObservation:{time,price:341.52}};
+  }),supportedTimeframes:['1H'] as const};
+  const first=new CachedMarketDataProvider(provider,{dbName});
+  expect((await first.getBars('AAPL','1H')).latestBarAt).toBe(grid);
+  const second=new CachedMarketDataProvider(provider,{dbName});
+  expect((await second.getBars('AAPL','1H')).intradayQuoteObservation).toEqual({time,price:341.52});
+  expect(calls).toBe(1);
+  const db=await openDB(dbName,MARKET_CACHE_VERSION);
+  expect(await db.getAllKeys('entries')).toContain(JSON.stringify(['us-hourly','AAPL','bars','1H',null,null,'us-native-quote-grid-v1']));
+  db.close();
+});

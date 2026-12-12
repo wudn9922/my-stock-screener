@@ -1,3 +1,4 @@
+import { usGridStart } from './usIntradayGrid';
 import { carryYahooVolumeBound } from './YahooVolumeCarry';
 import { supportsTwRealtime } from './twRealtime';
 import { isTaiwanNativeInterval } from './taiwanIntradayClock';
@@ -99,6 +100,8 @@ function makeIdentity(
   const symbol = normalizeSymbol(symbolInput);
   // Do not revive pre-fix Taiwan interval rows (including stale/offline fallbacks).
   const version = kind === 'bars' && isTaiwanNativeInterval(getMarketProfile(symbol), timeframe) ? ['session-grid-v1'] : [];
+  if (kind === 'bars' && ['15m', '30m', '1H'].includes(timeframe) && US_SYMBOL_REGEX.test(symbol) && getMarketProfile(symbol).market === 'US')
+    version.push('us-native-quote-grid-v1');
   // Unchecked US 5m entries cannot be used for RVOL, even via the offline fallback.
   if (kind === 'bars' && timeframe === '5m' && US_SYMBOL_REGEX.test(symbol) && getMarketProfile(symbol).market === 'US')
     version.push('us-volume-bound-v1');
@@ -213,9 +216,9 @@ function validateValue(
     if (value.intradayQuoteObservation !== undefined) {
       const observation = value.intradayQuoteObservation;
       const last = value.bars.at(-1);
-      if (!isObject(observation) || timeframe !== '5m' || getMarketProfile(expectedSymbol).market !== 'US'
+      if (!isObject(observation) || getMarketProfile(expectedSymbol).market !== 'US'
         || typeof observation.time !== 'number' || !Number.isSafeInteger(observation.time) || observation.time <= 0
-        || observation.time % 300 === 0 || !last || last.time !== observation.time - (observation.time % 300)
+        || usGridStart(observation.time, timeframe) === observation.time || !last || last.time !== usGridStart(observation.time, timeframe)
         || typeof observation.price !== 'number' || !Number.isFinite(observation.price) || observation.price <= 0
         || typeof value.asOf !== 'number' || observation.time > value.asOf) {
         throw new MarketCacheCorruptionError('Cached intraday quote observation is invalid');
