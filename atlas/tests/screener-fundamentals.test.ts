@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { ScreenerDisplayMetrics } from '../src/pages/ScreenerDisplayGroup';
 import {
   EMPTY_FILTERS,
   FILTER_PARAM_MAX,
@@ -64,6 +67,27 @@ const us = { market: 'US' as const, growth: merged };
 const symbols = (rows: readonly GroupItem[]) => rows.map((row) => row.symbol);
 const row = (symbol: string) => [...TW, ...US].find((item) => item.symbol === symbol)!;
 const plain = (symbol: string): GroupItem => groupItemSchema.parse({ symbol, close: 10, changePct: 1, maList: [20], maValues: {} });
+
+describe('visible fundamental columns', () => {
+  const display = (item: GroupItem, growth: GrowthFile | null | undefined, growthSourceFailed = false) =>
+    renderToStaticMarkup(createElement(ScreenerDisplayMetrics, { mode: 'fundamental', item, growth, growthSourceFailed }));
+
+  it('distinguishes a pending snapshot, missing comparisons and source errors', () => {
+    const stock = plain('UNKNOWN');
+    expect(display(stock, undefined)).toContain('<b>載入中</b>');
+    expect(display(stock, merged)).toContain('<b>—</b>');
+    expect(display(stock, null)).toContain('<b>讀取失敗</b>');
+    expect(display(stock, merged, true)).toContain('<b>讀取失敗</b>');
+  });
+
+  it('keeps a usable turnaround and zero revenue growth if a supplementary source fails', () => {
+    const report = { ...merged, items: new Map(merged.items) };
+    report.items.set('RIVN', { ...merged.items.get('RIVN')!, epsYoY: [null], epsTurnQ: [true], revYoY: [0] });
+    const html = display(plain('RIVN'), report, true);
+    expect(html).toContain('<b>轉盈</b>');
+    expect(html).toContain('<b>0.0%</b>');
+  });
+});
 
 describe('f encoding of the fundamental conditions', () => {
   it('round-trips annual gates, acceleration, the turnaround switch and the 1-month RS', () => {
