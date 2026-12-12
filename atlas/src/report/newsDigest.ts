@@ -18,14 +18,18 @@ export type NewsEntry = z.infer<typeof newsEntrySchema>;
 const envelope = z.object({ version: z.literal(1), latest: z.unknown(), history: z.array(z.unknown()) });
 export function parseNewsDigest(body: unknown): NewsEntry[] {
   const parsed = envelope.safeParse(body);
-  if (!parsed.success) return [];
+  if (!parsed.success || !Object.hasOwn(parsed.data, 'latest')) throw new Error('invalid news digest');
   const seen = new Set<string>();
-  return [parsed.data.latest, ...parsed.data.history].flatMap(value => {
+  const entries = [parsed.data.latest, ...parsed.data.history].flatMap(value => {
     const entry = newsEntrySchema.safeParse(value);
     if (!entry.success || seen.has(entry.data.generatedAt)) return [];
     seen.add(entry.data.generatedAt);
     return [entry.data];
   }).sort((a, b) => Date.parse(b.generatedAt) - Date.parse(a.generatedAt));
+  if (!entries.length && (parsed.data.latest !== null || parsed.data.history.length !== 0)) {
+    throw new Error('no decodable news digest entries');
+  }
+  return entries;
 }
 export function newsImageUrl(file: string): string {
   return new URL('../news/' + encodeURIComponent(file), reportUrl()).href;
@@ -33,9 +37,31 @@ export function newsImageUrl(file: string): string {
 export function staleSnapshot(image: NewsImage, now = Date.now()): boolean {
   return image.snapshot !== null && now - Date.parse(image.snapshot) > 36 * 3600000;
 }
-export async function fetchNewsDigest(signal?: AbortSignal): Promise<NewsEntry[]> {
-  const response = await fetch(new URL('news-digest.json', reportUrl()), { signal, cache: 'no-cache' });
-  if (response.status === 404) return [];
+// The screenshot publisher and digest publisher are independent. This fallback reads
+// only previously published images, never LINE text, user settings or arbitrary URLs.
+const publicIndex = z.object({ version: z.literal(1), sources: z.record(z.string(), z.unknown()) });
+const publicSources = { WSJ: 'wsj', "Barron's": 'barrons' };
+export function publicNewsImages(body: unknown): NewsImage[] {
+  const { sources } = publicIndex.parse(body);
+  return Object.entries(publicSources).flatMap(([source, prefix]) => {
+    const row = z.object({ file: z.string(), sentAt: timestamp, snapshot: timestamp.nullish() }).safeParse(sources[source]);
+    if (!row.success) return [];
+    const match = /^docs\/news\/([a-z]+)-(\d{8})-([a-f0-9]{12})\.jpg$/.exec(row.data.file);
+    if (!match || match[1] !== prefix) return [];
+    return [{ source, file: row.data.file.slice('docs/news/'.length), sentAt: row.data.sentAt, snapshot: row.data.snapshot ?? null }];
+  }).sort((a,b) => Date.parse(b.sentAt) - Date.parse(a.sentAt));
+}
+
+export type NewsDigestResult = { status: 'ready'; entries: NewsEntry[] } | { status: 'unpublished'; images: NewsImage[] };
+export async function fetchNewsDigest(signal?: AbortSignal): Promise<NewsDigestResult> {
+  const init = { signal, cache: 'no-cache' as const };
+  const response = await fetch(new URL('news-digest.json', reportUrl()), init);
+  if (response.status === 404) {
+    const index = await fetch(new URL('../news/state.json', reportUrl()), init);
+    if (index.status === 404) return { status: 'unpublished', images: [] };
+    if (!index.ok) throw new Error('news index unavailable');
+    return { status: 'unpublished', images: publicNewsImages(await index.json()) };
+  }
   if (!response.ok) throw new Error('news digest unavailable');
-  return parseNewsDigest(await response.json());
+  return { status: 'ready', entries: parseNewsDigest(await response.json()) };
 }
