@@ -8,6 +8,8 @@ import {
   SPAN_OPTIONS,
   buildView,
   changeCellText,
+  cagrText,
+  yoyText,
   keyChangeText,
   keySummary,
   spanOptions,
@@ -90,6 +92,33 @@ describe('YoY alignment and sign rules', () => {
     expect(net[3]!.value).toBeCloseTo(((-3 - 8) / 8) * 100, 6);
     expect(net[3]!.label).toBe('轉虧');
     expect(keyChangeText(net[3]!).text).toBe('轉虧 -137.5%');
+  });
+
+  it('keeps zero and negative amounts neutral outside profit lines without inventing growth', () => {
+    const data = history(annualRows(3, {
+      buybacks: (i) => [0, 0, 785][i]!,
+      taxProvision: (i) => [-1, 85, -2][i]!,
+      revenue: (i) => [0, 100, 150][i]!,
+      capex: () => 0,
+      operatingCashFlow: (i) => [-5, -2, 0][i]!,
+      epsDiluted: (i) => [-1, 0, -1][i]!,
+    }));
+    const buybacks = statementRows(data, 'annual', 'cashflow').find(row => row.id === 'buybacks')!;
+    expect(changeCellText(buybacks.changes[1]!)).toEqual({ text: '兩期皆零', tone: 'flat' });
+    expect(changeCellText(buybacks.changes[2]!)).toEqual({ text: '轉正', tone: 'flat' });
+    const tax = statementRows(data, 'annual', 'income').find(row => row.id === 'taxProvision')!;
+    expect(changeCellText(tax.changes[1]!)).toEqual({ text: '轉正', tone: 'flat' });
+    expect(tax.changes[2]!.value).toBeCloseTo(-102.352941);
+    expect(changeCellText(tax.changes[2]!).text).toBe('-102.4%');
+    const { revenue, operatingCashFlow, eps, capex } = buildView(data, 'annual').metrics;
+    expect(keyChangeText(revenue.changes[1]!)).toEqual({ text: '轉正', tone: 'flat' });
+    expect(revenue.changes[1]!.value).toBeNull();
+    expect(yoyText(operatingCashFlow.changes[1]!, 'money').text).toBe('兩期皆負');
+    expect(yoyText(operatingCashFlow.yoy, 'money').text).toBe('回到零');
+    expect(yoyText(capex.yoy, 'money').text).toBe('兩期皆零');
+    expect(cagrText(capex.cagr).text).toBe('期初或期末非正值，無法計算 CAGR');
+    expect(keyChangeText(eps.changes[1]!)).toEqual({ text: '損益兩平', tone: 'flat' });
+    expect(keyChangeText(eps.changes[2]!)).toEqual({ text: '轉虧', tone: 'down' });
   });
 
   it('a missing value on either side leaves the point out of the overlay line', () => {

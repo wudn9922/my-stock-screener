@@ -6,7 +6,10 @@ import './chartDateJump.css';
 
 function outcome(result: DateJumpResult | null, requested: string): string {
   switch (result?.status) {
-    case 'ok': return result.date === requested ? `已定位至 ${result.date}` : `${requested} 沒有已載入的 K 線，已定位至前一個可用日期 ${result.date}`;
+    case 'ok': {
+      if (result.period) return `已定位至 ${requested} 所在的${result.period === '1W' ? '週' : '月'} K（${result.date} 起）`;
+      return result.date === requested ? `已定位至 ${result.date}` : `${requested} 沒有已載入的 K 線，已定位至前一個可用日期 ${result.date}`;
+    }
     case 'outside': return `日期超出已載入的 K 線範圍（${result.first} 至 ${result.last}）。`;
     case 'invalid': return '請輸入有效日期。';
     case 'busy': return '請先結束圖表上的操作再試一次。';

@@ -145,7 +145,8 @@ export function PushPanel() {
         const result = await sendTestPush();
         if (!result.sent && result.failed) return '通知服務未接受這次推播，請稍後再試。';
         return result.sent ? `已傳送到 ${result.sent} 台裝置，請查看通知並點一下確認會開啟圖表。` : '沒有可接收的裝置，請先開啟通知。';
-      }); }}>傳送測試通知</button>
+      }); }}>傳送 Web Push 測試通知</button>
+    <p className="push-state">僅測試 Web Push，不會產生站內通知。</p>
     {status && <section className="push-devices" aria-label="已開啟通知的裝置">
       <h4>已開啟通知的裝置（{status.devices.length}／{status.limit}）</h4>
       {status.devices.length ? <ul>

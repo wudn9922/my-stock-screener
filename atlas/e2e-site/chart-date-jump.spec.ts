@@ -1,5 +1,6 @@
 import { test, expect } from '../e2e-support/test';
 import { mockDeviceAccount } from './account-fixture';
+import { archives, clock } from './archive-fixture';
 import { dailyBars, mockSite } from './mocks';
 
 test('date dialog stays centered and one tap reveals the historical chart', async ({ page }, info) => {
@@ -62,4 +63,25 @@ test('date dialog stays centered and one tap reveals the historical chart', asyn
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
+});
+
+test('date jump resolves the last weekly and monthly buckets only through their loaded daily data', async ({ page }) => {
+  await page.clock.setFixedTime(clock);
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  await archives(page, ['AAPL']);
+  for (const [tf, start] of [['1W', '2026-10-05'], ['1M', '2026-10-01']]) {
+    await page.goto(`./?page=chart&symbol=AAPL&tf=${tf}`);
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    await page.getByRole('button', { name: '跳到日期', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '跳到日期' });
+    const date = dialog.getByLabel('圖表日期');
+    await date.fill('2026-10-09');
+    await dialog.getByRole('button', { name: '前往日期' }).click();
+    await expect(dialog.getByRole('status')).toContainText('至 2026-10-08');
+    await date.fill('2026-10-08');
+    await dialog.getByRole('button', { name: '前往日期' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.notice')).toContainText(`已定位至 2026-10-08 所在的${tf === '1W' ? '週' : '月'} K（${start} 起）`);
+  }
 });

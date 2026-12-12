@@ -30,8 +30,8 @@ export function SummaryChips({ history, annual, current }: { history: FinancialH
       sub:
         result?.value !== null && result?.years
           ? `年度 · ${formatNumber(result.years, 1)} 年`
-          : result?.reason === '期間有虧損，無法計算'
-            ? '期間有虧損'
+          : result?.reason?.endsWith('，無法計算')
+            ? result.reason.replace('，無法計算', '')
             : '年度資料不足',
       tone: toneOf(result?.value ?? null),
     });

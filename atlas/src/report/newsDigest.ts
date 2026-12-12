@@ -52,16 +52,25 @@ export function publicNewsImages(body: unknown): NewsImage[] {
   }).sort((a,b) => Date.parse(b.sentAt) - Date.parse(a.sentAt));
 }
 
-export type NewsDigestResult = { status: 'ready'; entries: NewsEntry[] } | { status: 'unpublished'; images: NewsImage[] };
+export type NewsDigestResult = { status: 'ready'; entries: NewsEntry[] }
+  | { status: 'unpublished' | 'summary-error'; images: NewsImage[] };
 export async function fetchNewsDigest(signal?: AbortSignal): Promise<NewsDigestResult> {
   const init = { signal, cache: 'no-cache' as const };
-  const response = await fetch(new URL('news-digest.json', reportUrl()), init);
-  if (response.status === 404) {
-    const index = await fetch(new URL('../news/state.json', reportUrl()), init);
-    if (index.status === 404) return { status: 'unpublished', images: [] };
-    if (!index.ok) throw new Error('news index unavailable');
-    return { status: 'unpublished', images: publicNewsImages(await index.json()) };
+  let response: Response | undefined;
+  try {
+    response = await fetch(new URL('news-digest.json', reportUrl()), init);
+  } catch (error) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
+    // Network outage: the independently published public index may still be available.
   }
-  if (!response.ok) throw new Error('news digest unavailable');
-  return { status: 'ready', entries: parseNewsDigest(await response.json()) };
+  if (response?.ok) return { status: 'ready', entries: parseNewsDigest(await response.json()) };
+  const unpublished = response?.status === 404;
+  if (response && !unpublished && response.status < 500) throw new Error('news digest unavailable');
+  signal?.throwIfAborted();
+  const index = await fetch(new URL('../news/state.json', reportUrl()), init);
+  if (unpublished && index.status === 404) return { status: 'unpublished', images: [] };
+  if (!index.ok) throw new Error('news index unavailable');
+  const images = publicNewsImages(await index.json());
+  if (!unpublished && !images.length) throw new Error('news digest unavailable');
+  return { status: unpublished ? 'unpublished' : 'summary-error', images };
 }

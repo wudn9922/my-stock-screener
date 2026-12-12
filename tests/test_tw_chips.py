@@ -268,6 +268,42 @@ class ParseTdccTests(unittest.TestCase):
         result = chips.parse_tdcc_holders(mixed)
         self.assertEqual(result.date, "2025-10-10")
         self.assertTrue(any("多個資料日期" in note for note in result.notes))
+        self.assertEqual(result.rows, {"2330": 100, "2317": 100})
+
+    def test_latest_week_only_regardless_of_row_count_and_order(self):
+        header = "資料日期,證券代號,持股分級,人數\n"
+        rows = ["20261211,2330,17,10000", "20261204,2330,17,9100",
+                "20261204,2317,17,888", "xxxx,2330,17,100"]
+        for order in (rows, list(reversed(rows))):
+            with self.subTest(order=order):
+                result = chips.parse_tdcc_holders(header + "\n".join(order))
+                self.assertEqual(result.status, "ok")
+                self.assertEqual(result.date, "2026-12-11")
+                self.assertEqual(result.rows, {"2330": 10000})
+
+    def test_total_needs_one_valid_row_or_complete_unique_grades_in_one_week(self):
+        header = "資料日期,證券代號,持股分級,人數\n"
+        full = [f"20261211,2330,{level},{level}" for level in range(1, 16)]
+        for rows in (
+            ["20261211,2330,1,123", "20261211,2317,1,456"],
+            ["20261211,2330,1,0"],
+            full[:-1] + ["20261204,2330,15,15"],
+            full[:-1] + ["20261211,2317,15,15"],
+            full + [full[0]],
+            full[:-1] + ["20261211,2330,15,0.1"],
+            full[:-1] + ["20261211,2330,15.5,100"],
+            full + ["20261211,2330,17,--"],
+            ["20261211,2330,17,1", "20261211,2330,17,2"],
+        ):
+            with self.subTest(rows=rows):
+                result = chips.parse_tdcc_holders(header + "\n".join(rows))
+                self.assertEqual(result.status, "error")
+                self.assertFalse(result.rows)
+        result = chips.parse_tdcc_holders(header + "\n".join(full + [
+            "20261204,2330,17,9100", "20261211,2330,16,999", "20261211,2317,1,0",
+        ]))
+        self.assertEqual(result.date, "2026-12-11")
+        self.assertEqual(result.rows, {"2330": 120})
 
 
 class HistoryTests(unittest.TestCase):
@@ -552,6 +588,27 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("0050.TW", payload["stocks"])
             self.assertIn("| 證交所 | ok | 2025-10-14 |", summary)
             self.assertNotIn("::warning::", out)
+
+    def test_partial_tdcc_report_cannot_overwrite_verified_week_even_at_full_coverage(self):
+        def mutate(kind, data):
+            if kind == "tdcc":
+                codes = ("1101", "1216", "2317", "2330", "2454", "6488", "8069")
+                data["text"] = "資料日期,證券代號,持股分級,人數\n" + "\n".join(
+                    f"20251010,{code},1,123" for code in codes
+                )
+
+        with tempfile.TemporaryDirectory() as root:
+            make_site(root)
+            code, out, _ = self.run_main(root, fixture_fetch())
+            self.assertEqual(code, 0, out)
+            before = self.load(root)
+            code, out, _ = self.run_main(root, fixture_fetch(mutate=mutate))
+            self.assertEqual(code, 0, out)
+            after = self.load(root)
+            self.assertEqual(after["sources"]["tdcc"]["status"], "stale")
+            self.assertEqual(after["axes"]["holders"], before["axes"]["holders"])
+            self.assertEqual(after["stocks"]["2330.TW"]["holders"], before["stocks"]["2330.TW"]["holders"])
+            self.assertNotIn("holders", after["stocks"]["2317.TW"])
 
     def test_unchanged_second_run_does_not_rewrite(self):
         with tempfile.TemporaryDirectory() as root:

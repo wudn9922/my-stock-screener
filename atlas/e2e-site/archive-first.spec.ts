@@ -82,3 +82,41 @@ test('C2 intraday failure explains the cause and offers daily archive recovery',
   await expect(page.locator('.chart-loading.error')).toHaveCount(0);
   await expect(page.locator('[data-testid="source-label"]')).toContainText('GitHub 永久封存');
 });
+
+test('S&P 500 daily headline distinguishes the archive session from a newer NY quote, independent of fetch time', async ({ page }) => {
+  const symbol = '^GSPC';
+  await page.clock.setFixedTime(new Date('2026-12-11T18:13:49Z'));
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const csv = 'Date,Open,High,Low,Close,Volume\n2026-12-09,7220,7260,7210,7258.07,75000\n2026-12-10,7050,7100,7040,7046.57,65000\n';
+  await page.route(archiveRoot + '**', route => {
+    const path = decodeURIComponent(decodeURIComponent(new URL(route.request().url()).pathname));
+    if (path.endsWith('/index/us/^GSPC.json')) return route.fulfill({ json: archiveIndexFixture(symbol, { 2026: csv }) });
+    if (path.endsWith('/us/^GSPC/2026.csv')) return route.fulfill({ contentType: 'text/csv', body: csv });
+    return route.fallback();
+  });
+  let release!: () => void;
+  const gate = new Promise<void>(ok => { release = ok; });
+  await page.route('**/functions/v1/market-chart?**', async route => {
+    const symbols = new URL(route.request().url()).searchParams.get('quotes')?.split(',');
+    if (!symbols?.includes(symbol)) return route.fallback();
+    await gate;
+    const us = (at: string) => Date.parse(at) / 1000;
+    const payload = { chart: { result: [{ meta: { symbol, exchangeTimezoneName: 'America/New_York', currency: 'USD',
+      regularMarketPrice: 7110.71, regularMarketTime: us('2026-12-11T18:13:42Z') },
+      timestamp: ['2026-12-09','2026-12-10','2026-12-11'].map(d => us(d+'T14:30:00Z')),
+      indicators: { quote: [{ open: [7220,7050,7035.73], high: [7260,7100,7124.74], low: [7210,7040,7029.13],
+        close: [7258.07,7046.57,7110.71], volume: [75000,65000,80000] }] } }] } };
+    return route.fulfill({ json: { results: { [symbol]: payload }, errors: {} } });
+  });
+  await page.goto('./?page=chart&symbol=%5EGSPC&tf=1D');
+  const header = page.getByTestId('header-quote'), status = page.getByTestId('live-time');
+  try {
+    await expect(header.locator('b')).toHaveText(/7,?046\.57/);
+    await expect(status).toContainText('封存收盤 2026/12/10 紐約');
+  } finally { release(); }
+  await expect(header.locator('b')).toHaveText(/7,?110\.71/);
+  await expect(header).toContainText('0.91%');
+  await expect(status).toContainText('2026/12/11 13:13:42 紐約');
+  await expect(page.getByTestId('source-label')).toContainText('Yahoo');
+});

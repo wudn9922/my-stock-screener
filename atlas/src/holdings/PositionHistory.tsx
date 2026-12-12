@@ -10,9 +10,10 @@ interface Row {
 }
 interface Page { rows: Row[]; next: string | null; tracking: string[] }
 const shift = (day: string, delta: number) => new Date(Date.parse(day) + delta * 86400000).toISOString().slice(0, 10);
+const taipeiDay = (now: Date) => now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+const monday = (day: string) => shift(day, -(new Date(day).getUTCDay() + 6) % 7);
 export function holdingWeek(now = new Date()) {
-  const local = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
-  return shift(local, -(new Date(local).getUTCDay() + 6) % 7);
+  return monday(taipeiDay(now));
 }
 const quantity = (n: string) => new Money(n).toFixed();
 function historyLine(row: Row) {
@@ -35,7 +36,14 @@ function historyLine(row: Row) {
 export function PositionHistory({ context, scope, accounts, cloud }: {
   context: string; scope: string | null; accounts: HoldingAccount[]; cloud: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false), [week, setWeek] = useState(() => holdingWeek());
+  const [expanded, setExpanded] = useState(false);
+  const [selectedDay, setSelectedDay] = useState(() => taipeiDay(new Date()));
+  const [draft, setDraft] = useState<string | null>(null);
+  const week = monday(selectedDay), latest = shift(holdingWeek(), 6);
+  function moveWeek(delta: number) {
+    setDraft(null);
+    setSelectedDay(day => shift(day, delta));
+  }
   const [includeOpen, setIncludeOpen] = useState(() => {
     try { return userStorage.getItem('history:include-open') !== 'off'; } catch { return true; }
   });
@@ -44,13 +52,14 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
     {!cloud ? <p>此預覽使用私人雲端持股帳本；僅裝置模式不會上傳庫存，也不會留存雲端歷史。</p> : expanded && <>
       <p>週一至週日；成交採券商交易日，庫存變更採台北時間。已平倉的成交逐筆列出，沒有證據的庫存變動不當成交易。</p>
       <div className="holdings-toolbar">
-        <button type="button" className="ghost-button" onClick={() => setWeek(shift(week, -7))}>上一週</button>
+        <button type="button" className="ghost-button" onClick={() => moveWeek(-7)}>上一週</button>
         <strong>{week} ～ {shift(week, 6)}</strong>
-        <button type="button" className="ghost-button" disabled={week >= holdingWeek()} onClick={() => setWeek(shift(week, 7))}>下一週</button>
-        <label>查看日期<input type="date" max={shift(holdingWeek(), 6)} onChange={e => {
+        <button type="button" className="ghost-button" disabled={week >= holdingWeek()} onClick={() => moveWeek(7)}>下一週</button>
+        <label>查看日期<input type="date" max={latest} value={draft ?? selectedDay} onChange={e => {
           const day = e.currentTarget.value;
-          if (/^\d{4}-\d\d-\d\d$/.test(day) && day <= shift(holdingWeek(), 6)) setWeek(holdingWeek(new Date(day + 'T04:00:00Z')));
-        }} /></label>
+          setDraft(day);
+          if (/^\d{4}-\d\d-\d\d$/.test(day) && day <= latest) setSelectedDay(day);
+        }} onBlur={() => setDraft(null)} /></label>
       </div>
       <label><input type="checkbox" checked={includeOpen} onChange={e => {
         setIncludeOpen(e.target.checked);
@@ -82,7 +91,17 @@ function WeekEntries({ context, scope, week, accounts, includeOpen }: {
     if (!enabled && !confirm(`停止保存「${account.name}」並清除這個帳戶已保存的庫存歷史及成交前後股數？原對帳單成交不會刪除。`)) return;
     setSaving(true); setSaveError(false);
     try {
-      await holdingsContextApi(context, 'holdings.historyCapture', {accountId:account.id,enabled});
+      const result = await holdingsContextApi<{ saved: boolean }>(context, 'holdings.historyCapture', {accountId:account.id,enabled});
+      if (result?.saved !== true) throw new Error();
+      // Do not wait for a second request to hide deleted observations. Statement
+      // trades remain, but a sale may no longer have evidence of its outcome.
+      if (!enabled) setPage(prior => ({
+        tracking: prior.tracking.filter(id => id !== account.id),
+        next: null,
+        rows: prior.rows.filter(row => row.accountId !== account.id || row.kind === 'trade')
+          .map(row => row.accountId === account.id && row.side === 'sell' && row.outcome !== 'skipped'
+            ? { ...row, outcome: 'unknown' as const } : row),
+      }));
       setCursor(null); setAttempt(n => n+1);
     } catch { setSaveError(true); }
     finally { setSaving(false); }
@@ -127,6 +146,6 @@ function WeekEntries({ context, scope, week, accounts, includeOpen }: {
       <details><summary>其他成交（含待核對） · {other.length} 筆</summary>{lines(other)}</details>
       <details><summary>庫存變更 · {changes.length} 筆</summary>{lines(changes)}</details>
     </>}
-    {page.next && !error && !busy && <button type="button" className="ghost-button" onClick={() => setCursor(page.next)}>載入本週更多紀錄</button>}
+    {page.next && !error && !busy && <button type="button" className="ghost-button" disabled={saving} onClick={() => setCursor(page.next)}>載入本週更多紀錄</button>}
   </div>;
 }

@@ -36,25 +36,37 @@ export function parseMarketCalendar(value: unknown): MarketCalendar | null {
 }
 
 export interface MarketCalendarOptions { fetcher?: typeof fetch; url?: string; timeoutMs?: number }
-/** One read per UTC day, shared by the existing feed; no additional interval or quote requests. */
+/** Cache a successful read for the UTC day. Failures retry only on demand, after 1–15 minutes. */
 export class MarketCalendarStore {
   private document: MarketCalendar | null = null;
   private day = '';
+  private retryAfter = 0;
+  private retryMinutes = 1;
   private loading: Promise<void> | null = null;
   constructor(private readonly options: MarketCalendarOptions = {}) {}
   ensure(nowMs: number): Promise<void> {
     const day = new Date(nowMs).toISOString().slice(0, 10);
-    if (day === this.day) return this.loading ?? Promise.resolve();
-    this.day = day;
-    const requestDay = day;
+    if (day === this.day) {
+      if (this.loading) return this.loading;
+      if (this.document || nowMs < this.retryAfter) return Promise.resolve();
+    } else {
+      this.day = day;
+      this.retryMinutes = 1;
+    }
     this.loading = (async () => {
+      let parsed: MarketCalendar | null = null;
       try {
         const response = await (this.options.fetcher ?? fetch)(this.options.url ?? new URL('market-calendar.json', reportUrl()).href,
           { cache: 'no-cache', signal: AbortSignal.timeout(this.options.timeoutMs ?? 2500) });
-        const parsed = response.ok ? parseMarketCalendar(await response.json()) : null;
-        if (this.day === requestDay) this.document = parsed;
-      } catch { if (this.day === requestDay) this.document = null; }
-    })().finally(() => { if (this.day === requestDay) this.loading = null; });
+        if (response.ok) parsed = parseMarketCalendar(await response.json());
+      } catch { /* Unavailable: keep using the existing weekday/hour fallback. */ }
+      if (this.day !== day) return;
+      this.document = parsed;
+      if (!parsed) {
+        this.retryAfter = nowMs + this.retryMinutes * 60_000;
+        this.retryMinutes = Math.min(15, 2 * this.retryMinutes);
+      }
+    })().finally(() => { if (this.day === day) this.loading = null; });
     return this.loading;
   }
   /** Calendar-date inclusive; unavailable calendars must not extend an alert's lifetime. */

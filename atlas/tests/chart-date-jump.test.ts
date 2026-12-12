@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyChartDateRange, centerDateRange, resolveChartDate } from '../src/chart/ChartDateJump';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 
@@ -7,7 +7,9 @@ const candle = (value: string) => ({ time: Date.parse(value) / 1000 });
 const daily = [candle('2026-12-04T00:00:00Z'), candle('2026-12-07T00:00:00Z')];
 
 describe('loaded candle date resolution', () => {
+  afterEach(() => { vi.useRealTimers(); });
   it('preserves canonical US daily/weekly/monthly UTC buckets', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-11T20:00Z') });
     expect(resolveChartDate('2026-12-04', daily, '1D', us)).toEqual({
       status: 'ok', date: '2026-12-04', time: daily[0]!.time,
     });
@@ -15,6 +17,30 @@ describe('loaded candle date resolution', () => {
     expect(resolveChartDate('2026-12-04', weekly, '1W', us)).toMatchObject({ date: '2026-11-30' });
     const monthly = [candle('2026-11-01T00:00:00Z'), candle('2026-12-01T00:00:00Z')];
     expect(resolveChartDate('2026-11-19', monthly, '1M', us)).toMatchObject({ date: '2026-11-01' });
+  });
+
+  it.each([['1W', '2026-12-07'], ['1M', '2026-12-01']] as const)(
+    'uses the final %s bucket only through the last available session', (tf, anchor) => {
+      const bars = [candle(anchor)];
+      const archive = { lastDate: '2026-12-11', status: 'archive' as const };
+      vi.useFakeTimers({ now: new Date('2027-02-01T12:00Z') });
+      const resolve = (day: string) => resolveChartDate(day, bars, tf, us, 'regular', { archive });
+      expect(resolve('2026-12-11')).toEqual({ status: 'ok', date: anchor, time: bars[0].time, period: tf });
+      expect(resolve('2026-12-12')).toMatchObject({ status: 'outside', last: '2026-12-11' });
+      expect(resolve('2027-01-01')).toMatchObject({ status: 'outside' });
+      vi.setSystemTime(new Date('2026-12-11T02:00Z')); // Still 12/10 in New York.
+      expect(resolve('2026-12-11')).toMatchObject({ status: 'outside', last: '2026-12-10' });
+      expect(resolve('2026-12-10')).toMatchObject({ status: 'ok', date: anchor });
+    });
+
+  it('bounds period-only history by the actual calendar month or Monday-to-Sunday week', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-11T16:00Z') });
+    const week = [candle('2026-11-29T16:00Z')];
+    expect(resolveChartDate('2026-12-04', week, '1W', tw)).toMatchObject({ status: 'ok', date: '2026-11-30' });
+    expect(resolveChartDate('2026-12-07', week, '1W', tw)).toMatchObject({ status: 'outside', last: '2026-12-06' });
+    const month = [candle('2024-02-01')];
+    expect(resolveChartDate('2024-02-29', month, '1M', us)).toMatchObject({ status: 'ok', date: '2024-02-01' });
+    expect(resolveChartDate('2024-03-01', month, '1M', us)).toMatchObject({ status: 'outside', last: '2024-02-29' });
   });
 
   it('uses the first real intraday candle from the New York date across UTC midnight and keeps UTC for continuous assets', () => {

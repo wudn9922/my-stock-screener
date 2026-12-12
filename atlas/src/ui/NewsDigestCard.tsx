@@ -81,7 +81,7 @@ export function NewsDigestCard() {
   };
   const entries = load.status === 'ready' ? load.entries : null;
   const entry = entries?.find(row => row.generatedAt === selected) ?? entries?.[0];
-  const images = entry?.screenshots ?? (load.status === 'unpublished' ? load.images : []);
+  const images = entry?.screenshots ?? ('images' in load ? load.images : []);
   return <section className="card news-digest-card" aria-label="華爾街新聞">
     <h2>華爾街新聞</h2>
     {entry ? <>
@@ -92,8 +92,8 @@ export function NewsDigestCard() {
     </> : load.status === 'unpublished' ? <>
       <p role="status">{load.images.length ? '文字摘要尚未發布，以下是最近已公開的新聞截圖。' : '文字摘要尚未發布，目前沒有可用的公開截圖。'}</p>
       <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
-    </> : load.status === 'error' ? <>
-      <p role="alert">新聞載入失敗，請稍後重試。</p>
+    </> : load.status === 'error' || load.status === 'summary-error' ? <>
+      <p role="alert">{load.status === 'summary-error' ? '文字摘要載入失敗，以下是最近已公開的新聞截圖。' : '新聞載入失敗，請稍後重試。'}</p>
       <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
     </> : <p role="status">{load.status === 'ready' ? '目前沒有新聞報告。' : '正在載入新聞…'}</p>}
     {images.length > 0 &&

@@ -104,7 +104,13 @@ test('[GROWTH-FAILSAFE] malformed growth file retries without reusing a failed c
   valid = true;
   await page.getByRole('button', { name: '重新載入' }).click();
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
-  expect(requests).toBeGreaterThanOrEqual(2);
+  expect(requests).toBe(2);
+  await page.getByRole('button', { name: /移除條件：EPS YoY/ }).click();
+  await page.getByRole('button', { name: /移除條件：營收 YoY/ }).click();
+  await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330', '1101']);
+  await page.getByRole('combobox', { name: '選股結果欄位' }).selectOption('fundamental');
+  await expect(page.locator('.screener-display-metrics').first()).toContainText(/EPS年增 [+-]?\d/);
+  expect(requests).toBe(2);
 });
 
 test('[GROWTH-FAILSAFE] all growth-dependent gate families block on an unavailable source', async ({ page }) => {

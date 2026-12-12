@@ -24,7 +24,6 @@ import { mapWithConcurrency } from './worldPerformance';
 import {
   METRIC_SORTS,
   SORT_LABELS,
-  STATUS_BADGE_LABELS,
   STATUS_VIEWS,
   STATUS_VIEW_LABELS,
   filterAndSortItems,
@@ -76,7 +75,7 @@ import {
   type UniverseLoadResult,
   type UniverseMarketKey,
 } from '../report/universe';
-import { loadMarketGrowth, type GrowthFile } from '../fundamentals/GrowthProvider';
+import { growthSourceStatus, loadMarketGrowth, type GrowthFile } from '../fundamentals/GrowthProvider';
 import { loadPeRiverFile, type PeRiverFile } from '../fundamentals/peRiverRank';
 import { FilterSheet } from '../ui/FilterSheet';
 import {
@@ -164,24 +163,20 @@ function GroupChips({
               </button>
             )}
             {list.map((group) => {
-              // The chip counts the matched ("成功") rows; the rest is shown as a faint "+N".
-              const { matched, unmatched } = statusCounts(group.items);
+              const { matched, unmatched, failed } = statusCounts(group.items);
               return (
               <button
                 key={group.key}
                 type="button"
                 className={`chip ${group.key === active ? 'active' : ''}`}
                 aria-pressed={group.key === active}
-                title={group.kind === 'fixed' ? `${group.name}：日報日期 ${reportDay}，日報成功 ${matched} 檔、未成功 ${unmatched} 檔（非全市場統計）` : undefined}
+                title={group.kind === 'fixed' ? `${group.name}：日報日期 ${reportDay}，符合 ${matched} 檔、未符合 ${unmatched} 檔、資料無法判定 ${failed} 檔` : undefined}
                 onClick={() => onChange(group.key)}
               >
                 {group.name.replace(/^(?:🇹🇼|🇺🇸)?\s*(?:台股|美股)\s*[-－]?\s*/u, '')}
                 <span className="chip-count">{matched}</span>
-                {unmatched > 0 && (
-                  <span className="chip-unmatched" title={`另有 ${unmatched} 檔未成功`}>
-                    +{unmatched}
-                  </span>
-                )}
+                {unmatched > 0 && <span className="chip-unmatched">未符合 {unmatched}</span>}
+                {failed > 0 && <span className="chip-unavailable">資料無法判定 {failed}</span>}
                 {group.kind !== 'fixed' && <span className="chip-kind">{KIND_LABELS[group.kind]}</span>}
               </button>
               );
@@ -222,6 +217,7 @@ function Row({
   pe,
   pills,
   growth,
+  growthSourceFailed,
   filters,
   fixedMAs,
   top,
@@ -235,6 +231,7 @@ function Row({
   pe: PeFigures | undefined;
   pills: readonly MetricPill[];
   growth: GrowthFile | null | undefined;
+  growthSourceFailed: boolean;
   /** The applied conditions: 「含虧轉盈」 (whether a turnaround counts) and the growth gates the pills count against. */
   filters: FilterState;
   fixedMAs?: FixedScreenerMas;
@@ -300,8 +297,8 @@ function Row({
       ) : (
         <span className="row-sym">
           {ticker}
-          <span className={`status-badge ${status}`} title={status === 'failed' ? '沒有取得行情' : '有行情，但未符合均線條件'}>
-            {STATUS_BADGE_LABELS[status]}
+          <span className={`status-badge ${status}`} title={status === 'failed' ? '缺少可用行情，無法判定是否符合均線條件' : '有行情，但未符合均線條件'}>
+            {status === 'failed' ? '無法判定' : STATUS_VIEW_LABELS[status]}
           </span>
         </span>
       )}
@@ -349,7 +346,9 @@ function Row({
   );
   const cells = (
     <>
-      {displayMode === 'default' ? defaultMetricCell : <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} />}
+      {displayMode === 'default' ? defaultMetricCell : (
+        <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} growthSourceFailed={growthSourceFailed} />
+      )}
       <span className="row-pe" title={unresolvedPeText ?? peDescription ?? undefined}>
         {hasPe && pe ? (
           <>
@@ -457,21 +456,27 @@ function useTrendingStocks(wanted: boolean) {
   return { state, retry: () => setAttempt(n => n + 1) };
 }
 
-/** Growth data (EPS / revenue YoY), requested only for a fundamental condition or sort. */
+/** One shared market snapshot for growth conditions, EPS sorting and the visible fundamental cells. */
 function useGrowth(wanted: boolean, market: 'TW' | 'US', attempt = 0) {
-  const [loaded, setLoaded] = useState<{ market: 'TW' | 'US'; attempt: number; file: GrowthFile | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ market: 'TW' | 'US'; attempt: number; file: GrowthFile | null; sourceFailed: boolean } | null>(null);
+  const lastAttempt = useRef(0);
   useEffect(() => {
     if (!wanted) return;
     let live = true;
     // An explicit retry bypasses the provider's failed-request cooldown.
-    void loadMarketGrowth(market, attempt > 0)
-      .then(file => { if (live) setLoaded({ market, attempt, file }); })
-      .catch(() => { if (live) setLoaded({ market, attempt, file: null }); });
+    const refresh = attempt !== lastAttempt.current;
+    lastAttempt.current = attempt;
+    void loadMarketGrowth(market, refresh)
+      .then(file => {
+        const { reportFailed, yahooFailed } = growthSourceStatus();
+        if (live) setLoaded({ market, attempt, file, sourceFailed: reportFailed || (market === 'US' && yahooFailed) });
+      })
+      .catch(() => { if (live) setLoaded({ market, attempt, file: null, sourceFailed: true }); });
     return () => { live = false; };
   }, [wanted, market, attempt]);
   // Neither another market nor the result of a previous retry may verify this request.
-  const growth = loaded?.market === market && loaded.attempt === attempt ? loaded.file : undefined;
-  return { growth, loading: wanted && growth === undefined };
+  const current = loaded?.market === market && loaded.attempt === attempt ? loaded : null;
+  return { growth: current?.file, loading: wanted && current === null, sourceFailed: current?.sourceFailed ?? false };
 }
 
 /** Load the entire source group, never just the virtualized rows or another market's figures. */
@@ -573,6 +578,7 @@ function ScreenerView({
   const listRef = useRef<HTMLDivElement>(null);
   const filterButtonRef = useRef<HTMLButtonElement>(null);
   const compact = useCompactLayout();
+  const pageActive = usePageActive();
   // The 台股｜美股 switch returns to the group last shown in that market.
   const lastGroupOf = useRef<Partial<Record<UniverseMarketKey, string>>>({});
 
@@ -582,8 +588,8 @@ function ScreenerView({
   ))].sort(), [groupItems]);
   // Fixed and custom groups also list their unmatched / failed stocks; full-market lists never do.
   const counts = useMemo(() => statusCounts(groupItems), [groupItems]);
-  const hasUnmatched = !manualList && !universeMarket && counts.unmatched > 0;
-  const activeView: StatusView = hasUnmatched ? view : 'all';
+  const showStatusViews = !manualList && !universeMarket && (counts.unmatched > 0 || counts.failed > 0);
+  const activeView: StatusView = showStatusViews ? view : 'all';
   const viewItems = useMemo(() => itemsForView(groupItems, activeView), [groupItems, activeView]);
   const hasMetrics = useMemo(() => groupItems.some((item) => item.metrics), [groupItems]);
   const sortModes = (Object.keys(SORT_LABELS) as SortMode[]).filter(
@@ -592,9 +598,10 @@ function ScreenerView({
   const activeSort = sortModes.includes(sort) ? sort : 'default';
   const { fixedMAs, maReferenceReason } = useScreenerFixedMAs(filters.ema20 !== null || sheetOpen || activeSort === 'ma', groupItems);
   const hasFixedMAs = !!fixedMAs && Object.keys(fixedMAs).length > 0;
-  const wantGrowth = needsGrowth(filters) || activeSort === 'eps' || (sheetOpen && draftNeedsGrowth);
+  const displayNeedsGrowth = pageActive && !charts && displayMode === 'fundamental' && viewItems.length > 0;
+  const wantGrowth = displayNeedsGrowth || needsGrowth(filters) || activeSort === 'eps' || (sheetOpen && draftNeedsGrowth);
   const [growthAttempt, setGrowthAttempt] = useState(0);
-  const { growth, loading: growthLoading } = useGrowth(wantGrowth, market, growthAttempt);
+  const { growth, loading: growthLoading, sourceFailed: growthSourceFailed } = useGrowth(wantGrowth, market, growthAttempt);
   const [peAttempt, setPeAttempt] = useState(0);
   const [peRiverAttempt, setPeRiverAttempt] = useState(0);
   const peFigures = useScreenerPe(!!filters.pe || sheetOpen, market, groupItems, peAttempt);
@@ -611,7 +618,7 @@ function ScreenerView({
   const insiderSourceStatus = insiderBuysUnavailable({ market, insiderBuys });
   const insiderBlocked = !!filters.insiderCluster && insiderSourceStatus !== null;
 
-  // Sorting by EPS, opening the sheet, or displaying a growth pill alone does not apply a growth filter.
+  // Only the applied conditions filter rows, regardless of what requested the growth data.
   const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, insiderBuys, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, insiderBuys, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
   // Preserve the strict group-wide reasons for saved-watchlist baseline protection.
   // The screener evaluates missing comparisons per stock once the required source fields exist.
@@ -727,7 +734,6 @@ function ScreenerView({
   }, []);
   const onNeedGrowth = useCallback(() => setDraftNeedsGrowth(true), []);
   // Leaving the page (nav, Back) closes the sheet; the applied filters stay.
-  const pageActive = usePageActive();
   useEffect(() => {
     if (!pageActive) closeSheet();
   }, [pageActive, closeSheet]);
@@ -789,7 +795,7 @@ function ScreenerView({
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
   const reportDay = report.reportDate ? formatDateTime(report.reportDate, false) : '未提供';
   const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? ambushUnavailable ??
-    (universeMarket && universePending ? '全市場名單尚未取得' : resultCountText(items, viewItems.length, activeView, hasUnmatched));
+    (universeMarket && universePending ? '全市場名單尚未取得' : resultCountText(items, viewItems.length, activeView, showStatusViews));
   const switchMarket = (next: UniverseMarketKey) => {
     if (next === market) return;
     const nextList = manualList && manualLists.find(list => list.market === next && list.symbols.length > 0);
@@ -889,8 +895,8 @@ function ScreenerView({
         <div className="screener-scope-copy">
           <b>目前範圍：{fixedDailyGroup ? `固定日報分組 · ${group.name}` : UNIVERSE_LABELS[market]}</b>
           <p>{fixedDailyGroup
-            ? `日報日期 ${reportDay} · 分組數字為符合當日分組條件的成功檔數（＋為未成功），非全市場統計。`
-            : '全市場數字為來源名單總檔數，固定分組數字為日報成功檔數（＋為未成功）。'}</p>
+            ? `日報日期 ${reportDay} · 分組主要數字為符合當日條件的檔數，範圍限於本分組。`
+            : '全市場數字為來源名單總檔數，固定分組的主要數字為日報符合檔數。'}</p>
         </div>
         {fixedDailyGroup && <div className="screener-scope-action">
           <button type="button" className="text-button" onClick={() => changeGroup(UNIVERSE_GROUP_KEYS[market])}>改用{UNIVERSE_LABELS[market]}</button>
@@ -965,8 +971,8 @@ function ScreenerView({
             onClick={() => openChart({ symbol, tf: '1D', maList: manualList.maList })}>{symbol} · 看圖</button></li>)}</ul>
         </details>
       )}
-      {hasUnmatched && (
-        <div className="segmented compact status-seg" role="group" aria-label="成功與未成功股票">
+      {showStatusViews && (
+        <div className="segmented compact status-seg" role="group" aria-label="依分組判定篩選">
           {STATUS_VIEWS.map((mode) => (
             <button
               key={mode}
@@ -977,7 +983,7 @@ function ScreenerView({
             >
               {STATUS_VIEW_LABELS[mode]}
               <span className="seg-count">
-                {mode === 'all' ? groupItems.length : mode === 'matched' ? counts.matched : counts.unmatched}
+                {mode === 'all' ? groupItems.length : counts[mode]}
               </span>
             </button>
           ))}
@@ -1064,7 +1070,7 @@ function ScreenerView({
       {scopedResults && <div className="screener-result-scope" role="group" aria-label="結果範圍與計數">
         <b>{fixedDailyGroup ? '目前列表（僅本分組，非全市場）' : '目前列表（全市場名單內）'}</b>
         <span className="result-count" aria-live="polite">{resultCount}</span>
-        {fixedDailyGroup && <span className="screener-scope-note">日報成功 {counts.matched.toLocaleString('en-US')} 檔 · 日報日期 {reportDay}</span>}
+        {fixedDailyGroup && <span className="screener-scope-note">日報符合 {counts.matched.toLocaleString('en-US')} 檔 · 日報日期 {reportDay}</span>}
       </div>}
       {!compact && showChartToggle && <button type="button" className="ghost-button screener-chart-toggle"
         aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
@@ -1149,6 +1155,7 @@ function ScreenerView({
                     pe={peFigures?.[item.symbol] ?? pe[item.symbol]}
                     pills={pills}
                     growth={growth}
+                    growthSourceFailed={growthSourceFailed}
                     filters={filters}
                     fixedMAs={fixedMAs}
                     top={(start + offset) * ROW_HEIGHT}
@@ -1176,7 +1183,7 @@ function ScreenerView({
                   </button>
                 </>
               ) : (
-                `此群組今日沒有${activeView === 'matched' ? '成功' : activeView === 'unmatched' ? '未成功' : ''}股票`
+                activeView === 'all' ? '此群組今日沒有股票' : `此群組今日沒有${STATUS_VIEW_LABELS[activeView]}的股票`
               )}
             </div>
           )}

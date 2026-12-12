@@ -69,6 +69,43 @@ describe('published exchange calendar', () => {
       await missing.ensure(now); expect(missing.session(us, now)).toBeUndefined();
     }
   });
+
+  it('retries failed calendar reads on demand with backoff, but keeps a valid document for the day', async () => {
+    const fetcher = vi.fn(async () => Response.json(fixture))
+      .mockRejectedValueOnce(new DOMException('timed out', 'TimeoutError'))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ version: 2 }));
+    const calendar = new MarketCalendarStore({ fetcher });
+    const now = at('2026-12-25T10:00:00Z');
+    let elapsed = 0;
+    for (const delay of [60_000, 120_000, 240_000]) {
+      const count = fetcher.mock.calls.length;
+      await Promise.all([calendar.ensure(now + elapsed), calendar.ensure(now + elapsed)]);
+      expect(calendar.session(us, now)).toBeUndefined();
+      elapsed += delay;
+      await calendar.ensure(now + elapsed - 1);
+      expect(fetcher).toHaveBeenCalledTimes(count + 1);
+    }
+    await Promise.all([calendar.ensure(now + elapsed), calendar.ensure(now + elapsed)]);
+    expect(calendar.session(us, now)).toBeNull();
+    await calendar.ensure(now + 3600_000);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not let an earlier UTC day overwrite a new day or defer its next read', async () => {
+    let rejectOld!: () => void;
+    const old = new Promise<Response>((_, reject) => { rejectOld = () => reject(new Error('late failure')); });
+    const fetcher = vi.fn(async () => Response.json(fixture)).mockReturnValueOnce(old);
+    const calendar = new MarketCalendarStore({ fetcher });
+    const midnight = at('2026-12-25T00:00:00Z');
+    const pending = calendar.ensure(midnight - 1);
+    await calendar.ensure(midnight);
+    rejectOld();
+    await pending;
+    await calendar.ensure(midnight + 60_000);
+    expect(calendar.sessionForDate('US', '2026-12-25')).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('US backtest on shortened sessions', () => {
@@ -130,6 +167,31 @@ describe('existing LiveQuoteFeed with calendar', () => {
       await value.feed.poll(false); expect(value.fetcher).toHaveBeenCalledTimes(1);
       for (let n = 0; n < 3; n++) { value.advance(60_000); await value.feed.poll(true); }
       expect(value.fetcher).toHaveBeenCalledTimes(1);
+    } finally { value.unsubscribe(); }
+  });
+
+  it.each([
+    ['still offline', '2026-11-04T16:00:00Z', false, 2],
+    ['recovered session', '2026-11-04T16:00:00Z', true, 2],
+    ['recovered holiday', '2026-11-26T16:00:00Z', true, 1],
+  ] as const)('coalesces a minute tick during a subscription calendar retry: %s', async (_, date, recovered, batches) => {
+    vi.useFakeTimers();
+    let release!: (response: Response) => void;
+    const retry = new Promise<Response>(resolve => { release = resolve; });
+    const fetcher = vi.fn(async () => retry).mockRejectedValueOnce(new Error('offline'));
+    const value = setup(date, true, new MarketCalendarStore({ fetcher }));
+    try {
+      await value.feed.poll(false);
+      value.advance(60_000);
+      const kick = value.feed.poll(false);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(value.feed.poll(true)).toBe(kick);
+      release(recovered ? Response.json(fixture) : new Response(null, { status: 503 }));
+      await kick;
+      expect(value.fetcher).toHaveBeenCalledTimes(batches);
+      value.advance(60_000);
+      await value.feed.poll(false);
+      expect(value.fetcher).toHaveBeenCalledTimes(batches);
     } finally { value.unsubscribe(); }
   });
 

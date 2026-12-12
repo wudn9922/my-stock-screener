@@ -28,6 +28,11 @@
 .pe-river-empty p {
   margin: 0;
 }
+.pe-river-price {
+  font-size: 13px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
 .pe-river-zone {
   margin: 6px 0 0;
   font-size: 13px;

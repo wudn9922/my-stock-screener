@@ -189,9 +189,13 @@ function parseAdrRatio(value: unknown): AdrRatio | null {
   };
 }
 
-export type FinancialsLoadResult =
+type FinancialsResponse =
   | { status: 'ok'; data: FinancialHistory; url: string }
   | { status: 'missing' | 'invalid' | 'error'; message: string; url: string };
+
+export type FinancialsLoadResult =
+  | FinancialsResponse
+  | { status: 'stale'; data: FinancialHistory; loadedAt: number; message: string; url: string };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISSUE = /^[a-z0-9-]{1,40}$/;
@@ -424,7 +428,7 @@ const INVALID = '財報資料格式無法辨識。';
 const MISSING = '這檔股票的財報資料尚未產生。';
 
 /** Parses an already-fetched body. Never throws. */
-export function parseFinancials(data: unknown, url = ''): FinancialsLoadResult {
+export function parseFinancials(data: unknown, url = ''): FinancialsResponse {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return { status: 'invalid', message: INVALID, url };
   const version = (data as Record<string, unknown>).version;
   if (version !== undefined && finiteOrNull(version) !== 1) return { status: 'invalid', message: INVALID, url };
@@ -436,7 +440,7 @@ export function parseFinancials(data: unknown, url = ''): FinancialsLoadResult {
 }
 
 /** Fetches and validates one file. Network, HTTP and JSON failures resolve to a friendly state. */
-export async function fetchFinancials(url: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<FinancialsLoadResult> {
+export async function fetchFinancials(url: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<FinancialsResponse> {
   let response: Response;
   try {
     response = await fetcher(url, { cache: 'no-cache', signal });
@@ -445,14 +449,24 @@ export async function fetchFinancials(url: string, fetcher: typeof fetch = fetch
   }
   if (response.status === 404) return { status: 'missing', message: MISSING, url };
   if (!response.ok) return { status: 'error', message: `財報資料暫時無法取得（HTTP ${response.status}）。`, url };
+  let body: string;
+  try {
+    body = await response.text();
+  } catch {
+    return { status: 'error', message: '財報資料傳輸中斷，請稍後再試。', url };
+  }
   let data: unknown;
   try {
     // An SPA fallback can answer with index.html; treat non-JSON as an unreadable file.
-    data = JSON.parse(await response.text());
+    data = JSON.parse(body);
   } catch {
     return { status: 'invalid', message: INVALID, url };
   }
   return parseFinancials(data, url);
+}
+
+function matchesKey(key: string, data: FinancialHistory): boolean {
+  return typeof data.symbol === 'string' && financialsKey(data.symbol) === key;
 }
 
 const RELOAD_AFTER_MS = 30 * 60_000;
@@ -472,7 +486,7 @@ export class FinancialsProvider {
   private readonly now: () => number;
   private readonly urlOf: (key: string) => string;
   private readonly entries = new Map<string, { at: number; promise: Promise<FinancialsLoadResult> }>();
-  private readonly lastGood = new Map<string, FinancialsLoadResult & { status: 'ok' }>();
+  private readonly lastGood = new Map<string, { data: FinancialHistory; loadedAt: number }>();
 
   constructor(options: FinancialsProviderOptions = {}) {
     this.fetcher = options.fetcher ?? ((input, init) => fetch(input, init));
@@ -485,13 +499,27 @@ export class FinancialsProvider {
     if (!key)
       return Promise.resolve({ status: 'missing', message: '指數或這種代號沒有個股財報。', url: '' });
     const cached = this.entries.get(key);
-    if (!refresh && cached && this.now() - cached.at < RELOAD_AFTER_MS) return cached.promise;
-    const promise: Promise<FinancialsLoadResult> = fetchFinancials(this.urlOf(key), this.fetcher).then((result) => {
-      if (result.status === 'ok') this.lastGood.set(key, result);
-      else if (result.status === 'error') {
-        // Do not pin a transient failure: the next load retries.
+    // Check both fresh responses and older in-memory entries before exposing any figures.
+    const validate = (result: FinancialsLoadResult, promise: Promise<FinancialsLoadResult>): FinancialsLoadResult => {
+      if ('data' in result && !matchesKey(key, result.data)) {
         if (this.entries.get(key)?.promise === promise) this.entries.delete(key);
-        return this.lastGood.get(key) ?? result;
+        return { status: 'invalid', message: '財報代號與查詢代號不符，已停止顯示。', url: result.url };
+      }
+      return result;
+    };
+    if (!refresh && cached && this.now() - cached.at < RELOAD_AFTER_MS)
+      return cached.promise.then((result) => validate(result, cached.promise));
+
+    const promise: Promise<FinancialsLoadResult> = fetchFinancials(this.urlOf(key), this.fetcher).then((response) => {
+      const result = validate(response, promise);
+      if (result.status === 'ok' && this.entries.get(key)?.promise === promise) {
+        this.lastGood.set(key, { data: result.data, loadedAt: this.now() });
+      } else if (result.status === 'error') {
+        // Never pin a failed refresh or advance the original successful read time.
+        if (this.entries.get(key)?.promise === promise) this.entries.delete(key);
+        const previous = this.lastGood.get(key);
+        if (previous && matchesKey(key, previous.data)) return { ...result, ...previous, status: 'stale' as const };
+        this.lastGood.delete(key);
       }
       return result;
     });

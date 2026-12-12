@@ -19,3 +19,33 @@ test('初次進場：研究頁的純試算計入雙邊成本，不顯示虛構�
   await expect(result).toHaveCount(0);
   await expect(page.getByText('停損價必須大於零且低於預計進場價。')).toBeVisible();
 });
+
+test('2330: folding the entry calculator retains the manual draft and lot result only for this visit', async ({ page }) => {
+  await mockSite(page);
+  await archives(page, ['2330.TW']);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=research');
+  const toggle = page.getByText('進場模擬計算器', { exact: true });
+  const result = page.getByRole('region', { name: '初次進場試算結果' });
+  const capital = page.getByLabel('總資金（TWD）');
+  const entry = page.getByLabel('預計進場價');
+  const average = page.getByLabel('手動指定前一交易日均線');
+  await toggle.click();
+  await capital.fill('10000000');
+  await entry.fill('2010');
+  await average.fill('2000');
+  await expect(result).toContainText('可買 1,000 股');
+  await toggle.click();
+  await expect(result).toBeHidden();
+  await toggle.click();
+  await expect(capital).toHaveValue('10000000');
+  await expect(entry).toHaveValue('2010');
+  await expect(average).toHaveValue('2000');
+  await expect(page.locator('.risk-entry')).toContainText('有效停損 1970');
+  await expect(result).toContainText('可買 1,000 股');
+  await page.reload();
+  await toggle.click();
+  await expect(capital).toHaveValue('');
+  await expect(entry).toHaveValue('');
+  await expect(average).toHaveValue('');
+  await expect(result).toHaveCount(0);
+});
