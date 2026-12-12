@@ -69,6 +69,8 @@ jobs:
 
       - name: Build financial statement history
         working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/build_financials.py
 
       - name: Fill one reviewed missing fourth-quarter EPS from SEC

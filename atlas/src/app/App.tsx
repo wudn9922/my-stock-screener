@@ -1337,6 +1337,12 @@ export function App({
     disabled: !state.ready,
     onClick: () => setListPickerOpen(true),
   };
+  const fiscalYear = peFigures?.fiscalYear;
+  // Keep both periods visible in the compact quote row; the full P/E term
+  // remains available to screen readers and in the valuation explanation.
+  const annualPeLabel = fiscalYear == null ? '年度本益比'
+    : <><span className={mobile ? 'sr-only' : undefined}>本益比 </span><span>FY{fiscalYear}</span></>;
+  const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（${fiscalYear} 年度 EPS）`;
   const peTitle = (label: string, value: number | null, ttm = false) =>
     value !== null
       ? `${label}${peFigures?.source ? ` · ${peFigures.source}` : ''}${peFigures?.asOf ? ` · ${peFigures.asOf}` : ''}`
@@ -1518,7 +1524,7 @@ export function App({
               <span className="ws-meta-item ws-stock-statistics">
                 <dl className="ws-valuation" data-testid="valuation">
                   <div>
-                    <dt>本益比</dt>
+                    <dt>{annualPeLabel}</dt>
                     <dd className={peFigures?.peLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.pe, !!peFigures?.peLoss)}</dd>
                   </div>
                   <div>
@@ -1527,7 +1533,7 @@ export function App({
                   </div>
                 </dl>
                 <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={14} />}>
-                  <p>{peTitle(`本益比（${peFigures?.fiscalYear ?? '年度'} EPS）`, peFigures?.pe ?? null)}</p>
+                  <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
                   <p>{peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true)}</p>
                   {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
                   {onShowPeChart && <button type="button" className="ghost-button" onClick={onShowPeChart}>查看下方本益比圖表</button>}
@@ -1588,16 +1594,16 @@ export function App({
           <div className="ws-stock-statistics">
             <dl className="ws-valuation" data-testid="valuation">
               <div>
-                <dt>本益比</dt>
+                <dt>{annualPeLabel}</dt>
                 <dd className={peFigures?.peLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.pe, !!peFigures?.peLoss)}</dd>
               </div>
               <div>
-                <dt>本益比 TTM</dt>
+                <dt>TTM</dt>
                 <dd className={peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss)}</dd>
               </div>
             </dl>
             <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={13} />}>
-              <p>{peTitle(`本益比（${peFigures?.fiscalYear ?? '年度'} EPS）`, peFigures?.pe ?? null)}</p>
+              <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
               <p>{peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true)}</p>
               {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
               {onShowPeChart && <button type="button" className="ghost-button" onClick={onShowPeChart}>查看下方本益比圖表</button>}

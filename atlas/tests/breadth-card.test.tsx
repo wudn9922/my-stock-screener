@@ -23,6 +23,14 @@ function signals(state = 'active' as (typeof SIGNAL_STATES)[number]) {
   return parsed.data.markets.us!;
 }
 describe('calibrated breadth presentation', () => {
+  it('omits the percent sign in the chart label when the latest ratio is missing', () => {
+    const data = breadth();
+    data.history.ma20Pct.fill(null);
+    data.history.ma60Pct.fill(0);
+    const html = renderToStaticMarkup(<BreadthBody data={data} />);
+    expect(html).toContain('最新 MA20 —、MA60 0%');
+  });
+
   it('shows historical MA counts with an explicit denominator and a date selector', () => {
     const data = breadth();
     const n = data.history.dates.length;

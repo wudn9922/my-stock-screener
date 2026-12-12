@@ -83,6 +83,18 @@ const payload = {
   ],
 };
 
+test("news capture failures show the retained snapshot age, not a trading-day lag", async ({ page }) => {
+  await mockSite(page);
+  const shot = { ...sources[2], id: "news-shot-barrons", name: "Barron's 新聞截圖", market: "US",
+    expectedDate: null, lagTradingDays: null, reason: "連續 3 次截圖失敗（連線重設），沿用舊圖。存檔距今 82 小時。" };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, sources: [shot] } }));
+  await page.goto("./?page=console&view=status");
+  const row = page.locator(".data-status-source").filter({ hasText: shot.name });
+  await row.locator("summary").click();
+  await expect(row).toContainText(shot.reason);
+  await expect(row).not.toContainText("交易日");
+});
+
 test("我的 status selection survives reload and browser Back/Forward", async ({ page }) => {
   await mockSite(page);
   await page.route("**/report/data-status.json", route => route.fulfill({ json: payload }));
@@ -438,4 +450,30 @@ test("stock digest reports the outcome independently from source freshness", asy
   await reload.click();
   await expect(outcome).toContainText("無法確認本次產出結果");
   await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+});
+
+test("quarterly calibration before its first tick is not a failed or missing run", async ({ page }) => {
+  await mockSite(page);
+  const workflow = {
+    file: "breadth-calibration.yml",
+    name: "市場寬度參數校準",
+    status: "not_due",
+    reason: "尚未到首次排程（下次 2027-01-01）",
+    conclusion: null,
+    startedAt: null,
+    updatedAt: null,
+    url: "https://github.com/wudn9922/my-stock-screener/actions/workflows/breadth-calibration.yml",
+    cadence: {
+      cron: ["0 8 1 1,4,7,10 *"], expectedIntervalMinutes: 132480,
+      lastSuccessAt: null, status: "not_due",
+    },
+  };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, workflows: [workflow] } }));
+  await page.goto("./?page=console&view=status");
+  const panel = page.getByRole("region", { name: "資料狀態", exact: true });
+  const pending = panel.getByRole("listitem").filter({ has: page.getByRole("link", { name: "市場寬度參數校準 ↗" }) });
+  await expect(pending).toContainText("尚未到首次排程（下次 2027-01-01）");
+  await expect(pending).not.toContainText(/無法取得|缺少成功執行|沒有執行紀錄|最近成功/);
+  await expect(pending.locator(".data-status-badge")).toHaveClass(/\bis-not_expected\b/);
+  await expect(pending).toContainText("等待排程");
 });

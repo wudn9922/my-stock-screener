@@ -8,6 +8,7 @@ import type {
   CorporateEvent,
   Timeframe,
 } from "../market-data/MarketDataProvider";
+import { formatPrice } from "../ui/format";
 import "./corporateEventRail.css";
 
 export type ChartAction = Pick<
@@ -71,7 +72,7 @@ export function eventGroups(locations: Located[], width: number): Group[] {
   return groups;
 }
 const value = (event: ChartAction) =>
-  event.type === "split" ? "×" + event.value : String(event.value);
+  event.type === "split" ? "×" + event.value : formatPrice(event.value, 2);
 function label(group: Group) {
   if (group.entries.length > 1)
     return group.mode === "dot" ? "" : `${group.entries.length} 筆`;

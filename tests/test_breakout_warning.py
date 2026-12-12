@@ -221,6 +221,44 @@ class WarningOutcomesTest(unittest.TestCase):
 
 
 class EndToEndTest(unittest.TestCase):
+    def test_same_run_accepted_stock_and_index_bars_advance_us_warning_without_mutating_archive(self):
+        import kline_archive as archive
+
+        days = pd.bdate_range(end="2026-12-10", periods=420)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bw, "MIN_STOCKS", 1), patch.dict(bw.PARAMS, minSignals=1):
+            root = Path(tmp) / "archive"
+            staged = Path(tmp) / "payload"
+            (staged / "us").mkdir(parents=True)
+            out = Path(tmp) / "warning.json"
+            args = ["--archive-dir", str(root), "--markets", "us", "--out", str(out), "--workers", "1"]
+            for symbol, seed, kind in (("^GSPC", 1, "index"), ("AAPL", 15, "stock")):
+                frame = trend_frame(days, seed)
+                frame["High"] = frame[["High", "Open"]].max(axis=1)
+                frame["Low"] = frame[["Low", "Open"]].min(axis=1)
+                write_symbol(root, "us", symbol, frame, kind)
+                for path in (root / "us" / symbol).glob("*.csv"):
+                    path.write_text(archive.csv_text(archive.read_rows(path)))
+            self.assertEqual(bw.main(args), 0)
+            prior = out.read_bytes()
+            self.assertEqual(json.loads(prior)["markets"]["us"]["asOf"], "2026-12-10")
+            plan = {"version": 1, "mode": "daily", "symbols": []}
+            for symbol in ("^GSPC", "AAPL"):
+                name = f"us/{symbol}.csv"
+                body = archive.csv_text([archive.normalize(("2026-12-11", 100, 104, 95, 102, 500000))]).encode()
+                (staged / name).write_bytes(body)
+                plan["symbols"].append(dict(symbol=symbol, file=name, sha256=archive.digest(body), correction=None))
+                (staged / "operations.json").write_text(json.dumps(plan))
+                code = bw.main([*args, "--staged-payload", str(staged)])
+                if symbol == "^GSPC":
+                    self.assertEqual(code, 1)  # A new index alone is not current equity evidence.
+                    self.assertEqual(out.read_bytes(), prior)
+            self.assertEqual(code, 0)
+            report = json.loads(out.read_text())["markets"]["us"]
+            self.assertEqual(report["asOf"], "2026-12-11")
+            self.assertEqual(report["closes"][-1], {"date": "2026-12-11", "close": 102.0})
+            for symbol in ("^GSPC", "AAPL"):
+                self.assertEqual(bw.load_bars(root, "us", symbol).index[-1], days[-1])
+
     def test_builds_configured_methods_and_keeps_old_market_on_failure(self):
         days = pd.bdate_range("2021-01-04", periods=420)
         with tempfile.TemporaryDirectory() as tmp:
@@ -313,7 +351,7 @@ class CoverageGateTest(unittest.TestCase):
 
     def test_no_signals_are_evaluated_not_failed(self):
         days = pd.bdate_range("2026-01-01", periods=5)
-        with patch.object(bw, "load_bars", return_value=trend_frame(days, 1)), patch.object(bw, "archive_symbols", return_value=[f"S{i}" for i in range(200)]), patch.object(bw, "_work", return_value=[]):
+        with patch.object(bw, "load_bars", return_value=trend_frame(days, 1)), patch.object(bw, "archive_symbols", return_value=[f"S{i}" for i in range(200)]), patch.object(bw, "_work", return_value=(days[-1], [])):
             with tempfile.TemporaryDirectory() as tmp, patch.object(bw.margin_temperature, "DATA", Path(tmp)):
                 market = bw.build_market(".", "tw", 1)
         self.assertIsNone(market["longHistory"])

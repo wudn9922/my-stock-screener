@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { inRegularSession } from '../market-data/LiveQuotes';
+import { marketCalendar } from '../market-data/MarketCalendar';
 import { getMarketProfile } from '../market-data/MarketProfile';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { loadWarrantQuotes, waitForWarrantRefresh, WARRANT_BATCH, type WarrantQuoteSample, type WarrantQuotes } from '../report/warrants';
@@ -49,6 +50,7 @@ export function useWarrantQuotes(active: boolean, key: string, scopeId: string) 
     const scope = new AbortController();
     const { signal } = scope;
     const symbols = key.split(',');
+    void marketCalendar.ensure(Date.now());
 
     async function scanAll(): Promise<WarrantQuotes['session'] | null> {
       const snapshot: Scan = {

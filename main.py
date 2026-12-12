@@ -125,6 +125,12 @@ def main():
     )
 
     # -----------------------------------------------------------------
+    # Saturday's independent workflow never reaches the Taiwan or notification paths.
+    if os.environ.get("US_SATURDAY_ONLY") == "1":
+        from scripts.saturday_report import scan_us
+        scan_us(today_str, supabase_user_id, user_configs, db_index_configs, group_metadata)
+        return
+
     # 台股全市場
     # -----------------------------------------------------------------
     print(

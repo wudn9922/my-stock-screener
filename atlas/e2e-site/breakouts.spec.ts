@@ -56,6 +56,7 @@ test('the shipped real recalculation fills both markets before the next report j
 
 test('old full-market files with weekly metadata still show monthly rates only', async ({ page }) => {
   const payload = JSON.parse(body);
+  delete payload.markets.tw.boxMaxWidthPct;
   payload.params.windows.unshift({ key: '1w', days: 5, label: '近一週' });
   // The saved fixture also carries the old 1w cohort; it must never render.
   expect(payload.markets.tw.windows['1w']).toBeTruthy();
@@ -65,6 +66,7 @@ test('old full-market files with weekly metadata still show monthly rates only',
   await expect(card(page)).not.toContainText(/近一週|近1週|近週/);
   await expect(card(page).getByRole('button', { name: /近.*週/ })).toHaveCount(0);
   await card(page).getByText('計算與資料說明', { exact: true }).click();
+  await expect(card(page).locator('.bo-method')).toContainText('門檻 —）');
   await expect(card(page)).not.toContainText(/近一週|近1週|近週/);
   await noOverflow(page);
 });

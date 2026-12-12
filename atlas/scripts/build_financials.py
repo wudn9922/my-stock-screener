@@ -1894,7 +1894,7 @@ def stored_keys(out_dir):
 
 
 def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
-                delay=REQUEST_DELAY, sleep=time.sleep, clock=time.monotonic, universe=()):
+                delay=REQUEST_DELAY, sleep=time.sleep, clock=time.monotonic, universe=(), sec=None):
     """
     symbols: keys in priority order; fetch(key) → timeseries payload, fetch_chart(key) → chart payload
     (both raise on failure). Writes <out_dir>/<KEY>.json as it goes and index.json at the end.
@@ -2071,6 +2071,44 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         if key in foreign_set:
             foreign_stats["updated"] += 1
 
+    # Only use spare budget after Yahoo. A targeted income check must not postpone
+    # the regular Yahoo refresh or a full SEC history check (secCheckedAt).
+    for key in items:
+        checked = (previous_items.get(key) or {}).get("incomeCheckedAt")
+        if parse_day(checked):
+            items[key]["incomeCheckedAt"] = checked
+    if sec is not None and not stats["stopped"] and clock() < deadline:
+        from latest_quarter_income import supplement
+        from sec_client import FetchError, SecForbidden, TooManyFailures
+
+        due = [key for key in listed if key in documents and key not in observations
+               and documents[key].get("symbol") == key and documents[key].get("currency") == "USD"
+               and partial_quarter_due(documents[key], today, items[key].get("incomeCheckedAt", "1970-01-01"))
+               and (documents[key]["quarterly"].get("fq") or [None])[-1] in (1, 2, 3)]
+        due.sort(key=lambda k: items[k].get("incomeCheckedAt", ""))
+        stats["secIncomeFilled"] = []
+        try:
+            ciks = sec.ticker_map() if due else {}
+            for key in due[:MAX_EXTRA_PARTIAL_QUARTERS]:
+                if clock() >= deadline:
+                    break
+                cik = ciks.get(key)
+                facts = sec.company_facts(cik) if cik else None
+                items[key]["incomeCheckedAt"] = today_iso
+                if not facts:
+                    continue
+                try:
+                    result = supplement(documents[key], cik, facts, now)
+                except (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError):
+                    print(f"::warning::{key}: unusable SEC quarter; retained existing financials")
+                    continue
+                if result:
+                    write_atomic(os.path.join(out_dir, key + ".json"), result)
+                    documents[key] = result
+                    stats["secIncomeFilled"].append(key)
+        except (FetchError, SecForbidden, TooManyFailures) as error:
+            print(f"::warning::SEC quarterly income unavailable ({type(error).__name__}); kept Yahoo results")
+
     # Foreign-lane totals for the Actions log
     print(
         f"Foreign issuers outside the core list: {foreign_stats['listed']} listed, {foreign_stats['due']} due, "
@@ -2172,9 +2210,13 @@ def main():
     def fetch_chart(key):
         return yahoo.get_json(CHART_URL.format(symbol=key), {"events": "split", "range": "max", "interval": "1mo"})
 
+    sec = None
+    if os.environ.get("SEC_USER_AGENT", "").strip():
+        from sec_client import SecClient, resolve_user_agent
+        sec = SecClient(resolve_user_agent(os.environ), backoff=(), stop_on_forbidden=True)
     stats = run_refresh(
         symbols, out_dir, fetch, now, DEFAULT_BUDGET_SECONDS, fetch_chart=fetch_chart, sleep=time.sleep,
-        universe=universe_us_keys(report_dir),
+        universe=universe_us_keys(report_dir), sec=sec,
     )
     print(json.dumps(stats, ensure_ascii=False))
     if stats["failed"]:
