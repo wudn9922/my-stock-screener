@@ -56,11 +56,16 @@ class ClosureRulesTest(unittest.TestCase):
         workflow=(ROOT/'.github/workflows/universe-full.yml').read_text()
         before=workflow.split('- name: Build market closure evidence from read-only archive',1)[0]
         self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
+        atlas=(ROOT/'.github/workflows/atlas-review.yml').read_text()
+        report=atlas.split('\n  full-market-report:',1)[1]
+        before=report.split('python scripts/build_full_market_breakouts.py',1)[0]
+        self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
         review=(ROOT/'.github/workflows/kline-archive-review.yml').read_text()
         before=review.split('- name: Offline append, correction, retention, resume and Git retry contracts',1)[0]
         self.assertIn('group: archive-review',before)
+        self.assertIn('-r archive-yahoo.txt', (ROOT/'requirements/archive-review.txt').read_text().splitlines())
         self.assertIn('exchange-calendars>=4.5,<5.0',
-                      (ROOT/'requirements/archive-review.txt').read_text().splitlines())
+                      (ROOT/'requirements/archive-yahoo.txt').read_text().splitlines())
 
     def test_calendar_session_with_only_official_tpex_bar_is_missing_data_not_closed(self):
         self.assertIn('2021-04-06',ms.exchange_sessions('tw','2021-04-01','2021-04-07'))
