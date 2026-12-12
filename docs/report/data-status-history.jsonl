@@ -96,3 +96,7 @@
 {"kind":"workflow","id":"fundamentals.yml","status":"in_progress","lastSuccessAt":"2026-12-11T20:26:25+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-12T01:56:09.900752+00:00"}
 {"kind":"workflow","id":"data-status.yml","status":"pending","lastSuccessAt":"2026-12-12T01:34:51+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-12T01:56:09.900752+00:00"}
 {"kind":"workflow","id":"data-status.yml","status":"in_progress","lastSuccessAt":"2026-12-12T01:56:51+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-12T01:58:11.622305+00:00"}
+{"kind":"workflow","id":"fundamentals.yml","status":"success","lastSuccessAt":"2026-12-12T01:58:54+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-12T04:40:11.922318+00:00"}
+{"kind":"source","id":"chips-twse","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-11","observedAt":"2026-12-12T04:40:11.922318+00:00"}
+{"kind":"source","id":"chips-tdcc","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-11","observedAt":"2026-12-12T04:40:11.922318+00:00"}
+{"kind":"source","id":"sec","status":"missing","reasonCode":"future-data","lastSuccessAt":"2026-12-11T17:24:09+00:00","observedAt":"2026-12-12T04:40:11.922318+00:00"}
