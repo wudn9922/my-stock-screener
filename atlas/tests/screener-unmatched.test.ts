@@ -63,23 +63,25 @@ describe('report schema: item status', () => {
   });
 });
 
-describe('matched / unmatched view', () => {
+describe('report status views', () => {
   const rows = [matched('A', 1), matched('B', 2), unmatched('C', 3), failed('D')];
 
-  it('counts matched and not-matched rows', () => {
-    expect(statusCounts(rows)).toEqual({ matched: 2, unmatched: 2 });
-    expect(statusCounts([])).toEqual({ matched: 0, unmatched: 0 });
+  it('counts an unsuccessful MA comparison separately from unavailable data', () => {
+    expect(statusCounts(rows)).toEqual({ matched: 2, unmatched: 1, failed: 1 });
+    expect(statusCounts([rows[3]])).toEqual({ matched: 0, unmatched: 0, failed: 1 });
+    expect(statusCounts([])).toEqual({ matched: 0, unmatched: 0, failed: 0 });
   });
 
   it('selects rows for each view and keeps the report order', () => {
     expect(itemsForView(rows, 'all').map((row) => row.symbol)).toEqual(['A', 'B', 'C', 'D']);
     expect(itemsForView(rows, 'matched').map((row) => row.symbol)).toEqual(['A', 'B']);
-    expect(itemsForView(rows, 'unmatched').map((row) => row.symbol)).toEqual(['C', 'D']);
+    expect(itemsForView(rows, 'unmatched').map((row) => row.symbol)).toEqual(['C']);
+    expect(itemsForView(rows, 'failed').map((row) => row.symbol)).toEqual(['D']);
   });
 
   it('words the result count', () => {
-    expect(resultCountText(rows, 4, 'all', true)).toBe('2 檔成功＋2 檔未成功');
-    expect(resultCountText(rows.slice(0, 3), 4, 'all', true)).toBe('2 檔成功＋1 檔未成功');
+    expect(resultCountText(rows, 4, 'all', true)).toBe('符合 2 檔 · 未符合 1 檔 · 資料無法判定 1 檔');
+    expect(resultCountText(rows.slice(0, 3), 4, 'all', true)).toBe('符合 2 檔 · 未符合 1 檔 · 資料無法判定 0 檔');
     expect(resultCountText(rows.slice(0, 2), 2, 'matched', true)).toBe('2 檔');
     expect(resultCountText(rows.slice(0, 1), 2, 'matched', true)).toBe('1 / 2 檔');
     expect(resultCountText(rows.slice(0, 2), 2, 'all', false)).toBe('2 檔');
