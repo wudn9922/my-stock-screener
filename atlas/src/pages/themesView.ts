@@ -8,6 +8,7 @@ export type Direction = 'asc' | 'desc';
 
 /** 題材 with fewer valid constituents than this are shown but never ranked or colored. */
 export const MIN_VALID_FOR_RANK = 3;
+export const MOMENTUM_RANK_HINT = '依動能分數排名，與所選期間的報酬排序不同。';
 const SPARK_SHORT = 22;
 const SPARK_QUARTER = 64;
 

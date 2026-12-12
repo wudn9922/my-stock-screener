@@ -1,11 +1,11 @@
 import type { ITimeScaleApi, Time, UTCTimestamp } from 'lightweight-charts';
-import type { Bar, Timeframe } from '../market-data/MarketDataProvider';
+import type { Bar, BarResult, Timeframe } from '../market-data/MarketDataProvider';
 import { calendarDate, sessionDate, type MarketProfile } from '../market-data/MarketProfile';
 import type { ViewRange } from './ChartPreferences';
 import type { SessionCalendar } from './TimeMapper';
 
 export type DateJumpResult =
-  | { status: 'ok'; date: string; time: number }
+  | { status: 'ok'; date: string; time: number; period?: '1W' | '1M' }
   | { status: 'outside'; first: string; last: string }
   | { status: 'invalid' | 'unavailable' | 'busy' };
 
@@ -15,8 +15,17 @@ function validDate(value: string): boolean {
   return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === value;
 }
 
+function periodEnd(start: string, timeframe: '1W' | '1M') {
+  const end = new Date(start);
+  if (timeframe === '1W') end.setUTCDate(end.getUTCDate() + 6);
+  else end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  return end.toISOString().slice(0, 10);
+}
+
+type Coverage = Pick<BarResult, 'archive' | 'normalization' | 'quote'>;
+
 export function resolveChartDate(date: string, bars: readonly Pick<Bar, 'time'>[], timeframe: Timeframe,
-  market: MarketProfile, calendar: SessionCalendar = 'regular'): DateJumpResult {
+  market: MarketProfile, calendar: SessionCalendar = 'regular', source?: Coverage | null): DateJumpResult {
   if (!validDate(date)) return { status: 'invalid' };
   if (!bars.length) return { status: 'unavailable' };
 
@@ -26,7 +35,25 @@ export function resolveChartDate(date: string, bars: readonly Pick<Bar, 'time'>[
   const period = timeframe === '1D' || timeframe === '1W' || timeframe === '1M';
   const day = (time: number) => calendar === 'continuous-utc' ? new Date(time * 1000).toISOString().slice(0, 10)
     : period ? calendarDate(time, market) : sessionDate(time, market);
-  const first = day(bars[0]!.time), last = day(bars.at(-1)!.time);
+  const first = day(bars[0]!.time), anchor = day(bars.at(-1)!.time);
+  const aggregate = timeframe === '1W' || timeframe === '1M';
+  let last = anchor;
+  if (aggregate) {
+    // A weekly/monthly timestamp identifies the bucket, not its last observation.
+    // Never use retrieval time to extend an archive or a stale daily projection.
+    const end = periodEnd(anchor, timeframe);
+    const now = Date.now() / 1000;
+    const today = calendar === 'continuous-utc' ? day(now) : sessionDate(now, market);
+    const current = source?.normalization?.currentPeriod;
+    const dates = [
+      current?.timeframe === timeframe && current.periodStart === bars.at(-1)!.time && day(current.lastDailyTime),
+      source?.archive?.lastDate,
+      source?.quote?.asOf && day(source.quote.asOf),
+    ].filter((value): value is string => typeof value === 'string' && value >= anchor && value <= end);
+    // Native period-only history (e.g. demo) has no daily provenance.
+    const through = dates.sort().at(-1) ?? end;
+    last = today < through ? today : through;
+  }
   if (date < first || date > last) return { status: 'outside', first, last };
 
   const bound = (predicate: (value: string) => boolean) => {
@@ -39,7 +66,9 @@ export function resolveChartDate(date: string, bars: readonly Pick<Bar, 'time'>[
     return lo;
   };
   const resolved = day(bars[bound(value => value > date) - 1]!.time);
-  return { status: 'ok', date: resolved, time: bars[bound(value => value >= resolved)]!.time };
+  const time = bars[bound(value => value >= resolved)]!.time;
+  if (aggregate && date <= periodEnd(resolved, timeframe)) return { status: 'ok', date: resolved, time, period: timeframe };
+  return { status: 'ok', date: resolved, time };
 }
 
 export function centerDateRange(range: Pick<ViewRange, 'from' | 'to'>, index: number): ViewRange | null {

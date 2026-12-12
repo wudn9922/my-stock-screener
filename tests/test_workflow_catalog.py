@@ -76,6 +76,21 @@ class WorkflowCatalogTest(unittest.TestCase):
     def test_pages_upstreams(self):
         self.assert_upstream_matches("Pages 組裝的上游", "generated-pages.yml")
 
+    def test_generated_pages_observes_status_warrants_and_breadth_by_actual_name(self):
+        pages = yaml.load((WORKFLOWS / "generated-pages.yml").read_text(), Loader=yaml.BaseLoader)
+        trigger = pages["on"]["workflow_run"]
+        self.assertEqual(trigger["types"], ["completed"])
+        self.assertEqual(trigger["branches"], ["main"])
+        for filename in ("data-status.yml", "warrant-data.yml", "breadth-calibration.yml"):
+            with self.subTest(filename=filename):
+                producer = yaml.load((WORKFLOWS / filename).read_text(), Loader=yaml.BaseLoader)
+                self.assertEqual(trigger["workflows"].count(producer["name"]), 1)
+        gate = pages["jobs"]["deploy"]["if"]
+        self.assertIn("vars.GENERATED_BRANCH_MODE == '1'", gate)
+        self.assertIn("github.event.workflow_run.head_branch == 'main'", gate)
+        self.assertIn("github.event.workflow_run.event != 'pull_request'", gate)
+        self.assertNotIn("workflow_run.conclusion", gate)  # May have published a partial snapshot.
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,9 @@
 ## 美股內部人：補上三種傳輸中斷的有限重試
 僅針對 TLS 意外結束、HTTP 狀態碼中途截斷和網路重設多試一次；連續失敗保留原報告，限速與總預算不變。
 
+## 美股指數日 K 表頭採用較新的報價觀測
+封存讀取時間不再冒充報價時間；表頭保留各來源自己的漲跌基準，與選取的歷史 K 棒互不影響。
+
 ## 美股圖表：盤前結束後不再將舊盤前價當作表頭行情
 依紐約交易時段到點收起盤前價格，保留歷史明細及已確認的盤後隔夜顯示；不改一般交易報價與自選。
 
@@ -13,8 +16,14 @@
 ## 私人持倉歷史與每週回顧
 保留雲端庫存變更，以對帳單與成交前後股數辨別平倉、部分減碼和待核對的交易；仍持有部位可選擇納入。
 
+## 交付與讀取失敗復原
+日報監控只認 main，Pages 補上狀態、權證及市場寬度校準；行事曆失敗按需重試，新聞摘要暫時失敗仍可查閱已公開截圖。
+
 ## 美股新聞：區分未發布摘要與已公開截圖
 文字摘要不存在時從公開的新聞圖片索引顯示來源和快照日期；不讀取私人訊息，不改發布授權。
+
+## 世界指數快照：較新封存優先
+封存末筆日 K 的交易日與封存日期一致且晚於日報時，收盤與 1 日漲跌分別採用可用的日 K 數值與日期，缺值的欄位保留日報。
 
 ## 世界匯率圖表與指數快照標示資料日
 匯率及商品表頭直接顯示日線日期與沿用狀態；世界指數清楚區分收盤、單日漲跌與歷史報酬的來源，不更動報價或請求。
@@ -2317,3 +2326,4 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - Node scheduling model reproduced the race; checkout/Playwright unavailable in this Chat. Target repeat-each=20 and desktop/iPhone CI pending.
 
 - Live US pre/post price: market-chart prepost=1 (1m/1d only, 20 s cache); chart polls 1m every 60 s only in NY extended windows while visible; snapshot fallback keeps the superseded rule. No independent review.
+- First quote overlaps calendar loading, scheduled polls still wait; cold archive writes skip whole-store reads below capacity. No independent review.

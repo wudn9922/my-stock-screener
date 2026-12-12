@@ -199,7 +199,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
           <span className="wb-quote-detail">
             {quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
             <small className={`wb-change ${tone}`}>
-              {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct)}`}
+              {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct).replace(/^[+-]/, '')}`}
             </small>
           </span>
           {profile.market === 'US' && !isIndexSymbol(row.symbol) && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} closeQuotes={[historyQuote]} active={live} compact />}

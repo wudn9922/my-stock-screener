@@ -211,9 +211,22 @@ test('Taiwan snapshot date and low percentile do not imply a live warning', asyn
   const summary = card.locator('.bw-summary');
   if (await summary.isVisible()) {
     await expect(summary).toContainText('資料日 2026-12-04');
+    await expect(summary).toContainText('未在提醒期 · 仍偏低');
     await summary.click();
   }
-  await expect(card.locator('.bw-score')).toContainText('未在提醒期');
+  await expect(card.locator('.bw-score')).toContainText('未在提醒期 · 仍偏低');
+  const dates = card.locator('.bw-label time, .bw-context time');
+  await expect(dates).toHaveText(['2026-11-04', '2026-12-04']);
+  for (const date of await dates.all()) {
+    expect(await date.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const bounds = element.parentElement!.getBoundingClientRect();
+      const rects = range.getClientRects();
+      return rects.length === 1 && rects[0]!.left >= bounds.left - 1 && rects[0]!.right <= bounds.right + 1;
+    })).toBe(true);
+  }
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await expect(card.locator('.bw-score')).toContainText('0／1 項提醒中');
   await expect(card.locator('.bw-method-head')).toContainText('提醒期已過 · 上次 2026-11-04 起，至資料日第 23 天');
   await expect(card.locator('.bw-method-head')).toContainText('2026-12-04 分位 P4.4（仍偏低）');

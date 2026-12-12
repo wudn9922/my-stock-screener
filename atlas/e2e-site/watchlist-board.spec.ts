@@ -31,13 +31,14 @@ async function cloudOwner(page: Page) {
 test('without lists the board opens on LINE 熱門 with quotes, and explains the empty sources', async ({ page }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   const requested = await mockSite(page);
-  await trending(page, ['NVDA', 'AAPL']);
+  await trending(page, ['NVDA', 'AAPL', 'MSFT']);
   await page.goto('./?page=watchlist');
   await expect(board(page)).toBeVisible();
   await expect(source(page, 'LINE 熱門')).toHaveAttribute('aria-pressed', 'true');
-  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page)).toHaveCount(3);
   await expect(rows(page).first()).toHaveAccessibleName('NVDA 行情，開啟個股');
-  await expect(rows(page).first().locator('.wb-change')).toHaveText(/^[▲▼]? ?[+-]?\d+\.\d{2}%$/);
+  await expect(rows(page).first().locator('.wb-change')).toHaveText(/^▲ \d+\.\d{2}%$/);
+  await expect(rows(page).nth(2).locator('.wb-change')).toHaveText(/^▼ \d+\.\d{2}%$/);
   await expect(rows(page).first().locator('polyline')).toHaveAttribute('points', /^0\.0,/);
   expect(requested).toEqual(expect.arrayContaining(['NVDA', 'AAPL']));
   await expect(board(page).getByRole('group', { name: '主要指數' })).toHaveCount(0);

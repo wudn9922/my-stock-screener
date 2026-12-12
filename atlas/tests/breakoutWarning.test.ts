@@ -123,7 +123,7 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
 
   it('uses the 20-day active window, context, current d11, base and group rows', () => {
     const html = renderWarning(v2);
-    expect(html).toContain('▼ 提醒中 · 第 20／20 天（2026-10-23 起）');
+    expect(html).toContain('▼ 提醒中 · 第 20／20 天（<time dateTime="2026-10-23">2026-10-23</time> 起）');
     expect(html).toContain('<time dateTime="2026-11-19">2026-11-19</time> 分位 P0.6（仍偏低）');
     expect(html).toContain('1／1 項提醒中');
     expect(html).toContain('風險升高');
@@ -146,10 +146,26 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
     expect(html).toContain('第 40 天：否');
   });
 
+  it.each([
+    { active: true, low: true, status: '風險升高', count: 1 },
+    { active: false, low: true, status: '未在提醒期 · 仍偏低', count: 0 },
+    { active: false, low: false, status: '未在提醒期', count: 0 },
+  ])('separates the reminder window from the current percentile: $status', ({ active, low, status, count }) => {
+    const last = { ...rows[2]!, low, pct: low ? 3.2 : 25 };
+    const latest = { ...v2Method.latest, ...last, active, episodeDay: active ? 20 : 23, lowDays: low ? 2 : 0 };
+    const ema20 = { ...v2Method, latest, rows: [...rows.slice(0, -1), last] };
+    const html = renderWarning({ ...v2, markets: { tw: { ...v2Market, methods: { ema20 } } } });
+    const summary = html.split('</button>')[0]!;
+    const score = html.split('class="bw-score">')[1]!.split('</div>')[0]!;
+    expect(summary).toContain(`<b>${count}</b><small>／1 項提醒中`);
+    expect(summary.includes('仍偏低')).toBe(!active && low);
+    expect(score).toContain(`<b>${status}</b><span>${count}／1 項提醒中</span>`);
+  });
+
   it('explicit false overrides low=true, while missing active retains the legacy snapshot', () => {
     const make = (latest: object) => ({ ...v2, markets: { tw: { ...v2Market, methods: { ema20: { ...v2Method, latest } } } } });
     const expired = renderWarning(make({ ...v2Method.latest, active: false, episodeDay: 23 }));
-    expect(expired).toContain('提醒期已過 · 上次 2026-10-23 起，至資料日第 23 天');
+    expect(expired).toContain('提醒期已過 · 上次 <time dateTime="2026-10-23">2026-10-23</time> 起，至資料日第 23 天');
     expect(expired).toContain('未在提醒期');
     expect(expired).toContain('0／1 項提醒中');
     expect(expired).not.toContain('風險升高');

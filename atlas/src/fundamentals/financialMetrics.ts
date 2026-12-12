@@ -745,17 +745,27 @@ export interface ChangeResult {
   value: number | null;
   /** growth: percent change; diff: difference in the metric's own unit (pp for percentages). */
   mode: 'growth' | 'diff';
-  /** Sign changes: base ≤ 0 → 轉盈 / 續虧 (value null); base > 0 and now negative → 轉虧. */
-  label: '轉盈' | '轉虧' | '續虧' | null;
+  /** Non-profit measures use neutral signs, not a claim of profitability. */
+  label: '轉盈' | '轉虧' | '續虧' | '損益兩平' | '兩期皆零' | '轉正' | '轉負' | '兩期皆負' | '回到零' | null;
   baseIndex: number | null;
   reason?: string;
 }
 
+const PROFIT_LINES = new Set(['grossProfit', 'operatingIncome', 'nonOperatingIncome', 'pretaxIncome', 'netIncome', 'eps', 'epsAdjusted']);
+
+function signLabel(current: number, base: number, profit: boolean): ChangeResult['label'] {
+  if (base > 0) return profit && current < 0 ? '轉虧' : null;
+  if (current === 0) return base === 0 ? '兩期皆零' : profit ? '損益兩平' : '回到零';
+  if (current > 0) return profit ? '轉盈' : '轉正';
+  if (profit) return base === 0 ? '轉虧' : '續虧';
+  return base === 0 ? '轉負' : '兩期皆負';
+}
+
 /**
  * Year over year against the period that ended 365 ± 25 days earlier. Money and EPS change in percent
- * (base ≤ 0 → null with 轉盈 / 續虧); percentages and multiples change by their difference.
+ * (base ≤ 0 → null with a sign label); percentages and multiples change by their difference.
  */
-export function yoy(values: readonly (number | null)[], ends: readonly string[], index: number, unit: MetricUnit): ChangeResult {
+export function yoy(values: readonly (number | null)[], ends: readonly string[], index: number, unit: MetricUnit, line?: string): ChangeResult {
   const mode = unit === 'pct' || unit === 'times' ? 'diff' : 'growth';
   const baseIndex = yearAgoIndex(ends, index);
   if (baseIndex === null) return { value: null, mode, label: null, baseIndex, reason: '沒有一年前的同期資料' };
@@ -763,9 +773,9 @@ export function yoy(values: readonly (number | null)[], ends: readonly string[],
   const base = values[baseIndex] ?? null;
   if (current === null || base === null) return { value: null, mode, label: null, baseIndex, reason: '本期或去年同期缺值' };
   if (mode === 'diff') return { value: current - base, mode, label: null, baseIndex };
-  if (base <= 0)
-    return { value: null, mode, label: current > 0 ? '轉盈' : '續虧', baseIndex, reason: '去年同期 ≤ 0，成長率無意義' };
-  return { value: growth(current, base), mode, label: current < 0 ? '轉虧' : null, baseIndex };
+  const label = signLabel(current, base, unit === 'eps' || PROFIT_LINES.has(line ?? ''));
+  if (base <= 0) return { value: null, mode, label, baseIndex, reason: '去年同期 ≤ 0，成長率無意義' };
+  return { value: growth(current, base), mode, label, baseIndex };
 }
 
 export interface CagrResult {
@@ -780,12 +790,15 @@ export interface CagrResult {
 const MIN_CAGR_YEARS = 0.9;
 
 /** (last ÷ first)^(1 ÷ years) − 1 with years = days between the ends ÷ 365.25; first or last ≤ 0 → null. */
-export function cagr(first: { value: number | null; end: string }, last: { value: number | null; end: string }): CagrResult {
+export function cagr(first: { value: number | null; end: string }, last: { value: number | null; end: string }, line?: MetricId): CagrResult {
   const years = daysBetween(first.end, last.end) / 365.25;
   const base = { years, from: first.end, to: last.end };
   if (first.value === null || last.value === null) return { ...base, value: null, reason: '缺值' };
   if (years < MIN_CAGR_YEARS) return { ...base, value: null, reason: '期間不到一年' };
-  if (first.value <= 0 || last.value <= 0) return { ...base, value: null, reason: '期間有虧損，無法計算' };
+  if (first.value <= 0 || last.value <= 0) {
+    const loss = PROFIT_LINES.has(line ?? '') && (first.value < 0 || last.value < 0);
+    return { ...base, value: null, reason: loss ? '期間有虧損，無法計算' : '期初或期末非正值，無法計算' };
+  }
   const value = (Math.pow(last.value / first.value, 1 / years) - 1) * 100;
   return { ...base, value: Number.isFinite(value) ? value : null };
 }
@@ -799,6 +812,7 @@ export function windowCagr(
   ends: readonly string[],
   indices: readonly number[],
   quarters?: readonly (number | null)[],
+  line?: MetricId,
 ): CagrResult {
   const present = indices.filter((index) => values[index] !== null && values[index] !== undefined);
   const lastIndex = present[present.length - 1];
@@ -806,7 +820,7 @@ export function windowCagr(
   const firstIndex = present.find((index) => !quarters || quarters[index] === quarters[lastIndex]);
   if (firstIndex === undefined || firstIndex === lastIndex)
     return { value: null, years: null, from: null, to: ends[lastIndex] ?? null, reason: '資料不足兩期' };
-  return cagr({ value: values[firstIndex]!, end: ends[firstIndex]! }, { value: values[lastIndex]!, end: ends[lastIndex]! });
+  return cagr({ value: values[firstIndex]!, end: ends[firstIndex]! }, { value: values[lastIndex]!, end: ends[lastIndex]! }, line);
 }
 
 /** Mean of the non-null values in the window (for percentages and multiples, where CAGR means nothing). */

@@ -96,7 +96,7 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     };
   }, [chart, segments]);
   if (hasData) return <span className="sr-only" data-testid="pe-history-pane">{TITLE} <span ref={readout} /></span>;
-  const error = failed || loaded?.dailyEvidence === null || (loaded?.financials.status === 'error' || loaded?.financials.status === 'invalid') || loaded?.prices.status === 'error';
+  const error = failed || loaded?.dailyEvidence === null || (loaded && loaded.financials.status !== 'ok' && loaded.financials.status !== 'missing') || loaded?.prices.status === 'error';
   const message = error ? '歷史本益比暫時無法載入。'
     : !loaded ? '載入歷史本益比…'
     : loaded.financials.status !== 'ok' || loaded.prices.status !== 'ok' ? '此標的尚無歷史本益比資料。'

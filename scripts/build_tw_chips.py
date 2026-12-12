@@ -29,8 +29,8 @@
    https://opendata.tdcc.com.tw/getOD.ashx?id=1-5
    CSV（可能帶 BOM）：資料日期,證券代號,持股分級,人數,股數,占集保庫存數比例%
    持股分級 17 為合計列，其「人數」即總股東人數（第 16 級為差異數調整，不計入）。只提供最新一週；歷史靠每次
-   執行把新的一週加進既有 tw-chips.json 累積（同一週重跑不會重複）。若整份檔案完全沒有第 17 級，才退回
-   加總第 1~15 級並印出警告。
+   執行把新的一週加進既有 tw-chips.json 累積（同一週重跑不會重複）。只取最新資料日期。該週完全沒有第 17 級時，
+   每檔限第 1~15 級人數各有一筆且均有效才加總，並印出警告。
 
 == 輸出格式（version 1）==
 {
@@ -474,8 +474,8 @@ def parse_tdcc_holders(data, wanted=None) -> ParseResult:
     missing = [name for name, index in (("資料日期", date_i), ("證券代號", code_i), ("持股分級", level_i), ("人數", people_i)) if index is None]
     if missing:
         return ParseResult("error", message=f"集保股權分散表：找不到欄位 {missing}；實際欄位：{[cell.strip() for cell in header]}")
-    needed = max(date_i, code_i, level_i, people_i)
-    totals, partial, dates, bad_rows = {}, {}, Counter(), 0
+    needed = max(date_i, code_i, level_i)
+    weeks, dates, bad_rows = {}, Counter(), 0
     for row in reader:
         if len(row) <= needed:
             if any(cell.strip() for cell in row):
@@ -484,33 +484,46 @@ def parse_tdcc_holders(data, wanted=None) -> ParseResult:
         code = _clean_code(row[code_i])
         if code is None or (wanted is not None and code not in wanted):
             continue
-        level, people = to_number(row[level_i]), to_number(row[people_i])
-        if level is None or people is None or people < 0:
+        day = parse_date(row[date_i])
+        if not day:
             bad_rows += 1
             continue
-        parsed_date = parse_date(row[date_i])
-        if parsed_date:
-            dates[parsed_date] += 1
+        dates[day] += 1
+        grades = weeks.setdefault(day, {}).setdefault(code, {})
+        level = to_number(row[level_i])
+        if level is None or not level.is_integer() or not 1 <= level <= TDCC_TOTAL_LEVEL:
+            bad_rows += 1
+            continue
         level = int(level)
-        if level == TDCC_TOTAL_LEVEL:
-            totals[code] = int(people)
-        elif 1 <= level < 16:  # 第 16 級是差異數調整，不計入
-            partial[code] = partial.get(code, 0) + int(people)
+        if level == 16:  # 差異數調整，不計入
+            continue
+        people = to_number(row[people_i]) if len(row) > people_i else None
+        if level in grades or people is None or not people.is_integer() or people < 0:
+            # 記住無效或重複的級別，避免後來的列覆蓋，或把無效合計當成沒有合計。
+            grades[level] = None
+            bad_rows += 1
+            continue
+        grades[level] = int(people)
     notes = []
     if bad_rows:
-        notes.append(f"{bad_rows} 列欄位不足或數值無法解析，已略過")
-    rows = totals
-    if not totals and partial:
-        rows = partial
-        notes.append("警告：整份檔案沒有第 17 級（合計）列，改用第 1~15 級加總；請確認格式是否改版")
-    if not rows:
-        return ParseResult("error", notes=notes, message=f"集保股權分散表：沒有可用資料列（標頭：{[cell.strip() for cell in header]}）")
-    if not dates:
-        return ParseResult("error", notes=notes, message="集保股權分散表：資料日期欄位無法解析")
-    best, _ = max(dates.items(), key=lambda item: (item[1], item[0]))
+        notes.append(f"{bad_rows} 列欄位不足、分級重複或數值無法解析，已略過")
+    if not weeks:
+        return ParseResult("error", notes=notes, message="集保股權分散表：沒有可用的資料日期")
+    latest = max(weeks)
     if len(dates) > 1:
-        notes.append(f"警告：檔案內有多個資料日期 {dict(dates)}，採用列數最多者 {best}")
-    return ParseResult("ok", date=best, rows=rows, notes=notes)
+        notes.append(f"警告：檔案內有多個資料日期 {dict(dates)}，只採用最新日期 {latest}")
+    stocks = weeks[latest]
+    if any(TDCC_TOTAL_LEVEL in grades for grades in stocks.values()):
+        rows = {code: grades[TDCC_TOTAL_LEVEL] for code, grades in stocks.items()
+                if grades.get(TDCC_TOTAL_LEVEL) is not None}
+    else:
+        levels = range(1, 16)
+        rows = {code: sum(grades[i] for i in levels) for code, grades in stocks.items()
+                if all(grades.get(i) is not None for i in levels)}
+        notes.append("警告：最新一週沒有第 17 級（合計）列，只採用第 1~15 級完整且不重複的加總；請確認格式是否改版")
+    if not rows:
+        return ParseResult("error", notes=notes, message=f"集保股權分散表：{latest} 沒有有效合計或完整分級")
+    return ParseResult("ok", date=latest, rows=rows, notes=notes)
 
 
 # ---------------------------------------------------------------- 純函式：歷史與輸出 ----------------------------------------------------------------

@@ -574,9 +574,13 @@ export class CachedMarketDataProvider implements MarketDataProvider {
     }
     const tx = db.transaction('entries', 'readwrite');
     await tx.store.put(entry);
-    const entries = (await tx.store.getAll()).filter(e => (e.kind === 'document') === (identity.kind === 'document'));
-    entries.sort((a, b) => b.createdAt - a.createdAt);
-    for (const expired of entries.slice(this.maxEntries)) await tx.store.delete(expired.key);
+    // Both the watchlist and the chart wait for each archive write. The total
+    // count bounds either bucket; don't clone every cached year to prove it fits.
+    if (await tx.store.count() > this.maxEntries) {
+      const entries = (await tx.store.getAll()).filter(e => (e.kind === 'document') === (identity.kind === 'document'));
+      entries.sort((a, b) => b.createdAt - a.createdAt);
+      for (const expired of entries.slice(this.maxEntries)) await tx.store.delete(expired.key);
+    }
     await tx.done;
   }
 

@@ -91,6 +91,10 @@
     "insider-buys.spec.ts"
   ],
   "focused": {
+    "financials-recovery.spec.ts": {
+      "projects": ["desktop-chromium", "iphone-webkit"],
+      "reason": "Check issuer identity and retained-report recovery in the actual financials view on desktop and iPhone."
+    },
     "financials-report-layout.spec.ts": {
       "projects": ["iphone-webkit"],
       "reason": "Measure reading-position stability as delayed Taiwan monthly revenue and chips resolve on a phone."

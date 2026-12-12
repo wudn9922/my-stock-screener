@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   CachedMarketDataProvider,
   MarketCacheCorruptionError,
@@ -47,6 +47,34 @@ function testProvider(
 function uniqueDbName() {
   return `atlas-market-cache-test-${Math.random().toString(36).slice(2)}`;
 }
+
+it('avoids full IndexedDB reads on first load while still pruning documents and bars independently', async () => {
+  const dbName = uniqueDbName();
+  let clock = 0;
+  const cache = new CachedMarketDataProvider(testProvider('startup', async () => sampleResult()),
+    { dbName, maxEntries: 2, now: () => ++clock });
+  const scan = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+  const document = (symbol: string) => cache.getDocument(symbol, async () => symbol, value => value);
+  try {
+    await document('AAPL');
+    await cache.getBars('AAPL', '5m');
+    expect(scan).not.toHaveBeenCalled();
+    await document('MSFT');
+    await cache.getBars('MSFT', '5m');
+    await document('NVDA');
+    await cache.getBars('NVDA', '5m');
+    const db = await openDB(dbName, MARKET_CACHE_VERSION);
+    try {
+      const keys = await db.getAllKeys('entries');
+      expect(keys.map(key => JSON.parse(String(key)).slice(1, 3))).toEqual([
+        ['MSFT', 'bars'], ['MSFT', 'document'], ['NVDA', 'bars'], ['NVDA', 'document'],
+      ]);
+    } finally { db.close(); }
+  } finally {
+    scan.mockRestore();
+    await cache.close();
+  }
+});
 
 it('keys the market cache by provider, symbol, timeframe, and exact range, and returns clones', async () => {
   let callsA = 0;

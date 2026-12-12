@@ -1,11 +1,14 @@
 """Offline, exchange-calendar-shaped fixtures. No production workflows or APIs."""
 import copy
 from datetime import datetime, timedelta
+import io
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from scripts import check_data_freshness as health
 
@@ -222,10 +225,35 @@ class DedupeRecoveryTest(unittest.TestCase):
 
     def test_daily_report_keeps_success_running_missing_and_saturday_rules(self):
         now=clock('2026-11-08T17:23:00+00:00') # Taipei Monday, checks Sunday
-        self.assertFalse(health.daily_report_issue([{'conclusion':'success'}],now)[0])
-        self.assertIn('仍在執行',health.daily_report_issue([{'status':'in_progress'}],now)[0]['daily-report'])
+        self.assertFalse(health.daily_report_issue([{'head_branch':'main','conclusion':'success'}],now)[0])
+        self.assertIn('仍在執行',health.daily_report_issue([{'head_branch':'main','status':'in_progress'}],now)[0]['daily-report'])
         self.assertIn('完全沒有執行',health.daily_report_issue([],now)[0]['daily-report'])
         self.assertEqual(health.daily_report_issue([],clock('2026-11-07T17:23:00+00:00')),({},set()))
+
+    def test_daily_report_queries_main_and_only_recovers_for_main(self):
+        now = clock('2026-11-08T17:23:00+00:00')  # Taipei Monday, checks Sunday
+        failed = {'head_branch': 'main', 'status': 'completed', 'conclusion': 'failure'}
+        others = [dict(failed, head_branch=branch, conclusion='success') for branch in ('feature', None)]
+        others.append({'head_branch': 'feature', 'status': 'in_progress'})
+
+        def open_runs(request, timeout):
+            query = parse_qs(urlsplit(request.full_url).query)
+            self.assertEqual(query['branch'], ['main'])
+            self.assertEqual(query['created'], ['2026-11-07T16:00:00+00:00..2026-11-08T16:00:00+00:00'])
+            return io.BytesIO(json.dumps({'workflow_runs': [failed, *others]}).encode())
+
+        runs = health.github_daily_runs('example/repository', 'fixture', now, opener=open_runs)
+        issues, checked = health.daily_report_issue(runs, now)
+        self.assertIn('沒有成功的執行', issues['daily-report'])
+        state, events = health.plan(None, issues, checked, now)
+        self.assertEqual([event['kind'] for event in events], ['failure'])
+        issues, checked = health.daily_report_issue(others, now)
+        self.assertIn('完全沒有執行', issues['daily-report'])
+        state, events = health.plan(state, issues, checked, now)
+        self.assertEqual(events, [])
+        self.assertTrue(state['problems']['daily-report']['active'])
+        issues, checked = health.daily_report_issue([*others, dict(failed, conclusion='success')], now)
+        self.assertEqual([event['kind'] for event in health.plan(state, issues, checked, now)[1]], ['recovered'])
 
     def test_cli_prepares_without_persisting_until_explicit_delivery_commit(self):
         data = sources('2026-11-02')
@@ -244,7 +272,7 @@ class DedupeRecoveryTest(unittest.TestCase):
                    'GENERATED_BRANCH_MODE': '1', 'GITHUB_OUTPUT': str(root / 'output')}
             with patch.dict(os.environ, env), patch.object(health, 'github_json', side_effect=fetch), \
                  patch.object(health, 'github_text', return_value=None), \
-                 patch.object(health, 'github_daily_runs', return_value=[{'conclusion': 'success'}]), \
+                 patch.object(health, 'github_daily_runs', return_value=[{'head_branch': 'main', 'conclusion': 'success'}]), \
                  patch.object(health.workflow_delivery_status, 'observe_expected', return_value={}):
                 self.assertEqual(health.main(args), 0)
                 first = health.read_json(root / 'events.json')
@@ -271,7 +299,7 @@ class ExternalDeliveryNoticeTest(unittest.TestCase):
                    'GITHUB_RUN_ID': '999', 'GITHUB_RUN_ATTEMPT': '2'}
             modules = health.workflow_delivery_status
             with patch.dict(os.environ, env, clear=True), patch.object(health, 'github_json', return_value=None), \
-                 patch.object(health, 'github_daily_runs', return_value=[{'conclusion': 'success'}]), \
+                 patch.object(health, 'github_daily_runs', return_value=[{'head_branch': 'main', 'conclusion': 'success'}]), \
                  patch.object(modules, 'observe_expected', return_value=observations), \
                  patch.object(health.scheduled_workflow_guard, 'github_request', return_value=lambda _: None), \
                  patch.object(modules, 'notice_already_accepted') as notified:

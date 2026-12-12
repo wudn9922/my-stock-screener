@@ -64,6 +64,31 @@ test('world index archive restores guest period returns without replacing the da
 });
 
 
+test('world index uses a newer archived close and one-day return with the actual trading date', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-12T07:00:00Z'));
+  const report = buildReport(1);
+  const indices = report.worldIndices as Array<Record<string, unknown>>;
+  report.worldIndices = [
+    { ...indices.find(index => index.symbol === '^N225'), close: 100, changePct: -1, asOf: '2026-12-10' },
+  ];
+  const requested = await mockSite(page, { report });
+  const files = {
+    2026: 'Date,Open,High,Low,Close,Volume\n2026-12-04,99,101,98,100,\n2026-12-10,99,101,98,100,\n2026-12-11,101,106,100,105,\n',
+  };
+  const root = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
+  await page.route(root + 'index/global/%255EN225.json',
+    route => route.fulfill({ json: archiveIndexFixture('^N225', files, 'global') }));
+  await page.route(root + 'global/%5EN225/2026.csv',
+    route => route.fulfill({ contentType: 'text/csv', body: files[2026] }));
+  await page.goto('./?page=world&view=indices');
+  const n225 = page.getByRole('row', { name: /日經225/ });
+  await expect(n225).toContainText('封存至 2026-12-11');
+  await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026-12-11$/);
+  await expect(n225.locator('td').nth(1)).toHaveText(/\+5\.00%\s*日 K 2026-12-11$/);
+  await expect(n225.locator('td').nth(2)).toHaveText('+5.00%');
+  expect(requested).not.toContain('^N225');
+});
+
 test('world index rows have native chart links and preserve comparison navigation', async ({ page, context }, info) => {
   await mockSite(page, { report: buildReport(1) });
   await page.goto('./?page=world&view=indices');

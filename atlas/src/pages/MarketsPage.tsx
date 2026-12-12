@@ -14,6 +14,7 @@ import { BreakoutCard } from '../ui/BreakoutCard';
 import { BreakoutWarningCard } from '../ui/BreakoutWarningCard';
 import { MarketWarningCard } from '../ui/MarketWarningCard';
 import { MarginTemperatureCard } from '../ui/MarginTemperatureCard';
+import { marketIndexTick } from '../chart/MarketTimeLabels';
 import { MiniChart } from '../ui/MiniChart';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneClass } from '../ui/format';
@@ -67,7 +68,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
       </div>
       <TrendBadge trend={index.trend} label={index.trendLabel} />
       </a>
-      <MiniChart symbol={index.symbol} height={244} maPeriods={index.maList} interactive showVolume live />
+      <MiniChart symbol={index.symbol} height={244} tickMarkFormatter={marketIndexTick} maPeriods={index.maList} interactive showVolume live />
       <a className="index-card-foot index-card-link" href={href} onClick={open} aria-label={`${index.name}，開啟完整圖表`}>
         <span className="ma-legend">
           {index.maList.length ? (

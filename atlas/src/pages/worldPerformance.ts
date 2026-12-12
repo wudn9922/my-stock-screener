@@ -150,26 +150,31 @@ export function performanceRow(bars: readonly CloseBar[]): PerformanceRow {
   };
 }
 
-/** The price date belongs to its actual source, not the report build time or the archive
- * used for longer returns. Daily bars carry their trading-session label as a UTC day. */
-function dailyStamp(symbol: string, time: number) {
-  return '日 K ' + (foreignIndexDailyDate(symbol, time) ?? utcDate(time).toISOString().slice(0, 10));
+/** A newer archive may replace the report only with a bar from that exact session.
+ * Non-archive daily history keeps its existing priority. */
+function dailyStamp(report: { symbol?: string; asOf: string | null }, time: number | null | undefined, archiveDate?: string) {
+  if (time == null || !Number.isFinite(utcDate(time).getTime())) return null;
+  const day = foreignIndexDailyDate(report.symbol ?? '', time) ?? utcDate(time).toISOString().slice(0, 10);
+  if (archiveDate !== undefined) {
+    const asOf = report.asOf;
+    if (!asOf || new Date(asOf).toJSON()?.slice(0, 10) !== asOf || day !== archiveDate || day <= asOf) return null;
+  }
+  return '日 K ' + day;
 }
 function reportStamp(day: string | null) {
   return '日報 ' + (day || '日期不詳');
 }
 
 export function worldIndexClose(report: { close: number | null; asOf: string | null; symbol?: string }, perf: PerformanceRow | null, archiveDate?: string) {
-  if (!archiveDate && perf?.last != null && perf.asOf !== null) {
-    return { last: perf.last, stamp: dailyStamp(report.symbol ?? '', perf.asOf) };
-  }
+  const stamp = dailyStamp(report, perf?.asOf, archiveDate);
+  if (stamp && perf?.last != null && Number.isFinite(perf.last) && perf.last > 0) return { last: perf.last, stamp };
   return { last: report.close, stamp: report.close == null ? null : reportStamp(report.asOf) };
 }
 
 // A missing one-day history return falls back to the report, even when the price is from history.
 export function worldIndexDayReturn(report: { symbol: string; asOf: string | null; changePct: number | null }, perf: PerformanceRow | null, archiveDate?: string) {
-  if (!archiveDate && perf?.r1d != null && perf.asOf != null)
-    return { r1d: perf.r1d, dayStamp: dailyStamp(report.symbol, perf.asOf) };
+  const dayStamp = dailyStamp(report, perf?.asOf, archiveDate);
+  if (dayStamp && perf?.r1d != null && Number.isFinite(perf.r1d)) return { r1d: perf.r1d, dayStamp };
   return { r1d: report.changePct, dayStamp: report.changePct == null ? null : reportStamp(report.asOf) };
 }
 

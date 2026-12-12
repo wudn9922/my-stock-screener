@@ -1,5 +1,5 @@
 import './inbox.css';
-import { useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import { userStorage } from '../auth/storage';
 import { settingsApi } from '../cloud/settingsApi';
 import { currentSubscription } from './webPush';
@@ -109,15 +109,46 @@ export function InboxSettings() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [unread, setUnread] = useState<Notice[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [statusFailed, setStatusFailed] = useState(false);
+  const [unreadFailed, setUnreadFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const session = useRef<AbortSignal | null>(null);
+  const statusVersion = useRef(0);
+  const unreadVersion = useRef(0);
+
+  const loadStatus = useCallback(async () => {
+    const signal = session.current;
+    if (!signal || signal.aborted) return;
+    const version = ++statusVersion.current;
+    try {
+      const pref = await call<{ enabled: boolean }>('status', {}, signal);
+      if (signal.aborted || version !== statusVersion.current) return;
+      if (typeof pref?.enabled !== 'boolean') throw new Error('Invalid inbox preference');
+      setEnabled(pref.enabled);
+      setStatusFailed(false);
+    } catch {
+      if (!signal.aborted && version === statusVersion.current) setStatusFailed(true);
+    }
+  }, []);
+  const loadUnread = useCallback(async () => {
+    const signal = session.current;
+    if (!signal || signal.aborted) return;
+    const version = ++unreadVersion.current;
+    try {
+      const rows = await call<Notice[]>('unread', {}, signal);
+      if (signal.aborted || version !== unreadVersion.current) return;
+      if (!Array.isArray(rows)) throw new Error('Invalid unread list');
+      setUnread(rows);
+      setUnreadFailed(false);
+    } catch {
+      if (!signal.aborted && version === unreadVersion.current) setUnreadFailed(true);
+    }
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
-    const refresh = () => {
-      void Promise.all([call<{ enabled: boolean }>('status', {}, controller.signal),
-        call<Notice[]>('unread', {}, controller.signal)]).then(([pref, rows]) => {
-        if (!controller.signal.aborted) { setEnabled(pref.enabled); setUnread(rows); setError(''); }
-      }).catch(() => { if (!controller.signal.aborted) setError('無法載入站內通知。'); });
-    };
+    session.current = controller.signal;
+    const refresh = () => { void loadStatus(); void loadUnread(); };
     refresh();
     window.addEventListener('online', refresh);
     window.addEventListener('focus', refresh);
@@ -131,28 +162,61 @@ export function InboxSettings() {
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('atlas-inbox-refresh', refresh);
     };
-  }, []);
+  }, [loadStatus, loadUnread]);
   const toggle = async (value: boolean) => {
+    const signal = session.current;
+    if (!signal || signal.aborted) return;
     setBusy(true);
+    setSaveFailed(false);
     try {
-      const pref = await call<{ enabled: boolean }>('save', { enabled: value });
+      const pref = await call<{ enabled: boolean }>('save', { enabled: value }, signal);
+      if (signal.aborted) return;
+      if (typeof pref?.enabled !== 'boolean') throw new Error('Invalid inbox preference');
+      // Invalidate every status read started before this write completed, including focus refreshes.
+      statusVersion.current++;
       setEnabled(pref.enabled);
+      setStatusFailed(false);
       window.dispatchEvent(new Event(changed));
-      setError('');
-    } catch { setError('無法儲存站內通知設定。'); }
-    finally { setBusy(false); }
+    } catch {
+      if (!signal.aborted) setSaveFailed(true);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  };
+  const markRead = async (eventId: string) => {
+    const signal = session.current;
+    if (!signal || signal.aborted) return;
+    try {
+      await call('read', { eventId }, signal);
+      if (signal.aborted) return;
+      setReadFailed(false);
+      window.dispatchEvent(new Event('atlas-inbox-refresh'));
+    } catch {
+      if (!signal.aborted) setReadFailed(true);
+    }
   };
   return <>
     <label className="push-toggle">使用 Atlas 時優先顯示站內通知
-      <input type="checkbox" checked={enabled === true} disabled={busy || enabled === null}
+      <input type="checkbox" checked={enabled === true} disabled={busy || enabled === null || statusFailed}
         onChange={event => void toggle(event.target.checked)} />
     </label>
-    {!!unread?.length && <section aria-label="未讀站內通知"><h4>未讀站內通知</h4><ul>
-      {unread.map(item => <li key={item.eventId}><a href={chartLink(item)}>{item.title}</a>
-        <button onClick={() => void call('read', { eventId: item.eventId }).then(() =>
-          window.dispatchEvent(new Event('atlas-inbox-refresh'))).catch(() => setError('無法標為已讀。'))}>標為已讀</button>
-      </li>)}
-    </ul></section>}
-    {error && <p role="alert">{error}</p>}
+    {statusFailed && <>
+      <p role="alert" className="push-error">無法載入站內通知設定。</p>
+      <button type="button" onClick={loadStatus}>重試載入站內通知設定</button>
+    </>}
+    {saveFailed && <p role="alert" className="push-error">無法儲存站內通知設定。</p>}
+    {(unreadFailed || readFailed || unread.length > 0) && <section aria-label="未讀站內通知">
+      <h4>未讀站內通知</h4>
+      {unreadFailed && <>
+        <p role="alert" className="push-error">無法載入未讀站內通知。</p>
+        <button type="button" onClick={loadUnread}>重試載入未讀通知</button>
+      </>}
+      {unread.length > 0 && <ul>
+        {unread.map(item => <li key={item.eventId}><a href={chartLink(item)}>{item.title}</a>
+          <button type="button" onClick={() => void markRead(item.eventId)}>標為已讀</button>
+        </li>)}
+      </ul>}
+      {readFailed && <p role="alert" className="push-error">無法標為已讀。</p>}
+    </section>}
   </>;
 }

@@ -1,7 +1,7 @@
-/* Screener: unmatched / failed rows of fixed and custom groups (rows, badges, chip "+N", the 全部｜成功｜未成功 control). */
+/* Report status counts, view control and row badges. */
 
-/* Group chip: the count is the matched stocks; the faint "+N" is the stocks that did not match. */
-.chip-unmatched {
+.chip-unmatched,
+.chip-unavailable {
   font-size: 11px;
   color: var(--text-3);
   opacity: 0.8;
