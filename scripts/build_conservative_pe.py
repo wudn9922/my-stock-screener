@@ -45,6 +45,7 @@ FINANCIALS = ROOT / "docs/report/financials"
 US_SEGMENTS = ROOT / "docs/report/fundamentals/us-segments.json"
 BASELINE_FIELDS = ("eps", "basis", "end", "annualEnd", "currency", "shareBasis", "adrRatio")
 DAILY_LIMIT = 45
+VALIDATION_SKIP_PERCENT = 20
 SLOW_FLASH_SECONDS = 100
 REFRESH_DAYS = 14  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
 MAX_ELIGIBLE = 600
@@ -80,6 +81,14 @@ class Transient(Exception):
 
 class ProviderInvalid(Invalid):
     """A provider response failed with a safe diagnostic code."""
+
+
+class UnresolvedEvidence(ProviderInvalid):
+    """Only a completed repair with a second known evidence mismatch."""
+
+    def __init__(self, original, retry):
+        super().__init__(str(original))
+        self.retry_reason = str(retry)
 
 
 class ProviderTransient(Transient):
@@ -729,20 +738,24 @@ def validate_answer(raw, news, segments):
     refs = answer["news"]
     if not isinstance(refs, list) or len(refs) > 20:
         raise ProviderInvalid("validation:news-count")
-    allowed = {(x["url"], x["date"]): x for x in news}
-    selected = {}
+    # Validate shapes before matching any evidence: a bad reference must
+    # not hide malformed fields behind an otherwise deferrable mismatch.
+    excerpt, risk = answer["segmentEvidence"], answer["riskEvidence"]
+    if any(value is not None and not isinstance(value, str) for value in (excerpt, risk)):
+        raise ProviderInvalid("validation:schema")
     for ref in refs:
         if not isinstance(ref, dict) or set(ref) != {"url", "date"} or not isinstance(ref["url"], str) or not isinstance(ref["date"], str):
             raise ProviderInvalid("validation:citation-schema")
+    allowed = {(x["url"], x["date"]): x for x in news}
+    selected = {}
+    for ref in refs:
         pair = (ref["url"], ref["date"])
         if pair not in allowed:
             raise ProviderInvalid("validation:citation-not-in-input")
         selected[pair] = allowed[pair]
-    excerpt = answer["segmentEvidence"]
-    if excerpt is not None and (not isinstance(excerpt, str) or not segments or excerpt not in segments["facts"]):
+    if excerpt is not None and (not segments or excerpt not in segments["facts"]):
         raise ProviderInvalid("validation:segment-not-in-input")
-    risk = answer["riskEvidence"]
-    if risk is not None and (not isinstance(risk, str) or not segments or risk not in segments.get("riskFactors", [])):
+    if risk is not None and (not segments or risk not in segments.get("riskFactors", [])):
         raise ProviderInvalid("validation:risk-not-in-input")
     if not selected and not (risk and excerpt):
         raise ProviderInvalid("validation:news-count")
@@ -1323,9 +1336,15 @@ class Providers:
                     retry_prompt = prompt.replace(*correction, 1)
                     retry_raw, _ = self.call(provider, retry_prompt, public["symbol"], single_attempt=True)
                     answer = self.validate(provider, retry_raw, sources, included, public["symbol"])
-                except (ProviderInvalid, Transient, StopRun):
-                    # A later 429, elapsed deadline, etc. must not reclassify
-                    # the known bad evidence as capacity-only or a normal skip.
+                except ProviderInvalid as retry:
+                    # Count exactly the two rejected evidence responses. Never
+                    # mask earlier non-capacity failures on the same stock.
+                    if ((str(retry) in EVIDENCE_REPAIR or str(retry) == "validation:segment-not-in-input")
+                            and noncapacity_requests() == before_noncapacity + 2):
+                        raise UnresolvedEvidence(original, retry) from None
+                    raise original from None
+                except (Transient, StopRun):
+                    # A missing repair (quota, deadline, etc.) is still a hard failure.
                     raise original from None
                 finally:
                     self.repair_posts += self.used.get(provider, 0) - before
@@ -1602,6 +1621,9 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             answer = providers.analyze(public, news, segments)
             write_report(output / (public["symbol"] + ".json"), public, answer, current())
             status, reason = "written", "Report written"
+        except UnresolvedEvidence as error:
+            status, reason = "validation-skip", stock_failure_reason(error)
+            counts.setdefault("validation_skips", {})[symbol] = (reason, error.retry_reason)
         except (Skipped, StopRun) as error:
             status, reason = "skipped", stock_failure_reason(error)
             stop = isinstance(error, StopRun)
@@ -1613,7 +1635,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                 stop = error.exhausted
             else:
                 stop = isinstance(error, Exhausted)
-        counts[status] += 1
+        counts["skipped" if status == "validation-skip" else status] += 1
         print(f"stock_result symbol={normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
         if stop:
             break
@@ -1621,10 +1643,27 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
 
 
 def analysis_outcome(counts):
-    """Valid skips are not failures. Unclassified failures are never assumed transient capacity."""
-    if not counts["failed"]:
-        return "ok"
-    return "capacity-only" if counts["failed"] == counts["capacity_failed"] else "failed"
+    """At most 20% of attempted stocks may defer invalid evidence; never mask hard failures."""
+    if counts["failed"] != counts.get("capacity_failed", 0):
+        return "failed"
+    deferred = len(counts.get("validation_skips", {}))
+    if deferred * 100 > VALIDATION_SKIP_PERCENT * counts.get("attempted", 0):
+        return "failed"
+    if deferred:
+        return "validation-skip"
+    return "capacity-only" if counts["failed"] else "ok"
+
+
+def validation_skip_summary(counts):
+    deferred = counts.get("validation_skips", {})
+    if not deferred:
+        return ""
+    lines = [f'## Evidence validation-skip: {len(deferred)}/{counts["attempted"]} attempted (limit {VALIDATION_SKIP_PERCENT}%)',
+             "No rejected output was written. Deferred until a later eligible sweep.", "",
+             "| Symbol | Initial rejection | Repair rejection |", "|---|---|---|"]
+    for symbol, (initial, retry) in sorted(deferred.items()):
+        lines.append(f"| {normalize(symbol)} | {initial} | {retry} |")
+    return "\n".join(lines) + "\n\n"
 
 
 def probe_symbols(selected):
@@ -1772,6 +1811,7 @@ def main():
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
                f'actionable {counts["failed"] - counts["capacity_failed"]}\n\n'
                f'UTC slots reserved: {state["used"]}/{cap}\n\n'
+               f'{validation_skip_summary(counts)}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:
         content += f'| {key} | {providers.used.get(key, 0)} | {providers.retries.get(key, 0)} | {state["providers"].get(key, 0)} |\n'

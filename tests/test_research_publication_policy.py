@@ -167,9 +167,11 @@ class ConservativePePublicationTests(unittest.TestCase):
             ("failed", "success", "success", 1), ("", "success", "success", 1),
             ("capacity-only", "failure", "success", 1), ("capacity-only", "success", "failure", 1),
             ("capacity-only", "skipped", "success", 1),
+            ("validation-skip", "success", "success", 0), ("validation-skip", "failure", "success", 1),
+            ("validation-skip", "success", "failure", 1), ("validation-skip", "success", "skipped", 1),
         ):
             with self.subTest(outcome=outcome, reports=reports, stress=stress):
                 res = subprocess.run(["bash", "-c", final["run"]], capture_output=True, text=True,
                                      env=dict(os.environ, ANALYSIS_OUTCOME=outcome, REPORTS=reports, STRESS=stress))
                 self.assertEqual(res.returncode, code)
-                self.assertEqual("::warning::" in res.stdout, code == 0 and outcome == "capacity-only")
+                self.assertEqual("::warning::" in res.stdout, code == 0 and outcome in ("capacity-only", "validation-skip"))
