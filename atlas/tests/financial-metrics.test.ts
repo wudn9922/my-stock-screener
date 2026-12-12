@@ -344,8 +344,8 @@ describe('year over year', () => {
     const ends = ['2021-12-31', '2022-12-31', '2023-12-31', '2024-12-31', '2025-12-31'];
     const values = [-10, 20, -5, -8, 4];
     expect(yoy(values, ends, 0, 'money')).toMatchObject({ value: null, baseIndex: null });
-    expect(yoy(values, ends, 1, 'money')).toMatchObject({ value: null, label: '轉盈', baseIndex: 0 });
-    expect(yoy(values, ends, 2, 'money')).toMatchObject({ value: -125, label: '轉虧' });
+    expect(yoy(values, ends, 1, 'money', 'netIncome')).toMatchObject({ value: null, label: '轉盈', baseIndex: 0 });
+    expect(yoy(values, ends, 2, 'money', 'netIncome')).toMatchObject({ value: -125, label: '轉虧' });
     expect(yoy(values, ends, 3, 'eps')).toMatchObject({ value: null, label: '續虧' });
     expect(yoy([100, 120], ends, 1, 'money')).toMatchObject({ value: 20, label: null, mode: 'growth' });
   });
@@ -372,7 +372,7 @@ describe('CAGR', () => {
   });
 
   it('a loss at either end → null 「期間有虧損，無法計算」', () => {
-    expect(cagr({ value: -5, end: '2020-12-31' }, { value: 10, end: '2024-12-31' })).toMatchObject({
+    expect(cagr({ value: -5, end: '2020-12-31' }, { value: 10, end: '2024-12-31' }, 'netIncome')).toMatchObject({
       value: null,
       reason: '期間有虧損，無法計算',
     });
@@ -530,8 +530,8 @@ describe('fixtures', () => {
     const data = fixture('loss-maker.json');
     const ctx = contextOf(data, 'annual');
     const income = metricSeries(ctx, 'netIncome').map((m) => m.value);
-    expect(yoy(income, data.annual.end, 4, 'money').label).toBe('轉盈');
-    expect(windowCagr(income, data.annual.end, [0, 1, 2, 3, 4]).reason).toBe('期間有虧損，無法計算');
+    expect(yoy(income, data.annual.end, 4, 'money', 'netIncome').label).toBe('轉盈');
+    expect(windowCagr(income, data.annual.end, [0, 1, 2, 3, 4], undefined, 'netIncome').reason).toBe('期間有虧損，無法計算');
     expect(windowCagr(metricSeries(ctx, 'revenue').map((m) => m.value), data.annual.end, [0, 1, 2, 3, 4]).value).toBeCloseTo(
       (Math.pow(5.1 / 0.8, 365.25 / 1461) - 1) * 100,
       6,

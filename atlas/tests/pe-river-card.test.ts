@@ -41,6 +41,7 @@ describe('PeRiverPanel states', () => {
     expect(html).toContain('data-state="ok"');
     expect(html).toContain('本益比河流圖');
     expect(html).toMatch(/近四季本益比（TTM） [\d.]+x · EPS 期末 2025-06-28 · 自身歷史第 \d+ 百分位/);
+    expect(html).toContain('股價至 2025-10-01 · 近四季本益比');
     expect(html).not.toContain('fin-big-unit');
     expect(html).not.toContain('pe-river-legend');
   });
@@ -52,6 +53,7 @@ describe('PeRiverPanel states', () => {
       expect(html).toMatch(/年度本益比 [\d.]+x · EPS 期末 2024-09-28 · 自身歷史第 \d+ 百分位/);
       expect(html).not.toContain('季度資料不足');
       if (defaultOpen) {
+        expect(html).toContain('股價至 2025-10-01 · ' + bars.at(-1)!.close.toFixed(2) + ' USD');
         expect(html).toContain('年度 EPS 6.12 · 期末 2024-09-28');
         expect(html).toContain('本頁美股河流採年度 EPS，不以季報計算 TTM');
       }

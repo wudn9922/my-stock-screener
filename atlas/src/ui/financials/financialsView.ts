@@ -115,7 +115,7 @@ export function buildView(
           break;
         }
       const comparable = comparableValues(results);
-      const changes = comparable.map((_, index) => yoy(comparable, ends, index, def.unit));
+      const changes = comparable.map((_, index) => yoy(comparable, ends, index, def.unit, def.id));
       // CAGR only where growth means something; ratios and the sign-flipping non-operating line get an average.
       const ratio = def.unit === 'pct' || def.unit === 'times' || id === 'nonOperatingIncome';
       metrics[id] = {
@@ -129,7 +129,7 @@ export function buildView(
         window,
         latestIndex,
         yoy: latestIndex === null ? null : changes[latestIndex]!,
-        cagr: ratio ? null : windowCagr(comparable, ends, window, kind === 'quarterly' ? quarters : undefined),
+        cagr: ratio ? null : windowCagr(comparable, ends, window, kind === 'quarterly' ? quarters : undefined, id),
         average: ratio ? windowAverage(values, window) : null,
       };
     }
@@ -204,12 +204,14 @@ export function keySummary(view: FinancialsView): KeySummary {
   return { index, tiles };
 }
 
+function signText(label: NonNullable<ChangeResult['label']>): ChipText {
+  return { text: label, tone: label === '轉盈' ? 'up' : label === '續虧' || label === '轉虧' ? 'down' : 'flat' };
+}
+
 /** Statement table cell in YoY mode: 「+12.3%」, or 轉盈 / 續虧 / 轉虧 when the base sign flips, or the dash. */
 export function changeCellText(change: ChangeResult | null): ChipText {
   if (!change) return { text: '—', tone: 'flat' };
-  if (change.label === '轉盈') return { text: '轉盈', tone: 'up' };
-  if (change.label === '續虧') return { text: '續虧', tone: 'down' };
-  if (change.label === '轉虧') return { text: '轉虧', tone: 'down' };
+  if (change.label) return signText(change.label);
   if (change.value === null) return { text: '—', tone: 'flat' };
   return { text: signed(change.value, 1, change.mode === 'diff' ? ' 百分點' : '%'), tone: toneClass(change.value) };
 }
@@ -217,8 +219,7 @@ export function changeCellText(change: ChangeResult | null): ChipText {
 /** 「年增 +12.3%」 for money and EPS, 「年增 +1.3 百分點」 for margins; 轉盈 / 續虧 / 轉虧 when the base sign flips. */
 export function keyChangeText(change: ChangeResult | null): ChipText {
   if (!change) return { text: '年增 —', tone: 'flat' };
-  if (change.label === '轉盈') return { text: '轉盈', tone: 'up' };
-  if (change.label === '續虧') return { text: '續虧', tone: 'down' };
+  if (change.value === null && change.label) return signText(change.label);
   if (change.value === null) return { text: '年增 —', tone: 'flat' };
   const tone = toneClass(change.value);
   if (change.mode === 'diff') return { text: `年增 ${signed(change.value, 1, ' 百分點')}`, tone };
@@ -419,8 +420,7 @@ const toneOf = (value: number | null): ChipText['tone'] =>
 /** 「YoY +2.1%」, 「YoY +1.3pp」, 「轉盈」… */
 export function yoyText(change: ChangeResult | null, unit: MetricUnit): ChipText {
   if (!change) return { text: 'YoY —', tone: 'flat' };
-  if (change.label === '轉盈') return { text: '轉盈', tone: 'up' };
-  if (change.label === '續虧') return { text: '續虧', tone: 'down' };
+  if (change.value === null && change.label) return signText(change.label);
   if (change.value === null) return { text: 'YoY —', tone: 'flat' };
   const suffix = change.mode === 'growth' ? '%' : unit === 'pct' ? 'pp' : unit === 'times' ? '倍' : '';
   const text = `YoY ${signed(change.value, unit === 'times' ? 2 : 1, suffix)}`;
@@ -430,7 +430,7 @@ export function yoyText(change: ChangeResult | null, unit: MetricUnit): ChipText
 /** 「CAGR +6.1%（9.0年）」 or the reason it is not computed. */
 export function cagrText(result: CagrResult | null): ChipText {
   if (!result) return { text: 'CAGR —', tone: 'flat' };
-  if (result.value === null) return { text: result.reason === '期間有虧損，無法計算' ? '期間有虧損，無法計算 CAGR' : 'CAGR —', tone: 'flat' };
+  if (result.value === null) return { text: result.reason?.endsWith('無法計算') ? result.reason + ' CAGR' : 'CAGR —', tone: 'flat' };
   return { text: `CAGR ${signed(result.value, 1, '%')}（${formatNumber(result.years ?? 0, 1)}年）`, tone: toneOf(result.value) };
 }
 

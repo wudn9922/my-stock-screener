@@ -138,7 +138,7 @@ export function statementRows(
       unit: def.unit,
       values,
       results,
-      changes: comparableValues(results).map((_, index, comparable) => yoy(comparable, ends, index, def.unit)),
+      changes: comparableValues(results).map((_, index, comparable) => yoy(comparable, ends, index, def.unit, def.id)),
       absent: def.compute === null || absent,
       note: def.compute === null ? NOT_PROVIDED : absent ? (structural ?? NOT_PROVIDED) : null,
       derived: results.some((result) => result.basis === 'derived' && result.value !== null),

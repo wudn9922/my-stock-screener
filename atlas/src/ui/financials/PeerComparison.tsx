@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FinancialNote } from './FinancialNote';
 import { loadFinancials, type FinancialHistory, type FinancialsLoadResult, type PeriodKind } from '../../fundamentals/FinancialHistory';
-import { industryPeers, peerFigures, peerExclusion, metricExclusion, PEER_COLUMNS, selectedPeerMedians } from '../../fundamentals/peerComparison';
+import { MAX_PEERS, industryPeers, peerFigures, peerExclusion, metricExclusion, PEER_COLUMNS, selectedPeerMedians } from '../../fundamentals/peerComparison';
 import { loadUniverse } from '../../report/universe';
 import type { PageProps } from '../../pages/pageProps';
 import { SymbolSearch } from '../SymbolSearch';
@@ -31,7 +31,7 @@ export function PeerComparison({
       setSymbols((previous) => (previous.length ? previous : peers.map((item) => item.symbol)));
       setDiscovered(true);
       setNote(
-        peers.length ? '自動加入相同產業的公司（依市值排序）；可移除或自行加入比較對象。' : '沒有可用的同產業分類，請搜尋並加入比較對象。',
+        peers.length ? '預設依市值選取同產業公司，未篩選財報期間。' : '沒有可用的同產業分類，請自行選擇比較對象。',
       );
     });
     return () => {
@@ -60,6 +60,7 @@ export function PeerComparison({
     return { symbol, result, data, figures, rowReason };
   }) : [];
   const pending = !discovered || symbols.some((symbol) => !results[symbol]);
+  const excluded = rows.slice(1).filter(({ rowReason, result }) => rowReason || (result && result.status !== 'ok'));
   const medians = target ? selectedPeerMedians(target, rows.slice(1).flatMap(({ figures }) => figures ? [figures] : [])) : [];
   return (
     <details className="fin-peers research-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}>
@@ -69,13 +70,18 @@ export function PeerComparison({
       {open && (
         <div className="research-disclosure-body">
           <p className="muted">{note}</p>
-          {symbols.length < 4 && (
+          {symbols.length >= MAX_PEERS ? (
+            <p role="status">
+              已選滿 {MAX_PEERS} 家，請先在表格右側移除一家，再搜尋加入其他同業。
+              {excluded.length > 0 && <> 目前未納入中位數：{excluded.map(({ symbol }) => displayTicker(symbol)).join('、')}。</>}
+            </p>
+          ) : (
             <SymbolSearch
               mode="dropdown"
               localSymbols={[]}
               onSelect={(result) => {
                 if (result.symbol !== history.symbol)
-                  setSymbols((previous) => (previous.includes(result.symbol) ? previous : [...previous, result.symbol].slice(0, 4)));
+                  setSymbols((previous) => (previous.includes(result.symbol) ? previous : [...previous, result.symbol].slice(0, MAX_PEERS)));
               }}
             />
           )}

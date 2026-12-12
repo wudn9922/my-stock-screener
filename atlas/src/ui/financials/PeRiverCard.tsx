@@ -81,6 +81,8 @@ export function PeRiverPanel({
   const chartData = useMemo(() => (result?.status === 'ok' ? buildRiverChartData(result.model, market) : null), [result, market]);
   const state = load.status !== 'ok' ? load.status : result!.status === 'ok' ? 'ok' : 'unavailable';
 
+  const dataDate = load.status === 'ok' && load.asOfSec > 0 ? calendarDate(load.asOfSec, market) : null;
+  const priceDate = dataDate ? '股價至 ' + dataDate : '股價日期未確認';
   let body;
   if (load.status === 'loading') {
     body = (
@@ -119,7 +121,6 @@ export function PeRiverPanel({
     const { model } = result;
     const { current } = model;
     const warning = shortWarning(model);
-    const dataDate = load.status === 'ok' && load.asOfSec > 0 ? calendarDate(load.asOfSec, market) : null;
     body = (
       <div className="pe-river-body">
         {current ? (
@@ -127,6 +128,7 @@ export function PeRiverPanel({
             <div className="fin-headline">
               <b className="fin-big">{formatMultiple(current.pe)}</b>
               <span className="fin-big-unit">{currentBasisLabel(current)}</span>
+              <span className="pe-river-price">{priceDate} · {current.close.toFixed(2)} {market.currency}</span>
               <span className="fin-period">{current.basis === 'ttm' ? 'TTM' : '年度'} EPS {current.eps.toFixed(2)} · 期末 {current.epsPeriodEnd}</span>
             </div>
             {current.basis === 'annual' && <p className="pe-river-fine">{annualOnly
@@ -167,7 +169,7 @@ export function PeRiverPanel({
           <div>
             <dt>資料日</dt>
             <dd>
-              股價至 {dataDate ?? '—'}（週 K 收盤，已還原分割、未還原股利）{load.status === 'ok' && load.stale ? '，快取資料可能不是最新' : ''}
+              {priceDate}（週 K 收盤，已還原分割、未還原股利）{load.status === 'ok' && load.stale ? '，快取資料可能不是最新' : ''}
             </dd>
           </div>
           <div>
@@ -203,7 +205,7 @@ export function PeRiverPanel({
     <FoldCard
       className="pe-river"
       title="本益比河流圖"
-      summary={riverSummary(load, result)}
+      summary={riverSummary(load, result, priceDate)}
       defaultOpen={defaultOpen}
       lazy
       dataAttributes={{ 'data-group': 'pe-river', 'data-state': state }}
@@ -214,12 +216,12 @@ export function PeRiverPanel({
 }
 
 /** One line in the folded head: the current multiple once the prices are in, else the state. */
-function riverSummary(load: PriceLoad, result: ReturnType<typeof buildPeRiver> | null): string {
+function riverSummary(load: PriceLoad, result: ReturnType<typeof buildPeRiver> | null, priceDate: string): string {
   if (load.status === 'loading') return '載入股價與本益比中';
   if (load.status === 'error') return '股價資料暫時無法載入，展開後可重試';
   if (result && result.status === 'ok') {
     const current = result.model.current;
-    return current ? `${currentBasisLabel(current)} ${formatMultiple(current.pe)} · EPS 期末 ${current.epsPeriodEnd} · ${percentileText(current)}` : '河流圖已計算，目前沒有可用的本益比';
+    return current ? `${priceDate} · ${currentBasisLabel(current)} ${formatMultiple(current.pe)} · EPS 期末 ${current.epsPeriodEnd} · ${percentileText(current)}` : '河流圖已計算，目前沒有可用的本益比';
   }
   return result?.message ?? '資料不足，無法計算河流圖';
 }

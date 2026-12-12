@@ -2,6 +2,8 @@ import type { GroupItem } from '../report/schema';
 import type { FinancialHistory, PeriodKind } from './FinancialHistory';
 import { METRICS, comparableValues, contextOf, metricSeries, yoy, type MetricId } from './financialMetrics';
 
+export const MAX_PEERS = 4;
+
 /** An industry match is required; a shared broad sector alone is not a peer match. */
 export function industryPeers(symbol: string, items: readonly GroupItem[]): GroupItem[] {
   const current = items.find((item) => item.symbol === symbol);
@@ -10,7 +12,7 @@ export function industryPeers(symbol: string, items: readonly GroupItem[]): Grou
   return items
     .filter((item) => item.symbol !== symbol && item.profile?.industry === industry)
     .sort((a, b) => (b.profile?.marketCap ?? 0) - (a.profile?.marketCap ?? 0))
-    .slice(0, 4);
+    .slice(0, MAX_PEERS);
 }
 
 export const PEER_COLUMNS = [
@@ -51,7 +53,7 @@ export function peerFigures(history: FinancialHistory, kind: PeriodKind, alignTo
       if (index < 0) return { value: null, reason: `沒有${kind === 'quarterly' ? '季度' : '年度'}資料` };
       if (!growth) return METRICS[id].compute(ctx, index);
       const values = comparableValues(metricSeries(ctx, id));
-      const result = yoy(values, ends, index, METRICS[id].unit);
+      const result = yoy(values, ends, index, METRICS[id].unit, id);
       return { value: result.value, reason: result.label ?? result.reason,
         baseEnd: result.baseIndex === null ? null : ends[result.baseIndex] };
     }),
