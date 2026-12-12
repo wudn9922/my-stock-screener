@@ -92,3 +92,4 @@
 {"kind":"source","id":"archive-tw","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-11T10:07:18+00:00","observedAt":"2026-12-11T19:40:55.984171+00:00"}
 {"kind":"source","id":"archive-us","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-11T10:07:18+00:00","observedAt":"2026-12-11T19:40:55.984171+00:00"}
 {"kind":"workflow","id":"conservative-pe-ai.yml","status":"success","lastSuccessAt":"2026-12-11T19:44:59+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-12T00:42:44.274077+00:00"}
+{"kind":"workflow","id":"insider-buys-us.yml","status":"failure","lastSuccessAt":null,"reasonCode":"schedule-missing","observedAt":"2026-12-12T01:34:10.424393+00:00"}
