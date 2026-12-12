@@ -5,9 +5,9 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { directory, mockSite } from './mocks';
 import { isCompactConsole, openConsoleSection } from './console-nav';
-import { accessEnvelope, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
+import { accessEnvelope, accountPreference, installLineAccount, mockDeviceAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
-import type { SavedWatchlist } from '../src/watchlists/model';
+import { createWatchlist, type SavedWatchlist } from '../src/watchlists/model';
 
 const primary = (page: Page) => page.getByRole('navigation', { name: '主要頁面' }).filter({ visible: true });
 const sections = (page: Page) => page.getByRole('navigation', { name: '市場分頁' });
@@ -187,6 +187,71 @@ test('market section inventory and remembered selectors, screener filters, chart
   await page.getByRole('button', { name: 'K線', exact: true }).click();
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   expect(await page.getByTestId('chart').evaluate(node => (window as unknown as { inventoryChart: Element }).inventoryChart === node)).toBe(true);
+});
+
+test('Console backup distinguishes the seven default list cards and eight chart favourites from the saved file', async ({ page }) => {
+  if (!isCompactConsole(page)) await page.setViewportSize({ width: 390, height: 844 });
+  await mockSite(page);
+  await mockDeviceAccount(page);
+  await page.goto('./?page=console');
+  const row = page.getByRole('link', { name: /^備份與還原/ });
+  await expect(row).toContainText('清單 7・收藏 8・條件 0');
+  await openConsoleSection(page, 'lists');
+  await expect(page.locator('.list-manager-lists .list-card')).toHaveCount(7);
+  const favorites = page.locator('.list-card').filter({ hasText: '圖表收藏' });
+  await expect(favorites.locator('.list-card-count')).toHaveText('8 檔');
+  await favorites.locator('summary').click();
+  await favorites.getByRole('button', { name: /^從 圖表收藏 移除/ }).first().click();
+  await expect(favorites.locator('.list-card-count')).toHaveText('7 檔');
+  await page.getByRole('button', { name: '返回我的', exact: true }).click();
+  await expect(row).toContainText('清單 7・收藏 7・條件 0');
+  await row.click();
+  const card = page.getByRole('region', { name: '清單備份' });
+  await expect(card).toContainText('清單頁共 7 份。圖表收藏 7 檔與分組不在這份備份中。');
+  await expect(card).toContainText('備份清單 0 份');
+});
+
+test('Console backup and restore show counts for the actual watchlist file', async ({ page }) => {
+  if (!isCompactConsole(page)) await page.setViewportSize({ width: 390, height: 844 });
+  await mockSite(page);
+  await mockDeviceAccount(page);
+  const manual = createWatchlist({ name: '手動自選', market: 'TW', group: 'universe-tw', kind: 'manual', filters: '', symbols: ['2330.TW'] });
+  const rules = createWatchlist({ name: '條件自選', market: 'TW', group: 'universe-tw', filters: 'pe::20;rs:85' });
+  const key = accountPreference('atlas-saved-watchlists-v1');
+  const raw = JSON.stringify({ version: 1, lists: [manual, rules] }, null, 2);
+  await page.addInitScript(({ key, raw }) => localStorage.setItem(key, raw), { key, raw });
+  await page.goto('./?page=console');
+  await openConsoleSection(page, 'backup');
+  const card = page.getByRole('region', { name: '清單備份' });
+  const summary = card.getByRole('list', { name: '匯出備份內容' });
+  await expect(card).toContainText('清單頁共 9 份。圖表收藏 8 檔與分組不在這份備份中。');
+  await expect(summary.getByRole('listitem')).toHaveText([
+    '備份清單 2 份（手動 1 份、條件清單 1 份）', '篩選條件 2 個',
+  ]);
+  const exported = page.waitForEvent('download');
+  await card.getByRole('button', { name: '匯出清單備份' }).click();
+  const download = await exported;
+  expect(download.suggestedFilename()).toBe('atlas-watchlists.json');
+  expect(readFileSync((await download.path())!, 'utf8')).toBe(raw);
+
+  const replacement = { version: 1, lists: [{ ...rules, filters: 'pe::20' }] };
+  const restore = { name: 'restore.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(replacement)) };
+  const input = card.locator('input[type="file"]');
+  for (const accepted of [false, true]) {
+    const message = page.waitForEvent('dialog').then(async dialog => {
+      const text = dialog.message();
+      if (accepted) await dialog.accept();
+      else await dialog.dismiss();
+      return text;
+    });
+    await input.setInputFiles(restore);
+    expect(await message).toBe('匯入會取代目前的條件清單，建議先匯出備份。是否繼續？');
+    await expect(summary.getByRole('listitem').first()).toHaveText(accepted
+      ? '備份清單 1 份（手動 0 份、條件清單 1 份）' : '備份清單 2 份（手動 1 份、條件清單 1 份）');
+    await expect(summary.getByRole('listitem').last()).toHaveText(`篩選條件 ${accepted ? 1 : 2} 個`);
+    await expect(card).toContainText(`清單頁共 ${accepted ? 8 : 9} 份。圖表收藏 8 檔`);
+  }
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toEqual(replacement);
 });
 
 test('watchlists retain actions and cloud lists; 我的 retains parameters, admin, display/App and gear', async ({ page }, info) => {

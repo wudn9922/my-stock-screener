@@ -1,0 +1,90 @@
+name: Saturday US Screener
+run-name: ${{ (github.event_name == 'schedule' || inputs.delivery) && 'Saturday US publication' || 'Saturday US preview' }}
+
+# Separate producer: a Daily Stock Screener completion also launches Taiwan
+# theme, financials and universe jobs. Do not launch that chain on Saturday.
+on:
+  schedule:
+    - cron: '47 8 * * 6'
+  workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Publish Saturday delivery (leave off for a non-publishing simulation)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: daily-stock-screener
+  cancel-in-progress: false
+
+env:
+  GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  delivery-slot:
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery)) && vars.GENERATED_BRANCH_MODE == '1'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: schedule-us-saturday.yml
+  build:
+    needs: delivery-slot
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && vars.GENERATED_BRANCH_MODE == '1' &&
+          (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Restore generated inputs
+        run: python scripts/generated_branch.py restore
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Scan only US groups without sending another daily notification
+        env:
+          US_SATURDAY_ONLY: '1'
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          SUPABASE_USER_ID: ${{ secrets.SUPABASE_USER_ID }}
+          ADMIN_LINE_USER_ID: ${{ vars.ADMIN_LINE_USER_ID || 'Ua0037dbd5037b64fc76804c60520ad76' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          CUSTOM_GROUP_TEST_MODE: "false"
+        run: |
+          python main.py
+          python scripts/report_run_status.py
+      - name: Build US themes
+        run: python scripts/build_themes.py --market us
+      - name: Verify both US data dates against the latest closed session
+        run: python -m scripts.saturday_report
+      - name: Publish Saturday US report and theme rotation
+        id: publish
+        if: needs.delivery-slot.outputs.slot != ''
+        run: python scripts/generated_branch.py publish daily
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.publish.outcome == 'success'
+        run: echo 'Scheduled delivery publication was verified.'
+  notify-system-failure:
+    needs: [delivery-slot, build]
+    if: ${{ always() && (failure() || cancelled()) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      title: "${{ github.workflow }} · 執行失敗／取消"
+      needs-json: ${{ toJSON(needs) }}
+    secrets:
+      DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
+      LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+      LINE_USER_ID: ${{ secrets.LINE_USER_ID }}

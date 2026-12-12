@@ -22,14 +22,16 @@ import type { PageProps } from './pageProps';
 import { SecRadar } from '../ui/research/SecRadar';
 import { ParameterConsole } from '../ui/ParameterConsole';
 import { symbolMarket } from '../lists/unifiedLists';
+import { useUnifiedLists } from '../lists/listActions';
+import { getChartStore, initializeChartStore } from '../app/chartStore';
 import { ListManager } from '../ui/ListManager';
 import { watchlistStore } from '../watchlists/store';
-import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistSchema, type WatchlistVisit } from '../watchlists/model';
+import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistSchema, type WatchlistDocument, type WatchlistVisit } from '../watchlists/model';
 import { refreshCloudWatchlist, type CloudWatchlist } from '../watchlists/cloud';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from '../watchlists/restore';
 import { watchlistCloudSync } from '../watchlists/sync';
-import { activeChips, needsGrowth, parseFilters } from './screenerFilters';
+import { activeChips, countFilters, needsGrowth, parseFilters } from './screenerFilters';
 import { loadUniverse, UNIVERSE_GROUP_KEYS, universeMarketOf } from '../report/universe';
 import { loadMarketGrowth } from '../fundamentals/GrowthProvider';
 import {
@@ -59,6 +61,26 @@ import { chartList } from '../app/listContext';
 import { watchlistActionsRequest } from '../app/watchlistActionsRequest';
 
 type CloudList = CloudWatchlist;
+
+function BackupCounts({ document: { lists }, compact = false }: { document: WatchlistDocument; compact?: boolean }) {
+  // Use the same account-scoped view as ListManager. Only SavedWatchlist rows
+  // belong to atlas-watchlists.json; the favourites and groups are separate.
+  const chartStore = getChartStore();
+  useEffect(() => { void initializeChartStore(chartStore); }, [chartStore]);
+  const data = useUnifiedLists(true, chartStore);
+  const favorites = chartStore.getSnapshot().storageError ? undefined : data.lists.find(list => list.kind === 'favorites')?.symbols.length;
+  const total = data.loading || data.error || favorites === undefined ? '—' : data.lists.length;
+  const manual = lists.filter(list => list.kind === 'manual').length;
+  const conditions = lists.reduce((sum, list) => sum + countFilters(parseFilters(list.filters)), 0);
+  if (compact) return <>清單 {total}・收藏 {favorites ?? '—'}・條件 {conditions}</>;
+  return <>
+    <p>清單頁共 {total} 份。圖表收藏 {favorites ?? '—'} 檔與分組不在這份備份中。</p>
+    <ul aria-label="匯出備份內容">
+      <li>備份清單 {lists.length} 份（手動 {manual} 份、條件清單 {lists.length - manual} 份）</li>
+      <li>篩選條件 {conditions} 個</li>
+    </ul>
+  </>;
+}
 
 export default function ConsolePage({ report, navigate, openChart, list: requested, section = 'settings', view }: PageProps & {
   list?: string;
@@ -456,7 +478,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             <>
             <section className="console-card me-backup" aria-label="清單備份">
               {(error || storageError) && <p role="alert" className="console-message">{error || storageError}</p>}
-              <p className="muted">備份與還原你的自選與條件清單；匯入會取代目前的條件清單，建議先匯出備份。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
+              <p className="muted">匯入會取代目前的手動與條件清單，建議先匯出備份。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
+              {canPersist() && !storageError && <BackupCounts document={document} />}
               <div className="console-actions">
                 <button type="button" className="ghost-button" disabled={!canPersist()} onClick={download}
                   title={!canPersist() ? '目前僅暫存，未獲保存授權' : undefined}>匯出清單備份</button>
@@ -499,7 +522,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               <MeRow label="資料狀態" route={{ page: 'console', view: 'status' }} navigate={go}
                 value={reportDate ? <>報告日 <span className="num">{formatDateTime(reportDate, false)}</span></> : undefined} />
               <MeRow label="備份與還原" route={{ page: 'console', view: 'backup' }} navigate={go}
-                value={canPersist() ? <><span className="num">{document.lists.length}</span> 份清單</> : '登入後可匯出'} />
+                value={!canPersist() ? '登入後可匯出' : storageError ? '無法讀取清單' : <BackupCounts document={document} compact />} />
               {access.isAdmin && <MeRow label="管理員儲存權限" route={{ page: 'console', view: 'admin' }} navigate={go} />}
             </MeGroup>
           </>

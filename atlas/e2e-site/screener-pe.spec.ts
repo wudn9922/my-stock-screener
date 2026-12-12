@@ -403,6 +403,25 @@ async function fixedScopeFixture(page: Page, withUnmatched = false) {
     items: { AAPL: { epsTtm: 10, epsAnnual: 10, source: 'SEC frames' }, MSFT: { epsTtm: 2, epsAnnual: 2, source: 'SEC frames' } } } }));
 }
 
+test('the US full-market filter and daily ambush buttons identify their distinct sources', async ({ page }) => {
+  await fixedScopeFixture(page);
+  await page.goto('./?page=screener&group=universe-us');
+  const groups = page.getByRole('group', { name: '選股群組', exact: true });
+  const all = groups.getByRole('button', { name: '美股全市場篩選', exact: true });
+  const daily = groups.getByRole('button', { name: /^全市場潛伏（日報）/ });
+  await expect(all).toContainText('全市場篩選');
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  await expect(all.locator('.chip-count')).toHaveText('2');
+  await daily.click();
+  await expect(page).toHaveURL(/group=us_all/);
+  await expect(daily).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.screener-row').first()).toBeVisible();
+  await all.click();
+  await expect(page).toHaveURL(/group=universe-us/);
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.screener-row')).toHaveCount(2);
+});
+
 test('zero in the fixed low-P/E daily group is not a zero for the US full-market screener', async ({ page }, info) => {
   await fixedScopeFixture(page);
   await page.goto('./?page=screener&group=us_g2&f=pe::20');

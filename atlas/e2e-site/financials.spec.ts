@@ -190,6 +190,7 @@ test('financial stock and peer controls do not supplement the directory with Tai
 test('a long financial history does not badge an EPS-only latest quarter as complete', async ({ page }) => {
   const file = JSON.parse(fixtures.AAPL!);
   file.symbol = 'NVDA';
+  file.quarterly.values.netIncome.fill(null); // No earlier quarter has the complete set.
   for (const values of Object.values(file.quarterly.values) as (number | null)[][]) values[values.length - 1] = null;
   file.quarterly.values.epsDiluted[file.quarterly.end.length - 1] = 2.70;
   await mockFinancials(page, {}, { NVDA: JSON.stringify(file) });
@@ -199,6 +200,24 @@ test('a long financial history does not badge an EPS-only latest quarter as comp
   await expect(strip.locator('.fin-quarter-value')).toHaveText(['2.70', '—', '—', '—']);
   await strip.getByText('當季資料來源', { exact: true }).click();
   await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/06/28 · 資料來源：Yahoo');
+  await page.getByRole('button', { name: '歷史品質佳' }).click();
+  await expect(page.locator('.fin-quality-panel')).toContainText('這項評級不代表當季欄位齊全');
+});
+
+test('the strip identifies the prior full fiscal quarter when the latest contains only EPS', async ({ page }) => {
+  const file = JSON.parse(fixtures.AAPL!);
+  file.symbol = 'NVDA';
+  for (const values of Object.values(file.quarterly.values) as (number | null)[][]) values[values.length - 1] = null;
+  file.quarterly.values.epsDiluted[file.quarterly.end.length - 1] = 2.70;
+  await mockFinancials(page, {}, { NVDA: JSON.stringify(file) });
+  await page.goto('./?page=financials&symbol=NVDA');
+  const strip = page.getByRole('region', { name: '當季財報' });
+  await expect(strip).toContainText('FY2025 Q3 僅有 EPS 2.70，改列最近完整季度 FY2025 Q2');
+  await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
+  await expect(strip).toContainText('本季主要欄位可用 4/4');
+  await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
+  await strip.getByText('當季資料來源', { exact: true }).click();
+  await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/03/29 · 資料來源：Yahoo');
   await page.getByRole('button', { name: '歷史品質佳' }).click();
   await expect(page.locator('.fin-quality-panel')).toContainText('這項評級不代表當季欄位齊全');
 });
@@ -1276,8 +1295,12 @@ test('Taiwan monthly revenue chart preserves gaps and reuses financial time cont
   const card = page.getByRole('region', { name: '台股月營收' });
   await expect(card).toContainText('10 月營收公布中（1/10 家）');
   await expect(card).toContainText('2026-10：-6.9 億元');
-  await expect(card).toContainText('年增 —%');
-  await expect(card.getByRole('button', { name: '2026-10 營收 -6.9 億元，年增 —%' })).toHaveClass(/negative/);
+  await expect(card).toContainText('月增 -789.73% · 年增 —');
+  await expect(card).toContainText('近三月累計年增：—');
+  await expect(card).not.toContainText('—%');
+  await expect(card.getByRole('button', { name: '2026-10 營收 -6.9 億元，年增 —', exact: true })).toHaveClass(/negative/);
+  await card.getByRole('button', { name: '2026-09 營收 2 億元，年增 100%', exact: true }).click();
+  await expect(card).toContainText('月增 100% · 年增 100%');
   const axis = card.getByRole('group', { name: '月營收與年增率時間軸' });
   await expect(axis).toContainText('12 月');
   await axis.getByRole('button', { name: '縮小時間軸' }).click();

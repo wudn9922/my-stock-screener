@@ -12,7 +12,7 @@ TAIPEI = timezone(timedelta(hours=8))
 RETENTION_DAYS = 30
 STATES = {
     "source": {"ok", "late", "stale", "missing"},
-    "workflow": {"unknown", "completed", "queued", "in_progress", "requested",
+    "workflow": {"unknown", "not_due", "completed", "queued", "in_progress", "requested",
                  "waiting", "pending", "success", "failure", "cancelled", "skipped",
                  "timed_out", "action_required", "neutral", "startup_failure", "stale"},
 }
@@ -21,7 +21,7 @@ REASONS = {
                "invalid-input", "future-data", "calendar-unavailable",
                "upstream-retained", "upstream-unavailable"},
     "workflow": {"runs-unavailable", "no-runs", "run-observed",
-                 "schedule-ok", "schedule-late", "schedule-missing", "schedule-unknown"},
+                 "schedule-ok", "schedule-late", "schedule-missing", "schedule-unknown", "schedule-not_due"},
 }
 KEYS = {"observedAt", "kind", "id", "status", "lastSuccessAt", "reasonCode"}
 

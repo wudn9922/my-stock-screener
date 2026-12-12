@@ -155,6 +155,7 @@ POLICIES = {
         (("publish-recollection", RECEIPT),),
     ), healthy_jobs=True),
     "schedule.yml": DAILY_PUBLICATION,
+    "schedule-us-saturday.yml": proof("build", RECEIPT),
     # Its legacy publisher can succeed after a failed/empty chips build.
     "tw-chips.yml": proof("build", RECEIPT),
     "universe-full.yml": Publication((

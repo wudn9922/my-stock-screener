@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { marketCalendar } from '../market-data/MarketCalendar';
 import { reportUrl } from './loadReport';
 import { defaultMarketProxyUrl } from '../market-data/EdgeYahooProvider';
 import { marketProxyAccess } from '../market-data/marketProxyAccess';
@@ -48,12 +49,15 @@ export type Warrant = z.infer<typeof warrant>;
 export type WarrantFile = z.infer<typeof warrantFileSchema>;
 const timestamp = z.number().int().positive().max(253_402_300_799);
 const bookPrice = z.number().nonnegative().nullable().transform(value => value || null);
-const quote = z.object({
-  status: z.enum(['available', 'no_book', 'no_quote', 'stale', 'source_unavailable']),
-  quoteTime: timestamp.nullable(),
+const levels = z.object({
   bid: bookPrice, ask: bookPrice,
   bidSize: z.number().finite().nonnegative().nullable(), askSize: z.number().finite().nonnegative().nullable(),
 }).transform(book => ({ ...book, bidSize: book.bid === null ? null : book.bidSize, askSize: book.ask === null ? null : book.askSize }));
+const quote = z.object({
+  status: z.enum(['available', 'no_book', 'no_quote', 'stale', 'source_unavailable']),
+  quoteTime: timestamp.nullable(),
+  closeCandidate: levels.optional(),
+}).and(levels);
 export const warrantQuotesSchema = z.object({
   asOf: timestamp, source: z.literal('twse-mis'), session: z.enum(['regular', 'closed']),
   results: z.record(z.string(), quote),
@@ -101,20 +105,36 @@ export async function loadWarrantQuotes(symbols: string[], signal: AbortSignal):
   return { ...result, results: Object.fromEntries(symbols.flatMap(symbol => result.results[symbol] ? [[symbol, result.results[symbol]!]] : [])) };
 }
 
+// Never guess Friday or a holiday from a weekday alone. Without a
+// calendar retain the original same-day-only rule.
+function latestWarrantClose(now: number, today: string, calendar: typeof marketCalendar) {
+  const current = calendar.session(taiwanProfile, now);
+  if (current === undefined) return marketDateTime(today, taiwanProfile.sessionCloseMinutes, taiwanProfile);
+  if (current && now >= current.open * 1000) return now >= current.close * 1000 ? current.close : null;
+  const previous = calendar.recentSessions('TW', today, 2, new Set()).filter(day => day < today).at(-1);
+  return previous ? calendar.sessionForDate('TW', previous)?.close : null;
+}
+
 /** A large scan can outlast a book's MIS freshness window before the last batch finishes. */
-export function currentWarrantQuotes(samples: Record<string, WarrantQuoteSample>, now: number): Record<string, WarrantQuote> {
+export function currentWarrantQuotes(samples: Record<string, WarrantQuoteSample>, now: number, calendar = marketCalendar): Record<string, WarrantQuote & { snapshot?: boolean }> {
   const today = warrantDate(now);
   const midnight = marketDateTime(today, 0, taiwanProfile);
-  const close = marketDateTime(today, taiwanProfile.sessionCloseMinutes, taiwanProfile);
+  const close = latestWarrantClose(now, today, calendar);
   return Object.fromEntries(Object.entries(samples).map(([symbol, { book, session, asOf }]) => {
     const time = book.quoteTime;
+    // Holiday weekdays can look regular to the proxy. The calendar, not
+    // the proxy's weekday heuristic, decides when a prior close expires.
+    if (book.status === 'stale' && book.closeCandidate && time !== null && time === close && time <= asOf && time < midnight
+      && (book.closeCandidate.bid !== null || book.closeCandidate.ask !== null)) {
+      return [symbol, { ...book.closeCandidate, quoteTime: time, status: 'available', snapshot: true }];
+    }
     let status = book.status;
     if (status === 'available') {
       if (time === null || time > asOf || (book.bid === null && book.ask === null)) status = 'no_quote';
       else if (session === 'closed' && time !== close) status = 'stale';
       else if (session === 'regular' && (time < midnight || time >= midnight + 86_400 || now / 1000 - time > QUOTE_MAX_AGE)) status = 'stale';
     }
-    if (status === 'available') return [symbol, book];
+    if (status === 'available') return [symbol, session === 'closed' ? { ...book, snapshot: true } : book];
     return [symbol, { status, quoteTime: time, bid: null, ask: null, bidSize: null, askSize: null }];
   }));
 }

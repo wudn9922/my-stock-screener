@@ -104,7 +104,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
             </> : access.status !== 'quota' && '載入最佳買賣價…'}
           </>}
         </div>
-        {scan?.lastAsOf && <p className="muted">證交所 MIS · {scan.session === 'regular' ? '末批交易時段' : '末批非交易時段／收盤快照'} · 取得時間（台北）{timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
+        {scan?.lastAsOf && <p className="muted">證交所 MIS · {books.some(book => book.snapshot) ? '收盤快照' : scan.session === 'regular' ? '末批交易時段' : '末批非交易時段／收盤快照未取得'} · 取得時間（台北）{timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
         {access.status === 'ready' && scan?.paused && <button type="button" className="ghost-button" onClick={continueScan}>從下一批繼續查詢</button>}
         {access.status === 'ready' && scan && (!scan.loading || scan.paused) && <button className="ghost-button" onClick={refresh}>重新整理報價</button>}
       </div>}
@@ -131,7 +131,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
               <div><dt>到期日</dt><dd>{row.expiryDate}{expiry && <span className="muted"> · {expiry}</span>}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}</dd></div>
               <div><dt>發行商</dt><dd>{row.issuer ?? '—'}</dd></div>{!guest && <div><dt>買量／賣量</dt><dd>{amount(book?.bidSize)}／{amount(book?.askSize)}</dd></div>}
             </dl>
-            <p className="muted">{guest ? '買賣報價需登入' : q ? <>{statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : '尚未取得報價'}</p>
+            <p className="muted">{guest ? '買賣報價需登入' : q ? <>{q.snapshot ? '收盤快照' : statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : '尚未取得報價'}</p>
           </article>;
         })}
       </div>

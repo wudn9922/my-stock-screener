@@ -10,6 +10,7 @@ on:
   workflow_run:
     workflows:
       - Daily Stock Screener
+      - Saturday US Screener
       - Atlas Research Terminal
       - Financial Statement History
       - Official Fundamentals (TW / US)
@@ -48,6 +49,7 @@ jobs:
       vars.GENERATED_BRANCH_MODE == '1' &&
       (github.event_name != 'workflow_run' || (
         github.event.workflow_run.head_branch == 'main' &&
+        (github.event.workflow_run.name != 'Saturday US Screener' || github.event.workflow_run.display_title == 'Saturday US publication') &&
         github.event.workflow_run.event != 'pull_request' &&
         github.event.workflow_run.event != 'pull_request_target' &&
         (github.event.workflow_run.name != 'Conservative PE AI' ||

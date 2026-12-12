@@ -289,7 +289,12 @@ jobs:
         if: always() && !cancelled() && steps.archive_checkout.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 15
-        run: python -u scripts/build_breakout_warning.py --archive-dir .cache/kline-archive
+        run: |
+          args=()
+          if [ "${{ steps.archive_instrument_stage.outcome }}" = success ]; then
+            args+=(--staged-payload .cache/kline-combined-payload)
+          fi
+          python -u scripts/build_breakout_warning.py --archive-dir .cache/kline-archive "${args[@]}"
 
       - name: Publish owned outputs to generated and durable records to main
         id: publish_generated

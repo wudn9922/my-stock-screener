@@ -81,6 +81,20 @@ test('deep links, legacy links and LINE liff.state open the right page', async (
   await expect(page.locator('.screener-row')).toHaveCount(3);
 });
 
+test('2330 shows the source fiscal year next to its TTM valuation in the chart header', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const header = page.getByTestId('valuation');
+  await expect(header.locator('dt').first()).toHaveText('本益比 FY2025');
+  await expect(header.locator('dt').last()).toContainText('TTM');
+  await expect(header.locator('dd').last()).toHaveText('22.6');
+  await page.getByTestId('valuation-help-toggle').click();
+  const help = page.getByRole('region', { name: '本益比說明', exact: true });
+  await expect(help).toContainText('本益比（2025 年度 EPS）');
+  await expect(help).toContainText('本益比 TTM（近四季 EPS）');
+});
+
 test('global search finds Chinese names, bare digits and tickers, with keyboard and recent list', async ({ page }) => {
   await mockMarketLogin(page); // mini charts / quotes come from market-chart, which needs a LINE login
   await mockSite(page);

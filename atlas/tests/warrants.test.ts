@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import calendarFixture from './fixtures/market-calendar.json';
+import { MarketCalendarStore } from '../src/market-data/MarketCalendar';
+import { TwseMisClient } from '../../supabase/functions/market-chart/twse-mis';
 import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
 import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, warrantQuoteScope, spreadPercent, warrantDate, warrantExpiryText, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
@@ -26,6 +29,40 @@ describe('warrant report and spread', () => {
     expect(warrantFileSchema.safeParse({ ...file, warrants: [row('066186'), row('066186')] }).success).toBe(false);
     expect(warrantFileSchema.parse({ ...file, underlying: 'IX0007' }).underlying).toBe('IX0007');
     expect(warrantFileSchema.safeParse({ ...file, warrants: [{ ...row('066186'), symbol: '066186.TWO' }] }).success).toBe(false);
+  });
+  it('admits only a calendar-confirmed closing book overnight and expires it at the next open', async () => {
+    const weekend = Date.parse('2026-12-12T20:00:00+08:00');
+    const friday = Date.parse('2026-12-11T13:30:00+08:00');
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    await calendar.ensure(weekend);
+    const row = { c: '03011T', rch: '2330', ex: 'tse', d: '20261211', t: '13:30:00',
+      '%': '14:30:00', tlong: String(friday + 3_600_000), b: '1.37_', a: '1.40_', f: '1_', g: '100_' };
+    const mis = new TwseMisClient({ now: () => weekend, fetcher: async () => Response.json({ msgArray: [
+      row, { ...row, c: '030156', '%': '13:30:00' }, { ...row, c: '030157', tlong: String(friday + 3_601_000) },
+      { ...row, c: '030158', tlong: String(friday), '%': '13:30:00', b: '-' },
+      { ...row, c: '030159', d: '20261210', tlong: String(friday - 86_400_000) },
+      { ...row, c: '030225', t: '13:29:59', tlong: String(friday - 1000) },
+      { ...row, c: '030226', a: '-', b: '-', z: '1.4' },
+    ] }) });
+    const result = warrantQuotesSchema.parse(await mis.getWarrantQuotes([
+      '03011T.TW', '030156.TW', '030157.TW', '030158.TW', '030159.TW', '030225.TW', '030226.TW',
+    ]));
+    const samples = Object.fromEntries(Object.entries(result.results).map(([symbol, book]) =>
+      [symbol, { book, session: result.session, asOf: result.asOf }]));
+    const symbol = '03011T.TW';
+    expect(result.results[symbol]).toMatchObject({ status: 'stale', bid: null, ask: null, quoteTime: friday / 1000 });
+    expect(currentWarrantQuotes(samples, weekend, new MarketCalendarStore())[symbol]?.status).toBe('stale');
+    const books = currentWarrantQuotes(samples, weekend, calendar);
+    expect(books[symbol]).toMatchObject({ status: 'available', bid: 1.37, ask: 1.4, snapshot: true, quoteTime: friday / 1000 });
+    expect(books['030158.TW']).toMatchObject({ status: 'available', bid: null, ask: 1.4, snapshot: true });
+    expect(Object.values(books).filter(q => q.status === 'available')).toHaveLength(2);
+    expect(Object.values(books).filter(q => spreadPercent(q) !== null)).toHaveLength(1);
+    const open = Date.parse('2026-12-14T09:00:00+08:00');
+    expect(currentWarrantQuotes(samples, open - 1, calendar)[symbol]?.status).toBe('available');
+    expect(currentWarrantQuotes(samples, open, calendar)[symbol]?.status).toBe('stale');
+    expect(currentWarrantQuotes(samples, open + 18_000_000, calendar)[symbol]?.status).toBe('stale');
+    const beforeUpdate = new TwseMisClient({ now: () => friday + 10_000, fetcher: async () => Response.json({ msgArray: [row] }) });
+    expect((await beforeUpdate.getWarrantQuotes([symbol])).results[symbol]?.status).toBe('no_quote');
   });
   it('sorts two-sided midpoint spreads and puts missing or stale at the end', () => {
     const rows = [row('000001'), row('000002'), row('000003'), row('000004')];
