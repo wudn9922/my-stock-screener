@@ -194,6 +194,27 @@ interface HoldingsDatabase {
 /** Call only after requireCloudStorage. Ownership always comes from the verified session. */
 export async function handleHoldings(db: HoldingsDatabase, owner: string, body: Record<string, unknown>) {
   const operation = String(body.action).slice('holdings.'.length);
+  if (operation === 'historyCapture') {
+    if (typeof body.enabled !== 'boolean') fail();
+    const {data, error} = await db.rpc('atlas_position_history_capture', {
+      actor: owner, account_key: holdingsId(body.accountId), enabled: body.enabled,
+    });
+    if (error || data !== true) throw new HoldingsError(503, '無法變更此帳戶的歷史設定，請重新載入確認。');
+    return {saved:true};
+  }
+  if (operation === 'historyWeek') {
+    const week = body.week;
+    if (typeof week !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(week)) fail();
+    const date = new Date(week + 'T00:00:00Z');
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== week || date.getUTCDay() !== 1) fail();
+    const after = body.after ?? null;
+    if (after !== null && (typeof after !== 'string' || after.length > 180 || /[^a-zA-Z0-9.\-:|/]/.test(after))) fail();
+    const { data, error } = await db.rpc('atlas_position_history_week', {
+      actor: owner, monday: week, account_key: body.accountId == null ? null : holdingsId(body.accountId), after_key: after,
+    });
+    if (error || !data) throw new HoldingsError(503, '無法讀取持股歷史，請稍後重試或確認歷史服務已部署。');
+    return data;
+  }
   let payload: Record<string, unknown> = {},
     expected: number | null = null;
   if (operation === 'replaceAccount') {
