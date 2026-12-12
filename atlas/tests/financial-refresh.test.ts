@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { openDB } from 'idb';
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { FinancialNormalizer } from '../src/fundamentals/FinancialNormalizer';
@@ -97,6 +98,30 @@ function smallSnapshotFor(symbol: string, generatedAt = Math.floor(Date.now() / 
 }
 
 describe('same-origin financial snapshot provider', () => {
+  it('never persists a mismatched response and evicts a mismatched legacy IndexedDB pack', async () => {
+    const name = 'financial-mismatch-' + crypto.randomUUID();
+    const cache = new IndexedDbFinancialSnapshotCache(name);
+    const wrong = smallSnapshotFor('NVDA');
+    const provider = new FinancialSnapshotProvider({
+      cache,
+      fetcher: vi.fn().mockResolvedValueOnce(Response.json(wrong)).mockRejectedValueOnce(new TypeError('offline')),
+    });
+    const put = vi.spyOn(cache, 'put');
+    await expect(provider.getFinancials('AAPL', 'annual')).rejects.toBeInstanceOf(FinancialSnapshotUnavailableError);
+    expect(put).not.toHaveBeenCalled();
+    expect(provider.getSnapshotMetadata('AAPL')).toBeUndefined();
+    const db = await openDB(name);
+    try {
+      expect(await db.count('snapshots')).toBe(0);
+      await db.put('snapshots', { symbol: 'AAPL', snapshot: wrong, lastAccessed: 1 });
+      await expect(provider.getFinancials('AAPL', 'annual')).rejects.toBeInstanceOf(FinancialSnapshotUnavailableError);
+      expect(await db.get('snapshots', 'AAPL')).toBeUndefined();
+      expect(provider.getSnapshotMetadata('AAPL')).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
   it('returns network records with cloned metadata, then uses validated IndexedDB data offline', async () => {
     const dbName = 'financial-provider-' + crypto.randomUUID();
     const cachedAt = Date.now();

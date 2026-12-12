@@ -26,6 +26,16 @@ describe('financial health distinguishes file age from reporting period', () => 
       expect(render({ id: 'daily', label: '每日報告', status: 'ok', date: '2026-11-09T09:54:36Z' })).toContain('已 31 天未更新');
     } finally { vi.restoreAllMocks(); }
   });
+  it('reports a failed refresh with the retained file date and periods, then clears the warning on success', () => {
+    const result = parseFinancials(source);
+    if (result.status !== 'ok') throw Error('invalid financial fixture');
+    const failed = financialHistoryEntry(result.data, 'HTTP 503');
+    expect(failed).toMatchObject({ status: 'error', date: source.generatedAt, statementPeriods: { quarter: '2025-06-28' } });
+    expect(render(failed)).toContain('讀取失敗');
+    expect(render(failed)).toContain('沿用');
+    expect(render(failed)).not.toContain('財報檔可讀');
+    expect(render(financialHistoryEntry(result.data))).toContain('財報檔可讀');
+  });
   it('explicitly identifies a missing series without inventing a date', () => {
     const result = parseFinancials({ ...source, quarterly: {} });
     if (result.status !== 'ok') throw Error('invalid financial fixture');

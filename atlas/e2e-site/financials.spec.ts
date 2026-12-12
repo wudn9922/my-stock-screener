@@ -11,14 +11,14 @@ import { mockMissingTaiwanArchiveIndex } from './financials-fixture';
 const fixtures: Record<string, string> = Object.fromEntries(
   [
     ['AAPL', 'us-full.json'],
-    ['BRK-B', 'us-full.json'],
     ['2330.TW', 'tsmc-twd.json'],
     ['JPM', 'bank.json'],
     ['ZLOS', 'loss-maker.json'],
     ['NVO', 'short-history.json'],
-    ['TSM', 'tsmc-twd.json'],
+    ['TSM', 'adr-rescaled.json'],
   ].map(([key, file]) => [key, readFileSync(resolve(import.meta.dirname, '../tests/fixtures/financials', file!), 'utf8')]),
 );
+fixtures['BRK-B'] = JSON.stringify({ ...JSON.parse(fixtures.AAPL!), symbol: 'BRK-B' });
 // These FY2025 layout assertions must not follow the daily-updated report file.
 const stableAAPL2025 = readFileSync(resolve(import.meta.dirname, '../tests/fixtures/financials/aapl-through-fy2025.json'), 'utf8');
 const trackedAAPL = readFileSync(resolve(import.meta.dirname, '../../docs/report/financials/AAPL.json'), 'utf8');
@@ -291,6 +291,7 @@ test('US financials retain quarterly figures and safe web and app links', async 
   await expect(page.locator('.financials-page a[href^="ftnn://"]')).toHaveCount(1);
 
   await page.goto('./?page=financials&symbol=BRK.B');
+  await expect(page.locator('.fin-quarter')).toBeVisible();
   await page.locator('.fin-other-queries > summary').click();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報', exact: true })).toHaveAttribute(
     'href',
@@ -299,6 +300,7 @@ test('US financials retain quarterly figures and safe web and app links', async 
   await expect(page.getByRole('link', { name: '在富途 App 開啟', exact: true })).toHaveAttribute('href', 'ftnn://quote/2/BRK.B/');
 
   await page.goto('./?page=financials&symbol=BRK-B');
+  await expect(page.locator('.fin-quarter')).toBeVisible();
   await page.locator('.fin-other-queries > summary').click();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報', exact: true })).toHaveAttribute(
     'href',
