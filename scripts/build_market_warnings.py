@@ -218,7 +218,8 @@ def market_attempts(clipped, valid, calendar, market, params, *, with_outcomes=T
         jumps = good.Close.pct_change().abs() > params["stockJumpLimit"] + 1e-9
         for _, segment in good.groupby(jumps.cumsum()):
             if len(segment) > params["swingAtrPeriod"]:
-                attempts = swing_attempts(segment, calendar, with_outcomes=with_outcomes)
+                attempts = (swing_attempts(segment, calendar) if with_outcomes else
+                            swing_attempts(segment, calendar, with_outcomes=False))
                 events.extend((symbol, a) for a in attempts)
         if i % 250 == 0 or i == len(clipped):
             print(f"Market warnings {market}: {i}/{len(clipped)} symbols, {len(events)} attempts, {time.monotonic()-started:.1f}s", flush=True)
@@ -380,7 +381,10 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
         old.index = pd.to_datetime(old.index)
         for column in ("leader_success", "market_success", "leader_success_n", "market_success_n"):
             mask = out.index < cutoff
-            out.loc[mask, column] = old[column].reindex(out.index).combine_first(out[column]).loc[mask]
+            # All-null JSON columns otherwise remain object dtype, and pandas 3
+            # rejects assigning even an all-missing object series to numeric data.
+            restored = old[column].astype(float).reindex(out.index).combine_first(out[column])
+            out.loc[mask, column] = restored.loc[mask]
     out["leader_lag"] = (uptrend & (out.leader_success < out.market_success - params["leaderGap"])).where(out.leader_success.notna() & out.market_success.notna() & out.uptrend.notna())
     index_out = {}
     for symbol in cfg["indices"]:
