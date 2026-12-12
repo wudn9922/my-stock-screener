@@ -1,4 +1,5 @@
 from contextlib import redirect_stderr
+import errno
 import http.client
 import io
 import json
@@ -140,6 +141,36 @@ class TransportTest(unittest.TestCase):
                 self.assertEqual([call[0] for call in self.calls], [0, 1, 1.3])
                 self.assertEqual(client.requests, 3)
 
+    def test_eof_and_interrupted_transport_recover_once_or_retain_the_report(self):
+        for fault, label in [
+            (URLError(ssl.SSLEOFError("private-tls")), "tls-eof"),
+            (http.client.BadStatusLine("HTTP/1.1 20"), "incomplete-status"),
+            (URLError(OSError(errno.ENETRESET, "private-network")), "connection-interrupted"),
+        ]:
+            with self.subTest(label=label), TemporaryDirectory() as directory, redirect_stderr(io.StringIO()) as log:
+                root = Path(directory)
+                universe, report, cache = (root / name for name in ("universe.json", "report.json", "cache.sqlite"))
+                universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+                old = b'{"asOf":"2026-11-25","keep":true}'
+                report.write_bytes(old)
+                sec = FakeSec()
+                q3, q4 = (sec.get(DAILY_INDEX + f"2026/QTR{q}/index.json") for q in (3, 4))
+                client = self.client(response(q3), response(q4), response(sec.get(DAILY_INDEX + "form.20260930.idx")),
+                                     response(INDEX), fault, fault)
+                with self.assertRaises(SourceError) as caught:
+                    build(client=client, cache=cache, universe=universe, report=report, as_of=DAY)
+                self.assertEqual(str(caught.exception), f"EDGAR filing: {label} after retry; previous report retained")
+                self.assertEqual(client.requests, 6)
+                self.assertEqual(report.read_bytes(), old)
+                resumed = self.client(response(q3), response(q4), fault, response(FORM.read_bytes()))
+                result = build(client=resumed, cache=cache, universe=universe, report=report, as_of=DAY)
+                self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 1785)
+                self.assertEqual(json.loads(report.read_bytes()), result)
+                self.assertEqual(resumed.requests, 4)
+                self.assertEqual(self.calls[-1][1], self.calls[-2][1])
+                self.assertAlmostEqual(self.calls[-1][0] - self.calls[-2][0], 1.0)
+                self.assertEqual(log.getvalue(), f"EDGAR filing: {label}; one bounded retry allowed\n" * 2)
+
     def test_retry_after_is_a_minimum_and_never_ignored(self):
         for header in ["4", "Thu, 01 Jan 1970 00:00:04 GMT"]:
             with self.subTest(header=header), redirect_stderr(io.StringIO()):
@@ -160,6 +191,9 @@ class TransportTest(unittest.TestCase):
             (http_error(302), "HTTP 302"), (http_error(404), "HTTP 404"),
             (URLError(ssl.SSLCertVerificationError("private-cert")), "certificate"),
             (URLError(socket.gaierror(socket.EAI_NONAME, "private-host")), "dns"),
+            (ssl.SSLError("unknown TLS error"), "tls"),
+            (OSError("unknown socket failure"), "transport-other"),
+            (http.client.BadStatusLine("HTTP/1.1 20\r\n"), "http-protocol"),
             (URLError("private-message"), "transport-other"),
             (http.client.BadStatusLine("private-body"), "http-protocol"),
             (ValueError("private-agent"), "invalid-request-or-response"),
