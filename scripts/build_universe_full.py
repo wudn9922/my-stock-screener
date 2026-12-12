@@ -1387,6 +1387,18 @@ class Run:
         cap = int(round(shares * close)) if shares and close else None
         return [profile.get("sector"), profile.get("industry"), cap]
 
+    def vouched_us_movers(self, records):
+        """Big 63-session movers re-fetched in full within VERIFY_DAYS and free of split-sized jumps."""
+        vouched = set()
+        for record in records:
+            symbol = record["symbol"]
+            entry = self.state["symbols"].get(symbol) or {}
+            if ("r63" in us_quality.anomaly_fields(record["metrics"])
+                    and not uc.verify_due({"verified": entry.get(us_quality.LAST_REVIEW)}, self.today)
+                    and us_quality.steady_path(uc.read_bars(uc.bars_path(self.cache_dir, symbol))["Close"])):
+                vouched.add(symbol)
+        return vouched
+
     def build_market(self, market):
         listing = self.listing.get(market) or {}
 
@@ -1425,7 +1437,9 @@ class Run:
         )
         records = universe["records"]
         reasons["other"] += len(eligible) - len(records)
-        anomalies = us_quality.guard(records, report_metrics.assign_rs_rank, report_metrics.RS_SCORE_FIELD) if market == "US" else {}
+        anomalies = (us_quality.guard(records, report_metrics.assign_rs_rank, report_metrics.RS_SCORE_FIELD,
+                                      vouched=self.vouched_us_movers(records))
+                     if market == "US" else {})
         rows = [
             report_metrics.record_to_row(record) + ([anomalies.get(record["symbol"])] if anomalies else [])
             + self.profile(market, record["symbol"], record["close"])

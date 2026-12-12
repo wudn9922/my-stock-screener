@@ -36,13 +36,31 @@ def previous_candidates(document, fields):
     return candidates
 
 
-def guard(records, assign_rank, rank_field):
-    """Keep identity/quote rows for diagnostics, but do not rank their metrics."""
+def steady_path(closes, sessions=63):
+    """True when every daily move behind the 63-session return stays inside the day limit.
+
+    A split or bad print shows up as one split-sized jump; a genuine run-up does not.
+    """
+    tail = [float(value) for value in list(closes)[-(sessions + 1):]
+            if type(value) is not bool and isinstance(value, (int, float)) and math.isfinite(value)]
+    if len(tail) < 2 or min(tail) <= 0:
+        return False
+    return not any(LIMITS["changePct"]((now / before - 1) * 100) for before, now in zip(tail, tail[1:]))
+
+
+def guard(records, assign_rank, rank_field, vouched=()):
+    """Keep identity/quote rows for diagnostics, but do not rank their metrics.
+
+    `vouched` symbols passed a recent full refetch and a split-free path, so their
+    63-session return alone no longer excludes them; every other limit still applies.
+    """
     peers = defaultdict(list)
     anomalies = {}
     for record in records:
         metrics = record["metrics"]
         invalid = anomaly_fields({**metrics, "changePct": record["changePct"]})
+        if record["symbol"] in vouched:
+            invalid = [name for name in invalid if name != "r63"]
         if not invalid:
             peers[record["asOf"]].append(metrics)
             continue

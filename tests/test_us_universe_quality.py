@@ -114,6 +114,37 @@ class UniverseQualityTest(unittest.TestCase):
             self.assertEqual(merged["markets"]["US"]["rows"][0][merged["fields"].index("dataAnomaly")],
                              bad["dataAnomaly"])
 
+    def test_reviewed_steady_mover_returns_to_ranking_but_daily_limit_still_holds(self):
+        self.assertTrue(quality.steady_path([10 * 1.04 ** i for i in range(80)]))
+        self.assertFalse(quality.steady_path([10] * 40 + [100] * 40))  # unadjusted 1:10 reverse split
+        self.assertFalse(quality.steady_path([5]))
+        records = [{"symbol": s, "changePct": change, "asOf": ASOF, "metrics": {"rsScore": 600, "r63": 600}}
+                   for s, change in (("RUN", 5), ("JUMP", 120))]
+        records.extend({"symbol": f"PEER{i}", "changePct": 1, "asOf": ASOF, "metrics": {"rsScore": i}}
+                       for i in range(9))
+        self.assertEqual(quality.guard(records, rm.assign_rs_rank, rm.RS_SCORE_FIELD, vouched={"RUN", "JUMP"}),
+                         {"JUMP": "changePct"})
+        self.assertEqual(records[0]["metrics"]["rsRank"], 95)
+
+    def test_build_market_ranks_big_mover_only_after_recent_split_free_review(self):
+        dates = pd.bdate_range(end=ASOF, periods=267)
+        closes = [10.0] * 203 + [10 * 1.033 ** i for i in range(1, 65)]
+        for reviewed, expected in ((None, 1), ("2026-11-01", 1), (ASOF, 0)):
+            with self.subTest(reviewed=reviewed), TemporaryDirectory() as tmp:
+                args = bu.parse_args(["--cache-dir", tmp, "--report-dir", tmp, "--markets", "US", "--offline"])
+                job = bu.Run(args, now=NOW, log=lambda *_: None)
+                job.listing["US"] = {"RUN": {"name": "RUN"}}
+                job.calendars["US"] = uc.TradingCalendar([ASOF])
+                job.bench["US"] = {"symbol": "SPY", "close": pd.Series(range(10, 277), index=dates)}
+                frame = pd.DataFrame({"Open": closes, "High": closes, "Low": closes, "Close": closes,
+                                      "Volume": [5000] * len(dates)}, index=dates)
+                written = uc.write_bars(uc.bars_path(tmp, "RUN"), frame, now=NOW)
+                uc.record_frame(job.state, "RUN", written, ASOF, full=True)
+                if reviewed:
+                    job.entry("RUN")[quality.LAST_REVIEW] = reviewed
+                visible = job.build_market("US")
+                self.assertEqual(visible["counts"]["anomalies"], expected)
+
     def test_anomalous_symbols_do_not_distort_ranks_of_healthy_peers(self):
         records = [{"symbol": str(i), "changePct": 1, "asOf": ASOF, "metrics": {"rsScore": i}} for i in range(10)]
         records.append({"symbol": "BAD", "changePct": 200, "asOf": ASOF, "metrics": {"rsScore": 500}})
