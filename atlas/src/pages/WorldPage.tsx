@@ -210,8 +210,6 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         archiveDate,
         name: index.name,
         status: load?.status ?? 'loading',
-        // The archive can close a session behind the daily report. Do not
-        // silently replace the report quote with that older close/one-day change.
         ...worldIndexClose(index, perf, archiveDate),
         ...worldIndexDayReturn(index, perf, archiveDate),
         r1w: perf?.r1w ?? null,
@@ -402,7 +400,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           </table>
         </div>
         <HelpDisclosure label="報酬計算說明">
-          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。標有「封存至」的列，其 1週／1月／今年報酬取自該日的歷史封存，最新價和 1日漲跌仍來自每日報告。趨勢標籤來自每日報告。
+          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。標有「封存至」的列，1週／1月／今年報酬取自歷史封存。封存日期比日報新時，收盤與 1 日漲跌優先採用封存日 K，缺值的欄位沿用日報。趨勢標籤來自每日報告。
         </HelpDisclosure>
       </section>
     </>
