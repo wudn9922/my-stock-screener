@@ -247,6 +247,27 @@ test('financial controls stay compact and the header scrolls away from the figur
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
+test('US EPS history distinguishes missing comparable periods from a reported zero', async ({ page }) => {
+  const sample = JSON.parse(fixtures.AAPL!);
+  sample.symbol = 'DELL';
+  for (const series of [sample.annual, sample.quarterly]) {
+    for (const key of ['epsBasic', 'epsDiluted']) {
+      series.values[key] = series.end.map((_: string, i: number) => (i === 0 ? null : i === 1 ? 0 : 1));
+    }
+  }
+  await mockFinancials(page, {}, { DELL: JSON.stringify(sample) });
+  const growth = page.locator('.fin-card[data-group="growth"]');
+  await page.goto('./?page=financials&symbol=DELL&p=a');
+  await expect(growth).toContainText('1 年缺少可比 EPS，留白不代表 0');
+  await expect(growth.getByRole('button', { name: /^FY2015 EPS 無資料/ })).toBeVisible();
+  await expect(growth.getByRole('button', { name: /^FY2016 EPS 0\.00 美元/ })).toBeVisible();
+  await growth.getByRole('button', { name: '營收', exact: true }).click();
+  await expect(growth).not.toContainText('留白不代表 0');
+  await page.goto('./?page=financials&symbol=DELL&p=q');
+  await growth.getByRole('button', { name: 'EPS', exact: true }).click();
+  await expect(growth).toContainText('1 季缺少可比 EPS，留白不代表 0');
+});
+
 test('annual cards: ten labelled bars, tap shows formula inputs, notes are honest', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
