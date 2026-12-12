@@ -168,6 +168,8 @@ def daily_report_issue(runs, now):
         return {}, set()
     if runs is None:
         return {key: f'{target} 每日報告：無法查詢執行狀態'}, {key}
+    # A successful dispatch from another branch cannot recover production.
+    runs = [run for run in runs if run.get('head_branch') == 'main']
     if any(run.get('conclusion') == 'success' for run in runs):
         return {}, {key}
     detail = '仍在執行，尚未完成' if any(run.get('status') != 'completed' for run in runs) else '沒有成功的執行' if runs else '完全沒有執行'
@@ -253,7 +255,8 @@ def github_text(repo, ref, path, token, opener=urllib.request.urlopen):
 def github_daily_runs(repo, token, now, opener=urllib.request.urlopen):
     target = (now.astimezone(ZoneInfo('Asia/Taipei')) - timedelta(hours=6)).date()
     start = datetime.combine(target, datetime.min.time(), ZoneInfo('Asia/Taipei')).astimezone(timezone.utc)
-    query = urllib.parse.urlencode({'created': f'{start.isoformat()}..{(start+timedelta(days=1)).isoformat()}', 'per_page': 100})
+    query = urllib.parse.urlencode({'branch': 'main', 'per_page': 100,
+                                    'created': f'{start.isoformat()}..{(start+timedelta(days=1)).isoformat()}'})
     try:
         request = urllib.request.Request(f'https://api.github.com/repos/{repo}/actions/workflows/schedule.yml/runs?{query}',
             headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'})

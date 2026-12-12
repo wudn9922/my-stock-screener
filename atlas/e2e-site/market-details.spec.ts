@@ -558,6 +558,33 @@ test('unpublished text shows the existing public screenshots and retries to a fu
   expect(indices).toBe(1);
 });
 
+test('news digest 503 still opens public screenshots and retries without claiming the text is unpublished', async ({page}) => {
+  await mockSite(page);
+  let requests = 0, indices = 0;
+  await page.route('**/report/news-digest.json', r => ++requests === 1 ? r.fulfill({status:503,body:'unavailable'}) :
+    r.fulfill({json:newsFixture('恢復的文字摘要')}));
+  await page.route('**/news/state.json', r => {
+    indices++;
+    return r.fulfill({json:{version:1,sources:{
+      WSJ:{file:'docs/news/wsj-20261211-448253833c59.jpg',sentAt:'2026-12-11T09:29:38Z'}
+    }}});
+  });
+  await page.route('**/news/*.jpg', r => r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"></svg>'}));
+  await page.goto('./?page=markets&market=us');
+  const card = page.getByRole('region',{name:'華爾街新聞'});
+  await expect(card.getByRole('alert')).toContainText('摘要載入失敗');
+  await expect(card).not.toContainText('尚未發布');
+  await card.getByRole('button',{name:'WSJ 放大截圖'}).click();
+  const viewer = page.getByRole('dialog',{name:'WSJ 新聞截圖'});
+  await expect.poll(() => viewer.locator('img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(32);
+  await viewer.getByRole('button',{name:'關閉',exact:true}).click();
+  await card.getByRole('button',{name:'重新載入新聞'}).click();
+  await expect(card.getByText('恢復的文字摘要',{exact:true})).toBeVisible();
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(card.locator('figure')).toHaveCount(0);
+  expect(indices).toBe(1);
+});
+
 test('missing public index is distinct from a valid empty digest; broken index is retryable', async ({page}) => {
   await mockSite(page);
   await page.route('**/report/news-digest.json', r => r.fulfill({status:404,body:'missing'}));

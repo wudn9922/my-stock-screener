@@ -227,6 +227,20 @@ describe('60-second live extended polling', () => {
     expect(h.fetchQuote).toHaveBeenCalledTimes(1);
   });
 
+  it('stops Christmas fallback polling when the calendar recovers during the same UTC day', async () => {
+    const fetcher = vi.fn(async () => Response.json(fixture)).mockRejectedValueOnce(new TypeError('offline'));
+    const calendar = new MarketCalendarStore({ fetcher });
+    const h = await setup('2026-12-25T22:30:00Z', calendar); // Friday, 17:30 ET
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.fetchQuote).toHaveBeenCalledTimes(1); // Original weekday fallback while unavailable.
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(calendar.sessionForDate('US', '2026-12-25')).toBeNull();
+      expect(h.fetchQuote).toHaveBeenCalledTimes(1);
+    } finally { h.stop(); }
+  });
+
   it('keeps polling after a failure without replacing the last value', async () => {
     const h = await setup('2026-12-10T21:30:00Z');
     h.fetchQuote.mockRejectedValueOnce(new Error('HTTP 502'));

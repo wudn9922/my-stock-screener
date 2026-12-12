@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { parseNewsDigest, publicNewsImages, staleSnapshot } from '../src/report/newsDigest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fetchNewsDigest, parseNewsDigest, publicNewsImages, staleSnapshot } from '../src/report/newsDigest';
 const image = { source:'WSJ', file:'wsj-20261128-abc.jpg', snapshot:'2026-11-27T00:00:00Z', sentAt:'2026-11-28T00:00:00Z' };
 const row = { generatedAt:'2026-11-28T00:00:00Z', text:'<script>文字</script>', screenshots:[image] };
+afterEach(() => vi.unstubAllGlobals());
 describe('news digest', () => {
   it('isolates malformed historical records and invalid paths', () => {
     const old = {...row, generatedAt:'2026-11-26T00:00:00Z'};
@@ -23,5 +24,40 @@ describe('news digest', () => {
   it('marks snapshots older than 36 hours', () => {
     expect(staleSnapshot(image, Date.parse('2026-11-28T12:00:00Z'))).toBe(false);
     expect(staleSnapshot(image, Date.parse('2026-11-28T12:00:01Z'))).toBe(true);
+  });
+  it('recovers only validated public screenshots after a transient network failure', async () => {
+    const fetcher = vi.fn().mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce(Response.json({version:1, sources:{
+        WSJ:{file:'docs/news/wsj-20261211-448253833c59.jpg', sentAt:image.sentAt},
+        "Barron's":{file:'../private.jpg', sentAt:image.sentAt},
+      }}));
+    vi.stubGlobal('fetch', fetcher);
+    const signal = new AbortController().signal;
+    expect(await fetchNewsDigest(signal)).toEqual({status:'summary-error', images:[
+      {source:'WSJ', file:'wsj-20261211-448253833c59.jpg', sentAt:image.sentAt, snapshot:null},
+    ]});
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1]![0].pathname).toMatch(/\/news\/state\.json$/);
+    expect(fetcher.mock.calls[1]![1].signal).toBe(signal);
+  });
+  it('never reports unpublished for a 503 with no usable public images', async () => {
+    for (const index of [new Response(null, {status:404}), new Response(null, {status:503}),
+      Response.json({version:1, sources:{}})]) {
+      const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, {status:503})).mockResolvedValueOnce(index);
+      vi.stubGlobal('fetch', fetcher);
+      await expect(fetchNewsDigest()).rejects.toThrow();
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    }
+  });
+  it('does not start a fallback for a cancelled request, a denied response or a malformed digest', async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, {status:403}))
+      .mockResolvedValueOnce(Response.json({version:2})).mockRejectedValueOnce(new DOMException('aborted', 'AbortError'));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(fetchNewsDigest()).rejects.toThrow();
+    await expect(fetchNewsDigest()).rejects.toThrow();
+    controller.abort();
+    await expect(fetchNewsDigest(controller.signal)).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 });

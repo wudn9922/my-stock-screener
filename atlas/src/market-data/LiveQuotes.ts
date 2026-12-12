@@ -173,6 +173,7 @@ export class LiveQuoteFeed {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private kickTimer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> | null = null;
+  private refreshRequested = false;
   private onVisibility: (() => void) | null = null;
   private onPageShow: (() => void) | null = null;
   private stopAccess: (() => void) | null = null;
@@ -326,9 +327,13 @@ export class LiveQuoteFeed {
 
   /** `periodic`: also refresh in-session symbols older than the interval. */
   poll(periodic: boolean): Promise<void> {
+    // A subscription kick may be waiting on a calendar retry when the minute
+    // tick arrives. Keep the kick's initial reads AND the in-session refresh.
+    this.refreshRequested ||= periodic;
     if (this.running) return this.running;
     this.running = this.run(periodic).finally(() => {
       this.running = null;
+      this.refreshRequested = false;
     });
     return this.running;
   }
@@ -347,7 +352,7 @@ export class LiveQuoteFeed {
       // Opening still reads the last close once. Known closed sessions never
       // retry periodically, including an unsuccessful first quote request.
       (!periodic || !this.loadCalendar || calendarSessionOpen(this.calendar, getMarketProfile(symbol), now) !== false) &&
-      (!entry.fetchedAt || (periodic && now - entry.fetchedAt >= (this.minimumInterval(entry) > LIVE_INTERVAL_MS
+      (!entry.fetchedAt || (this.refreshRequested && now - entry.fetchedAt >= (this.minimumInterval(entry) > LIVE_INTERVAL_MS
         ? Math.max(this.minimumInterval(entry), this.interval - 5000) : this.interval - 5000) && this.inSession(symbol, now))))
       .map(([symbol]) => symbol);
     let failed = false;
