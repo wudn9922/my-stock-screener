@@ -170,6 +170,31 @@ describe('existing LiveQuoteFeed with calendar', () => {
     } finally { value.unsubscribe(); }
   });
 
+  it.each([
+    ['still offline', '2026-11-04T16:00:00Z', false, 2],
+    ['recovered session', '2026-11-04T16:00:00Z', true, 2],
+    ['recovered holiday', '2026-11-26T16:00:00Z', true, 1],
+  ] as const)('coalesces a minute tick during a subscription calendar retry: %s', async (_, date, recovered, batches) => {
+    vi.useFakeTimers();
+    let release!: (response: Response) => void;
+    const retry = new Promise<Response>(resolve => { release = resolve; });
+    const fetcher = vi.fn(async () => retry).mockRejectedValueOnce(new Error('offline'));
+    const value = setup(date, true, new MarketCalendarStore({ fetcher }));
+    try {
+      await value.feed.poll(false);
+      value.advance(60_000);
+      const kick = value.feed.poll(false);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(value.feed.poll(true)).toBe(kick);
+      release(recovered ? Response.json(fixture) : new Response(null, { status: 503 }));
+      await kick;
+      expect(value.fetcher).toHaveBeenCalledTimes(batches);
+      value.advance(60_000);
+      await value.feed.poll(false);
+      expect(value.fetcher).toHaveBeenCalledTimes(batches);
+    } finally { value.unsubscribe(); }
+  });
+
   it('does not periodically retry failed initial quotes on a known holiday', async () => {
     vi.useFakeTimers(); const value = setup('2026-11-26T16:00:00Z', false);
     try {
