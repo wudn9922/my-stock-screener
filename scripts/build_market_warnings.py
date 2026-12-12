@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import csv
 from datetime import datetime, timezone
 from functools import lru_cache
 import json
@@ -208,7 +209,102 @@ def warning_flags(row, market):
             "warning_complete": all(row.get(key) is not None for key in keys)}
 
 
-def build_market(spec, indices, market, now, params=PARAMS, previous=None):
+# A count reconstruction that found nothing is retried no more often than this.
+RECONSTRUCTION_RETRY_DAYS = 30
+
+
+def market_attempts(clipped, valid, calendar, market, params, *, with_outcomes=True):
+    events = []
+    started = time.monotonic()
+    for i, (symbol, bars) in enumerate(clipped.items(), 1):
+        good = bars.loc[valid[symbol].reindex(bars.index, fill_value=False)]
+        # Reset causally at each discontinuity; a FUTURE split cannot erase past events.
+        jumps = good.Close.pct_change().abs() > params["stockJumpLimit"] + 1e-9
+        for _, segment in good.groupby(jumps.cumsum()):
+            if len(segment) > params["swingAtrPeriod"]:
+                attempts = (swing_attempts(segment, calendar) if with_outcomes else
+                            swing_attempts(segment, calendar, with_outcomes=False))
+                events.extend((symbol, a) for a in attempts)
+        if i % 250 == 0 or i == len(clipped):
+            print(f"Market warnings {market}: {i}/{len(clipped)} symbols, {len(events)} attempts, {time.monotonic()-started:.1f}s", flush=True)
+    return events
+
+
+def archived_stock(root, symbol, market, years):
+    """Stream only verified annual CSVs. Avoid a second decimal serialization of millions of rows."""
+    from kline_archive import FIELDS, digest, instrument_url_path, market_of
+
+    if market_of(symbol) != market:
+        return
+    path = instrument_url_path(symbol)
+    meta = json.loads((root / "index" / f"{path}.json").read_bytes())
+    if (meta["version"] != 1 or meta["symbol"] != symbol or meta["path"] != path
+            or meta["market"] != market or meta["kind"] != "stock"):
+        return
+    for year in sorted(years):
+        if year not in meta["years"]:
+            continue
+        detail = meta["years"][year]
+        body = (root / market / symbol / f"{year}.csv").read_bytes()
+        if len(body) != detail["csvBytes"] or digest(body) != detail["sha256"]:
+            raise ValueError("Archive checksum mismatch")
+        reader = csv.reader(body.decode("utf-8").splitlines())
+        if next(reader, None) != FIELDS:
+            raise ValueError("Unexpected archive columns")
+        last, n = "", 0
+        for n, (day, op, high, low, close, volume) in enumerate(reader, 1):
+            if day <= last or day[:4] != year or (n == 1 and day != detail["firstDate"]):
+                raise ValueError("Invalid archive chronology")
+            last = day
+            yield day, op, high, low, close, volume
+        if not last or last != detail["lastDate"] or n != detail["rows"]:
+            raise ValueError("Invalid archive date/count")
+
+
+def archive_counts(root, symbols, listed, market, calendar, params):
+    """Reconstruct only the old prefix on the existing completed-session calendar."""
+    from kline_archive import LOG
+    import kline_integrity as ki
+    from tw_archive_split_basis import apply_rows
+
+    root = Path(root)
+    journal = root / LOG
+    if not journal.is_file():
+        return pd.Series(dtype=float)
+    try:
+        log = ki.read_log(journal)
+        blocked = {(r["symbol"], r["date"]) for r in log["quarantined"]}
+        factors = ki.tw_price_factors(journal) if market == "tw" else {}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return pd.Series(dtype=float)
+
+    # Use precisely the cache's roster and listing denominator. A missing year,
+    # corrupt CSV or quarantined session must not reduce the coverage requirement.
+    dates = dict(zip(calendar.strftime("%Y-%m-%d"), calendar, strict=True))
+    years = {str(y) for y in calendar.year.unique()}
+    frames = {}
+    for symbol in symbols:
+        try:
+            rows = [r for r in archived_stock(root, symbol, market, years)
+                    if r[0] in dates and (symbol, r[0]) not in blocked]
+            rows = apply_rows(rows, factors.get(symbol))
+            if rows:
+                bars = pd.DataFrame(
+                    [[*r[1:5], r[5] or np.nan] for r in rows], index=[dates[r[0]] for r in rows],
+                    columns=["Open", "High", "Low", "Close", "Volume"], dtype=float)
+                op, high, low, close, volume = bars.to_numpy().T
+                ok = (low <= np.minimum(op, close)) & (high >= np.maximum(op, close)) & np.isfinite(volume)
+                frames[symbol] = bars.loc[ok]
+        except (OSError, ValueError, TypeError, KeyError, csv.Error):
+            continue
+    if len(frames) / listed < params["minCoverage"]:
+        return pd.Series(dtype=float)
+    _, _, valid = stock_matrices(frames, calendar)
+    events = market_attempts(frames, valid, calendar, f"{market} archive", params, with_outcomes=False)
+    return breakout_counts(events, valid, listed, params).round(7)
+
+
+def build_market(spec, indices, market, now, params=PARAMS, previous=None, archive_dir=None):
     cfg = params["markets"][market]
     frames = spec["frames"]
     if not frames:
@@ -231,17 +327,7 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None):
     if evaluated / spec["listed"] < params["minCoverage"] or evaluated < params["minEvaluated"]:
         raise ValueError(f"{market.upper()} 全市場有效日線 {evaluated}/{spec['listed']}，覆蓋不足，保留舊檔")
     leaders = leader_membership(close, volume, market, params)
-    events = []
-    started = time.monotonic()
-    for i, (symbol, bars) in enumerate(clipped.items(), 1):
-        good = bars.loc[valid[symbol].reindex(bars.index, fill_value=False)]
-        # Reset causally at each discontinuity; a FUTURE split cannot erase past events.
-        jumps = good.Close.pct_change().abs() > params["stockJumpLimit"] + 1e-9
-        for _, segment in good.groupby(jumps.cumsum()):
-            if len(segment) > params["swingAtrPeriod"]:
-                events.extend((symbol, a) for a in swing_attempts(segment, calendar))
-        if i % 250 == 0 or i == len(clipped):
-            print(f"Market warnings {market}: {i}/{len(clipped)} symbols, {len(events)} attempts, {time.monotonic()-started:.1f}s", flush=True)
+    events = market_attempts(clipped, valid, calendar, market, params)
     successes = matured_rates(events, leaders, calendar, cfg["successWindow"], params)
     # Match the persisted series precision so equal past/current counts do not
     # change sides of a strict quantile comparison after a JSON round trip.
@@ -258,6 +344,35 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None):
     count.loc[count.index < cutoff] = old_counts.reindex(count.index).combine_first(count).loc[count.index < cutoff]
     # Beyond warmup the current inputs are authoritative: a failed coverage
     # window must stay unknown, even when a previous snapshot had a count.
+    history_start = as_of - pd.DateOffset(years=params["historyYears"])
+    # Rebuild the missing prefix once, never the interior of a failed coverage
+    # window. The saved cohort can be shorter than 400 if older coverage is thin.
+    rebuilt = (previous or {}).get("countReconstruction")
+    # An attempt that found nothing is remembered too, so a thin archive is not
+    # re-read on every scheduled run; it is retried after RECONSTRUCTION_RETRY_DAYS.
+    if (rebuilt and not rebuilt.get("samples")
+            and as_of - pd.Timestamp(rebuilt.get("checkedAsOf") or "1970-01-01")
+            >= pd.Timedelta(days=RECONSTRUCTION_RETRY_DAYS)):
+        rebuilt = None
+    first = count.first_valid_index()
+    if (archive_dir and not rebuilt and first is not None
+            and latest_quantile_sample_count(count, params) < params["quantileMinValid"]):
+        # A few halted/stale securities may predate the common cache history.
+        # Never fill a failed 21-session window once the full roster was available.
+        start_pos = np.flatnonzero(valid.sum(axis=1) / spec["listed"] >= params["minCoverage"])[0]
+        prefix = calendar[:min(calendar.get_loc(first), start_pos + params["countWindow"] - 1)]
+        target = max(history_start, calendar[-min(len(calendar), params["quantileWindow"] + 1)])
+        begin = prefix.searchsorted(target)
+        if begin < len(prefix):
+            earlier = archive_counts(archive_dir, clipped, spec["listed"], market,
+                                     prefix[max(0, begin - warmup):], params)
+            observed = earlier.reindex(prefix[begin:]).dropna()
+            if not observed.empty:
+                count.loc[observed.index] = observed
+                rebuilt = {"from": str(observed.index[0].date()), "through": str(observed.index[-1].date()),
+                           "samples": len(observed), "listingAsOf": spec["listingAsOf"]}
+            else:
+                rebuilt = {"samples": 0, "listingAsOf": spec["listingAsOf"], "checkedAsOf": str(as_of.date())}
     p30 = past_quantile(count, params)
     primary = indices[cfg["indices"][0]].reindex(calendar).Close
     if pd.isna(primary.iloc[-1]) or primary.iloc[-1] <= 0:
@@ -278,9 +393,11 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None):
         old.index = pd.to_datetime(old.index)
         for column in ("leader_success", "market_success", "leader_success_n", "market_success_n"):
             mask = out.index < cutoff
-            out.loc[mask, column] = old[column].reindex(out.index).combine_first(out[column]).loc[mask]
+            # All-null JSON columns otherwise remain object dtype, and pandas 3
+            # rejects assigning even an all-missing object series to numeric data.
+            restored = old[column].astype(float).reindex(out.index).combine_first(out[column])
+            out.loc[mask, column] = restored.loc[mask]
     out["leader_lag"] = (uptrend & (out.leader_success < out.market_success - params["leaderGap"])).where(out.leader_success.notna() & out.market_success.notna() & out.uptrend.notna())
-    history_start = as_of - pd.DateOffset(years=params["historyYears"])
     index_out = {}
     for symbol in cfg["indices"]:
         bars = indices[symbol].reindex(calendar).copy()
@@ -305,15 +422,23 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None):
         v = primary_by_day[row["date"]]
         row.update(avg60=v["avg60"], median756=v["median756"], vol60_weak=v["vol60_weak"] if market == "tw" else None)
         row.update(warning_flags(row, market))
-    return {"asOf": str(as_of.date()), "universeCount": spec["listed"], "evaluated": evaluated,
+    result = {"asOf": str(as_of.date()), "universeCount": spec["listed"], "evaluated": evaluated,
             "countP30PriorSamples": latest_quantile_sample_count(count, params),
             "listingAsOf": spec["listingAsOf"], "series": series, "latest": series[-1], "indices": index_out,
             "limitations": ["名單是目前上市股票，含存活者偏差；歷史也使用這份現有名單，並非當時上市成分。",
-                             "個股歷史依快取實際覆蓋；已產生的突破家數沿用日期累積，三年分位數至少400個值，歷史不足保留缺值，不推定正常。",
+                             "個股歷史依快取與已驗證封存實際覆蓋；已產生的突破家數沿用日期累積，三年分位數至少400個值，歷史不足保留缺值，不推定正常。",
                              "缺乏上一個已確認高點的第一次高點不納入；日線無法推斷成交先後與可執行價格。"]}
+    if rebuilt and not rebuilt.get("samples"):
+        result["countReconstruction"] = rebuilt
+    elif rebuilt and rebuilt["through"] >= str(history_start.date()):
+        result["countReconstruction"] = rebuilt
+        result["limitations"].append(
+            f"突破家數 {rebuilt['from']} 至 {rebuilt['through']} 依 {rebuilt['listingAsOf']} 名單與永久封存事後回算，"
+            "並非當時觀測；前瞻紀錄未回填。")
+    return result
 
 
-def build_payload(inputs, indices, now, previous=None):
+def build_payload(inputs, indices, now, previous=None, archive_dir=None):
     previous = previous or {}
     if previous.get("params") != {**PARAMS, "swingCountingModel": COUNTING_MODEL}:
         previous = {}
@@ -326,7 +451,7 @@ def build_payload(inputs, indices, now, previous=None):
             if missing:
                 raise IndexDailyError("；".join(missing))
             old_market = prior if prior and "asOf" in prior else None
-            markets[key] = build_market(inputs[key], indices, key, now, previous=old_market)
+            markets[key] = build_market(inputs[key], indices, key, now, previous=old_market, archive_dir=archive_dir)
             markets[key]["update"] = {"status": "updated", "checkedAt": now.isoformat(),
                                        "generatedAt": now.isoformat(), "reason": None}
             updated += 1
@@ -373,7 +498,7 @@ def main(argv=None, inputs_loader=full.load_inputs, indices_loader=fetch_indices
         except (OSError, ValueError):
             previous = {}
         indices = fetch_indices(now=now, archive_dir=args.archive_dir) if indices_loader is fetch_indices else indices_loader()
-        payload = build_payload(inputs, indices, now, previous)
+        payload = build_payload(inputs, indices, now, previous, archive_dir=args.archive_dir)
         # Validate the entire payload before appending any forward observations.
         json.dumps(payload, allow_nan=False)
         append_observations(args.log, payload)
