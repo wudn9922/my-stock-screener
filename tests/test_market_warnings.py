@@ -243,6 +243,26 @@ class ArchivedCountTest(unittest.TestCase):
         with patch.object(mw, 'archive_counts', side_effect=AssertionError('must not rescan')):
             self.assertEqual(result, mw.build_market(spec, {'^TWII':bars}, 'tw', now, params, result, self.root))
 
+    def test_empty_backfill_is_remembered_and_retried_only_after_the_interval(self):
+        now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        days = mw.completed_calendar('tw', now, '2024-01-01')[-370:]
+        bars = frame(np.linspace(100, 140, len(days))).round(4).set_axis(days)
+        # No archived years: the scan finds nothing usable.
+        spec = {'frames': {'1234.TW': bars.tail(320)}, 'listed': 1, 'listingAsOf': '2026-12-12'}
+        params = {**mw.PARAMS, 'minEvaluated': 1}
+        result = mw.build_market(spec, {'^TWII': bars}, 'tw', now, params, archive_dir=self.root)
+        self.assertEqual(result['countReconstruction'],
+                         {'samples': 0, 'listingAsOf': '2026-12-12', 'checkedAsOf': result['asOf']})
+        self.assertFalse(any('事後回算' in line for line in result['limitations']))
+        self.assertIsNone(result['latest']['count_p30'])
+        with patch.object(mw, 'archive_counts', side_effect=AssertionError('must not rescan')):
+            self.assertEqual(result, mw.build_market(spec, {'^TWII': bars}, 'tw', now, params, result, self.root))
+        stale = {**result, 'countReconstruction': {**result['countReconstruction'], 'checkedAsOf': '2026-11-01'}}
+        with patch.object(mw, 'archive_counts', return_value=pd.Series(dtype=float)) as scan:
+            retried = mw.build_market(spec, {'^TWII': bars}, 'tw', now, params, stale, self.root)
+        scan.assert_called_once()
+        self.assertEqual(retried['countReconstruction']['checkedAsOf'], result['asOf'])
+
     def test_no_missing_unknown_zero_volume_or_quarantined_observations(self):
         bars = frame(range(100,220))
         bars.loc[bars.index[25],'Volume'] = np.nan

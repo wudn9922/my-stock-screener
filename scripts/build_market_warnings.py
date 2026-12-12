@@ -209,6 +209,10 @@ def warning_flags(row, market):
             "warning_complete": all(row.get(key) is not None for key in keys)}
 
 
+# A count reconstruction that found nothing is retried no more often than this.
+RECONSTRUCTION_RETRY_DAYS = 30
+
+
 def market_attempts(clipped, valid, calendar, market, params, *, with_outcomes=True):
     events = []
     started = time.monotonic()
@@ -344,6 +348,12 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
     # Rebuild the missing prefix once, never the interior of a failed coverage
     # window. The saved cohort can be shorter than 400 if older coverage is thin.
     rebuilt = (previous or {}).get("countReconstruction")
+    # An attempt that found nothing is remembered too, so a thin archive is not
+    # re-read on every scheduled run; it is retried after RECONSTRUCTION_RETRY_DAYS.
+    if (rebuilt and not rebuilt.get("samples")
+            and as_of - pd.Timestamp(rebuilt.get("checkedAsOf") or "1970-01-01")
+            >= pd.Timedelta(days=RECONSTRUCTION_RETRY_DAYS)):
+        rebuilt = None
     first = count.first_valid_index()
     if (archive_dir and not rebuilt and first is not None
             and latest_quantile_sample_count(count, params) < params["quantileMinValid"]):
@@ -361,6 +371,8 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
                 count.loc[observed.index] = observed
                 rebuilt = {"from": str(observed.index[0].date()), "through": str(observed.index[-1].date()),
                            "samples": len(observed), "listingAsOf": spec["listingAsOf"]}
+            else:
+                rebuilt = {"samples": 0, "listingAsOf": spec["listingAsOf"], "checkedAsOf": str(as_of.date())}
     p30 = past_quantile(count, params)
     primary = indices[cfg["indices"][0]].reindex(calendar).Close
     if pd.isna(primary.iloc[-1]) or primary.iloc[-1] <= 0:
@@ -416,7 +428,9 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
             "limitations": ["名單是目前上市股票，含存活者偏差；歷史也使用這份現有名單，並非當時上市成分。",
                              "個股歷史依快取與已驗證封存實際覆蓋；已產生的突破家數沿用日期累積，三年分位數至少400個值，歷史不足保留缺值，不推定正常。",
                              "缺乏上一個已確認高點的第一次高點不納入；日線無法推斷成交先後與可執行價格。"]}
-    if rebuilt and rebuilt["through"] >= str(history_start.date()):
+    if rebuilt and not rebuilt.get("samples"):
+        result["countReconstruction"] = rebuilt
+    elif rebuilt and rebuilt["through"] >= str(history_start.date()):
         result["countReconstruction"] = rebuilt
         result["limitations"].append(
             f"突破家數 {rebuilt['from']} 至 {rebuilt['through']} 依 {rebuilt['listingAsOf']} 名單與永久封存事後回算，"
