@@ -339,7 +339,11 @@ export class LiveQuoteFeed {
     // Signed out or over quota: nothing is due and nothing is marked as fetched.
     if (!this.access.canRequest()) try { await this.access.authorize(); } catch { return; }
     if (lifetime?.aborted) return;
-    if (this.loadCalendar) await this.calendar.ensure(this.now());
+    // The opening read is unconditional even when the session is closed.
+    // Overlap its I/O only: keep the cancellation checkpoint, gate periodic
+    // requests on the session and never publish ahead of the calendar.
+    const calendar = this.loadCalendar ? this.calendar.ensure(this.now()) : undefined;
+    if (calendar) await (periodic ? calendar : Promise.resolve());
     if (lifetime?.aborted || !this.visible()) return;
     const now = this.now();
     const due = [...this.entries].filter(([symbol, entry]) =>
@@ -367,8 +371,12 @@ export class LiveQuoteFeed {
         if (!response.ok) throw new Error(`quotes ${response.status}`);
         const body = (await response.json()) as { results?: Record<string, unknown>; errors?: Record<string, string> };
         lifetime?.throwIfAborted();
-        if (Object.values(body.errors ?? {}).includes('rate_limited')) failed = true;
         const retrievedAt = this.now() / 1000;
+        if (calendar && !periodic) {
+          await calendar;
+          lifetime?.throwIfAborted();
+        }
+        if (Object.values(body.errors ?? {}).includes('rate_limited')) failed = true;
         this.lastUpdatedAt = retrievedAt * 1000;
         for (const symbol of batch) {
           const raw = body.results?.[symbol];
