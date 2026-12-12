@@ -100,3 +100,5 @@
 {"kind":"source","id":"chips-twse","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-11","observedAt":"2026-12-12T04:40:11.922318+00:00"}
 {"kind":"source","id":"chips-tdcc","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-11","observedAt":"2026-12-12T04:40:11.922318+00:00"}
 {"kind":"source","id":"sec","status":"missing","reasonCode":"future-data","lastSuccessAt":"2026-12-11T17:24:09+00:00","observedAt":"2026-12-12T04:40:11.922318+00:00"}
+{"kind":"workflow","id":"conservative-pe-ai.yml","status":"failure","lastSuccessAt":"2026-12-11T19:44:59+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-12T10:42:17.008450+00:00"}
+{"kind":"source","id":"sec","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-12T01:56:42+00:00","observedAt":"2026-12-12T10:42:17.008450+00:00"}
