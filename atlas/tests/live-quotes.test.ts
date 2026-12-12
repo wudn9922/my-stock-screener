@@ -303,6 +303,42 @@ describe('LiveQuoteFeed', () => {
     stop();
   });
 
+  it('starts the opening quote alongside the calendar, but waits to deliver and to poll', async () => {
+    const calendar = new MarketCalendarStore();
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    let releasePoll!: () => void;
+    const polling = new Promise<void>(resolve => { releasePoll = resolve; });
+    vi.spyOn(calendar, 'ensure').mockReturnValueOnce(waiting).mockReturnValue(polling);
+    const session = vi.spyOn(calendar, 'session').mockReturnValue(null); // confirmed holiday
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      results: { AAPL: yahooPayload('AAPL', days, [10, 11, 12]) },
+    }));
+    const feed = new LiveQuoteFeed('https://edge.test/market-chart', { calendar, fetcher, visible: () => true });
+    const received = vi.fn();
+    const stop = feed.subscribe('AAPL', received);
+    try {
+      await vi.advanceTimersByTimeAsync(251);
+      expect(calendar.ensure).toHaveBeenCalledOnce();
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(received).not.toHaveBeenCalled();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(received).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(LIVE_INTERVAL_MS);
+      expect(calendar.ensure).toHaveBeenCalledTimes(2);
+      expect(session).not.toHaveBeenCalled();
+      releasePoll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session).toHaveBeenCalled();
+      expect(fetcher).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      releasePoll();
+      stop();
+    }
+  });
+
   it.each(['authorization', 'calendar'] as const)('does not send a late quote after leaving during %s, even after restoration', async stage => {
     let lifetime = new AbortController(), release!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; });

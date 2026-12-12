@@ -344,7 +344,14 @@ export class LiveQuoteFeed {
     // Signed out or over quota: nothing is due and nothing is marked as fetched.
     if (!this.access.canRequest()) try { await this.access.authorize(); } catch { return; }
     if (lifetime?.aborted) return;
-    if (this.loadCalendar) await this.calendar.ensure(this.now());
+    const calendar = this.loadCalendar ? this.calendar.ensure(this.now()) : undefined;
+    // Keep the cancellation checkpoint and let a concurrent minute tick join.
+    if (calendar && !periodic) await Promise.resolve();
+    // Only a cold batch can fetch without a session decision. Mixed / warm
+    // subscriptions must still wait for a retry to identify holidays.
+    const opening = calendar && !this.refreshRequested &&
+      [...this.entries.values()].every(entry => !entry.fetchedAt && !entry.last);
+    if (calendar && !opening) await calendar;
     if (lifetime?.aborted || !this.visible()) return;
     const now = this.now();
     const due = [...this.entries].filter(([symbol, entry]) =>
@@ -372,8 +379,12 @@ export class LiveQuoteFeed {
         if (!response.ok) throw new Error(`quotes ${response.status}`);
         const body = (await response.json()) as { results?: Record<string, unknown>; errors?: Record<string, string> };
         lifetime?.throwIfAborted();
-        if (Object.values(body.errors ?? {}).includes('rate_limited')) failed = true;
         const retrievedAt = this.now() / 1000;
+        if (opening) {
+          await calendar;
+          lifetime?.throwIfAborted();
+        }
+        if (Object.values(body.errors ?? {}).includes('rate_limited')) failed = true;
         this.lastUpdatedAt = retrievedAt * 1000;
         for (const symbol of batch) {
           const raw = body.results?.[symbol];

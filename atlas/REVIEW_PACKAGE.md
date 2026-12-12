@@ -2323,3 +2323,4 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - Node scheduling model reproduced the race; checkout/Playwright unavailable in this Chat. Target repeat-each=20 and desktop/iPhone CI pending.
 
 - Live US pre/post price: market-chart prepost=1 (1m/1d only, 20 s cache); chart polls 1m every 60 s only in NY extended windows while visible; snapshot fallback keeps the superseded rule. No independent review.
+- First quote overlaps calendar loading, scheduled polls still wait; cold archive writes skip whole-store reads below capacity. No independent review.
