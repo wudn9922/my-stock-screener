@@ -21,6 +21,8 @@ import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_financials as fin  # noqa: E402
 import financials_synth as synth  # noqa: E402
+from latest_quarter_income import supplement  # noqa: E402
+from sec_client import SecForbidden  # noqa: E402
 
 NOW = synth.SAMPLE_NOW                      # 2026-10-11 09:00 UTC
 TODAY = NOW.date()
@@ -1764,6 +1766,93 @@ class AdrEpsBasisTest(unittest.TestCase):
         ]
         kept = fin.without_per_share(periods)
         self.assertEqual([(p["end"], p["values"]) for p in kept], [("2024-12-31", {"revenue": 5})])
+
+
+NVDA_NOW = datetime(2026, 12, 12, 4, tzinfo=timezone.utc)
+NVDA_CIK = "0001045810"
+
+
+def nvda_quarter():
+    return {
+        "version": 1, "symbol": "NVDA", "market": "US", "currency": "USD", "checkedAt": "2026-12-11",
+        "quarterly": {
+            "end": ["2026-07-26", "2026-10-31"], "fy": [2027, 2027], "fq": [2, 3],
+            "src": ["sec", "yahoo"], "secEnd": ["2026-07-26", None],
+            "values": {"epsDiluted": [2.46, 2.7], "epsBasic": [None, 2.71], "revenue": [96221000000, None],
+                       "grossProfit": [72142000000, None], "netIncome": [59688000000, None]},
+        },
+    }
+
+
+def nvda_facts():
+    # NVIDIA 10-Q 0001045810-26-000101 p. 3, three months through October 25,
+    # not nine months through the same date. Model companyfacts units, not millions.
+    base = {"start": "2026-07-27", "end": "2026-10-25", "form": "10-Q", "filed": "2026-12-09",
+            "accn": "0001045810-26-000101", "fy": 2027, "fp": "Q3"}
+    gaap = {}
+    for tag, value in [("RevenueFromContractWithCustomerExcludingAssessedTax", 115844000000),
+                       ("GrossProfit", 86676000000), ("NetIncomeLoss", 65287000000), ("EarningsPerShareDiluted", 2.7)]:
+        unit = "USD/shares" if tag == "EarningsPerShareDiluted" else "USD"
+        gaap[tag] = {"units": {unit: [dict(base, val=value)]}}
+    gaap["NetIncomeLoss"]["units"]["USD"].append(dict(base, start="2026-01-26", val=183297000000))
+    return {"cik": 1045810, "facts": {"us-gaap": gaap}}
+
+
+class LatestQuarterIncomeTest(unittest.TestCase):
+    def test_nvda_keeps_yahoo_label_and_eps_with_verified_three_month_statement(self):
+        src = nvda_quarter()
+        result = supplement(src, NVDA_CIK, nvda_facts(), NVDA_NOW)
+        self.assertEqual(src, nvda_quarter())
+        q = result["quarterly"]
+        self.assertEqual(q["end"], ["2026-07-26", "2026-10-31"])
+        self.assertEqual(q["secEnd"][-1], "2026-10-25")
+        self.assertEqual(q["secIncomeFiling"][-1]["accession"], "0001045810-26-000101")
+        self.assertEqual(q["fieldSrc"][-1], {"epsDiluted": "yahoo", "epsBasic": "yahoo"})
+        self.assertEqual(q["src"], ["sec", "sec"])
+        self.assertEqual({k: v[-1] for k, v in q["values"].items()}, {
+            "revenue": 115844000000, "grossProfit": 86676000000, "netIncome": 65287000000,
+            "epsDiluted": 2.70, "epsBasic": 2.71,
+        })
+        self.assertIsNone(supplement(result, NVDA_CIK, nvda_facts(), NVDA_NOW))
+
+    def test_no_cross_filing_cross_period_or_partial_writes(self):
+        for change in [{"fy": 2026}, {"fp": "Q2"}, {"start": "2026-01-26"}, {"end": "2026-10-26"},
+                       {"accn": "0001045810-26-000102"}, {"val": None}, {"segment": "other"}, {"form": "10-K"}]:
+            data = nvda_facts()
+            data["facts"]["us-gaap"]["NetIncomeLoss"]["units"]["USD"][0].update(change)
+            self.assertIsNone(supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW), change)
+        self.assertIsNone(supplement(nvda_quarter(), "0000000001", nvda_facts(), NVDA_NOW))
+        for change in [{"currency": "CAD"}, {"foreignReporter": True}]:
+            self.assertIsNone(supplement(dict(nvda_quarter(), **change), NVDA_CIK, nvda_facts(), NVDA_NOW))
+        for field in ("revenue", "epsDiluted"):
+            doc = nvda_quarter()
+            doc["quarterly"]["values"][field][-1] = 1
+            self.assertIsNone(supplement(doc, NVDA_CIK, nvda_facts(), NVDA_NOW))
+        conflicting = nvda_facts()
+        entries = conflicting["facts"]["us-gaap"]["GrossProfit"]["units"]["USD"]
+        entries.append(dict(entries[0], val=123))
+        self.assertIsNone(supplement(nvda_quarter(), NVDA_CIK, conflicting, NVDA_NOW))
+
+    def test_sec_unavailable_retains_file_and_success_preserves_yahoo_cadence(self):
+        with tempfile.TemporaryDirectory() as out:
+            path = os.path.join(out, "NVDA.json")
+            fin.write_atomic(path, nvda_quarter())
+            sec = mock.Mock()
+            sec.ticker_map.return_value = {"NVDA": NVDA_CIK}
+            sec.company_facts.side_effect = [SecForbidden("test"), nvda_facts()]
+            yahoo = mock.Mock()
+            for day, expected in [(0, []), (1, ["NVDA"]), (2, [])]:
+                stats = fin.run_refresh(["NVDA"], out, yahoo, NVDA_NOW + timedelta(days=day), 60, sec=sec)
+                self.assertEqual(stats["secIncomeFilled"], expected)
+                with open(path, encoding="utf-8") as file:
+                    doc = json.load(file)
+                if not day:
+                    self.assertEqual(doc, nvda_quarter())
+                else:
+                    self.assertEqual(doc["quarterly"]["values"]["netIncome"][-1], 65287000000)
+                    self.assertEqual(doc["checkedAt"], "2026-12-11")
+            yahoo.assert_not_called()
+            self.assertEqual(sec.company_facts.call_count, 2)
 
 
 if __name__ == "__main__":

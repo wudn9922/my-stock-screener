@@ -1,5 +1,6 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite } from './mocks';
 
@@ -140,6 +141,26 @@ test('ranks every matching warrant across sequential quote batches before paging
   const callsWithEmptyFilter = requests.length;
   await page.clock.fastForward(4_100);
   expect(requests).toHaveLength(callsWithEmptyFilter);
+});
+
+test('on Saturday only the last official close contributes to the spread and carries its own snapshot label', async ({ page }) => {
+  const saturday = Date.parse('2026-11-28T15:00:00+08:00');
+  await site(page, saturday);
+  const calendar = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8');
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
+    json: file('2330.TW', [warrant('066186'), warrant('066187')]),
+  }));
+  const prior = (time: number) => ({ ...book(null, null, time, 'stale'), closeCandidate: { bid: 0.68, ask: 0.69, bidSize: 10, askSize: 10 } });
+  await page.route('https://edge.test/functions/v1/market-chart**', route =>
+    new URL(route.request().url()).searchParams.has('warrantQuotes') ? route.fulfill({ json: reply(saturday / 1000, 'closed', {
+      '066186.TW': prior(CLOSE), '066187.TW': prior(CLOSE - 86400),
+    }) }) : route.fallback());
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByText(/1 檔可比較 · 1 檔有有效掛價/)).toBeVisible();
+  await expect(row(page, '066186.TW')).toContainText(/收盤快照 · .*13:30:00/);
+  await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.68', '0.69', '1.46%']);
+  await expect(row(page, '066187.TW')).toContainText('過期報價');
 });
 
 test('closed large scan keeps static rows and resumes at open; regular no-book is not closure', async ({ page }) => {

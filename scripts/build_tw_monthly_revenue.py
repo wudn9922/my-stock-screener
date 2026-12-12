@@ -1,11 +1,13 @@
 """Collect official Taiwan monthly sales (source amounts in thousands of TWD).
-Only the current report and its explicitly supplied comparison amounts are
-known on cold start. Missing months are not invented.
+Refresh current reports via OpenAPI and fill missing months from MOPS CSVs.
 """
 import argparse
+import csv
+import io
 import json
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -147,7 +149,65 @@ def read_previous(previous):
     return as_of, items
 
 
-def build(sources, previous=None, *, now=None):
+def fetch_mops(month, suffix):
+    year, number = map(int, month.split("-"))
+    market = {"TW": "sii", "TWO": "otc"}[suffix]
+    response = requests.get("https://mopsov.twse.com.tw/server-java/FileDownLoad", params={
+        "step": 9, "functionName": "show_file2", "filePath": f"/t21/{market}/",
+        "fileName": f"t21sc03_{year - 1911}_{number}.csv",
+    }, timeout=45)
+    response.raise_for_status()
+    return response.content
+
+
+def historical_rows(content, month, suffix):
+    reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")), strict=True)
+    require({"資料年月", "公司代號", *SOURCE_AMOUNTS.values()} <= set(reader.fieldnames or ()),
+            LABEL, "unexpected MOPS CSV header")
+    rows = []
+    for row in reader:
+        match = re.fullmatch(r"(\d{3})/(0?[1-9]|1[0-2])", row["資料年月"] or "")
+        require(match and None not in row, LABEL, "invalid MOPS CSV row")
+        row["資料年月"] = f"{match[1]}{int(match[2]):02d}"
+        require(official_month(row["資料年月"]) == month, LABEL, "unexpected MOPS report month")
+        rows.append(row)
+    return parse_source(rows, suffix, as_of=month)[month]
+
+
+def backfill(items, coverage, as_of, fetch_history, sleep):
+    # Only actual reports count: current OpenAPI also supplies isolated comparison values.
+    # Newest gaps first so the three-month YoY can recover even on a partial run.
+    # Leave room for publication inside the shared fundamentals workflow.
+    deadline = time.monotonic() + 540
+    requested = False
+    for offset in range(1, 24):
+        month = month_offset(as_of, -offset)
+        for suffix, market in coverage.items():
+            reported = {s for s, history in items.items()
+                        if s.endswith("." + suffix) and history.get(month, {}).get("reported")}
+            anchors = ANCHORS & items.keys() if suffix == "TW" else set()
+            minimum = .85 * market["expected"]
+            if len(reported) >= minimum and anchors <= reported:
+                continue
+            if time.monotonic() + 8 + 45 > deadline:
+                print(f"{LABEL}: backfill budget reached; resume at {suffix} {month} next run")
+                return
+            if requested:
+                sleep(8)  # same spacing as the MOPS statements collector
+            requested = True
+            try:
+                rows = historical_rows(fetch_history(month, suffix), month, suffix)
+                require(len(rows) >= minimum and anchors <= rows.keys(), LABEL, "incomplete MOPS report")
+            except (requests.RequestException, OutputRejected, ValueError, csv.Error) as exc:
+                # Keep current OpenAPI data and any completed backfill. Resume on the next run.
+                print(f"{LABEL}: backfill paused at {suffix} {month}: {exc}", file=sys.stderr)
+                return
+            for symbol, row in rows.items():
+                if symbol in items and symbol not in reported:
+                    items[symbol][month] = row
+
+
+def build(sources, previous=None, *, now=None, fetch_history=None, sleep=time.sleep):
     old_month, items = read_previous(previous)
     as_of = max(month for suffix in SOURCES
                 for month, _ in dated_rows(sources.get(suffix), suffix))
@@ -194,6 +254,8 @@ def build(sources, previous=None, *, now=None):
                     if value is not None and (month not in history or not history[month]["reported"]):
                         history[month] = {"month": month, "revenue": value, "reported": False,
                                           "priorMonthRevenue": None, "priorYearRevenue": None}
+    if fetch_history is not None:
+        backfill(items, coverage_by_market, as_of, fetch_history, sleep)
     start = month_offset(as_of, -23)
     output = {}
     for symbol, history in items.items():
@@ -223,7 +285,7 @@ def build(sources, previous=None, *, now=None):
             "coverageByMarket": coverage_by_market, "items": output}
 
 
-def run(output=OUTPUT, fetch=None):
+def run(output=OUTPUT, fetch=None, *, fetch_history=None):
     def request(url):
         response = requests.get(url, timeout=45)
         response.raise_for_status()
@@ -231,7 +293,7 @@ def run(output=OUTPUT, fetch=None):
 
     fetch = fetch or request
     previous = json.loads(output.read_text(encoding="utf-8")) if output.exists() else None
-    candidate = build({suffix: fetch(url) for suffix, url in SOURCES.items()}, previous)
+    candidate = build({suffix: fetch(url) for suffix, url in SOURCES.items()}, previous, fetch_history=fetch_history)
     output.parent.mkdir(parents=True, exist_ok=True)
     temp = output.with_suffix(".json.tmp")
     try:
@@ -248,7 +310,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=OUTPUT)
     args = parser.parse_args()
     try:
-        result = run(args.output)
+        result = run(args.output, fetch_history=fetch_mops)
         print(f"Published {result['asOf']}: {len(result['items'])} companies")
     except (OutputRejected, requests.RequestException, ValueError, OSError) as exc:
         parser.exit(1, f"{exc}\n")

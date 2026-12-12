@@ -166,7 +166,7 @@ describe('当季财报 strip', () => {
       [{ end: '2023-03-31', epsDiluted: 0 }, '1/4', '營收、毛利率、淨利率'],
       [prior.at(-1)!, '4/4', null],
     ] as const) {
-      const data = history([], [...prior.slice(0, -1), row]);
+      const data = history([], [...prior.slice(0, -1).map(item => ({ ...item, netIncome: null })), row]);
       const quarterly = buildView(data, 'quarterly');
       const strip = quarterStrip(quarterly, data.currency);
       expect(strip.index).toBe(quarterly.labels.length - 1);
@@ -176,6 +176,21 @@ describe('当季财报 strip', () => {
       if (missing) expect(html).toContain(`目前缺：${missing}`);
       else expect(html).not.toContain('目前缺');
     }
+  });
+
+  it('falls back as a unit when US EPS arrives first, skipping partial quarters but not a real zero', () => {
+    const data = history([], [
+      ...quarters(),
+      { end: '2023-03-31', epsDiluted: 1.23, revenue: 3000 },
+      { end: '2023-06-30', epsDiluted: 0 },
+    ]);
+    const quarterly = buildView(data, 'quarterly');
+    const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly }));
+    expect(html).toContain(`${quarterly.labels.at(-1)!.long} 僅有 EPS 0.00，改列最近完整季度 ${quarterly.labels.at(-3)!.long}`);
+    expect(html).toContain('本季主要欄位可用 4/4');
+    expect(html).toContain('期末日 2022/12/31');
+    expect(html).toContain('年增 +30.8%');
+    expect(quarterly.metrics.eps.latestIndex).toBe(9);
   });
 
   it('uses the previous complete quarter when the latest only has equity', () => {

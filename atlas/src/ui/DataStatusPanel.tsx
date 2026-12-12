@@ -167,7 +167,7 @@ export function DataStatusPanel() {
                     </summary>
                     <div className="data-status-reason">
                       <p>{source.reason}</p>
-                      {source.ageCalendarDays !== undefined ? (
+                      {source.id.startsWith("news-shot-") ? null : source.ageCalendarDays !== undefined ? (
                         <>
                           <p>每週更新 · 最近應更新週 {source.expectedDate ?? "無法判定"}</p>
                           <p>距資料日 {source.ageCalendarDays ?? "未知"} 個日曆日（僅供參考）</p>
@@ -197,14 +197,16 @@ export function DataStatusPanel() {
                   {run.name} ↗
                 </a>
                 <span
-                  className={`data-status-badge is-${run.conclusion === "success" ? "ok" : run.conclusion === "failure" || run.conclusion === "timed_out" ? "stale" : run.status === "in_progress" || run.status === "queued" ? "late" : "missing"}`}
+                  className={`data-status-badge is-${run.status === "not_due" ? "not_expected" : run.conclusion === "success" ? "ok" : run.conclusion === "failure" || run.conclusion === "timed_out" ? "stale" : run.status === "in_progress" || run.status === "queued" ? "late" : "missing"}`}
                 >
                   {workflowLabel(run)}
                 </span>
-                <small>
-                  開始 {taipei(run.startedAt)} · 更新 {taipei(run.updatedAt)}
-                </small>
-                {run.cadence && (
+                {run.status !== "not_due" && (
+                  <small>
+                    開始 {taipei(run.startedAt)} · 更新 {taipei(run.updatedAt)}
+                  </small>
+                )}
+                {run.cadence && run.cadence.status !== "not_due" && (
                   <small title={`UTC cron: ${run.cadence.cron.join("；")}`}>
                     <span className={`data-status-badge is-${run.cadence.status}`}>
                       {WORKFLOW_CADENCE_LABELS[run.cadence.status]}

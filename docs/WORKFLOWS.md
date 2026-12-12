@@ -13,6 +13,7 @@
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
 | [`schedule.yml`](../.github/workflows/schedule.yml) | Daily Stock Screener | 核心每日管線 | cron `47 8 * * 0-5`（週日～週五 16:47，備援）；手動（外部排程於同日 17:00 呼叫） | 更新行情、產生每日選股報告並推播 LINE。 | 是 |
+| [`schedule-us-saturday.yml`](../.github/workflows/schedule-us-saturday.yml) | Saturday US Screener | 核心每日管線 | cron `47 8 * * 6`（週六 16:47）；手動預設不發布 | generated 模式只更新美股選股和題材，不觸發台股後續工作。 | 是 |
 | [`atlas.yml`](../.github/workflows/atlas.yml) | Atlas Research Terminal | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；push `main` 的 `atlas/**`、`.github/workflows/atlas.yml`；手動 | 更新 Atlas 研究資料並建置 Atlas 與 LIFF 頁面。 | 是 |
 | [`universe-full.yml`](../.github/workflows/universe-full.yml) | Full-Market Universe | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；cron `17 3 * * 1-6`（週一～週六 11:17）；手動 | 更新台美股全市場掃描與市場寬度，並追加已收盤日 K 至永久封存。 | 是 |
 | [`financials.yml`](../.github/workflows/financials.yml) | Financial Statement History | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；手動 | 更新財報歷史與選股用 EPS、營收年增率。 | 是 |
@@ -34,7 +35,7 @@
 
 ### Pages 組裝的上游
 
-Daily Stock Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Data status、Taiwan warrant data、Recalibrate US breadth signals、Research public data、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Squash generated snapshot。
+Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Data status、Taiwan warrant data、Recalibrate US breadth signals、Research public data、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Squash generated snapshot。
 
 ## 定期資料更新
 
@@ -110,7 +111,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 ### 故障通知備援的上游
 
-Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
+Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Saturday US Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、TW Margin Temperature、Dependency vulnerability audit。
 
 ### 每日權證清單
 

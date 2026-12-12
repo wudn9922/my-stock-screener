@@ -223,3 +223,92 @@ def test_next_month_preserves_baseline_if_previous_month_incomplete():
     partial = build({"TW": sources()["TW"][:6], "TWO": sources()["TWO"]}, old, now=NOW)
     following = build(sources("11511"), partial, now=NOW)
     assert following["coverageByMarket"]["TW"]["expected"] == 20
+
+
+def monthly_csv(month, suffix):
+    year, number = map(int, month.split("-"))
+    market = sources()[suffix]
+    return ("\ufeff資料年月,公司代號,營業收入-當月營收,營業收入-上月營收,營業收入-去年當月營收\r\n"
+            + "".join(f"{year - 1911}/{number},{record['公司代號']},120,100,100\r\n"
+                      for record in market)).encode()
+
+
+def test_official_monthly_backfill_and_incremental_rollover():
+    from scripts.build_tw_monthly_revenue import month_offset
+
+    requested = []
+
+    def historical(month, suffix):
+        requested.append((month, suffix))
+        return monthly_csv(month, suffix)
+
+    old = build(sources("11509"), now=NOW)
+    snapshot = build(sources(), old, now=NOW, fetch_history=historical, sleep=lambda _: None)
+    assert len(requested) == 44  # 22 missing monthly reports x two markets
+    assert requested[:2] == [("2026-08", "TW"), ("2026-08", "TWO")]
+    assert snapshot["coverage"] == old["coverage"] | {"month": "2026-10"}
+    for symbol in ("2330.TW", "6488.TWO"):
+        item = snapshot["items"][symbol]
+        assert [r["month"] for r in item["rows"]] == [month_offset("2026-10", i) for i in range(-23, 1)]
+        assert all(r["reported"] and r["yoy"] == 20 for r in item["rows"])
+        assert item["yoy3"] == 20
+    requested.clear()
+    next_month = build(sources("11511"), snapshot, now=NOW, fetch_history=historical, sleep=lambda _: None)
+    assert not requested
+    assert next_month["items"]["2330.TW"]["rows"][:-1] == snapshot["items"]["2330.TW"]["rows"][1:]
+    assert next_month["items"]["2330.TW"]["yoy3"] == 20
+
+
+@pytest.mark.parametrize("failure", ["timeout", "wrong-month", "truncated", "duplicate", "non-csv"])
+def test_monthly_backfill_resumes_without_losing_current_or_confirmed_data(failure, capsys):
+    import requests
+
+    def partial(month, suffix):
+        if suffix == "TW":
+            return monthly_csv(month, suffix)
+        if failure == "timeout":
+            raise requests.Timeout()
+        if failure == "wrong-month":
+            return monthly_csv("2025-09", suffix)
+        if failure == "non-csv":
+            return b"<html>unavailable</html>"
+        head, record = monthly_csv(month, suffix).splitlines(keepends=True)
+        return head if failure == "truncated" else head + record * 2
+
+    current = build(sources(), now=NOW, fetch_history=partial, sleep=lambda _: None)
+    assert "backfill paused at TWO 2026-09" in capsys.readouterr().err
+    assert current["items"]["6488.TWO"] == build(sources(), now=NOW)["items"]["6488.TWO"]
+    assert current["items"]["2330.TW"]["rows"][-2]["reported"]
+    calls = []
+
+    def resumed(month, suffix):
+        calls.append((month, suffix))
+        return monthly_csv(month, suffix)
+
+    result = build(sources(), current, now=NOW, fetch_history=resumed, sleep=lambda _: None)
+    assert calls[0] == ("2026-09", "TWO")
+    assert ("2026-09", "TW") not in calls
+    assert result["items"]["6488.TWO"]["yoy3"] == 20
+
+
+def test_history_uses_market_and_unpadded_roc_month(monkeypatch):
+    from scripts.build_tw_monthly_revenue import fetch_mops
+
+    def get(url, *, params, timeout):
+        assert url == "https://mopsov.twse.com.tw/server-java/FileDownLoad"
+        assert params == {"step": 9, "functionName": "show_file2", "filePath": "/t21/otc/",
+                          "fileName": "t21sc03_115_1.csv"}
+        assert 0 < timeout <= 45
+        return type("Response", (), {"content": b"csv", "raise_for_status": lambda self: None})()
+
+    monkeypatch.setattr("requests.get", get)
+    assert fetch_mops("2026-01", "TWO") == b"csv"
+
+
+def test_history_budget_keeps_completed_months_for_next_run(monkeypatch, capsys):
+    ticks = iter([0, 0, 530])
+    monkeypatch.setattr("scripts.build_tw_monthly_revenue.time.monotonic", lambda: next(ticks))
+    result = build(sources(), now=NOW, fetch_history=monthly_csv, sleep=lambda _: None)
+    assert result["items"]["2330.TW"]["rows"][-2]["reported"]
+    assert not result["items"]["6488.TWO"]["rows"][-2]["reported"]
+    assert "budget reached; resume at TWO 2026-09" in capsys.readouterr().out

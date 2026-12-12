@@ -73,7 +73,7 @@ const knownCadence = z.object({
   cron: z.array(z.string().regex(/^[0-9*,/ -]+$/).max(60)).min(1).max(12),
   expectedIntervalMinutes: z.number().int().positive().max(580_000),
   lastSuccessAt: timestamp.nullable(),
-  status: z.enum(["ok", "late", "missing", "unknown"]),
+  status: z.enum(["ok", "late", "missing", "unknown", "not_due"]),
 });
 const workflowCadence = z.union([knownCadence, knownCadence.extend({
   cron: z.array(z.string().min(1).max(60)).min(1).max(12),
@@ -99,6 +99,7 @@ export const WORKFLOW_CADENCE_LABELS = {
   ok: "排程正常",
   late: "排程延遲",
   missing: "缺少成功執行",
+  not_due: "尚未到首次排程",
   unknown: "無法確認排程",
 } as const;
 
@@ -237,6 +238,7 @@ export async function fetchDataStatus(
 }
 
 export function workflowLabel(run: DataStatus["workflows"][number]): string {
+  if (run.status === "not_due") return "等待排程";
   if (run.status === "queued") return "排隊中";
   if (run.status === "in_progress") return "執行中";
   return (

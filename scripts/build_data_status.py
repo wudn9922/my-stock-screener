@@ -77,7 +77,11 @@ SOURCES = (
     Source("breakouts-us", "美股突破", "US", "breakouts.json", "markets.us.asOf|asOf", 6, 7, "weekly", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
     Source("breadth-tw", "台股市場寬度", "TW", "breadth.json", "markets.tw.asOf|generatedAt", publish_minutes=TW_PIPELINE_MINUTES),
     Source("breadth-us", "美股市場寬度", "US", "breadth.json", "markets.us.asOf|generatedAt", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
-    Source("themes-us", "美股題材", "US", "themes.json", "asOf", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
+    # These cards must report the actual gap from the last completed US session,
+    # not the prior session while the scheduled publisher is still in its grace period.
+    Source("themes-us", "美股題材", "US", "themes.json", "asOf", calendar="XNYS", publish_minutes=0),
+    Source("breakout-warning-us", "美股突破達成率警示", "US", "breakout-warning.json", "markets.us.asOf",
+           calendar="XNYS", publish_minutes=0),
     Source("themes-tw", "台股題材", "TW", "themes-tw.json", "asOf", publish_minutes=TW_PIPELINE_MINUTES),
     Source("rates", "利率（FRED）", "全球", "rates.json", "asOf", 3, 6, calendar="XNYS", publish_minutes=360),
     Source("chips-twse", "台股籌碼 TWSE（上市外資）", "TW", "tw-chips.json", "sources.twse.asOf",
@@ -95,9 +99,13 @@ SOURCES = (
     Source("extended-quotes", "美股延長盤報價", "US", "extended-quotes-status.json", "generatedAt",
            1, 3, calendar="XNYS", publish_minutes=360, counts_field="counts"),
     Source("trending", "熱門股", "US", "trending-stocks.json", "fetchedAt", calendar="XNYS", publish_minutes=360, generated_field="fetchedAt"),
+    Source("news-shot-wsj", "WSJ 新聞截圖", "US", "../news/state.json", "WSJ", kind="screenshot"),
+    Source("news-shot-barrons", "Barron's 新聞截圖", "US", "../news/state.json", "Barron's", kind="screenshot"),
     Source("archive-tw", "台股 K 線封存（市場最新）", "TW", "@archive", "markets.tw.lastDate", publish_minutes=TW_PIPELINE_MINUTES),
     Source("archive-us", "美股 K 線封存（市場最新）", "US", "@archive", "markets.us.lastDate", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
 )
+# A finite launch boundary, not a rolling grace period for missed quarterly runs.
+FIRST_SCHEDULE = {"breadth-calibration.yml": datetime(2027, 1, 1, 8, tzinfo=timezone.utc)}
 WORKFLOWS = {
     "schedule.yml": "每日報告", "universe-full.yml": "全市場資料／K 線封存",
     "financials.yml": "財報歷史", "fundamentals.yml": "官方財報",
@@ -278,7 +286,10 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             result["reason"] += "依各來源有效資料日判定，整包快照時間不代表該來源更新時間。"
         if source.id in ("breakouts-tw", "breakouts-us"):
             result["reason"] += "每週更新一次（週六），平日沿用上次有效報表。"
-        if source.kind == "quarterly":
+        if source.id == "tw-finmind":
+            result["reason"] += ("資料日是各股最後擷取日中的最早一天；已取得當季紀錄的股票可早於申報截止日。"
+                                 "此狀態只檢查擷取時間，不代表每檔財報欄位都齊全。")
+        elif source.kind == "quarterly":
             result["reason"] += "此日期為涵蓋範圍內最早擷取日，不代表財報季度。"
         elif source.date_field in ("generatedAt", "fetchedAt"):
             result["reason"] += "此日期為擷取或彙整日，不保證每筆內容均已更新。"
@@ -315,6 +326,48 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                        else result["generatedAt"] or result["dataDate"])
         history.append({"kind": "source", "id": source.id, "status": result["status"],
                         "reasonCode": reason_code, "lastSuccessAt": success})
+    return result
+
+
+def evaluate_screenshot(source, document, now, root, history=None):
+    """Track the immutable public JPEG and its capture, not the bundle's publication time."""
+    result = dict(id=source.id, name=source.name, market=source.market, path=source.path,
+                  dataDate=None, generatedAt=None, expectedDate=None, lagTradingDays=None,
+                  status="missing", reason="尚無可驗證的新聞截圖。")
+    code = "input-unavailable"
+    try:
+        entry = document["sources"][source.date_field]
+        streak = entry["failStreak"]
+        if document["version"] != 1 or type(streak) is not int or streak < 0:
+            raise ValueError
+        if streak:
+            detail = {"connection-reset": "連線重設", "timeout": "連線逾時"}.get(entry.get("failureCode"), "擷取失敗")
+            result["reason"] = f"連續 {streak} 次截圖失敗（{detail}）；尚無可驗證的截圖。"
+        filename = entry["file"]
+        prefix = source.id.removeprefix("news-shot-")
+        if not re.fullmatch(rf"docs/news/{prefix}-\d{{8}}-[a-f0-9]{{12}}\.jpg", filename) or not (Path(root) / filename).is_file():
+            raise ValueError
+        sent = data_status_history.timestamp(entry["sentAt"])
+        captured = data_status_history.timestamp(entry["snapshot"]) if "snapshot" in entry else sent
+        if max(sent, captured) > now:
+            code = "future-data"
+            raise ValueError
+        result.update(generatedAt=sent.isoformat(), dataDate=captured.astimezone(data_status_history.TAIPEI).date().isoformat())
+        age = now - captured
+        label = "存檔" if "snapshot" in entry else "直接截圖"
+        result["reason"] = f"{label}距今 {age.total_seconds() / 3600:.1f} 小時，超過 36 小時視為過期。"
+        if streak:
+            result["reason"] = f"連續 {streak} 次截圖失敗（{detail}），沿用舊圖。" + result["reason"]
+            result["status"], code = "stale", "upstream-retained"
+        elif age > timedelta(hours=36):
+            result["status"], code = "stale", "stale-source"
+        else:
+            result["status"], code = "ok", "within-window"
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        pass
+    if history is not None:
+        history.append(dict(kind="source", id=source.id, status=result["status"],
+                            lastSuccessAt=result["generatedAt"], reasonCode=code))
     return result
 
 
@@ -423,6 +476,10 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
                     available = False
             try:
                 row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
+                first = FIRST_SCHEDULE.get(filename)
+                if available and not runs and first and now < first:
+                    row.update(status="not_due", reason=f"尚未到首次排程（下次 {first.date()}）")
+                    row["cadence"]["status"] = "not_due"
             except ValueError:
                 # One unrepresentable schedule must not discard the Actions inventory.
                 row["cadence"] = {"cron": list(cron), "expectedIntervalMinutes": None,
@@ -495,6 +552,9 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
                 except (OSError, ValueError) as exc:
                     loaded[source.path] = (None, f"檔案無法讀取 {source.path}（{type(exc).__name__}）")
             doc, error = loaded[source.path]
+        if source.kind == "screenshot":
+            sources.append(evaluate_screenshot(source, doc, now, root, history))
+            continue
         sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error, history=history))
     result = {"version": 1, "generatedAt": now.isoformat(), "summary": {state: sum(row["status"] == state for row in sources) for state in STATES}, "sources": sources, "workflows": list(workflows)}
     universe = loaded.get("universe.json", (None, None))[0]

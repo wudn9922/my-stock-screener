@@ -394,6 +394,50 @@ class DataStatusTests(unittest.TestCase):
         twse = evaluate(chips[0], no_status, at)
         self.assertEqual((twse["status"], twse["dataDate"]), ("missing", "2026-10-28"))
 
+    def test_us_themes_and_warning_measure_from_last_closed_exchange_session(self):
+        sources = {s.id: s for s in SOURCES}
+        for key in ("themes-us", "breakout-warning-us"):
+            source = sources[key]
+            self.assertEqual((source.calendar, source.normal_delay), ("XNYS", 0))
+            def observation(day, at, source=source):
+                document = {"generatedAt": at, "asOf": day, "markets": {"us": {"asOf": day}}}
+                row = evaluate(source, document, now(at))
+                return row["expectedDate"], row["lagTradingDays"], row["status"]
+
+            self.assertEqual(observation("2026-12-10", "2026-12-12T10:42:17Z"), ("2026-12-11", 1, "late"))
+            self.assertEqual(observation("2026-12-11", "2026-12-12T10:42:17Z"), ("2026-12-11", 0, "ok"))
+            # Thanksgiving closed, Friday early close at 13:00 New York.
+            self.assertEqual(observation("2026-11-25", "2026-11-27T17:59:59Z"), ("2026-11-25", 0, "ok"))
+            self.assertEqual(observation("2026-11-25", "2026-11-27T18:00:00Z"), ("2026-11-27", 1, "late"))
+        warning = evaluate(sources["breakout-warning-us"], {"generatedAt": "2026-12-12T04:34:11Z"},
+                           now("2026-12-12T10:42:17Z"))
+        self.assertEqual(warning["status"], "missing")
+
+    def test_quarterly_calibration_only_waits_if_no_runs_and_before_launch(self):
+        name = "breadth-calibration.yml"
+        def lookup(at, runs):
+            def request(path, repository, token):
+                if runs is None:
+                    raise OSError("unavailable")
+                return {"workflow_runs": [] if "status=success" in path else runs}
+
+            history = []
+            with patch.dict(WORKFLOWS, {name: "市場寬度參數校準"}, clear=True):
+                row = workflow_status("a/b", "", request, now(at), history)[0]
+            with tempfile.TemporaryDirectory() as directory:
+                self.assertEqual(update_history(Path(directory) / FILENAME, now(at), history), 0)
+            return row
+
+        before = "2027-01-01T07:59:59Z"
+        waiting = lookup(before, [])
+        self.assertEqual((waiting["status"], waiting["cadence"]["status"]), ("not_due", "not_due"))
+        self.assertEqual(waiting["reason"], "尚未到首次排程（下次 2027-01-01）")
+        self.assertIsNone(waiting["cadence"]["lastSuccessAt"])
+        self.assertEqual(lookup("2027-01-01T08:00:00Z", [])["cadence"]["status"], "missing")
+        self.assertEqual(lookup(before, None)["cadence"]["status"], "unknown")
+        failed = lookup(before, [{"status": "completed", "conclusion": "failure"}])
+        self.assertEqual((failed["conclusion"], failed["cadence"]["status"]), ("failure", "missing"))
+
     def test_real_shapes_and_conservative_fetch_coverage(self):
         at = now("2026-10-28T12:00:00Z")
         docs = {
@@ -410,6 +454,9 @@ class DataStatusTests(unittest.TestCase):
                 self.assertNotEqual(row["status"], "missing", row)
                 if source.id == "universe-tw":
                     self.assertEqual(row["counts"], {"stale": 2, "missing": 3})
+                if source.id == "tw-finmind":
+                    self.assertIn("各股最後擷取日中的最早一天", row["reason"])
+                    self.assertIn("不代表每檔財報欄位都齊全", row["reason"])
                 if source.id == "tw-financials":
                     self.assertEqual(row["generatedAt"], "2026-10-26")
 

@@ -1,5 +1,6 @@
 
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -192,6 +193,7 @@ if __name__ == "__main__":
 
         # 4. 將圖片上傳給 Dify Vision 模型辨識及翻譯
         report_text = ""
+        has_summary = False
 
         if captured_news:
             try:
@@ -199,6 +201,7 @@ if __name__ == "__main__":
                     captured_news,
                     stocks_live,
                 )
+                has_summary = bool(report_text.strip())
 
             except Exception as e:
                 # Dify 即使發生 504、模型輸出空白或服務異常，
@@ -248,6 +251,18 @@ if __name__ == "__main__":
             rates_report,
         )
 
+        # Like main.py, identify the public report's source, not a LINE delivery
+        # destination. Publish only successful public news before adding LINE links.
+        if has_summary:
+            source = (os.environ.get("SUPABASE_USER_ID") or LINE_USER_ID or "").strip()
+            try:
+                if save_news_digest(report_text, captured_news, source_user_id=source):
+                    print("已產生公開新聞摘要。")
+                else:
+                    print("::warning::未通過公開日報來源檢查，未寫入新聞摘要。")
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"::warning::公開新聞摘要寫入失敗（{type(exc).__name__}）。")
+
         # 6. 將 Dify 報告、利率及原始截圖發送至 LINE
         image_urls = [
             item["url"]
@@ -275,7 +290,6 @@ if __name__ == "__main__":
                 image_urls,
             )
             save_trending_stocks(stocks_live, stocks_fetched_at)
-            save_news_digest(report_text, captured_news, source_user_id=LINE_USER_ID)
         else:
             print("沒有報告或圖片可以發送。")
 

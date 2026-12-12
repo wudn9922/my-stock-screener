@@ -153,11 +153,14 @@ type WarrantStatus =
   | "no_quote"
   | "stale"
   | "source_unavailable";
-type WarrantBook = {
+type WarrantLevels = {
   bid: number | null;
   bidSize: number | null;
   ask: number | null;
   askSize: number | null;
+};
+type WarrantBook = WarrantLevels & {
+  closeCandidate?: WarrantLevels;
   quoteTime: number | null;
   status: WarrantStatus;
 };
@@ -202,24 +205,30 @@ function warrantBook(raw: unknown, now: number): WarrantBook {
   ) return emptyBook("no_quote");
   const date = `${row.d.slice(0, 4)}-${row.d.slice(4, 6)}-${row.d.slice(6)}`;
   const timestamp = Date.parse(`${date}T${row.t}+08:00`);
+  // MIS sometimes advances both % and tlong to 14:30 while t (the
+  // regular closing book) remains 13:30. Never use this as a trade time.
+  const recorded = Math.floor((number(row.tlong) ?? -1) / 1000);
+  const closingUpdate = row.t === "13:30:00" && row["%"] === "14:30:00" &&
+    recorded === timestamp / 1000 + 3600 && recorded * 1000 <= now;
   if (
     !Number.isFinite(timestamp) || timestamp > now ||
     new Date(timestamp + TAIPEI_OFFSET * 1000).toISOString().slice(0, 19) !==
       `${date}T${row.t}` ||
-    (row.tlong !== undefined &&
-      Math.floor((number(row.tlong) ?? -1) / 1000) !== timestamp / 1000)
+    (row.tlong !== undefined && recorded !== timestamp / 1000 &&
+      !closingUpdate)
   ) {
     return emptyBook("no_quote");
   }
   const quoteTime = timestamp / 1000;
+  const priorDay = date !== taipeiDate(now);
+  const regular = !priorDay && inMisSession(now);
   if (
-    date !== taipeiDate(now) ||
-    (inMisSession(now)
+    regular
       ? now - timestamp > WARRANT_MAX_AGE_SECONDS * 1000
-      : row.t !== "13:30:00")
+      : row.t !== "13:30:00"
   ) return emptyBook("stale", quoteTime);
   if (typeof row.a !== "string" && typeof row.b !== "string") {
-    return emptyBook("no_quote", quoteTime);
+    return emptyBook(priorDay ? "stale" : "no_quote", quoteTime);
   }
   const [bid, bidSize] = warrantLevel(
     typeof row.b === "string" ? row.b : "",
@@ -229,6 +238,15 @@ function warrantBook(raw: unknown, now: number): WarrantBook {
     typeof row.a === "string" ? row.a : "",
     row.f,
   );
+  // Only the client has the published exchange calendar. Keep all prior
+  // days stale on the wire until it verifies the exact most recent close.
+  if (priorDay) {
+    const stale = emptyBook("stale", quoteTime);
+    if (bid !== null || ask !== null) {
+      stale.closeCandidate = { bid, bidSize, ask, askSize };
+    }
+    return stale;
+  }
   if (bid === null && ask === null) {
     const noOrders = [row.a, row.b].every((value) =>
       value === undefined ||

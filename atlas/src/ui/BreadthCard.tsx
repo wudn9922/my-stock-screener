@@ -150,7 +150,7 @@ function BreadthChart({
         </label>
       ) : null}
       <TimeChart lines={lines} format={breadthFormat} rightScale={breadthScale} zoom className="breadth-chart-canvas"
-        ariaLabel={`近 ${history.dates.length} 個交易日站上 MA20 與 MA60 的比例走勢，最新 MA20 ${latest20 ?? '—'}%、MA60 ${latest60 ?? '—'}%`} />
+        ariaLabel={`近 ${history.dates.length} 個交易日站上 MA20 與 MA60 的比例走勢，最新 MA20 ${latest20 === null ? '—' : `${latest20}%`}、MA60 ${latest60 === null ? '—' : `${latest60}%`}`} />
       {signals && <details className="breadth-chart-data"><summary>門檻與訊號日期</summary>
         <ul>{thresholds.map(row => <li key={row.id} data-threshold={row.id}>{row.id}：{row.value}%</li>)}
           {markers.map(day => <li key={day} data-marker-date={day}>{selected?.name} 抓低點訊號 {day}</li>)}</ul>

@@ -1,4 +1,6 @@
 import os
+import runpy
+from contextlib import chdir
 import sys
 import types
 import unittest
@@ -61,6 +63,10 @@ class FakePage:
 
     def add_init_script(self, _script):
         pass
+
+    @property
+    def url(self):
+        return self.goto_urls[-1]
 
     def goto(self, url, **_kwargs):
         self.goto_urls.append(url)
@@ -333,7 +339,7 @@ class SequencedPage(FakePage):
 
 
 class CaptureFlowTest(unittest.TestCase):
-    def capture(self, page):
+    def capture(self, page, state=None):
         with mock.patch.object(
             news_screenshots, "sync_playwright", fake_playwright(page)
         ), mock.patch.object(
@@ -342,7 +348,7 @@ class CaptureFlowTest(unittest.TestCase):
         ), mock.patch.object(
             news_screenshots, "publish_screenshots"
         ) as publish, mock.patch.object(news_screenshots.os, "makedirs"):
-            captured, failures = dify_report.capture_and_upload_screenshots()
+            captured, failures = dify_report.capture_and_upload_screenshots(state)
 
         return captured, failures, publish
 
@@ -371,8 +377,51 @@ class CaptureFlowTest(unittest.TestCase):
         self.assertTrue(
             page.goto_urls[1].startswith("https://web.archive.org/web/")
         )
-        self.assertTrue(page.goto_urls[1].endswith("if_/https://www.barrons.com"))
+        self.assertTrue(page.goto_urls[1].endswith("if_/https://www.barrons.com/"))
         self.assertTrue(all(c.get("snapshot") for c in captured))
+
+    def test_reset_retries_once_with_next_valid_capture_and_dates_actual_replay(self):
+        class Reset(FakePage):
+            def goto(self, url, **kwargs):
+                response = super().goto(url, **kwargs)
+                if len(self.goto_urls) == 2:
+                    raise RuntimeError("Page.goto: NS_ERROR_NET_RESET")
+                return response
+
+        page = Reset([FakeFrame("Top stories")])
+        rows = cdx_payload([(2, "200", "text/html"), (3, "401", "text/html"),
+                            (4, "200", "text/html"), (37, "200", "text/html")])
+        with mock.patch.object(news_screenshots, "sync_playwright", fake_playwright(page)), \
+             mock.patch.object(news_screenshots.requests, "get", return_value=FakeResponse(rows)), \
+             mock.patch.object(news_screenshots.time, "sleep") as delay:
+            captured, failures = dify_report.capture_and_upload_screenshots()
+        self.assertFalse(failures)
+        delay.assert_called_once_with(5)
+        self.assertEqual(len(page.goto_urls), 3)
+        self.assertIn(rows[3][0], page.goto_urls[2])
+        self.assertEqual(datetime.fromisoformat(captured[1]["snapshot"]).strftime("%Y%m%d%H%M%S"), rows[3][0])
+
+    def test_timeout_bounded_and_denials_or_expired_replay_do_not_retry(self):
+        page = FakePage([FakeFrame("Top stories")])
+        with mock.patch.object(page, "goto", side_effect=RuntimeError("Page.goto: Timeout 90000ms")) as visit, \
+             mock.patch.object(news_screenshots.time, "sleep"):
+            captured, failures, _ = self.capture(page)
+        self.assertEqual((captured, len(failures), visit.call_count), ([], 2, 4))
+        denied = FakePage([], status=403)
+        self.assertFalse(self.capture(denied)[0])
+        self.assertEqual(len(denied.goto_urls), 2)
+
+        class OldRedirect(FakePage):
+            @property
+            def url(self):
+                return super().url.replace(super().url.split("/")[4][:14], "20200101120000")
+        redirected = OldRedirect([FakeFrame("Top stories")])
+        self.assertFalse(self.capture(redirected)[0])
+        self.assertEqual(len(redirected.goto_urls), 2)
+        current = {"sources": {"Barron's": {"snapshot": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()}}}
+        captured, failed, _ = self.capture(FakePage([]), current)
+        self.assertEqual([row["name"] for row in captured], ["WSJ"])
+        self.assertIn("早於上次", failed[0]["reason"])
 
     def test_unscrollable_page_is_rejected(self):
         page = FakePage([FakeFrame("Top stories")], scroll_y=0)
@@ -524,6 +573,14 @@ class NewsDedupTest(unittest.TestCase):
         self.assertEqual(no_news, [{"name": "WSJ", "reason": "same", "streak": 0}])
         self.assertEqual(dify_report.no_news_lines(no_news), "📰 WSJ：今日無新聞")
 
+    def test_failed_transport_does_not_publish_raw_errors_or_advance_snapshot(self):
+        old = {"snapshot": "2026-11-05T11:00:00Z", "sentAt": "2026-11-05T13:00:00Z"}
+        state = {"sources": {"Barron's": dict(old)}}
+        self.prepare([], [{"name": "Barron's", "reason": "NS_ERROR_NET_RESET private-detail"}], state)
+        self.assertNotIn("private-detail", json.dumps(state))
+        self.assertEqual(state["sources"]["Barron's"], {**old, "lastFailure": self.NOW.isoformat(),
+                                                       "failureCode": "connection-reset", "failStreak": 1})
+
     def test_changed_image_is_sent_with_a_new_name_and_old_file_kept(self):
         state = {"version": 1, "sources": {}}
         path = self.shot("wsj", b"day1")
@@ -595,6 +652,39 @@ class NewsDedupTest(unittest.TestCase):
 
 
 class NewsDigestTest(unittest.TestCase):
+    def test_public_news_uses_daily_source_before_line_only_enrichment(self):
+        from breakout_alert.account_permissions import DEFAULT_ADMIN_LINE_ID as owner
+        import yaml
+        workflow = yaml.safe_load((Path(ROOT) / ".github/workflows/schedule.yml").read_text())
+        steps = {row["name"]: row for row in workflow["jobs"]["build"]["steps"] if "name" in row}
+        self.assertEqual(steps["Run Dify Wall Street Report"]["env"]["SUPABASE_USER_ID"],
+                         steps["Run Screener"]["env"]["SUPABASE_USER_ID"])
+
+        for source, recipient, summary, publish in [
+            (owner, "private-recipient", "新聞摘要", True),
+            ("", owner, "新聞摘要", True),
+            ("non-owner", owner, "新聞摘要", False),
+            ("", "", "新聞摘要", False),
+            (owner, "private-recipient", None, False),
+        ]:
+            with self.subTest(publish=publish), tempfile.TemporaryDirectory() as tmp, chdir(tmp), \
+                 mock.patch.dict(os.environ, {"ADMIN_LINE_USER_ID": owner, "SUPABASE_USER_ID": source}), \
+                 mock.patch("dify_config.LINE_USER_ID", recipient), mock.patch("dify_config.LINE_ACCESS_TOKEN", "fixture"), \
+                 mock.patch("news_screenshots.capture_prepare_and_publish", return_value=([{"name": "WSJ"}], [])), \
+                 mock.patch("trending_stocks.fetch_yahoo_realtime_trending", return_value="NVDA"), \
+                 mock.patch("us_rates_report.fetch_us_rates_report", return_value=""), \
+                 mock.patch("dify_client.run_dify_workflow", return_value=summary,
+                            side_effect=None if summary else RuntimeError("failed")), \
+                 mock.patch("breakout_alert.atlas_links.plain_ticker_links", return_value="LINE-private-link"), \
+                 mock.patch("report_line_messages.push_line_messages", side_effect=RuntimeError("offline")):
+                runpy.run_path(str(Path(ROOT) / "dify_report.py"), run_name="__main__")
+                path = Path("docs/report/news-digest.json")
+                self.assertEqual(path.exists(), publish)
+                if publish:
+                    digest = json.loads(path.read_text())
+                    self.assertEqual(digest["latest"]["text"], "新聞摘要")
+                    self.assertNotIn("private", path.read_text())
+
     def test_public_report_history_images_and_empty_retention(self):
         from breakout_alert.account_permissions import DEFAULT_ADMIN_LINE_ID
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"ADMIN_LINE_USER_ID": DEFAULT_ADMIN_LINE_ID}):

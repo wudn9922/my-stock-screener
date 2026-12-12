@@ -152,7 +152,7 @@ function GroupChips({
               onClick={() => onChange(universeKey)}
             >
               <Globe2 size={14} aria-hidden="true" />
-              全市場
+              {market === 'US' ? '全市場篩選' : '全市場'}
               {universeCounts[market] !== undefined && <span className="chip-count">{universeCounts[market]}</span>}
             </button>
             {market === 'US' && (
@@ -174,6 +174,7 @@ function GroupChips({
                 onClick={() => onChange(group.key)}
               >
                 {group.name.replace(/^(?:🇹🇼|🇺🇸)?\s*(?:台股|美股)\s*[-－]?\s*/u, '')}
+                {market === 'US' && group.key === 'us_all' && '（日報）'}
                 <span className="chip-count">{matched}</span>
                 {unmatched > 0 && <span className="chip-unmatched">未符合 {unmatched}</span>}
                 {failed > 0 && <span className="chip-unavailable">資料無法判定 {failed}</span>}
