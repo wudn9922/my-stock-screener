@@ -20,8 +20,10 @@ class HoldDiagnosticsTests(_ArchiveCase):
                 job = bu.Run(bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive),
                                             "--markets", "TW,US"]), net=Mock(spec=bu.Network), now=NOW,
                              sleep=lambda _: None, log=messages.append)
+                # Taiwan volume-only revisions are accepted, so a sub-tolerance high revision holds.
                 fresh = prior[1:] if symbol == "AAPL" else [
-                    row("2026-10-20", volume=1015), prior[1], row("2026-10-22", volume=978)]
+                    ka.normalize(["2026-10-20", 100, 101.5, 99, 100, 1000]), prior[1],
+                    ka.normalize(["2026-10-22", 100, 101.2, 99, 100, 1000])]
                 with patch.object(job, "fetch_chart", return_value=frame(fresh)):
                     job.execute([(symbol, "full", "adjusted")])
                 artifact = self.root / "artifact" / (symbol + ".json")
@@ -40,7 +42,8 @@ class HoldDiagnosticsTests(_ArchiveCase):
                     self.assertEqual(detail["differentDays"], 1)
                 else:
                     self.assertEqual(case["blockReason"], "inconsistent-history")
-                    self.assertEqual(detail["firstFields"], {"V": {"old": 1000, "new": 1015, "relativePct": 1.5}})
+                    self.assertEqual(detail["firstFields"], {"H": {"old": 101.0, "new": 101.5,
+                                                               "relativePct": 0.49504950495049505}})
                     self.assertEqual((detail["differentDays"], detail["firstDate"], detail["lastDate"]),
                                      (2, "2026-10-20", "2026-10-22"))
                 # Latest successful full verification clears both the block and its diagnostic.
@@ -48,6 +51,41 @@ class HoldDiagnosticsTests(_ArchiveCase):
                     job.execute([(symbol, "full", "adjusted")])
                 self.assertNotIn(diag.KEY, job.entry(symbol))
                 self.assertNotIn(symbol, {r["symbol"] for r in audit.snapshot(job.state)})
+
+    def test_tw_volume_only_revision_keeps_archive_and_clears_hold(self):
+        # Yahoo later revises Taiwan session volume (e.g. without odd lots) with identical OHLC.
+        for symbol in ("4806.TWO", "6994.TW"):
+            with self.subTest(symbol=symbol):
+                prior = [row("2026-10-20"), row("2026-10-21"), row("2026-10-22")]
+                self.seed(symbol, prior)
+                self.cache_rows(symbol, prior)
+                messages = []
+                job = bu.Run(bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive),
+                                            "--markets", "TW,US"]), net=Mock(spec=bu.Network), now=NOW,
+                             sleep=lambda _: None, log=messages.append)
+                job.entry(symbol).update(archiveAdjustmentBlocked=True, archiveAdjustmentBlockReason="inconsistent-history")
+                fresh = [row("2026-10-20", volume=563), prior[1], row("2026-10-22", volume="")]
+                with patch.object(job, "fetch_chart", return_value=frame(fresh)):
+                    job.execute([(symbol, "full", "adjusted")])
+                self.assertEqual(ka.symbol_rows(self.archive, symbol), prior)
+                entry = job.entry(symbol)
+                self.assertNotIn("archiveAdjustmentBlocked", entry)
+                self.assertNotIn(diag.KEY, entry)
+                self.assertFalse(any(" 永久封存調整延後" in w for w in job.warnings if w.startswith(symbol)))
+                self.assertIn(f"Archive volume-only revision kept {symbol}: 2 retained sessions "
+                              "(2026-10-20..2026-10-22)", messages)
+                self.assertFalse(list((self.cache / "archive-adjustments").glob(symbol + ".*")))
+
+    def test_us_volume_only_difference_without_minor_route_still_holds(self):
+        symbol = "^GSPC"
+        prior = [row("2026-10-20"), row("2026-10-21"), row("2026-10-22")]
+        self.seed(symbol, prior)
+        job = bu.Run(bu.parse_args(["--cache-dir", str(self.cache), "--archive-dir", str(self.archive)]),
+                     net=Mock(spec=bu.Network), now=NOW, sleep=lambda _: None, log=lambda _: None)
+        fresh = [row("2026-10-20", volume=1015), prior[1], prior[2]]
+        with self.assertRaises(bu.AdjustmentHold) as error:
+            job.adjustment_source(symbol, frame(fresh))
+        self.assertEqual(error.exception.reason, "inconsistent-history")
 
     def test_endpoint_mismatch_labels_sources_without_changing_reason(self):
         symbol = "AAPL"

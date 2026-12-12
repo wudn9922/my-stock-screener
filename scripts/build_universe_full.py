@@ -1088,6 +1088,7 @@ class Run:
             frame, fresh = complete, observed(complete)
         missing = archived.keys() - fresh.keys()
         yahoo_dates = fresh.keys() & archived.keys()
+        yahoo_complete = not missing  # no retained session needed an official fill-in
         if missing and market_of(symbol) == "TW":
             import tw_retained_official as official_gap
             if not hasattr(self, "_official_gap"):
@@ -1129,7 +1130,16 @@ class Run:
             return uc.frame_from_rows(keep_earlier + retained + tail), proof
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
             return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
-        if any(fresh[d] != row for d, row in archived.items()):
+        changed = [d for d, row in archived.items() if fresh[d] != row]
+        if changed and yahoo_complete and market_of(symbol) == "TW" and all(fresh[d][:5] == archived[d][:5] for d in changed):
+            # Yahoo revises Taiwan session volume a few days later (e.g. without odd lots) while
+            # OHLC stays identical. That is not a price adjustment: keep the permanent rows as
+            # they are (no correction is returned) and stop holding the symbol for it. Histories
+            # completed with official fill-ins still require an exact match.
+            self.log(f"Archive volume-only revision kept {symbol}: {len(changed)} retained sessions "
+                     f"({min(changed)}..{max(changed)})")
+            return frame, None
+        if changed:
             raise diagnosed("inconsistent-history", "Retained OHLCV differs without a price adjustment witness", archived, fresh)
         return frame, None  # stale receipt or corrupt rolling cache; source already matches archive
 
