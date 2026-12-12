@@ -202,3 +202,31 @@ for (const tailVolume of [0, 45]) test(`US five-minute tail shows precise proven
     await expect(page.getByText(/盤中報價觀測/)).toHaveCount(0);
   }
 });
+
+for (const volume of [0, 9]) test(`AAPL 15m distinguishes a 13:11:56 quote from its 13:00 NY candle (${volume} shares)`, async ({page}) => {
+  const at = (iso:string) => Date.parse(iso)/1000;
+  const stamp=at('2026-12-11T18:11:56Z'), grid=at('2026-12-11T18:00:00Z');
+  await page.clock.setFixedTime(new Date((stamp+1)*1000));
+  await mockSite(page);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params=new URL(route.request().url()).searchParams;
+    if (params.get('symbol')!=='AAPL' || params.get('interval')!=='15m') return route.fallback();
+    const raw=yahooChart('AAPL','15m'), r=raw.chart.result[0]!;
+    Object.assign(r.meta,{regularMarketTime:stamp,regularMarketPrice:341.52,
+      currentTradingPeriod:{regular:{start:at('2026-12-11T14:30Z'),end:at('2026-12-11T21:00Z')}}});
+    r.timestamp=[grid-900,grid,stamp];
+    r.indicators.quote[0]={open:[341,342,341.52],high:[343,343,341.52],low:[340,340,341.52],close:[342,341.2,341.52],volume:[2900,1500,volume]};
+    return route.fulfill({json:raw});
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=15m');
+  await expect(page.getByTestId('chart')).toBeVisible();
+  const info=page.getByRole('button',{name:'行情資料說明',exact:true});
+  if (!(await info.isVisible())) await openStockMenu(page);
+  await info.click();
+  if (!volume) {
+    await expect(page.getByText(/最後 K 棒 .*02:00:00.*盤中報價觀測 .*02:11:56 341\.52（不列入 K 棒）/)).toBeVisible();
+  } else {
+    await expect(page.getByText(/最後一筆（非 15 分鐘格點，未確認為 K 棒）.*02:11:56/)).toBeVisible();
+    await expect(page.getByText(/盤中報價觀測/)).toHaveCount(0);
+  }
+});

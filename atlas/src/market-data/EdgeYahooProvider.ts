@@ -1,3 +1,4 @@
+import { usGridStart } from './usIntradayGrid';
 import { annotateRealtime, supportsTwRealtime, realtimeMeta } from './twRealtime';
 import { indexZone } from './foreignIndex';
 import {
@@ -200,7 +201,7 @@ export class EdgeYahooProvider implements MarketDataProvider {
     return {
       ...barData,
       bars,
-      ...(intradayQuoteObservation && lastTime === intradayQuoteObservation.time - (intradayQuoteObservation.time % 300)
+      ...(intradayQuoteObservation && lastTime === usGridStart(intradayQuoteObservation.time, timeframe)
         ? { intradayQuoteObservation } : {}),
       ...(result.sessionCloseObservations !== undefined ? { sessionCloseObservations } : {}),
       ...(result.quote ? { quote: { ...result.quote, source: relabel(result.quote.source ?? YAHOO_SOURCE) } } : {}),

@@ -47,6 +47,13 @@ describe("same-session elapsed-time volume", () => {
       stale: false,
     });
   });
+  it("never counts or double-counts a :54 quote as a completed five-minute bucket", () => {
+    const base=session("2026-12-10T14:30Z",3,100), day=session("2026-12-11T14:30Z",3,200);
+    const print={...day[1]!,time:day[1]!.time+54,volume:999999};
+    const now=day[2]!.time+300;
+    expect(sameTimeVolume(result([...base,...day,print],now),"AAPL",now)).toMatchObject({status:"ok",currentVolume:600,previousVolume:300});
+    expect(sameTimeVolume(result([...base,day[0]!,print,day[2]!],now),"NVDA",now)).toMatchObject({status:"unavailable"});
+  });
   it("uses TW 09:00 exchange-local open and reports historical sessions on holidays", () => {
     const bars = [
       ...session("2026-10-29T01:00:00Z", 54, 3000),
