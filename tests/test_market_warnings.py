@@ -166,6 +166,115 @@ class LeadersTest(unittest.TestCase):
         self.assertEqual(mw.latest_quantile_sample_count(values.iloc[:1], params), 0)
 
 
+class ArchivedCountTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.journal = self.root / 'docs/report/kline-corrections.json'
+        self.journal.parent.mkdir(parents=True)
+        self.journal.write_text(json.dumps({'version':1, 'events':[], 'quarantined':[]}))
+
+    def save(self, symbol, bars):
+        import kline_archive as archive
+        stats = {}
+        for year, part in bars.groupby(bars.index.year):
+            key = f'tw/{symbol}/{year}.csv'
+            path = self.root / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            rows = archive.frame_rows(part)
+            body = archive.csv_text(rows).encode()
+            path.write_bytes(body)
+            stats[key] = archive._row_stats(rows, len(body), archive.digest(body))
+        for key, doc in archive._index_documents(stats).items():
+            archive.json_write(self.root / key, doc)
+
+    def test_backfill_uses_existing_roster_and_counts_only_before_observed_values(self):
+        now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        days = mw.completed_calendar('tw', now, '2023-01-01')[-630:]
+        bars = frame(100 + np.arange(len(days)) * .1 + 8*np.sin(np.arange(len(days)) / 6)).round(4).set_axis(days)
+        spec = {'frames': {s:bars.tail(320) for s in ('1234.TW', '5678.TWO')},
+                'listed':2, 'listingAsOf':'2026-12-12'}
+        params = {**mw.PARAMS, 'minEvaluated':2}
+        for symbol in spec['frames']:
+            self.save(symbol, bars)
+        old = mw.build_market(spec, {'^TWII':bars}, 'tw', now, params)
+        self.assertEqual(old['countP30PriorSamples'], 299)
+        self.assertIsNone(old['latest']['count_p30'])
+        old['series'][-311]['breakout_count_per_1000'] = 123.4
+        filled = mw.build_market(spec, {'^TWII':bars}, 'tw', now, params, old, self.root)
+        self.assertEqual(filled['series'][-311]['breakout_count_per_1000'],123.4)
+        self.assertIsNone(filled['series'][-310]['breakout_count_per_1000'])
+        self.assertGreaterEqual(filled['countP30PriorSamples'], 400)
+        self.assertIsNotNone(filled['latest']['count_p30'])
+        self.assertIn('事後回算',filled['limitations'][-1])
+        self.assertEqual(filled['countReconstruction']['through'], old['series'][-312]['date'])
+        for prev, row in zip(old['series'],filled['series'],strict=True):
+            if prev['breakout_count_per_1000'] is not None:
+                self.assertEqual(row['breakout_count_per_1000'], prev['breakout_count_per_1000'])
+            self.assertEqual(row['market_success'], prev['market_success'])
+            self.assertEqual(row['leader_success'], prev['leader_success'])
+        with patch.object(mw, 'archive_counts', side_effect=AssertionError('must reuse dated history')):
+            again = mw.build_market(spec, {'^TWII':bars}, 'tw', now, params, filled, self.root)
+        self.assertEqual(filled, again)
+        log_path = self.root / 'forward.csv'
+        payload = {'markets':{'tw':old},'generatedAt':now.isoformat()}
+        log.append_observations(log_path,payload)
+        initial = log_path.read_bytes()
+        log.append_observations(log_path,{**payload,'markets':{'tw':filled}})
+        self.assertEqual(log_path.read_bytes(), initial)
+        self.assertEqual(len(log.read_rows(initial)),1)
+
+    def test_partial_history_stays_unknown_and_reuses_saved_prefix(self):
+        now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        days = mw.completed_calendar('tw', now, '2024-01-01')[-370:]
+        bars = frame(np.linspace(100, 140, len(days))).round(4).set_axis(days)
+        self.save('1234.TW', bars)
+        recent = bars.tail(320).copy()
+        recent.loc[recent.index[10], 'Volume'] = 0
+        spec = {'frames': {'1234.TW':recent}, 'listed':1, 'listingAsOf':'2026-12-12'}
+        params = {**mw.PARAMS, 'minEvaluated':1}
+        result = mw.build_market(spec, {'^TWII':bars}, 'tw', now, params, archive_dir=self.root)
+        self.assertEqual(result['countReconstruction']['samples'], 50)
+        self.assertLess(result['countP30PriorSamples'], 400)
+        self.assertIsNone(result['latest']['count_p30'])
+        self.assertIsNone(result['latest']['breadth_divergence'])
+        self.assertIsNone(result['series'][-300]['breakout_count_per_1000'])
+        with patch.object(mw, 'archive_counts', side_effect=AssertionError('must not rescan')):
+            self.assertEqual(result, mw.build_market(spec, {'^TWII':bars}, 'tw', now, params, result, self.root))
+
+    def test_no_missing_unknown_zero_volume_or_quarantined_observations(self):
+        bars = frame(range(100,220))
+        bars.loc[bars.index[25],'Volume'] = np.nan
+        bars.loc[bars.index[50],'Volume'] = 0
+        self.save('1234.TW',bars)
+        self.journal.write_text(json.dumps({'version':1,'events':[], 'quarantined':[
+            {'symbol':'1234.TW','date':str(bars.index[80].date())}]}))
+        def historical(listed=1):
+            return mw.archive_counts(self.root,['1234.TW'],listed,'tw',bars.index,mw.PARAMS)
+        counts = historical()
+        for i in (25,50,80):
+            self.assertTrue(counts.iloc[i:i+21].isna().all())
+            self.assertEqual(counts.iloc[i+21],0)
+        self.assertTrue(historical(2).empty)
+        (self.root/'tw/1234.TW/2022.csv').write_text('corrupt')
+        self.assertTrue(historical().empty)
+        self.journal.unlink()
+        self.assertTrue(historical().empty)
+
+    def test_counts_only_are_identical_to_normal_attempts_without_reading_future_outcomes(self):
+        bars = frame(100 + np.arange(300)*.15 + 8*np.sin(np.arange(300)/6)).round(4)
+        bars["High"], bars["Low"] = bars.Close + .1, bars.Close - .1
+        self.save('1234.TW',bars)
+        events = [('1234.TW',a) for a in swing_attempts(bars,bars.index)]
+        valid = pd.DataFrame({'1234.TW':True},index=bars.index)
+        normal = mw.breakout_counts(events,valid,1).round(7)
+        self.assertGreater(normal.iloc[:200].max(),0)
+        with patch('swing_cohort.evaluate_attempt',side_effect=AssertionError('no future prices')):
+            prefix = mw.archive_counts(self.root,['1234.TW'],1,'tw',bars.index[:200],mw.PARAMS)
+        pd.testing.assert_series_equal(prefix,normal.iloc[:200])
+
+
 class SafetyTest(unittest.TestCase):
     def test_completed_sessions_exclude_taiwan_forming_bar_and_us_early_close(self):
         now = datetime(2026,11,5,4,tzinfo=timezone.utc) # TW noon

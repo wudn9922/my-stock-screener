@@ -7,7 +7,7 @@ from swing_breakouts import swing_high_trace, wilder_atr
 COUNTING_MODEL = "first-higher-close-v1"
 
 
-def swing_attempts(bars, calendar, trace=None):
+def swing_attempts(bars, calendar, trace=None, *, with_outcomes=True):
     trace = trace or swing_high_trace(bars)
     previous = {high.pivot_index: trace.highs[i - 1].price if i else None
                 for i, high in enumerate(trace.highs)}
@@ -28,7 +28,7 @@ def swing_attempts(bars, calendar, trace=None):
         attempts.append({"index": int(i), "date": day, "pivot_index": pivot,
                          "first": first, "higher": None if prior is None else level >= prior,
                          "qualified": qualified, "level": level,
-                         "outcome": evaluate_attempt(bars, i, level, atr, calendar, positions)})
+                         "outcome": evaluate_attempt(bars, i, level, atr, calendar, positions) if with_outcomes else None})
     return attempts
 
 
