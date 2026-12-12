@@ -9,12 +9,16 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
+import errno
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
+import ssl
 import sys
 import time
 import urllib.error
@@ -33,6 +37,9 @@ REQUEST_GAP_SECONDS = 0.30  # serial, <= 3.34/sec to leave room for other EDGAR 
 REQUEST_MAX_BYTES = 32 * 1024 * 1024
 REQUEST_BUDGET = 6500
 TIME_BUDGET_SECONDS = 36 * 60
+RETRY_WAIT_SECONDS = 1.0
+MAX_RETRY_WAIT_SECONDS = 10.0
+RETRYABLE_HTTP = {408, 500, 502, 503, 504}
 NEW_YORK = ZoneInfo("America/New_York")
 _INDEX_NAME = re.compile(r"form\.(\d{8})\.idx$")
 
@@ -51,38 +58,123 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class RequestFault(Exception):
+    """Safe diagnostic label plus a bounded delay only for known transient faults."""
+
+    def __init__(self, reason, wait=None):
+        self.reason, self.wait = reason, wait
+
+
+def endpoint_category(url):
+    if url.startswith(DAILY_INDEX):
+        return "quarter-index" if url.endswith("/index.json") else "daily-form-index"
+    return "filing" if url.startswith(ARCHIVES + "edgar/data/") else "archive"
+
+
+def retry_wait(headers, wall_clock):
+    value = headers.get("Retry-After") if headers else None
+    if value is None:
+        return RETRY_WAIT_SECONDS
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    try:
+        if re.fullmatch(r"[0-9]{1,10}", value):
+            wait = int(value)
+        else:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                return None
+            wait = when.timestamp() - wall_clock()
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+    # Never retry sooner than requested. Leave a long wait to a future run.
+    return max(RETRY_WAIT_SECONDS, wait) if wait <= MAX_RETRY_WAIT_SECONDS else None
+
+
+def transport_fault(error):
+    cause = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(cause, ssl.SSLError):
+        return RequestFault("certificate" if isinstance(cause, ssl.SSLCertVerificationError) else "tls")
+    if isinstance(cause, socket.gaierror):
+        return RequestFault("dns-temporary", RETRY_WAIT_SECONDS) if cause.errno == socket.EAI_AGAIN else RequestFault("dns")
+    if isinstance(cause, TimeoutError) or getattr(cause, "errno", None) == errno.ETIMEDOUT:
+        return RequestFault("timeout", RETRY_WAIT_SECONDS)
+    if isinstance(cause, http.client.IncompleteRead):
+        return RequestFault("incomplete-read", RETRY_WAIT_SECONDS)
+    if isinstance(cause, (ConnectionResetError, ConnectionAbortedError, ConnectionRefusedError, BrokenPipeError)):
+        return RequestFault("connection-interrupted", RETRY_WAIT_SECONDS)
+    if isinstance(cause, http.client.HTTPException):
+        return RequestFault("http-protocol")
+    if isinstance(cause, ValueError):
+        return RequestFault("invalid-request-or-response")
+    return RequestFault("transport-other")
+
+
 class Client:
-    def __init__(self, user_agent, opener=None, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, user_agent, opener=None, clock=time.monotonic, sleep=time.sleep, wall_clock=time.time):
         if not user_agent.strip():
             raise SourceError("SEC_USER_AGENT must be configured")
         self.user_agent = user_agent
         self.opener = opener or urllib.request.build_opener(NoRedirect()).open
-        self.clock, self.sleep = clock, sleep
+        self.clock, self.sleep, self.wall_clock = clock, sleep, wall_clock
         self.deadline = self.clock() + TIME_BUDGET_SECONDS
         self.last = float("-inf")
         self.requests = 0
 
+    def _attempt(self, url, wait):
+        delay = max(wait, REQUEST_GAP_SECONDS - (self.clock() - self.last))
+        pause = "Form 4 collection paused at the local request/time budget"
+        if self.requests >= REQUEST_BUDGET or self.clock() + delay >= self.deadline:
+            raise CollectionPending(pause)
+        self.sleep(delay)
+        self.last = self.clock()
+        if self.last >= self.deadline:  # Sleep can overshoot the deadline.
+            raise CollectionPending(pause)
+        self.requests += 1
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
+            with self.opener(request, timeout=min(20.0, self.deadline - self.last)) as response:
+                length = response.headers.get("Content-Length")
+                expected = None
+                if length is not None:
+                    length = length.strip()
+                    if not re.fullmatch(r"[0-9]{1,10}", length):
+                        raise RequestFault("invalid-content-length")
+                    expected = int(length)
+                    if expected > REQUEST_MAX_BYTES:
+                        raise RequestFault("oversized-response")
+                raw = response.read(REQUEST_MAX_BYTES + 1)
+                if len(raw) > REQUEST_MAX_BYTES:
+                    raise RequestFault("oversized-response")
+                if expected is not None and len(raw) < expected:
+                    raise RequestFault("incomplete-read", RETRY_WAIT_SECONDS)
+                if expected is not None and len(raw) > expected:
+                    raise RequestFault("invalid-content-length")
+                return raw
+        except urllib.error.HTTPError as exc:
+            # No retry for redirects, denied access, or rate limits.
+            wait = retry_wait(exc.headers, self.wall_clock) if exc.code in RETRYABLE_HTTP else None
+            exc.close()
+            raise RequestFault(f"HTTP {exc.code}", wait) from None
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise transport_fault(exc) from None
+
     def get(self, url):
         if not url.startswith(ARCHIVES):
             raise SourceError("unexpected EDGAR archive host")
-        delay = max(0.0, REQUEST_GAP_SECONDS - (self.clock() - self.last))
-        if self.requests >= REQUEST_BUDGET or self.clock() + delay >= self.deadline:
-            raise CollectionPending("Form 4 collection paused at the local request/time budget")
-        self.sleep(delay)
-        self.last = self.clock()
-        self.requests += 1
-        request = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-        try:
-            with self.opener(request, timeout=min(20.0, max(0.1, self.deadline - self.last))) as response:
-                raw = response.read(REQUEST_MAX_BYTES + 1)
-                length = response.headers.get("Content-Length")
-                if len(raw) > REQUEST_MAX_BYTES or (length and len(raw) != int(length)):
-                    raise SourceError("truncated or oversized EDGAR response")
-                return raw
-        except urllib.error.HTTPError as exc:
-            raise SourceError(f"EDGAR returned HTTP {exc.code}; previous report retained") from exc
-        except (OSError, http.client.HTTPException, ValueError) as exc:
-            raise SourceError("EDGAR transport error; previous report retained") from exc
+        category = endpoint_category(url)
+        wait = 0.0
+        for attempt in range(2):
+            try:
+                return self._attempt(url, wait)
+            except RequestFault as failure:
+                diagnostic = f"EDGAR {category}: {failure.reason}"
+                if attempt or failure.wait is None:
+                    suffix = " after retry" if attempt else ""
+                    raise SourceError(f"{diagnostic}{suffix}; previous report retained") from None
+                wait = failure.wait
+                print(f"{diagnostic}; one bounded retry allowed", file=sys.stderr)
 
 
 def previous_edgar_date(now):
