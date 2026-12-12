@@ -226,6 +226,10 @@ test('unsupported crypto stays unquoted rather than guessed and USDT is kept sep
   await paste(page, 'Symbol,Quantity,Avg Cost\nNOTQUOTED/USDT,0.05,2');
   await save(page);
   await expect(panel(page).getByRole('article')).toContainText('無報價');
+  const position = panel(page).getByRole('article');
+  await position.locator('.holding-compact-row').click();
+  await position.locator('summary').filter({ hasText: '完整精度' }).click();
+  await expect(position.locator('.holdings-muted').filter({ hasText: '報酬率' })).toContainText('報酬率 — ·');
   await expect(panel(page)).toContainText('無 USDT/TWD 匯率');
   await expect(panel(page)).toContainText('總計尚未完整');
   await layout(page);

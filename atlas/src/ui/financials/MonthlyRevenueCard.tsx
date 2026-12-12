@@ -21,15 +21,16 @@ export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
   const values = rows.map(row => row ? row.revenue / 1e8 : null);
   const yoy = rows.map(row => row?.yoy ?? null);
   const format = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString('zh-TW', { maximumFractionDigits: 2 });
+  const percent = (value: number | null | undefined) => value == null ? '—' : `${format(value)}%`;
   const active = selected ?? 23;
   return <section className="card fin-monthly-card" aria-label="台股月營收" data-reserve>
     <h2>月營收（億元）</h2>
     {notice && <p>{notice}</p>}
-    <p>{months[active]}：{format(values[active])} 億元 · 月增 {format(rows[active]?.mom)}% · 年增 {format(yoy[active])}%</p>
-    <p>近三月累計年增：{format(item?.yoy3)}%</p>
+    <p>{months[active]}：{format(values[active])} 億元 · 月增 {percent(rows[active]?.mom)} · 年增 {percent(yoy[active])}</p>
+    <p>近三月累計年增：{percent(item.yoy3)}</p>
     <BarChart title="月營收與年增率" values={values} texts={values.map(value => value === null ? null : format(value))}
       axis={months.map(month => ({ main: month.slice(5), sub: month.endsWith('-01') ? month.slice(0, 4) : undefined, startSub: month.slice(0, 4) }))}
-      ariaLabels={months.map((month, i) => `${month} 營收 ${format(values[i])} 億元，年增 ${format(yoy[i])}%`)}
+      ariaLabels={months.map((month, i) => `${month} 營收 ${format(values[i])} 億元，年增 ${percent(yoy[i])}`)}
       labelMode="extremes" selected={active} onSelect={setSelected} overlay={{ values: yoy, label: '年增率' }}
       initialVisibleCount={12} periodLabels={months} periodUnit="月" />
     <p>來源：TWSE／TPEx 官方月營收。未取得月份留空，歷史逐月累積。</p>

@@ -38,7 +38,7 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
           dividends: Object.fromEntries(
             dates.map((date, i) => [
               date,
-              { date, amount: Number((i + 0.75).toFixed(2)), currency: "TWD" },
+              { date, amount: i + 0.756, currency: "TWD" },
             ]),
           ),
         },
@@ -98,7 +98,7 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
           part ===
           new Date(date * 1000).toISOString().slice(0, 10) +
             " 除息 " +
-            (i + 0.75) +
+            (i + 0.756).toFixed(2) +
             " TWD",
       ),
     ).toBe(true);
@@ -126,7 +126,7 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
   )
     await zoom(page, "放大圖表");
   await expect(rail.locator("[data-density=full]").first()).toContainText(
-    "除息",
+    /除息 \d+\.76/,
   );
 });
 
@@ -175,7 +175,7 @@ test("five years of frequent distributions stay readable on the weekly chart wit
       )
   ).join("；");
   for (const date of dates)
-    expect(visible).toContain(sourceDay(date) + " 除息 2.5 TWD");
+    expect(visible).toContain(sourceDay(date) + " 除息 2.50 TWD");
   await expect(rail.locator("button[data-density=full]")).toHaveCount(0);
   if (
     page.viewportSize()?.width === 390 &&

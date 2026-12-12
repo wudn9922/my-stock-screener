@@ -24,12 +24,12 @@ import { ParameterConsole } from '../ui/ParameterConsole';
 import { symbolMarket } from '../lists/unifiedLists';
 import { ListManager } from '../ui/ListManager';
 import { watchlistStore } from '../watchlists/store';
-import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistSchema, type WatchlistVisit } from '../watchlists/model';
+import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistDocumentSchema, watchlistSchema, type WatchlistDocument, type WatchlistVisit } from '../watchlists/model';
 import { refreshCloudWatchlist, type CloudWatchlist } from '../watchlists/cloud';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from '../watchlists/restore';
 import { watchlistCloudSync } from '../watchlists/sync';
-import { activeChips, needsGrowth, parseFilters } from './screenerFilters';
+import { activeChips, countFilters, needsGrowth, parseFilters } from './screenerFilters';
 import { loadUniverse, UNIVERSE_GROUP_KEYS, universeMarketOf } from '../report/universe';
 import { loadMarketGrowth } from '../fundamentals/GrowthProvider';
 import {
@@ -59,6 +59,26 @@ import { chartList } from '../app/listContext';
 import { watchlistActionsRequest } from '../app/watchlistActionsRequest';
 
 type CloudList = CloudWatchlist;
+
+function backupCounts({ lists }: WatchlistDocument) {
+  const manual = lists.filter(list => list.kind === 'manual').length;
+  const conditions = lists.reduce((total, list) => total + countFilters(parseFilters(list.filters)), 0);
+  return [
+    `清單 ${lists.length} 份（其中手動清單 ${manual} 份）`,
+    '圖表收藏 0 檔（另存於圖表工作區）',
+    `篩選條件 ${conditions} 個（條件清單 ${lists.length - manual} 份）`,
+  ];
+}
+
+function backupFileSummary(raw: string) {
+  try {
+    const parsed = watchlistDocumentSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) return `備份檔內容\n${backupCounts(parsed.data).join('\n')}\n\n`;
+  } catch {
+    // The existing import handles invalid files after confirmation.
+  }
+  return '';
+}
 
 export default function ConsolePage({ report, navigate, openChart, list: requested, section = 'settings', view }: PageProps & {
   list?: string;
@@ -305,7 +325,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
     if (file)
       void file.text().then((raw) =>
         action(() => {
-          if (confirm('匯入會取代目前的條件清單，建議先匯出備份。是否繼續？')) {
+          if (confirm(`${backupFileSummary(raw)}匯入會取代目前的手動與條件清單，建議先匯出備份。是否繼續？`)) {
             store.importJson(raw);
             setAttempt((value) => value + 1);
           }
@@ -456,7 +476,10 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             <>
             <section className="console-card me-backup" aria-label="清單備份">
               {(error || storageError) && <p role="alert" className="console-message">{error || storageError}</p>}
-              <p className="muted">備份與還原你的自選與條件清單；匯入會取代目前的條件清單，建議先匯出備份。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
+              <p className="muted">匯入會取代目前的手動與條件清單，建議先匯出備份。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
+              {canPersist() && !storageError && <ul aria-label="匯出備份內容">
+                {backupCounts(document).map(count => <li key={count}>{count}</li>)}
+              </ul>}
               <div className="console-actions">
                 <button type="button" className="ghost-button" disabled={!canPersist()} onClick={download}
                   title={!canPersist() ? '目前僅暫存，未獲保存授權' : undefined}>匯出清單備份</button>

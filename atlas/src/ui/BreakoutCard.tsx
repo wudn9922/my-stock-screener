@@ -107,7 +107,7 @@ function Methodology({ data, current, params }: { data: BreakoutMarket; current:
     <li><b>目標＋續強</b>五日內碰＋5%且隔日創高，兩項皆成立才成功；只共用突破日收盤失敗條件，不另加−5%否決。這些是條件成功率，未設定實際停利出場價。</li>
     <li><b>三種突破與重試</b>波段高點先有 {params.swingReversalAtr ?? 2} 倍 ATR({params.swingAtrPeriod ?? 20}) 的上升，再有同幅度收盤回落才確認；確認收盤後的下一根可使用，橫盤小轉折不取代前高。
       {params.swingCountingModel ? '每個高點只算第一次、只算更高的高點；收盤沒站上另列，不進成功率。後續重試不重複計入，新高點才可再入選。' : '波段盤中最高價嚴格超過前高即記一次嘗試。收盤未過共通門檻，前高仍保留，隔日可再次突破；通過後，同一高點不重複，新波段可再次入選，不設10日冷卻。'}
-      箱型維持20日整理區間（門檻 {data.boxMaxWidthPct ?? '—'}%）與收盤突破；20EMA維持收盤上穿。箱型與20EMA保留 {params.cooldownDays ?? 10} 日冷卻及每檔／窗口第一次新訊號。</li>
+      箱型維持20日整理區間（門檻 {data.boxMaxWidthPct == null ? '—' : `${data.boxMaxWidthPct}%`}）與收盤突破；20EMA維持收盤上穿。箱型與20EMA保留 {params.cooldownDays ?? 10} 日冷卻及每檔／窗口第一次新訊號。</li>
     <li><b>資料涵蓋</b>{data.universe}；全市場名單 {count(data.universeCount)} 檔，資料日有效日線 {count(data.evaluated)} 檔，歷史缺漏 {count(data.coverage?.missing ?? 0)} 檔，未成交／停更 {count(data.stale)} 檔。
       {data.listingAsOf ? ` 名單日期 ${formatDateTime(data.listingAsOf, false)}。` : ''}{data.listingSource ? ` 來源 ${data.listingSource}。` : ''}</li>
     <li><b>價格與限制</b>波段理論進場為 max(開盤價, 關鍵點)，箱型與20EMA為訊號日收盤。日線無法證明實際成交，未模擬最小跳動、滑價與交易成本。

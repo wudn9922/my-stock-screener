@@ -5,9 +5,9 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { directory, mockSite } from './mocks';
 import { isCompactConsole, openConsoleSection } from './console-nav';
-import { accessEnvelope, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
+import { accessEnvelope, accountPreference, installLineAccount, mockDeviceAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
-import type { SavedWatchlist } from '../src/watchlists/model';
+import { createWatchlist, type SavedWatchlist } from '../src/watchlists/model';
 
 const primary = (page: Page) => page.getByRole('navigation', { name: '主要頁面' }).filter({ visible: true });
 const sections = (page: Page) => page.getByRole('navigation', { name: '市場分頁' });
@@ -187,6 +187,49 @@ test('market section inventory and remembered selectors, screener filters, chart
   await page.getByRole('button', { name: 'K線', exact: true }).click();
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   expect(await page.getByTestId('chart').evaluate(node => (window as unknown as { inventoryChart: Element }).inventoryChart === node)).toBe(true);
+});
+
+test('Console backup and restore show counts for the actual watchlist file', async ({ page }) => {
+  test.skip(!isCompactConsole(page), '備份與還原 is a compact Console sub-view');
+  await mockSite(page);
+  await mockDeviceAccount(page);
+  const manual = createWatchlist({ name: '手動自選', market: 'TW', group: 'universe-tw', kind: 'manual', filters: '', symbols: ['2330.TW'] });
+  const rules = createWatchlist({ name: '條件自選', market: 'TW', group: 'universe-tw', filters: 'pe::20;rs:85' });
+  const key = accountPreference('atlas-saved-watchlists-v1');
+  const raw = JSON.stringify({ version: 1, lists: [manual, rules] }, null, 2);
+  await page.addInitScript(({ key, raw }) => localStorage.setItem(key, raw), { key, raw });
+  await page.goto('./?page=console');
+  await openConsoleSection(page, 'backup');
+  const card = page.getByRole('region', { name: '清單備份' });
+  const summary = card.getByRole('list', { name: '匯出備份內容' });
+  await expect(summary.getByRole('listitem')).toHaveText([
+    '清單 2 份（其中手動清單 1 份）', '圖表收藏 0 檔（另存於圖表工作區）', '篩選條件 2 個（條件清單 1 份）',
+  ]);
+  const exported = page.waitForEvent('download');
+  await card.getByRole('button', { name: '匯出清單備份' }).click();
+  const download = await exported;
+  expect(download.suggestedFilename()).toBe('atlas-watchlists.json');
+  expect(readFileSync((await download.path())!, 'utf8')).toBe(raw);
+
+  const replacement = { version: 1, lists: [{ ...rules, filters: 'pe::20' }] };
+  const restore = { name: 'restore.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(replacement)) };
+  const input = card.locator('input[type="file"]');
+  for (const accepted of [false, true]) {
+    const message = page.waitForEvent('dialog').then(async dialog => {
+      const text = dialog.message();
+      if (accepted) await dialog.accept();
+      else await dialog.dismiss();
+      return text;
+    });
+    await input.setInputFiles(restore);
+    expect(await message).toContain('清單 1 份（其中手動清單 0 份）\n圖表收藏 0 檔（另存於圖表工作區）\n篩選條件 1 個（條件清單 1 份）');
+    await expect(summary.getByRole('listitem').first()).toHaveText(accepted
+      ? '清單 1 份（其中手動清單 0 份）' : '清單 2 份（其中手動清單 1 份）');
+    await expect(summary.getByRole('listitem').last()).toHaveText(
+      `篩選條件 ${accepted ? 1 : 2} 個（條件清單 1 份）`,
+    );
+  }
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toEqual(replacement);
 });
 
 test('watchlists retain actions and cloud lists; 我的 retains parameters, admin, display/App and gear', async ({ page }, info) => {
