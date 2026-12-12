@@ -9,6 +9,7 @@ import {
   type LiveExtendedPrices,
 } from "../market-data/extendedQuotes";
 import type { Quote } from "../market-data/MarketDataProvider";
+import { extendedHeadlineUntil } from '../market-data/extendedHeadline';
 import { postAxisUntil } from '../chart/PostMarketAxis';
 import { formatPercent, formatPrice } from "./format";
 function useSnapshot(symbol: string, active: boolean, attempt = 0) {
@@ -61,6 +62,16 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, onPostPric
 }) {
   const state = useSnapshot(symbol, active);
   const value = selectExtendedQuote(symbol, quote, state?.data, undefined, { live, closeQuotes });
+  const [, tick] = useState(0);
+  const now = Date.now() / 1000;
+  const headlineUntil = compact ? null : extendedHeadlineUntil(value, now);
+  // A retained chart or an empty live feed may not issue another quote at the exchange open.
+  // Expire the label on time without polling the network or adding per-watchlist-row timers.
+  useEffect(() => {
+    if (headlineUntil === null) return;
+    const id = window.setTimeout(() => tick(n => n + 1), Math.max(1, Math.ceil(headlineUntil * 1000 - Date.now())));
+    return () => window.clearTimeout(id);
+  }, [headlineUntil]);
   // Share the selected header observation; the axis must not initiate a second request.
   const until = onPostPrice ? postAxisUntil(value, Date.now() / 1000) : null;
   const postPrice = until !== null && value ? value.price : null;
@@ -71,6 +82,8 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, onPostPric
     return () => { clearTimeout(expiry); onPostPrice(null); };
   }, [onPostPrice, postPrice, until]);
   if (!value) return null;
+  if (!compact && headlineUntil === null) return <button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"
+    aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>查看歷史延長時段報價</button>;
   const text = extendedLineText(value, compact);
   if (compact) return <span className="wb-extended" data-testid="board-extended-quote" title={`${text} · ${value.source}`}>{value.mode === 'pre' ? '盤前' : '盤後'} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>;
   return <button type="button" className={`ws-extended-line${postPrice !== null ? ' with-post-axis' : ''}`} data-testid="extended-quotes-toggle" aria-label={`盤前盤後報價：${text}`} aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{text}</button>;
