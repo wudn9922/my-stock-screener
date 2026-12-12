@@ -804,3 +804,67 @@ test('private position history: weekly exits remain separate from inventory, opt
   expect(scopes.at(-1)).toBe(ids[1]);
   expect(await page.evaluate(() => JSON.stringify({...localStorage}))).not.toContain('EXIT');
 });
+
+test('private position history: date tracks week buttons; confirmed clear survives a failed refresh only for that account', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T18:10:00Z'));
+  await installLineAccount(page);
+  const ids = ['10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002'];
+  const accounts = ids.map((id, i) => ({
+    account: { id, name: '範例帳戶' + i, kind: 'us-broker', currency: 'USD', broker: 'cathay' }, holdings: [], revision: 1,
+  }));
+  const clears: string[] = [];
+  let failRead = false;
+  await page.route('**/functions/v1/user-settings', route => {
+    const b = route.request().postDataJSON();
+    if (b.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
+    if (b.action === 'holdings.list') return route.fulfill({ json: { ok: true, data: { version: 1, accounts } } });
+    if (b.action === 'holdings.historyCapture' && b.enabled === false) {
+      clears.push(b.accountId);
+      failRead = clears.length === 2;
+      return route.fulfill({ json: { ok: true, data: { saved: failRead } } });
+    }
+    if (b.action === 'holdings.historyWeek') {
+      if (failRead) return route.fulfill({ status: 503, json: { ok: false } });
+      const base = { accountId: ids[0], day: b.week, quantity: '47', currency: 'USD' };
+      const rows = [
+        { ...base, key: 'private', symbol: 'GONE', kind: 'observation' },
+        { ...base, key: 'position', symbol: 'GONE', kind: 'open' },
+        { ...base, key: 'trade', symbol: 'EXIT', kind: 'trade', quantity: '2', side: 'sell', amount: '30', outcome: 'closed' },
+        { ...base, key: 'other', symbol: 'KEEP', accountId: ids[1], kind: 'observation', quantity: '8' },
+      ];
+      return route.fulfill({ json: { ok: true, data: { rows, next: null, tracking: ids } } });
+    }
+    return route.fulfill({ json: { ok: true, data: [] } });
+  });
+  await open(page);
+  await panel(page).getByText('持倉歷史與每週回顧', { exact: true }).click();
+  const region = panel(page).getByRole('region', { name: '私人持倉回顧' });
+  const date = panel(page).getByLabel('查看日期');
+  await expect(date).toHaveValue('2026-12-12');
+  await date.fill('2026-11-04');
+  await expect(region).toContainText('2026-11-02');
+  await panel(page).getByRole('button', { name: '上一週' }).click();
+  await expect(date).toHaveValue('2026-10-28');
+  await expect(panel(page)).toContainText('2026-10-26 ～ 2026-11-01');
+  await expect(region).toContainText('2026-10-26');
+  await panel(page).getByRole('button', { name: '下一週' }).click();
+  await expect(date).toHaveValue('2026-11-04');
+  await expect(region).toContainText('2026-11-02');
+  await region.getByText('庫存歷史保存設定').click();
+  const clear = region.getByRole('button', { name: '停止並清除庫存歷史 · 範例帳戶0' });
+  page.on('dialog', dialog => dialog.accept());
+  await clear.click();
+  await expect(region.getByRole('alert')).toContainText('未能確認變更');
+  await expect(region).toContainText('最近觀察 47 單位');
+  await clear.click();
+  await expect(region.getByRole('alert')).toContainText('無法載入本週回顧');
+  expect(clears).toEqual([ids[0], ids[0]]);
+  await expect(region).not.toContainText('GONE');
+  await expect(region).not.toContainText('47 單位');
+  await expect(region).toContainText('本週已平倉 · 0 筆');
+  await region.getByText('庫存變更 · 1 筆').click();
+  await expect(region.getByText('KEEP', { exact: true })).toBeVisible();
+  await region.getByText('其他成交（含待核對） · 1 筆').click();
+  await expect(region.getByText('EXIT', { exact: true })).toBeVisible();
+  await expect(region).toContainText('不判定平倉');
+});
