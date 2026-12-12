@@ -123,7 +123,22 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
   await expect(overview).toContainText('主要業務：影音串流與娛樂');
   await expect(overview.getByRole('link', { name: '年報（Form 10-K，2026-01-23）' })).toHaveAttribute('href', 'https://www.sec.gov/Archives/edgar/data/1065280/000106528026000034/nflx-20251231.htm');
 
+  // Render the overview before the report so a sibling-key collision on the next render cannot hide behind timing.
+  let releaseReport!: () => void;
+  const reportReady = new Promise<void>((resolve) => { releaseReport = resolve; });
+  await page.route('**/report/financials/NVO.json', async (route) => {
+    await reportReady;
+    return route.fallback();
+  });
   await page.goto('./?page=financials&symbol=NVO');
+  try {
+    await expect(page.getByRole('status', { name: '載入財報中' })).toBeVisible();
+    await expect(overview).toContainText('產業：製藥（Nasdaq）');
+  } finally {
+    releaseReport();
+  }
+  await expect(page.getByRole('status', { name: '載入財報中' })).toHaveCount(0);
+  await expect(overview).toHaveCount(1);
   await expect(overview).toContainText('產業：製藥（Nasdaq）');
   await expect(overview).toContainText('目前沒有已核對來源的公司簡介。');
   await expect(overview).not.toContainText('矽晶圓');
