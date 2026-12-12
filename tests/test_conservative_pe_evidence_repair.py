@@ -1,8 +1,11 @@
-"""Offline replays of the error codes in the 12/11 regular sweep; no live provider traffic."""
+"""Offline replays of the error codes in the 12/11 and 12/12 regular sweeps; no live provider traffic."""
 from contextlib import redirect_stdout
+from functools import partial
 from io import StringIO
 import json
+import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -73,6 +76,9 @@ class EvidenceRepairTests(unittest.TestCase):
             for label, second, limit in (
                 ("invalid-again", model_answer("groq", json.dumps(invalid)), 25),
                 ("different-invalid", model_answer("groq", json.dumps(dict(ANSWER, segmentEvidence="invented"))), 25),
+                ("schema", model_answer("groq", "[]"), 25),
+                ("mixed-schema", model_answer("groq", json.dumps(dict(invalid, riskEvidence={}))), 25),
+                ("citation-schema", model_answer("groq", json.dumps(dict(ANSWER, news=[{"url": PRIVATE}]))), 25),
                 ("overloaded", response(503), 25), ("rate-limited", response(429, headers={"Retry-After": "1"}), 25),
                 ("auth", response(401), 25), ("no-quota", None, 1),
             ):
@@ -85,11 +91,77 @@ class EvidenceRepairTests(unittest.TestCase):
                     self.assertEqual(m.analysis_outcome(counts), "failed")
                     self.assertEqual((counts["written"], counts["capacity_failed"]), (0, 0))
                     self.assertEqual(old.read_bytes(), b"prior report")
-                    self.assertIn(f"stock_result symbol={symbol} status=failed reason={why}", log.getvalue())
+                    # One mismatch out of one attempted stock still fails the batch.
+                    deferred = label in ("invalid-again", "different-invalid")
+                    status = "validation-skip" if deferred else "failed"
+                    self.assertEqual((counts["skipped"], counts["failed"]), (int(deferred), int(not deferred)))
+                    self.assertEqual(symbol in counts.get("validation_skips", {}), deferred)
+                    self.assertIn(f"stock_result symbol={symbol} status={status} reason={why}", log.getvalue())
+                    self.assertNotIn(PRIVATE, m.validation_skip_summary(counts))
                     expected = int(second is not None)
                     self.assertEqual(self.session.post.call_count, 1 + expected)
                     self.assertEqual(provider.used, {"groq-qwen": 1 + expected})
                     self.assertIn(f"eligible=1, posted={expected}, validated=0, unresolved=1", m.provider_failure_summary(provider))
+
+    def test_analysis_outcome_limits_deferred_stocks_not_requests_and_rejects_other_failures(self):
+        counts = dict(attempted=45, failed=0, capacity_failed=0,
+                      validation_skips={"UMBF": (MISMATCHES[1][1], MISMATCHES[0][1])})
+        self.assertEqual(m.analysis_outcome(counts), "validation-skip")
+        self.assertEqual(m.analysis_outcome(dict(counts, attempted=5)), "validation-skip")
+        self.assertEqual(m.analysis_outcome(dict(counts, attempted=4)), "failed")
+        self.assertEqual(m.analysis_outcome(dict(counts, failed=1, capacity_failed=1)), "validation-skip")
+        self.assertEqual(m.analysis_outcome(dict(counts, failed=2, capacity_failed=1)), "failed")
+
+    def test_umbf_replay_keeps_report_and_lists_both_rejections_while_other_stocks_publish(self):
+        provider = self.setup_case([model_answer("groq", json.dumps(MISMATCHES[i][2])) for i in (1, 0)]
+                                   + [model_answer("groq", json.dumps(ANSWER)) for _ in range(4)])
+        selected = {s: dict(PUBLIC, symbol=s) for s in ("UMBF", "VAA", "VAB", "VAC", "VAD")}
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()) as log:
+            tmp = Path(directory)
+            reports = tmp / "reports"
+            reports.mkdir()
+            old = reports / "UMBF.json"
+            old.write_bytes(b"prior report")
+            env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
+                   "GITHUB_OUTPUT": str(tmp / "outputs"), "GITHUB_STEP_SUMMARY": str(tmp / "summary")}
+            sec = Mock()
+            sec.segments.return_value = None
+            with (patch.dict(os.environ, env, clear=True),
+                  patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "mock"]),
+                  patch.object(m, "now", return_value=NOW),
+                  patch.object(m, "select_public", return_value=selected),
+                  patch.object(m, "SecSegments", return_value=sec),
+                  patch.object(m, "budget_state", return_value=provider.state),
+                  patch.object(m.requests, "Session", return_value=self.session),
+                  patch.object(m, "Providers", return_value=provider),
+                  patch.object(m, "refresh_reports", partial(m.refresh_reports, current=lambda: NOW)),
+                  patch.object(m, "OUTPUT", reports),
+                  patch.object(m, "STRESS_OUTPUT", tmp / "stress.json"),
+                  patch.object(m, "publish_budget"),
+                  patch.object(m, "evidence_for", side_effect=lambda company, *_: (company, NEWS, FILING))):
+                m.main()
+            fields = dict(line.split("=", 1) for line in (tmp / "outputs").read_text().splitlines())
+            self.assertEqual(fields["analysis_outcome"], "validation-skip")
+            self.assertEqual((fields["publish_reports"], fields["publish_stress"]), ("true", "true"))
+            summary = (tmp / "summary").read_text()
+            self.assertIn("attempted: 5 | analyzed: 4 | skipped: 1 | failed: 0", summary)
+            self.assertIn("1/5 attempted", summary)
+            self.assertIn("| UMBF | validation:citation-not-in-input | validation:risk-not-in-input |", summary)
+            self.assertNotIn(PRIVATE, summary + log.getvalue())
+            self.assertEqual(old.read_bytes(), b"prior report")
+            self.assertEqual({p.stem for p in reports.iterdir()}, set(selected))
+            self.assertEqual(self.session.post.call_count, 6)
+            self.assertEqual(provider.state["attempted"]["UMBF"], provider.state["day"])
+
+    def test_deferred_evidence_cannot_mask_an_earlier_noncapacity_error_on_the_same_stock(self):
+        symbol, _, invalid = MISMATCHES[0]
+        provider = self.setup_case([response(500)] + [model_answer("groq", json.dumps(invalid)) for _ in range(2)])
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            counts = self.exercise(symbol, provider, Path(tmp))
+        self.assertEqual(self.session.post.call_count, 3)
+        self.assertEqual((counts["failed"], counts["skipped"]), (1, 0))
+        self.assertNotIn("validation_skips", counts)
+        self.assertEqual(m.analysis_outcome(counts), "failed")
 
     def test_late_invalid_response_remains_hard_failure_not_skipped(self):
         symbol, why, invalid = MISMATCHES[1]
