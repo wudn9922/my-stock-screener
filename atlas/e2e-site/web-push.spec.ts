@@ -1,5 +1,5 @@
 import { test } from '../e2e-support/test';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type Route } from '@playwright/test';
 import { accessEnvelope, DEVICE_USER_ID, mockEmptyCloudDrawings } from './account-fixture';
 import { isCompactConsole } from './console-nav';
 import { buildReport, mockSite } from './mocks';
@@ -71,6 +71,7 @@ async function cloudAccount(page: Page, subscribed: boolean) {
     actions.push(body);
     if (body.action === 'push.eventDigest.save') digestEnabled = body.enabled === true;
     const data = body.action === 'access.get' ? accessEnvelope(DEVICE_USER_ID, 'cloud').data
+      : body.action === 'push.inbox.status' ? { enabled: false }
       : body.action === 'push.eventDigest.status' || body.action === 'push.eventDigest.save' ? { available: true, enabled: digestEnabled }
         : body.action === 'push.status' ? { devices: devices(subscribed && !actions.some(a => a.action === 'push.unsubscribe')), limit: 10, configured: true }
         : body.action === 'push.test' ? { devices: 2, sent: 2, removed: 0, failed: 0 }
@@ -138,8 +139,11 @@ test('installed app: device list, test notification and turning this device off'
   expect(actions.find(action => action.action === 'push.status')).toMatchObject({ endpoint: ENDPOINT, idToken: TOKEN });
   expect(await page.locator('#main').evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
   if (SCREENSHOT_DIR) await panel.screenshot({ path: `${SCREENSHOT_DIR}/atlas-push-settings-390.png` });
-  await panel.getByRole('button', { name: '傳送測試通知' }).click();
+  await expect(panel).toContainText('僅測試 Web Push，不會產生站內通知。');
+  await panel.getByRole('button', { name: '傳送 Web Push 測試通知', exact: true }).click();
   await expect(panel.getByRole('status')).toContainText('已傳送到 2 台裝置');
+  expect(actions.filter(action => action.action === 'push.test')).toHaveLength(1);
+  expect(actions.some(action => action.action === 'push.inbox.save')).toBe(false);
   await toggle.click();
   await expect(toggle).not.toBeChecked();
   await expect(panel.getByRole('status')).toContainText('已關閉');
@@ -316,6 +320,149 @@ test('reopening the chart by notification keeps the requested stock in the URL f
   await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
 });
 
+const inboxLabel = '使用 Atlas 時優先顯示站內通知';
+const unreadNotice = { title: '未讀測試提醒', body: 'NVDA', eventId: '00000000-0000-4000-8000-000000000041',
+  url: 'https://example.test/my-stock-screener/atlas/?page=chart&symbol=NVDA' };
+
+async function mockInbox(page: Page, enabled: boolean) {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
+  await mockSite(page);
+  await cloudAccount(page, false);
+  const state = { enabled, failStatus: false, failUnread: false, failSave: false, unreadRequests: 0, saves: [] as boolean[] };
+  await page.route('**/functions/v1/user-settings', route => {
+    const { action, idToken, enabled } = route.request().postDataJSON();
+    if (!action.startsWith('push.inbox.')) return route.fallback();
+    expect(idToken).toBe(TOKEN);
+    const fail = () => route.fulfill({ status: 503, json: { ok: false, error: '暫時無法使用' } });
+    if (action === 'push.inbox.unread') {
+      state.unreadRequests++;
+      if (state.failUnread) return fail();
+      return route.fulfill({ json: { ok: true, data: [unreadNotice] } });
+    }
+    if (action === 'push.inbox.save') {
+      state.saves.push(enabled);
+      if (state.failSave) return fail();
+      state.enabled = enabled;
+    } else if (action === 'push.inbox.status') {
+      if (state.failStatus) return fail();
+    } else return route.fallback();
+    return route.fulfill({ json: { ok: true, data: { enabled: state.enabled } } });
+  });
+  return state;
+}
+
+test('inbox unread failure leaves the saved preference usable and retries independently', async ({ page }) => {
+  const state = await mockInbox(page, true);
+  state.failUnread = true;
+  const panel = await openPanel(page);
+  const toggle = panel.getByRole('checkbox', { name: inboxLabel });
+  const unread = panel.getByRole('region', { name: '未讀站內通知' });
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await expect(toggle).toBeEnabled();
+  await expect(unread.getByRole('alert')).toContainText('無法載入未讀站內通知');
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeEnabled();
+  expect(state.saves).toEqual([false]);
+  await expect(unread.getByRole('alert')).toBeVisible();
+  state.failUnread = false;
+  state.failStatus = true;
+  await unread.getByRole('button', { name: '重試載入未讀通知' }).click();
+  await expect(unread).toContainText(unreadNotice.title);
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await expect(toggle).toBeEnabled();
+});
+
+test('inbox status failure leaves unread visible and save errors survive unread retries', async ({ page }) => {
+  const state = await mockInbox(page, false);
+  state.failStatus = true;
+  const panel = await openPanel(page);
+  const toggle = panel.getByRole('checkbox', { name: inboxLabel });
+  await expect(panel.getByRole('alert')).toContainText('無法載入站內通知設定');
+  await expect(toggle).toBeDisabled();
+  await expect(panel.getByText(unreadNotice.title)).toBeVisible();
+  state.failStatus = false;
+  const before = state.unreadRequests;
+  await panel.getByRole('button', { name: '重試載入站內通知設定' }).click();
+  await expect(toggle).toBeEnabled();
+  expect(state.unreadRequests).toBe(before);
+  state.failUnread = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('atlas-inbox-refresh')));
+  await expect(panel.getByText('無法載入未讀站內通知。')).toBeVisible();
+  state.failSave = true;
+  await toggle.click();
+  const failedSave = panel.getByText('無法儲存站內通知設定。');
+  await expect(failedSave).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  state.failUnread = false;
+  await panel.getByRole('button', { name: '重試載入未讀通知' }).click();
+  await expect(panel.getByText('無法載入未讀站內通知。')).toHaveCount(0);
+  await expect(failedSave).toBeVisible();
+});
+
+// Pause exactly one matching mock request. Other reads (including ForegroundInbox) continue.
+async function holdInboxRequest(page: Page, action: 'status' | 'unread' | 'save') {
+  let capture!: (route: Route) => void;
+  const pending = new Promise<Route>(resolve => { capture = resolve; });
+  const handler = async (route: Route) => {
+    if (route.request().postDataJSON().action !== 'push.inbox.' + action) return route.fallback();
+    await page.unroute('**/functions/v1/user-settings', handler);
+    capture(route);
+  };
+  await page.route('**/functions/v1/user-settings', handler);
+  return { pending };
+}
+
+async function finishInboxRequest(page: Page, route: Route, data: unknown) {
+  await route.fulfill({ json: { ok: true, data } });
+  const response = await route.request().response();
+  await response?.finished();
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  return response;
+}
+
+test('inbox status requested before a save cannot overwrite the successful change', async ({ page }) => {
+  const state = await mockInbox(page, false);
+  const panel = await openPanel(page);
+  const toggle = panel.getByRole('checkbox', { name: inboxLabel });
+  await expect(toggle).toBeEnabled();
+  await expect(panel.getByText(unreadNotice.title)).toBeVisible();
+  // Only the settings panel listens for this event.
+  const { pending } = await holdInboxRequest(page, 'status');
+  await page.evaluate(() => window.dispatchEvent(new Event('atlas-inbox-refresh')));
+  const oldStatus = await pending;
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(toggle).toBeEnabled();
+  expect(state.saves).toEqual([true]);
+  expect(await finishInboxRequest(page, oldStatus, { enabled: false })).not.toBeNull();
+  await expect(toggle).toBeChecked();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+});
+
+test('leaving inbox settings prevents a late save from refreshing the next view', async ({ page }) => {
+  await mockInbox(page, false);
+  const panel = await openPanel(page);
+  const toggle = panel.getByRole('checkbox', { name: inboxLabel });
+  await expect(toggle).toBeEnabled();
+  await page.evaluate(() => window.addEventListener('atlas-inbox-preference', () => {
+    document.documentElement.dataset.stalePreference = 'yes';
+  }));
+  const { pending } = await holdInboxRequest(page, 'save');
+  await toggle.click();
+  const save = await pending;
+  expect(save.request().postDataJSON()).toMatchObject({ idToken: TOKEN, enabled: true });
+  await page.getByRole('button', { name: '返回我的' }).click();
+  await expect(panel).toHaveCount(0);
+  await page.getByRole('link', { name: '手機通知' }).click();
+  await expect(toggle).toBeEnabled();
+  await finishInboxRequest(page, save, { enabled: true });
+  await expect(page.locator('html')).not.toHaveAttribute('data-stale-preference', 'yes');
+  await expect(toggle).not.toBeChecked();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+});
+
 test('foreground inbox confirms a visible reminder and keeps it unread through chart navigation', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true, subscribed: true });
   await mockSite(page, { report: buildReport(20) });
@@ -429,11 +576,21 @@ test('two tabs take one offer and switching accounts removes the displayed remin
   await expect.poll(() => claims).toBeGreaterThan(1);
   await expect(otherTab.getByRole('status', { name: '站內提醒' })).toHaveCount(0);
   expect(shown).toBe(1);
+  const toggle = page.getByRole('checkbox', { name: inboxLabel });
+  await expect(toggle).toBeChecked();
+  const { pending } = await holdInboxRequest(page, 'unread');
+  await page.evaluate(() => window.dispatchEvent(new Event('atlas-inbox-refresh')));
+  const oldUnread = await pending;
+  expect(oldUnread.request().postDataJSON().idToken).toBe(TOKEN);
   await page.evaluate(session => {
     localStorage.setItem('atlas-device-session-v1', JSON.stringify(session));
     window.dispatchEvent(new Event('focus'));
   }, { userId: secondUser, token: secondToken });
-  await expect(page.getByRole('checkbox', { name: '使用 Atlas 時優先顯示站內通知' })).not.toBeChecked();
+  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeEnabled();
+  await expect(page.getByText(notice.title)).toHaveCount(0);
+  await finishInboxRequest(page, oldUnread, [notice]);
+  await expect(toggle).not.toBeChecked();
   await expect(page.getByText(notice.title)).toHaveCount(0);
   await otherTab.close();
 });

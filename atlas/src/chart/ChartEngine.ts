@@ -82,7 +82,7 @@ export class ChartEngine {
   private excursionEnabled = false;
   private wickEnabled = false;
   private maReturnReadout: HTMLElement | null = null;
-  private maReturnResult: BarResult | null = null;
+  private loadedResult: BarResult | null = null;
   private maReturnDetails = new Map<number, string[]>();
   private maReturnSelectedTime: number | null = null;
   private maReturnSignature = '';
@@ -370,7 +370,7 @@ export class ChartEngine {
       this.callbacks.tool,
     );
     this.syncIndicators(indicators, result.bars, timeframe);
-    this.maReturnResult = result;
+    this.loadedResult = result;
     this.refreshMaReturns();
     this.syncLegacyVolumeVisibility(indicators, legacyVolume);
     const viewport = restoreViewRange(range, result.bars.length, result.bars);
@@ -409,7 +409,7 @@ export class ChartEngine {
     this.setLatestCandleLine(bars.at(-1));
     this.syncVolumeData(bars);
     this.syncIndicators(this.indicatorInstances, bars, this.timeframe);
-    this.maReturnResult = result;
+    this.loadedResult = result;
     this.refreshMaReturns();
     if (view) this.chart.timeScale().setVisibleLogicalRange(view);
     if (following) this.ohlcBar = bars.at(-1)!;
@@ -445,7 +445,7 @@ export class ChartEngine {
   }
   /** Refresh metadata even when the latest delayed OHLCV has not changed. */
   refreshSource(result: BarResult) {
-    this.maReturnResult = result;
+    this.loadedResult = result;
     this.refreshMaReturns();
     this.renderSource(result, result.market ?? getMarketProfile(this.symbol));
   }
@@ -641,7 +641,7 @@ export class ChartEngine {
     this.refreshMaReturns();
   }
   private clearMaReturnData() {
-    this.maReturnResult = null;
+    this.loadedResult = null;
     this.maReturnMarks.set([]);
     this.maReturnTotal = 0;
     this.maReturnDetails.clear();
@@ -649,7 +649,7 @@ export class ChartEngine {
     this.maReturnSignature = '';
   }
   private refreshMaReturns() {
-    const result = this.maReturnResult;
+    const result = this.loadedResult;
     if (!this.maReturnReadout || !result) return;
     // The display-only default MA20 is not analysed: the overlay covers the lines the user configured.
     const instances = this.indicatorInstances.filter(i => i.symbol === this.symbol && i.visible && i.id !== DEFAULT_MA_INDICATOR_ID &&
@@ -704,7 +704,7 @@ export class ChartEngine {
     const count = this.maReturnTotal;
     const filter = this.maReturnMin > 0 ? ` · 幅度 ≥ ${this.maReturnMin}%：顯示 ${this.maReturnMarks.count} 筆` : '';
     const details = this.maReturnSelectedTime === null ? undefined : this.maReturnDetails.get(this.maReturnSelectedTime);
-    const message = !this.maReturnResult ? '等待 K 線資料…' :
+    const message = !this.loadedResult ? '等待 K 線資料…' :
       `已完成 ${count} 筆標記${filter}${details ? ' · ' + details.join('；') :
         this.maReturnMarks.count ? ' · 滑鼠移至或觸碰標記查看' : count ? ' · 均低於顯示門檻' : ' · 尚無符合區段。只分析本週期自行設定且顯示的均線；預設 EMA20 僅供顯示。'}`;
     if (element.textContent !== message) element.textContent = message;
@@ -750,7 +750,7 @@ export class ChartEngine {
   jumpToDate(date: string): DateJumpResult {
     if (this.interacting) return { status: 'busy' };
     if (!this.mapper) return { status: 'unavailable' };
-    const target = resolveChartDate(date, this.bars, this.timeframe, this.mapper.market, this.mapper.calendar);
+    const target = resolveChartDate(date, this.bars, this.timeframe, this.mapper.market, this.mapper.calendar, this.loadedResult);
     if (target.status !== 'ok') return target;
     if (!applyChartDateRange(this.chart.timeScale(), target.time)) return { status: 'unavailable' };
     this.scheduleView();
