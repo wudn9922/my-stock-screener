@@ -1,5 +1,6 @@
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
+import { peHistory } from './series-colors';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { dailyBars, mockSite, yahooChart } from './mocks';
@@ -511,7 +512,7 @@ test('fragmented historical P/E still paints weekly trend strokes separated by r
   // Inspect the rendered series, not just the DOM readout. Ignore the watermark
   // at the upper left and require two strokes wider than a 4px isolated marker
   // with a genuine unpainted interval between them (devicePixelRatio aware).
-  await expect.poll(() => canvas.evaluate(el => {
+  await expect.poll(() => canvas.evaluate((el, [r, g, b]) => {
     const c = el as HTMLCanvasElement;
     const scale = c.width / c.getBoundingClientRect().width;
     const pixels = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
@@ -521,7 +522,7 @@ test('fragmented historical P/E still paints weekly trend strokes separated by r
       for (let y = 0; y < c.height; y++) {
         if (x < 205 * scale && y < 37 * scale) continue;
         const n = (y * c.width + x) * 4;
-        if (Math.abs(pixels[n]! - 123) <= 3 && Math.abs(pixels[n + 1]! - 170) <= 3 && Math.abs(pixels[n + 2]! - 244) <= 3 && pixels[n + 3]! > 200) { lit = true; break; }
+        if (Math.abs(pixels[n]! - r) <= 3 && Math.abs(pixels[n + 1]! - g) <= 3 && Math.abs(pixels[n + 2]! - b) <= 3 && pixels[n + 3]! > 200) { lit = true; break; }
       }
       if (lit) {
         const prior = runs.at(-1);
@@ -531,7 +532,7 @@ test('fragmented historical P/E still paints weekly trend strokes separated by r
     }
     const strokes = runs.filter(r => (r.last - r.first) / scale > 7);
     return strokes.some((r, i) => i > 0 && (r.first - strokes[i - 1]!.last) / scale > 7);
-  })).toBe(true);
+  }, peHistory)).toBe(true);
 });
 
 for (const width of [375, 390]) {

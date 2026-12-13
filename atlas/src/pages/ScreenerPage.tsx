@@ -206,7 +206,7 @@ function ScreenerView({
 
   return (
     <>
-    <div className="screener-body" data-density={density}>
+    <div className="screener-body" data-density={density} data-manual={manualList ? true : undefined}>
       <ScreenerGroups
         source={source} group={group} compact={compact} headDate={headDate} reportDay={reportDay}
         filterText={filterText} fixedDailyGroup={fixedDailyGroup} scopedResults={scopedResults}

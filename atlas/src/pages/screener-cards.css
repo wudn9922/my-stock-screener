@@ -55,6 +55,13 @@
     min-height: 0;
   }
   .screener-page .screener-body { padding-bottom: var(--screener-dock); }
+  /* The manual-list source already has its own spacing and no group chips.
+     Keep the missing-symbol notice and the first cards clear of the dock. */
+  .screener-page:has(> .screener-body[data-manual]) { padding-top: 4px; }
+  .screener-page .screener-body[data-manual] { gap: 2px; }
+  .screener-body[data-manual] .screener-density { padding-block: 0; }
+  .screener-body .screener-watchlist-missing { padding-block: 0; }
+  .screener-body .screener-watchlist-missing > summary { min-height: 44px; align-content: center; }
   .screener-page .screener-body .screener-row {
     scroll-margin-block: calc(var(--screener-tools-height, 44px) + 32px) var(--screener-dock);
   }

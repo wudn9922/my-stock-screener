@@ -193,7 +193,8 @@ export function MiniChart({
     const chart: IChartApi = createChart(host, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: palette.bg },
+        // Keep volume pixels translucent on the canvas. Its host paints the shared background.
+        background: { type: ColorType.Solid, color: 'transparent' },
         textColor: palette.axis,
         fontSize: 10,
         fontFamily: AXIS_FONT_FAMILY,

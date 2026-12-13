@@ -127,6 +127,7 @@
   overflow: hidden;
 }
 .mini-chart-canvas {
+  background: var(--bg);
   position: absolute;
   inset: 0;
 }

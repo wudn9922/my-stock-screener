@@ -1,3 +1,4 @@
+import { directional } from './series-colors';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
@@ -8,19 +9,19 @@ import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { openListActions } from './archive-fixture';
 
 async function candlePixels(page: Page) {
-  return page.getByTestId('chart').evaluate(host => {
+  return page.getByTestId('chart').evaluate((host, { red, green }) => {
     const canvases = [...host.querySelectorAll('canvas')].filter(canvas => canvas.clientHeight > 100);
     const largest = Math.max(...canvases.map(canvas => canvas.clientWidth));
     return canvases.filter(canvas => canvas.clientWidth === largest).reduce((sum, canvas) => {
       const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, Math.floor(canvas.height * 0.7)).data;
       let count = 0;
       for (let i = 0; i < data.length; i += 16) {
-        if (data[i + 3]! > 200 && ((data[i] === 255 && data[i + 1] === 90 && data[i + 2] === 95)
-          || (data[i] === 43 && data[i + 1] === 200 && data[i + 2] === 168))) count++;
+        if (data[i + 3]! > 200 && ((data[i] === red[0] && data[i + 1] === red[1] && data[i + 2] === red[2])
+          || (data[i] === green[0] && data[i + 1] === green[1] && data[i + 2] === green[2]))) count++;
       }
       return sum + count;
     }, 0);
-  });
+  }, directional);
 }
 
 test('switching from a manually scaled low-price stock to a high-price stock shows its candles', async ({ page }) => {

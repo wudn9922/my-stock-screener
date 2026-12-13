@@ -552,7 +552,7 @@ export class ChartEngine {
                 m.action === 'BUY' || m.action === 'COVER'
                   ? ('belowBar' as const)
                   : ('aboveBar' as const),
-              color: m.action === 'BUY' || m.action === 'COVER' ? palette.green : palette.red,
+              color: m.action === 'BUY' || m.action === 'COVER' ? palette.entry : palette.exit,
               shape:
                 m.action === 'BUY' || m.action === 'COVER'
                   ? ('arrowUp' as const)

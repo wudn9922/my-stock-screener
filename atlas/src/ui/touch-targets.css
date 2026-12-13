@@ -12,20 +12,30 @@
   .screener-page .screener-context .analysis-comparison-row > button,
   .page-footer-note .help-disclosure > summary,
   .watchlist-page .upcoming-events > summary,
-  .watchlist-page .wb-detail th a,
-  .fs-sheet :is(button, summary, .fs-switch, .fs-number, .fs-number input),
+  .watchlist-page .wb-detail th a {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  /* Vertical translations during page or sheet entry can round a 44px height just
+     below the minimum. Leave one extra pixel on these moving surfaces. */
+  .watchlist-page .wb-list-toolbar > :is(.wb-detail-toggle, .wb-chart-toggle),
+  .bottom-sheet :is(button, summary, select, input:not([type='checkbox'], [type='radio'])),
+  .bottom-sheet .sheet-tabs button,
+  .bottom-sheet .help-disclosure > summary,
+  .bottom-sheet .indicator-panel .foreign-flow-control,
+  .fs-sheet :is(button, summary, .fs-switch, .fs-number, .fs-number input, .fs-term-input input),
   .fs-sheet .fs-selection button,
   .fs-sheet .fs-details > summary {
     min-width: 44px;
-    min-height: 44px;
+    min-height: 45px;
   }
   .screener-page .screener-tools .filter-field input,
   .screener-page .screener-tools .sort-field select { min-height: 44px; }
   .screener-page .screener-tools .sort-field select { top: -1px; }
 
   .fs-sheet .fs-switch { align-items: center; }
-  .fs-sheet .fs-handle { min-height: 44px; align-items: center; }
-  .fs-sheet .fs-range-track { height: 44px; }
+  .fs-sheet .fs-handle { min-height: 45px; align-items: center; }
+  .fs-sheet .fs-range-track { height: 45px; }
   .fs-sheet .fs-range-track::before,
   .fs-sheet .fs-range-fill { top: 20px; }
   .fs-sheet .fs-range-zero { top: 16px; }
@@ -35,7 +45,7 @@
     left: -11px;
     width: calc(100% + 22px);
     max-width: none;
-    height: 44px;
+    height: 45px;
     --thumb: radial-gradient(circle, var(--text) 8px, var(--accent) 8px 11px, transparent 11px);
   }
   .fs-sheet .fs-range-track input[type='range']::-webkit-slider-runnable-track { height: 44px; }
@@ -86,9 +96,6 @@
   .app-shell:has(.chart-host[data-away-from-latest]) > .chart-toolbar .timeframe-intraday-wrap { margin-left: 0; }
   .app-shell .chart-toolbar .toolbar-button { padding-inline: 6px; }
   .app-shell .chart-toolbar { padding-inline: 6px; gap: 3px; }
-  .bottom-sheet .sheet-tabs button,
-  .bottom-sheet .help-disclosure > summary,
-  .bottom-sheet .indicator-panel .foreign-flow-control,
   .app-shell .foreign-flow-mobile .foreign-flow-disclosure,
   .app-shell .foreign-flow-mobile a,
   .chart-pe-history .help-disclosure > summary {
@@ -96,6 +103,17 @@
     min-height: 44px;
   }
   .app-shell .foreign-flow-mobile a { display: inline-flex; align-items: center; }
+  /* Put the ownership toggle beside its source and above the non-interactive
+     detail rows. Focusing it must not scroll the corresponding pane away. */
+  .foreign-flow-mobile .foreign-position:has(> button[aria-pressed]) {
+    order: -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+  }
+  .foreign-flow-mobile .foreign-ownership-value { order: 1; }
+  .foreign-flow-mobile .foreign-flow-details button { min-width: 44px; min-height: 44px; }
 }
 
 /* At the smallest widths the drawing tools can scroll rather than covering the
@@ -107,6 +125,13 @@
     overflow-x: auto;
   }
   .app-shell .chart-toolbar .timeframe-buttons:has(.timeframe-intraday-wrap) { min-width: 199px; }
+}
+
+/* Wrapped quotes and the larger source links should not crowd out the
+   chart on short phones. Keep the full 44px title controls and safe inset. */
+@media (max-width: 359px) and (max-height: 680px) {
+  .ws-header.ws-header-compact .ws-title-row { height: 44px; padding-top: 0; }
+  .ws-header.ws-header-compact .ws-price-row { padding-top: 0; }
 }
 
 /* 320px: seven 44px controls leave 12px for the divider, hint and gaps. */
