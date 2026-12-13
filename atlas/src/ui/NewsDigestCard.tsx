@@ -99,7 +99,7 @@ export function NewsDigestCard() {
     {images.length > 0 &&
       <div className="news-digest-images">{images.map(item => <figure key={`${entry?.generatedAt ?? 'public'}:${item.file}`}>
         <NewsThumbnail image={item} onOpen={() => setImage(item)} />
-        <figcaption>{item.source} · {item.snapshot ? '快照 ' + new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '快照時間未提供'} {staleSnapshot(item) ? '（截圖已過期，超過 36 小時）' : ''}
+        <figcaption>{item.source} · {item.snapshot ? '快照 ' + new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '快照時間未提供'} {staleSnapshot(item) ? '（舊）· 截圖已過期，超過 36 小時' : ''}
           {!entry && staleSnapshot(item) && <> · 上次成功發布 {new Date(item.sentAt).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' })}</>}</figcaption>
       </figure>)}</div>}
     {image && <ImageViewer key={image.file} image={image} onClose={() => setImage(null)} />}
