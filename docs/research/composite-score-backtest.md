@@ -45,7 +45,7 @@ diff -u docs/research/d5-US.md /tmp/d5/d5-US.md
 主程式離線讀取兩個工作樹及以下兩份研究輸入。隨機種子台股 20261213、美股 20261214，bootstrap 為 20261213 + h，同期間共用抽樣序列。
 
 - `scripts/research/d5_tw_industry.csv` 保留 MOPS [上市](https://mopsov.twse.com.tw/server-java/FileDownLoad?step=9&functionName=show_file2&filePath=%2Ft21%2Fsii%2F&fileName=t21sc03_110_2.csv)及[上櫃](https://mopsov.twse.com.tw/server-java/FileDownLoad?step=9&functionName=show_file2&filePath=%2Ft21%2Fotc%2F&fileName=t21sc03_110_2.csv) 110 年 2 月月報的公司代號與產業別，共 1,793 筆。這是歷史月份的再下載檔，可能受事後更正影響。
-- `scripts/research/d5_sec.csv.gz` 為 [SEC 季度檔](https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets) 75,125 筆申報摘要，含 CIK、申報日、期末日、SIC 前兩碼及兩項年增率。只取合併層級美元數字，兩期同標籤、同期間長度，期末相距 350–380 天。只讓期末日不倒退的申報生效。若要獨立重建此檔，在空資料夾執行下列命令，原始檔案約 2.5 GB，解壓篩選約 3 分 4 秒。SEC 若重發歷史檔，重建值可能不同。
+- `scripts/research/d5_sec.csv.gz` 為 [SEC 季度檔](https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets) 75,125 筆申報摘要，含 CIK、申報日、期末日、SIC 前兩碼及兩項年增率。只取合併層級美元數字，兩期同標籤、同期間長度，期末相距 350–380 天。只讓期末日不倒退的申報生效。若要獨立重建此檔，在專案根目錄執行下列命令並指定空的下載目錄，原始檔案約 2.5 GB，解壓篩選約 3 分 4 秒。SEC 若重發歷史檔，重建值可能不同。
 
 ```bash
 python scripts/research/download_d5.py ../d5-sec
@@ -57,7 +57,7 @@ python scripts/research/d5_sec.py ../d5-sec ../d5-g/docs/report/fundamentals/us-
 [台股完整數表](d5-TW.md)和[美股完整數表](d5-US.md)列出各年訓練結果、樣本外各期間的 IC、最高組報酬、Astra 十分位、名單與市況比較。依訊號日分年。末 21 個訓練交易日不參與選權重。測試期每個訊號用當年凍結權重，出場可跨年。未到期樣本不計。
 
 - 個股在組內等權，日期也等權。中位數以每筆權重 1/當日組內筆數計算，勝率為超額嚴格大於零的加權比例。每次完整進出收一輪成本，不假設換倉可互抵。這是持有期比較，不能直接累乘為可交易的資產淨值。D10 − D1 與兩策略之差的相同成本相消，未計放空成本。
-- IC 對當日有報酬的成對樣本重新取平均秩。扣除常數成本不改變秩。令 u 為 IC 減全期平均，t = ΣIC / √(Σu² + 2Σₖ(1−k/(h+1))Σₜuₜuₜ₋ₖ)，k 從 1 到 h。各市況保留符合日期並依序串接，區塊可能跨越不同波段。區間長度取 min(2h,⌊日數/2⌋)，不到兩天不估區間。所有區間為逐項 95%，未做多重比較校正。
+- IC 對當日有報酬的成對樣本重新取平均秩。扣除常數成本不改變秩。令 u 為 IC 減全期平均，t = ΣIC / √(Σu² + 2Σₖ(1−k/(h+1))Σₜuₜuₜ₋ₖ)，k 從 1 到 h。各市況保留符合日期並依序串接，區塊可能跨越不同波段。抽樣區塊長度取 min(2h,⌊日數/2⌋)，不到兩天不估區間。所有區間為逐項 95%，未做多重比較校正。
 - 隨機排列只抽取與 D10 同樣家數的無放回子集，等價於連續隨機分數的最高組。分位數描述 1,000 條路徑的跨日均值，配對比較用各日模擬平均作對照，再抽日期區塊。名單不要求通過評分暖身，只要求相同交易規則，無名單或無可成交成員的日期不配對。名單觸發價未用於進場，因此樣本數及績效可能與 signal-outcomes 不同。
 
 ## 資料覆蓋與偏誤

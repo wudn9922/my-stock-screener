@@ -88,7 +88,7 @@ def ledgers(report, market, names):
     return result
 
 
-def table(f, header, rows):
+def table(f, header, rows, final=False):
     print(
         "\n|" + header + "|", "|" + "---|" * (header.count("|") + 1), sep="\n", file=f
     )
@@ -99,7 +99,8 @@ def table(f, header, rows):
             + "|",
             file=f,
         )
-    print(file=f)
+    if not final:
+        print(file=f)
 
 
 def analyze(root, report, market, dest):
@@ -237,7 +238,7 @@ def analyze(root, report, market, dest):
                     rows.append(
                         [label, name, delta.mean(), ci(delta, h), ic.mean(), ci(ic, h)]
                     )
-            table(f, "市況|組合|最高組減 RS|95% CI|IC 減 RS|95% CI", rows)
+            table(f, "市況|組合|最高組減 RS|95% CI|IC 減 RS|95% CI", rows, final=h == HORIZONS[-1])
             if h == 20:
                 chart = [
                     d[list(range(10))].mean().values - cost,
