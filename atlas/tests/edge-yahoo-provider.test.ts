@@ -55,6 +55,21 @@ function us5mTail(volume: number | null = 0, price = 129.71, stamp = us5mPrint, 
 }
 
 describe('US five-minute quote tails', () => {
+  it.each([
+    ['2026-12-11T14:30Z', 390], ['2026-07-02T13:30Z', 210],
+  ] as const)('drops only explicit flat zero-size 5m snapshots at or after close (%s)', (date, length) => {
+    const start = Date.parse(date) / 1000, end = start + length * 60;
+    const times = [end - 300, end, end + 1, end + 2, end + 3, end + 4];
+    const prices = times.map(() => 127.53);
+    const raw = { chart: { result: [{ meta: { symbol: 'NVDA', currency: 'USD', exchangeTimezoneName: 'America/New_York',
+      currentTradingPeriod: { regular: { start, end } } }, timestamp: times, indicators: { quote: [{
+      open: prices, high: [...prices.slice(0, -1), 128], low: prices, close: prices, volume: [0, 0, 0, 1, null, 0],
+    }] } }] } };
+    const value = normalizeYahooResponse(raw, end + 5, '5m', 'NVDA');
+    expect(value.bars.map(b => b.time)).toEqual([end - 300, end + 2, end + 3, end + 4]);
+    expect(value.missingVolumeAt).toEqual([end + 3]);
+  });
+
   it('separates the quote in the captured AAPL Yahoo response without rounding the grid candle', () => {
     const raw = fixture('AAPL-5m-quote-tail-2026-12-07.json');
     const collectedAt = Date.parse('2026-12-07T15:24:32.764Z') / 1000;

@@ -3,6 +3,9 @@ run-name: ${{ (github.event_name == 'schedule' || inputs.delivery) && 'Saturday 
 
 # Separate producer: a Daily Stock Screener completion also launches Taiwan
 # theme, financials and universe jobs. Do not launch that chain on Saturday.
+# 準時觸發需另在外部排程設定：每週六 09:00 UTC（台北 17:00）
+# workflow_dispatch ref=main, inputs.delivery=true，與 GitHub 備援共用
+# 08:47 UTC（台北 16:47）時段。delivery=false 只預覽，不算交付。
 on:
   schedule:
     - cron: '47 8 * * 6'
@@ -65,7 +68,7 @@ jobs:
           python scripts/report_run_status.py
       - name: Build US themes
         run: python scripts/build_themes.py --market us
-      - name: Verify both US data dates against the latest closed session
+      - name: Verify US report, sectors and themes against the latest closed session
         run: python -m scripts.saturday_report
       - name: Publish Saturday US report and theme rotation
         id: publish

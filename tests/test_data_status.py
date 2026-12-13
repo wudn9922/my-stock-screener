@@ -454,6 +454,56 @@ class DataStatusTests(unittest.TestCase):
                            now("2026-12-12T10:42:17Z"))
         self.assertEqual(warning["status"], "missing")
 
+    def test_saturday_overdue_slot_excludes_previews_but_preserves_unknown_and_failures(self):
+        file = "schedule-us-saturday.yml"
+        def lookup(at, runs):
+            def request(path, repository, token):
+                if runs is None:
+                    raise OSError("unavailable")
+                return {"workflow_runs": [] if "status=success" in path else runs}
+            history = []
+            with patch.dict(WORKFLOWS, {file: "週六美股報告"}, clear=True):
+                row = workflow_status("a/b", "", request, now(at), history)[0]
+            with tempfile.TemporaryDirectory() as directory:
+                self.assertEqual(update_history(Path(directory) / FILENAME, now(at), history), 0)
+            return row
+
+        at = "2026-12-13T00:42:33Z"
+        self.assertEqual(lookup("2026-12-12T08:46:59Z", [])["status"], "not_due")
+        self.assertEqual(lookup(at, None)["status"], "unknown")
+        late = lookup(at, [])
+        self.assertEqual((late["status"], late["cadence"]["status"]), ("late", "late"))
+        self.assertIn("2026-12-12 08:47 UTC", late["reason"])
+        with tempfile.TemporaryDirectory() as directory:
+            status = build(directory, now(at), workflows=[late])
+            self.assertEqual(status["summary"]["late"], 1)
+        preview = {"display_title": "Saturday US preview", "status": "completed", "conclusion": "success",
+                   "created_at": "2026-12-12T09:00:00Z", "updated_at": "2026-12-12T09:30:00Z"}
+        self.assertEqual(lookup(at, [preview])["status"], "late")
+        run = {**preview, "display_title": "Saturday US publication"}
+        self.assertEqual(lookup(at, [preview, run])["conclusion"], "success")
+        self.assertEqual(lookup(at, [{**run, "conclusion": "failure"}])["conclusion"], "failure")
+        self.assertEqual(lookup("2026-12-19T09:00:00Z", [run])["status"], "late")
+
+    def test_us_warning_waiting_for_archive_then_rebuild(self):
+        at = now("2026-12-13T00:42:33Z")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "docs/report/breakout-warning.json"
+            path.parent.mkdir(parents=True)
+            def warning(day, archive_day):
+                path.write_text(json.dumps({"generatedAt": "2026-12-12T04:34:00Z", "markets": {"us": {"asOf": day}}}))
+                archive = {"markets": {"us": {"lastDate": archive_day}}}
+                rows = build(directory, at, archive, "2026-12-12T05:30:00Z")["sources"]
+                return next(row for row in rows if row["id"] == "breakout-warning-us")
+            stale = warning("2026-12-10", "2026-12-10")
+            self.assertEqual(stale["status"], "late")
+            self.assertIn("等待美股 K 線封存", stale["reason"])
+            self.assertIn("已至 2026-12-11", warning("2026-12-10", "2026-12-11")["reason"])
+            self.assertNotIn("等待", warning("2026-12-10", None)["reason"])
+            fresh = warning("2026-12-11", "2026-12-11")
+            self.assertEqual(fresh["status"], "ok")
+            self.assertNotIn("等待", fresh["reason"])
+
     def test_quarterly_calibration_only_waits_if_no_runs_and_before_launch(self):
         name = "breadth-calibration.yml"
         def lookup(at, runs):
@@ -500,6 +550,25 @@ class DataStatusTests(unittest.TestCase):
                     self.assertIn("不代表每檔財報欄位都齊全", row["reason"])
                 if source.id == "tw-financials":
                     self.assertEqual(row["generatedAt"], "2026-10-26")
+
+    def test_signal_price_warning_counts_per_cohort_and_does_not_mislabel_mixed_reasons(self):
+        source = next(s for s in SOURCES if s.id == "signal-prices-tw")
+        pending = {"count": 1, "symbols": ["6108.TW"], "reasons": {"nonpositive-or-nonfinite-price": 1}}
+        signals = {k: {"pendingVerification": pending} for k in ("ambush-v1", "daily-scan-v1")}
+        doc = {"generatedAt": "2026-12-13T00:43:05Z", "markets": {
+            "TW": {"observedThrough": "2026-12-11", "signals": signals}}}
+        at = now("2026-12-13T03:00:00Z")
+        row = evaluate(source, doc, at)
+        self.assertEqual((row["status"], row["dataDate"]), ("missing", "2026-12-11"))
+        self.assertIn("潛伏 v1 1 檔（6108.TW）", row["reason"])
+        self.assertIn("每日掃描 1 檔（6108.TW）", row["reason"])
+        pending["reasons"]["archiveAdjustmentBlocked"] = 1
+        pending.update(count=2, symbols=["6108.TW", "2330.TW"])
+        mixed = evaluate(source, doc, at)
+        self.assertNotIn("2330.TW", mixed["reason"])
+        self.assertIn("待查證", mixed["reason"])
+        del pending["reasons"]["nonpositive-or-nonfinite-price"]
+        self.assertEqual(evaluate(source, doc, at)["status"], "ok")
 
     def test_missing_archive_isolated_and_inputs_not_written(self):
         with tempfile.TemporaryDirectory() as folder:

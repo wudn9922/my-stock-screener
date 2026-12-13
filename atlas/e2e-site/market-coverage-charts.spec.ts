@@ -295,7 +295,7 @@ test('single-MA market cards and report summaries show the actual side of MA24',
   for (const [key, close] of cases) {
     const market = (report.markets as { key: string; indices: { name: string }[]; lineText: string }[]).find(x => x.key === key)!;
     const index = market.indices[0]!;
-    Object.assign(index, { close, maList: [24], maValues: { 24: 100 }, score: 0, scoreMax: 1, scoreLabel: '多空不明' });
+    Object.assign(index, { asOf: '2026-12-10', close, maList: [24], maValues: { 24: 100 }, score: 0, scoreMax: 1, scoreLabel: '多空不明' });
     market.lineText = `🔻 ${index.name}\n   ├ 均線: 多空不明 (0/1MA - 24)\n   └  空頭趨勢中的空頭走勢`;
   }
   await mockSite(page, { report });
@@ -303,6 +303,7 @@ test('single-MA market cards and report summaries show the actual side of MA24',
     await page.goto(`./?page=markets&market=${key}`);
     await expect(page.locator('.index-score').first()).toHaveText('均線 MA24：' + direction);
     await expect(page.locator('.line-card')).toContainText('均線 MA24');
+    await expect(page.locator('.line-card')).toContainText('此摘要為 2026/12/10');
     await expect(page.locator('.line-card')).toContainText(direction);
     await expect(page.locator('.line-card')).not.toContainText('多空不明');
   }

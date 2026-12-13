@@ -137,6 +137,31 @@ describe("historical screener results", () => {
       [],
     );
   });
+  it("uses the 12/10 and 12/11 TW scan memberships without inventing observations or failed conditions", () => {
+    const scan = (asOf: string, symbols: string[]) => {
+      const items = symbols.map((s) => item(s, asOf, 1));
+      return { items, context: { market: "TW" as const, asOf },
+        group: { key: "tw_all", name: "全市場潛伏", market: "TW" as const, kind: "scan" as const, maList: [20], items } };
+    };
+    // Just the membership keys from generated screener-history/TW-2026-12-{10,11}.
+    const prev = scan("2026-12-10", ["6925.TWO", "2466.TW"]);
+    const next = scan("2026-12-11", ["9933.TW", "3701.TW", "2603.TW", "2413.TW", "3293.TWO",
+      "2474.TW", "2504.TW", "2049.TW", "6285.TW", "3227.TWO", "1519.TW"]);
+    const filters = parseFilters("");
+    const result = compareScreenerResults(prev, next, filters);
+    expect(result.error).toBeNull();
+    expect(result.rows.filter(r => r.kind === "entered")).toHaveLength(11);
+    expect(result.rows.filter(r => r.kind === "left").map(r => r.symbol)).toEqual(["2466.TW", "6925.TWO"]);
+    expect(result.rows.every(r => r.reason.includes("未入選當日掃描名單"))).toBe(true);
+    const empty = { ...prev, items: [], group: { ...prev.group, asOf: prev.context.asOf, items: [] } };
+    expect(compareScreenerResults(empty, next, filters).rows.filter(r => r.kind === "entered")).toHaveLength(11);
+    expect(compareScreenerResults({ ...prev, group: null }, next, filters).error).toContain("無法比較");
+    const failed = scan("2026-12-10", ["9933.TW", "3701.TW"]);
+    failed.items[0]!.status = "failed";
+    const rows = compareScreenerResults(failed, next, filters).rows;
+    expect(rows.find(r => r.symbol === "9933.TW")?.kind).toBe("unavailable");
+    expect(rows.find(r => r.symbol === "3701.TW")?.kind).toBe("retained");
+  });
   it("identifies entries, retained, exits and missing observations with the same conditions", () => {
     const before = ["A", "B", "C", "D"].map((s, i) =>
       item(s, "2026-10-27", [1, 2, 2, 1][i]),
@@ -163,6 +188,28 @@ describe("historical screener results", () => {
     );
     expect(gap.rows.every((row) => row.kind === "unavailable")).toBe(true);
   });
+  it("reports exactly one failed filter even if the stock never entered, without counting stale or missing scan observations", () => {
+    const side = (asOf: string) => ({
+      items: [
+        ["BOTH", 1, 30], ["RS", 2, 30], ["PASS", 2, 90], ["STALE", 1, 90], ["VOLUME", 1, 90],
+      ].map(([symbol, ratio, rank]) => universeRowToItem(
+        [symbol, symbol, 100, ratio, rank, symbol === "STALE" ? "2026-12-08" : asOf],
+        { symbol: 0, name: 1, close: 2, volVsPrev: 3, rsRank: 4, asOf: 5 },
+        { benchmark: "^TWII", asOf },
+      )!),
+      context: { market: "TW" as const, asOf },
+    });
+    const before = side("2026-12-10"), after = side("2026-12-11");
+    const result = compareScreenerResults(before, after, parseFilters("vr:1.5;rs:80"));
+    expect(result.rows.map(row => row.symbol)).toEqual(["PASS"]);
+    expect(result.nearMisses).toMatchObject([
+      { symbol: "RS", condition: "RS 百分位 ≥80" },
+      { symbol: "VOLUME", condition: "量比 ≥1.5" },
+    ]);
+    expect(compareScreenerResults(before, { ...after, group: null }, parseFilters("rs:80")).nearMisses).toEqual([]);
+    expect(compareScreenerResults(before, after, parseFilters("")).nearMisses).toEqual([]);
+  });
+
   it("retains unknown quality with a usable same-market source but blocks an unverifiable quality history", () => {
     const before = [item("D", "2026-10-27", 2)];
     const after = [item("D", "2026-10-28", 2)];

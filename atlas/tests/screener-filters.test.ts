@@ -655,6 +655,12 @@ describe('「潛伏」 preset', () => {
     expect(filterAndSortItems(shown, '', preset.sort).map((row) => row.symbol)).toEqual(['R90', 'R70', 'R50']);
   });
 
+  it('blocks a TW preset when average volume cannot be verified, without changing standalone filters', () => {
+    const candidates = [item('TW', { ma: { 20: 0 }, ma20Slope5: 1, volumeAvg20: null })];
+    expect(applyFilters(candidates, ambushPreset('TW').filters, { market: 'TW' })).toEqual([]);
+    expect(applyFilters(candidates, parseFilters('vol:1000000'), { market: 'TW' })).toEqual(candidates);
+  });
+
   it('US v2 uses full 20-day USD turnover, includes the exact floor and rejects unknowns', () => {
     const preset = ambushPreset('US');
     expect(preset.sort).toBe('rs');

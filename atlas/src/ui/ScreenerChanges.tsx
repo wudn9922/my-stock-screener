@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { chartList } from '../app/listContext';
 import {
   fetchHistoryIndex,
   fetchScreenerSnapshot,
   type ScreenerSnapshot,
 } from "../report/screenerHistory";
-import type { UniverseMarketKey } from "../report/universe";
+import { universeMarketOf, type UniverseMarketKey } from "../report/universe";
 import type { FilterState } from "../pages/screenerFilters";
 import {
   compareScreenerResults,
+  groupObservationDate,
   snapshotItems,
   snapshotReferenceBars,
   CHANGE_LABELS,
@@ -20,6 +21,7 @@ import type { PageProps } from "../pages/pageProps";
 import { HelpDisclosure } from "./HelpDisclosure";
 import { getDailyBars } from "../app/dataSources";
 import type { GroupItem } from "../report/schema";
+import { formatDateTime } from "./format";
 import "./analysisComparisons.css";
 
 function snapshotLoader(items: readonly GroupItem[]) {
@@ -35,13 +37,18 @@ function Comparison({
   query,
   view,
   openChart,
+  selected,
+  explain,
 }: {
+  selected?: GroupItem;
+  explain: (reason: string) => ReactNode;
   market: UniverseMarketKey;
   group: string;
   filters: FilterState;
   query: string;
   view: StatusView;
 } & Pick<PageProps, "openChart">) {
+  const [groupDates, setGroupDates] = useState<Record<string, Record<string, string | null>>>({});
   const [dates, setDates] = useState<string[]>([]);
   const [from, setFrom] = useState(""),
     [to, setTo] = useState("");
@@ -51,6 +58,9 @@ function Comparison({
     [attempt, setAttempt] = useState(0);
   const [kind, setKind] = useState<ChangeKind>("entered");
   const [limit, setLimit] = useState(50);
+  const [nearLimit, setNearLimit] = useState(50);
+  const [open, setOpen] = useState(false);
+  const disclosure = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const abort = new AbortController();
     setError("");
@@ -60,6 +70,7 @@ function Comparison({
         if (!abort.signal.aborted) {
           const list = index[market];
           setDates(list);
+          setGroupDates(index.groupDates?.[market] ?? {});
           setFrom(list.at(-2) ?? "");
           setTo(list.at(-1) ?? "");
         }
@@ -90,7 +101,7 @@ function Comparison({
       });
     return () => abort.abort();
   }, [market, from, to, attempt]);
-  useEffect(() => setLimit(50), [from, to, group, filters, query, view, kind]);
+  useEffect(() => { setLimit(50); setNearLimit(50); }, [from, to, group, filters, query, view, kind]);
   const previousItems = useMemo(
     () => snapshotItems(snapshots?.[0], group, view, query),
     [snapshots, group, view, query],
@@ -116,12 +127,24 @@ function Comparison({
     nextLoader,
     true,
   );
+  const dateOptions = dates.map((date) => {
+    const loaded = snapshots?.find((entry) => entry.dataDate === date);
+    const asOf = loaded
+      ? groupObservationDate(loaded.groups.find((entry) => entry.key === group) ?? null)
+      : groupDates[date]?.[group];
+    const missing = !universeMarketOf(group) && (loaded || groupDates[date]) && asOf !== date;
+    return <option key={date} value={date}>
+      {date}{missing ? `（無當日${market === "US" ? "美股" : "台股"}名單）` : ""}
+    </option>;
+  });
   const result = useMemo(
     () =>
-      snapshots
+      snapshots && snapshots[0].dataDate === from && snapshots[1].dataDate === to
         ? compareScreenerResults(
             {
               items: previousItems,
+              group: universeMarketOf(group) ? undefined
+                : snapshots[0].groups.find((entry) => entry.key === group) ?? null,
               context: {
                 market,
                 asOf: from,
@@ -132,6 +155,8 @@ function Comparison({
             },
             {
               items: nextItems,
+              group: universeMarketOf(group) ? undefined
+                : snapshots[1].groups.find((entry) => entry.key === group) ?? null,
               context: {
                 market,
                 asOf: to,
@@ -145,6 +170,7 @@ function Comparison({
         : null,
     [
       snapshots,
+      group,
       previousItems,
       nextItems,
       market,
@@ -157,8 +183,27 @@ function Comparison({
       nextMAs.maReferenceReason,
     ],
   );
-  return (
-    <div className="analysis-comparison">
+  const issue = error || (from && to && from >= to ? "比較日必須晚於基準日。"
+    : dates.length === 1 ? "目前只有一個交易日快照。" : result?.error);
+  const row = selected && result?.rows.find(entry => entry.symbol === selected.symbol);
+  const period = from === dates.at(-2) && to === dates.at(-1)
+    ? (formatDateTime(Date.now() / 1000, false) === formatDateTime(to, false) ? "今天" : to.slice(5).replace("-", "/"))
+    : `${from.slice(5)} → ${to.slice(5)}`;
+  return <>
+    {selected && explain(issue || (!result ? "讀取名單變化中…" : selected.asOf !== to
+      ? `此列資料日與比較日 ${to} 不同，不套用歷史進出原因。`
+      : row ? `${from} → ${to} · ${CHANGE_LABELS[row.kind]}。${row.reason}`
+        : "兩日快照無法確認此列的變化。"))}
+    <button type="button" className="screener-delta" aria-expanded={open} onClick={() => {
+      if (disclosure.current) disclosure.current.open = !disclosure.current.open;
+    }}>
+      {issue ? "名單變化暫無法比較" : !result ? "載入名單變化…" :
+        `${period}新進入 ${result.rows.filter(r => r.kind === "entered").length} 檔、離開 ${result.rows.filter(r => r.kind === "left").length} 檔`}
+    </button>
+    <details ref={disclosure} className="research-disclosure screener-changes"
+      onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>選股結果變化</summary>
+      {open && <div className="research-disclosure-body analysis-comparison">
       {error ? (
         <p role="alert">
           {error}{" "}
@@ -186,9 +231,7 @@ function Comparison({
                 value={from}
                 onChange={(event) => setFrom(event.target.value)}
               >
-                {dates.map((date) => (
-                  <option key={date}>{date}</option>
-                ))}
+                {dateOptions}
               </select>
             </label>
             <label>
@@ -198,9 +241,7 @@ function Comparison({
                 value={to}
                 onChange={(event) => setTo(event.target.value)}
               >
-                {dates.map((date) => (
-                  <option key={date}>{date}</option>
-                ))}
+                {dateOptions}
               </select>
             </label>
           </div>
@@ -209,7 +250,7 @@ function Comparison({
           ) : !result ? (
             <p role="status">載入兩日快照…</p>
           ) : result.error ? (
-            <p role="status">無法完整套用相同條件：{result.error}</p>
+            <p role="status">{result.error.includes("無法比較") ? result.error : `無法完整套用相同條件：${result.error}`}</p>
           ) : (
             <>
               <div
@@ -230,6 +271,20 @@ function Comparison({
                   </button>
                 ))}
               </div>
+              {result.nearMisses.length > 0 && <details className="screener-near">
+                <summary>只差一項 · 比較日 {result.nearMisses.length} 檔</summary>
+                <p className="analysis-caption">僅列比較日群組內有有效觀測、恰有一項篩選未通過的股票。缺值依原篩選規則處理。</p>
+                <ul className="analysis-comparison-list">
+                  {result.nearMisses.slice(0, nearLimit).map(entry => <li key={entry.symbol} className="analysis-comparison-row">
+                    <button type="button" onClick={() => openChart({ symbol: entry.symbol, list: chartList("只差一項", result.nearMisses) })}>
+                      {entry.symbol} {entry.name}
+                    </button>
+                    <p>未通過：{entry.condition}</p>
+                  </li>)}
+                </ul>
+                {result.nearMisses.length > nearLimit &&
+                  <button type="button" className="ghost-button" onClick={() => setNearLimit(n => n + 50)}>顯示更多只差一項</button>}
+              </details>}
               <ul className="analysis-comparison-list">
                 {result.rows
                   .filter((row) => row.kind === kind)
@@ -242,7 +297,10 @@ function Comparison({
                       >
                         {row.symbol} {row.name}
                       </button>
-                      <p>{row.reason}</p>
+                      <details className="screener-reason" open>
+                        <summary>{CHANGE_LABELS[row.kind]}原因</summary>
+                        <p>{row.reason}</p>
+                      </details>
                     </li>
                   ))}
               </ul>
@@ -269,23 +327,13 @@ function Comparison({
         </>
       )}
       <HelpDisclosure label="歷史名單比較說明">
-        兩日套用目前相同群組、搜尋與篩選條件，使用各日實際保存的行情及財務快照。僅提供開始保存後的日期；不是還原當日收盤時已知的所有資訊。固定均線沿用目前設定並對齊各日行情，不使用新的股價代替歷史參考。缺少觀測另列，不推定已離開。
+        兩日套用目前相同群組、搜尋與篩選條件，使用各日實際保存的行情及財務快照。僅提供開始保存後的日期；不是還原當日收盤時已知的所有資訊。固定均線沿用目前設定並對齊各日行情，不使用新的股價代替歷史參考。同日掃描名單中沒有出現的股票視為未入選；其他缺少觀測另列，不推定已離開。
       </HelpDisclosure>
-    </div>
-  );
+      </div>}
+    </details>
+  </>;
 }
 
 export function ScreenerChanges(props: Parameters<typeof Comparison>[0]) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details
-      className="research-disclosure screener-changes"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>選股結果變化</summary>
-      <div className="research-disclosure-body">
-        {open && <Comparison key={props.market} {...props} />}
-      </div>
-    </details>
-  );
+  return <Comparison key={props.market} {...props} />;
 }

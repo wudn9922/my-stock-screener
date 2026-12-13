@@ -396,6 +396,33 @@ test('unavailable full-market data with a moving-average filter never loops para
 });
 
 
+test('a stale RS rank or stale liquidity does not make the current TW data usable', async ({ page }) => {
+  const universe = screenerFixtures.universe();
+  universe.fields.push('asOf');
+  universe.markets.TW.rows = universe.markets.TW.rows.slice(0, 5);
+  universe.markets.TW.rows.forEach((row, index) => {
+    row.push(index ? '2026-10-08' : '2026-10-07');
+    if (index) {
+      row[universe.fields.indexOf('rsRank')] = null;
+      row[universe.fields.indexOf('volumeAvg20')] = null;
+    }
+  });
+  await mockSite(page, { universe, report: buildReport(20) });
+  const load = async (filters: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse('**/my-stock-screener/report/universe.json'),
+      page.goto('./?page=screener&group=universe-tw&f=' + filters),
+    ]);
+    expect(response.ok()).toBe(true);
+  };
+  await load('rs:80');
+  await expect(page.locator('.screener-row').first()).toBeVisible();
+  await expect(page.locator('.active-filters .chip-off')).toHaveText('RS 今日無資料，未套用');
+  await load('tr:slope,near20;vol:1000000');
+  await expect(page.getByText(/流動性條件無法套用/)).toBeVisible();
+  await expect(page.locator('.screener-row')).toHaveCount(0);
+});
+
 test('turnover and financial quality conditions apply and survive a reload', async ({ page }, info) => {
   await mockSite(page, { report: buildReport(20), fundamentals: true });
   const growth = screenerFixtures.growth() as { fields: string[]; rows: unknown[][] };
@@ -406,7 +433,7 @@ test('turnover and financial quality conditions apply and survive a reload', asy
   await page.getByRole('button', { name: /篩選條件/ }).click();
   const sheet = page.getByRole('dialog', {name:'篩選條件'});
   await sheet.getByRole('textbox', {name:'自訂20日平均成交金額下限（百萬美元）'}).fill('1');
-  await sheet.getByRole('group',{name:'財報品質門檻'}).getByRole('button',{name:'只留良好'}).click();
+  await sheet.getByRole('group',{name:'財報品質門檻'}).getByRole('button',{name:'良好或未知'}).click();
   await sheet.locator('label.fs-switch').filter({ has: page.getByRole('switch', { name: '排除近4季低信心 EPS' }) }).click();
   await expect(sheet.getByRole('switch', { name: '排除近4季低信心 EPS' })).toBeChecked();
   if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
@@ -416,11 +443,11 @@ test('turnover and financial quality conditions apply and survive a reload', asy
   await sheet.getByRole('button',{name:/^套用/}).click();
   const chips = page.getByRole('group',{name:'已套用的篩選條件'});
   await expect(chips).toContainText('20 日均額 ≥1 百萬美元');
-  await expect(chips).toContainText('財報品質：只留良好');
+  await expect(chips).toContainText('財報品質：良好或未知');
   await expect(chips).toContainText('排除近4季低信心 EPS');
   expect(new URL(page.url()).searchParams.get('f')).toBe('amt:1000000;fq:good;fqeps:1');
   await page.reload();
-  await expect(chips).toContainText('財報品質：只留良好');
+  await expect(chips).toContainText('財報品質：良好或未知');
   await expect(chips.getByRole('button',{name:/移除條件/})).toHaveCount(3);
 });
 

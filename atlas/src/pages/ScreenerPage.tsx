@@ -5,7 +5,7 @@ import { PageFooterNote } from '../ui/PageFooterNote';
 import { screenerCsv, screenerCsvName } from './screenerCsv';
 import { SCREENER_DISPLAY_GROUPS, ScreenerDisplayMetrics, ScreenerDisplaySelector, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type UIEvent } from 'react';
-import { ArrowDownUp, ChevronRight, Globe2, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowDownUp, Info, Globe2, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { ReportGate } from './ReportGate';
 import { itemStatusOf, type GroupItem, type Report, type ReportGroup } from '../report/schema';
@@ -101,6 +101,7 @@ import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import '../ui/research.css';
+import './screener-overview.css';
 import { StockChartList } from '../ui/StockChartList';
 import { useStockParameters } from '../cloud/useStockParameters';
 import { useCompactLayout } from '../ui/useCompactLayout';
@@ -380,7 +381,6 @@ function Row({
         {/* Phone and tablet draw ▲/▼ before the unsigned value; the signed text stays on wider screens. */}
         <span className="change-pill"><i className="change-sign">{changeSign}</i>{changeSign ? change.slice(1) : change}</span>
       </span>
-      {!compact && <ChevronRight size={16} className="row-chevron" aria-hidden="true" />}
     </>
   );
   if (!shownPills.some(({ pill }) => pill.growth)) return <a {...rowProps} {...linkProps}>{identity}{cells}</a>;
@@ -573,6 +573,7 @@ function ScreenerView({
   const [listName, setListName] = useState('');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [explainSymbol, setExplainSymbol] = useState("");
   const [draftNeedsGrowth, setDraftNeedsGrowth] = useState(false);
   const [scroll, setScroll] = useState({ top: 0, height: 600 });
   const [pe, setPe] = useState<Record<string, PeFigures>>({});
@@ -635,6 +636,10 @@ function ScreenerView({
     if (growthFields && growthGroupHasRecords) {
       for (const key of GROWTH_NUMERIC_KEYS) if (growthFields[key]) shown[key] = null;
     }
+    // These fields trigger the same-day restriction in applyFilters. Keep the
+    // group-wide baseline for saved lists and other fields unchanged.
+    const current = filterAvailability(context.asOf ? viewItems.filter(item => item.asOf === context.asOf) : viewItems, context);
+    for (const key of ['rs', 'rs1', 'rs3', 'vr', 'vol', 'amt'] as const) shown[key] = current[key];
     // Unlike numeric gates, the quality exclusions retain unknown individual quality
     // when the same-market source is usable. Use the actual candidate rows, as applyFilters does.
     return { ...shown, ...growthQualityAvailability(viewItems, context) };
@@ -842,7 +847,22 @@ function ScreenerView({
     <input aria-label="自選清單名稱" value={listName} onChange={(event) => setListName(event.target.value)} maxLength={40} required />
     <button type="submit" className="primary-button" aria-describedby={saveQueryNote ? saveQueryNoteId : undefined}>儲存並追蹤清單</button>
   </form>;
-  const changes = !isTrending && !manualList && !resultsBlocked && !filters.insiderCluster && <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView} openChart={openChart} />;
+  const selected = explainSymbol ? items.find(item => item.symbol === explainSymbol) : undefined;
+  const explain = (history: string) => selected && (
+    <ConsoleDialog title={`${displayTicker(selected.symbol)} ${selected.name} · 名單原因`} onClose={() => setExplainSymbol('')}>
+      <p>{group.name} · {selected.asOf ?? '資料日不明'}</p>
+      <p>{selected.status === 'failed' ? '缺少有效行情，無法判定。' : selected.status === 'unmatched'
+        ? '未符合分組條件，目前檢視包含未符合股票。' : group.kind === 'scan' ? '入選當日掃描名單。' : '列於目前選取的名單。'}</p>
+      {selected.note && <p>{selected.note}</p>}
+      {chips.length > 0 && <p>目前條件：{chips.map(chip => chip.label + (chip.unavailable ? '（未套用）' : '')).join('、')}</p>}
+      <p>{history}</p>
+      <button type="button" className="ghost-button" onClick={() => setExplainSymbol('')}>關閉</button>
+    </ConsoleDialog>
+  );
+  const changes = !isTrending && !manualList && !resultsBlocked && !filters.insiderCluster
+    ? <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView}
+        openChart={openChart} selected={selected} explain={explain} />
+    : explain('這份清單或條件不支援歷史名單比較。');
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
   const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
@@ -864,6 +884,7 @@ function ScreenerView({
           </div>
         </div>
       )}
+      <div className="screener-context">
       <div className="screener-watchlist-source">
         <label>
           <span>篩選來源</span>
@@ -890,6 +911,10 @@ function ScreenerView({
         </label>
         <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>管理自選清單</button>
       </div>
+      {/* Phone and tablet keep these below the list, so the list still fills the screen down to the dock. */}
+      {!compact && changes}
+      {!compact && !isTrending && <SignalOutcomesCard market={market} />}
+      </div>
       {!manualList && <GroupChips groups={groups} reportDay={reportDay} active={group.key} universeCounts={universeCounts} trendingGroup={trendingGroup} onChange={changeGroup}
         compactMarket={compact ? market : undefined} />}
       {scopedResults && <div className="screener-scope" role="group" aria-label="目前篩選範圍">
@@ -904,9 +929,8 @@ function ScreenerView({
           {filterText && <span>切換後請重新套用篩選條件</span>}
         </div>}
       </div>}
-      {!compact && changes}
-      {!compact && !isTrending && <SignalOutcomesCard market={market} />}
       <div className="screener-tools">
+        {!compact && !isTrending && <span className={universeMarketData ? 'screener-date' : 'screener-meta'}>資料日 {headDate}</span>}
         <label className="filter-field">
           <Search size={compact ? 18 : 15} aria-hidden="true" />
           <input
@@ -950,15 +974,22 @@ function ScreenerView({
           </select>
         </label>
         {!scopedResults && <span className="result-count">{resultCount}</span>}
-      </div>
-      {!compact && <div className="save-watchlist">
+      {!compact && <div className="screener-actions" role="group" aria-label="清單操作">
         <button type="button" className="ghost-button" disabled={actionsBlocked || (!!manualList && !items.length)} onClick={toggleSaving}>
           {manualList ? '另存為手動自選' : '存成自選清單'}
         </button>
         <button type="button" className="text-button" disabled={actionsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>匯出 CSV</button>
+
+      {showChartToggle && <button type="button" className="ghost-button screener-chart-toggle"
+        aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
+        {charts ? '返回篩選結果' : `連續看全部股票圖表（${items.length} 檔）`}
+      </button>}
+        </div>}
+      </div>
+      {!compact && <>
         {saveForm}
         {saveError && <span role="alert">{saveError}</span>}
-      </div>}
+      </>}
       {isTrending && trendingData && <div className="screener-meta line-trending-meta" aria-label="LINE 熱門資料時間">
         <p>抓取時間 {formatDateTime(trendingData.fetchedAt)} · LINE 推播時間 {formatDateTime(trendingData.sentAt)}</p>
         {trendingStocksStale(trendingData, latestReportDay) && <p className="screener-date-notice" role="status">
@@ -972,6 +1003,7 @@ function ScreenerView({
             onClick={() => openChart({ symbol, tf: '1D', maList: manualList.maList })}>{symbol} · 看圖</button></li>)}</ul>
         </details>
       )}
+      <div className="screener-view-tools">
       {showStatusViews && (
         <div className="segmented compact status-seg" role="group" aria-label="依分組判定篩選">
           {STATUS_VIEWS.map((mode) => (
@@ -990,6 +1022,13 @@ function ScreenerView({
           ))}
         </div>
       )}
+      {scopedResults && <div className="screener-result-scope" role="group" aria-label="結果範圍與計數">
+        <b>{fixedDailyGroup ? '目前列表（僅本分組，非全市場）' : '目前列表（全市場名單內）'}</b>
+        <span className="result-count" aria-live="polite">{resultCount}</span>
+        {fixedDailyGroup && <span className="screener-scope-note">日報符合 {counts.matched.toLocaleString('en-US')} 檔 · 日報日期 {reportDay}</span>}
+      </div>}
+      {!charts && <ScreenerDisplaySelector mode={displayMode} onSelect={setDisplayMode} />}
+      </div>
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
           <span className="active-filters-count" aria-live="polite">
@@ -1010,7 +1049,7 @@ function ScreenerView({
               onClick={() => setFilters(removeFilter(filters, chip.id as ChipId))}
             >
               {chip.label}
-              {chip.unavailable && <span className="chip-off">未套用</span>}
+              {chip.unavailable && <span className="chip-off">{chip.key === 'rs' ? 'RS 今日無資料，未套用' : '未套用'}</span>}
               <X size={13} aria-hidden="true" />
             </button>
           ))}
@@ -1036,7 +1075,7 @@ function ScreenerView({
       )}
       {!resultsBlocked && (filters.fq || filters.fqeps) && items.some(item => growthRecordFor(item, growth)?.quality == null) && (
         <p className="screener-date-notice" role="status">
-          財報品質未知的股票依排除規則保留，不代表其品質已確認良好。
+          財報品質未知的股票在「良好或未知」與「排除有限」下皆保留，不代表其品質已確認良好。
         </p>
       )}
       {universeMarketData && (
@@ -1049,8 +1088,8 @@ function ScreenerView({
         </p>
       )}
       {/* Phone and tablet show this date in the page head instead. */}
-      {!universeMarketData && groupDateText && (
-        <p className={compact ? 'screener-meta is-in-head' : 'screener-meta'}>資料日 {groupDateText}</p>
+      {compact && !universeMarketData && groupDateText && (
+        <p className="screener-meta is-in-head">資料日 {groupDateText}</p>
       )}
       {observationDate && groupItems.some(item => item.asOf !== observationDate) && (
         <p className="screener-date-notice" role="status">
@@ -1068,16 +1107,6 @@ function ScreenerView({
           名單範圍說明{noteOpen && <span>{universeMarketData.rosterCounts && '來源所稱「列出」是有資料的列數，不是套用條件後的結果。'}{universeMarketData.note}</span>}
         </button>
       )}
-      {scopedResults && <div className="screener-result-scope" role="group" aria-label="結果範圍與計數">
-        <b>{fixedDailyGroup ? '目前列表（僅本分組，非全市場）' : '目前列表（全市場名單內）'}</b>
-        <span className="result-count" aria-live="polite">{resultCount}</span>
-        {fixedDailyGroup && <span className="screener-scope-note">日報符合 {counts.matched.toLocaleString('en-US')} 檔 · 日報日期 {reportDay}</span>}
-      </div>}
-      {!compact && showChartToggle && <button type="button" className="ghost-button screener-chart-toggle"
-        aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>
-        {charts ? '返回篩選結果' : `連續看全部股票圖表（${items.length} 檔）`}
-      </button>}
-      {!charts && <ScreenerDisplaySelector mode={displayMode} onSelect={setDisplayMode} />}
       {!charts && displayMode === 'default' && growth && pills.some(isGrowthPill) && (
         <p className="screener-growth-legend">推＝含推算第 4 季，低＝低信心 EPS 排除，{LEVEL_TEXT.partial}／{LEVEL_TEXT.limited}＝財報品質。點成長率查看來源。</p>
       )}
@@ -1134,7 +1163,7 @@ function ScreenerView({
       ) : filters.per && peRiver === null ? (
         <PageState kind="error" title="本益比河流資料尚未產生或暫時無法取得" message="請重新載入，或移除河流分位條件；不會顯示未經篩選的結果。" onRetry={retryPeRiver} />
       ) : ambushUnavailable ? (
-        <PageState kind="error" title={ambushUnavailable} message="潛伏流動性條件尚未驗證；請移除條件或等資料更新。" />
+        <PageState kind="error" title={ambushUnavailable} message="流動性條件無法套用；請移除條件或等資料更新。" />
       ) : valuationStatus ? (
         <PageState kind="error" title="這個群組的股票沒有可用的本益比河流" message="河流分位條件尚未驗證；請移除該條件。" />
       ) : charts && items.length > 0 ? (
@@ -1165,6 +1194,11 @@ function ScreenerView({
                     displayMode={displayMode}
                     onOpen={() => openChart({ symbol: item.symbol, name: item.name, tf: '1D', maList: item.maList, list: chartListContext })}
                   />
+                  <button type="button" className="screener-why" style={{ top: (start + offset) * ROW_HEIGHT }}
+                    aria-label={`查看 ${displayTicker(item.symbol)} 名單原因`} aria-haspopup="dialog"
+                    onClick={() => setExplainSymbol(item.symbol)}>
+                    <Info size={17} aria-hidden="true" />
+                  </button>
                 </div>
               ))}
             </div>
@@ -1262,7 +1296,7 @@ export default function ScreenerPage({ report, reload, navigate, openChart, grou
         <div>
           <h2 className="page-title">選股</h2>
           {report.status === 'ok' && (
-            <PageFooterNote><HelpDisclosure label="選股說明">可用手動自選清單、每日策略群組或全市場作為篩選來源。這裡只顯示篩選結果；條件自選會開啟追蹤頁，以目前的資料重新計算。新增或移除手動自選股請到清單管理。點選股票可開啟圖表。</HelpDisclosure></PageFooterNote>
+            <PageFooterNote><HelpDisclosure label="選股說明">可用手動自選清單、每日策略群組或全市場作為篩選來源。這裡只顯示篩選結果；條件自選會開啟追蹤頁，以目前的資料重新計算。新增或移除手動自選股請到清單管理。點選股票可開啟圖表。台股潛伏：LINE 日報看當日成交量，Atlas「潛伏」預設看 20 日平均成交量，因此兩邊名單可能不同。</HelpDisclosure></PageFooterNote>
           )}
         </div>
       </div>

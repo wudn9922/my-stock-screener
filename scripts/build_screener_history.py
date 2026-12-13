@@ -73,6 +73,23 @@ def validate_snapshot(folder, market, day, source, fields):
         retain_keys(current, prior, label, min_share=.85)
 
 
+def group_dates(snapshot):
+    """Report groups may lag the universe date stamped on the same snapshot."""
+    report = snapshot.get("report") if isinstance(snapshot, dict) else None
+    groups = report.get("groups") if isinstance(report, dict) else None
+    dates = {}
+    for group in groups if isinstance(groups, list) else []:
+        if not isinstance(group, dict) or not isinstance(group.get("key"), str):
+            continue
+        items = group.get("items")
+        if isinstance(items, list):
+            dates[group["key"]] = group.get("asOf") or max(
+                (row["asOf"] for row in items if isinstance(row, dict) and isinstance(row.get("asOf"), str)),
+                default=None,
+            )
+    return dates
+
+
 def capture(root=ROOT, now=None):
     root = Path(root)
     folder = root / "docs/report/screener-history"
@@ -109,9 +126,15 @@ def capture(root=ROOT, now=None):
             index = fields.index("symbol") if "symbol" in fields else 0
             symbols = {str(row[0]).replace(".", "-") for row in source["rows"] if isinstance(row, list) and row}
             stock_growth = {**growth, "rows": [r for r in growth["rows"] if isinstance(r, list) and len(r) > index and str(r[index]).replace(".", "-") in symbols]}
+        groups = [g for g in report.get("groups", []) if g.get("market") == market]
+        for group in groups:
+            if group.get("kind") == "scan" and group.get("items") == []:
+                coverage = (report.get("scanCoverage") or {}).get(market) or {}
+                if coverage.get("evaluable"):
+                    group["asOf"] = coverage.get("asOf")
         write(path, {"version": 1, "market": market, "dataDate": day, "capturedAt": now,
                      "universe": {"version": 1, "generatedAt": universe.get("generatedAt"), "fields": universe.get("fields"), "markets": {market: source}},
-                     "report": {"version": 1, "groups": [g for g in report.get("groups", []) if g.get("market") == market]},
+                     "report": {"version": 1, "groups": groups},
                      "growth": stock_growth,
                      "usGrowth": read(root / "docs/atlas/valuation/us-growth.json") if market == "US" else None,
                      "valuation": read(root / f"docs/atlas/valuation/{market.lower()}.json")})
@@ -125,7 +148,10 @@ def capture(root=ROOT, now=None):
             (folder / f"{market}-{old}.json").unlink()
         dates[market] = kept[-KEEP_DATES:]
     if any(dates.values()):
-        write(folder / "index.json", {"version": 1, "generatedAt": now, "markets": dates})
+        report_dates = {market: {day: group_dates(read(folder / f"{market}-{day}.json")) for day in days}
+                        for market, days in dates.items()}
+        write(folder / "index.json", {"version": 1, "generatedAt": now, "markets": dates,
+                                      "groupDates": report_dates})
     return count
 
 

@@ -11,7 +11,9 @@ from contextlib import closing
 from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 import errno
+import gzip
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -23,17 +25,21 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 from zoneinfo import ZoneInfo
 
 from insider_form4 import FormError, aggregate, parse_filing, parse_form_index
 from research_io import ROOT, read, stamp, write
+
+sys.path.insert(0, str(ROOT / "atlas/scripts"))
+from sec_client import MIN_INTERVAL, UserAgentError, resolve_user_agent, sec_request
 
 
 ARCHIVES = "https://www.sec.gov/Archives/"
 DAILY_INDEX = ARCHIVES + "edgar/daily-index/"
 CACHE_PATH = ROOT / ".cache/sec-insiders-v1.sqlite3"
 REPORT_PATH = ROOT / "docs/report/insider-buys-us.json"
-REQUEST_GAP_SECONDS = 0.30  # serial, <= 3.34/sec to leave room for other EDGAR jobs
+REQUEST_GAP_SECONDS = max(0.30, MIN_INTERVAL)  # serial, <= 3.34/sec to leave room for other EDGAR jobs
 REQUEST_MAX_BYTES = 32 * 1024 * 1024
 REQUEST_BUDGET = 6500
 TIME_BUDGET_SECONDS = 36 * 60
@@ -46,6 +52,10 @@ _INDEX_NAME = re.compile(r"form\.(\d{8})\.idx$")
 
 class SourceError(RuntimeError):
     pass
+
+
+class InventoryUnavailable(SourceError):
+    """The directory alone failed; daily files remain eligible for normal paced reads."""
 
 
 class CollectionPending(SourceError):
@@ -61,8 +71,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class RequestFault(Exception):
     """Safe diagnostic label plus a bounded delay only for known transient faults."""
 
-    def __init__(self, reason, wait=None):
-        self.reason, self.wait = reason, wait
+    def __init__(self, reason, wait=None, *, server_wait=False):
+        self.reason, self.wait, self.server_wait = reason, wait, server_wait
 
 
 def endpoint_category(url):
@@ -122,9 +132,10 @@ def transport_fault(error):
 
 class Client:
     def __init__(self, user_agent, opener=None, clock=time.monotonic, sleep=time.sleep, wall_clock=time.time):
-        if not user_agent.strip():
-            raise SourceError("SEC_USER_AGENT must be configured")
-        self.user_agent = user_agent
+        try:
+            self.user_agent = resolve_user_agent({"SEC_USER_AGENT": user_agent})
+        except UserAgentError as exc:
+            raise SourceError(str(exc)) from None
         self.opener = opener or urllib.request.build_opener(NoRedirect()).open
         self.clock, self.sleep, self.wall_clock = clock, sleep, wall_clock
         self.deadline = self.clock() + TIME_BUDGET_SECONDS
@@ -142,7 +153,7 @@ class Client:
             raise CollectionPending(pause)
         self.requests += 1
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
+            request = sec_request(url, self.user_agent, "application/json,text/plain,application/octet-stream")
             with self.opener(request, timeout=min(20.0, self.deadline - self.last)) as response:
                 length = response.headers.get("Content-Length")
                 expected = None
@@ -160,12 +171,20 @@ class Client:
                     raise RequestFault("incomplete-read", RETRY_WAIT_SECONDS)
                 if expected is not None and len(raw) > expected:
                     raise RequestFault("invalid-content-length")
+                if response.headers.get("Content-Encoding", "").lower() == "gzip" or raw.startswith(b"\x1f\x8b"):
+                    try:
+                        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as body:
+                            raw = body.read(REQUEST_MAX_BYTES + 1)
+                    except (OSError, EOFError, zlib.error):
+                        raise RequestFault("incomplete-gzip", RETRY_WAIT_SECONDS) from None
+                    if len(raw) > REQUEST_MAX_BYTES:
+                        raise RequestFault("oversized-response")
                 return raw
         except urllib.error.HTTPError as exc:
             # No retry for redirects, denied access, or rate limits.
             wait = retry_wait(exc.headers, self.wall_clock) if exc.code in RETRYABLE_HTTP else None
             exc.close()
-            raise RequestFault(f"HTTP {exc.code}", wait) from None
+            raise RequestFault(f"HTTP {exc.code}", wait, server_wait=bool(exc.headers and "Retry-After" in exc.headers)) from None
         except (OSError, http.client.HTTPException, ValueError) as exc:
             raise transport_fault(exc) from None
 
@@ -181,7 +200,12 @@ class Client:
                 diagnostic = f"EDGAR {category}: {failure.reason}"
                 if attempt or failure.wait is None:
                     suffix = " after retry" if attempt else ""
-                    raise SourceError(f"{diagnostic}{suffix}; previous report retained") from None
+                    # Never switch endpoints on denial, throttling, permanent
+                    # connection errors or a server-directed wait.
+                    recoverable = not failure.server_wait and (
+                        failure.reason in {"HTTP 404", "invalid-request-or-response"} or failure.wait is not None)
+                    error = InventoryUnavailable if category == "quarter-index" and recoverable else SourceError
+                    raise error(f"{diagnostic}{suffix}; previous report retained") from None
                 wait = failure.wait
                 print(f"{diagnostic}; one bounded retry allowed", file=sys.stderr)
 
@@ -208,7 +232,11 @@ def published_index_days(client, start, end):
     dates = set()
     for quarter in sorted(quarter_names):
         try:
-            directory = json.loads(client.get(DAILY_INDEX + quarter + "index.json"))["directory"]["item"]
+            raw = client.get(DAILY_INDEX + quarter + "index.json")
+            if not raw.lstrip().startswith(b"{") or b'"directory"' not in raw:
+                # A challenge or denial is not permission to request more files.
+                raise SourceError("unrecognized EDGAR daily-index response")
+            directory = json.loads(raw)["directory"]["item"]
             if not isinstance(directory, list):
                 raise TypeError
             count_before = len(dates)
@@ -221,8 +249,15 @@ def published_index_days(client, start, end):
                     dates.add(d)
             if len(dates) == count_before:
                 raise ValueError("unexpected empty EDGAR quarter")
-        except (ValueError, KeyError, TypeError, UnicodeError) as exc:
-            raise SourceError("invalid EDGAR daily-index inventory") from exc
+        except (InventoryUnavailable, ValueError, KeyError, TypeError):
+            from pandas.tseries.holiday import USFederalHolidayCalendar
+
+            # The 94-day window is unchanged. The calendar identifies files
+            # to *require*, never evidence of publication or an empty day.
+            holidays = set(USFederalHolidayCalendar().holidays(start=start, end=end).date)
+            days = (start + timedelta(days=i) for i in range((end - start).days + 1))
+            dates.update(d for d in days if quarter_path(d) == quarter and d.weekday() < 5 and d not in holidays)
+            print(f"::warning::EDGAR {quarter} inventory unavailable; requiring daily form indexes")
     if end not in dates:
         raise SourceError("expected EDGAR business-day index not yet in the official inventory")
     return sorted(d for d in dates if start <= d <= end)
@@ -303,6 +338,8 @@ def main(argv=None):
     complete = False
     try:
         client = Client(os.environ.get("SEC_USER_AGENT", ""))
+        if not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", client.user_agent):
+            raise SourceError("SEC_USER_AGENT must include a contact email")
         result = build(client=client, cache=args.cache, universe=args.universe, report=args.report,
                        as_of=previous_edgar_date(datetime.now(NEW_YORK)))
         print(f"SEC Form 4 through {result['asOf']}: {len(result['stocks'])} equities with purchases, {client.requests} EDGAR requests")

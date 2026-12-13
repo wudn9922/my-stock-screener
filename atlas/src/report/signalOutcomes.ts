@@ -20,6 +20,7 @@ const signal = z.object({
   windows: z.object({ '1': window, '3': window, '6': window }),
 });
 const market = z.object({
+  missingDailyScanDates: z.array(day).optional(),
   observedThrough: day, asOf: day, benchmark: z.enum(['^TWII', '^GSPC']),
   signals: z.object({ 'ambush-v1': signal.optional(), 'ambush-v2': signal.optional(), 'daily-scan-v1': signal.optional() }),
 });

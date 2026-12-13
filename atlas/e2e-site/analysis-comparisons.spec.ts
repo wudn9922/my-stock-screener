@@ -178,6 +178,31 @@ test("custom comparison requests only a verified symbol and preserves market RS"
   expect(requested.filter(symbol => symbol === "QQQ")).toHaveLength(1);
 });
 
+test("stale US scan days are labelled instead of presenting four zero counts", async ({ page }) => {
+  await mockSite(page);
+  const days = ["2026-12-09", "2026-12-10", "2026-12-11"];
+  await page.route("**/report/screener-history/index.json", (route) =>
+    route.fulfill({ json: { version: 1, markets: { TW: [], US: days },
+      groupDates: { US: { "2026-12-09": { us_all: "2026-12-08" } } } } }));
+  await page.route("**/report/screener-history/US-*.json", (route) => {
+    const day = route.request().url().includes("2026-12-11") ? 2 : 1;
+    const asOf = days[day - 1];
+    return route.fulfill({ json: {
+      version: 1, market: "US", dataDate: days[day], capturedAt: days[day] + "T15:00:00Z",
+      universe: { version: 1, fields: ["symbol", "close", "asOf"],
+        markets: { US: { asOf: days[day], rows: [["AVGO", 100, days[day]]] } } },
+      report: { version: 1, groups: [{ key: "us_all", market: "US", kind: "scan",
+        items: [{ symbol: "AVGO", close: 100, asOf }] }] },
+    } });
+  });
+  await page.goto("./?page=screener&group=us_all");
+  const changes = page.locator(".screener-changes");
+  await changes.locator("summary").first().click();
+  await expect(changes).toContainText("比較日的美股名單仍是 2026-12-10 的資料，無法比較");
+  await expect(changes.getByLabel("名單比較日").locator("option")).toHaveText(days.map(d => d + "（無當日美股名單）"));
+  await expect(changes.getByRole("group", { name: "名單變化類別" })).toHaveCount(0);
+});
+
 test("historical screener uses the same condition for entries, retained and exits", async ({
   page,
 }) => {
@@ -201,6 +226,19 @@ test("historical screener uses the same condition for entries, retained and exit
     }),
   );
   await page.goto("./?page=screener&group=universe-tw&f=vr:1.5");
+  const daily = page.getByRole("button", { name: /新進入 1 檔、離開 1 檔/ });
+  await expect(daily).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "查看 2330 名單原因" }).click();
+  const why = page.getByRole("dialog", { name: /2330.*名單原因/ });
+  await expect(why).toContainText("原先未通過：量比");
+  await why.getByRole("button", { name: "關閉" }).click();
+  await daily.click();
+  await expect(daily).toHaveAttribute("aria-expanded", "true");
+  await page.getByText("只差一項 · 比較日 1 檔").click();
+  await expect(page.locator(".screener-near li")).toContainText("1101.TW");
+  await expect(page.locator(".screener-near li")).toContainText("未通過：量比 ≥1.5");
+  await daily.click();
+  await expect(daily).toHaveAttribute("aria-expanded", "false");
   await page
     .locator("summary")
     .filter({ hasText: /^選股結果變化$/ })
@@ -388,6 +426,7 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await page.route("**/report/signal-outcomes.json", route => route.fulfill({ json: {
     version: 1, generatedAt: "2026-11-27T12:00:00Z", minSample: 20,
     markets: { TW: { observedThrough: "2026-11-27", asOf: "2026-11-27", benchmark: "^TWII",
+      missingDailyScanDates: ["2026-11-18"],
       signals: { "ambush-v2": { startDate: "2026-11-27", lastSignalDate: "2026-11-27", capturedSessions: 1,
         pendingVerification: pending(5, ["1101.TW", "2330.TW"]),
         windows: { '1': { ...window, pendingVerification: pending(0, []) },
@@ -401,9 +440,14 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await page.goto("./?page=screener&group=tw_all");
   await page.getByText("訊號事後表現", { exact: true }).click();
   const card = page.locator(".signal-outcomes");
+  const comparison = card.getByRole("table", { name: /訊號與同期大盤/ });
+  await expect(comparison.locator("tbody tr")).toHaveCount(6);
+  await expect(comparison.locator("tbody tr").first().locator("th,td")).toHaveText(["潛伏 v2", "T+1", "25", "2.00%", "0.50%"]);
+  await expect(comparison.locator("tbody tr").last().locator("th,td")).toHaveText(["每日掃描", "T+20", "0", "—", "—"]);
   const legacy = card.getByRole('region', { name: '全市場潛伏 v1（歷史條件）' });
   const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
   const oldScan = card.getByRole('region', { name: '每日公開掃描清單' });
+  await expect(card).toContainText('台股每日掃描缺漏日期：2026-11-18');
   await expect(active.getByRole("note", { name: "近 1 月待查證訊號" })).toHaveText("近 1 月沒有待查證訊號。");
   await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號（舊版資料）" })).toContainText("舊版資料未分列近 1 月；近 6 月有 6 筆");
   await expect(legacy.getByRole("note")).toHaveCount(0);
@@ -415,10 +459,11 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await expect(active.getByLabel("T+20", { exact: true })).toContainText("尚未成熟 30");
   await card.getByRole("button", { name: "近 3 月" }).click();
   await expect(card.getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
-  await expect(active.getByRole("note", { name: "近 3 月待查證訊號" })).toContainText("2 筆訊號因除息／資料待查證，暫不計入（2330.TW）");
+  await expect(comparison).toHaveAccessibleName(/近 3 月/);
+  await expect(active.getByRole("note", { name: "近 3 月待查證訊號" })).toContainText("2 筆訊號待查證，暫不計入：封存調整待確認 1 檔（2330.TW）");
   await expect(oldScan.getByRole("note")).toContainText("舊版資料未分列近 3 月");
   await card.getByRole("button", { name: "近 6 月" }).click();
-  await expect(active.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("5 筆訊號因除息／資料待查證，暫不計入（1101.TW、2330.TW）");
+  await expect(active.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("5 筆訊號待查證，暫不計入：封存調整待確認 2 檔（1101.TW、2330.TW）");
   await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("近 6 月有 6 筆");
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   if (testInfo.project.name === "iphone-webkit") {
@@ -426,6 +471,29 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
     await card.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath("signal-outcomes-390.png") });
   }
+});
+
+test('pending verification separates signal counts from truncated symbols and identifies the missing market dates', async ({ page }) => {
+  const report = buildReport(20);
+  const group = (report.groups as { key: string; market: string }[]).find(g => g.market === 'US')!;
+  await mockSite(page, { report });
+  const horizon = { mature: 0, pending: 0, mean: null, median: null, winRate: null, benchmarkMean: null, insufficient: true };
+  const symbols = Array.from({ length: 30 }, (_, i) => `S${i}`);
+  const window = { samples: 0, horizons: { '1': horizon, '5': horizon, '20': horizon }, mfe: null, mae: null,
+    pendingVerification: { count: 194, symbols, reasons: { archiveAdjustmentBlocked: 87 } } };
+  await page.route('**/report/signal-outcomes.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-12-12T12:00:00Z', minSample: 20,
+    markets: { US: { observedThrough: '2026-12-11', asOf: '2026-12-11', benchmark: '^GSPC',
+      missingDailyScanDates: ['2026-12-11'],
+      signals: { 'ambush-v1': { startDate: '2026-11-27', lastSignalDate: '2026-12-11', capturedSessions: 10,
+        windows: { '1': window, '3': window, '6': window } } } } }
+  } }));
+  await page.goto(`./?page=screener&group=${group.key}`);
+  await page.getByText('訊號事後表現', { exact: true }).click();
+  const card = page.locator('.signal-outcomes');
+  await expect(card).toContainText('美股每日掃描缺漏日期：2026-12-11');
+  await expect(card.getByRole('note')).toContainText('194 筆訊號待查證，暫不計入：封存調整待確認 87 檔');
+  await expect(card.getByRole('note')).toContainText('S29 等 87 檔');
 });
 
 test("US ambush v2 preset filters by dollar turnover and shares the same result on reload", async ({ page }) => {

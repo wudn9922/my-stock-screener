@@ -8,6 +8,22 @@ from build_screener_history import KEEP_DATES, capture
 
 
 class ScreenerHistoryTests(unittest.TestCase):
+    def test_date_options_reflect_actual_scan_dates_including_empty_completed_scans(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "docs/report"
+            report.mkdir(parents=True)
+            source = {"fields": ["symbol"], "markets": {"US": {"asOf": "2026-12-11", "rows": [["T"]]},
+                                                        "TW": {"asOf": "2026-12-11", "rows": [["2330.TW"]]}}}
+            (report / "universe.json").write_text(json.dumps(source))
+            groups = [{"key": "us_all", "market": "US", "kind": "scan", "items": [{"asOf": "2026-12-10"}]},
+                      {"key": "tw_all", "market": "TW", "kind": "scan", "items": []}]
+            coverage = {"TW": {"asOf": "2026-12-11", "evaluable": 1500}}
+            (report / "latest.json").write_text(json.dumps({"groups": groups, "scanCoverage": coverage}))
+            self.assertEqual(capture(folder), 2)
+            index = json.loads((report / "screener-history/index.json").read_text())
+            self.assertEqual(index["groupDates"]["US"]["2026-12-11"]["us_all"], "2026-12-10")
+            self.assertEqual(index["groupDates"]["TW"]["2026-12-11"]["tw_all"], "2026-12-11")
+
     def test_first_snapshot_wins_market_dates_growth_and_source_bytes(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

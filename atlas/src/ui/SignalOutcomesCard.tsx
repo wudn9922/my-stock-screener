@@ -10,6 +10,23 @@ const HORIZONS = ['1', '5', '20'] as const;
 const MONTHS = ['1', '3', '6'] as const;
 const pct = (value: number | null) => value === null ? '—' : `${value.toFixed(2)}%`;
 
+const PENDING_REASONS: Readonly<Record<string, string>> = {
+  archiveAdjustmentBlocked: '封存調整待確認',
+  'nonpositive-or-nonfinite-price': '價格異常',
+  'alpaca:no-bar': '來源未提供 K 棒',
+};
+
+function pendingDetails({ reasons, symbols }: { reasons: Record<string, number>; symbols: string[] }) {
+  const entries = Object.entries(reasons).filter(([, n]) => n > 0);
+  // Each reason counts distinct stocks; the same stock can have multiple reasons.
+  const counts = entries.map(([code, n]) => `${PENDING_REASONS[code] ?? code} ${n} 檔`);
+  const total = entries.length === 1 ? entries[0]![1] : null;
+  const suffix = total !== null && total > symbols.length ? ` 等 ${total} 檔`
+    : total === null && symbols.length === 30 ? '，僅列前 30 檔' : '';
+  return (counts.length ? `：${counts.join('、')}` : '') +
+    (symbols.length ? `（${symbols.join('、')}${suffix}）` : '');
+}
+
 export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<SignalOutcomes | null>(null);
@@ -32,9 +49,31 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
       <p className="bo-note">公開全市場訊號，與目前個人篩選條件無關。每檔每交易日各算一筆；以訊號日收盤至後續收盤的分割調整價格計算，不含股息及交易成本。</p>
       {error ? <p role="status">{error}</p> : !data ? <p role="status">載入中…</p> : !entry ? <p role="status">此市場尚未開始累積。</p> : <>
         <p className="bo-note">行情觀察至 {entry.observedThrough} · 訊號窗口基準 {entry.asOf} · 大盤：{market === 'TW' ? '加權指數' : 'S&P 500'}</p>
+        {!!entry.missingDailyScanDates?.length && <p className="bo-note">
+          {market === 'TW' ? '台股' : '美股'}每日掃描缺漏日期：{entry.missingDailyScanDates.join('、')}
+        </p>}
         <div className="signal-window" role="group" aria-label="訊號期間">
           {MONTHS.map(m => <button key={m} type="button" aria-pressed={months === m} onClick={() => setMonths(m)}>近 {m} 月</button>)}
         </div>
+        <table className="signal-comparison">
+          <caption>近 {months} 月 · 訊號與同期大盤平均報酬</caption>
+          <thead><tr>
+            <th scope="col">群組</th><th scope="col">天期</th><th scope="col">成熟筆數</th>
+            <th scope="col">訊號</th><th scope="col">同期大盤</th>
+          </tr></thead>
+          <tbody>
+            {HORIZONS.flatMap(n => (['ambush-v2', 'daily-scan-v1'] as const).map(kind => {
+              // Each group has its own benchmark, paired by signal date and horizon.
+              const h = entry.signals[kind]?.windows[months].horizons[n];
+              return <tr key={kind + n}>
+                <th scope="row">{kind === 'ambush-v2' ? '潛伏 v2' : '每日掃描'}</th>
+                <td>T+{n}</td><td>{h?.mature.toLocaleString() ?? '—'}</td>
+                <td>{h?.mature ? pct(h.mean) : '—'}</td>
+                <td>{h?.mature ? pct(h.benchmarkMean) : '—'}</td>
+              </tr>;
+            }))}
+          </tbody>
+        </table>
         {TYPES.map(kind => {
           const signal = entry.signals[kind];
           if (!signal) return <p key={kind} className="bo-note">{NAMES[kind]}：尚無可確認的訊號日期。</p>;
@@ -47,8 +86,7 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
             <p className="bo-ratio"><strong>{result.samples.toLocaleString()}</strong> 筆訊號</p>
             {pending && <p className="bo-note" role="note" aria-label={legacyScope ? '近 6 月待查證訊號（舊版資料）' : `近 ${months} 月待查證訊號`}>
               {legacyScope ? `舊版資料未分列近 ${months} 月；近 6 月` : `近 ${months} 月`}
-              {pending.count ? `有 ${pending.count.toLocaleString()} 筆訊號因除息／資料待查證，暫不計入` : '沒有待查證訊號'}
-              {pending.symbols.length > 0 && `（${pending.symbols.join('、')}）`}。
+              {pending.count ? `有 ${pending.count.toLocaleString()} 筆訊號待查證，暫不計入${pendingDetails(pending)}` : '沒有待查證訊號'}。
             </p>}
             {!!result.unavailable && <p className="bo-note">另有 {result.unavailable.toLocaleString()} 筆因停牌、零成交或缺少 K 線而未計入。</p>}
             {HORIZONS.map(n => {

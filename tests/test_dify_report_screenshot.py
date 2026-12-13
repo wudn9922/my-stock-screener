@@ -401,6 +401,19 @@ class CaptureFlowTest(unittest.TestCase):
         self.assertIn(rows[3][0], page.goto_urls[2])
         self.assertEqual(datetime.fromisoformat(captured[1]["snapshot"]).strftime("%Y%m%d%H%M%S"), rows[3][0])
 
+        with tempfile.TemporaryDirectory() as tmp:
+            for item in captured:
+                image = Path(tmp) / (item["name"] + ".jpg")
+                image.write_bytes(item["snapshot"].encode())
+                item["path"] = str(image)
+            state = {"version": 1, "sources": {"Barron's": {"failStreak": 3}}}
+            news_screenshots.prepare_news_items(captured, failures, datetime.now(timezone.utc), state, news_dir=tmp)
+            path = Path(tmp) / "state.json"
+            news_screenshots.save_news_state(state, path)
+            saved = news_screenshots.load_news_state(path)["sources"]["Barron's"]
+            self.assertEqual(saved["failStreak"], 0)
+            self.assertEqual(saved["snapshot"], captured[1]["snapshot"])
+
     def test_timeout_bounded_and_denials_or_expired_replay_do_not_retry(self):
         page = FakePage([FakeFrame("Top stories")])
         with mock.patch.object(page, "goto", side_effect=RuntimeError("Page.goto: Timeout 90000ms")) as visit, \

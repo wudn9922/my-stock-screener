@@ -1059,7 +1059,7 @@ export function FilterSheet(props: FilterSheetProps) {
             hint="良好／部分缺漏／有限取自 growth.json。非財報檔來源或沒有品質標籤的股票預設保留；低信心開關只排除近四個季度有 gQ 排除紀錄的股票。">
             {availability.fq && !growthPending ? <p className="fs-unavailable">{availability.fq}</p> :
               <div className="fs-chips" role="group" aria-label="財報品質門檻">
-                {([{ value: null, label: '不限' }, { value: 'partial', label: '排除有限' }, { value: 'good', label: '只留良好' }] as const).map(option =>
+                {([{ value: null, label: '不限' }, { value: 'partial', label: '排除有限' }, { value: 'good', label: '良好或未知' }] as const).map(option =>
                   <button type="button" key={option.value ?? 'all'} className={`fs-chip ${(draft.fq ?? null) === option.value ? 'active' : ''}`}
                     aria-pressed={(draft.fq ?? null) === option.value} onClick={() => update({ fq: option.value })}>{option.label}</button>)}
               </div>}

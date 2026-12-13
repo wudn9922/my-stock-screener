@@ -44,7 +44,7 @@ function Block({ block }: { block: LineBlock }) {
 }
 
 /** The report's LINE message, formatted as rows while keeping the original wording. */
-export function LineTextCard({ title, text }: { title: string; text: string }) {
+export function LineTextCard({ title, text, reportDate }: { title: string; text: string; reportDate?: string }) {
   const blocks = useMemo(() => parseLineText(text), [text]);
   const structured = hasStructuredRows(blocks);
   const [raw, setRaw] = useState(false);
@@ -77,6 +77,9 @@ export function LineTextCard({ title, text }: { title: string; text: string }) {
           </button>
         </div>
       </header>
+      {text.trim() && reportDate && reportDate !== '—' && <p className="muted-text">
+        此摘要為 {reportDate} 報告，指數卡片會隨報價更新。
+      </p>}
       {!text.trim() ? (
         <p className="muted-text">此市場今日沒有 LINE 摘要。</p>
       ) : structured && !raw ? (

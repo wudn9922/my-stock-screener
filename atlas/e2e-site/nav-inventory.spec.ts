@@ -284,12 +284,8 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   await page.goto('./');
   await primary(page).getByRole('button', { name: '自選', exact: true }).click();
   await expect(page.locator('.page-title')).toHaveText('自選');
-  // Phones and tablets keep the permission display and its re-check button under 我的 › 資料狀態, not under 自選.
-  if (isCompactConsole(page)) await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toHaveCount(0);
-  else {
-    await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '重新檢查舊版資料', exact: true })).toBeVisible();
-  }
+  await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '重新檢查舊版資料', exact: true })).toHaveCount(0);
   await openListActions(page);
   await expect(page.getByRole('button', { name: '以篩選條件建立清單', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '匯入備份', exact: true })).toBeVisible();
@@ -340,7 +336,10 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
     await expect(page.getByRole('button', { name: '重新檢查舊版資料', exact: true })).toBeVisible();
     await expect(page.getByText('盤中每分鐘更新', { exact: false })).toBeVisible();
     await page.getByRole('button', { name: '返回我的', exact: true }).click();
-  } else await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toBeVisible();
+  } else {
+    await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '重新檢查舊版資料', exact: true })).toBeVisible();
+  }
   await openConsoleSection(page, 'parameters');
   const parameters = page.getByRole('region', { name: '原有均線參數控制台' });
   await expect(parameters).toBeVisible();

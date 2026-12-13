@@ -280,6 +280,17 @@
   display: inline-flex;
   gap: 3px;
 }
+/* Keep the volume and its average together within the existing desktop
+   legend height instead of cutting the MA20 number at the scroll edge. */
+@media (min-width: 1100px) {
+  .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    row-gap: 0;
+    line-height: 16px;
+  }
+  .indicator-chips .indicator-average { grid-column: 1 / -1; }
+}
 .hidden-indicator {
   opacity: 0.55;
 }

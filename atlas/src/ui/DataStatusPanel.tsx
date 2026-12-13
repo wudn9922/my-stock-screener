@@ -112,8 +112,9 @@ export function DataStatusPanel() {
       />
     );
   const { data } = state;
-  const counts = statusSummary(data.sources);
-  const allOk = counts.ok === data.sources.length;
+  const counts = statusSummary(data.sources, data.workflows);
+  const total = counts.ok + counts.late + counts.stale + counts.missing;
+  const allOk = counts.ok === total;
   const digestWarning = data.artifactOutcomes && !["updated", "unchanged"].includes(data.artifactOutcomes.stockDigest?.status ?? "");
   const archiveWarning = Object.values(data.archiveHealth?.metrics ?? {}).some(metric => metric.state === "warning");
   return (
@@ -126,7 +127,7 @@ export function DataStatusPanel() {
             : `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </h2>
         <p>
-          正常 {counts.ok}／共 {data.sources.length} 項 · 檢查時間{" "}
+          正常 {counts.ok}／共 {total} 項 · 檢查時間{" "}
           {taipei(data.generatedAt)}（台灣時間）
         </p>
         <button
@@ -197,11 +198,11 @@ export function DataStatusPanel() {
                   {run.name} ↗
                 </a>
                 <span
-                  className={`data-status-badge is-${run.status === "not_due" ? "not_expected" : run.conclusion === "success" ? "ok" : run.conclusion === "failure" || run.conclusion === "timed_out" ? "stale" : run.status === "in_progress" || run.status === "queued" ? "late" : "missing"}`}
+                  className={`data-status-badge is-${run.status === "not_due" ? "not_expected" : run.conclusion === "success" ? "ok" : run.conclusion === "failure" || run.conclusion === "timed_out" ? "stale" : run.status === "in_progress" || run.status === "queued" || run.status === "late" ? "late" : "missing"}`}
                 >
                   {workflowLabel(run)}
                 </span>
-                {run.status !== "not_due" && (
+                {run.status !== "not_due" && run.status !== "late" && (
                   <small>
                     開始 {taipei(run.startedAt)} · 更新 {taipei(run.updatedAt)}
                   </small>

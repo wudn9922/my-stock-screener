@@ -170,6 +170,32 @@ test('keyboard reader inspects real candles and leaves unrelated controls alone'
   await expect(slider).toHaveValue(last);
 });
 
+test('NVDA 5m shows the final regular candle and the whole share MA20 in the legend', async ({ page }) => {
+  const end = Date.parse('2026-12-11T21:00:00Z') / 1000;
+  await page.clock.setFixedTime(new Date((end + 3600) * 1000));
+  await mockSite(page);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('symbol') !== 'NVDA' || params.get('interval') !== '5m') return route.fallback();
+    const raw = yahooChart('NVDA', '5m'), r = raw.chart.result[0]!;
+    Object.assign(r.meta, { regularMarketTime: end, regularMarketPrice: 127.53 });
+    r.timestamp = Array.from({ length: 21 }, (_, i) => end - 300 * (20 - i));
+    const flat = r.timestamp.map(() => 127.53);
+    r.indicators.quote[0] = { open: flat, high: flat, low: flat, close: flat,
+      volume: r.timestamp.map((_, i) => i === 20 ? 0 : i < 12 ? 2422597 : 2422596) };
+    return route.fulfill({ json: raw });
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=5m');
+  const average = page.locator('[data-volume-average]');
+  await expect(average).toHaveText('2,422,597 股');
+  await expect(page.locator('[data-volume-value]')).toHaveText('2,422,596 股');
+  if (page.viewportSize()!.width === 1440) {
+    const clipped = await average.evaluate(el => el.getBoundingClientRect().right -
+      el.closest('.indicator-chips')!.getBoundingClientRect().right);
+    expect(clipped).toBeLessThanOrEqual(0);
+  }
+});
+
 for (const tailVolume of [0, 45]) test(`US five-minute tail shows precise provenance and preserves the quote (${tailVolume} shares)`, async ({ page }) => {
   const at = (date: string) => Date.parse(date) / 1000;
   await page.clock.setFixedTime(new Date('2026-12-07T15:02:00Z'));
