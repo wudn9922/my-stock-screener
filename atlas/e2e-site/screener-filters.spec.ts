@@ -399,6 +399,7 @@ test('unavailable full-market data with a moving-average filter never loops para
 test('a stale RS rank or stale liquidity does not make the current TW data usable', async ({ page }) => {
   const universe = screenerFixtures.universe();
   universe.fields.push('asOf');
+  universe.markets.TW.rows = universe.markets.TW.rows.slice(0, 5);
   universe.markets.TW.rows.forEach((row, index) => {
     row.push(index ? '2026-10-08' : '2026-10-07');
     if (index) {
@@ -406,11 +407,18 @@ test('a stale RS rank or stale liquidity does not make the current TW data usabl
       row[universe.fields.indexOf('volumeAvg20')] = null;
     }
   });
-  await mockSite(page, { universe });
-  await page.goto('./?page=screener&group=universe-tw&f=rs:80');
+  await mockSite(page, { universe, report: buildReport(20) });
+  const load = async (filters: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse('**/my-stock-screener/report/universe.json'),
+      page.goto('./?page=screener&group=universe-tw&f=' + filters),
+    ]);
+    expect(response.ok()).toBe(true);
+  };
+  await load('rs:80');
   await expect(page.locator('.screener-row').first()).toBeVisible();
   await expect(page.locator('.active-filters .chip-off')).toHaveText('RS 今日無資料，未套用');
-  await page.goto('./?page=screener&group=universe-tw&f=tr:slope,near20;vol:1000000');
+  await load('tr:slope,near20;vol:1000000');
   await expect(page.getByText(/流動性條件無法套用/)).toBeVisible();
   await expect(page.locator('.screener-row')).toHaveCount(0);
 });
