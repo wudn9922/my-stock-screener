@@ -870,7 +870,7 @@ def upstream_request_error(error):
     return bool(re.fullmatch(r"http-(?:5[0-9]{2}|429|408)|timeout|connection", str(error)))
 
 
-def load_providers(path=CONFIG):
+def load_providers(path=CONFIG, *, env=None):
     rows = json.loads(path.read_text(encoding="utf-8"))
     required = {"id", "type", "base_url", "model", "secret", "daily_limit", "min_interval_seconds", "counts_failed_requests"}
     optional = {"max_output_tokens", "thinking_level", "reasoning_effort", "timeout_seconds"}
@@ -902,7 +902,44 @@ def load_providers(path=CONFIG):
                 raise Invalid("Cloudflare free-tier neuron limit exceeded")
         ids.add(key)
         models.add((url, model))
+    # The budget-only step sees key presence, never the credential. Providers
+    # independently requires the real credential before admitting any calls.
+    if (env and env.get("CONSERVATIVE_PE_OPENROUTER_ENABLED") == "1"
+            and (env.get("OPENROUTER_KEY_PRESENT") == "1" or env.get("OPENROUTER_API_KEY", "").strip())):
+        fallback = openrouter_provider()
+        if fallback["id"] in ids:
+            raise Invalid("Duplicate free provider configuration")
+        rows.append(fallback)
     return rows
+
+
+def openrouter_provider():
+    # No explicit effort until the benchmark verifies one for this endpoint.
+    # The 8192-token cap includes both reasoning and visible output.
+    return dict(id="openrouter-free", type="openai-compatible", secret="OPENROUTER_API_KEY",
+                base_url="https://openrouter.ai/api/v1", model="meta/muse-ember-1.1:free",
+                max_output_tokens=8192, timeout_seconds=180, daily_limit=50,
+                min_interval_seconds=4, counts_failed_requests=True)
+
+
+def check_openrouter(row):
+    # Explicit benchmark configs bypass load_providers(). Pin routing and
+    # accounting without permitting arbitrary :suffixes in the daily config.
+    expected = openrouter_provider()
+    if not any(row.get(field) == expected[field] for field in ("secret", "base_url", "model", "id")):
+        return
+    for field, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 180),
+                             ("daily_limit", 1, 50), ("min_interval_seconds", 4, 120)):
+        value = row.get(field)
+        if type(value) is not int or not low <= value <= high:
+            raise Invalid("Invalid free provider limit")
+        expected[field] = value
+    if "reasoning_effort" in row:
+        if row["reasoning_effort"] not in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+            raise Invalid("Invalid free provider reasoning effort")
+        expected["reasoning_effort"] = row["reasoning_effort"]
+    if row != expected or row["counts_failed_requests"] is not True:
+        raise Invalid("Only the pinned free route is supported")
 
 
 def quota_day(row, current):
@@ -1063,8 +1100,10 @@ class Providers:
         self.groq_windows = {}
         self.tpm_wait_count = 0
         self.tpm_wait_seconds = 0.
-        for row in load_providers() if config is None else config:
-            if not env.get(row["secret"]):
+        for row in load_providers(env=env) if config is None else config:
+            check_openrouter(row)
+            value = env.get(row["secret"])
+            if not value or (row["secret"] == "OPENROUTER_API_KEY" and not value.strip()):
                 continue
             if "{account_id}" in row["base_url"] and not re.fullmatch(r"[0-9a-fA-F]{32}", env.get("CLOUDFLARE_ACCOUNT_ID", "")):
                 continue
@@ -1081,7 +1120,7 @@ class Providers:
                       and provider_available(self.state, row, current, prompt)]
         if self.slow_flash:
             # Stable across the rest of this run, even with a different config order.
-            candidates.sort(key=lambda key: key == "gemini-flash")
+            candidates.sort(key=lambda key: (key == "openrouter-free", key == "gemini-flash"))
         return candidates
 
     def available(self, prompt=None, *, wait=False):
@@ -1169,6 +1208,7 @@ class Providers:
         if provider not in self.available(prompt):
             raise Exhausted("Provider unavailable")
         row = self.rows[provider]
+        check_openrouter(row)
         configured_timeout = row.get("timeout_seconds", 90)
         minimum_budget = MIN_REQUEST_SECONDS + REQUEST_CLEANUP_SECONDS
         model = row["model"]
@@ -1187,9 +1227,16 @@ class Providers:
             headers = {"Authorization": "Bearer " + self.env[row["secret"]]}
             body = {"model": model, "messages": [{"role": "user", "content": prompt}],
                     "response_format": {"type": "json_object"}}
-            body["max_tokens" if row["secret"] == "CLOUDFLARE_API_TOKEN" else "max_completion_tokens"] = row.get("max_output_tokens", 1400)
-            if row.get("reasoning_effort"):
-                body["reasoning_effort"] = row["reasoning_effort"]
+            if row["secret"] == "OPENROUTER_API_KEY":
+                body["max_tokens"] = row["max_output_tokens"]
+                body["provider"] = {"allow_fallbacks": False, "require_parameters": True,
+                                    "max_price": {"prompt": 0, "completion": 0, "request": 0}}
+                if row.get("reasoning_effort"):
+                    body["reasoning"] = {"effort": row["reasoning_effort"], "exclude": True}
+            else:
+                body["max_tokens" if row["secret"] == "CLOUDFLARE_API_TOKEN" else "max_completion_tokens"] = row.get("max_output_tokens", 1400)
+                if row.get("reasoning_effort"):
+                    body["reasoning_effort"] = row["reasoning_effort"]
             if row["secret"] == "GROQ_API_KEY":
                 body["reasoning_format"] = "hidden"
         self.latency[provider] = 0.
@@ -1312,13 +1359,19 @@ class Providers:
             refund_provider(self.state, row, reserved_at, self.publish)
             # Cloudflare has already spent its upstream timeout on this stock.
             # Refund our reservation but keep the gross physical-attempt cap.
-            if single_attempt or transient_failures == 3 or reason == "http-408":
+            if single_attempt or row["secret"] == "OPENROUTER_API_KEY" or transient_failures == 3 or reason == "http-408":
                 self.cool_down(provider, symbol)
                 raise last_error
             wait = retry_seconds(retry_after, self.current())
             delay = wait if wait is not None and wait <= 60 else 20 * transient_failures
         try:
             payload = response.json()
+            if row["secret"] == "OPENROUTER_API_KEY":
+                usage = payload.get("usage") if isinstance(payload, dict) else None
+                cost = usage.get("cost") if isinstance(usage, dict) else None
+                if type(cost) not in (int, float) or cost != 0 or payload.get("model") != model:
+                    self.disabled.add(provider)
+                    raise self.failure(provider, "unverified-free-response", ProviderInvalid)
             if row["type"] == "gemini":
                 candidate = payload["candidates"][0]
                 if candidate.get("finishReason") != "STOP":
@@ -1568,7 +1621,7 @@ def followup_has_budget(path, current, env):
     """Check the restored daily ledger before setting up the scheduled second analysis."""
     state = budget_state(path, current)
     return (state["used"] < analysis_limit(env)
-            and any(provider_available(state, row, current) for row in load_providers()))
+            and any(provider_available(state, row, current) for row in load_providers(env=env)))
 
 
 def plan_reports(selected, state, limit, output, current, *, sec=None):

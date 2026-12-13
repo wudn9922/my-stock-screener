@@ -1,0 +1,350 @@
+"""Manual public-evidence comparison; python -m scripts.benchmark_conservative_pe plans offline.
+
+One attempt per (route, effort, case). Use --cases 1 for discovery, then
+--case-start 2 --cases 3 for viable settings in a fresh free quota window.
+No model text, reasoning, stock reports or persistent budget writes.
+"""
+import argparse
+import contextlib
+import json
+import os
+import re
+from pathlib import Path
+
+import requests
+
+from scripts import build_conservative_pe as pe
+
+# Route-specific documented OPTIONS, not measurements. The same model has
+# different controls on different hosts. A changed model requires rechecking.
+# https://console.groq.com/docs/reasoning
+# https://developers.cloudflare.com/workers-ai/models/qwen3.8-27b/
+# https://ai.google.dev/gemini-api/docs/thinking
+LEVELS = {
+    ("groq-qwen", "qwen/qwen3.8-27b"): ("none", "default", "low", "medium", "high"),
+    ("cloudflare-qwen", "@cf/qwen/qwen3.8-27b"): ("low", "medium", "xhigh"),
+    ("gemini-hydrogen", "gemini-4-hydrogen"): ("low", "medium", "high", "xhigh"),
+    ("gemini-flash", "gemini-3.8-flash"): ("low", "medium", "high"),
+}
+ROUTER = "openrouter-free"
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# Public SEC evidence only. Short descriptions below are paraphrases, not
+# invented headlines. The controls intentionally include unsupported losses.
+EDGAR = "https://www.sec.gov/Archives/edgar/data/"
+CASES = ("NHC", "CBAN", "AME", "ORCL")
+
+
+def sample(symbol):
+    if symbol == "NHC":
+        name, eps, end = "National HealthCare Corporation", 8.89, "2026-06-30"
+        item = ("1047335/000143774926035417/ex_1038225.htm", "2026-11-06",
+                "Q3 diluted EPS 0.85 vs 2.50; securities losses. Inpatient operating income rose from $30.210m to $41.808m.")
+        filing = ("1047335/000143774926005910/nhc20251231_10k.htm", "2026-02-26",
+                  "Inpatient services: USD 127751000 operating income; consolidated USD 128352000", 127751 / 128352)
+        task = "Assess only whether this update supports quantifying inpatient operating losses against the June baseline."
+    elif symbol == "CBAN":
+        name, eps, end = "Colony Bankcorp", 1.65, "2026-06-30"
+        item = None
+        filing = ("711669/000071166926000007/cban-20251231.htm", "2026-03-13",
+                  "Bank segment net income attributable to parent: USD 26304000; consolidated USD 28253000", 26304 / 28253)
+        task = ("For this hypothetical stress only, assume a 10% reduction in bank segment net income, "
+                "constant segment mix and no offsets. Quantify the resulting total earnings impact.")
+    elif symbol == "AME":
+        name, eps, end = "AMETEK", 7.09, "2026-09-30"
+        item = ("1037868/000129993314000964/exhibit1.htm", "2014-06-20",
+                "Historical announcement: AMETEK completed the Zygo acquisition for $19.25 a share in June 2014.")
+        filing = ("1037868/000103786826000016/ame-20251231.htm", "2026-02-17",
+                  "Electronic Instruments Group: USD 1447057000 operating income; consolidated USD 1910317000",
+                  1447057 / 1910317)
+        task = "As of December 2026 assess only whether this item evidences a new acquisition loss in 2026."
+    else:
+        name, eps, end = "Oracle Corporation", 6.38, "2026-08-31"
+        item = ("1341439/000119312526277521/orcl-20260531.htm", "2026-06-22",
+                "FY26: segment contribution margin excludes corporate overhead. No segment tax or net profit bridge supplied.")
+        filing = (item[0], item[1], "Cloud and software contribution margin USD 34468000000; "
+                  "consolidated operating income USD 20606000000", 1.0)
+        task = "Assess only whether a 10% contribution decline can be converted directly to a post-tax loss ratio."
+    annual = "2026-05-31" if symbol == "ORCL" else "2025-12-31"
+    public = dict(symbol=symbol, market="US", companyName=name,
+                  baseline=dict(eps=eps, basis="ttm", end=end, annualEnd=annual, currency="USD",
+                                shareBasis="us-reported", adrRatio=None))
+    news = [dict(url=EDGAR + item[0], date=item[1], title=item[2])] if item else []
+    segments = dict(url=EDGAR + filing[0], date=filing[1], periodEnd=annual, facts={filing[2]: filing[3]})
+    if symbol == "CBAN":
+        segments.update(metric="net-income", riskFactors=[
+            "Fluctuations in interest rates may impact net interest income and otherwise negatively impact our financial condition and results of operations."])
+    if symbol == "ORCL":
+        segments.update(metric="contribution-margin")
+    prompt, sources, included = pe.build_prompt(public, news, segments)
+    return task + "\n" + prompt, sources, included
+
+
+def checks(raw, sources, segments, symbol):
+    # Validate before scoring. The production validator can discard an unsupported
+    # ratio or downgrade confidence, so check the original fields, not its rewrite.
+    pe.validate_answer(raw, sources, segments)
+    answer = json.loads(raw)
+    ratio = answer["affectedEarningsRatio"]
+    if answer["confidence"] != "low":
+        return "overconfident"
+    if symbol == "CBAN":
+        if ratio is None or abs(ratio - .1 * 26304 / 28253) > .0001:
+            return "net-basis-miss"
+    elif ratio is not None:
+        return "unsupported-ratio"
+    # This is a mechanical check only, not a claim of semantic correctness.
+    cue = {"NHC": "證券|投資|住院", "CBAN": "淨利|淨收|稅後|淨收益|純益", "AME": "2014|歷史|舊聞",
+           "ORCL": "稅|貢獻|口徑"}[symbol]
+    return "control-pass" if re.search(cue, answer["concern"] + answer["evidence"]) else "needs-review"
+
+
+def router_levels(session, model):
+    # https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
+    # No inference from the paid variant or from a generic 'reasoning' flag.
+    try:
+        result = session.get("https://openrouter.ai/api/v1/models", timeout=12, allow_redirects=False)
+        if result.status_code != 200:
+            return None
+        entry = next(item for item in result.json()["data"] if item["id"] == model)
+        for field in ("prompt", "completion", "request"):
+            price = entry["pricing"].get(field, "0" if field == "request" else None)
+            if isinstance(price, bool) or float(price) != 0:
+                return None
+        reasoning = entry.get("reasoning") or {}
+        efforts = reasoning.get("supported_efforts", [])
+        if not isinstance(efforts, list):
+            return None
+        return ("default", *(v for v in EFFORTS if v in efforts and not (v == "none" and reasoning.get("mandatory"))))
+    except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError, StopIteration):
+        return None
+
+
+def count(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def receipt(payload, row):
+    """Only allow numeric usage, known enums and exact model match status through."""
+    gemini = row["type"] == "gemini"
+    model = payload.get("modelVersion" if gemini else "model")
+    result = {"modelMatch": None if not isinstance(model, str) else model == row["model"]}
+    if gemini:
+        usage = payload.get("usageMetadata", {})
+        visible = count(usage.get("candidatesTokenCount"))
+        reasoning = count(usage.get("thoughtsTokenCount"))
+        output = visible + reasoning if visible is not None and reasoning is not None else None
+        finish = payload["candidates"][0].get("finishReason")
+        observed = payload.get("thinkingLevel")
+    else:
+        usage = payload.get("usage", {})
+        output = count(usage.get("completion_tokens"))
+        details = usage.get("completion_tokens_details") or {}
+        reasoning = count(details.get("reasoning_tokens"))
+        visible = output - reasoning if reasoning is not None and output is not None and output >= reasoning else None
+        finish = payload["choices"][0].get("finish_reason")
+        observed = payload.get("reasoning_effort")
+    level = observed.lower() if isinstance(observed, str) else None
+    result.update(reportedEffort=level if level in EFFORTS else None, reasoningTokens=reasoning,
+                  visibleTokens=visible, outputTokens=output, finish=pe.incomplete_reason(finish).split(":")[1])
+    return result
+
+
+def router_auth(session, key):
+    # Distinguish the optional request counter from limit_remaining (credits).
+    # Never serialize the body (it can contain the key label and usage history).
+    if not key.strip():
+        return "not-configured", None, None
+    try:
+        res = session.get("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + key},
+                          timeout=12, allow_redirects=False)
+        if res.status_code == 200:
+            data = res.json()["data"]
+            free = data.get("is_free_tier")
+            counter = data.get("free_model_daily_requests")
+            remaining = count(counter.get("remaining")) if isinstance(counter, dict) else None
+            return "authenticated", free if type(free) is bool else None, remaining
+        if res.status_code in (401, 403, 429):
+            return f"http-{res.status_code}", None, None
+    except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError):
+        pass
+    return "unavailable", None, None
+
+
+class Meter:
+    """Observe a single native request without copying credentials or answer text into results."""
+    def __init__(self, session):
+        self.session = session
+        self.calls = 0
+
+    def post(self, url, **kwargs):
+        self.calls += 1
+        self.result["timeout"] = round(kwargs["timeout"], 2)
+        response = self.session.post(url, **kwargs)
+        self.result["http"] = response.status_code
+        try:
+            payload = response.json()
+            if response.status_code == 200:
+                self.result.update(receipt(payload, self.row))
+            elif response.status_code in (400, 422):
+                error = payload.get("error", {})
+                if re.search("reasoning|thinking", str(error.get("param", "")) + str(error.get("message", "")), re.I):
+                    self.result["effortRejected"] = True
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            pass  # Native parser owns validation, including malformed responses.
+        return response
+
+
+def attempt(providers, row, effort, result):
+    key = row["id"]
+    symbol = result["case"]
+    prompt, sources, segments = sample(symbol)
+    if row["type"] == "gemini":
+        row["thinking_level"] = effort.upper()
+    elif key == ROUTER and effort == "default":
+        row.pop("reasoning_effort", None)
+    else:
+        row["reasoning_effort"] = effort
+    meter = providers.session
+    meter.result, meter.row = result, row
+    before = meter.calls
+    try:
+        # Suppress provider-request tracing including headers. Never use
+        # analyze(): fallback or evidence repair would contaminate the sample.
+        with contextlib.redirect_stdout(None):
+            raw, _ = providers.call(key, prompt, symbol, single_attempt=True)
+        if providers.latency[key] > result["timeout"]:
+            return "deadline"
+        result["quality"] = checks(raw, sources, segments, symbol)
+        if result.get("modelMatch") is False:
+            return "different-model-version"
+        if result.get("reportedEffort") and effort != "default" and effort != result["reportedEffort"]:
+            return "different-effort"
+        return "validated"
+    except pe.ProviderInvalid as error:
+        return str(error)
+    except pe.ProviderTransient as error:
+        if result.get("effortRejected"):
+            # A rejected effort is not evidence against other documented levels.
+            providers.disabled.discard(key)
+            return "unsupported"
+        return str(error)
+    except pe.Exhausted:
+        return "unavailable-or-budget"
+    except pe.StopRun:
+        return "deadline"
+    finally:
+        if meter.calls != before:
+            result["seconds"] = round(providers.latency[key], 3)
+
+
+def run(args, rows, env, session):
+    results = []
+    providers = None
+    auth = remaining = None
+    if args.live:
+        if env.get("CONSERVATIVE_PE_AI_ENABLED") != "1" or env.get("CONSERVATIVE_PE_AI_FREE_TIER") != "1":
+            raise pe.Invalid("Explicit free-tier opt-in required")
+        if any(row["id"] == ROUTER for row in rows):
+            auth, free, remaining = router_auth(session, env.get("OPENROUTER_API_KEY", ""))
+            results.append(dict(provider=ROUTER, case="auth", status=auth, freeTier=free, freeRemaining=remaining))
+            if args.auth_only or (auth != "authenticated" and len(rows) == 1):
+                return results
+        budget = pe.BUDGET
+        if env.get("GITHUB_ACTIONS") == "true":
+            budget = Path("benchmark-budget/docs/report/conservative-pe-budget.json")
+            if not budget.is_file():
+                raise pe.Invalid("Missing production budget snapshot")
+        providers = pe.Providers(Meter(session), env, state=pe.budget_state(budget, pe.now()), config=rows)
+
+    matrix = []
+    for row in rows:
+        key, model = row["id"], row["model"]
+        if args.profile == "common":
+            row.update(max_output_tokens=4000, timeout_seconds=60)
+        levels = LEVELS.get((key, model))
+        blocked = None
+        if key == ROUTER:
+            if not args.live:
+                blocked = "requires-free-catalog"
+            elif auth != "authenticated":
+                blocked = "auth-unavailable"
+            else:
+                levels = router_levels(session, model)
+                if not levels:
+                    blocked = "free-catalog-unverified"
+        if providers and key not in providers.rows:
+            blocked = "not-configured"
+        for effort in ((levels or ("supported",)) if args.effort == "supported" else (args.effort,)):
+            status = blocked
+            if not status and (not levels or effort not in levels):
+                status = "not-advertised" if key == ROUTER else "unsupported"
+            matrix.append((row, effort, status))
+    for symbol in CASES[args.case_start - 1:args.case_start - 1 + args.cases]:
+        for row, effort, blocked in matrix:
+            result = dict(provider=row["id"], model=row["model"], requested=effort, case=symbol,
+                          cap=row["max_output_tokens"], timeout=row["timeout_seconds"])
+            if blocked:
+                status = blocked
+            elif not args.live:
+                status = "planned"
+            elif row["id"] == ROUTER and remaining == 0:
+                status = "free-budget"
+            elif providers.session.calls >= args.max_calls:
+                status = "call-limit"
+            else:
+                status = attempt(providers, row, effort, result)
+                if row["id"] == ROUTER and remaining is not None and "seconds" in result:
+                    remaining -= 1
+            result["status"] = status
+            results.append(result)
+    return results
+
+
+def summary(rows, profile):
+    lines = [f"### Public controls · {profile}",
+             "Requested ≠ verified. No reported effort/token count = unknown. Checks are mechanical, not human review.",
+             "Free quota consumed by probes is not persisted; reserve separate headroom before another run.",
+             "| Route | Case | Requested / reported | Cap / timeout s | Status | Finish | Seconds | Reasoning / visible tokens | Check |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for row in rows:
+        if row["case"] == "auth":
+            lines.insert(1, f'OpenRouter auth: {row["status"]}; free tier: {row["freeTier"]}; reported free requests left: {row["freeRemaining"] if row["freeRemaining"] is not None else "unknown"}.')
+            continue
+        def value(field, item=row):
+            return "—" if item.get(field) is None else item[field]
+        lines.append(f'| {value("provider")} | {value("case")} | {value("requested")} / {value("reportedEffort")} '
+                     f'| {value("cap")} / {value("timeout")} | {value("status")} | {value("finish")} | {value("seconds")} '
+                     f'| {value("reasoningTokens")} / {value("visibleTokens")} | {value("quality")} |')
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    rows = pe.load_providers() + [pe.openrouter_provider()]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--provider", choices=["all"] + [r["id"] for r in rows], default="all")
+    parser.add_argument("--effort", choices=("supported", "default", *EFFORTS), default="supported")
+    parser.add_argument("--profile", choices=("common", "configured"), default="common")
+    parser.add_argument("--case-start", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--cases", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--max-calls", type=int, choices=range(1, 25), default=24)
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--auth-only", action="store_true")
+    args = parser.parse_args(argv)
+    if args.case_start + args.cases > 5 or args.auth_only and not (args.live and args.provider == ROUTER):
+        parser.error("Select cases 1–4. Auth check requires --live --provider openrouter-free.")
+    selected = [r for r in rows if args.provider in ("all", r["id"])]
+    try:
+        with requests.Session() if args.live else contextlib.nullcontext() as session:
+            results = run(args, selected, os.environ, session)
+    except (pe.Invalid, requests.RequestException):
+        raise SystemExit("Benchmark unavailable: check free opt-in, selected provider and budget.") from None
+    print(json.dumps(results, allow_nan=False))
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(summary(results, args.profile) + "\n")
+    if args.live and len(results) == 1 and results[0]["case"] == "auth" and results[0]["status"] != "authenticated":
+        raise SystemExit("Auth check did not confirm this key.")
+
+
+if __name__ == "__main__":
+    main()
