@@ -232,7 +232,7 @@ export const toggleVolume = (current: number | null, next: number | null): numbe
 export const isCustomVolume = (value: number | null): value is number => value !== null && !VOLUME_PRESETS.includes(value);
 
 /**
- * One-tap preset 「潛伏」: the conditions of the daily LINE 「台股-全市場潛伏」 list — close within −2%…+1% of the
+ * One-tap preset 「潛伏」: unlike the daily LINE 台股 list (latest volume), uses average liquidity — close within −2%…+1% of the
  * MA20 (`near20`), MA20 rising (`slope`), a 20-session average liquidity floor (shares in Taiwan, USD turnover in the US) — sorted by RS 百分位 from strong to weak. Only ordinary filter / sort state: each condition can be
  * removed on its own afterwards, and the result is shared through the usual `f` link.
  */
@@ -246,10 +246,11 @@ export function ambushPreset(market: 'TW' | 'US'): { filters: FilterState; sort:
   };
 }
 
-/** A shared v2 preset must not silently become unfiltered if an old universe lacks turnover. */
+/** Never silently remove a preset's liquidity floor when a whole market is missing volume or turnover. */
 export function ambushLiquidityUnavailable(state: FilterState, market: 'TW' | 'US', availability: FilterAvailability): string | null {
-  return market === 'US' && state.tr.includes('near20') && state.tr.includes('slope')
-    && state.amt === AMBUSH_MIN_TURNOVER_US ? availability.amt : null;
+  if (!state.tr.includes('near20') || !state.tr.includes('slope')) return null;
+  if (market === 'TW') return state.vol === AMBUSH_MIN_VOLUME_TW ? availability.vol : null;
+  return state.amt === AMBUSH_MIN_TURNOVER_US ? availability.amt : null;
 }
 
 export const FILTER_PARAM_MAX = 2000;
@@ -977,7 +978,7 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
   });
   if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
   if (state.insiderCluster) chips.push({ id: 'insiderCluster', key: 'insiderCluster', label: INSIDER_CLUSTER_LABEL });
-  if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：只留良好' : '財報品質：排除有限' });
+  if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：良好或未知' : '財報品質：排除有限' });
   if (state.fqeps) chips.push({ id: 'fqeps', key: 'fqeps', label: '排除近4季低信心 EPS' });
   for (const { key, title, chipSuffix } of VOLATILITY_FILTERS) {
     const bound = state[key];

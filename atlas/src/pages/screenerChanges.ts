@@ -1,4 +1,4 @@
-import type { GroupItem } from "../report/schema";
+import type { GroupItem, ReportGroup } from "../report/schema";
 import {
   getMarketProfile,
   sessionDate,
@@ -75,11 +75,34 @@ function onlyCondition(filters: FilterState, chip: FilterChip): FilterState {
   else Object.assign(one, { [chip.key]: filters[chip.key] });
   return one;
 }
+interface ComparisonSide {
+  items: GroupItem[];
+  context: FilterContext;
+  // undefined = full universe; null = report snapshot did not include this group.
+  group?: ReportGroup | null;
+}
+
+export function groupObservationDate(group: ReportGroup | null) {
+  return group?.asOf ?? group?.items.reduce<string | null>(
+    (last, item) => item.asOf && (!last || item.asOf > last) ? item.asOf : last, null,
+  ) ?? null;
+}
+
 export function compareScreenerResults(
-  previous: { items: GroupItem[]; context: FilterContext },
-  next: { items: GroupItem[]; context: FilterContext },
+  previous: ComparisonSide,
+  next: ComparisonSide,
   filters: FilterState,
 ) {
+  const errors: string[] = [];
+  for (const [side, label] of [[previous, "基準日"], [next, "比較日"]] as const) {
+    if (side.group === undefined) continue;
+    const date = groupObservationDate(side.group);
+    const market = side.context.market === "US" ? "美股" : "台股";
+    if (!date) errors.push(`${label}沒有${market}當日名單，無法比較`);
+    else if (date !== side.context.asOf)
+      errors.push(`${label}的${market}名單仍是 ${date} 的資料，無法比較`);
+  }
+  if (errors.length) return { error: errors.join("；"), rows: [] };
   const chips = activeChips(filters, undefined, next.context.market).filter((chip) => chip.id !== "turn");
   const sides = [previous, next].map((side) => ({
     ...side,
@@ -88,7 +111,8 @@ export function compareScreenerResults(
     ),
   }));
   const unavailable = sides.flatMap((side) => {
-    const availability = filterAvailability(side.items, side.context);
+    if (side.group?.kind === "scan" && !side.items.length) return [];
+    const availability = filterAvailability(side.observed, side.context);
     // Keep the existing conservative check for numeric historical comparisons;
     // quality exclusions use the same source/unknown policy as the core evaluator.
     if (filters.fq || filters.fqeps)
@@ -102,6 +126,10 @@ export function compareScreenerResults(
   const sets = sides.map((side) => {
     const observed = side.observed;
     return {
+      // Absence is meaningful only in a dated list of scan hits. Don't infer an
+      // exit from a failed row or one hidden by a search/status filter.
+      hits: side.group?.kind === "scan"
+        ? new Set(side.group.items.map((item) => item.symbol)) : null,
       items: new Map(side.items.map((item) => [item.symbol, item])),
       observed: new Set(observed.map((item) => item.symbol)),
       passed: new Set(
@@ -126,7 +154,10 @@ export function compareScreenerResults(
   const rows = [...symbols].sort().map((symbol) => {
     const was = before.passed.has(symbol),
       is = after.passed.has(symbol);
-    const gap = !before.observed.has(symbol) || !after.observed.has(symbol);
+    const missingBefore = before.hits?.has(symbol) === false;
+    const missingAfter = after.hits?.has(symbol) === false;
+    const gap = (!before.observed.has(symbol) && !missingBefore)
+      || (!after.observed.has(symbol) && !missingAfter);
     const kind: ChangeKind = gap
       ? "unavailable"
       : was && is
@@ -149,8 +180,8 @@ export function compareScreenerResults(
         : kind === "retained"
           ? "兩日皆符合相同條件。"
           : kind === "entered"
-            ? `原先未通過：${failedBefore.join("、")}；比較日已通過。`
-            : `比較日未通過：${failedAfter.join("、")}。`,
+            ? `原先未通過：${missingBefore ? "未入選當日掃描名單" : failedBefore.join("、")}；比較日已通過。`
+            : `比較日未通過：${missingAfter ? "未入選當日掃描名單" : failedAfter.join("、")}。`,
     };
   });
   return { error: null, rows };

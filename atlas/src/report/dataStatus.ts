@@ -198,9 +198,10 @@ export function parseDataStatus(value: unknown): DataStatusResult {
     };
   return { status: "ok", data: parsed.data };
 }
-export function statusSummary(sources: readonly DataSourceStatus[]) {
+export function statusSummary(sources: readonly DataSourceStatus[], workflows: DataStatus["workflows"] = []) {
   const counts = { ok: 0, late: 0, stale: 0, missing: 0 };
   sources.forEach((source) => counts[source.status]++);
+  counts.late += workflows.filter(run => run.status === "late").length;
   return counts;
 }
 export function groupDataStatus(sources: readonly DataSourceStatus[]) {
@@ -238,6 +239,7 @@ export async function fetchDataStatus(
 }
 
 export function workflowLabel(run: DataStatus["workflows"][number]): string {
+  if (run.status === "late") return "逾期／未執行";
   if (run.status === "not_due") return "等待排程";
   if (run.status === "queued") return "排隊中";
   if (run.status === "in_progress") return "執行中";

@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -273,6 +274,21 @@ class BuildReportGroupsTest(unittest.TestCase):
             metrics_lookup=lookup,
             unmatched_by_group=unmatched,
         )
+
+    def test_missing_us_names_use_existing_directory_only(self):
+        source = {"fields": ["name", "symbol"], "markets": {"US": {"rows": [
+            ["Broadcom Inc.", "AVGO"], ["AT&T Inc.", "T"], ["Netflix, Inc.", "NFLX"], ["incomplete"],
+        ]}}}
+        data = {"us_all": [dict(self.matched("AVGO"), name="")],
+                "custom_22": [dict(self.matched("T"), name="Given name")]}
+        records = {"custom_22": [self.unmatched("NFLX"), self.unmatched("UNKNOWN", "failed")]}
+        with patch("report_metrics.read_universe_json", return_value=source) as read:
+            groups = self.groups(data, unmatched=records)
+            read.assert_called_once()
+        self.assertEqual([row["name"] for g in groups for row in g["items"]],
+                         ["Broadcom Inc.", "Given name", "Netflix, Inc.", ""])
+        with patch("report_metrics.read_universe_json", return_value=None):
+            self.assertEqual(self.groups(data)[0]["items"][0]["name"], "")
 
     def test_default_output_has_no_unmatched(self):
         groups = self.groups({"custom_1": [self.matched("AAA")]})

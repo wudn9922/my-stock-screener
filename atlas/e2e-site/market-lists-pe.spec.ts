@@ -223,7 +223,7 @@ test('visibility refresh rechecks candles even with identical metadata; supersed
   await expect(header).not.toContainText('117.25');
 });
 
-test('permission display is immediately before data health at the foot of every page, and stock list uses most of the viewport', async ({ page }) => {
+test('permission display is immediately before data health only under 我的, and stock list uses most of the viewport', async ({ page }) => {
   await setup(page);
   for (const route of ['markets', 'world&view=fx', 'themes', 'screener', 'watchlist', 'console', 'chart&symbol=AAPL']) {
     await page.goto(`./?page=${route}`);
@@ -233,8 +233,9 @@ test('permission display is immediately before data health at the foot of every 
       await expect(footer.getByRole('complementary', { name: '目前儲存權限' })).toHaveCount(0);
       await expect(page.locator('.data-health')).toHaveCount(0);
     } else {
-      await expect(footer.getByRole('complementary', { name: '目前儲存權限' })).toHaveCount(1);
-      expect(await footer.getByRole('complementary', { name: '目前儲存權限' }).evaluate(element => element.nextElementSibling?.classList.contains('data-health'))).toBe(true);
+      const notice = page.getByRole('complementary', { name: '目前儲存權限' });
+      await expect(notice).toHaveCount(route === 'console' ? 1 : 0);
+      if (route === 'console') expect(await notice.evaluate(element => element.nextElementSibling?.classList.contains('data-health'))).toBe(true);
       expect(await footer.evaluate(element => element.lastElementChild?.classList.contains('data-health'))).toBe(true);
     }
     expect(await footer.evaluate(element => element === document.getElementById('main')!.lastElementChild)).toBe(true);
@@ -256,6 +257,18 @@ test('permission display is immediately before data health at the foot of every 
     const dock = (await page.locator('.screener-dock').boundingBox())!;
     expect(box.y + box.height).toBeLessThanOrEqual(dock.y + 1);
     expect(box.y + box.height).toBeGreaterThan(dock.y - 32);
+    for (const width of [390, 500]) {
+      await page.setViewportSize({ width, height: 844 });
+      await settleLayout(page);
+      await expect(list.locator('.row-quote .change-pill').first()).toBeVisible();
+      const margin = await list.evaluate(element => {
+        const edge = element.getBoundingClientRect().right;
+        return Math.min(...Array.from(element.querySelectorAll('.row-quote .change-pill'),
+          pill => edge - pill.getBoundingClientRect().right));
+      });
+      expect(margin).toBeGreaterThanOrEqual(9);
+      expect(await noOverflow(page)).toBeLessThanOrEqual(1);
+    }
   } else expect(box.height).toBeGreaterThan(page.viewportSize()!.height * .75);
 });
 

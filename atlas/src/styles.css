@@ -2425,7 +2425,7 @@ h3 {
     align-items: end;
     height: 32px;
     margin: 0 0 -8px;
-    padding: 0 0 6px;
+    padding: 0 10px 6px 0;
     border-bottom: 1px solid var(--border-strong);
     font-size: 11px;
     color: var(--text-3);
@@ -2445,7 +2445,8 @@ h3 {
   }
   .screener-page .screener-row {
     height: 64px;
-    padding: 0;
+    /* Keep the virtual list and dock; leave room for overlay scrollbars. */
+    padding: 0 10px 0 0;
     align-items: center;
     border-bottom: 1px solid var(--border);
   }

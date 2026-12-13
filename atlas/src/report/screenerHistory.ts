@@ -31,11 +31,14 @@ const day = z
 const indexSchema = z.object({
   version: z.literal(1),
   markets: z.object({ TW: z.array(day), US: z.array(day) }),
+  // Avoid fetching all multi-MB snapshots just to annotate date selectors.
+  groupDates: z.record(z.string(), z.record(day, z.record(z.string(), day.nullable()))).optional().catch(undefined),
 });
 export function parseHistoryIndex(value: unknown) {
   const parsed = indexSchema.safeParse(value);
   if (!parsed.success) return null;
   return {
+    groupDates: parsed.data.groupDates,
     TW: [...new Set(parsed.data.markets.TW)].sort(),
     US: [...new Set(parsed.data.markets.US)].sort(),
   };

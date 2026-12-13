@@ -474,7 +474,7 @@ export function Site() {
           <div id="site-page-notes" />
           {route.page === 'console' && !(mobile && route.view) && <LegacyImportCard />}
           {/* Phones and tablets keep the storage mode and data health under 我的 › 資料狀態, not under every page. */}
-          {!mobile && <StorageModeNotice />}
+          {!mobile && route.page === 'console' && <StorageModeNotice />}
           {!mobile && <DataHealthPanel report={reportState} />}
         </div>
       </main>

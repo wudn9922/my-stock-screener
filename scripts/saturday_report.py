@@ -1,5 +1,5 @@
 """Saturday's incremental US screener. Never rebuild Taiwan or send another daily notification."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -9,7 +9,7 @@ US_INDICES = ["^GSPC", "^DJI", "^IXIC", "^RUT", "^SOX"]
 
 
 def merge_us(previous, current):
-    """Keep other markets, weekly sectors and the last actual LINE messages."""
+    """Keep other markets and the last actual LINE messages."""
     report = {**previous, "reportDate": current["reportDate"], "generatedAt": current["generatedAt"]}
     for key in ("markets", "worldIndices", "groups"):
         field = "key" if key == "markets" else "market"
@@ -17,6 +17,18 @@ def merge_us(previous, current):
         us = [row for row in current[key] if row[field].lower() == "us"]
         report[key] = other + us
     report["scanCoverage"] = {"TW": previous["scanCoverage"]["TW"], "US": current["scanCoverage"]["US"]}
+    # Sector ranks are relative to one another; never mix weeks or publish a
+    # partial ranking. W-FRI intentionally drops weeks with a Friday holiday.
+    from sector_weekly import SECTOR_CONFIGS
+    sectors = current.get("sectors", [])
+    day = current["scanCoverage"]["US"].get("asOf")
+    if day and date.fromisoformat(day).weekday() == 4:
+        if (len(sectors) == len(SECTOR_CONFIGS)
+                and {row["symbol"] for row in sectors} == {item["ticker"] for item in SECTOR_CONFIGS}
+                and all(row["asOf"] == day for row in sectors)):
+            report["sectors"] = sectors
+        else:
+            print("::warning::US sector weeks incomplete; retained previous sector ranking")
     report.pop("warnings", None)
     if current.get("warnings"):
         report["warnings"] = current["warnings"]
@@ -30,6 +42,7 @@ def scan_us(today, owner, configs, index_configs, metadata):
     from index_charts import append_index_market_report, build_index_map, process_index_charts
     from market_scan import _market_scan_report, collect_market_frames, scan_candidate_dates
     from report_json import build_report_payload, write_report_json
+    from sector_weekly import process_sector_weekly_charts
     from ticker_lists import get_us_tickers
 
     # Refuse an incomplete first publication: this is a refresh of an existing report.
@@ -39,6 +52,7 @@ def scan_us(today, owner, configs, index_configs, metadata):
     coverage = scan_candidate_dates(tickers, frames)
     data = {"us_all": _market_scan_report(tickers, frames)}
     del frames
+    data["sectors"], _ = process_sector_weekly_charts()
 
     indices = {ticker: item for ticker, item in build_index_map(index_configs).items() if ticker in US_INDICES}
     process_index_charts(list(indices.values()))
@@ -72,6 +86,8 @@ def verify_dates(directory=REPORT_DIR, now=None):
     report = json.loads((Path(directory) / "latest.json").read_text(encoding="utf-8"))
     themes = json.loads((Path(directory) / "themes.json").read_text(encoding="utf-8"))
     us = report["scanCoverage"]["US"]["asOf"]
+    sector_dates = sorted({row.get("asOf") or "missing" for row in report.get("sectors", [])})
+    print(f"US weekly sectors: {len(report.get('sectors', []))} rows; asOf: {', '.join(sector_dates) or 'missing'}")
     print(f"Latest completed XNYS session: {expected}; US report: {us}; US themes: {themes['asOf']}")
     if us != expected or themes["asOf"] != expected:
         raise ValueError("US report or themes does not match the latest completed session")

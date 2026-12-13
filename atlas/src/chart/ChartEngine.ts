@@ -875,7 +875,7 @@ export class ChartEngine {
         : value === null
           ? 'N/A'
           : format === 'volume'
-            ? formatMarketVolume(value, this.symbol)
+            ? formatMarketVolume(value, this.symbol, target.hasAttribute('data-volume-average') && marketVolumeUnit(this.symbol) === '股' ? 0 : 3)
             : formatPrice(value, 2);
       if (format === 'volume' && taiwanLots && !hidden && value !== null && Math.abs(value) >= 1000) {
         target.setAttribute('title', formatMarketVolumeDetail(value, this.symbol));

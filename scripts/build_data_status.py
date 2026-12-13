@@ -20,12 +20,14 @@ import exchange_calendars as xcals
 if __package__:
     from . import artifact_outcomes, data_status_history, market_holds, workflow_cadence, workflow_delivery_status
     from . import research_freshness as research
+    from . import scheduled_workflow_guard as guard
     from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
     import artifact_outcomes
     import data_status_history
     import market_holds
     import research_freshness as research
+    import scheduled_workflow_guard as guard
     import workflow_cadence
     import workflow_delivery_status
     from universe_eligibility_policy import STALE_TRADING_DAYS
@@ -116,11 +118,18 @@ SOURCES = (
     Source("trending", "熱門股", "US", "trending-stocks.json", "fetchedAt", calendar="XNYS", publish_minutes=360, generated_field="fetchedAt"),
     Source("news-shot-wsj", "WSJ 新聞截圖", "US", "../news/state.json", "WSJ", kind="screenshot"),
     Source("news-shot-barrons", "Barron's 新聞截圖", "US", "../news/state.json", "Barron's", kind="screenshot"),
+    Source("signal-prices-tw", "台股訊號績效所需價格", "TW", "signal-outcomes.json", "markets.TW.observedThrough",
+           publish_minutes=TW_PIPELINE_MINUTES),
     Source("archive-tw", "台股 K 線封存（市場最新）", "TW", "@archive", "markets.tw.lastDate", publish_minutes=TW_PIPELINE_MINUTES),
     Source("archive-us", "美股 K 線封存（市場最新）", "US", "@archive", "markets.us.lastDate", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
 )
 # A finite launch boundary, not a rolling grace period for missed quarterly runs.
-FIRST_SCHEDULE = {"breadth-calibration.yml": datetime(2027, 1, 1, 8, tzinfo=timezone.utc)}
+SATURDAY = "schedule-us-saturday.yml"
+FIRST_SCHEDULE = {
+    "breadth-calibration.yml": datetime(2027, 1, 1, 8, tzinfo=timezone.utc),
+    # First intended report slot, even though the workflow landed later that day.
+    SATURDAY: datetime(2026, 12, 12, 8, 47, tzinfo=timezone.utc),
+}
 WORKFLOWS = {
     "schedule.yml": "每日報告", "universe-full.yml": "全市場資料／K 線封存",
     "financials.yml": "財報歷史", "fundamentals.yml": "官方財報",
@@ -224,6 +233,32 @@ def select(document, field):
     raise ValueError(f"找不到日期欄位 {field}")
 
 
+def tw_signal_price_warning(document):
+    """The inventory precedes today's outcome calculation. Check the last published cohorts."""
+    signals = document["markets"]["TW"]["signals"]
+    if not isinstance(signals, dict) or not signals:
+        raise ValueError("台股訊號資料不完整")
+    affected = []
+    for kind, name in (("ambush-v1", "潛伏 v1"), ("ambush-v2", "潛伏 v2"), ("daily-scan-v1", "每日掃描")):
+        if kind not in signals:
+            continue
+        pending = signals[kind]["pendingVerification"]
+        reasons = pending["reasons"]
+        count = reasons.get("nonpositive-or-nonfinite-price", 0)
+        if type(count) is not int or count < 0:
+            raise ValueError("訊號待查證價格筆數錯誤")
+        if count:
+            # Symbols are a capped union. Never attribute a mixed-reason list
+            # to one price issue or total stocks across overlapping strategies.
+            symbols = pending.get("symbols")
+            label = f"{name} {count} 檔"
+            if (len(reasons) == 1 and isinstance(symbols, list) and len(symbols) == count <= 5
+                    and all(isinstance(x, str) and re.fullmatch(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?", x) for x in symbols)):
+                label += f"（{'、'.join(symbols)}）"
+            affected.append(label)
+    return "、".join(affected)
+
+
 def evaluate(source, document, now, *, archive_generated=None, error=None, history=None):
     result = {"id": source.id, "name": source.name, "market": source.market,
               "path": source.path, "dateField": source.date_field, "type": source.kind,
@@ -313,6 +348,13 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             elif upstream != "ok":
                 raise ValueError("來源未提供可辨識的更新狀態")
             result["reason"] += "依各來源有效資料日判定，整包快照時間不代表該來源更新時間。"
+        if source.id == "signal-prices-tw":
+            affected = tw_signal_price_warning(document)
+            if affected:
+                result["status"] = "missing"
+                history_reason = "invalid-input"
+                result["reason"] = ("上次發布的訊號績效缺少有效價格（非正數或非有限值），仍待查證："
+                                    + affected + "。資料日為績效觀察截止日。")
         if source.id == "jp-band":
             fit = document["monthlyFit"]
             if fit.get("reason") == "waiting":
@@ -465,6 +507,18 @@ def valid_success_times(runs, now):
             yield value
 
 
+def saturday_publications(result):
+    # The preview deliberately has no publication step. It must neither mask
+    # a missed slot nor count as a successful refresh.
+    runs = result["workflow_runs"]
+    if not isinstance(runs, list) or any(not isinstance(run, dict) for run in runs):
+        raise ValueError("Invalid Saturday run metadata")
+    publications = [run for run in runs if run.get("display_title") != "Saturday US preview"]
+    if not publications and result.get("total_count", len(runs)) > len(runs):
+        raise ValueError("Saturday history truncated")
+    return publications
+
+
 def workflow_status(repository, token, request=github_json, now=None, history=None, previous=None):
     now = now or datetime.now(timezone.utc)
     cached_rows = previous.get("workflows", ()) if isinstance(previous, dict) and previous.get("version") == 1 else ()
@@ -477,7 +531,8 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
         endpoint = f"actions/workflows/{filename}/runs?branch=main"
         listed, runs = False, []
         try:
-            runs = request(f"{endpoint}&per_page=10", repository, token)["workflow_runs"]
+            result = request(f"{endpoint}&per_page=10", repository, token)
+            runs = saturday_publications(result) if filename == SATURDAY else result["workflow_runs"]
             if not isinstance(runs, list):
                 raise ValueError("Invalid Actions runs")
             if runs:
@@ -507,7 +562,8 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
                 try:
                     success = max(valid_success_times(runs, now), default=None)
                     if success is None and runs:
-                        successes = request(f"{endpoint}&status=success&per_page=10", repository, token)["workflow_runs"]
+                        result = request(f"{endpoint}&status=success&per_page=10", repository, token)
+                        successes = saturday_publications(result) if filename == SATURDAY else result["workflow_runs"]
                         if not isinstance(successes, list):
                             raise ValueError("Invalid Actions successes")
                         success = max(valid_success_times(successes, now), default=None)
@@ -524,6 +580,14 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
                 if available and not runs and first and now < first:
                     row.update(status="not_due", reason=f"尚未到首次排程（下次 {first.date()}）")
                     row["cadence"]["status"] = "not_due"
+                elif available and filename == SATURDAY and now >= first:
+                    slot = guard.CronClock(cron).containing_slot(now)
+                    created = public_run_time(runs[0].get("created_at")) if runs else None
+                    if not runs or (created and parsed_time(created) < slot - guard.EARLY_DISPATCH):
+                        row.update(status="late", conclusion=None, startedAt=None, updatedAt=None,
+                                   url=f"https://github.com/{repository}/actions/workflows/{filename}",
+                                   reason=f"{slot:%Y-%m-%d %H:%M} UTC 時段逾期／未執行（預覽不算交付）")
+                        row["cadence"]["status"] = "late"
             except ValueError:
                 # One unrepresentable schedule must not discard the Actions inventory.
                 row["cadence"] = {"cron": list(cron), "expectedIntervalMinutes": None,
@@ -600,7 +664,17 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
             sources.append(evaluate_screenshot(source, doc, now, root, history))
             continue
         sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error, history=history))
+    by_id = {row["id"]: row for row in sources}
+    warning = by_id.get("breakout-warning-us")
+    archive_us = by_id.get("archive-us")
+    if warning and warning["status"] in ("late", "stale") and archive_us and archive_us["status"] != "missing":
+        through = archive_us["dataDate"]
+        if through < warning["expectedDate"]:
+            warning["reason"] += f"等待美股 K 線封存（市場最新日期 {through}）。"
+        else:
+            warning["reason"] += f"美股市場封存最新日期已至 {through}，等待個股與指數資料齊備後重建警示。"
     result = {"version": 1, "generatedAt": now.isoformat(), "summary": {state: sum(row["status"] == state for row in sources) for state in STATES}, "sources": sources, "workflows": list(workflows)}
+    result["summary"]["late"] += sum(run["status"] == "late" for run in result["workflows"])
     universe = loaded.get("universe.json", (None, None))[0]
     result["heldInputs"], result["heldInputLastValid"] = held_inputs(universe, Path(root) / "docs/report", now)
     return result

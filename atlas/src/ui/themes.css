@@ -157,6 +157,7 @@
   gap: 6px;
 }
 .tile-name {
+  min-block-size: 2.5em; /* Two lines even for a short title: align the returns. */
   font-size: 14px;
   line-height: 1.25;
   font-weight: 650;

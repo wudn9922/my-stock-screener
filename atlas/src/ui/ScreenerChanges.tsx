@@ -5,10 +5,11 @@ import {
   fetchScreenerSnapshot,
   type ScreenerSnapshot,
 } from "../report/screenerHistory";
-import type { UniverseMarketKey } from "../report/universe";
+import { universeMarketOf, type UniverseMarketKey } from "../report/universe";
 import type { FilterState } from "../pages/screenerFilters";
 import {
   compareScreenerResults,
+  groupObservationDate,
   snapshotItems,
   snapshotReferenceBars,
   CHANGE_LABELS,
@@ -42,6 +43,7 @@ function Comparison({
   query: string;
   view: StatusView;
 } & Pick<PageProps, "openChart">) {
+  const [groupDates, setGroupDates] = useState<Record<string, Record<string, string | null>>>({});
   const [dates, setDates] = useState<string[]>([]);
   const [from, setFrom] = useState(""),
     [to, setTo] = useState("");
@@ -60,6 +62,7 @@ function Comparison({
         if (!abort.signal.aborted) {
           const list = index[market];
           setDates(list);
+          setGroupDates(index.groupDates?.[market] ?? {});
           setFrom(list.at(-2) ?? "");
           setTo(list.at(-1) ?? "");
         }
@@ -116,12 +119,24 @@ function Comparison({
     nextLoader,
     true,
   );
+  const dateOptions = dates.map((date) => {
+    const loaded = snapshots?.find((entry) => entry.dataDate === date);
+    const asOf = loaded
+      ? groupObservationDate(loaded.groups.find((entry) => entry.key === group) ?? null)
+      : groupDates[date]?.[group];
+    const missing = !universeMarketOf(group) && (loaded || groupDates[date]) && asOf !== date;
+    return <option key={date} value={date}>
+      {date}{missing ? `（無當日${market === "US" ? "美股" : "台股"}名單）` : ""}
+    </option>;
+  });
   const result = useMemo(
     () =>
       snapshots
         ? compareScreenerResults(
             {
               items: previousItems,
+              group: universeMarketOf(group) ? undefined
+                : snapshots[0].groups.find((entry) => entry.key === group) ?? null,
               context: {
                 market,
                 asOf: from,
@@ -132,6 +147,8 @@ function Comparison({
             },
             {
               items: nextItems,
+              group: universeMarketOf(group) ? undefined
+                : snapshots[1].groups.find((entry) => entry.key === group) ?? null,
               context: {
                 market,
                 asOf: to,
@@ -145,6 +162,7 @@ function Comparison({
         : null,
     [
       snapshots,
+      group,
       previousItems,
       nextItems,
       market,
@@ -186,9 +204,7 @@ function Comparison({
                 value={from}
                 onChange={(event) => setFrom(event.target.value)}
               >
-                {dates.map((date) => (
-                  <option key={date}>{date}</option>
-                ))}
+                {dateOptions}
               </select>
             </label>
             <label>
@@ -198,9 +214,7 @@ function Comparison({
                 value={to}
                 onChange={(event) => setTo(event.target.value)}
               >
-                {dates.map((date) => (
-                  <option key={date}>{date}</option>
-                ))}
+                {dateOptions}
               </select>
             </label>
           </div>
@@ -209,7 +223,7 @@ function Comparison({
           ) : !result ? (
             <p role="status">載入兩日快照…</p>
           ) : result.error ? (
-            <p role="status">無法完整套用相同條件：{result.error}</p>
+            <p role="status">{result.error.includes("無法比較") ? result.error : `無法完整套用相同條件：${result.error}`}</p>
           ) : (
             <>
               <div
@@ -269,7 +283,7 @@ function Comparison({
         </>
       )}
       <HelpDisclosure label="歷史名單比較說明">
-        兩日套用目前相同群組、搜尋與篩選條件，使用各日實際保存的行情及財務快照。僅提供開始保存後的日期；不是還原當日收盤時已知的所有資訊。固定均線沿用目前設定並對齊各日行情，不使用新的股價代替歷史參考。缺少觀測另列，不推定已離開。
+        兩日套用目前相同群組、搜尋與篩選條件，使用各日實際保存的行情及財務快照。僅提供開始保存後的日期；不是還原當日收盤時已知的所有資訊。固定均線沿用目前設定並對齊各日行情，不使用新的股價代替歷史參考。同日掃描名單中沒有出現的股票視為未入選；其他缺少觀測另列，不推定已離開。
       </HelpDisclosure>
     </div>
   );

@@ -42,6 +42,7 @@ describe('PeRiverPanel states', () => {
     expect(html).toContain('本益比河流圖');
     expect(html).toMatch(/近四季本益比（TTM） [\d.]+x · EPS 期末 2025-06-28 · 自身歷史第 \d+ 百分位/);
     expect(html).toContain('股價至 2025-10-01 · 近四季本益比');
+    expect(html).toContain('河流圖為避免提前使用財報，季末至少 45 天後才納入 EPS；圖表標頭採最新估值快照，可能已含新一季');
     expect(html).not.toContain('fin-big-unit');
     expect(html).not.toContain('pe-river-legend');
   });

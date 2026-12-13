@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr
 import errno
+import gzip
 import http.client
 import io
 import json
@@ -11,11 +12,12 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from urllib.error import HTTPError, URLError
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_insider_buys_us import (
     ARCHIVES, DAILY_INDEX, REQUEST_BUDGET, REQUEST_MAX_BYTES, Client, CollectionPending,
-    SourceError, build, previous_edgar_date,
+    SourceError, build, main, previous_edgar_date, published_index_days,
 )
 
 DAY = date(2026, 11, 27)
@@ -83,6 +85,8 @@ class ProducerTest(unittest.TestCase):
 
         def open_fake(request, timeout):
             self.assertEqual(request.get_header("User-agent"), "Test Contact fixture@example.invalid")
+            self.assertEqual(request.get_header("Host"), "www.sec.gov")
+            self.assertEqual(request.get_header("Accept-encoding"), "gzip")
             self.assertLessEqual(timeout, 20)
             started.append(now)
             stream = io.BytesIO(b"{}")
@@ -129,6 +133,81 @@ class TransportTest(unittest.TestCase):
             return answer
 
         return Client("private-identity", opener=opener, sleep=advance, clock=lambda: self.now, wall_clock=lambda: 0)
+
+    def test_contact_and_shared_request_decoding(self):
+        with patch.dict("os.environ", {"SEC_USER_AGENT": "no-email"}), redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(main([]), 1)
+            self.assertNotIn("no-email", log.getvalue())
+        with self.assertRaises(SourceError):
+            Client("contact@example.invalid\nsecond line")
+        self.assertEqual(Client("  contact@example.invalid\r\n").user_agent, "contact@example.invalid")
+        client = self.client(response(gzip.compress(INDEX)))
+        self.assertEqual(client.get(self.url), INDEX)
+        with patch("build_insider_buys_us.REQUEST_MAX_BYTES", 50), self.assertRaisesRegex(SourceError, "oversized"):
+            self.client(response(gzip.compress(b"X" * 51))).get(self.url)
+
+    def test_daily_fallback_only_for_directory_failure_not_denial_or_rate_limits(self):
+        start = date(2026, 11, 25)
+        for replies in [(http_error(403),), (http_error(429),), (http_error(503, "45"),),
+                        (http_error(503), http_error(503, "4")), (response(b"<html>Access denied</html>"),),
+                        (response(b'{"error":"Access denied"}'),)]:
+            client = self.client(*replies)
+            with self.assertRaises(SourceError):
+                published_index_days(client, start, DAY)
+            self.assertEqual(client.requests, len(replies))
+        for replies in [(http_error(404),), (response(b'{"directory":{}}'),),
+                        (TimeoutError(), TimeoutError()), (http_error(503), http_error(503))]:
+            client = self.client(*replies)
+            self.assertEqual(published_index_days(client, start, DAY), [start, DAY])  # Thanksgiving excluded
+            self.assertEqual(client.requests, len(replies))
+
+    def test_quarter_error_requires_every_daily_file_before_publication(self):
+        # The 2026-12-13 diagnostic came from a ValueError inside the network
+        # call, not proof of an HTTP denial or a JSON decoder failure.
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            universe, report, cache = (root / name for name in ("universe.json", "report.json", "cache.sqlite"))
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+            old = b'{"asOf":"2026-11-25","keep":true}'
+            report.write_bytes(old)
+            q3 = FakeSec().get(DAILY_INDEX + "2026/QTR3/index.json")
+            empty_day = b"".join(INDEX.splitlines(keepends=True)[:3])
+            def collect(client):
+                return build(client=client, cache=cache, universe=universe, report=report, as_of=DAY)
+
+            client = self.client(response(q3), ValueError("private"), response(empty_day), http_error(404))
+            with self.assertRaisesRegex(SourceError, "daily-form-index: HTTP 404"):
+                collect(client)
+            self.assertEqual(report.read_bytes(), old)
+            self.assertTrue(self.calls[-1][1].endswith("form.20261001.idx"))
+
+            def daily(url):
+                if url.endswith("QTR3/index.json"):
+                    return response(q3)
+                if url.endswith("QTR4/index.json"):
+                    raise ValueError("private")
+                if url.endswith(".idx"):
+                    return response(INDEX if url.endswith("20261127.idx") else empty_day)
+                return response(FORM.read_bytes())
+
+            paths = []
+            def open_fake(request, timeout):
+                paths.append(request.full_url)
+                return daily(request.full_url)
+
+            with patch.dict("os.environ", {"SEC_USER_AGENT": "contact@example.invalid"}), \
+                 patch("build_insider_buys_us.previous_edgar_date", return_value=DAY), \
+                 patch("build_insider_buys_us.Client", return_value=Client(
+                     "contact@example.invalid", opener=open_fake, sleep=lambda _: None)):
+                self.assertEqual(main(["--cache", str(cache), "--report", str(report), "--universe", str(universe),
+                                       "--github-output", str(root / "out")]), 0)
+            self.assertEqual((root / "out").read_text(), "complete=true\n")
+            result = json.loads(report.read_text())
+            self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 1785)
+            self.assertEqual(result["asOf"], DAY.isoformat())
+            self.assertTrue(any(p.endswith("form.20261127.idx") for p in paths))
+            self.assertFalse(any(p.endswith("form.20261126.idx") for p in paths))
+            self.assertEqual(len([p for p in paths if p.endswith(".idx")]), 39)
 
     def test_transient_failures_retry_once_then_resume_pacing(self):
         for fault in [URLError(TimeoutError()), URLError(socket.gaierror(socket.EAI_AGAIN, "temporary")),

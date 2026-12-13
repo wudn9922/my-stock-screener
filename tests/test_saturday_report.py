@@ -14,6 +14,7 @@ import yaml
 import _test_paths  # noqa: F401
 import main as daily
 import report_json
+from sector_weekly import SECTOR_CONFIGS
 from scripts import saturday_report as saturday
 from scripts.output_guard import OutputRejected
 
@@ -41,6 +42,7 @@ class SaturdayReportTests(unittest.TestCase):
         indices = [{"ticker": ticker, "name": ticker, "enabled": True} for ticker in saturday.US_INDICES]
         metadata = {f"custom_{market}": {"market": market, "is_custom": True} for market in ("us", "tw")}
         matched = [{"ticker": symbols[0], "chart_data": {"candles": [{"time": "2026-12-11", "close": 50}]}}]
+        sectors = [{**sector, "chart_data": matched[0]["chart_data"]} for sector in SECTOR_CONFIGS]
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp), (
             patch.dict(os.environ, {"US_SATURDAY_ONLY": "1", "LINE_USER_ID": owner, "SUPABASE_USER_ID": owner,
                                     "ADMIN_LINE_USER_ID": owner, "RUNNER_TEMP": tmp})
@@ -51,6 +53,8 @@ class SaturdayReportTests(unittest.TestCase):
         ), patch("ticker_lists.get_us_tickers", return_value=symbols), patch(
             "market_scan.collect_market_frames", return_value=dict.fromkeys(symbols, frame)
         ) as collect, patch("market_scan._market_scan_report", return_value=matched), patch(
+            "sector_weekly.process_sector_weekly_charts", return_value=(sectors, [])
+        ), patch(
             "index_charts.process_index_charts"
         ) as charts, patch("index_charts.analyze_index_trend", return_value=""), patch.dict(
             report_json.INDEX_HISTORY_CACHE, {s: {"df": frame} for s in saturday.US_INDICES}
@@ -71,6 +75,8 @@ class SaturdayReportTests(unittest.TestCase):
             self.assertEqual([call.args[3] for call in group.call_args_list],
                              ["us_g1", "us_g2", "us_g3", "us_g4", "custom_us"])
             result = json.loads(path.read_text())
+            self.assertEqual(len(result["sectors"]), 11)
+            self.assertEqual({row["asOf"] for row in result["sectors"]}, {"2026-12-11"})
             self.assertEqual(result["groups"][0], prior["groups"][0])
             self.assertEqual(result["markets"][0], prior["markets"][0])
             self.assertIn(prior["worldIndices"][-1], result["worldIndices"])
@@ -86,6 +92,17 @@ class SaturdayReportTests(unittest.TestCase):
             result["scanCoverage"]["US"]["evaluable"] = 20
             with self.assertRaises(OutputRejected):
                 report_json.validate_report(result, prior)
+
+    def test_incomplete_or_mixed_sector_rankings_preserve_previous_week(self):
+        prior = previous()
+        prior["sectors"] = [{"symbol": c["ticker"], "asOf": "2026-12-04"} for c in SECTOR_CONFIGS]
+        current = previous()
+        current["scanCoverage"]["US"]["asOf"] = "2026-12-11"
+        sectors = [{**row, "asOf": "2026-12-11"} for row in prior["sectors"]]
+        for invalid in (sectors[1:], [prior["sectors"][0], *sectors[1:]], [sectors[1], *sectors[1:]]):
+            result = saturday.merge_us(prior, {**current, "sectors": invalid})
+            self.assertEqual(result["sectors"], prior["sectors"])
+            self.assertEqual(result["scanCoverage"]["US"]["asOf"], "2026-12-11")
 
     def test_holiday_friday_does_not_require_a_nonexistent_close(self):
         with tempfile.TemporaryDirectory() as tmp:

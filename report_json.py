@@ -777,6 +777,25 @@ def build_report_unmatched_item(record, metrics_lookup=None):
     return report_item
 
 
+def _us_names():
+    from report_metrics import read_universe_json
+
+    source = read_universe_json(REPORT_DIR) or {}
+    fields, markets = source.get("fields"), source.get("markets")
+    if not isinstance(fields, list) or "symbol" not in fields or "name" not in fields:
+        return {}
+    us = markets.get("US") if isinstance(markets, dict) else None
+    rows = us.get("rows") if isinstance(us, dict) else None
+    if not isinstance(rows, list):
+        return {}
+    symbol, name = fields.index("symbol"), fields.index("name")
+    return {
+        row[symbol]: row[name].strip() for row in rows
+        if isinstance(row, list) and len(row) > max(symbol, name)
+        and isinstance(row[symbol], str) and isinstance(row[name], str) and row[name].strip()
+    }
+
+
 def build_report_groups(
     data_dict,
     group_metadata,
@@ -785,6 +804,7 @@ def build_report_groups(
     unmatched_by_group=None
 ):
     groups = []
+    us_names = None
 
     for group_key in display_order:
         if group_key in {"indices", "sectors"}:
@@ -891,6 +911,13 @@ def build_report_groups(
 
                     seen_symbols.add(report_item["symbol"])
                     unmatched_items.append(report_item)
+
+        if market == "US":
+            if us_names is None:
+                us_names = _us_names()
+            for row in items + unmatched_items:
+                if not row["name"].strip() and row["symbol"] in us_names:
+                    row["name"] = us_names[row["symbol"]]
 
         group_ma_list = [
             int(value)

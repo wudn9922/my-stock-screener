@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { type FinancialHistory } from '../../fundamentals/FinancialHistory';
-import { ZONE_TEXT, buildPeRiver, formatMultiple, zoneOf, type PriceBar } from '../../fundamentals/peRiver';
+import { PUBLISH_DELAY_DAYS, ZONE_TEXT, buildPeRiver, formatMultiple, zoneOf, type PriceBar } from '../../fundamentals/peRiver';
 import { calendarDate, getMarketProfile } from '../../market-data/MarketProfile';
 import { PanelBoundary } from '../PanelBoundary';
 import { FoldCard } from './FoldCard';
@@ -201,7 +201,7 @@ export function PeRiverPanel({
     <FoldCard
       className="pe-river"
       title="本益比河流圖"
-      summary={riverSummary(load, result, priceDate)}
+      summary={riverSummary(load, result, priceDate, history.market)}
       defaultOpen={defaultOpen}
       lazy
       dataAttributes={{ 'data-group': 'pe-river', 'data-state': state }}
@@ -212,12 +212,14 @@ export function PeRiverPanel({
 }
 
 /** One line in the folded head: the current multiple once the prices are in, else the state. */
-function riverSummary(load: PriceLoad, result: ReturnType<typeof buildPeRiver> | null, priceDate: string): string {
+function riverSummary(load: PriceLoad, result: ReturnType<typeof buildPeRiver> | null, priceDate: string, market: FinancialHistory['market']): string {
   if (load.status === 'loading') return '載入股價與本益比中';
   if (load.status === 'error') return '股價資料暫時無法載入，展開後可重試';
   if (result && result.status === 'ok') {
     const current = result.model.current;
-    return current ? `${priceDate} · ${currentBasisLabel(current)} ${formatMultiple(current.pe)} · EPS 期末 ${current.epsPeriodEnd} · ${percentileText(current)}` : '河流圖已計算，目前沒有可用的本益比';
+    const basisNote = market === 'US' && current?.basis === 'ttm'
+      ? `。河流圖為避免提前使用財報，季末至少 ${PUBLISH_DELAY_DAYS.US.quarter} 天後才納入 EPS；圖表標頭採最新估值快照，可能已含新一季。` : '';
+    return current ? `${priceDate} · ${currentBasisLabel(current)} ${formatMultiple(current.pe)} · EPS 期末 ${current.epsPeriodEnd} · ${percentileText(current)}${basisNote}` : '河流圖已計算，目前沒有可用的本益比';
   }
   return result?.message ?? '資料不足，無法計算河流圖';
 }

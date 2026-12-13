@@ -30,6 +30,10 @@ test('tiles view: periods, relative mode and parent filter', async ({ page }) =>
   await page.goto('./?page=themes');
   await expect(page.locator('.theme-tile')).toHaveCount(30);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  await settleLayout(page);
+  const offsets = await page.locator('.theme-tile').evaluateAll(tiles => tiles.map(tile =>
+    tile.querySelector('.tile-value')!.getBoundingClientRect().top - tile.getBoundingClientRect().top));
+  expect(Math.max(...offsets) - Math.min(...offsets)).toBeLessThanOrEqual(1);
   const first = await page.locator('.theme-tile .tile-value').first().textContent();
   await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '3月' }).click();
   await expect(page.locator('.theme-tile .tile-value').first()).not.toHaveText(first ?? '');

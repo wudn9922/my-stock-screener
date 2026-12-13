@@ -129,6 +129,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
   const data = report.markets.find((entry) => entry.key === market);
   const meta = MARKET_META[market];
   const { sources, asOf } = sourceSummary(data?.indices ?? []);
+  const summaryDates = [...new Set(data?.indices.map(index => index.asOf).filter(Boolean).map(date => formatDateTime(date, false)))];
   const counts = useMemo(() => {
     const out = { bull: 0, bear: 0, other: 0 };
     for (const index of data?.indices ?? [])
@@ -188,7 +189,9 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
             <BreadthCard market={market} />
           </>
         )}
-        <LineTextCard title={`${data.flag || meta.flag} ${data.name || meta.name} LINE 摘要`} text={marketSummary(data.lineText, data.indices)} />
+        <LineTextCard title={`${data.flag || meta.flag} ${data.name || meta.name} LINE 摘要`}
+          text={marketSummary(data.lineText, data.indices)}
+          reportDate={summaryDates.join('、') || formatDateTime(report.reportDate, false)} />
         {market === 'us' && <NewsDigestCard />}
         <HelpDisclosure label="資料來源">
           <p>資料來源：{sources.length ? sources.join('、') : '每日量化報告'}

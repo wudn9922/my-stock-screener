@@ -635,6 +635,10 @@ function ScreenerView({
     if (growthFields && growthGroupHasRecords) {
       for (const key of GROWTH_NUMERIC_KEYS) if (growthFields[key]) shown[key] = null;
     }
+    // These fields trigger the same-day restriction in applyFilters. Keep the
+    // group-wide baseline for saved lists and other fields unchanged.
+    const current = filterAvailability(context.asOf ? viewItems.filter(item => item.asOf === context.asOf) : viewItems, context);
+    for (const key of ['rs', 'rs1', 'rs3', 'vr', 'vol', 'amt'] as const) shown[key] = current[key];
     // Unlike numeric gates, the quality exclusions retain unknown individual quality
     // when the same-market source is usable. Use the actual candidate rows, as applyFilters does.
     return { ...shown, ...growthQualityAvailability(viewItems, context) };
@@ -1010,7 +1014,7 @@ function ScreenerView({
               onClick={() => setFilters(removeFilter(filters, chip.id as ChipId))}
             >
               {chip.label}
-              {chip.unavailable && <span className="chip-off">未套用</span>}
+              {chip.unavailable && <span className="chip-off">{chip.key === 'rs' ? 'RS 今日無資料，未套用' : '未套用'}</span>}
               <X size={13} aria-hidden="true" />
             </button>
           ))}
@@ -1036,7 +1040,7 @@ function ScreenerView({
       )}
       {!resultsBlocked && (filters.fq || filters.fqeps) && items.some(item => growthRecordFor(item, growth)?.quality == null) && (
         <p className="screener-date-notice" role="status">
-          財報品質未知的股票依排除規則保留，不代表其品質已確認良好。
+          財報品質未知的股票在「良好或未知」與「排除有限」下皆保留，不代表其品質已確認良好。
         </p>
       )}
       {universeMarketData && (
@@ -1134,7 +1138,7 @@ function ScreenerView({
       ) : filters.per && peRiver === null ? (
         <PageState kind="error" title="本益比河流資料尚未產生或暫時無法取得" message="請重新載入，或移除河流分位條件；不會顯示未經篩選的結果。" onRetry={retryPeRiver} />
       ) : ambushUnavailable ? (
-        <PageState kind="error" title={ambushUnavailable} message="潛伏流動性條件尚未驗證；請移除條件或等資料更新。" />
+        <PageState kind="error" title={ambushUnavailable} message="流動性條件無法套用；請移除條件或等資料更新。" />
       ) : valuationStatus ? (
         <PageState kind="error" title="這個群組的股票沒有可用的本益比河流" message="河流分位條件尚未驗證；請移除該條件。" />
       ) : charts && items.length > 0 ? (
@@ -1262,7 +1266,7 @@ export default function ScreenerPage({ report, reload, navigate, openChart, grou
         <div>
           <h2 className="page-title">選股</h2>
           {report.status === 'ok' && (
-            <PageFooterNote><HelpDisclosure label="選股說明">可用手動自選清單、每日策略群組或全市場作為篩選來源。這裡只顯示篩選結果；條件自選會開啟追蹤頁，以目前的資料重新計算。新增或移除手動自選股請到清單管理。點選股票可開啟圖表。</HelpDisclosure></PageFooterNote>
+            <PageFooterNote><HelpDisclosure label="選股說明">可用手動自選清單、每日策略群組或全市場作為篩選來源。這裡只顯示篩選結果；條件自選會開啟追蹤頁，以目前的資料重新計算。新增或移除手動自選股請到清單管理。點選股票可開啟圖表。台股潛伏：LINE 日報看當日成交量，Atlas「潛伏」預設看 20 日平均成交量，因此兩邊名單可能不同。</HelpDisclosure></PageFooterNote>
           )}
         </div>
       </div>

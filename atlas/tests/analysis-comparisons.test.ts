@@ -137,6 +137,31 @@ describe("historical screener results", () => {
       [],
     );
   });
+  it("uses the 12/10 and 12/11 TW scan memberships without inventing observations or failed conditions", () => {
+    const scan = (asOf: string, symbols: string[]) => {
+      const items = symbols.map((s) => item(s, asOf, 1));
+      return { items, context: { market: "TW" as const, asOf },
+        group: { key: "tw_all", name: "全市場潛伏", market: "TW" as const, kind: "scan" as const, maList: [20], items } };
+    };
+    // Just the membership keys from generated screener-history/TW-2026-12-{10,11}.
+    const prev = scan("2026-12-10", ["6925.TWO", "2466.TW"]);
+    const next = scan("2026-12-11", ["9933.TW", "3701.TW", "2603.TW", "2413.TW", "3293.TWO",
+      "2474.TW", "2504.TW", "2049.TW", "6285.TW", "3227.TWO", "1519.TW"]);
+    const filters = parseFilters("");
+    const result = compareScreenerResults(prev, next, filters);
+    expect(result.error).toBeNull();
+    expect(result.rows.filter(r => r.kind === "entered")).toHaveLength(11);
+    expect(result.rows.filter(r => r.kind === "left").map(r => r.symbol)).toEqual(["2466.TW", "6925.TWO"]);
+    expect(result.rows.every(r => r.reason.includes("未入選當日掃描名單"))).toBe(true);
+    const empty = { ...prev, items: [], group: { ...prev.group, asOf: prev.context.asOf, items: [] } };
+    expect(compareScreenerResults(empty, next, filters).rows.filter(r => r.kind === "entered")).toHaveLength(11);
+    expect(compareScreenerResults({ ...prev, group: null }, next, filters).error).toContain("無法比較");
+    const failed = scan("2026-12-10", ["9933.TW", "3701.TW"]);
+    failed.items[0]!.status = "failed";
+    const rows = compareScreenerResults(failed, next, filters).rows;
+    expect(rows.find(r => r.symbol === "9933.TW")?.kind).toBe("unavailable");
+    expect(rows.find(r => r.symbol === "3701.TW")?.kind).toBe("retained");
+  });
   it("identifies entries, retained, exits and missing observations with the same conditions", () => {
     const before = ["A", "B", "C", "D"].map((s, i) =>
       item(s, "2026-10-27", [1, 2, 2, 1][i]),

@@ -477,3 +477,22 @@ test("quarterly calibration before its first tick is not a failed or missing run
   await expect(pending.locator(".data-status-badge")).toHaveClass(/\bis-not_expected\b/);
   await expect(pending).toContainText("等待排程");
 });
+
+test("a missed Saturday publication appears in health totals, not as an unknown run", async ({ page }) => {
+  await mockSite(page);
+  const run = {
+    file: "schedule-us-saturday.yml", name: "週六美股報告", status: "late",
+    conclusion: null, startedAt: null, updatedAt: null,
+    url: "https://github.com/wudn9922/my-stock-screener/actions/workflows/schedule-us-saturday.yml",
+    reason: "2026-12-12 08:47 UTC 時段逾期／未執行（預覽不算交付）",
+  };
+  await page.route("**/report/data-status.json", route =>
+    route.fulfill({ json: { ...payload, sources: [sources[0]], workflows: [run] } }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const panel = page.getByRole("region", { name: "資料狀態", exact: true });
+  await expect(panel.getByRole("heading", { level: 2 })).toHaveText("1 項延遲・0 項過期・0 項缺少");
+  await expect(panel).toContainText("正常 1／共 2 項");
+  await expect(panel.getByText("逾期／未執行", { exact: true })).toHaveClass(/\bis-late\b/);
+  await expect(panel).toContainText(run.reason);
+});

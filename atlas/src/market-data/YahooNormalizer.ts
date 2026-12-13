@@ -299,6 +299,18 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     // aggregate. If the aggregate is invalid, never present the appended
     // single session as the whole period.
     if ((periodStarts.get(time) ?? originalTime) < originalTime) continue;
+    // US 5m timestamps mark the start of the interval. A flat zero-share
+    // snapshot at/after the regular close is not another five-minute candle.
+    if (timeframe === '5m' && market.market === 'US' && canonicalSymbol && US_SYMBOL_REGEX.test(canonicalSymbol)
+      && result.meta?.exchangeTimezoneName === market.timezone && rawVolume === 0
+      && open === close && rowHigh === close && rowLow === close) {
+      const day = sessionDate(time, market);
+      const closeAt = marketDateTime(day, market.sessionCloseMinutes, market);
+      const regular = result.meta.currentTradingPeriod?.regular;
+      const early = regular && regular.start === marketDateTime(day, market.sessionOpenMinutes, market)
+        && regular.end === regular.start + 210 * 60;
+      if (time >= (early ? regular.end : closeAt)) continue;
+    }
     if (q.volume?.[i] == null) missingVolumeAt.add(time); else missingVolumeAt.delete(time);
     if (rawVolume === 0) explicitlyZeroVolume.add(time); else explicitlyZeroVolume.delete(time);
     byTime.set(time, {
