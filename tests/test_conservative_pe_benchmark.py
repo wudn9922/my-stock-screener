@@ -1,0 +1,247 @@
+"""Only canned responses; no live inference, external credentials or stock writes."""
+import contextlib
+from functools import partial
+import io
+import json
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+import requests
+
+from scripts import benchmark_conservative_pe as bench
+
+pe = bench.pe
+MODEL = pe.openrouter_provider()["model"]
+ENV = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
+       "OPENROUTER_API_KEY": "do-not-record", "CLOUDFLARE_API_TOKEN": "fake",
+       "CLOUDFLARE_ACCOUNT_ID": "a" * 32, "GEMINI_API_KEY": "fake", "GROQ_API_KEY": "fake"}
+
+
+def response(status, **data):
+    return Mock(status_code=status, headers={}, **{"json.return_value": data})
+
+
+def auth(remaining=8):
+    return response(200, data={"is_free_tier": True, "label": "do-not-record", "limit_remaining": 0,
+                               "free_model_daily_requests": {"remaining": remaining}})
+
+
+def catalog(*levels, model=MODEL):
+    return response(200, data=[dict(id=model, pricing=dict(prompt="0", completion="0"),
+                                    reasoning={"supported_efforts": list(levels)})])
+
+
+def answer(symbol="NHC", ratio=None):
+    _, news, segments = bench.sample(symbol)
+    return dict(concern="投資證券、淨利、2014、稅後", evidence="do-not-record", confidence="low",
+                affectedEarningsRatio=ratio, segmentEvidence=next(iter(segments["facts"])),
+                riskEvidence=next(iter(segments["riskFactors"]), None),
+                news=[{"url": item["url"], "date": item["date"]} for item in news])
+
+
+def reply(stop="stop", raw=None, model=MODEL):
+    return response(200, model=model, usage={"cost": 0, "completion_tokens": 4000,
+                    "completion_tokens_details": {"reasoning_tokens": 3998}},
+                    choices=[dict(finish_reason=stop, message=dict(
+                        content=json.dumps(answer()) if raw is None else raw, reasoning="do-not-record"))])
+
+
+class Benchmark(unittest.TestCase):
+    def setUp(self):
+        self.http = Mock()
+        self.http.get.side_effect = [auth(), catalog("low", "medium", "high")]
+        self.http.post.return_value = reply()
+        self.enterContext(patch.dict(os.environ, ENV, clear=True))
+        self.session = self.enterContext(patch.object(requests, "Session"))
+        self.session.return_value.__enter__.return_value = self.http
+        self.enterContext(patch.object(pe, "Providers", partial(pe.Providers, sleep=lambda _: None)))
+        self.enterContext(patch.object(pe, "budget_state", side_effect=lambda path, now: pe.empty_budget(now)))
+        self.enterContext(patch.object(pe, "write_json", side_effect=AssertionError("no writes")))
+
+    def run_cli(self, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            bench.main(list(args))
+        rows = json.loads(output.getvalue())
+        self.assertNotIn("do-not-record", output.getvalue() + bench.summary(rows, "common"))
+        return rows
+
+    def test_plan_no_network_levels_are_route_specific(self):
+        rows = self.run_cli()
+        self.session.assert_not_called()
+        self.assertTrue(all("seconds" not in row for row in rows))
+        self.assertEqual(len(rows), 16)
+        self.assertEqual([r["requested"] for r in rows if r["provider"] == "cloudflare-qwen"], ["low", "medium", "xhigh"])
+        self.assertEqual([r["requested"] for r in rows if r["provider"] == "gemini-flash"], ["low", "medium", "high"])
+        self.assertEqual(rows[-1]["status"], "requires-free-catalog")
+
+    def test_live_requires_free_opt_in_and_known_levels(self):
+        del os.environ["CONSERVATIVE_PE_AI_FREE_TIER"]
+        with self.assertRaises(SystemExit):
+            self.run_cli("--live")
+        self.http.get.assert_not_called()
+        os.environ.update(ENV)
+        rows = self.run_cli("--live", "--provider", "cloudflare-qwen", "--effort", "high")
+        self.assertEqual(rows[0]["status"], "unsupported")
+        self.http.post.assert_not_called()
+
+    def test_auth_only_no_model_call_or_credit_confusion(self):
+        rows = self.run_cli("--provider", bench.ROUTER, "--live", "--auth-only")
+        self.assertEqual(rows[0]["freeRemaining"], 8)
+        self.assertTrue(rows[0]["freeTier"])
+        self.assertEqual(self.http.get.call_count, 1)
+        self.http.post.assert_not_called()
+        for code in (401, 403, 429):
+            self.http.get.side_effect = [response(code, error="do-not-record")]
+            self.assertEqual(bench.router_auth(self.http, "fake"), (f"http-{code}", None, None))
+
+    def test_free_counter_and_exact_catalog(self):
+        self.http.get.side_effect = [auth(1), catalog("minimal", "low", "unknown")]
+        rows = self.run_cli("--live", "--provider", bench.ROUTER)
+        self.assertEqual([r["status"] for r in rows], ["authenticated", "validated", "free-budget", "free-budget"])
+        self.assertEqual(self.http.post.call_count, 1)
+        self.assertNotIn("reasoning", self.http.post.call_args.kwargs["json"])
+        self.http.get.side_effect = [auth(), catalog("high", model=MODEL.removesuffix(":free"))]
+        rows = self.run_cli("--live", "--provider", bench.ROUTER)
+        self.assertEqual(rows[-1]["status"], "free-catalog-unverified")
+        self.assertEqual(self.http.post.call_count, 1)
+
+    def test_high_effort_received_but_never_claimed_in_effect(self):
+        self.http.post.return_value = reply("length")
+        rows = self.run_cli("--live", "--provider", bench.ROUTER, "--effort", "high")
+        self.assertEqual(self.http.post.call_args.kwargs["json"]["reasoning"]["effort"], "high")
+        row = rows[-1]
+        self.assertEqual((row["status"], row["reasoningTokens"], row["visibleTokens"]), ("incomplete:length", 3998, 2))
+        self.assertIsNone(row["reportedEffort"])
+        self.assertGreaterEqual(row["seconds"], 0)
+        self.assertNotIn("quality", row)
+
+    def test_failure_reasons_and_redaction(self):
+        for fixture, expected in [(response(429), "http-429"), (requests.Timeout("do-not-record"), "timeout"),
+                                  (reply(raw="do-not-record"), "invalid-json"), (reply(raw="{}"), "validation:schema"),
+                                  (reply(model="do-not-record"), "unverified-free-response"),
+                                  (response(400, error={"message": "reasoning_effort not supported"}), "unsupported")]:
+            self.http.post.side_effect = [fixture]
+            self.http.get.side_effect = [auth(), catalog("low")]
+            row = self.run_cli("--live", "--provider", bench.ROUTER, "--effort", "low")[-1]
+            self.assertEqual(row["status"], expected)
+
+    def test_identical_cases_caps_and_measured_tokens(self):
+        data = dict(candidates=[{"finishReason": "STOP", "content": {"parts": [
+            {"thought": True, "text": "do-not-record"}, {"text": json.dumps(answer())}]}}],
+                    usageMetadata={"thoughtsTokenCount": 750, "candidatesTokenCount": 140})
+        self.http.post.side_effect = [reply(), response(200, **data), reply(), response(200, **data)]
+        rows = self.run_cli("--live", "--effort", "low", "--max-calls", "4")
+        self.assertEqual(rows[-1]["status"], "call-limit")
+        self.assertEqual(self.http.post.call_count, 4)
+        self.assertEqual([r.get("quality") for r in rows[1:5]], ["control-pass"] * 4)
+        for call in self.http.post.call_args_list:
+            body = call.kwargs["json"]
+            text = body["contents"][0]["parts"][0]["text"] if "contents" in body else body["messages"][0]["content"]
+            self.assertEqual(text, bench.sample("NHC")[0])
+            self.assertEqual(call.kwargs["timeout"], 60)
+        self.assertEqual((rows[2]["visibleTokens"], rows[2]["outputTokens"]), (140, 890))
+        self.assertEqual(pe.load_providers()[0]["max_output_tokens"], 4500)
+
+    def test_configured_limits_levels_and_quota(self):
+        self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
+        row = self.run_cli("--provider", "gemini-hydrogen", "--effort", "xhigh", "--profile", "configured", "--live")[0]
+        config = self.http.post.call_args.kwargs["json"]["generationConfig"]
+        self.assertEqual((config["thinkingConfig"]["thinkingLevel"], config["maxOutputTokens"]), ("XHIGH", 8192))
+        self.assertEqual(row["status"], "incomplete:MAX_TOKENS")
+        self.assertIsNone(row["reasoningTokens"])
+        self.http.post.reset_mock()
+        self.http.post.return_value = reply()
+        rows = self.run_cli("--provider", "cloudflare-qwen", "--cases", "4", "--live")
+        self.assertEqual(self.http.post.call_count, 7)
+        self.assertEqual(rows[-1]["status"], "unavailable-or-budget")
+        self.assertNotIn("seconds", rows[-1])
+
+    def test_control_distinguishes_raw_null_from_numeric_hallucination(self):
+        for symbol in bench.CASES:
+            _, sources, segments = bench.sample(symbol)
+            expected = .0931 if symbol == "CBAN" else None
+            raw = answer(symbol, expected)
+            self.assertEqual(bench.checks(json.dumps(raw), sources, segments, symbol), "control-pass")
+            wrong = dict(raw, affectedEarningsRatio=None if symbol == "CBAN" else .1)
+            if symbol != "CBAN":
+                wrong["segmentEvidence"] = None
+            self.assertNotEqual(bench.checks(json.dumps(wrong), sources, segments, symbol), "control-pass")
+
+    def test_router_absent_reasoning_metadata_does_not_invent_efforts(self):
+        self.http.get.side_effect = [auth(), catalog()]
+        result = self.run_cli("--live", "--provider", bench.ROUTER, "--effort", "high")
+        self.assertEqual(result[-1]["status"], "not-advertised")
+        self.http.post.assert_not_called()
+
+    def test_reported_effort_and_disabled_route_stay_distinct(self):
+        self.http.post.return_value = reply()
+        self.http.post.return_value.json.return_value["reasoning_effort"] = "medium"
+        result = self.run_cli("--live", "--provider", bench.ROUTER, "--effort", "high")[-1]
+        self.assertEqual((result["status"], result["reportedEffort"]), ("different-effort", "medium"))
+        self.http.post.reset_mock()
+        self.http.get.side_effect = [auth(), catalog("low", "medium")]
+        self.http.post.return_value = reply(model="do-not-record")
+        result = self.run_cli("--live", "--provider", bench.ROUTER)
+        self.assertEqual(result[1]["status"], "unverified-free-response")
+        self.assertEqual(self.http.post.call_count, 1)
+        self.assertNotIn("seconds", result[-1])
+
+    def test_matched_rerun_changes_only_cap(self):
+        args = ("--live", "--provider", bench.ROUTER, "--effort", "high", "--profile", "common")
+        self.http.post.return_value = reply("length")
+        previous = self.run_cli(*args)[-1]
+        self.assertEqual((previous["capSignal"], previous["cap"], self.http.post.call_count), ("length", 4000, 1))
+        self.http.get.side_effect = [auth(), catalog("high")]
+        self.http.post.return_value = reply()
+        rerun = self.run_cli(*args, "--output-cap", "8192", "--rerun-reason", previous["capSignal"])[-1]
+        self.assertEqual((rerun["cap"], rerun["priorSignal"], rerun["timeout"]), (8192, "length", 60))
+        before, after = (call.kwargs["json"].copy() for call in self.http.post.call_args_list)
+        self.assertEqual((before.pop("max_tokens"), after.pop("max_tokens")), (4000, 8192))
+        self.assertEqual(before, after)
+        self.assertEqual(after["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
+
+    def test_override_rejects_unmatched_or_unsafe_cases_before_network(self):
+        args = ("--live", "--provider", "groq-qwen", "--effort", "low", "--rerun-reason", "length")
+        with contextlib.redirect_stderr(io.StringIO()):
+            for change in (("--cases", "2"), ("--provider", "all"), ("--effort", "supported"),
+                           ("--rerun-reason", "none"), ("--rerun-reason", "http-429"),
+                           ("--output-cap", "4000"), ("--output-cap", "3999"), ("--output-cap", "7000"),
+                           ("--provider", "cloudflare-qwen", "--output-cap", "4021"),
+                           ("--provider", "gemini-hydrogen", "--output-cap", "16385")):
+                with self.subTest(change=change), self.assertRaises(SystemExit):
+                    self.run_cli(*args, "--output-cap", "5000", *change)
+        self.session.assert_not_called()
+
+    def test_targeted_rerun_preserves_configured_timeout_and_free_counter(self):
+        args = ("--live", "--effort", "high", "--profile", "configured", "--output-cap", "12000")
+        self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
+        row = self.run_cli(*args, "--provider", "gemini-hydrogen", "--rerun-reason", "MAX_TOKENS")[0]
+        self.assertEqual((row["cap"], row["timeout"], row["capSignal"]), (12000, 60, "MAX_TOKENS"))
+        self.assertEqual(self.http.post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 12000)
+        self.http.get.side_effect = [auth(0), catalog("high")]
+        row = self.run_cli(*args, "--provider", bench.ROUTER, "--rerun-reason", "length")[-1]
+        self.assertEqual(row["status"], "free-budget")
+        self.assertEqual(self.http.post.call_count, 1)
+
+    def test_near_zero_requires_actual_usage_not_just_empty_text(self):
+        args = ("--live", "--provider", "groq-qwen", "--effort", "high")
+        unknown = reply(raw="")
+        del unknown.json.return_value["usage"]["completion_tokens_details"]
+        self.http.post.side_effect = [reply(raw=""), unknown, response(429), requests.Timeout()]
+        self.assertEqual(self.run_cli(*args)[0]["capSignal"], "near-zero-visible")
+        for status in ("invalid-json", "http-429", "timeout"):
+            row = self.run_cli(*args)[0]
+            self.assertEqual(row["status"], status)
+            self.assertNotIn("capSignal", row)
+        self.assertEqual(self.http.post.call_count, 4)
+
+    def test_manual_only_workflow(self):
+        workflow = Path(".github/workflows/conservative-pe-benchmark.yml").read_text()
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("github.ref == 'refs/heads/main'", workflow)
+        self.assertNotIn("schedule:", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertNotIn("publish ", workflow)

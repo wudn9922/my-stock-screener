@@ -1,0 +1,100 @@
+name: Conservative PE benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      live:
+        type: boolean
+        description: 'I reserved separate free quota for this run. No persistent accounting. Off = offline plan.'
+        default: false
+      auth_only:
+        type: boolean
+        description: 'Live OpenRouter authentication check only (provider must be openrouter-free)'
+        default: false
+      provider:
+        type: choice
+        options: [all, groq-qwen, gemini-hydrogen, cloudflare-qwen, gemini-flash, openrouter-free]
+        default: all
+      effort:
+        type: choice
+        options: [supported, default, none, minimal, low, medium, high, xhigh, max]
+        default: supported
+      profile:
+        type: choice
+        description: 'common = 4000 tokens / 60s; configured = route-specific caps'
+        options: [common, configured]
+        default: common
+      case_start:
+        type: choice
+        description: 'First case: 1 NHC, 2 CBAN, 3 AME, 4 ORCL'
+        options: ['1', '2', '3', '4']
+        default: '1'
+      cases:
+        type: choice
+        description: 'Cases per level, starting at selected case (stop at or before case 4)'
+        options: ['1', '2', '3', '4']
+        default: '1'
+      output_cap:
+        type: number
+        description: '0 keeps profile cap; increase only for one matched case, route and effort'
+        default: 0
+      rerun_reason:
+        type: choice
+        description: 'Confirm prior Cap signal for same profile/route/effort/case. Never use for 429 or timeout.'
+        options: [none, length, MAX_TOKENS, near-zero-visible]
+        default: none
+      max_calls:
+        type: number
+        description: 'Maximum inference requests across all routes (1–24)'
+        default: 24
+permissions:
+  contents: read
+concurrency:
+  group: conservative-pe-benchmark
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: inputs.live && !inputs.auth_only
+        with:
+          ref: generated
+          path: benchmark-budget
+          persist-credentials: false
+          sparse-checkout: docs/report/conservative-pe-budget.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests lxml
+      - name: Measure selected public controls only
+        env:
+          PROVIDER: ${{ inputs.provider }}
+          EFFORT: ${{ inputs.effort }}
+          PROFILE: ${{ inputs.profile }}
+          CASE_START: ${{ inputs.case_start }}
+          CASES: ${{ inputs.cases }}
+          OUTPUT_CAP: ${{ inputs.output_cap }}
+          RERUN_REASON: ${{ inputs.rerun_reason }}
+          MAX_CALLS: ${{ inputs.max_calls }}
+          LIVE: ${{ inputs.live }}
+          AUTH_ONLY: ${{ inputs.auth_only }}
+          CONSERVATIVE_PE_AI_ENABLED: ${{ vars.CONSERVATIVE_PE_AI_ENABLED }}
+          CONSERVATIVE_PE_AI_FREE_TIER: ${{ vars.CONSERVATIVE_PE_AI_FREE_TIER }}
+          OPENROUTER_API_KEY: ${{ inputs.live && (inputs.provider == 'all' || inputs.provider == 'openrouter-free') && secrets.OPENROUTER_API_KEY || '' }}
+          GROQ_API_KEY: ${{ inputs.live && !inputs.auth_only && (inputs.provider == 'all' || inputs.provider == 'groq-qwen') && secrets.GROQ_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ inputs.live && !inputs.auth_only && (inputs.provider == 'all' || startsWith(inputs.provider, 'gemini-')) && secrets.GEMINI_API_KEY || '' }}
+          CLOUDFLARE_API_TOKEN: ${{ inputs.live && !inputs.auth_only && (inputs.provider == 'all' || inputs.provider == 'cloudflare-qwen') && secrets.CLOUDFLARE_API_TOKEN || '' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.live && !inputs.auth_only && (inputs.provider == 'all' || inputs.provider == 'cloudflare-qwen') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+        run: |
+          flags=()
+          if [ "$LIVE" = true ]; then flags+=(--live); fi
+          if [ "$AUTH_ONLY" = true ]; then flags+=(--auth-only); fi
+          python -m scripts.benchmark_conservative_pe --provider "$PROVIDER" --effort "$EFFORT" \
+            --output-cap "$OUTPUT_CAP" --rerun-reason "$RERUN_REASON" \
+            --profile "$PROFILE" --case-start "$CASE_START" --cases "$CASES" --max-calls "$MAX_CALLS" "${flags[@]}"

@@ -17,6 +17,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/build_conservative_pe.py'
+      - 'scripts/benchmark_conservative_pe.py'
+      - '.github/workflows/conservative-pe-benchmark.yml'
       - 'scripts/build_us_segments.py'
       - 'atlas/scripts/seed_financials_sec.py'
       - 'atlas/scripts/sec_client.py'
@@ -105,6 +107,8 @@ jobs:
         id: budget
         if: (github.event.schedule || needs.delivery-slot.outputs.cron) == '43 15 * * *'
         env:
+          CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
+          OPENROUTER_KEY_PRESENT: ${{ secrets.OPENROUTER_API_KEY != '' && '1' || '0' }}
           CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
         run: |
           python - <<'PY'
@@ -133,6 +137,8 @@ jobs:
         run: python -u scripts/build_conservative_pe.py --selector /tmp/conservative-pe-selector.mjs --mode "$ANALYSIS_MODE"
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
+          OPENROUTER_API_KEY: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && secrets.OPENROUTER_API_KEY || '' }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
