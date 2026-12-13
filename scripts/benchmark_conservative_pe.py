@@ -5,10 +5,13 @@ One attempt per (route, effort, case). Use --cases 1 for discovery, then
 No model text, reasoning, stock reports or persistent budget writes.
 """
 import argparse
+import base64
 import contextlib
 import json
 import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
 import requests
@@ -33,6 +36,10 @@ REVIEWED = {
     ("gemini-hydrogen", "gemini-4-hydrogen"): ("high", (8192, 16384), 60),
     ("gemini-flash", "gemini-3.8-flash"): ("medium", (8192,), 180),
     (ROUTER, "meta/muse-ember-1.1:free"): ("max", (8192, 16384), 60),
+}
+FIXED_PROFILES = {
+    "reviewed": REVIEWED,
+    "hydrogen-180": {("gemini-hydrogen", "gemini-4-hydrogen"): ("high", (8192, 16384), 180)},
 }
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # Public SEC evidence only. Short descriptions below are paraphrases, not
@@ -205,7 +212,87 @@ class Meter:
         return response
 
 
-def attempt(providers, row, effort, result):
+def openssl(data, *args):
+    # No shell, inherited credentials, plaintext files, stderr or command-line message.
+    try:
+        return subprocess.run(["/usr/bin/openssl", *args], input=data, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env={"LC_ALL": "C"}, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise pe.Invalid("Review encryption unavailable") from None
+
+
+def seal(cert, data):
+    packet = openssl(data, "cms", "-encrypt", "-binary", "-aes-256-gcm", "-outform", "DER",
+                     "-recip", str(cert), "-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256")
+    if not 0 < len(packet) <= 24576:
+        raise pe.Invalid("Invalid encrypted packet")
+    return base64.b64encode(packet).decode("ascii")
+
+
+@contextlib.contextmanager
+def review_recipient(args):
+    encoded = os.environ.get("REVIEW_CERTIFICATE", "")
+    if not encoded:
+        yield None
+        return
+    if (not args.live or args.profile not in ("reviewed", "hydrogen-180") or args.provider != "gemini-hydrogen"
+            or len(encoded) > 8192):
+        raise pe.Invalid("Unexpected review recipient")
+    try:
+        pem = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise pe.Invalid("Invalid public certificate") from None
+    # Require one canonical, unexpired public X.509 certificate. No trailing
+    # blocks, arbitrary files or provider names. Check CMS before any POST.
+    if not pem.startswith(b"-----BEGIN CERTIFICATE-----") or openssl(pem, "x509", "-outform", "PEM") != pem:
+        raise pe.Invalid("Expected one public PEM certificate")
+    openssl(pem, "x509", "-noout", "-checkend", "0")
+    public = openssl(pem, "x509", "-noout", "-pubkey")
+    details = openssl(public, "rsa", "-pubin", "-noout", "-text")
+    if not re.match(rb"Public-Key: [(](2048|3072|4096) bit[)]", details):
+        raise pe.Invalid("Unsupported recipient key")
+    with tempfile.TemporaryDirectory() as folder:
+        cert = Path(folder) / "recipient.pem"
+        cert.write_bytes(pem)
+        seal(cert, b"public control")
+        yield cert
+
+
+def encrypted_answer(cert, raw, result, seconds, credential):
+    # Only STOP final content from the native parser; never the HTTP body,
+    # thought parts, request headers, extra answer keys or nested metadata.
+    if len(raw) > 32768 or result.get("modelMatch") is False:
+        return None
+    try:
+        answer = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(answer, dict):
+        return None
+    fields = ("concern", "evidence", "confidence", "segmentEvidence", "riskEvidence")
+    final = {k: answer[k] for k in fields if k in answer and
+             (answer[k] is None or isinstance(answer[k], str) and len(answer[k]) <= 2000)}
+    if not any(final.get(k) for k in ("concern", "evidence")):
+        return None
+    ratio = answer.get("affectedEarningsRatio")
+    if "affectedEarningsRatio" in answer and (ratio is None or type(ratio) in (float, int) and 0 <= ratio <= 1):
+        final["affectedEarningsRatio"] = ratio
+    refs = answer.get("news")
+    if isinstance(refs, list) and len(refs) <= 20:
+        final["news"] = [{k: ref[k] for k in ("url", "date")} for ref in refs if isinstance(ref, dict)
+                         and all(isinstance(ref.get(k), str) and len(ref[k]) <= 512 for k in ("url", "date"))]
+    data = {k: result[k] for k in ("case", "model", "requested", "cap", "timeout")}
+    text = json.dumps(dict(data, seconds=round(seconds, 3), answer=final), ensure_ascii=False, allow_nan=False)
+    if len(text) > 16384 or credential in text or re.search(r"</?(think|thought|reasoning)\b", text, re.I):
+        return None
+    try:
+        payload = text.encode("utf-8")
+    except UnicodeError:
+        return None
+    return seal(cert, payload) if len(payload) <= 16384 else None
+
+
+def attempt(providers, row, effort, result, cert=None):
     key = row["id"]
     symbol = result["case"]
     prompt, sources, segments = sample(symbol)
@@ -225,6 +312,9 @@ def attempt(providers, row, effort, result):
             raw, _ = providers.call(key, prompt, symbol, single_attempt=True)
         if providers.latency[key] > result["timeout"]:
             return "deadline"
+        if cert is not None:
+            result["encryptedAnswer"] = encrypted_answer(cert, raw, result, providers.latency[key],
+                                                          providers.env[row["secret"]])
         result["quality"] = checks(raw, sources, segments, symbol)
         if result.get("modelMatch") is False:
             return "different-model-version"
@@ -290,16 +380,19 @@ def reviewed_routes(parser, args, rows):
     if (args.auth_only or args.output_cap or args.rerun_reason != "none" or args.effort != "supported"
             or args.cases not in (1, 4)):
         parser.error("Reviewed comparison requires fixed efforts and caps, no auth-only mode, and 1 or 4 cases.")
-    selected = [r for r in rows if (r["id"], r["model"]) in REVIEWED]
-    if len(selected) != (len(REVIEWED) if args.provider == "all" else 1):
+    if args.profile == "hydrogen-180" and args.provider != "gemini-hydrogen":
+        parser.error("The 180s control requires --provider gemini-hydrogen.")
+    profile = FIXED_PROFILES[args.profile]
+    selected = [r for r in rows if (r["id"], r["model"]) in profile]
+    if len(selected) != (len(profile) if args.provider == "all" else 1):
         parser.error("Select all reviewed routes or one exact reviewed provider.")
-    total = sum(len(REVIEWED[r["id"], r["model"]][1]) for r in selected) * args.cases
+    total = sum(len(profile[r["id"], r["model"]][1]) for r in selected) * args.cases
     if total > args.max_calls:
         parser.error(f"Reviewed profile needs room for {total} calls. Select fewer routes or cases.")
     return selected
 
 
-def run(args, rows, env, session):
+def run(args, rows, env, session, cert=None):
     results = []
     providers = None
     auth = remaining = None
@@ -336,8 +429,8 @@ def run(args, rows, env, session):
                     blocked = "free-catalog-unverified"
         if providers and key not in providers.rows:
             blocked = "not-configured"
-        if args.profile == "reviewed":
-            effort, caps, timeout = REVIEWED[key, model]
+        if args.profile in FIXED_PROFILES:
+            effort, caps, timeout = FIXED_PROFILES[args.profile][key, model]
             cells = [(dict(row, max_output_tokens=cap, timeout_seconds=timeout), effort) for cap in caps]
         else:
             efforts = (levels or ("supported",)) if args.effort == "supported" else (args.effort,)
@@ -352,7 +445,7 @@ def run(args, rows, env, session):
     for index, symbol in enumerate(CASES[args.case_start - 1:args.case_start - 1 + args.cases]):
         # Complete a control across all routes before the next one. Counterbalance
         # which cap runs first; a skipped cell is missing evidence, not a loss.
-        reverse = args.profile == "reviewed" and index % 2
+        reverse = args.profile in FIXED_PROFILES and index % 2
         for row, effort, blocked in (reversed(matrix) if reverse else matrix):
             result = dict(provider=row["id"], model=row["model"], requested=effort, case=symbol,
                           cap=row["max_output_tokens"], timeout=row["timeout_seconds"], profile=args.profile)
@@ -370,7 +463,7 @@ def run(args, rows, env, session):
                 # Providers indexes routes by id. Select the exact cell for this
                 # POST, retaining the same pacing, disable flags and quota ledger.
                 providers.rows[row["id"]] = row
-                status = attempt(providers, row, effort, result)
+                status = attempt(providers, row, effort, result, cert)
                 if row["id"] == ROUTER and remaining is not None and "seconds" in result:
                     remaining -= 1
             result["status"] = status
@@ -404,7 +497,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["all"] + [r["id"] for r in rows], default="all")
     parser.add_argument("--effort", choices=("supported", "default", *EFFORTS), default="supported")
-    parser.add_argument("--profile", choices=("common", "configured", "reviewed"), default="common")
+    parser.add_argument("--profile", choices=("common", "configured", *FIXED_PROFILES), default="common")
     parser.add_argument("--case-start", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--cases", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--max-calls", type=int, choices=range(1, 25), default=24)
@@ -417,15 +510,21 @@ def main(argv=None):
     if args.case_start + args.cases > 5 or args.auth_only and not (args.live and args.provider == ROUTER):
         parser.error("Select cases 1–4. Auth check requires --live --provider openrouter-free.")
     selected = [r for r in rows if args.provider in ("all", r["id"])]
-    if args.profile == "reviewed":
+    if args.profile in FIXED_PROFILES:
         selected = reviewed_routes(parser, args, selected)
     else:
         prepare_caps(parser, args, selected)
     try:
-        with requests.Session() if args.live else contextlib.nullcontext() as session:
-            results = run(args, selected, os.environ, session)
+        with review_recipient(args) as cert:
+            with requests.Session() if args.live else contextlib.nullcontext() as session:
+                results = run(args, selected, os.environ, session, cert)
     except (pe.Invalid, requests.RequestException):
         raise SystemExit("Benchmark unavailable: check free opt-in, selected provider and budget.") from None
+    if cert is not None:
+        # Separate bounded lines so a large multi-case report is not truncated.
+        for row in results:
+            packet = {k: row[k] for k in ("case", "cap", "status")}
+            print(json.dumps(dict(packet, encryptedAnswer=row.pop("encryptedAnswer", None))))
     print(json.dumps(results, allow_nan=False))
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(path, "a", encoding="utf-8") as stream:

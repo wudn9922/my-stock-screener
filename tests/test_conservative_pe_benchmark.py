@@ -1,10 +1,13 @@
 """Only canned responses; no live inference, external credentials or stock writes."""
+import base64
 import contextlib
 from functools import partial
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -299,6 +302,109 @@ class Benchmark(unittest.TestCase):
                     self.run_cli(*args, "--live", *change)
         self.session.assert_not_called()
 
+    def test_hydrogen_180_changes_only_timeout_for_the_same_four_controls(self):
+        args = ("--live", "--provider", "gemini-hydrogen", "--cases", "4", "--max-calls", "8")
+        self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
+        baseline = self.run_cli(*args, "--profile", "reviewed")
+        calls = self.http.post.call_args_list[:]
+        self.http.post.reset_mock()
+        rows = self.run_cli(*args, "--profile", "hydrogen-180")
+        self.assertEqual([row["case"] for row in rows], [case for case in bench.CASES for _ in range(2)])
+        self.assertEqual([row["cap"] for row in rows], [8192, 16384, 16384, 8192] * 2)
+        self.assertEqual([row["timeout"] for row in baseline], [60] * 8)
+        for row, old, new in zip(rows, calls, self.http.post.call_args_list, strict=True):
+            self.assertEqual((row["requested"], row["timeout"]), ("high", 180))
+            self.assertIn("gemini-4-hydrogen:generateContent", new.args[0])
+            self.assertEqual((old.kwargs["timeout"], new.kwargs["timeout"]), (60, 180))
+            self.assertEqual(old.kwargs["json"], new.kwargs["json"])
+            gen = new.kwargs["json"]["generationConfig"]
+            self.assertEqual(gen["thinkingConfig"], {"thinkingLevel": "HIGH", "includeThoughts": False})
+            self.assertEqual(gen["maxOutputTokens"], row["cap"])
+        self.http.get.assert_not_called()
+
+    def test_hydrogen_180_keeps_route_and_budget_guards(self):
+        args = ("--profile", "hydrogen-180", "--provider", "gemini-hydrogen", "--live", "--cases", "4")
+        with contextlib.redirect_stderr(io.StringIO()):
+            for change in (("--provider", "all"), ("--provider", "gemini-flash"), ("--provider", bench.ROUTER),
+                           ("--output-cap", "16384"), ("--effort", "xhigh"), ("--rerun-reason", "length"),
+                           ("--max-calls", "7")):
+                with self.subTest(change=change), self.assertRaises(SystemExit):
+                    self.run_cli(*args, *change)
+        self.session.assert_not_called()
+        state = pe.empty_budget(pe.now())
+        state["providers"]["gemini-hydrogen"] = 17
+        self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
+        with patch.object(pe, "budget_state", return_value=state):
+            rows = self.run_cli(*args)
+        self.assertEqual(self.http.post.call_count, 1)
+        self.assertEqual([r["status"] for r in rows], ["incomplete:MAX_TOKENS"] + ["unavailable-or-budget"] * 7)
+
+    def make_recipient(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cert, key = directory / "public.pem", directory / "private.pem"
+        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "1",
+                        "-subj", "/CN=offline-control", "-keyout", key, "-out", cert], check=True,
+                       capture_output=True, env={"LC_ALL": "C"})
+        os.environ["REVIEW_CERTIFICATE"] = base64.b64encode(cert.read_bytes()).decode("ascii")
+        return key
+
+    def test_encrypted_review_is_bound_to_case_and_contains_final_fields_only(self):
+        key = self.make_recipient()
+        answers = [answer(), dict(answer(), news=[dict(url="https://not-in-input", date="2026-01-01")])]
+        self.http.post.side_effect = [response(200, candidates=[{"finishReason": "STOP", "content": {"parts": [
+            {"thought": True, "text": "private-thought"}, {"text": json.dumps(body)}]}}]) for body in answers]
+        output = io.StringIO()
+        summary = key.parent / "summary.md"
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            bench.main(["--live", "--profile", "hydrogen-180", "--provider", "gemini-hydrogen"])
+        logs = output.getvalue() + summary.read_text()
+        for forbidden in ("private-thought", "do-not-record", "https://not-in-input", "PRIVATE KEY", "fake"):
+            self.assertNotIn(forbidden, logs)
+        first, second, rows = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual([r["status"] for r in rows], ["validated", "validation:citation-not-in-input"])
+        for packet, row, expected in zip([first, second], rows, answers, strict=True):
+            self.assertEqual(set(packet), {"case", "cap", "status", "encryptedAnswer"})
+            self.assertNotIn("encryptedAnswer", row)
+            decoded = subprocess.run(["/usr/bin/openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                      "-inkey", key], input=base64.b64decode(packet["encryptedAnswer"]),
+                                     capture_output=True, env={"LC_ALL": "C"}, check=True)
+            reference = {k: row[k] for k in ("case", "model", "requested", "cap", "timeout", "seconds")}
+            self.assertEqual(json.loads(decoded.stdout), dict(reference, answer=expected))
+
+    def test_no_capture_on_timeout_malformed_or_unrequested(self):
+        args = ("--live", "--profile", "reviewed", "--provider", "gemini-hydrogen")
+        self.http.post.return_value = response(200, candidates=[{"finishReason": "STOP", "content": {
+            "parts": [{"text": json.dumps(answer())}]}}])
+        with patch.object(bench, "openssl", side_effect=AssertionError("not requested")):
+            rows = self.run_cli(*args)
+            self.assertTrue(all("encryptedAnswer" not in row for row in rows))
+        self.make_recipient()
+        self.http.post.side_effect = [response(200, candidates=[{"finishReason": "STOP", "content": {
+            "parts": [{"text": "do-not-record"}]}}]), requests.Timeout("do-not-record")]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            bench.main(list(args))
+        self.assertNotIn("do-not-record", output.getvalue())
+        first, second, _ = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual([r["status"] for r in [first, second]], ["invalid-json", "timeout"])
+        self.assertEqual([r["encryptedAnswer"] for r in [first, second]], [None, None])
+
+    def test_invalid_or_out_of_scope_recipient_fails_before_network(self):
+        key = self.make_recipient()
+        encoded = os.environ["REVIEW_CERTIFICATE"]
+        args = ("--live", "--profile", "reviewed", "--provider", "gemini-hydrogen")
+        for change in (("--profile", "common"), ("--profile", "configured"),
+                       ("--provider", "gemini-flash"), ("--provider", "all")):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.run_cli(*args, *change)
+        for value in ("malformed", "x" * 8193, base64.b64encode(key.read_bytes()).decode(),
+                      base64.b64encode(base64.b64decode(encoded) * 2).decode()):
+            os.environ["REVIEW_CERTIFICATE"] = value
+            with self.assertRaises(SystemExit):
+                self.run_cli(*args)
+        self.session.assert_not_called()
+
     def test_manual_only_workflow(self):
         workflow = Path(".github/workflows/conservative-pe-benchmark.yml").read_text()
         self.assertIn("workflow_dispatch:", workflow)
@@ -306,3 +412,15 @@ class Benchmark(unittest.TestCase):
         self.assertNotIn("schedule:", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("publish ", workflow)
+
+    def test_paired_workflow_limits_inputs_and_secrets(self):
+        paired = Path(".github/workflows/conservative-pe-hydrogen-compare.yml").read_text()
+        self.assertIn("options: [hydrogen-180, reviewed]", paired)
+        self.assertIn("default: hydrogen-180", paired)
+        self.assertIn("group: conservative-pe-benchmark", paired)
+        self.assertIn("--provider gemini-hydrogen --effort supported", paired)
+        self.assertIn("--max-calls 8", paired)
+        self.assertIn("REVIEW_CERTIFICATE: ${{ inputs.review_certificate }}", paired)
+        self.assertEqual(paired.count("secrets."), 1)
+        self.assertIn("inputs.live && secrets.GEMINI_API_KEY", paired)
+        self.assertNotIn("upload-artifact", paired)
