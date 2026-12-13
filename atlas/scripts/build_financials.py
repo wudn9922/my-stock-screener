@@ -1018,6 +1018,9 @@ def repair_document(document):
 # ---------------------------------------------------------------------------------------------
 Q4_EPS_FIELDS = ("epsDiluted", "epsBasic")
 Q4_EPS_SOURCE = "sec"           # only SEC periods take a derived Q4 EPS (and only SEC periods are its pieces)
+# Per-period column: the us-gaap concept of an epsBasic that sec_merge.fill_lp_unit_eps filled from a partnership's
+# per-unit net income (never a piece of a derived Q4: fill_q4_eps leaves such a field alone)
+EPS_BASIC_CONCEPT = "epsBasicConcept"
 Q4_ISSUE = "q4-derived"
 DERIVED_COLUMN = "derived"      # per-period quarterly column: 1 when a value of the period was subtracted
 EPS_TOLERANCE = 0.15            # |EPS − net income / diluted shares| / |EPS| above this: the EPS disagrees with its figures
@@ -1070,6 +1073,8 @@ def fill_q4_eps(annual, quarterly):
     - the Q4 net income is known and the derived value has its sign;
     - the derived value agrees with the Q4 net income over the annual share basis (within EPS_TOLERANCE, plus
       Q4_EPS_ROUNDING because the pieces are cent-rounded EPS): otherwise the basis or the version is wrong.
+    - (epsBasic) no piece holds a partnership's per-unit net income (EPS_BASIC_CONCEPT): that fill covers only
+      the periods SEC reports, it never makes a Q4.
     A filled period gets extra["derived"] = 1. Nothing else is derived here: net income, share counts and
     balance-sheet values of a Q4 are never changed.
     → [(end, field)] of the values filled.
@@ -1103,6 +1108,9 @@ def fill_q4_eps(annual, quarterly):
             continue
         for field in Q4_EPS_FIELDS:
             if item["values"].get(field) is not None:
+                continue
+            if field == "epsBasic" and any(period.get("extra", {}).get(EPS_BASIC_CONCEPT)
+                                           for period in (year, *pieces)):
                 continue
             bases = [
                 share_basis(period["values"].get("dilutedShares"), period["values"].get("netIncome"),
@@ -1142,7 +1150,7 @@ def repair_q4_document(document):
         items = [
             {
                 "end": end, "fy": fys[index], "fq": fqs[index], "src": sources[index],
-                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason")
+                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT)
                           if isinstance(block.get(key), list) and len(block[key]) == count},
                 "values": {field: column[index] for field, column in columns.items()},
             }
