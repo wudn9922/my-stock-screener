@@ -1,10 +1,11 @@
+import { palette } from './palette';
 import { storageName } from './HostingMode';
 import { accessState } from '../auth/access';
 import { getStorageContextKey, userStorage } from '../auth/storage';
 
 /**
  * Per-device display conveniences for the site shell (not part of the exported workspace):
- * color convention and recent searches. Storage failures (private mode, blocked storage) fall
+ * color convention, screener density and recent searches. Storage failures (private mode, blocked storage) fall
  * back to defaults silently.
  */
 export type ColorConvention = 'tw' | 'us';
@@ -12,7 +13,9 @@ export interface RecentSearch {
   symbol: string;
   name: string;
 }
+export type ScreenerDensity = 'detail' | 'compact';
 export interface SitePreferences {
+  screenerDensity?: ScreenerDensity;
   /** `tw`: 紅漲綠跌 (default); `us`: 綠漲紅跌. */
   colors: ColorConvention;
   recent: RecentSearch[];
@@ -29,6 +32,7 @@ function read(): SitePreferences {
     const data = JSON.parse(raw) as Partial<SitePreferences>;
     return {
       colors: data.colors === 'us' ? 'us' : 'tw',
+      ...(data.screenerDensity === 'compact' ? { screenerDensity: 'compact' } : {}),
       recent: Array.isArray(data.recent)
         ? data.recent
             .filter((item): item is RecentSearch => !!item && typeof item.symbol === 'string' && typeof item.name === 'string')
@@ -86,6 +90,9 @@ export const sitePreferences = {
     };
   },
   get: preferences,
+  setScreenerDensity(screenerDensity: ScreenerDensity) {
+    write({ ...preferences(), screenerDensity });
+  },
   setColors(colors: ColorConvention) {
     write({ ...preferences(), colors });
   },
@@ -106,7 +113,7 @@ export interface UpDownColors {
 }
 /** Candle/volume colors; also mirrored as CSS variables `--up` / `--down`. */
 export function upDownColors(colors: ColorConvention = current.colors): UpDownColors {
-  return colors === 'tw' ? { up: '#FF5A5F', down: '#2BC8A8' } : { up: '#2BC8A8', down: '#FF5A5F' };
+  return colors === 'tw' ? { up: palette.red, down: palette.green } : { up: palette.green, down: palette.red };
 }
 
 export function applyColorConvention(colors: ColorConvention = current.colors) {

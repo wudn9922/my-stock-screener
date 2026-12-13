@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import type { IChartApi } from 'lightweight-charts';
 import type { DrawingScene } from './DrawingStateMachine';
 import type { DrawingProjection } from './DrawingModel';
@@ -52,7 +53,7 @@ export class Loupe {
     const snapshot = this.chart.takeScreenshot(true, true),
       ratio = snapshot.width / this.host.clientWidth;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#0f1319';
+    ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, width, height);
     ctx.save();
     ctx.beginPath();
@@ -70,7 +71,7 @@ export class Loupe {
       height,
     );
     ctx.restore();
-    ctx.strokeStyle = '#f5cf7c';
+    ctx.strokeStyle = palette.warn;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(width / 2 - 14, height / 2);

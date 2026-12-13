@@ -10,6 +10,6 @@
   border-radius: 8px;
   background: Canvas;
   color: CanvasText;
-  box-shadow: 0 2px 12px #0005;
+  box-shadow: 0 2px 12px var(--shadow);
 }
 .atlas-inbox-toast small { display: block; }

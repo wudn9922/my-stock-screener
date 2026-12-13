@@ -27,7 +27,7 @@ test("welcome is visible before the app bundle and the normal launch opens watch
       await page
         .locator("#atlas-welcome")
         .evaluate((element) => getComputedStyle(element).backgroundColor),
-    ).toBe("rgb(14, 16, 20)");
+    ).toBe("rgb(11, 17, 32)");
   } finally {
     release();
   }

@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { alertPriceError, validAlertPrice } from './alertPrice';
 import type { AccessSnapshot } from '../auth/access';
 import type { CloudSyncState } from '../cloud/startDrawingSync';
@@ -22,6 +23,6 @@ export function priceAlertDrawing(symbol: string, timeframe: Timeframe, price: n
   return { created: true, drawing: {
     id: crypto.randomUUID(), symbol, type: 'horizontal', points: [{ ...anchor, price }],
     locked: false, visible: true, scope: { timeframes: [timeframe] },
-    style: { color: '#5ca9ff', lineWidth: 2, ...defaults },
+    style: { color: palette.drawing, lineWidth: 2, ...defaults },
   } };
 }

@@ -7,3 +7,8 @@ export async function settleLayout(page: Page): Promise<void> {
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
 }
+
+/** Cards share the shell's scroll owner; wider tables retain a bounded virtual list. */
+export function resultScroller(page: Page) {
+  return page.locator(page.viewportSize()!.width <= 600 ? '#main' : '.screener-list');
+}

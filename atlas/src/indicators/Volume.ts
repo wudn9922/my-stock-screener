@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import type { Bar } from '../market-data/MarketDataProvider';
 
 export function volume(bars: readonly Bar[]): { time: number; value: number }[] {
@@ -12,7 +13,7 @@ export interface ColoredVolumeValue {
 
 export const VOLUME_SMA_PERIOD = 20;
 
-const volumePalette = { up: '#FF5A5Fb3', down: '#2BC8A8b3' };
+const volumePalette = { up: palette.red + 'b3', down: palette.green + 'b3' };
 
 /** Up/down volume colors (`#rrggbb`), shared by the chart's legacy volume and Volume indicator. */
 export function setVolumeColors(up: string, down: string) {
@@ -24,7 +25,7 @@ export function coloredVolume(bars: readonly Bar[]): ColoredVolumeValue[] {
   return bars.filter(bar => !bar.volumeUnknown).map((bar) => ({
     time: bar.time,
     value: bar.volume,
-    color: bar.volumeSuspect ? '#d99b28' : bar.close >= bar.open ? volumePalette.up : volumePalette.down,
+    color: bar.volumeSuspect ? palette.warn : bar.close >= bar.open ? volumePalette.up : volumePalette.down,
   }));
 }
 

@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 /**
  * Price/time axis text. Readability first: the platform UI font (heavier strokes than the former
  * 70%-width Atlas Narrow Axis face, which was too thin on phones), a larger size on narrow screens
@@ -5,7 +6,7 @@
  */
 export const AXIS_FONT_FAMILY =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans TC", Arial, sans-serif';
-export const AXIS_TEXT_COLOR = '#8A94A3';
+export const AXIS_TEXT_COLOR = palette.axis;
 export const AXIS_FONT_SIZE = 12;
 export const AXIS_FONT_SIZE_NARROW = 13;
 const NARROW_QUERY = '(max-width: 640px)';

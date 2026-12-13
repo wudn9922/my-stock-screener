@@ -1,3 +1,4 @@
+import { resultScroller } from './layout';
 import { expect } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { buildReport, mockSite, screenerFixtures } from './mocks';
@@ -122,7 +123,7 @@ test('US full-market ambush loads visible fundamentals in report order and disti
   await expect(firstSymbols.nth(0)).toHaveText('NVDA');
   await expect(firstSymbols.nth(1)).toHaveText('AAPL');
 
-  await page.locator('.screener-list').evaluate(list => list.scrollTo(0, list.scrollHeight));
+  await resultScroller(page).evaluate(list => list.scrollTo(0, list.scrollHeight));
   await expect(firstSymbols.last()).toHaveText('FIX19');
   await expect(rows.last().locator('.screener-display-metrics')).toHaveText('EPS年增 —營收年增 —');
   expect(requests).toHaveLength(2);

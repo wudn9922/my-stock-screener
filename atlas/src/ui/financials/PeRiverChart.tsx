@@ -1,3 +1,4 @@
+import { palette } from '../../app/palette';
 import { useEffect, useRef } from 'react';
 import { ColorType, CrosshairMode, LineSeries, LineStyle, PriceScaleMode, createChart, type MouseEventParams, type Time } from 'lightweight-charts';
 import { formatMultiple } from '../../fundamentals/peRiver';
@@ -30,17 +31,17 @@ export default function PeRiverChart({ data, ariaLabel }: { data: RiverChartData
     const chart = createChart(host, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: '#8a93a3',
+        background: { type: ColorType.Solid, color: palette.bg },
+        textColor: palette.axis,
         fontSize: 11,
         fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif',
         attributionLogo: false,
       },
-      grid: { vertLines: { visible: false }, horzLines: { color: '#1b212b' } },
+      grid: { vertLines: { visible: false }, horzLines: { color: palette.grid } },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: '#6b7587', labelBackgroundColor: '#2b3340' },
-        horzLine: { color: '#6b7587', labelBackgroundColor: '#2b3340' },
+        vertLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
+        horzLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
       },
       // Logarithmic: ten years of growth would otherwise flatten the early bands against the axis.
       rightPriceScale: { borderVisible: false, mode: PriceScaleMode.Logarithmic, scaleMargins: { top: 0.08, bottom: 0.06 } },

@@ -37,8 +37,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #14110A;
-  background: #F5B544;
+  color: var(--on-accent);
+  background: var(--accent);
   box-shadow: none;
 }
 .site-brand b {

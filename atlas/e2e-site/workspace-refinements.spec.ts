@@ -1,3 +1,4 @@
+import './touch-targets.scenario';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';

@@ -16,7 +16,7 @@
   align-items: flex-start;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  background: rgba(224, 164, 58, 0.12);
+  background: var(--warn-soft);
   color: var(--warn);
   font-size: 13px;
   line-height: 1.5;
@@ -84,7 +84,7 @@
 }
 .rates-badge.warn {
   color: var(--warn);
-  background: rgba(224, 164, 58, 0.16);
+  background: var(--warn-soft);
 }
 .rates-badge.lev {
   color: var(--accent-text);
@@ -186,20 +186,20 @@
   touch-action: manipulation;
 }
 .rates-grid-line {
-  stroke: #1b212b;
+  stroke: var(--grid);
   stroke-width: 1;
 }
 .rates-zero-line {
-  stroke: #4a5363;
+  stroke: var(--border-strong);
   stroke-dasharray: 2 3;
 }
 .rates-guide {
-  stroke: #6b7587;
+  stroke: var(--text-3);
   stroke-width: 1;
   stroke-dasharray: 3 3;
 }
 .rates-axis {
-  fill: #8a93a3;
+  fill: var(--text-3);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
@@ -750,8 +750,8 @@ a.rates-static {
 .yield-band-values b { display: block; color: var(--text); font-size: 22px; font-variant-numeric: tabular-nums; margin-top: 5px; }
 .yield-band-track { height: 34px; position: relative; margin: 12px 0; }
 .yield-band-track i { position: absolute; }
-.yield-band-interval { top: 10px; height: 14px; border: 1px solid var(--accent, #3d8bfd); border-radius: 10px; background: #3d8bfd30; }
+.yield-band-interval { top: 10px; height: 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); }
 .yield-band-center { top: 4px; height: 26px; border-left: 2px dashed var(--text-3); }
-.yield-band-current { top: 0; height: 34px; border-left: 3px solid #f0b35b; }
+.yield-band-current { top: 0; height: 34px; border-left: 3px solid var(--warn); }
 .yield-band-current-value { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; font-size: 16px; }
 .yield-band-current-value small { color: var(--text-3); font-size: 12px; }

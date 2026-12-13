@@ -1,0 +1,52 @@
+import { useEffect, useRef, useState } from 'react';
+import { klineArchive } from '../market-data/KlineArchive';
+import { sparkGeometry } from './themesView';
+
+const SESSIONS = 60;
+const WIDTH = 78, HEIGHT = 36;
+
+export async function loadScreenerSpark(symbol: string, signal: AbortSignal) {
+  // A bounded window crosses New Year but never asks for the whole listing history.
+  // Unlike full charts, a missing archive must not fall back to a quote provider.
+  const to = Math.floor(Date.now() / 1000);
+  const data = await klineArchive().getDaily(symbol, { from: to - 180 * 86400, to }, signal);
+  if (!data || data.archive?.incomplete) return null;
+  const closes = data.bars.slice(-SESSIONS).map(bar => bar.close);
+  if (closes.length < 2) return null;
+  const change = closes.at(-1)! - closes[0]!;
+  const stroke = change > 0 ? 'var(--up)' : change < 0 ? 'var(--down)' : 'var(--text-2)';
+  const { line } = sparkGeometry(closes, WIDTH, HEIGHT);
+  return { symbol, line, stroke, sessions: closes.length };
+}
+
+export function ScreenerSparkline({ symbol }: { symbol: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [spark, setSpark] = useState<Awaited<ReturnType<typeof loadScreenerSpark>>>(null);
+  useEffect(() => {
+    const target = ref.current;
+    if (!target || typeof IntersectionObserver === 'undefined') return;
+    const request = new AbortController();
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      void loadScreenerSpark(symbol, request.signal).then(result => {
+        if (!request.signal.aborted) setSpark(result);
+      }).catch(() => {
+        // The preview is optional. Never replace an unavailable history with live quotes.
+        if (!request.signal.aborted) setSpark(null);
+      });
+    }, { rootMargin: '160px 0px' });
+    observer.observe(target);
+    return () => { observer.disconnect(); request.abort(); };
+  }, [symbol]);
+  return (
+    <span ref={ref} className="screener-sparkline">
+      {spark?.symbol === symbol && (
+        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} width="100%" height="100%"
+          role="img" aria-label={`封存近 ${spark.sessions} 個交易日收盤走勢`}>
+          <path d={spark.line} stroke={spark.stroke} strokeWidth="1.6" strokeLinejoin="round" fill="none" />
+        </svg>
+      )}
+    </span>
+  );
+}

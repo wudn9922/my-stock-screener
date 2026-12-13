@@ -1,8 +1,8 @@
 .corporate-event-rail {
   flex: 0 0 27px;
   position: relative;
-  color: #e4c987;
-  background: #14161b;
+  color: var(--warn);
+  background: var(--surface);
 }
 .corporate-event-rail[hidden],
 .corporate-event-detail[hidden] {
@@ -65,8 +65,8 @@
   max-height: 6em;
   overflow: auto;
   padding: 4px 8px;
-  background: #1c202a;
-  border: 1px solid #4a4740;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
   border-radius: 4px;
   font: 12px/1.4 sans-serif;
   overflow-wrap: anywhere;

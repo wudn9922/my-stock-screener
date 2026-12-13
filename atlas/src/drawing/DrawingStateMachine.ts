@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { DEFAULT_FIB_LEVELS } from '../tools/Fibonacci';
 import { controlAnchors, type ControlPart } from './DrawingModel';
 import type {
@@ -197,7 +198,7 @@ export class DrawingStateMachine {
       scope: { timeframes: [points[0].timeframe] },
       style: {
         ...otherStyle,
-        color: style.color ?? '#5ca9ff',
+        color: style.color ?? palette.drawing,
         lineWidth: style.lineWidth ?? 2,
         ...(style.widthMode !== undefined
           ? { widthMode: style.widthMode }

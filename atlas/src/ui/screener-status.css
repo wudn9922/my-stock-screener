@@ -4,7 +4,6 @@
 .chip-unavailable {
   font-size: 11px;
   color: var(--text-3);
-  opacity: 0.8;
   font-variant-numeric: tabular-nums;
 }
 
@@ -35,7 +34,7 @@
 /* Unmatched / failed rows: the content is dimmed; the status badge keeps its own colour. */
 .screener-row.is-unmatched :is(.row-id b, .row-id small, .row-mas, .row-pe, .row-quote),
 .screener-row.is-failed :is(.row-id b, .row-id small, .row-mas, .row-pe, .row-quote) {
-  opacity: 0.62;
+  color: var(--text-3);
 }
 
 .row-sym {
@@ -63,7 +62,7 @@
 }
 .status-badge.failed {
   color: var(--warn);
-  background: rgba(224, 164, 58, 0.14);
+  background: var(--warn-soft);
 }
 .row-observation-date { color: var(--text-3); font-size: 10px; line-height: 1.1; }
 .screener-date-notice { font-size: 12px; color: var(--text-3); margin: 6px 0; }

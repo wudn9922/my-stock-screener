@@ -25,7 +25,7 @@
 }
 .filter-open-button:hover {
   color: var(--text);
-  border-color: #3b4555;
+  border-color: var(--border-strong);
 }
 .filter-open-button.active {
   border-color: var(--accent);
@@ -38,7 +38,7 @@
   padding: 0 5px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 11px;
   line-height: 18px;
   text-align: center;
@@ -76,7 +76,7 @@
   min-height: 32px;
   padding: 0 6px 0 10px;
   border-radius: 999px;
-  border: 1px solid rgba(245, 181, 68, 0.45);
+  border: 1px solid var(--accent);
   background: var(--accent-soft);
   color: var(--text);
   font-size: 12px;
@@ -219,7 +219,7 @@
   position: fixed;
   inset: 0;
   z-index: 1300;
-  background: rgba(4, 6, 10, 0.6);
+  background: var(--scrim);
   display: flex;
   justify-content: flex-end;
   animation: fs-fade 0.15s ease-out;
@@ -230,9 +230,6 @@
   }
 }
 .fs-sheet {
-  --accent: #ff9d36;
-  --accent-text: #ffb86a;
-  --accent-soft: rgba(255, 157, 54, 0.12);
   min-height: 0;
   max-height: 100%;
   overflow: hidden;
@@ -242,7 +239,7 @@
   flex-direction: column;
   background: var(--surface);
   border-left: 1px solid var(--border-strong);
-  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.45);
+  box-shadow: -20px 0 60px var(--shadow);
   padding-top: var(--safe-top);
   animation: fs-drawer-in 0.2s var(--ease);
 }
@@ -666,10 +663,10 @@
   cursor: grab;
 }
 .fs-range-track input[type='range']:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 3px rgba(245, 181, 68, 0.5);
+  box-shadow: 0 0 0 3px var(--accent);
 }
 .fs-range-track input[type='range']:focus-visible::-moz-range-thumb {
-  box-shadow: 0 0 0 3px rgba(245, 181, 68, 0.5);
+  box-shadow: 0 0 0 3px var(--accent);
 }
 .fs-range-scale {
   display: flex;
@@ -726,7 +723,7 @@
 }
 .fs-switch input:checked + .fs-switch-track::after {
   transform: translateX(16px);
-  background: #fff;
+  background: var(--on-accent);
 }
 .fs-switch input:focus-visible + .fs-switch-track {
   outline: 2px solid var(--accent);
@@ -759,10 +756,10 @@
   font-variant-numeric: tabular-nums;
   background: var(--accent);
   border-color: var(--accent);
-  color: #211407;
+  color: var(--on-accent);
 }
 .fs-sheet .fs-apply:hover:not(:disabled) {
-  background: #ffb45e;
+  background: var(--accent-text);
 }
 
 /* Persistent navigation and selected conditions keep a long fundamental strategy manageable. */
@@ -826,7 +823,7 @@
   min-height: 32px;
   max-width: 100%;
   padding: 4px 8px;
-  border: 1px solid rgba(255, 157, 54, 0.25);
+  border: 1px solid var(--accent);
   border-radius: 6px;
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -870,7 +867,7 @@
   background: var(--surface-2);
 }
 .fs-gate-card.is-active {
-  border-color: rgba(255, 157, 54, 0.4);
+  border-color: var(--accent);
 }
 .fs-gate-head {
   display: flex;
@@ -992,7 +989,7 @@
     border-left: 0;
     border-top: 1px solid var(--border-strong);
     border-radius: 16px 16px 0 0;
-    box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 -20px 60px var(--shadow);
     padding-top: 0;
     animation: fs-sheet-in 0.22s var(--ease);
     transition: transform 0.18s var(--ease);

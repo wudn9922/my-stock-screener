@@ -51,11 +51,11 @@
 }
 .mexc-futures-long,
 .mexc-futures-profit {
-  color: #2fbd83;
+  color: var(--position-long);
 }
 .mexc-futures-short,
 .mexc-futures-loss {
-  color: #f46a75;
+  color: var(--position-short);
 }
 .mexc-futures { margin: 0 0 10px; padding: 0; border: 0; }
 .mexc-futures header small { font-size: 10px; }

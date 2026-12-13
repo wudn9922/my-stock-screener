@@ -63,7 +63,7 @@
   overflow-y: auto;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 18px 50px var(--shadow);
   z-index: 40;
   padding: 6px;
   animation: pop-in 0.14s var(--ease);
@@ -163,7 +163,7 @@
   position: fixed;
   inset: 0;
   z-index: 1300;
-  background: rgba(4, 6, 10, 0.6);
+  background: var(--scrim);
   display: flex;
   justify-content: center;
   align-items: flex-start;
@@ -181,7 +181,7 @@
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 30px 80px var(--shadow);
   overflow: hidden;
   display: flex;
   flex-direction: column;

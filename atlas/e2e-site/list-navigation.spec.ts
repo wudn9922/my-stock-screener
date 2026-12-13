@@ -1,4 +1,4 @@
-import { settleLayout } from './layout';
+import { resultScroller, settleLayout } from './layout';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
@@ -173,10 +173,10 @@ test('a chart opened from search has no list bar, and financials of a listed sto
 
 test('a filtered, scrolled screener survives the chart and Back, then a repeated 選股 tap resets it', async ({ page }) => {
   await screener(page, 'vol:30000000');
-  const list = page.locator('.screener-list');
+  const list = resultScroller(page);
   await expect(page.locator('.result-count')).toContainText('301');
   await list.evaluate((element) => { element.scrollTop = 4000; });
-  await page.locator('#main').evaluate((main) => { main.scrollTop = main.scrollHeight; });
+  if (page.viewportSize()!.width > 600) await page.locator('#main').evaluate((main) => { main.scrollTop = main.scrollHeight; });
   await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(4000);
   // Let the programmatic scroll reach the browser's scroll event before recording and leaving.
   await settleLayout(page);

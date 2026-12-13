@@ -14,7 +14,7 @@
 .health-entries li { padding: 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .health-entries li > div { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .health-entries small, .health-entries p { color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
-.health-warning { color: var(--warning, #e8b768); }
+.health-warning { color: var(--warn); }
 .console-tabs { margin-bottom: 20px; width: fit-content; }
 .console-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 14px 0; }
 .console-actions h2 { margin: 0; margin-right: auto; font-size: 19px; }
@@ -56,8 +56,8 @@
 .parameter-stock-scroll tbody tr { height: 64px; }
 .parameter-stock-scroll thead { position: sticky; top: 0; background: var(--surface); z-index: 1; }
 .parameter-stock-scroll td button { min-height: 44px; }
-.parameter-dialog { width: min(580px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); box-sizing: border-box; overflow: auto; padding: 24px; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: 0 24px 80px #0008; }
-.parameter-dialog::backdrop { background: #0009; }
+.parameter-dialog { width: min(580px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); box-sizing: border-box; overflow: auto; padding: 24px; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: 0 24px 80px var(--shadow); }
+.parameter-dialog::backdrop { background: var(--shadow); }
 .parameter-dialog h2 { font-size: 20px; margin: 0 0 18px; }
 .parameter-dialog p { font-size: 13px; line-height: 1.7; color: var(--text-2); }
 .parameter-dialog label { display: flex; flex-direction: column; gap: 8px; margin: 16px 0; }

@@ -1,16 +1,17 @@
+import { palette } from '../../app/palette';
 import { calendarDate, type MarketProfile } from '../../market-data/MarketProfile';
 import { formatMultiple, riverLine, type PeRiverModel, type RiverPercentile } from '../../fundamentals/peRiver';
 
 /** Light (cheap multiple) to dark (expensive multiple) in one hue: P10 … P90. */
 export const BAND_COLORS: Record<RiverPercentile, string> = {
-  10: '#cfe3ff',
-  30: '#9cc4fb',
-  50: '#6ba3f2',
-  70: '#3f7fd9',
-  90: '#2a5ba8',
+  10: palette.band10,
+  30: palette.band30,
+  50: palette.accent,
+  70: palette.band70,
+  90: palette.band90,
 };
 /** Price line: the site's warning amber, clearly apart from the blue bands and from 紅漲綠跌. */
-export const PRICE_COLOR = '#e0a43a';
+export const PRICE_COLOR = palette.warn;
 
 export interface BandSeriesData {
   p: RiverPercentile;

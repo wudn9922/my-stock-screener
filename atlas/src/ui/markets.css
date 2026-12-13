@@ -25,7 +25,7 @@
 }
 .index-card:hover {
   border-color: var(--border-strong);
-  background: #131820;
+  background: var(--surface);
 }
 .index-card:active {
   transform: scale(0.995);
@@ -127,6 +127,7 @@
   overflow: hidden;
 }
 .mini-chart-canvas {
+  background: var(--bg);
   position: absolute;
   inset: 0;
 }

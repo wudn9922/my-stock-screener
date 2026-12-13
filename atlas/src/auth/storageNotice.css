@@ -32,7 +32,7 @@ a.line-launch-link { margin: 6px 0; text-decoration: none; }
 }
 .storage-policy-account > p[data-storage-mode] { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--text-2); }
 .storage-policy-account > p[data-storage-mode]::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); transform: translateY(-1px); }
-.storage-policy-account[data-signed-in='true'] > p[data-storage-mode]::before { background: #34c38f; }
+.storage-policy-account[data-signed-in='true'] > p[data-storage-mode]::before { background: var(--positive); }
 @media (max-width: 767px) {
   .site-account-flow > .storage-policy-account { width: calc(100% - 32px); margin-top: 12px; padding: 10px 12px; }
 }
@@ -80,7 +80,7 @@ a.line-launch-link { margin: 6px 0; text-decoration: none; }
     font-size: 15px;
     font-weight: 700;
   }
-  .storage-policy-account .pwa-login-actions > .account-primary { border-color: var(--accent); background: var(--accent); color: #14110A; }
+  .storage-policy-account .pwa-login-actions > .account-primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
   .storage-policy-account .pwa-login-actions > .account-primary:hover:not(:disabled) { background: var(--accent); }
   .storage-policy-account .pwa-login-actions > .account-secondary { border-color: var(--border-strong); background: none; color: var(--text); }
   .storage-policy-account .pwa-login-actions > button:disabled { opacity: 0.6; }

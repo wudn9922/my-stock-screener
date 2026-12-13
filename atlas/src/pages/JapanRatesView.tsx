@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { useEffect, useMemo, useState } from 'react';
 import { japanRatesLoader, japanSpread, type JapanRates } from '../report/bondResearch';
 import type { CachedResult } from '../report/rates';
@@ -24,7 +25,7 @@ export default function JapanRatesView() {
     if (!data) return [];
     const block = range === '1y' ? data.daily : data.weekly;
     const start = range === 'all' ? 0 : windowStartIndex(block.dates, range === '1y' ? 1 : 5);
-    return [{ id: 'jp10yboj', color: '#3d8bfd', kind: 'baseline', points: japanSpread(block).slice(start) }];
+    return [{ id: 'jp10yboj', color: palette.accent, kind: 'baseline', points: japanSpread(block).slice(start) }];
   }, [data, range]);
   if (!loaded) return <PageState kind="loading" title="載入日本國債利差…" />;
   const value = data?.tenYear.value ?? suppliedJapanQuote.value;

@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { useEffect, useRef } from 'react';
 import { ColorType, HistogramSeries, createChart, type IChartApi, type ISeriesApi, type Time } from 'lightweight-charts';
 import type { BreakoutMonthlyPoint, OutcomeKey } from '../report/breakouts';
@@ -16,15 +17,15 @@ export function BreakoutHistoryPlot({ points, method, rule, months, countingMode
     if (!host.current) return;
     const instance = createChart(host.current, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: '#8893a3', fontSize: 10, attributionLogo: false },
-      grid: { vertLines: { visible: false }, horzLines: { color: '#858d9a16' } },
+      layout: { background: { type: ColorType.Solid, color: palette.bg }, textColor: palette.axis, fontSize: 10, attributionLogo: false },
+      grid: { vertLines: { visible: false }, horzLines: { color: palette.grid } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0 } },
       timeScale: { borderVisible: false, rightOffset: 0.5, minBarSpacing: 8 },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: false } },
       localization: { locale: 'zh-TW' },
     });
-    const bars = instance.addSeries(HistogramSeries, { color: '#35a797', priceLineVisible: false, lastValueVisible: false,
+    const bars = instance.addSeries(HistogramSeries, { color: palette.green, priceLineVisible: false, lastValueVisible: false,
       priceFormat: { type: 'custom', formatter: (value: number) => `${value.toFixed(1)}%`, minMove: 0.1 },
       autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
     chart.current = instance;

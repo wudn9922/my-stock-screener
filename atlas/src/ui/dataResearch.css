@@ -24,13 +24,13 @@
 .research-stats > div {
   min-width: 0;
   padding: 10px;
-  border: 1px solid var(--border, #303746);
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 .research-stats dt,
 .research-stats small {
   font-size: 12px;
-  color: var(--muted, #8a93a3);
+  color: var(--text-3);
 }
 .research-stats dd {
   font-size: 19px;
@@ -55,9 +55,9 @@
 .research-controls select {
   max-width: 100%;
   min-height: 44px;
-  background: var(--surface, #141a24);
+  background: var(--surface);
   color: inherit;
-  border: 1px solid var(--border, #303746);
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 6px;
 }
@@ -101,7 +101,7 @@
   text-align: left;
 }
 .research-note {
-  color: var(--muted, #8a93a3);
+  color: var(--text-3);
   font-size: 11px;
   line-height: 1.6;
   margin: 2px 0;
@@ -209,7 +209,7 @@
 }
 .research-timeline > li {
   padding: 12px 0;
-  border-top: 1px solid var(--border, #303746);
+  border-top: 1px solid var(--border);
 }
 .research-timeline p {
   overflow-wrap: anywhere;
@@ -224,7 +224,7 @@
 }
 .research-tag {
   display: inline-block;
-  border: 1px solid #9a7c36;
+  border: 1px solid var(--border-strong);
   border-radius: 5px;
   padding: 3px 6px;
   font-size: 12px;
@@ -258,12 +258,12 @@
   min-width: 0;
 }
 .research-warning {
-  color: var(--muted, #8a93a3);
+  color: var(--text-3);
   font-size: 12px;
 }
 .research-empty {
   padding: 12px 0;
-  color: var(--muted, #8a93a3);
+  color: var(--text-3);
 }
 @media (max-width: 440px) {
   .research-content {

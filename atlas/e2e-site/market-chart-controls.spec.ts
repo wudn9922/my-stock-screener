@@ -1,3 +1,4 @@
+import { directional } from './series-colors';
 import { test } from '../e2e-support/test';
 import { expect, type Locator } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
@@ -6,7 +7,7 @@ import { buildReport, mockSite, yahooChart } from './mocks';
 import { openStockMenu } from '../e2e/site-helpers';
 
 async function paintedSeries(chart: Locator) {
-  return chart.locator('canvas').evaluateAll(canvases => {
+  return chart.locator('canvas').evaluateAll((canvases, { red, green }) => {
     const counts = { firstMa: 0, secondMa: 0, volume: 0 };
     const near = (a: number, b: number) => Math.abs(a - b) <= 5;
     for (const element of canvases) {
@@ -20,13 +21,13 @@ async function paintedSeries(chart: Locator) {
         if (near(r, 142) && near(g, 153) && near(b, 243) && alpha > 240) counts.secondMa++;
         // Histograms use translucent up/down fills; candle bodies are opaque.
         if (alpha >= 145 && alpha <= 160 && (
-          (near(r, 255) && near(g, 90) && near(b, 95)) ||
-          (near(r, 43) && near(g, 200) && near(b, 168))
+          (near(r, red[0]) && near(g, red[1]) && near(b, red[2])) ||
+          (near(r, green[0]) && near(g, green[1]) && near(b, green[2]))
         )) counts.volume++;
       }
     }
     return counts;
-  });
+  }, directional);
 }
 
 // market-chart needs a LINE login; these tests are about the market data it returns.
