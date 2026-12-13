@@ -124,6 +124,53 @@ class AuditTests(unittest.TestCase):
         self.assertEqual({field: coverage[field] for field in ("finmind", "yahoo", "files_with_finmind", "files_with_yahoo")},
                          dict.fromkeys(("finmind", "yahoo", "files_with_finmind", "files_with_yahoo"), 1))
 
+    def test_gap_reasons_without_optional_sources_are_unknown(self):
+        result = audit.audit(self.root)
+        self.assertEqual(result["structural_errors"], [])
+        self.assertEqual(result["gap_reasons"], {"unknown": 2})
+        self.assertEqual(result["gap_list"], [["2317.TW", "2020Q2", "unknown", "none"],
+                                              ["2317.TW", "2020Q4", "unknown", "none"]])
+
+    def test_gap_reasons_from_finmind_and_mops_pages(self):
+        # FinMind holds 2020Q2 without 2020Q1: only a half-year total exists.
+        self.write("fundamentals/tw-finmind.json", {
+            "seasons": ["2020Q1", "2020Q2", "2020Q3", "2020Q4"], "data": {"2317": [None, [1, 1, 1], None, None]}})
+        # MOPS pages: 2020Q3 kept without the company; 2020Q4 is past the last fetched season.
+        self.write("fundamentals/tw-mops-backfill.json", {"pages": {
+            "2020Q1:sii": None, "2020Q2:sii": None, "2020Q3:sii": {"9999": []}}})
+        result = audit.audit(self.root)
+        self.assertEqual(result["gap_reasons"], {"cumulative_only": 1, "pending_backfill": 1})
+        self.write("fundamentals/tw-mops-backfill.json", {"pages": {
+            "2020Q1:sii": None, "2020Q2:sii": None, "2020Q3:sii": {"9999": []}, "2020Q4:sii": {"9999": []}}})
+        result = audit.audit(self.root)
+        self.assertEqual(result["gap_reasons"], {"cumulative_only": 1, "not_in_sources": 1})
+        self.assertEqual(result["gap_reasons_by_year"], {"2020": {"cumulative_only": 1, "not_in_sources": 1}})
+
+    def test_invalid_optional_sources_are_reported(self):
+        self.write("fundamentals/tw-finmind.json", {"data": []})
+        self.write("fundamentals/tw-mops-backfill.json", {"pages": []})
+        result = audit.audit(self.root)
+        self.assertEqual(result["gap_reasons"], {"unknown": 2})
+        self.assertEqual(len(result["structural_errors"]), 2)
+
+    def test_gap_route_and_eps_route_use_next_year(self):
+        self.doc["quarterly"] = block([2020, 2021], [2, 2], netIncome=[None, 5], totalAssets=[100, 100])
+        self.write("financials/2317.TW.json", self.doc)
+        self.write("fundamentals/tw.json", {
+            "version": 1, "seasons": ["2019Q4", "2020Q4", "2021Q4"], "data": {"2317": [[123, 0, 0], None, [1, 2, 3]]}})
+        result = audit.audit(self.root)
+        self.assertEqual(result["totals"]["gap_route_next_year_comparative"], 1)
+        # 2018 (2019 annual kept) and 2020 (2021 annual kept); 2019 already has an official value.
+        self.assertEqual(result["examples"]["eps_route_next_year_comparative"], ["2317.TW:2018", "2317.TW:2020"])
+
+    def test_gaps_json_output_keeps_stdout_small(self):
+        output = self.root / "gaps.json"
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(audit.main(["--report-dir", str(self.root), "--gaps-json", str(output)]), 0)
+        self.assertNotIn("gap_list", json.loads(stdout.getvalue()))
+        self.assertEqual(len(json.loads(output.read_text())), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

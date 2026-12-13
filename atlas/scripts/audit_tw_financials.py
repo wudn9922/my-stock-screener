@@ -148,6 +148,83 @@ def mops_finmind_differences(report_dir, official_path):
     return stats
 
 
+def finmind_seasons(doc):
+    """FinMind income-statement store → {code: {season}} of seasons that hold a value."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("seasons"), list) or not isinstance(doc.get("data"), dict):
+        raise ValueError("invalid tw-finmind.json")
+    seasons = doc["seasons"]
+    return {code: {season for season, entry in zip(seasons, entries, strict=False) if entry is not None}
+            for code, entries in doc["data"].items() if isinstance(entries, list)}
+
+
+def backfill_pages(doc):
+    """MOPS backfill state → ({season: {code}} or None when the page was not kept, last season fetched)."""
+    pages = doc.get("pages") if isinstance(doc, dict) else None
+    if not isinstance(pages, dict):
+        raise ValueError("invalid tw-mops-backfill.json")
+    result = {}
+    for key, page in pages.items():
+        season = key.split(":")[0]
+        if not re.fullmatch(r"\d{4}Q[1-4]", season):
+            raise ValueError(f"invalid backfill page: {key}")
+        if page is None:
+            result.setdefault(season, None)
+        elif isinstance(page, dict):
+            result[season] = (result.get(season) or set()) | set(page)
+        else:
+            raise ValueError(f"invalid backfill page: {key}")
+    return result, max(result) if result else None
+
+
+def mops_presence(code, season, pages, last, official, official_seasons):
+    """Whether a company is in the MOPS summary table of a season: listed, absent, pending or not_kept."""
+    if last is None:
+        return "unknown"
+    if season > last:
+        return "pending"
+    if season in official_seasons:
+        return "listed" if season in official.get(code, {}) else "absent"
+    codes = pages.get(season, "missing")
+    if codes == "missing":
+        return "unknown"
+    if codes is None:
+        return "not_kept"
+    return "listed" if code in codes else "absent"
+
+
+def previous_season(year, q):
+    return f"{year}Q{q - 1}" if q > 1 else None
+
+
+def gap_reason(code, year, q, finmind, pages, last, official, official_seasons):
+    """Why a quarter with a balance sheet has no income statement, from the stored sources alone.
+
+    pending_backfill: the MOPS backfill has not reached the season yet.
+    cumulative_only: a source has this season's value but not the previous quarter's, so only a
+        half-year or full-year total exists and no single quarter can be derived.
+    not_in_sources: neither FinMind nor the MOPS summary table lists the company for the season.
+    unexplained: a source lists both this and the previous quarter; worth a closer look.
+    unknown: a source file or page needed to decide was not available.
+    """
+    season, prev = f"{year}Q{q}", previous_season(year, q)
+    fm = finmind.get(code) if finmind is not None else None
+    fm_now = None if fm is None else season in fm
+    fm_prev = None if fm is None or prev is None else prev in fm
+    mops_now = mops_presence(code, season, pages, last, official, official_seasons)
+    mops_prev = mops_presence(code, prev, pages, last, official, official_seasons) if prev else None
+    if mops_now == "pending":
+        return "pending_backfill"
+    if fm_now and prev and fm_prev is False:
+        return "cumulative_only"
+    if mops_now == "listed" and prev and mops_prev == "absent":
+        return "cumulative_only"
+    if (fm_now and (prev is None or fm_prev)) or (mops_now == "listed" and (prev is None or mops_prev == "listed")):
+        return "unexplained"
+    if fm_now is False and mops_now in ("absent", "not_kept"):
+        return "not_in_sources"
+    return "unknown"
+
+
 def has(row, fields):
     return any(row.get(field) is not None for field in fields)
 
@@ -182,6 +259,15 @@ def audit(report_dir, check=None):
             return {}
 
     official = load(root / "fundamentals/tw.json", official_rows)
+    # Seasons kept in tw.json (every Q4 since 2013 plus recent ones); the rest come from the backfill pages.
+    official_seasons = {season for entries in official.values() for season in entries}
+    # Optional sources for gap reasons; without them the reason is "unknown", never an error.
+    finmind_path = root / "fundamentals/tw-finmind.json"
+    finmind = load(finmind_path, finmind_seasons) if finmind_path.exists() else None
+    backfill_path = root / "fundamentals/tw-mops-backfill.json"
+    loaded = load(backfill_path, backfill_pages) if backfill_path.exists() else None
+    pages, last_page = loaded if isinstance(loaded, tuple) else ({}, None)
+    gap_reasons, gap_reasons_by_year, gap_list = Counter(), defaultdict(Counter), []
     state = load(root / "fundamentals/tw-financials-finmind.json", lambda doc: doc["fetch"])
     if not isinstance(state, dict):
         errors.append("invalid FinMind fetch state")
@@ -234,6 +320,13 @@ def audit(report_dir, check=None):
                 record("bs_without_pl_halfyear_pattern", symbol, f"{year}Q{q}")
             if not year_pl:
                 record("bs_without_pl_whole_year_pattern", symbol, f"{year}Q{q}")
+            reason = gap_reason(code, year, q, finmind, pages, last_page, official, official_seasons)
+            route = "next_year_comparative" if has(quarterly.get((year + 1, q), {}), PL) else "none"
+            gap_reasons[reason] += 1
+            gap_reasons_by_year[str(year)][reason] += 1
+            record("gap_route_" + route, symbol, f"{year}Q{q}")
+            record("gap_reason_" + reason, symbol, f"{year}Q{q}")
+            gap_list.append([symbol, f"{year}Q{q}", reason, route])
         for year in sorted(set(annual) | q_years):
             qr = {q: quarterly.get((year, q), {}) for q in range(1, 5)}
             if year not in annual:
@@ -271,6 +364,9 @@ def audit(report_dir, check=None):
                 yearly[reason] += 1
                 if reason != "official_available":
                     record("eps_no_official_value", symbol, year)
+                    # A later annual report shows this year as its comparative column.
+                    if f"{year + 1}Q4" in official.get(code, {}):
+                        record("eps_route_next_year_comparative", symbol, year)
                 record("eps_reason_" + reason, symbol, year)
         ag = gaps(annual)
         qg = gaps(year * 4 + q - 1 for year, q in quarterly)
@@ -334,6 +430,8 @@ def audit(report_dir, check=None):
             "annual_periods_by_year": dict(sorted(annual_periods_by_year.items())),
             "annual_null": dict(annual_null), "annual_null_by_year": dict(sorted(annual_null_by_year.items())),
             "annual_null_explicit": dict(annual_null_explicit), "annual_null_absent": dict(annual_null_absent),
+            "gap_reasons": dict(gap_reasons), "gap_reasons_by_year": dict(sorted(gap_reasons_by_year.items())),
+            "gap_list": gap_list,
             "field_coverage": coverage, "examples": dict(examples),
             "check": details, "structural_errors": errors}
 
@@ -352,6 +450,9 @@ def main(argv=None):
     parser.add_argument("--json", type=Path, help="optional output file (default: stdout only)")
     parser.add_argument("--check", type=check_arg)
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--gaps-json", type=Path,
+                        help="optional file for every quarter with a balance sheet but no income statement: "
+                             "[symbol, season, reason, route]")
     parser.add_argument("--mops-finmind", type=Path, metavar="TW_JSON",
                         help="compare final MOPS revenue and net income with FinMind using a saved tw.json")
     args = parser.parse_args(argv)
@@ -361,6 +462,9 @@ def main(argv=None):
         failed = any(not row["compared"] or row["over_2pct"] * 20 > row["compared"] for row in stats.values())
         return int(failed)
     result = audit(args.report_dir, args.check)
+    gap_list = result.pop("gap_list")
+    if args.gaps_json:
+        args.gaps_json.write_text(json.dumps(gap_list, ensure_ascii=False) + "\n", encoding="utf-8")
     output = json.dumps(result, ensure_ascii=False, sort_keys=True)
     print(output)
     if args.json:
