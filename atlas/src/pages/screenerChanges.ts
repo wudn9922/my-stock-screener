@@ -102,7 +102,7 @@ export function compareScreenerResults(
     else if (date !== side.context.asOf)
       errors.push(`${label}的${market}名單仍是 ${date} 的資料，無法比較`);
   }
-  if (errors.length) return { error: errors.join("；"), rows: [] };
+  if (errors.length) return { error: errors.join("；"), rows: [], nearMisses: [] };
   const chips = activeChips(filters, undefined, next.context.market).filter((chip) => chip.id !== "turn");
   const sides = [previous, next].map((side) => ({
     ...side,
@@ -122,7 +122,7 @@ export function compareScreenerResults(
       .map((chip) => `${chip.label}：${chip.unavailable}`);
   });
   if (unavailable.length)
-    return { error: [...new Set(unavailable)].join("；"), rows: [] };
+    return { error: [...new Set(unavailable)].join("；"), rows: [], nearMisses: [] };
   const sets = sides.map((side) => {
     const observed = side.observed;
     return {
@@ -184,5 +184,13 @@ export function compareScreenerResults(
             : `比較日未通過：${missingAfter ? "未入選當日掃描名單" : failedAfter.join("、")}。`,
     };
   });
-  return { error: null, rows };
+  // The union of hits omits stocks that fell short on both days. Only judge
+  // observed comparison-day rows; absence from a scan is not a failed filter.
+  const nearMisses = chips.length ? [...after.observed].flatMap((symbol) => {
+    if (after.passed.has(symbol)) return [];
+    const missed = after.conditions.filter(test => !test.symbols.has(symbol));
+    if (missed.length !== 1) return [];
+    return [{ symbol, name: after.items.get(symbol)!.name, condition: missed[0].label }];
+  }) : [];
+  return { error: null, rows, nearMisses };
 }

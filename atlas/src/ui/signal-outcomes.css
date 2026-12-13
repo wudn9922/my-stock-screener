@@ -7,3 +7,20 @@
 .signal-cohort h3 { font-size: 15px; margin: 8px 0; }
 .signal-horizon { margin: 8px 0; min-width: 0; }
 .signal-outcomes .bo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.signal-comparison {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.signal-comparison caption { text-align: left; font-weight: 650; padding-bottom: 8px; }
+.signal-comparison :is(th, td) { padding: 7px 5px; }
+.signal-comparison th:first-child { text-align: left; }
+.signal-comparison thead { font-size: 12px; color: var(--text-2); }
+.signal-comparison tbody tr:nth-child(odd) { border-top: 1px solid var(--border); }
+@media (max-width: 480px) {
+  .signal-comparison { font-size: 12px; }
+  .signal-comparison :is(th, td) { padding-inline: 2px; }
+}
