@@ -130,8 +130,8 @@ export async function markerPixelCount(page: Page): Promise<number> {
   return page.getByTestId('chart').evaluate((host) => {
     // This reads only visible chart pixels; it does not inspect the chart engine or marker state.
     const markerColors = [
-      [102, 219, 187], // public BUY/COVER marker color
-      [240, 155, 170], // public EXIT/SELL marker color
+      [102, 215, 254], // public BUY/COVER marker color
+      [255, 204, 153], // public EXIT/SELL marker color
     ];
     let count = 0;
     for (const canvas of host.querySelectorAll('canvas')) {

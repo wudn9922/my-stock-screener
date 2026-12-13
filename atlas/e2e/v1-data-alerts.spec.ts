@@ -413,6 +413,7 @@ test('editing a backtest parameter discards the result calculated with the old s
   await openPanel(page, 'backtest');
   const panel = page.locator('.backtest-panel');
   await panel.getByLabel('參考均線週期').fill('2');
+  await expect.poll(() => markerPixelCount(page)).toBe(0);
   await panel.getByRole('button', { name: '執行回測' }).click();
   await expect(panel.locator('summary').filter({ hasText: '訊號' })).toHaveText(/^訊號（[1-9]\d*）$/);
   await expect.poll(() => markerPixelCount(page)).toBeGreaterThan(0);

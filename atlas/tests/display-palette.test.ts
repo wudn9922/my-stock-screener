@@ -40,6 +40,19 @@ describe('resolved canvas and CSS palettes', () => {
     }
   });
 
+  it('distinguishes trade actions from candles with either color convention', () => {
+    for (const marker of [palette.entry, palette.exit]) {
+      expect(contrast(marker, channels(palette.bg))).toBeGreaterThanOrEqual(4.5);
+      for (const mode of ['tw', 'us'] as const) {
+        for (const candle of Object.values(upDownColors(mode))) {
+          // Disjoint even with ±12 channel variation on either rendered color.
+          const color = channels(candle);
+          expect(channels(marker).some((value, i) => Math.abs(value - color[i]!) > 24)).toBe(true);
+        }
+      }
+    }
+  });
+
   it('keeps axis, grid, candles and volume consistent in both conventions', () => {
     expect(palette).toMatchObject({
       bg: token('bg'), grid: token('grid'), axis: token('text-3'), border: token('border'),

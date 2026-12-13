@@ -9,7 +9,7 @@ export const palette = {
   red: '#FF959E', green: '#5BE5BF', violet: '#CCB9FF',
   // Existing persisted drawing styles and indicator identities retain their defaults.
   // Trade actions stay separate from directional candles, regardless of red/green preference.
-  entry: '#66DBBB', exit: '#F09BAA',
+  entry: '#66D7FE', exit: '#FFCC99',
   drawing: '#5ca9ff', average: '#f0b35b', overlay: '#0B1120E6',
   orange: '#FFAA78', rose: '#FFA2D4', lime: '#C1DC87',
   band10: '#E2F0FF', band30: '#B4D9FF', band70: '#6FA5FB', band90: '#598EE0',
