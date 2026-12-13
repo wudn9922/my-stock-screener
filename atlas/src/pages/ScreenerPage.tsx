@@ -911,8 +911,9 @@ function ScreenerView({
         </label>
         <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>管理自選清單</button>
       </div>
-      {changes}
-      {!isTrending && <SignalOutcomesCard market={market} />}
+      {/* Phone and tablet keep these below the list, so the list still fills the screen down to the dock. */}
+      {!compact && changes}
+      {!compact && !isTrending && <SignalOutcomesCard market={market} />}
       </div>
       {!manualList && <GroupChips groups={groups} reportDay={reportDay} active={group.key} universeCounts={universeCounts} trendingGroup={trendingGroup} onChange={changeGroup}
         compactMarket={compact ? market : undefined} />}
@@ -1278,6 +1279,9 @@ function ScreenerView({
         onClose={closeSheet}
       />
     </div>
+    {/* Phone and tablet: below the list (which fills the screen above the dock), before the page footer. */}
+    {compact && changes}
+    {compact && !isTrending && <SignalOutcomesCard market={market} />}
     </>
   );
 }
