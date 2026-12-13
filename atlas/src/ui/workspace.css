@@ -2215,7 +2215,10 @@
   .ws-header > .ws-stock-statistics { flex-shrink: 0; }
   .ws-header > .ws-symbol .ws-symbol-text small { max-width: 120px; }
   .ws-header > .ws-price-block { min-width: 240px; }
-  .ws-header > .ws-price-block > .ws-quote { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
+}
+@media (min-width: 1100px) {
+  /* Long timestamps can reach the search icon even at 1440px. */
+  .ws-header > .ws-price-block > .ws-quote { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
 }
 @media (min-width: 1100px) and (max-width: 1279px) {
   /* The shared workspace and stock header can load in separate lazy CSS chunks. */
@@ -2450,11 +2453,11 @@
 
   /* Give the default MA and volume their full row instead of clipping the
      volume midway through a number. Intraday coverage keeps its own scroller. */
-  .chart-overlay:not([data-index-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) {
+  .chart-overlay:not([data-index-day], [data-share-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) {
     display: grid;
     grid-template: 'ohlc' auto 'indicators' 20px / minmax(0, 1fr);
   }
-  .chart-overlay:not([data-index-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) .indicator-chips {
+  .chart-overlay:not([data-index-day], [data-share-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) .indicator-chips {
     width: 100%;
     height: 20px;
   }
@@ -2608,6 +2611,34 @@
 .ma-sync-notice.ma-sync-error p { color: var(--negative); }
 .ma-sync-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .ma-sync-actions button { min-height: 32px; }
+/* The daily share count and MA20 must fit even when the ratio is unverified.
+   Keep the pair together and stack the readout and MA beside it. Additional
+   configured indicators retain the existing horizontal scroll. */
+.chart-overlay[data-share-day] .indicator-chips:has(.indicator-average) {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  grid-template-rows: repeat(2, 16px);
+  justify-content: start;
+  row-gap: 0;
+  height: 32px;
+}
+.chart-overlay[data-share-day] .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
+  order: -1;
+  grid-row: 1 / -1;
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  row-gap: 0;
+  line-height: 16px;
+}
+.chart-overlay[data-share-day] .indicator-average { grid-column: 1 / -1; }
+@media (max-width: 1099px) {
+  .chart-overlay[data-share-day]:has(.indicator-average):not([data-index-day]) {
+    display: grid;
+    grid-template: 'ohlc' auto 'indicators' 32px / minmax(0, 1fr);
+  }
+}
+
 .default-ma-chip {
   display: inline-flex;
   align-items: center;

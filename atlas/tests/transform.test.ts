@@ -65,7 +65,7 @@ it('restores tail-relative view when switching providers with shorter history', 
     from: 1104,
     to: 1293,
   });
-  expect(restoreViewRange({ from: 2350, to: 2539 }, 1254)).toEqual({ from: 1103, to: 1293 });
+  expect(restoreViewRange({ from: 2350, to: 2539 }, 1254)).toEqual({ from: 1103, to: 1258 });
   expect(restoreViewRange({ from: 2300, to: 2400, barCount: 2500 }, 2500)).toEqual({
     from: 2300,
     to: 2400,
@@ -101,4 +101,9 @@ it('when the anchored session is entirely missing, shows real bars at the neares
   expect(restoreViewRange(view, 60, bars.slice(60))).toEqual({ from: 0, to: 32 });
   expect(restoreViewRange(view, 60, bars.slice(60).map(({ time }) => ({ time: time - 200 }))))
     .toEqual(latestViewRange(view, 60));
+});
+
+it('only reserves five future bars by default; never squeezes a saved drawing viewport', () => {
+  expect(restoreViewRange(undefined, 1254)).toEqual({ from: 1103, to: 1258 });
+  expect(restoreViewRange({ from: 1173, to: 1343, barCount: 1254 }, 1254)).toEqual({ from: 1173, to: 1343 });
 });

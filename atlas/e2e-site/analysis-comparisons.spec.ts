@@ -12,7 +12,7 @@ function snapshot(date: string, values: number[]) {
     version: 1,
     market: "TW",
     dataDate: date,
-    capturedAt: date + "T15:00:00Z",
+    capturedAt: date + "T09:57:37.273621+00:00",
     universe: {
       version: 1,
       fields: ["symbol", "name", "close", "volVsPrev", "asOf"],
@@ -234,6 +234,7 @@ test("historical screener uses the same condition for entries, retained and exit
   await why.getByRole("button", { name: "關閉" }).click();
   await daily.click();
   await expect(daily).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".screener-changes")).toContainText("快照保存於 2026/10/27 17:57／2026/10/28 17:57（台北）");
   await page.getByText("只差一項 · 比較日 1 檔").click();
   await expect(page.locator(".screener-near li")).toContainText("1101.TW");
   await expect(page.locator(".screener-near li")).toContainText("未通過：量比 ≥1.5");

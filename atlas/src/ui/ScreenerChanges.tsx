@@ -322,7 +322,7 @@ function Comparison({
           )}
           {snapshots && (
             <p className="analysis-caption">
-              快照保存於 {snapshots[0].capturedAt}／{snapshots[1].capturedAt}
+              快照保存於 {formatDateTime(snapshots[0].capturedAt)}／{formatDateTime(snapshots[1].capturedAt)}（台北）
             </p>
           )}
         </>

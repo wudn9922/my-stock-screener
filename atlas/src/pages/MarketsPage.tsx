@@ -21,7 +21,7 @@ import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneCl
 import { serializeRoute } from '../app/routes';
 import { useLiveQuote } from '../ui/useLiveQuote';
 import { taiwanIndexObservation } from './taiwanIndexObservation';
-import { formatLiveTime } from '../market-data/LiveQuotes';
+import { overseasIndexObservation } from './overseasIndexObservation';
 import { marketIndexPeriods, useIndexMaParameters } from '../cloud/indexMaParameters';
 
 export const MARKET_META: Record<MarketKey, { name: string; flag: string }> = {
@@ -56,7 +56,8 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const quoted = live?.quote ? { ...reported, close: live.quote.price, changePct: live.quote.changePercent } : reported;
   const index = { ...quoted, maList };
   const position = singleMaPosition(index);
-  const observation = taiwanIndexObservation(reported.symbol, reported.asOf, live);
+  const observation = taiwanIndexObservation(reported.symbol, reported.asOf, live)
+    ?? overseasIndexObservation(reported.symbol, reported.asOf, live);
   const observationId = useId();
   const tone = toneClass(index.changePct);
   // Phone and tablet draw ▲/▼ plus the unsigned value; the signed text stays for the desktop card.
@@ -80,7 +81,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
         <div className={`index-card-quote ${tone}`}>
           <b>{formatPrice(index.close)}</b>
           <span className="index-card-change"><i className="index-card-sign">{changeSign}</i>{changeValue}</span>
-          {observation ? <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation">{observation}</small> : live && <small className="index-card-live" data-testid="index-live-time">更新於 {formatLiveTime(live.retrievedAt * 1000)}</small>}
+          {observation && <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation">{observation}</small>}
         </div>
       </div>
       <TrendBadge trend={index.trend} label={index.trendLabel} />

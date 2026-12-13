@@ -32,6 +32,20 @@ test('147 US results: sticky headings, viewport-only archive cards and device di
   if (phone) {
     await expect(first.locator('.screener-sparkline svg')).toHaveAccessibleName('封存近 60 個交易日收盤走勢');
     await expect(first.locator('.card-rs')).toHaveText('RS 99');
+    // QAA is absent from the valuation fixture. Wait for its resolved label;
+    // otherwise the title can change between reading it and taking the AX snapshot.
+    const pe = '暫無 EPS 資料';
+    await expect(first.locator('.row-pe')).toHaveAttribute('title', pe);
+    const tree = await first.ariaSnapshot();
+    expect(tree.match(/MA20/g)).toHaveLength(1);
+    expect(tree.split(pe)).toHaveLength(2);
+    expect(await first.evaluate(el => {
+      const owners: string[] = [];
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        if (/^(auto|scroll)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) owners.push(node.id);
+      }
+      return owners;
+    })).toEqual(['main']);
     expect(indices().length).toBeGreaterThan(0);
     expect(indices().length).toBeLessThan(15);
     expect(indices().join(',')).not.toContain('QCU');

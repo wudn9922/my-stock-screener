@@ -1,6 +1,6 @@
 import { ScreenerSparkline } from './ScreenerSparkline';
 import { ScreenerDisplayMetrics, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
-import { useState, type MouseEvent } from 'react';
+import { useId, useState, type MouseEvent } from 'react';
 import { itemStatusOf, type GroupItem } from '../report/schema';
 import { type PeFigures } from '../app/dataSources';
 import { ConsoleDialog } from '../ui/ConsoleDialog';
@@ -99,11 +99,13 @@ export function Row({
     `${pe.fiscalYear == null ? '' : `${pe.fiscalYear} `}年度本益比：${pe.peLoss ? '虧損，不適用' : pe.pe === null ? '暫無資料' : formatRatio(pe.pe)}`,
   ].join('；') : pe.reason);
   const unresolvedPeText = pePending ? '本益比載入中' : peEligible && !hasPe ? peDescription ?? '本益比暫無資料' : null;
-  const compactTitle = compact
-    ? [distances.length ? `距 ${distances.map(({ period, distance }) => `MA${period} ${formatPercent(distance, 1)}`).join('、')}` : '', note]
-      .filter(Boolean)
-      .join(' · ')
-    : '';
+  const id = useId();
+  const hasGrowthButton = shownPills.some(({ pill }) => pill.growth);
+  // With a sparkline inside the link, the AX tree exposes both the link name
+  // and its text nodes. Reference one hidden metrics label for the whole card.
+  const cardLink = cards && !simple && !hasGrowthButton;
+  const maLabel = distances.length ? `距 ${distances.map(({ period, distance }) => `MA${period} ${formatPercent(distance, 1)}`).join('、')}` : '';
+  const compactTitle = compact ? [cards ? '' : maLabel, note].filter(Boolean).join(' · ') : '';
   const rowProps = {
     className: status === 'matched' ? 'screener-row' : `screener-row is-${status}`,
     style: { transform: `translateY(${top}px)` },
@@ -118,7 +120,7 @@ export function Row({
     },
   };
   const identity = (
-    <span className="row-id">
+    <span className="row-id" id={cardLink ? id : undefined}>
       {status === 'matched' ? (
         ticker
       ) : (
@@ -163,7 +165,7 @@ export function Row({
         ))}
         {compact && !shownPills.length && <MaBar distance={distances[0]?.distance ?? null} scale={barScale} period={cards ? distances[0]?.period : undefined} />}
         {distances.map(({ period, distance }) => (
-          <span key={period} className={`ma-pill ${toneClass(distance)}`} title={`收盤相對 MA${period} 的乖離`}>
+          <span key={period} aria-hidden={cardLink || undefined} className={`ma-pill ${toneClass(distance)}`} title={`收盤相對 MA${period} 的乖離`}>
             MA{period} {distance === null ? '—' : formatPercent(distance, 1)}
           </span>
         ))}
@@ -172,7 +174,7 @@ export function Row({
       </span>
   );
   const changeCell = (
-    <span className={`row-quote ${tone}`}>
+    <span id={cardLink ? `${id}-price` : undefined} className={`row-quote ${tone}`}>
       {!simple && <b>{formatPrice(item.close)}</b>}
       <span className="change-pill"><i className="change-sign">{changeSign}</i>{changeSign ? change.slice(1) : change}</span>
     </span>
@@ -183,7 +185,7 @@ export function Row({
       {displayMode === 'default' ? defaultMetricCell : (
         <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} growthSourceFailed={growthSourceFailed} />
       )}
-      <span className="row-pe" title={unresolvedPeText ?? peDescription ?? undefined}>
+      <span className="row-pe" aria-hidden={cardLink || undefined} title={unresolvedPeText ?? peDescription ?? undefined}>
         {cards && <small className="card-pe-label" aria-hidden="true">本益比</small>}
         {hasPe && pe ? (
           <>
@@ -214,7 +216,7 @@ export function Row({
   const cells = (
     <>
       {cards ? (
-        <span className="screener-card-data">
+        <span className="screener-card-data" id={cardLink ? `${id}-data` : undefined}>
           {displayMode === 'default' && !shownPills.length && <span className="card-rs">RS {item.metrics?.rsRank ?? '—'}</span>}
           {indicators}
           <ScreenerSparkline symbol={item.symbol} />
@@ -223,7 +225,14 @@ export function Row({
       {changeCell}
     </>
   );
-  if (!shownPills.some(({ pill }) => pill.growth)) return <a {...rowProps} {...linkProps}>{identity}{cells}</a>;
+  if (!hasGrowthButton) return (
+    <a {...rowProps} {...linkProps} aria-labelledby={cardLink ? `${id} ${id}-price ${id}-data ${id}-metrics` : undefined}>
+      {identity}{cells}
+      {cardLink && <span hidden id={`${id}-metrics`}>
+        {[displayMode === 'default' ? maLabel : '', unresolvedPeText ?? peDescription].filter(Boolean).join('；')}
+      </span>}
+    </a>
+  );
   // Keep the chart link and the growth details buttons separate interactive targets.
   return (
     <div {...rowProps}>

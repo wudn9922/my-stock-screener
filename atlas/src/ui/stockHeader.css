@@ -48,7 +48,13 @@
   text-overflow: ellipsis;
   max-width: 260px;
 }
+.ws-symbol-text small .ws-symbol-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ws-market-tag {
+  flex: none;
   font-size: 10px;
   color: var(--text-3);
   border: 1px solid var(--border-strong);
