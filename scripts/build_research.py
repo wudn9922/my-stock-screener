@@ -9,6 +9,7 @@ import argparse
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import time
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from research_io import (
     ROOT,
@@ -459,6 +460,28 @@ def retained_tpex_disposal_history(old, rows, previous_events, as_of):
             "checkedOn": as_of.isoformat()}
 
 
+def alert_history(http, market, kind, url):
+    try:
+        raw = http.json(url)
+    except SourceError as exc:
+        # urllib wraps a connect-time reset; a reset while reading can be direct.
+        # Never retry HTTP errors, format failures or the other official feeds.
+        cause = exc.__cause__
+        if isinstance(cause, URLError):
+            cause = cause.reason
+        if ((market, kind) != ("TWO", "notice") or exc.status is not None
+                or not isinstance(cause, ConnectionResetError)):
+            raise
+        print("::warning::TPEx attention history connection reset; retrying once in 2 seconds")
+        time.sleep(2)
+        raw = http.json(url)
+    rows = parse_alerts(raw, market, kind, url, stamp())
+    if (market, kind) == ("TWO", "notice") and not rows:
+        # The daily OpenAPI response alone cannot prove 95 days of history.
+        raise SourceError("TPEx attention history returned no dated announcements")
+    return rows
+
+
 def alerts(args):
     http = Http(delay=1)
     previous = read(args.out / "alerts.json", {})
@@ -491,9 +514,7 @@ def alerts(args):
             else:
                 history_url = f'https://www.twse.com.tw/announcement/{"notice" if kind == "notice" else "punish"}?startDate={begin:%Y%m%d}&endDate={args.as_of:%Y%m%d}&response=json'
             try:
-                history_rows = parse_alerts(
-                    http.json(history_url), market, kind, history_url, stamp()
-                )
+                history_rows = alert_history(http, market, kind, history_url)
             except SourceError:
                 if key == "TWO:disposal" and latest_error is None:
                     retained_history = retained_tpex_disposal_history(

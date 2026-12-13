@@ -720,6 +720,68 @@ class WorldBankCurrentRelease(unittest.TestCase):
 
 
 class AlertHistoryCorrections(unittest.TestCase):
+    def test_tpex_notice_reset_retries_once_without_bypassing_history_coverage(self):
+        from types import SimpleNamespace
+        from build_research import ALERT_URLS, alerts
+        from scripts.build_upcoming_events import alert_coverage
+        from scripts.output_guard import OutputRejected
+
+        url = ALERT_URLS["TWO:notice"]
+        history = ("https://www.tpex.org.tw/www/zh-tw/bulletin/attention"
+                   "?startDate=2026/09/09&endDate=2026/12/13&response=json")
+
+        def response(body):
+            stream = io.BytesIO(json.dumps(body).encode())
+            stream.headers = {}
+            return stream
+
+        def reset():
+            return urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
+
+        primary = [{"Date": "2026-12-11", "SecuritiesCompanyCode": "6488", "TradingInfoForAttention": "最新"}]
+        complete = {"tables": [{"fields": ["證券代號", "公告日期", "注意交易資訊"],
+                                "data": [["6488", "115/12/11", "歷史"], ["3264", "115/12/10", "舊公告"]]}]}
+        old = {"status": "ok", "asOf": "2026-12-11", "historyFrom": "2026-09-07",
+               "historyUrl": history.replace("09/09", "09/07").replace("12/13", "12/11")}
+        sources = {key: {"status": "ok"} for key in ALERT_URLS}
+        sources["TWO:notice"] = old
+        prior = parse_alerts(primary, "TWO", "notice", url, "previous")
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(out=Path(directory), as_of=date(2026, 12, 13), days=95)
+            state = args.out / "alerts.json"
+            for label, attempts in (
+                ("recovered", [reset(), response(complete)]),
+                ("persistent", [reset(), reset()]),
+                ("empty", [ConnectionResetError(104, "Connection reset by peer"), response([])]),
+                ("http", [urllib.error.HTTPError(history, 429, "rate limited", {}, None)]),
+                ("schema", [response({"unknown": []})]),
+            ):
+                with self.subTest(label=label):
+                    write(state, {"sources": sources, "events": prior})
+                    with patch("build_research.ALERT_URLS", {"TWO:notice": url}), \
+                            patch("urllib.request.urlopen", side_effect=[response(primary), *attempts]) as fetch, \
+                            patch("time.sleep") as sleep:
+                        alerts(args)
+                    self.assertEqual([c.args[0].full_url for c in fetch.call_args_list],
+                                     [url] + [history] * len(attempts))
+                    self.assertEqual([c.args[0] for c in sleep.call_args_list if c.args[0] >= 2],
+                                     [2] if len(attempts) == 2 else [])
+                    out = read(state)
+                    source = out["sources"]["TWO:notice"]
+                    if label == "recovered":
+                        self.assertEqual((source["status"], source["historyUrl"]), ("ok", history))
+                        self.assertEqual([r["url"] for r in out["receipts"]], [url, history])
+                        self.assertEqual([row["reason"] for row in out["events"]], ["最新", "舊公告"])
+                        self.assertFalse(alert_coverage(out["sources"], "2026-12-13"))
+                    else:
+                        self.assertEqual((source["status"], source["historyUrl"]), ("stale", old["historyUrl"]))
+                        self.assertNotIn("latestWithRetainedHistory", source)
+                        if label == "persistent":
+                            self.assertIn("<urlopen error [Errno 104] Connection reset by peer>", source["missingReason"])
+                        for day in ("2026-12-13", "2026-12-16"):
+                            with self.assertRaises(OutputRejected):
+                                alert_coverage(out["sources"], day)
+
     def test_current_tpex_disposals_bridge_verified_history_during_520(self):
         from types import SimpleNamespace
         from unittest.mock import patch
