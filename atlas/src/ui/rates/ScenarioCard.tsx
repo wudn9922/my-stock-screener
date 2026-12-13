@@ -10,7 +10,7 @@ import {
   type DurationBasis,
 } from '../../rates/bondMath';
 import { formatPercent, toneClass } from '../format';
-import { LeverageBadge, Segmented, StaticMark, fmtNum } from './shared';
+import { LeverageBadge, Segmented, fmtNum } from './shared';
 
 const QUICK = [-200, -100, -50, -25, 0, 25, 50, 100, 200] as const;
 const signedShock = (bp: number) => `${bp > 0 ? '+' : ''}${(bp / 100).toFixed(2)}%`;
@@ -28,7 +28,6 @@ export function ScenarioCard({ etfs }: { etfs: readonly RatesEtf[] }) {
   const example = rows.find((row) => !row.singleDayOnly && row.duration !== null && row.convexity !== null);
   const exampleBp = bp === 0 ? 100 : bp;
   const parts = example ? formulaParts(example.duration!, example.convexity!, exampleBp) : null;
-  const publishedSource = etfs.find((etf) => etf.effectiveDuration !== null) ?? null;
   const leveraged = rows.find((row) => row.singleDayOnly && row.duration !== null);
   const leveragedParts = leveraged ? formulaParts(leveraged.duration!, leveraged.convexity ?? 0, exampleBp, leveraged.leverage) : null;
   return (
@@ -144,13 +143,7 @@ export function ScenarioCard({ etfs }: { etfs: readonly RatesEtf[] }) {
           <summary>情境計算說明與公式</summary>
           <div className="rates-disclosure-body">
         <p className="rates-muted rates-static-line">
-          D 公布＝發行商公布的有效存續期間
-          {publishedSource && (
-            <>
-              （<StaticMark etf={publishedSource} />）
-            </>
-          )}
-          ；沒有公布值時自動改用模型值（以今日 20、30 年殖利率估算的等面額債券梯形）。凸性一律使用模型值。
+          D 公布＝發行商公布的存續期間（EDV 為平均存續期間，各檔資料日見下方 ETF 比較表）；沒有公布值時自動改用模型值（以今日 20、30 年殖利率估算的等面額債券梯形）。凸性一律使用模型值。
           {Object.entries(borrowed.borrowedFrom).map(([symbol, donor]) => (
             <span key={symbol}>
               {' '}

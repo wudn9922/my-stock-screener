@@ -175,20 +175,24 @@ test("missing extended coverage and missing intraday history explain the cause",
   ).toContainText("無法計算");
 });
 
-test('fast Enter on ANT opens filing details while the public IPO update is still pending', async ({ page }) => {
-  await mockSite(page);
-  let release!: () => void;
-  const pending = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/report/ipo-watch.json', async route => { await pending; await route.fulfill({ status: 404, body: 'missing' }).catch(() => undefined); });
-  await page.goto('./');
-  try {
-    await page.locator('.site').waitFor();
-    if (await page.locator('.site-tabbar').isVisible()) await page.getByRole('button', { name: '搜尋股票', exact: true }).click();
-    await page.getByRole('combobox', { name: '搜尋股票', exact: true }).fill('ANT');
-    await page.getByRole('combobox', { name: '搜尋股票', exact: true }).press('Enter');
-    await expect(page.getByRole('region', { name: 'IPO 公司資料' })).toContainText('Anthropic');
-    await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
-  } finally { release(); }
+test.describe('IPO timestamps on devices outside Taiwan', () => {
+  test.use({ timezoneId: 'UTC' });
+  test('fast Enter on ANT opens filing details while the public IPO update is still pending', async ({ page }) => {
+    await mockSite(page);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/report/ipo-watch.json', async route => { await pending; await route.fulfill({ status: 404, body: 'missing' }).catch(() => undefined); });
+    await page.goto('./');
+    try {
+      await page.locator('.site').waitFor();
+      if (await page.locator('.site-tabbar').isVisible()) await page.getByRole('button', { name: '搜尋股票', exact: true }).click();
+      await page.getByRole('combobox', { name: '搜尋股票', exact: true }).fill('ANT');
+      await page.getByRole('combobox', { name: '搜尋股票', exact: true }).press('Enter');
+      await expect(page.getByRole('region', { name: 'IPO 公司資料' })).toContainText('Anthropic');
+      await expect(page.getByRole('region', { name: 'IPO 公司資料' })).toContainText('核對時間 2026/11/04 16:42');
+      await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+    } finally { release(); }
+  });
 });
 
 const newsFixture = (text: string) => ({
@@ -490,7 +494,7 @@ test('DAX uses the source-reported European session and index currency', async (
     }] } } });
   });
   await page.goto('./?page=chart&symbol=%5EGDAXI&tf=1D');
-  await expect(page.getByTestId('ohlc-header')).toContainText('C 25783.28');
+  await expect(page.getByTestId('ohlc-header')).toContainText('C 25,783.28');
   await expect(page.getByTestId('live-time').filter({ visible: true })).toContainText('盤中（延遲）');
   await expect(page.getByTestId('live-time').filter({ visible: true })).toContainText('12/07 16:45 台北');
   const more = page.getByTestId('stock-more-toggle');

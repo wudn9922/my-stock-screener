@@ -12,10 +12,10 @@ ACTION = "./.github/actions/setup-python-deps"
 ACTION_PATH = ROOT / ACTION
 GROUPS = {
     "archive-base": ["pandas"],
-    "archive-review": ["pandas", "requests", "curl_cffi>=0.7,<1", "pyyaml", "yfinance",
-                       "exchange-calendars>=4.5,<5.0"],
+    "archive-review": ["pandas", "requests", "curl_cffi>=0.7,<1",
+                       "exchange-calendars>=4.5,<5.0", "pyyaml", "yfinance"],
     "archive-http": ["pandas", "requests"],
-    "archive-yahoo": ["pandas", "requests", "curl_cffi>=0.7,<1"],
+    "archive-yahoo": ["pandas", "requests", "curl_cffi>=0.7,<1", "exchange-calendars>=4.5,<5.0"],
     "archive-official": ["pandas", "requests", "exchange-calendars>=4.5,<5.0"],
 }
 CALLERS = {

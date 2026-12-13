@@ -25,13 +25,13 @@ SCHEDULES = {
     "insider-buys-us.yml": ("美股內部人買進", ("13 8 * * 2-6",)),
     "margin-temperature.yml": ("融資溫度", ("30 14 * * 1-5",)),
     "market-calendar.yml": ("市場行事曆", ("20 0 * * *",)),
-    "market-extras.yml": ("市場補充行情", ("41 1 * * 1-6", "41 12 * * 1-6", "41 13 * * 1-6", "41 21 * * 1-6", "41 22 * * 1-6")),
+    "market-extras.yml": ("市場補充行情", ("41 1 * * 2-6", "41 12 * * 1-5", "41 13 * * 1-5", "41 21 * * 1-5", "41 22 * * 1-5")),
     "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6", RESEARCH_BTC_ONLY_CRON)),
     "schedule.yml": ("每日報告", ("47 8 * * 0-5",)),
     "schedule-us-saturday.yml": ("週六美股報告", ("47 8 * * 6",)),
     "tw-chips.yml": ("台股籌碼", ("41 11 * * 1-5",)),
     "universe-full.yml": ("全市場資料／K 線封存", ("17 3 * * 1-6",)),
-    "warrant-data.yml": ("權證資料", ("24 12 * * *",)),
+    "warrant-data.yml": ("權證資料", ("24 12 * * 1-5",)),
 }
 
 

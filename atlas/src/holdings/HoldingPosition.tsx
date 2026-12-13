@@ -8,16 +8,8 @@ import {
 } from './model';
 import { targetLabel, type HoldingChartTarget } from './chartTarget';
 import { formatHoldingPrice } from './displayFormat';
-import { formatDateTime, toneClass } from '../ui/format';
-function Signed({ value, percent = false }: { value: string | null; percent?: boolean }) {
-  return (
-    <span title={value ?? undefined} className={toneClass(value === null ? null : Number(value))}>
-      {value !== null && new Money(value).gt(0) ? '+' : ''}
-      {formatAmount(value)}
-      {percent && value !== null ? '%' : ''}
-    </span>
-  );
-}
+import { formatDateTime } from '../ui/format';
+import { Signed } from './Signed';
 export function HoldingPosition({
   holding,
   result,

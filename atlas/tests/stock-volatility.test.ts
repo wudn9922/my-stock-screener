@@ -56,6 +56,12 @@ describe('completed daily stock volatility', () => {
     expect(stockVolatility(bars)!.atr).toBeCloseTo(4 + 1.8 * Math.pow(19 / 20, 21), 12);
     expect(stockVolatility(bars)!.intradayRangePercent).toBeCloseTo(4, 12);
   });
+  it('reseeds Wilder after old corruption only with enough uninterrupted history', () => {
+    const bars = flat(32);
+    bars[10] = { ...bars[10], low: NaN };
+    expect(stockVolatility(bars)).toEqual(stockVolatility(bars.slice(11)));
+    expect(stockVolatility(bars.slice(0, -1))).toBeNull();
+  });
   it('rejects corrupt or unordered data instead of silently dropping bars', () => {
     for (const change of [{ close: 0 }, { high: NaN }, { low: 103 }, { time: 1000 }]) {
       const bars = flat();

@@ -28,10 +28,10 @@ export default function ChartPage({ listNav, ...props }: ChartWorkspaceProps & {
     void loadSymbolCatalog(abort.signal).then(entries => {
       if (!abort.signal.aborted) setTaiwanFunds(new Set(entries.filter(entry => entry.kind === 'etf').map(entry => entry.symbol)));
     }, () => {
-      if (!abort.signal.aborted) setTaiwanFunds(new Set());
+      // Keep the catalog unknown on failure. Re-entering the page or switching symbols retries.
     });
     return () => abort.abort();
-  }, [marketTaiwan, props.active, state.app.provider, taiwanFunds]);
+  }, [marketTaiwan, props.active, state.app.provider, symbol, taiwanFunds]);
   if (unsupportedSelection)
     return <PageState kind="empty" title={`${symbol}：${MAINLAND_UNSUPPORTED_MESSAGE}`}>
       <button className="ghost-button" type="button" onClick={props.onOpenSearch}>搜尋其他代號</button>

@@ -6,7 +6,7 @@ const amount = z.number().refine(Number.isSafeInteger);
 const percent = z.number().finite().nullable();
 const row = z.object({
   month, revenue: amount, priorMonthRevenue: amount.nullable(), priorYearRevenue: amount.nullable(),
-  reported: z.boolean(), mom: percent, yoy: percent,
+  flags: z.array(z.string()).optional(), reported: z.boolean(), mom: percent, yoy: percent,
 });
 const record = z.object({ rows: z.array(row).min(1).max(24), yoy3: percent });
 const coverage = z.object({ month, reported: z.number().int().nonnegative(), expected: z.number().int().positive() });
@@ -46,7 +46,11 @@ export function offsetMonth(month: string, delta: number): string {
 export function monthlyYoYs(file: MonthlyRevenueFile | null | undefined, symbol: string, months: number): (number | null)[] {
   if (!file) return [];
   const rows = file.items[symbol]?.rows ?? [];
-  return Array.from({ length: months }, (_, i) => rows.find(r => r.month === offsetMonth(file.asOf, -i))?.yoy ?? null);
+  return Array.from({ length: months }, (_, i) => {
+    const row = rows.find(r => r.month === offsetMonth(file.asOf, -i));
+    if (!row || row.flags?.length || row.revenue < 0 || (row.yoy ?? 0) > 1000) return null;
+    return row.yoy;
+  });
 }
 let cached: Promise<MonthlyRevenueFile | null> | undefined;
 export function loadMonthlyRevenue(): Promise<MonthlyRevenueFile | null> {

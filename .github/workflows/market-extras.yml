@@ -3,11 +3,11 @@ on:
   schedule:
     # Delayed public snapshots: US premarket, after close, and completed after-hours (DST aware in source).
     # Preserve the trigger's own slot if GitHub queues it after a later window.
-    - cron: '41 1 * * 1-6'
-    - cron: '41 12 * * 1-6'
-    - cron: '41 13 * * 1-6'
-    - cron: '41 21 * * 1-6'
-    - cron: '41 22 * * 1-6'
+    - cron: '41 1 * * 2-6'
+    - cron: '41 12 * * 1-5'
+    - cron: '41 13 * * 1-5'
+    - cron: '41 21 * * 1-5'
+    - cron: '41 22 * * 1-5'
   workflow_dispatch:
     inputs:
       delivery:

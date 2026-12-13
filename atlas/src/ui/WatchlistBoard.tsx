@@ -1,3 +1,4 @@
+import { listSnapshot } from '../watchlists/listSnapshot';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { OpenChartOptions } from '../app/Site';
 import type { Route } from '../app/routes';
@@ -39,7 +40,7 @@ const SPARK_BARS = 126;
  */
 export function savedListRows(list: SavedWatchlist | undefined): BoardRow[] {
   if (!list) return [];
-  const members = (list.lastViewed ?? list.history.at(-1))?.members ?? [];
+  const members = listSnapshot(list)?.members ?? [];
   if (list.kind !== 'manual') return members;
   const names = new Map(members.map((member) => [member.symbol, member.name]));
   return list.symbols.map((symbol) => ({ symbol, name: names.get(symbol) ?? symbol }));
@@ -270,7 +271,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
   const shown = expanded ? rows : rows.slice(0, FIRST_ROWS);
   const latestQuote = shown.map(row => liveQuotes().latest(row.symbol)?.quote).filter(value => !!value).sort((a, b) => b.asOf - a.asOf)[0];
   const statusSymbol = tab === 'list' && list?.market === 'TW' ? '2330.TW' : 'AAPL';
-  const listDate = list && tab === 'list' ? (list.lastViewed ?? list.history.at(-1))?.date : undefined;
+  const listDate = list && tab === 'list' ? listSnapshot(list)?.date : undefined;
   // The chart's previous/next walks every row of this source (not only the first 20 shown).
   const sourceName = tab === 'list' ? list?.name ?? '我的清單' : 'LINE 熱門美股';
   const listContext = chartList(sourceName, rows);

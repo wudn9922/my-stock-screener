@@ -99,6 +99,15 @@ def urllib_opener(request):
         return error.code, body
 
 
+def sec_request(url, user_agent, accept="application/json"):
+    """Share declared identity and origin with the radar, including non-JSON index files."""
+    request = urllib.request.Request(url, headers={
+        "User-Agent": user_agent, "Accept-Encoding": "gzip", "Accept": accept,
+    })
+    request.add_unredirected_header("Host", request.host)
+    return request
+
+
 class SecClient:
     """
     Rate-limited, polite SEC client. opener(request) → (status, bytes) (raises OSError on network
@@ -126,11 +135,7 @@ class SecClient:
         self.bytes_received = 0
 
     def _request(self, url):
-        request = urllib.request.Request(url, headers={
-            "User-Agent": self.user_agent,
-            "Accept-Encoding": "gzip",
-            "Accept": "application/json",
-        })
+        request = sec_request(url, self.user_agent)
         self.requests += 1
         try:
             return self.opener(request)

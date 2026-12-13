@@ -1,16 +1,21 @@
+import { useState } from 'react';
 import { Users } from 'lucide-react';
 import { insiderBuysFor } from '../../report/insiderBuys';
 import { useInsiderBuys } from '../useInsiderBuys';
 import { FinancialNote } from './FinancialNote';
 import '../chips.css';
 
-const amount = (value: number) => value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+const amount = (value: number) => `US$${value.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
 
 export function InsiderBuysCard({ symbol }: { symbol: string }) {
-  const report = useInsiderBuys(true, 0);
+  const [attempt, setAttempt] = useState(0);
+  const report = useInsiderBuys(true, attempt);
   // A missing file is not evidence of absence, including before the initial
   // complete EDGAR window is published. Keep other financial cards unchanged.
-  if (!report) return null;
+  if (report === undefined) return null;
+  if (report === null) return <article className="card chip-card" aria-label="美股內部人買進">
+    <p role="status">美股內部人買進資料暫時無法取得。<button type="button" onClick={() => setAttempt(n => n + 1)}>重試</button></p>
+  </article>;
   const row = insiderBuysFor(report, symbol);
   return <article className="card chip-card" aria-label="美股內部人買進">
     <header className="chip-head">

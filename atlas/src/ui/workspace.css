@@ -211,9 +211,10 @@
 .ohlc-header {
   font:
     11px var(--font-num);
-  /* Size to the actual prices: a 280px column clipped four-digit TW quotes. */
+  /* In the 40px desktop legend, reserve two lines for grouped four-digit
+     prices and the signed change. The indicator strip scrolls independently. */
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: min(36ch, 50%);
   max-width: 100%;
   white-space: normal;
   line-height: 1.35;
@@ -2432,6 +2433,17 @@
   .chart-overlay .indicator-chips { flex: 1 0 8ch; max-width: 100%; height: 24px; gap: 8px; }
   .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
   .chart-overlay .manage-indicators { display: none; }
+
+  /* Give the default MA and volume their full row instead of clipping the
+     volume midway through a number. Intraday coverage keeps its own scroller. */
+  .chart-overlay:not([data-index-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) {
+    display: grid;
+    grid-template: 'ohlc' auto 'indicators' 20px / minmax(0, 1fr);
+  }
+  .chart-overlay:not([data-index-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) .indicator-chips {
+    width: 100%;
+    height: 20px;
+  }
 
   /* On a narrow index chart the candle date must not push C and the move behind an ellipsis. */
   .chart-overlay[data-index-day] {

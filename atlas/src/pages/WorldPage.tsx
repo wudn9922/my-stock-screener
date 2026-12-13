@@ -249,7 +249,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         <b>報告沒有世界指數資料</b>
       </div>
     );
-  const loadingCount = Object.values(loads).filter((load) => load.status === 'loading').length;
+  const loadingCount = rows.filter(row => row.status === 'loading').length;
   return (
     <>
       <section className="card world-chart-card" aria-label="相對表現">
@@ -350,8 +350,8 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                 <th scope="col">趨勢</th>
               </tr>
             </thead>
-            <tbody>
-              {rows.map((row) => (
+            <tbody aria-busy={loadingCount > 0}>
+              {loadingCount ? <tr><td colSpan={COLUMNS.length + 1} role="status">正在核對各指數日 K…</td></tr> : rows.map((row) => (
                 <tr key={row.index.symbol}>
                   <th scope="row">
                     <span className="row-name">

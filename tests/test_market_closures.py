@@ -40,15 +40,32 @@ def ghost(frame, day='2026-10-23', close=102.):
 
 
 class ClosureRulesTest(unittest.TestCase):
+    def test_missing_policy_is_optional_but_malformed_policy_is_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ms.POLICY_FILE
+            for reader in (ms.read_policy, ms.read_trading_policy):
+                self.assertEqual(reader(path), {})
+            for bad in ('{', '{}', '[]', '{"version":1,"threshold":0.95,"markets":{"tw":{"closedSessions":[{"date":"2026-02-30"}]}}}'):
+                path.write_text(bad)
+                for reader in (ms.read_policy, ms.read_trading_policy):
+                    with self.subTest(reader=reader, bad=bad), self.assertRaisesRegex(ValueError, "market-closures.json"):
+                        reader(path)
+
+
     def test_calendar_dependency_is_installed_before_the_scan_and_archive_contracts(self):
         workflow=(ROOT/'.github/workflows/universe-full.yml').read_text()
         before=workflow.split('- name: Build market closure evidence from read-only archive',1)[0]
         self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
+        atlas=(ROOT/'.github/workflows/atlas-review.yml').read_text()
+        report=atlas.split('\n  full-market-report:',1)[1]
+        before=report.split('python scripts/build_full_market_breakouts.py',1)[0]
+        self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
         review=(ROOT/'.github/workflows/kline-archive-review.yml').read_text()
         before=review.split('- name: Offline append, correction, retention, resume and Git retry contracts',1)[0]
         self.assertIn('group: archive-review',before)
+        self.assertIn('-r archive-yahoo.txt', (ROOT/'requirements/archive-review.txt').read_text().splitlines())
         self.assertIn('exchange-calendars>=4.5,<5.0',
-                      (ROOT/'requirements/archive-review.txt').read_text().splitlines())
+                      (ROOT/'requirements/archive-yahoo.txt').read_text().splitlines())
 
     def test_calendar_session_with_only_official_tpex_bar_is_missing_data_not_closed(self):
         self.assertIn('2021-04-06',ms.exchange_sessions('tw','2021-04-01','2021-04-07'))

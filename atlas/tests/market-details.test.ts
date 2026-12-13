@@ -1,3 +1,4 @@
+import { formatDateTime } from "../src/ui/format";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { loadFailureReason } from "../src/market-data/loadFailureReason";
 import { ipoSchema, loadIpos, matchIpos } from "../src/ipo/ipoWatch";
@@ -126,4 +127,19 @@ it("does not reject valid regular bars for missing or malformed optional extende
     } }] } };
     expect(normalizeYahooResponse(payload, at, "1D", "AAPL").quote).toMatchObject({ price: 100, extended: {} });
   }
+});
+
+it("displays checkedAt in Taipei across midnight without changing filing dates", () => {
+  expect(formatDateTime("2026-12-11T16:07:00Z")).toBe("2026/12/12 00:07");
+  expect(formatDateTime("2026-12-11T16:07:00Z", false)).toBe("2026/12/12");
+  expect(formatDateTime("2026-12-11")).toBe("2026/12/11");
+});
+
+it("keeps valid filings beside a malformed IPO without accepting untrusted URLs", async () => {
+  const valid = { ...INITIAL_IPOS[0], symbol: "GOOD" };
+  const invalid = { ...valid, sourceUrl: "https://example.com" };
+  const file = (companies: unknown[]) => new Response(JSON.stringify({ version: 1, generatedAt: valid.checkedAt, companies }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(file([invalid, valid])).mockResolvedValueOnce(file([invalid])));
+  expect((await loadIpos()).companies).toEqual([valid]);
+  expect(await loadIpos()).toMatchObject({ companies: INITIAL_IPOS, reason: expect.stringContaining("格式無效") });
 });

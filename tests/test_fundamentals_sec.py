@@ -305,6 +305,12 @@ class DocumentTest(unittest.TestCase):
     def universe(self, symbols):
         return {"fields": ["symbol"], "markets": {"US": {"rows": [[symbol] for symbol in symbols]}}}
 
+    def test_document_distinguishes_utc_clock_from_new_york_publication_date(self):
+        instant = datetime(2026, 12, 12, 1, 56, 42, tzinfo=timezone.utc)
+        document = sec.build_document([], self.tickers(), None, instant.date(), instant)
+        self.assertEqual(document["asOf"], "2026-12-11")
+        self.assertEqual(document["generatedAt"], "2026-12-12T01:56:42Z")
+
     def test_rows_for_every_class_restricted_to_the_universe(self):
         frames = calendar_company(1, {(2025, 2): 1.0, (2026, 2): 1.3}) + calendar_company(2, {(2025, 2): 1.0, (2026, 2): 2.0})
         frames += calendar_company(3, {(2025, 2): 1000.0, (2026, 2): 1100.0})

@@ -10,6 +10,8 @@ import { clickDrawingUtility } from '../e2e/drawing-picker-helper';
 
 test.use({ screenshot: 'off' });
 
+const candlePrice = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 async function switchStock(page: Page, symbol: string) {
   await page.getByRole('button', { name: /^切換股票（目前/ }).click();
   const input = page.getByRole('dialog', { name: '搜尋股票' }).getByRole('combobox');
@@ -62,7 +64,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   record[rowsAt] = [null];
   for (const [i, bar] of bars.slice(-100).entries()) {
     const date = new Date(bar.time * 1000).toISOString().slice(0, 10);
-    expected.set(date, { text: signed[i % 4]!, open: bar.open.toFixed(2) });
+    expected.set(date, { text: signed[i % 4]!, open: candlePrice.format(bar.open) });
     if (i % 4 === 3) continue;
     const row = structuredClone(example);
     row[field(row, 'date')] = date;
@@ -217,7 +219,7 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   await switchStock(page, second);
   await expect.poll(() => pending.has(second)).toBe(true);
   // Wait for the new stock's price series, not only its concurrent research request.
-  await expect(page.getByTestId('ohlc-header')).toContainText(`O ${dailyBars(second).at(-1)!.open.toFixed(2)}`);
+  await expect(page.getByTestId('ohlc-header')).toContainText(`O ${candlePrice.format(dailyBars(second).at(-1)!.open)}`);
   await pending.get(first)!();
   const flow = page.getByRole('region', { name: '外資買賣超' });
   await expect(flow).toContainText('載入中');
@@ -238,7 +240,7 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
     await expect(plot).toHaveAttribute('data-tapped-session', 'yes');
   } else {
     await page.mouse.move(x, y);
-    await expect(header).toContainText(`O ${bar.open.toFixed(2)}`);
+    await expect(header).toContainText(`O ${candlePrice.format(bar.open)}`);
   }
   await pending.get(second)!();
   const readout = flow.locator('.foreign-flow-value');

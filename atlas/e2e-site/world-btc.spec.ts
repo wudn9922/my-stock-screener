@@ -140,3 +140,29 @@ test('EUR/USD exposes its retained Dec 9 quote beside the price without inventin
   expect(await stamp.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true);
   expect([...new Set(requests)].sort()).toEqual(['candles/eurusd.json', 'world-assets.json']);
 });
+
+test('world lists keep verified prices through tab changes and round each currency pair', async ({ page }) => {
+  await mockSite(page);
+  let silverReads = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/my-stock-screener/report/research/**', async route => {
+    const path = new URL(route.request().url()).pathname.split('/research/')[1]!;
+    if (path === 'candles/silver.json' && ++silverReads > 1) await pending;
+    return route.fulfill({ contentType: 'application/json', body: researchFixtureBody(path).toString() });
+  });
+  await page.goto('./?page=world&view=commodities');
+  const silver = page.locator('.asset-list-row').filter({ hasText: 'SILVER' });
+  await expect(silver).toContainText('54.764');
+  await expect(silver).toContainText('USD/金衡盎司');
+  const original = await silver.textContent();
+  await page.getByRole('button', { name: '匯率', exact: true }).click();
+  for (const [pair, value] of [['USD/KRW', '1,325.59'], ['USD/JPY', '158.13'], ['EUR/USD', '1.1235']]) {
+    await expect(page.locator('.asset-list-row').filter({ hasText: pair })).toContainText(value);
+  }
+  try {
+    await page.getByRole('button', { name: '原物料', exact: true }).click();
+    await expect.poll(() => silverReads).toBeGreaterThan(1);
+    await expect(silver).toHaveText(original!);
+  } finally { release(); }
+});

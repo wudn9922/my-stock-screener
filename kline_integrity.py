@@ -22,7 +22,7 @@ import pandas as pd
 import alpaca_bars
 from scripts import http_fetch, kline_journal
 
-from scripts.kline_instruments import SHANGHAI_INDEX, shanghai_session_done
+from scripts.kline_instruments import INDEX_METADATA, SHANGHAI_INDEX, shanghai_session_done
 from scripts.kline_journal import dump_journal, fact, prune_main_journal
 from scripts import tw_archive_split_basis as tw_split_basis
 from scripts.kline_journal import merge_logs  # noqa: F401 - documented public compatibility export
@@ -242,12 +242,34 @@ def read_csv(path, **kwargs):
     return usable_frame(frame, Path(path).stem)
 
 
+_ASIA_INDEX_CALENDARS = {"^N225": "XTKS", "^KS11": "XKRX", "^HSI": "XHKG", "^AXJO": "XASX"}
+
+
+@lru_cache(maxsize=16)
+def _index_cutoff(exchange, day):
+    # Only the current session needs a calendar lookup. Keep the same half-hour
+    # settlement buffer as for New York, including half-days and DST changes.
+    import exchange_calendars as xcals
+
+    calendar = xcals.get_calendar(exchange, start=f"{day.year - 1}-12-01", end=f"{day.year + 1}-01-31")
+    if not calendar.is_session(day.isoformat()):
+        return None
+    return calendar.session_close(day.isoformat()) + pd.Timedelta(minutes=30)
+
+
 def session_complete(day, symbol, now=None, zone=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError("Session validation requires a timezone-aware clock")
     if symbol == SHANGHAI_INDEX:
         return shanghai_session_done(day, now)
+    if not zone and symbol in _ASIA_INDEX_CALENDARS:
+        session_day = pd.Timestamp(day).date()
+        today = now.astimezone(ZoneInfo(INDEX_METADATA[symbol]["timezone"])).date()
+        if session_day != today:
+            return session_day < today
+        cutoff = _index_cutoff(_ASIA_INDEX_CALENDARS[symbol], today)
+        return cutoff is not None and now >= cutoff
     tw = symbol.endswith((".TW", ".TWO")) or symbol in ("^TWII", "^TWOII")
     local = now.astimezone(ZoneInfo(zone or ("Asia/Taipei" if tw else "America/New_York")))
     day = pd.Timestamp(day).date()

@@ -19,6 +19,10 @@ const keys = {
   fx: ["usdtwd", "usdjpy", "eurusd", "usdcny", "usdkrw"],
 };
 const assetProvider = new WorldAssetProvider();
+// The tab and gallery unmount the list. Retain only validated public row readouts,
+// never chart history, and still revalidate on every visit.
+let recentManifest: WorldAssets | undefined;
+const recentRows = new Map<string, { asset: WorldAsset; latest: number; previous?: number }>();
 
 function useWorldCandles(symbol: string, snapshot: WorldAsset | undefined, enabled = true) {
   const [loaded, setLoaded] = useState<{ asset: WorldAsset; bars: Bar[] }>();
@@ -114,14 +118,22 @@ function BitcoinChart({ asset, openChart }: { asset?: WorldAsset } & Pick<PagePr
 function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } & Pick<PageProps, 'openChart'>) {
   const definition = WORLD_ASSETS.find(item => item.id === id)!;
   const { loaded, error } = useWorldCandles(definition.symbol, asset);
-  const quote = loaded?.asset;
+  const [prior] = useState(() => recentRows.get(definition.symbol));
+  useEffect(() => {
+    if (loaded) recentRows.set(definition.symbol, {
+      asset: loaded.asset, latest: loaded.bars.at(-1)!.close, previous: loaded.bars.at(-2)?.close,
+    });
+  }, [definition.symbol, loaded]);
+  const cached = asset?.candlePath && asset.symbol === definition.sourceSymbol && !error ? prior : undefined;
+  const quote = loaded?.asset ?? cached?.asset;
   const freshness = quote && worldAssetFreshness(quote);
-  const previous = loaded?.bars.at(-2)?.close;
-  const latest = loaded?.bars.at(-1)?.close;
+  const previous = loaded ? loaded.bars.at(-2)?.close : cached?.previous;
+  const latest = loaded ? loaded.bars.at(-1)?.close : cached?.latest;
+  const precision = id === 'usdkrw' || id === 'usdjpy' ? 2 : id === 'eurusd' ? 4 : quote?.pricePrecision ?? definition.precision;
   const change = previous !== undefined && latest !== undefined ? (latest / previous - 1) * 100 : null;
   return <button type="button" className="asset-list-row" onClick={() => openChart({ symbol: definition.symbol, name: quote?.name ?? asset?.name ?? definition.name, tf: '1D' })}>
-    <span><b>{quote?.name ?? asset?.name ?? definition.name}</b><small>{definition.ticker} · {quote?.unit ?? definition.unit}</small></span>
-    <span className={toneClass(change)}><b>{formatPrice(latest, quote?.pricePrecision ?? definition.precision)}</b><small>{formatPercent(change)}</small></span>
+    <span><b>{quote?.name ?? asset?.name ?? definition.name}</b><small>{definition.ticker} · {definition.unit.replace('／', '/')}</small></span>
+    <span className={toneClass(change)}><b>{formatPrice(latest, precision)}</b><small>{formatPercent(change)}</small></span>
     <small>{quote?.asOf ? `資料日 ${quote.asOf}` : (error ? '暫無有效報價' : '載入中…')}
       {error ? ` · K 線無法核對${quote ? '，沿用上次報價' : ''}` : freshness && ` · ${freshness}`}</small>
   </button>;
@@ -135,7 +147,7 @@ export default function WorldAssetsView({
   const [gallery, setGallery] = useState(false);
   const active = usePageActive();
   const [attempt, setAttempt] = useState(0);
-  const [data, setData] = useState<WorldAssets>();
+  const [data, setData] = useState(() => recentManifest);
   const [error, setError] = useState<string>();
   useEffect(() => {
     if (!active) return;
@@ -147,6 +159,7 @@ export default function WorldAssetsView({
       request = controller;
       void fetchResearch("world-assets", worldAssetsSchema, controller.signal).then(snapshot => {
         if (!controller.signal.aborted) {
+          recentManifest = snapshot;
           setData(snapshot);
           setError(undefined);
         }

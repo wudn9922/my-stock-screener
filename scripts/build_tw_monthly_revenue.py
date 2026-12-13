@@ -243,6 +243,7 @@ def build(sources, previous=None, *, now=None, fetch_history=None, sleep=time.sl
             if old_count >= .85 * expected:
                 expected = old_count
         reported = len(by_month.get(as_of, {}))
+        expected = max(expected, reported)  # a growing cohort cannot exceed 100% coverage
         coverage_by_market[suffix] = {"month": as_of, "reported": reported, "expected": expected}
         for report_month, rows in sorted(by_month.items()):
             for symbol, row in rows.items():
@@ -269,10 +270,25 @@ def build(sources, previous=None, *, now=None, fetch_history=None, sleep=time.sl
             row["priorYearRevenue"] = prior(row, "priorYearRevenue", -12)
             row["mom"] = growth(row["revenue"], row["priorMonthRevenue"])
             row["yoy"] = growth(row["revenue"], row["priorYearRevenue"])
+            # Keep the source amount, but never rank a negative sale or a
+            # change exceeding ±1,000% against a tiny base as ordinary growth.
+            flags = []
+            if row["revenue"] < 0:
+                flags.append("negative-revenue")
+            for key in ("mom", "yoy"):
+                if row[key] is not None and abs(row[key]) > 1000:
+                    flags.append(f"extreme-{key}")
+                    row[key] = None
+            if row["revenue"] < 0:
+                row["yoy"] = None
+            row.pop("flags", None)
+            if flags:
+                row["flags"] = flags
         rows = [history[month] for month in sorted(history) if start <= month <= as_of]
         recent = [history.get(month_offset(as_of, -i)) for i in range(3)]
         yoy3 = None
-        if all(row is not None and row["priorYearRevenue"] is not None for row in recent):
+        if all(row is not None and not row.get("flags") and row["priorYearRevenue"] is not None
+               and row["priorYearRevenue"] > 0 for row in recent):
             yoy3 = growth(sum(row["revenue"] for row in recent),
                           sum(row["priorYearRevenue"] for row in recent))
         if rows:

@@ -1,3 +1,5 @@
+import { drawingLabel, drawingPrice } from './drawingLabel';
+import { barDateText } from './barDateText';
 import { alertPriceError, validAlertPrice } from '../alerts/alertPrice';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useId, useState, useSyncExternalStore, type FormEvent } from 'react';
@@ -19,10 +21,6 @@ const invalidReasonText: Record<string, string> = {
   'Referenced drawing is scoped to another timeframe': '參考的畫線屬於其他週期',
 };
 
-function dateText(value: number | null) {
-  return value === null ? '尚未' : new Date(value * 1000).toLocaleString('zh-TW');
-}
-
 export function AlertPanel({
   store,
   symbol,
@@ -36,6 +34,7 @@ export function AlertPanel({
   drawings: Drawing[];
   anchor?: PriceAlertAnchor;
 }) {
+  const dateText = (value: number | null) => value === null ? '尚未' : barDateText(value, symbol, timeframe);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const sync = useSyncExternalStore(cloudSyncState.subscribe, cloudSyncState.get);
@@ -178,9 +177,9 @@ export function AlertPanel({
             水平線或水平射線
             <select aria-label="提醒參考畫線" value={drawingId} onChange={(event) => setDrawingId(event.target.value)} required disabled={!alertDrawings.length}>
               <option value="">{alertDrawings.length ? '選擇畫線' : '沒有可用的水平畫線'}</option>
-              {alertDrawings.map((drawing, index) => (
+              {alertDrawings.map((drawing) => (
                 <option key={drawing.id} value={drawing.id}>
-                  {drawing.type === 'ray' ? '水平射線' : '水平線'} {index + 1} · {drawing.points[0]?.price.toFixed(2)}
+                  {drawingLabel(drawings, drawing)} · {drawingPrice(symbol, drawing.points[0]?.price)}
                 </option>
               ))}
             </select>
@@ -199,11 +198,11 @@ export function AlertPanel({
               <b>{alert.kind === 'level' ? `價格${{ above: '向上穿越', below: '向下穿越', cross: '穿越' }[alert.direction]} ${alert.level}` : alert.kind === 'ma' ? `穿越 ${alert.maType} ${alert.period}` : '穿越畫線'}</b>
               <span>{alert.enabled ? '啟用中' : '已停用'}</span>
             </div>
-            {alert.kind === 'drawing' && <p className="small muted">參考：{(() => { const type = alertDrawings.find((drawing) => drawing.id === alert.drawingId)?.type; return type === 'ray' ? '水平射線' : type === 'horizontal' ? '水平線' : '已不存在'; })()} · {alert.referencePrice === null ? '—' : alert.referencePrice.toFixed(2)}</p>}
+            {alert.kind === 'drawing' && <p className="small muted">參考：{(() => { const ref = alertDrawings.find((drawing) => drawing.id === alert.drawingId); return ref ? drawingLabel(drawings, ref) : '已不存在'; })()} · {drawingPrice(symbol, alert.referencePrice)}</p>}
             {alert.invalidReason && <p className="research-error" role="status">已失效：{invalidReasonText[alert.invalidReason] ?? alert.invalidReason}</p>}
             <dl className="alert-state">
               <div><dt>最近觸發</dt><dd>{dateText(alert.lastTriggered)}</dd></div>
-              <div><dt>最近檢查</dt><dd>{dateText(alert.lastEvaluated)}</dd></div>
+              <div><dt>最近檢查的 K 棒</dt><dd>{dateText(alert.lastEvaluated)}</dd></div>
             </dl>
             <div className="alert-actions">
               {alert.kind === 'level' && <button type="button" disabled={!!discordUnavailable} title={discordUnavailable ?? '建立水平線並沿用現有雲端畫線同步'} onClick={() => monitorPrice(alert)} style={{ minHeight: 44 }}>推播到 Discord</button>}

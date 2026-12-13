@@ -61,6 +61,7 @@ import os
 import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import build_growth as growth
 from build_financials import financials_key, finite_number, market_of, universe_rows
@@ -510,8 +511,8 @@ def build_document(frame_points, tickers_payload, universe, today, now, previous
         rows = keep_foreign_rows(rows, previous)
     return {
         "version": VERSION,
-        "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "asOf": today.isoformat(),
+        "generatedAt": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "asOf": now.astimezone(ZoneInfo("America/New_York")).date().isoformat(),
         "source": SOURCE,
         "foreignAt": foreign_at,
         "frames": stats or {},

@@ -103,7 +103,8 @@ import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
 import { SameTimeVolumeChip } from '../ui/SameTimeVolumeChip';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from '../market-data/EdgeYahooProvider';
 import { archiveUnavailableSource, mergeArchivedLive } from '../market-data/ArchiveFirstProvider';
-import { subscribeWatchlistQuotes } from '../market-data/watchlistQuotes';
+import { PageActiveContext } from './pageActivity';
+import { subscribeWatchlistQuotes, syncVisibleQuotes } from '../market-data/watchlistQuotes';
 import { getWatchlistDailyResult } from './dataSources';
 import { usableBarResult } from '../market-data/KlineIntegrity';
 import { inRegularSession, isLiveSymbol, LIVE_INTERVAL_MS, liveQuotes, mergeDailyBars, mergePeriodBars, sameBars } from '../market-data/LiveQuotes';
@@ -1110,29 +1111,28 @@ export function App({
   );
   const watchlistKey = state.app.watchlist.join(',');
   const visibleWatchlistKey = visibleWatchSymbols.filter(ticker => state.app.watchlist.includes(ticker)).join(',');
+  const watchSubscriptions = useRef(new Map<string, () => void>());
+  useEffect(() => {
+    const subscriptions = watchSubscriptions.current;
+    setQuotes({});
+    return () => {
+      for (const stop of subscriptions.values()) stop();
+      subscriptions.clear();
+    };
+  }, [state.ready, watchlistKey, providerId]);
   useEffect(() => {
     if (!state.ready) return;
-    let live = true;
-    const abort = new AbortController();
-    setQuotes({});
     const visible = visibleWatchlistKey.split(',').filter(Boolean);
-    if (providerId === 'market') return subscribeWatchlistQuotes(visible, liveQuotes(), getWatchlistDailyResult,
-      (ticker, quote) => setQuotes(previous => ({ ...previous, [ticker]: quote })));
-    void (async () => {
-      for (const ticker of visible) {
-        if (!live) return;
-        try {
-          const quote = await providers[providerId].getQuote(ticker, abort.signal);
-          if (live) setQuotes((previous) => ({ ...previous, [ticker]: quote }));
-        } catch {
-          /* A missing quote never blocks chart or watchlist navigation. */
-        }
-      }
-    })();
-    return () => {
-      live = false;
-      abort.abort();
-    };
+    syncVisibleQuotes(watchSubscriptions.current, visible, ticker => {
+      const receive = (symbol: string, quote: Quote) => setQuotes(previous =>
+        previous[symbol]?.asOf > quote.asOf ? previous : { ...previous, [symbol]: quote });
+      if (providerId === 'market') return subscribeWatchlistQuotes([ticker], liveQuotes(), getWatchlistDailyResult, receive);
+      const abort = new AbortController();
+      void providers[providerId].getQuote(ticker, abort.signal).then(quote => {
+        if (!abort.signal.aborted) receive(ticker, quote);
+      }).catch(() => undefined);
+      return () => abort.abort();
+    });
   }, [state.ready, watchlistKey, visibleWatchlistKey, providerId]);
   const evaluateCurrentAlerts = useCallback(
     (data: BarResult, initialize = false) => {
@@ -1268,7 +1268,7 @@ export function App({
                 ? '不適用'
                 : measurement.pricePercent.toFixed(2) + '%'}
               <br />
-              {measurement.barDelta.toFixed(1)} 根 K 棒 · 經過時間 {measurement.humanDuration}
+              {measurement.barDelta.toFixed(Number.isInteger(measurement.barDelta) ? 0 : 1)} 根 K 棒 · 經過時間 {measurement.humanDuration}
             </p>
           )}
           {selectedDrawing && (
@@ -1688,7 +1688,9 @@ export function App({
         <section className="stock-view" aria-label="價量" hidden={stockView !== 'volume'} inert={inertBackground} aria-hidden={inertBackground}>
           <div className="stock-view-card">
             <h2>價量分析</h2>
-            <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+            <PageActiveContext.Provider value={active && stockView === 'volume'}>
+              <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+            </PageActiveContext.Provider>
           </div>
         </section>
       )}

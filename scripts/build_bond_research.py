@@ -156,13 +156,13 @@ def http_get(url, params=None, timeout=(10, 20)):
     return response.status_code, response.content if url.startswith(MOF_URL) else response.text
 
 
-def full_history_get(get):
+def full_history_get(get, start="1954-01-01"):
     """Reuse FRED retries/auth without the existing UI collector's 2003 history cutoff."""
     def fetch(url, params, timeout):
         params = dict(params or {})
         for key in ('cosd', 'observation_start'):
             if key in params:
-                params[key] = '1954-01-01'
+                params[key] = start
         return get(url, params, timeout)
     return fetch
 
@@ -190,6 +190,34 @@ def run(out_dir, get=None, today=None, refit=False, now=None):
     jp = japan_payload(points, previous, today, now, missing)
     # Each country independently retries a missing monthly update; incomplete current months never enter OLS.
     needed = [c for c in ('US', 'JP') if refit or params.get(c, {}).get('fittedAt', params.get('asof', ''))[:7] < today.isoformat()[:7]]
+    last_fit = params["JP"].get("fittedAt", params.get("asof"))
+    fit_state = {"asOf": last_fit, "status": "ok"}
+    previous_fit = (previous or {}).get("monthlyFit", {})
+
+    def keep_jp(reason):
+        # An unchanged OECD monthly release is not a broken regression.
+        # After three days without a new fit, surface the distinction to the status page.
+        since = previous_fit.get("since", today.isoformat()) if previous_fit.get("reason") == reason else today.isoformat()
+        late = since <= (today - timedelta(days=2)).isoformat()
+        fit_state.update(reason=reason, since=since, checkedAt=today.isoformat(), status="stale" if late else "ok")
+        print(("::warning::" if late else "") + f"JP: monthly fit {reason} since {since}; retaining {last_fit}")
+
+    if "JP" in needed and not refit:
+        # Recheck only the yield tail until a newer completed observation exists.
+        # Do not redownload decades of unchanged history or re-fit incomplete input.
+        last = params["JP"]["last"]
+        if previous_fit.get("checkedAt") == today.isoformat() and previous_fit.get("asOf") == last_fit:
+            fit_state = dict(previous_fit)
+            needed.remove("JP")
+        else:
+            key = "IRLTLT01JPM156N"
+            probe = fred.make_fetchers(full_history_get(get, last), os.environ.get("FRED_API_KEY"), budget=60)
+            tail, _ = fred.load_series([key], probe, {})
+            latest = max((d for d, _ in tail.get(key, []) if d < today.replace(day=1).isoformat()), default="")
+            if latest == last:
+                keep_jp("waiting")
+                needed.remove("JP")
+
     if needed:
         ids = []
         if 'US' in needed:
@@ -208,11 +236,16 @@ def run(out_dir, get=None, today=None, refit=False, now=None):
                 values = fit_band(rows)
                 values['fittedAt'] = today.isoformat()
                 params[country] = {k: round(v, 8) if isinstance(v, float) else v for k, v in values.items()}
+                if country == "JP":
+                    fit_state.update(asOf=today.isoformat())
             except Exception as exc:
+                if country == "JP":
+                    keep_jp("failed")
                 print(f'{country}: monthly fit unavailable ({type(exc).__name__}); keeping previous parameters')
     # Do not restamp old model dates or use the attachment's historical quotes as today's prices.
     fred.write_atomic(str(params_file), params)
     if jp:
+        jp["monthlyFit"] = fit_state
         fred.write_atomic(str(jp_file), jp)
         print(f"Japan spread updated through {jp['asOf']}; band fits: " + ', '.join(f"{c} {params[c].get('fittedAt', params.get('asof'))}" for c in ('US', 'JP')))
         return 0

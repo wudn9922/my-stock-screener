@@ -259,7 +259,9 @@ test('篩選 uses the same manually editable 自選清單, without overwriting m
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: '匯出 CSV', exact: true }).click();
   const csv = await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8');
-  expect(csv.trim().split(/\r?\n/).slice(1).map(row => row.split(',')[0])).toEqual(['2317', '2330']);
+  const [header, ...exported] = csv.trim().split(/\r?\n/);
+  expect(header.split(',')[4]).toBe('成交量（股）');
+  expect(exported.map(row => row.split(',')[0])).toEqual(['2317.TW', '2330.TW']);
   expect(await page.locator('#main').evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
   if (page.viewportSize()!.width < 1100) {
     const list = page.getByRole('list', { name: `${listName}篩選結果` });

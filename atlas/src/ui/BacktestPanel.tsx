@@ -1,6 +1,7 @@
 import { BacktestPeriodRange } from './BacktestPeriodRange';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { barDateText } from './barDateText';
 import { closedBars, type BarResult, type Timeframe } from '../market-data/MarketDataProvider';
 import { getMarketProfile, US_SYMBOL_REGEX, type MarketProfile } from '../market-data/MarketProfile';
 import { marketCalendar } from '../market-data/MarketCalendar';
@@ -48,11 +49,9 @@ function percentText(value: number) {
   return `${(value * 100).toFixed(2)}%`;
 }
 
-function dateText(value: number | null | undefined) {
-  return value === null || value === undefined ? '—' : new Date(value * 1000).toLocaleString();
-}
-
 export function BacktestPanel({ symbol, timeframe, result, market, onResult }: BacktestPanelProps) {
+  const dateText = (value: number | null | undefined) =>
+    value == null ? '—' : barDateText(value, symbol, timeframe, market ?? result?.market);
   const currency =
     market?.currency ?? result?.market?.currency ?? getMarketProfile(symbol).currency;
   const [slowType, setSlowType] = useState<MovingAverageType>('SMA');

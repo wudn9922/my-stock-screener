@@ -96,6 +96,22 @@ class ProviderAccountingTests(unittest.TestCase):
         for private in (secret, "private-header", "private-payload", "Authorization", "bad"):
             self.assertNotIn(private, log)
 
+    def test_groq_consecutive_throttles_increase_backoff_and_success_resets_it(self):
+        session = Mock()
+        session.post.side_effect = [response(429)] * 4 + [model_answer("groq", json.dumps(ANSWER)), response(429)]
+        provider, row, _ = self.providers(session, ["groq-qwen"])
+        key = row["id"]
+        for symbol, delay in (("A", 60), ("B", 120), ("C", 240), ("D", 300)):
+            with self.assertRaises(m.ProviderTransient):
+                provider.call(key, "test", symbol)
+            self.assertEqual(provider.cooling[key] - provider.clock(), delay)
+            provider.sleep(delay)
+        provider.call(key, "test", "E")
+        with self.assertRaises(m.ProviderTransient):
+            provider.call(key, "test", "F")
+        self.assertEqual(provider.cooling[key] - provider.clock(), 60)
+        self.assertEqual(session.post.call_count, 6)
+
     def test_groq_falls_back_after_long_wait_or_second_short_429_without_disabling(self):
         for wait, calls in (("60", 2), ("61", 1)):
             with self.subTest(retry_after=wait):

@@ -76,6 +76,57 @@ def crypto_response(url):
 
 
 class CandleSources(unittest.TestCase):
+    def test_real_yahoo_fx_aliases_and_audited_eurusd_bounds(self):
+        # 2026-12-11 Yahoo chart (range=1mo, interval=1d), relevant meta + O/H/L/C.
+        from unittest.mock import Mock
+        bars = {
+            "USDTWD=X": ("TWD", 33.035701751708984, 33.108001708984375, 33.03179931640625, 33.036598205566406),
+            "USDKRW=X": ("KRW", 1327.800048828125, 1335.22998046875, 1321.77001953125, 1325.9100341796875),
+            "EURUSD=X": ("USD", 1.0767276287078857, 1.0848339796066284, 1.076484203338623, 1.0761945247650146),
+        }
+
+        def response(url):
+            for ticker, (currency, *prices) in bars.items():
+                if (ticker.removeprefix("USD").replace("=", "%3D")) in url:
+                    return {"chart": {"result": [{
+                        "meta": {"symbol": ticker, "instrumentType": "CURRENCY", "currency": currency,
+                                 "exchangeTimezoneName": "Europe/London", "dataGranularity": "1d"},
+                        "timestamp": [1796947200],
+                        "indicators": {"quote": [dict(zip(("open", "high", "low", "close", "volume"),
+                                                          ([v] for v in [*prices, 0]), strict=True))]},
+                    }]}}
+            raise SourceError("not in replay")
+
+        now = datetime(2026, 12, 12, 5, 30, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out, data = root / "research/world-assets.json", root / "records"
+            http = Mock()
+            http.json.side_effect = response
+            build_world_candles(out, data, http, now)
+            series = read(out)["series"]
+            for key in ("usdtwd", "usdkrw", "eurusd"):
+                self.assertEqual((series[key]["asOf"], series[key]["status"]), ("2026-12-11", "ok"))
+            euro = series["eurusd"]
+            self.assertEqual(euro["repaired"]["2026-12-11"]["originalLow"], bars["EURUSD=X"][3])
+            row = read_csv(data / "FX-EURUSD.csv")[-1]
+            self.assertEqual(row[3:5], [bars["EURUSD=X"][4]] * 2)
+            self.assertEqual(row[1:3], list(bars["EURUSD=X"][1:3]))
+            # Neither a reversed quote nor a >3 bp discrepancy qualifies.
+            with self.assertRaises(SourceError):
+                parse_ohlc(payload("TWDUSD=X"), "TWD=X", now)
+            bad = response("EURUSD%3DX")
+            bad["chart"]["result"][0]["indicators"]["quote"][0]["low"] = [1.077]
+            with self.assertRaises(SourceError):
+                parse_ohlc(bad, "EURUSD=X", now)
+            http.json.side_effect = SourceError("offline")
+            with patch("builtins.print") as log:
+                build_world_candles(out, data, http, now)
+                build_world_candles(out, data, http, now)
+                self.assertNotIn("::warning::eurusd", str(log.call_args_list))
+                build_world_candles(out, data, http, now + timedelta(days=1))
+                self.assertIn("::warning::eurusd", str(log.call_args_list))
+
     def test_latest_completed_invalid_bar_refetches_once_before_the_forming_row(self):
         from unittest.mock import Mock
         p = payload()

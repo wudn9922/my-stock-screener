@@ -838,6 +838,7 @@ def parse_yahoo_quotes(payload, market_of):
             "close": close,
             "volume": value("regularMarketVolume"),
             "previousClose": value("regularMarketPreviousClose"),
+            "regularMarketTime": number(stamp),
             "marketState": quote.get("marketState"),
             "shares": value("sharesOutstanding"),
             "marketCap": value("marketCap"),

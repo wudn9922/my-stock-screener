@@ -23,6 +23,14 @@ class MarketCalendarTests(unittest.TestCase):
         for market in ("TW", "US"):
             self.assertGreater(len(self.doc["markets"][market]["sessions"]), 240)
 
+    def test_asian_exchange_holidays_are_market_specific(self):
+        markets = self.doc["markets"]
+        for key, name in (("JP", "XTKS"), ("KR", "XKRX"), ("HK", "XHKG"), ("AU", "XASX")):
+            self.assertEqual(markets[key]["calendar"], name)
+            self.assertIn("2026-12-11", markets[key]["sessions"])
+        self.assertIn("2026-11-03", markets["JP"]["holidays"])
+        self.assertIn("2026-11-03", markets["KR"]["sessions"])
+
     def test_tw_holidays_and_weekend(self):
         tw = self.doc["markets"]["TW"]
         for day in ("2026-10-09", "2027-02-08"):

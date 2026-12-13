@@ -4,7 +4,7 @@ Futures are Yahoo's provider-stitched front contracts, not spot/back-adjusted co
 contracts. Never synthesize OHLC from statistical single-price observations.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import csv
 import hashlib
 import io
@@ -29,6 +29,11 @@ ASSETS = {
     "usdcny": ("USD/CNY", "CNY=X", "FX-USDCNY", "CNY/USD"),
     "usdkrw": ("USD/KRW", "KRW=X", "FX-USDKRW", "KRW/USD"),
 }
+# Only aliases with identical quote direction, never inverse pairs.
+_FX_ALIASES = {"TWD=X": "USDTWD=X", "KRW=X": "USDKRW=X"}
+# EUR/USD 2026-12-11: close 1.0761945 vs low 1.0764842 (2.69 bp).
+_FX_ENVELOPE_LIMIT = 0.0003
+
 FIELDS = ["Date", "Open", "High", "Low", "Close", "Volume"]
 PRICE_PRECISION = {"wti": 2, "brent": 2, "gas": 3, "gold": 2, "silver": 3, "copper": 4}
 
@@ -56,7 +61,7 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
         item = payload["chart"]["result"][0]
         info = item["meta"]
         reported = info.get("symbol")
-        if not isinstance(reported, str) or reported.upper() != symbol.upper():
+        if not isinstance(reported, str) or reported.upper() not in (symbol.upper(), _FX_ALIASES.get(symbol.upper())):
             raise SourceError(
                 f"World candle source symbol mismatch: expected={_ticker_label(symbol)}, "
                 f"received={_ticker_label(reported)}"
@@ -74,7 +79,7 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
                      if datetime.fromtimestamp(ts, zone).date() < today
                      and not (period.get("start", float("inf")) <= ts and clock.timestamp() < period.get("end", 0))]
         data = item["indicators"]["quote"][0]
-        rows, excluded = {}, 0
+        rows, excluded, repairs = {}, 0, {}
         for i in completed:
             day = datetime.fromtimestamp(item["timestamp"][i], zone).date()
             if day.isoformat() in excluded_dates:
@@ -86,9 +91,16 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
             ):
                 continue
             o, h, l, c = map(float, values)
+            # Completed FX only. Preserve the actual O/C and raw bounds for audit.
+            if (identity.startswith("FX-") and info.get("instrumentType") == "CURRENCY"
+                    and 0 < l <= h and min(o, c) > 0
+                    and (max(o, c) > h or min(o, c) < l)
+                    and max(max(o, c) / h - 1, l / min(o, c) - 1) <= _FX_ENVELOPE_LIMIT):
+                repairs[day.isoformat()] = {"originalHigh": h, "originalLow": l}
+                h, l = max(h, o, c), min(l, o, c)
             if kline.violation(dict(zip(FIELDS[1:5], (o, h, l, c), strict=False))):
                 if completed and i == completed[-1] and refetch is not None:
-                    # A single raw source retry, never a fabricated/clamped candle.
+                    # A single raw source retry, before rejecting an invalid candle.
                     retried, metadata = parse_ohlc(refetch(), symbol, now=clock, log_path=log_path)
                     repaired = next((r for r in retried if r[0] == day.isoformat()), None)
                     if repaired is not None:
@@ -101,7 +113,7 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
                                 old=dict(zip(FIELDS[1:5], (o, h, l, c), strict=False)),
                                 source_url=source_url, fetched_at=clock.isoformat(),
                                 reason="invalid-world-OHLC", log_path=log_path)
-                continue  # vendor FX close/range inconsistencies must never be repaired into fake candles
+                continue
             volume = data.get("volume", [None] * len(item["timestamp"]))[i]
             if volume is not None and (not math.isfinite(volume) or volume < 0):
                 raise SourceError("Invalid source volume")
@@ -112,7 +124,7 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
             raise SourceError("No completed daily OHLC observations")
         latest_completed = max(datetime.fromtimestamp(item["timestamp"][i], zone).date() for i in completed)
         return [rows[d] for d in sorted(rows)], dict(
-            info, excludedInvalidOHLC=excluded, latestCompletedDate=latest_completed.isoformat()
+            info, excludedInvalidOHLC=excluded, repaired=repairs, latestCompletedDate=latest_completed.isoformat()
         )
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise SourceError("World OHLC response schema changed") from exc
@@ -204,7 +216,17 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
             if info.get("currency") != expected_currency:
                 raise SourceError("Source currency disagrees with quote direction")
             rows = {r[0]: r for r in read_csv(path)}
-            rows.update({r[0]: r for r in fresh})
+            # An adjusted range must not replace a previously accepted raw bar.
+            repairs = dict((old or {}).get("repaired", {}))
+            for row in fresh:
+                day = row[0]
+                if day in info["repaired"]:
+                    if day in rows:
+                        continue
+                    repairs[day] = info["repaired"][day]
+                else:
+                    repairs.pop(day, None)
+                rows[day] = row
             rows = [rows[d] for d in sorted(rows)]
             save_csv(path, rows, now=clock, zone=info["exchangeTimezoneName"])
             # Build the snapshot from the permanent record itself, so a bar the record
@@ -264,6 +286,7 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                 coverageFrom=usable[0][0],
                 observations=len(usable),
                 excludedInvalidOHLC=info["excludedInvalidOHLC"],
+                **({"repaired": {r[0]: repairs[r[0]] for r in usable if r[0] in repairs}} if repairs else {}),
             )
         except SourceError as exc:
             if exc.status in (403, 429):
@@ -272,6 +295,12 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
             # Preserve previously validated candle snapshots and their real dates.
             last_good = old if old and old.get("asOf") and old.get("latest") is not None else None
             assets[key] = retain(last_good, "Yahoo Finance daily OHLC", url, exc)
+        if identity.startswith("FX-") and assets[key]["status"] != "ok":
+            today = clock.astimezone(timezone.utc).date()
+            previous_failure = (old or {}).get("lastFailureDate")
+            assets[key]["lastFailureDate"] = today.isoformat()
+            if previous_failure == (today - timedelta(days=1)).isoformat():
+                print(f"::warning::{key}: consecutive daily FX failures; no fresh verified candle")
     from research_crypto import build_btc_usdt
     assets["btcusdt"] = build_btc_usdt(out, data_dir, http, previous.get("series", {}).get("btcusdt"), now=clock)
     write(

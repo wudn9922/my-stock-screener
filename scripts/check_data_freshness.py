@@ -17,8 +17,10 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 if __package__:
+    from . import research_freshness as research
     from . import scheduled_workflow_guard, workflow_delivery_status
 else:
+    import research_freshness as research
     import scheduled_workflow_guard
     import workflow_delivery_status
 
@@ -126,6 +128,38 @@ def evaluate(calendar, sources, now):
                     issues[key] = f'{LABELS[source]} {market}：資料日 {observed}，應至 {expected}，至少落後 {lag} 個交易日（每週更新一次）'
             elif lag > 1:
                 issues[key] = f'{LABELS[source]} {market}：資料日 {observed}，應至 {expected}，至少落後 {lag} 個交易日'
+    return issues, checked
+
+
+def research_issues(calendar, world, radar, now):
+    """Never infer freshness from the enclosing publication timestamp."""
+    issues, checked = {}, set()
+    series = world.get("series") if isinstance(world, dict) else None
+    series = series if isinstance(series, dict) else {}
+    # Completed UTC days (weekdays for FX/futures), bounded like the stock watchdog.
+    cutoff = (now.astimezone(timezone.utc) - timedelta(hours=research.PUBLISH_HOURS)).date()
+    days = [cutoff - timedelta(days=n) for n in range(1, 32)]
+    weekdays = [day for day in days if day.weekday() < 5]
+
+    def inspect(key, label, row, sessions, delay):
+        observed = iso_day(row.get("asOf")) if isinstance(row, dict) else None
+        if not observed or row.get("status") != "ok":
+            issues[key] = f"{label}：未更新或來源無法讀取，資料日 {observed or '未知'}"
+        elif not sessions:
+            return  # Broken calendar: don't send a false recovery.
+        elif observed > now.astimezone(timezone.utc).date():
+            issues[key] = f"{label}：資料日在未來"
+        elif sum(day > observed for day in sessions) > delay:
+            issues[key] = f"{label}：資料日 {observed}，應至 {max(sessions)}"
+        checked.add(key)
+
+    for key, label in research.ASSET_NAMES.items():
+        inspect("world/" + key, label, series.get(key), days if key == "btcusdt" else weekdays, research.ASSET_LAG)
+    try:
+        sessions = completed_sessions(calendar, "US", now)
+    except ValueError:
+        sessions = []
+    inspect("sec-radar", "SEC 雷達", radar, sessions, research.RADAR_LAG)
     return issues, checked
 
 
@@ -292,6 +326,11 @@ def main(argv=None):
     calendar = github_json(repo, ref, 'docs/report/market-calendar.json', token)
     sources = {name: github_json(repo, branch or ref, path, token) for name, (branch, path, _) in DATASETS.items()}
     issues, checked = evaluate(calendar, sources, now)
+    world = github_json(repo, ref, "docs/report/" + research.WORLD_PATH, token)
+    radar = github_json(repo, ref, "docs/report/" + research.RADAR_PATH, token)
+    research_errors, research_checked = research_issues(calendar, world, radar, now)
+    issues.update(research_errors)
+    checked.update(research_checked)
     try:
         expected_tw = completed_sessions(calendar, "TW", now)[-1]
         twii_csv = github_text(repo, "kline-archive", f"tw/^TWII/{expected_tw.year}.csv", token)

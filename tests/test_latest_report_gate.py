@@ -203,5 +203,59 @@ class DailyOutputStatusTest(unittest.TestCase):
             self.assertEqual(report_run_status.main(), 0)
 
 
+class RunDiagnosticsTests(unittest.TestCase):
+    def test_report_day_and_monday_flag_use_taipei_even_before_utc_midnight(self):
+        from datetime import datetime
+        for instant, expected, weekday in [
+            ("2026-12-13T15:59:59+00:00", "2026-12-13", 6),
+            ("2026-12-13T16:00:00+00:00", "2026-12-14", 0),
+            ("2026-12-14T00:00:01+00:00", "2026-12-14", 0),
+        ]:
+            with self.subTest(instant=instant), patch.object(main, "datetime") as clock:
+                clock.now.side_effect = datetime.fromisoformat(instant).astimezone
+                day = main.report_day()
+                self.assertEqual((day.isoformat(), day.weekday()), (expected, weekday))
+
+    def test_skipped_inputs_log_symbol_and_exception_and_report_counts_only(self):
+        import index_history
+        import market_scan
+        from scripts.saturday_report import merge_us
+        import ticker_lists
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"RUNNER_TEMP": tmp}):
+            report_run_status.reset_status()
+            error = ValueError("not-for-publication")
+            with self.assertLogs(level="WARNING") as logs:
+                with patch.object(index_history.yf, "download", return_value="raw"), patch.object(
+                    index_history, "extract_yfinance_data", side_effect=error
+                ):
+                    self.assertEqual(index_history.download_index_history("^AXJO"), "raw")
+                with patch.object(ticker_lists.requests, "get", side_effect=[
+                    Mock(status_code=200, text="證券代號,證券名稱\n2330,台積電\n2454,聯發科"),
+                    Mock(status_code=200, **{"json.return_value": []}),
+                ]), patch.object(ticker_lists, "register_tw_stock_name", side_effect=error):
+                    ticker_lists.get_tw_tickers()
+                Path(tmp, "INTZ.csv").write_text("broken")
+                with patch.object(market_scan.kline, "read_csv", side_effect=error):
+                    self.assertEqual(market_scan.backfill_short_csvs(["INTZ"], data_dir=tmp), [])
+            output = " ".join(logs.output)
+            for symbol in ("^AXJO", "2330.TW", "2454.TW", "INTZ"):
+                self.assertIn(f"symbol={symbol} error=ValueError", output)
+            self.assertNotIn(str(error), output)
+            with patch.object(report_json, "build_report_indices", return_value=([], [])), patch.object(
+                report_json, "build_report_groups", return_value=[]
+            ):
+                report = report_json.build_report_payload("2026-12-14", {}, {}, [], {}, {}, [], {}, {})
+            self.assertEqual(report["warnings"], [
+                "csv-backfill: skipped 1", "index-history-cache: skipped 1", "twse-list: skipped 2"
+            ])
+            report["scanCoverage"] = {"TW": {}, "US": {}}
+            clean = {**report, "warnings": []}
+            self.assertEqual(merge_us(clean, report)["warnings"], report["warnings"])
+            self.assertNotIn("warnings", merge_us(report, clean))
+            report_run_status.reset_status()
+            self.assertEqual(report_run_status.skip_warnings(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

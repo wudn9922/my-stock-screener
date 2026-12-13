@@ -26,16 +26,23 @@ class WorkflowCadenceTests(unittest.TestCase):
             triggers,
         )
 
-    def test_multi_hour_workflows_keep_exact_previous_cron_times(self):
+    def test_workflows_keep_all_previous_ticks_except_non_trading_weekends(self):
         start = at("2026-01-01T00:00:00+00:00").date()
         for name, former_cron in (("data-status.yml", "35 0,10,15 * * *"),
-                                  ("market-extras.yml", "41 12,13,21,22,1 * * 1-6")):
+                                  ("market-extras.yml", "41 12,13,21,22,1 * * 1-6"),
+                                  ("warrant-data.yml", "24 12 * * *")):
             former = workflow_cadence.parse_cron(former_cron)
             current = [workflow_cadence.parse_cron(cron) for cron in workflow_cadence.SCHEDULES[name][1]]
             for offset in range(365):
                 day = start + timedelta(days=offset)
+                expected = former.times_for(day)
+                if name == "market-extras.yml":
+                    # Only 01:41 UTC belongs to the previous US calendar day.
+                    expected = {t for t in expected if (t - timedelta(hours=5)).weekday() < 5}
+                if name == "warrant-data.yml" and day.weekday() >= 5:
+                    expected = set()
                 self.assertEqual({tick for item in current for tick in item.times_for(day)},
-                                 former.times_for(day), (name, day))
+                                 expected, (name, day))
 
     def test_exact_thresholds_and_missing_vs_unknown(self):
         start = at("2026-12-03T09:00:00+00:00")

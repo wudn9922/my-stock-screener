@@ -15,7 +15,8 @@ def command(module, market, days):
     if module == "world":
         return ["scripts/build_world_assets.py"]
     if module == "sec":
-        return ["scripts/build_sec_radar.py", "--days", days, "--budget", "600"]
+        # Two 403 cooloffs (300 + 360s), inside the existing 18-minute job.
+        return ["scripts/build_sec_radar.py", "--days", days, "--budget", "840"]
     raise ValueError(f"Unknown research module: {module}")
 
 

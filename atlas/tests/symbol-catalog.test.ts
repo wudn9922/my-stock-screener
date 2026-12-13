@@ -37,7 +37,7 @@ it('resolves bare Taiwan tickers only against unique official entries', () => {
   expect(resolveSymbolInput('2330.TWO', [twse])).toBe('2330.TWO');
   expect(resolveSymbolInput(' aapl ', [twse])).toBe('AAPL');
   expect(() => resolveSymbolInput('2330', [twse, tpex])).toThrow(/2330\.TW.*2330\.TWO/);
-  expect(() => resolveSymbolInput('9999', [twse])).toThrow(/explicit \.TW or \.TWO suffix/);
+  expect(() => resolveSymbolInput('9999', [twse])).toThrow(/查無台股代號 9999，請加上 \.TW 或 \.TWO 後綴/);
 });
 
 it('searches official ticker/name entries in a stable order and honors limits', () => {
@@ -84,6 +84,12 @@ it('validates catalog suffixes, identity fields, source provenance, and duplicat
   expect(
     symbolCatalogDocumentSchema.safeParse({ ...document, entries: [twse, twse] }).success,
   ).toBe(false);
+});
+
+it('does not permanently cache a failed ETF directory request', async () => {
+  const load = vi.fn().mockResolvedValueOnce(new Response('', { status: 503 }));
+  vi.stubGlobal('fetch', load);
+  await expect(loadSymbolCatalog()).rejects.toThrow(/503/);
 });
 
 it('loads the validated directory from BASE_URL and shares the in-flight same-origin request', async () => {

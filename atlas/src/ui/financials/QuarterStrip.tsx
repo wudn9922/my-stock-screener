@@ -1,6 +1,6 @@
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { formatDateTime } from '../format';
-import { epsUnitText, periodSourceText, quarterStrip, STRIP_METRIC_IDS, type FinancialsView } from './financialsView';
+import { epsUnitText, periodSourceText, headlineQuarter, type FinancialsView } from './financialsView';
 import { FinancialNote } from './FinancialNote';
 
 /**
@@ -10,21 +10,7 @@ import { FinancialNote } from './FinancialNote';
  * `quarterly` is the quarterly view, whatever period type the rest of the page shows.
  */
 export function QuarterStrip({ history, quarterly }: { history: FinancialHistory; quarterly: FinancialsView }) {
-  const latest = quarterStrip(quarterly, history.currency);
-  const bank = history.quality.issues.includes('financial-sector-format');
-  // Apply the same structural exclusion when looking for a complete prior quarter.
-  const noGrossProfit = history.quarterly.values.grossProfit.every(value => value === null);
-  const grossMarginUnavailable = quarterly.metrics.grossMargin.latestIndex === null && (bank || noGrossProfit);
-  let strip = latest;
-  if (history.market === 'US' && latest.index !== null && quarterly.metrics.eps.values[latest.index] != null
-      && latest.cells.every(cell => cell.id === 'eps' || cell.value === '—')) {
-    for (let i = latest.index - 1; i >= 0; i--) {
-      if (STRIP_METRIC_IDS.every(id => (id === 'grossMargin' && grossMarginUnavailable) || quarterly.metrics[id].values[i] != null)) {
-        strip = quarterStrip(quarterly, history.currency, i);
-        break;
-      }
-    }
-  }
+  const { latest, strip, bank, grossMarginUnavailable } = headlineQuarter(history, quarterly);
   const series = history.quarterly;
   const epsDisclosure = strip.index === null ? null : quarterly.metrics.eps.results[strip.index]?.epsDisclosure;
   const periodEnd = strip.index === null ? null

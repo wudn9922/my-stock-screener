@@ -78,9 +78,17 @@ test('world index uses a newer archived close and one-day return with the actual
   const root = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
   await page.route(root + 'index/global/%255EN225.json',
     route => route.fulfill({ json: archiveIndexFixture('^N225', files, 'global') }));
-  await page.route(root + 'global/%5EN225/2026.csv',
-    route => route.fulfill({ contentType: 'text/csv', body: files[2026] }));
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  await page.route(root + 'global/%5EN225/2026.csv', async route => {
+    await pause;
+    return route.fulfill({ contentType: 'text/csv', body: files[2026] });
+  });
   await page.goto('./?page=world&view=indices');
+  try {
+    await expect(page.getByText('正在核對各指數日 K…')).toBeVisible();
+    await expect(page.getByRole('row', { name: /日經225/ })).toHaveCount(0);
+  } finally { release(); }
   const n225 = page.getByRole('row', { name: /日經225/ });
   await expect(n225).toContainText('封存至 2026-12-11');
   await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026-12-11$/);
@@ -278,5 +286,24 @@ test('US and TW theme candles show actual daily and aggregated weekly volume in 
     await chart.scrollIntoViewIfNeeded();
     await chart.screenshot({ path: info.outputPath(`theme-${market}-volume.png`) });
     expect(await sheet.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  }
+});
+
+test('single-MA market cards and report summaries show the actual side of MA24', async ({ page }) => {
+  const report = buildReport(1);
+  const cases = [['jp', 96.8, '在下方'], ['kr', 101.5, '在上方'], ['eu', 100, '持平']] as const;
+  for (const [key, close] of cases) {
+    const market = (report.markets as { key: string; indices: { name: string }[]; lineText: string }[]).find(x => x.key === key)!;
+    const index = market.indices[0]!;
+    Object.assign(index, { close, maList: [24], maValues: { 24: 100 }, score: 0, scoreMax: 1, scoreLabel: '多空不明' });
+    market.lineText = `🔻 ${index.name}\n   ├ 均線: 多空不明 (0/1MA - 24)\n   └  空頭趨勢中的空頭走勢`;
+  }
+  await mockSite(page, { report });
+  for (const [key, , direction] of cases) {
+    await page.goto(`./?page=markets&market=${key}`);
+    await expect(page.locator('.index-score').first()).toHaveText('均線 MA24：' + direction);
+    await expect(page.locator('.line-card')).toContainText('均線 MA24');
+    await expect(page.locator('.line-card')).toContainText(direction);
+    await expect(page.locator('.line-card')).not.toContainText('多空不明');
   }
 });

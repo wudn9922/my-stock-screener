@@ -73,6 +73,17 @@ describe('market-aware chart and measurement labels', () => {
     expect(options.timeScale?.tickMarkFormatter?.(timestamp, TickMarkType.Time)).toBe('09:00');
   });
 
+  it.each([
+    ['NVDA', '2026-12-11T14:30:00Z', '22:30'],
+    ['NVDA', '2026-06-01T13:30:00Z', '21:30'],
+    ['^N225', '2026-12-11T00:00:00Z', '08:00'],
+  ])('labels %s intraday ticks and crosshairs explicitly in Taipei at %s', (symbol, iso, expected) => {
+    const time = (Date.parse(iso) / 1000) as UTCTimestamp;
+    const options = labels(symbol, '5m');
+    expect(options.timeScale?.tickMarkFormatter?.(time, TickMarkType.Time)).toBe(expected);
+    expect(options.localization?.timeFormatter?.(time)).toContain(expected + ' 台北');
+  });
+
   it('keeps US date labels on canonical UTC dates', () => {
     const timestamp = (Date.parse('2026-10-01T00:00:00Z') / 1000) as UTCTimestamp;
     const options = labels('AAPL', '1M');

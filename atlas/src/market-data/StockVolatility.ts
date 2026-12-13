@@ -10,10 +10,11 @@ export interface StockVolatility {
 
 /** Completed daily bars only. Wilder ATR starts with 20 TRs, each with a known previous close. */
 export function stockVolatility(input: readonly Bar[]): StockVolatility | null {
-  const bars = input.filter(bar => !bar.noTrade);
+  let bars = input.filter(bar => !bar.noTrade);
   const period = 20;
   if (bars.length < period + 1) return null;
-  for (let i = 0; i < bars.length; i++) {
+  // Seed Wilder on the latest contiguous valid history. Never bridge a corrupt row.
+  for (let i = bars.length - 1; i >= 0; i--) {
     const bar = bars[i];
     if (
       ![bar.time, bar.high, bar.low, bar.close].every(Number.isFinite) ||
@@ -21,9 +22,12 @@ export function stockVolatility(input: readonly Bar[]): StockVolatility | null {
       bar.low <= 0 ||
       bar.high < Math.max(bar.low, bar.close) ||
       bar.low > bar.close ||
-      (i > 0 && bar.time <= bars[i - 1].time)
-    )
-      return null;
+      (i + 1 < bars.length && bar.time >= bars[i + 1].time)
+    ) {
+      bars = bars.slice(i + 1);
+      if (bars.length < period + 1) return null;
+      break;
+    }
   }
   let atr = 0;
   let intraday = 0;

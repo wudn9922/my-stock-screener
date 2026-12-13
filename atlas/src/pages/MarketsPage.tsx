@@ -32,6 +32,22 @@ export const MARKET_META: Record<MarketKey, { name: string; flag: string }> = {
   us: { name: '美國', flag: '🇺🇸' },
 };
 
+function singleMaPosition(index: Pick<IndexStatus, 'close' | 'maValues'> & { maList: readonly number[] }): string | null {
+  if (index.maList.length !== 1) return null;
+  const period = index.maList[0];
+  const distance = maDistance(index.close, maValue(index.maValues, period));
+  return distance === null ? null : `均線 MA${period}：${distance > 0 ? '在上方' : distance < 0 ? '在下方' : '持平'}`;
+}
+
+// The daily summary describes the report close, not the intraday quote on the card.
+function marketSummary(text: string, indices: IndexStatus[]) {
+  return text.replace(/^(.*)\n([ \t]*├[ \t]*)均線[:：].*\(.*\/1MA - (\d+)\)$/gm, (original, title: string, prefix: string, period: string) => {
+    const index = indices.find(item => title.trim().endsWith(' ' + item.name) && item.maList[0] === Number(period));
+    const position = index && singleMaPosition(index);
+    return position ? `${title}\n${prefix}${position}` : original;
+  });
+}
+
 function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: () => void }) {
   // The report gives the last close; during the session the card follows the live refresh.
   const live = useLiveQuote(reported.symbol);
@@ -39,6 +55,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const maList = marketIndexPeriods(useIndexMaParameters(), reported.symbol, reported.maList);
   const quoted = live?.quote ? { ...reported, close: live.quote.price, changePct: live.quote.changePercent } : reported;
   const index = { ...quoted, maList };
+  const position = singleMaPosition(index);
   const observation = taiwanIndexObservation(reported.symbol, reported.asOf, live);
   const observationId = useId();
   const tone = toneClass(index.changePct);
@@ -87,8 +104,10 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
           )}
         </span>
         <span className="index-score">
-          {index.scoreLabel && <b>{index.scoreLabel}</b>}
-          {index.score !== null && index.scoreMax ? ` ${index.score > 0 ? '+' : ''}${index.score}/${index.scoreMax}` : ''}
+          {position ? <b>{position}</b> : <>
+            {index.scoreLabel && <b>{index.scoreLabel}</b>}
+            {index.score !== null && index.scoreMax ? ` ${index.score > 0 ? '+' : ''}${index.score}/${index.scoreMax}` : ''}
+          </>}
           <ChevronRight size={16} aria-hidden="true" className="card-chevron" />
         </span>
       </a>
@@ -169,7 +188,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
             <BreadthCard market={market} />
           </>
         )}
-        <LineTextCard title={`${data.flag || meta.flag} ${data.name || meta.name} LINE 摘要`} text={data.lineText} />
+        <LineTextCard title={`${data.flag || meta.flag} ${data.name || meta.name} LINE 摘要`} text={marketSummary(data.lineText, data.indices)} />
         {market === 'us' && <NewsDigestCard />}
         <HelpDisclosure label="資料來源">
           <p>資料來源：{sources.length ? sources.join('、') : '每日量化報告'}

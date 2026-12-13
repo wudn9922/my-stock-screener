@@ -9,6 +9,10 @@ import { loadUniverse } from '../report/universe';
 import type { GroupItem } from '../report/schema';
 import { displayTicker, formatPe, formatPercent, formatPrice, toneClass } from './format';
 
+export function figuresForSymbol(pe: { symbol: string; result: PeFigures } | undefined, symbol: string) {
+  return pe?.symbol === symbol ? pe.result : undefined;
+}
+
 type Row = { symbol: string; name: string };
 type Source = { items: Map<string, GroupItem>; river: PeRiverFile | null };
 const capFormat = new Intl.NumberFormat('zh-TW', { notation: 'compact', maximumFractionDigits: 2 });
@@ -95,7 +99,7 @@ function DetailRow({
   const ref = useRef<HTMLTableRowElement>(null);
   const [visible, setVisible] = useState(false);
   const [quote, setQuote] = useState<Quote>();
-  const [pe, setPe] = useState<{ price: number | null; result: PeFigures }>();
+  const [pe, setPe] = useState<{ symbol: string; result: PeFigures }>();
   const unsupported = unsupportedMainlandSymbol(row.symbol);
   const item = source?.items.get(row.symbol),
     profile = getMarketProfile(row.symbol);
@@ -121,13 +125,13 @@ function DetailRow({
     if (!active || !visible || unsupported) return;
     let current = true;
     void getPeFigures(row.symbol, price).then((result) => {
-      if (current) setPe({ price, result });
+      if (current) setPe({ symbol: row.symbol, result });
     });
     return () => {
       current = false;
     };
   }, [active, visible, unsupported, row.symbol, price]);
-  const figures = pe?.price === price ? pe?.result : undefined;
+  const figures = figuresForSymbol(pe, row.symbol);
   const displayName = row.name !== row.symbol ? row.name : item?.name !== row.symbol ? item?.name : '';
   const quoteDate = quote
     ? new Intl.DateTimeFormat('zh-TW', {

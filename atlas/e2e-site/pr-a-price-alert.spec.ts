@@ -1,7 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { mockSite } from './mocks';
-import { accessEnvelope, installLineAccount } from './account-fixture';
+import { accessEnvelope, installLineAccount, mockMarketLogin } from './account-fixture';
 import { openPanel } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 
@@ -69,4 +69,35 @@ for (const mode of ['guest', 'none', 'device', 'cloud'] as const) test(`A5 ${mod
   expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
   await button.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath(`a5-${mode}-price-alert.png`) });
+});
+
+test.describe('chart display in a non-Taipei locale', () => {
+  test.use({ locale: 'en-US', timezoneId: 'America/Los_Angeles' });
+  test('chart panels localize errors, identify the last checked bar and show date-only daily backtests', async ({ page }, info) => {
+    await mockMarketLogin(page);
+    await mockSite(page);
+    await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    await openPanel(page, 'watchlist');
+    await page.getByRole('button', { name: '新增收藏股票' }).click();
+    await page.getByLabel('收藏股票代號').fill('999999');
+    await page.locator('.watchlist-add').getByRole('button', { name: '加入' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: '查無台股代號' })).toHaveText('查無台股代號 999999，請加上 .TW 或 .TWO 後綴。');
+    await page.screenshot({ path: info.outputPath('chart-favorites.png') });
+    await openPanel(page, 'alerts');
+    const alerts = page.locator('.alert-panel').filter({ visible: true });
+    await alerts.getByLabel('提醒價格', { exact: true }).fill('123.45');
+    await alerts.getByRole('button', { name: '建立提醒', exact: true }).click();
+    await expect(alerts.locator('.alert-card')).toContainText('最近檢查的 K 棒');
+    await alerts.locator('.alert-card').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('alert-panel.png') });
+    await openPanel(page, 'backtest');
+    const panel = page.locator('.backtest-panel').filter({ visible: true });
+    await panel.getByLabel('參考均線週期').fill('2');
+    await panel.getByRole('button', { name: '執行回測', exact: true }).click();
+    const range = panel.locator('.backtest-metrics dd').last();
+    await expect(range).toHaveText(/^\d{4}-\d{2}-\d{2} – \d{4}-\d{2}-\d{2}$/);
+    await range.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('backtest-panel.png') });
+  });
 });

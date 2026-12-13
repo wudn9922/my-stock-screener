@@ -339,6 +339,7 @@ class CacheTest(unittest.TestCase):
         bar = us.parse_yahoo_quotes(payload, report_metrics.market_of)["TEST"]
         self.assertIsNone(bar["volume"])
         job = object.__new__(bu.Run)
+        job.now = NOW
         job.pending = {"TEST": bar}
         job.agreement = []
         job.calendars = {"US": uc.TradingCalendar(["2026-10-12", "2026-10-13"])}
@@ -934,6 +935,30 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(bu.agreement_summary(job.agreement)["TW"],
                          {"samples": len(TW_SYMBOLS), "closeOff": 0, "volumeRatioMedian": 2.0})
         self.assertTrue(any('"sameDayCheck"' in line for line in logs))
+
+    def test_us_check_publishes_regular_close_comparison_and_exact_diagnostic(self):
+        data = world()
+        today = {"AAPL": next_bar(data["AAPL"], "2026-10-13", close=100)}
+        code, job, logs = self.run_job(FakeNet(data, today_bars=today), markets="US")
+        self.assertEqual(code, 0, job.problems)
+        check = self.universe()["markets"]["US"]["sameDayCheck"]
+        self.assertEqual((check["samples"], check["closeOff"]), (1, 1))
+        today_time = int(datetime.fromisoformat("2026-10-13T20:00:00+00:00").timestamp())
+        self.assertTrue(any("US sameDayCheck AAPL 2026-10-13: regularMarketPrice=100" in line
+                            and "dailyClose=" in line and f"regularMarketTime={today_time}" in line
+                            for line in logs))
+        # v7 repaired from v8 is not independent, either.
+        job.pending = {"AAPL": dict(today["AAPL"], quoteRepaired=True)}
+        job.apply_pending("AAPL", data["AAPL"], daily=data["AAPL"])
+        self.assertEqual(len(job.agreement), 1)
+        # A retained close from the merged cache is not a second observation.
+        job.pending = today.copy()
+        job.apply_pending("AAPL", data["AAPL"], daily=data["AAPL"].iloc[:-1])
+        self.assertEqual(len(job.agreement), 1)
+        job.now = datetime(2026, 10, 13, 18, tzinfo=timezone.utc)
+        job.pending = today.copy()
+        job.apply_pending("AAPL", data["AAPL"], daily=data["AAPL"])
+        self.assertEqual(len(job.agreement), 1)
 
     def test_archive_block_metadata_is_market_scoped_and_preserved_by_daily_writer(self):
         self.complete_cache(world())

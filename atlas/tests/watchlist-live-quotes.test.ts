@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { subscribeWatchlistQuotes } from '../src/market-data/watchlistQuotes';
+import { subscribeWatchlistQuotes, syncVisibleQuotes } from '../src/market-data/watchlistQuotes';
 import type { LiveDaily, LiveListener } from '../src/market-data/LiveQuotes';
 import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
 const data: BarResult = {bars:[{time:1767312000,open:100,high:101,low:99,close:100,volume:1000}],source:'archive',session:'regular',delayed:true,adjusted:true};
@@ -26,4 +26,16 @@ it('C4 never lets delayed archive results overwrite a live tick, and ignores his
   stop();
   const stopSecond=subscribeWatchlistQuotes(['AAPL'],feed,history,receive);stopSecond();release(data);
   await Promise.resolve();expect(receive).toHaveBeenCalledTimes(1);
+});
+
+it('scrolling only subscribes to new symbols while overlapping quotes remain live', () => {
+  const active = new Map<string, () => void>();
+  const stop = vi.fn();
+  const start = vi.fn((symbol: string) => () => stop(symbol));
+  syncVisibleQuotes(active, ['AAPL', 'NVDA'], start);
+  const keep = active.get('NVDA');
+  syncVisibleQuotes(active, ['NVDA', 'META'], start);
+  expect(start.mock.calls).toEqual([['AAPL'], ['NVDA'], ['META']]);
+  expect(stop).toHaveBeenCalledExactlyOnceWith('AAPL');
+  expect(active.get('NVDA')).toBe(keep);
 });

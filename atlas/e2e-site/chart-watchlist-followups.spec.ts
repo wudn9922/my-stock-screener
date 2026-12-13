@@ -46,7 +46,7 @@ test('switching from a manually scaled low-price stock to a high-price stock sho
   await page.mouse.up();
   await searchSymbol(page, 'NVDA');
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
-  await expect(page.getByTestId('ohlc-header')).toContainText('2000.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('2,000.00');
   await expect.poll(() => candlePixels(page)).toBeGreaterThan(100);
 });
 
@@ -166,4 +166,41 @@ test('the mobile financials back button exits a direct stock link to the watchli
   await expect(back).toHaveAttribute('aria-label', '返回');
   await back.click();
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+});
+
+test('stock OHLC, default EMA and volume remain readable on narrow charts', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    if (new URL(route.request().url()).searchParams.has('quotes')) return route.fulfill({ json: NO_LIVE_QUOTES });
+    const payload = yahooChart('2330.TW', '1d');
+    const data = payload.chart.result[0]!, quote = data.indicators.quote[0]!;
+    const factor = 2010 / data.meta.regularMarketPrice;
+    for (const field of ['open', 'high', 'low', 'close'] as const) quote[field] = quote[field].map(value => value * factor);
+    data.meta.regularMarketPrice *= factor;
+    data.meta.chartPreviousClose *= factor;
+    quote.volume = quote.volume.map(() => 37534000);
+    return route.fulfill({ json: payload });
+  });
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const legend = page.getByRole('group', { name: '2330.TW 圖例' });
+  await expect(legend.getByTestId('ohlc-header')).toContainText('C 2,010.00');
+  await expect(legend.getByTestId('default-ma-chip')).toContainText(/\d,\d{3}\.\d{2}/);
+  await expect(legend.locator('[data-volume-value]')).toContainText('37,534');
+  for (const width of [375, 390, 600]) {
+    await page.setViewportSize({ width, height: 844 });
+    await settleLayout(page);
+    const clipped = await legend.evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      const chips = el.querySelector('.indicator-chips')!.getBoundingClientRect();
+      return [...el.querySelectorAll('.ohlc-header, [data-indicator-value], [data-volume-value]')].some(node => {
+        const box = node.matches('.ohlc-header') ? bounds : chips;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [...range.getClientRects()].some(r => r.left < box.left - 1 || r.right > box.right + 1 ||
+          r.top < bounds.top - 1 || r.bottom > bounds.bottom + 1);
+      });
+    });
+    expect(clipped, String(width)).toBe(false);
+  }
 });

@@ -214,6 +214,10 @@ test('the strip identifies the prior full fiscal quarter when the latest contain
   const strip = page.getByRole('region', { name: '當季財報' });
   await expect(strip).toContainText('FY2025 Q3 僅有 EPS 2.70，改列最近完整季度 FY2025 Q2');
   await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
+  const key = page.locator('.fin-key');
+  await expect(key.locator('.fin-fold-summary')).toContainText('FY2025 Q2：EPS 1.76');
+  await key.locator('summary').first().click();
+  await expect(key.locator('.fin-key-period')).toContainText('FY2025 Q2 最近完整季度');
   await expect(strip).toContainText('本季主要欄位可用 4/4');
   await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
   await strip.getByText('當季資料來源', { exact: true }).click();
@@ -408,6 +412,21 @@ test('US annual EPS marked as quarter-summed is hidden from statements and P/E',
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const epsRow = page.locator('.fin-table tbody tr').filter({ hasText: /^EPS/ });
   await expect(epsRow.locator('.fin-cell-value')).toHaveText(Array(10).fill('—'));
+  const river = page.locator('.pe-river');
+  await openFold(river);
+  // The annual flag cannot suppress independently usable single-quarter filings. A leaked
+  // annual fallback would contribute earlier years and make the basis mixed, not TTM-only.
+  await expect(river).toHaveAttribute('data-state', 'ok');
+  await expect(river.locator('.pe-river-basis dd').nth(1)).toHaveText('近四季單季稀釋 EPS合計（TTM）');
+});
+
+test('US quarter-summed annual EPS cannot supply a P/E fallback without usable quarterly EPS', async ({ page }) => {
+  const file = JSON.parse(annualEpsSummed);
+  file.quarterly.values.epsDiluted.fill(null);
+  file.quarterly.values.epsBasic.fill(null);
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: JSON.stringify(file) });
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
   const river = page.locator('.pe-river');
   await openFold(river);
   await expect(river).toHaveAttribute('data-state', 'unavailable');

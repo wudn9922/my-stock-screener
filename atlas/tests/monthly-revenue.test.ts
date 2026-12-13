@@ -91,3 +91,13 @@ describe('monthly revenue', () => {
     expect(applyFilters(items, filters, { ...context, market: 'US' })).toEqual(items);
   });
 });
+
+it('excludes flagged and legacy negative or extreme rows from monthly screens', () => {
+  const file = parseMonthlyRevenue({ ...fixture, items: {
+    '2330.TW': { rows: [{ ...row('2026-10', 55), flags: ['extreme-mom'] }], yoy3: null },
+    '2317.TW': { rows: [row('2026-10', 1001)], yoy3: null },
+    '1101.TW': { rows: [{ ...row('2026-10', -122), revenue: -22 }], yoy3: null },
+  } })!;
+  expect(file.items['2330.TW']?.rows[0]?.flags).toEqual(['extreme-mom']);
+  expect(applyFilters(items, parseFilters('mrev:1:10'), { market: 'TW', monthlyRevenue: file })).toEqual([]);
+});

@@ -218,7 +218,7 @@ describe('directory search (client)', () => {
     expect(resolveDirectoryInput('6488', entries)).toBe('6488.TWO');
     expect(resolveDirectoryInput('brk.b', entries)).toBe('BRK-B');
     expect(resolveDirectoryInput('nvda', entries)).toBe('NVDA');
-    expect(() => resolveDirectoryInput('9999', entries)).toThrow(/explicit \.TW or \.TWO suffix/);
+    expect(() => resolveDirectoryInput('9999', entries)).toThrow(/查無台股代號 9999，請加上 \.TW 或 \.TWO 後綴/);
   });
 
   it('loads directory.json once and searches the loaded entries', async () => {

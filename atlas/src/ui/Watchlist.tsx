@@ -4,7 +4,8 @@ import type { Quote } from '../market-data/MarketDataProvider';
 import { getMarketProfile, isIndexSymbol, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { resolveSymbolInput, type SymbolCatalogEntry } from '../market-data/SymbolCatalog';
 import { IconButton } from './IconButton';
-import { formatPercent, toneClass } from './format';
+import { worldAssetFor } from '../market-data/worldAssets';
+import { formatPercent, formatPrice, toneClass } from './format';
 import { HelpDisclosure } from './HelpDisclosure';
 export const companies: Record<string, string> = {
   AAPL: 'Apple Inc.',
@@ -83,7 +84,7 @@ export function Watchlist({
               setError('');
               setAdding(false);
             } catch (e) {
-              setError(String(e));
+              setError(e instanceof Error ? e.message : '無法新增收藏股票');
             }
           }}
         >
@@ -141,10 +142,10 @@ export function Watchlist({
                     className="watch-quote"
                     title={`${quote.source ?? ''} · 最後一根 K 棒 ${new Date(quote.asOf * 1000).toLocaleString('zh-TW')}`}
                   >
-                    {quote.price.toFixed(2)}
+                    {formatPrice(quote.price, worldAssetFor(symbol)?.precision)}
                     <small className={toneClass(quote.changePercent)}>
                       {formatPercent(quote.changePercent)} ·{' '}
-                      {quote.dataState === 'simulated' ? '模擬' : '延遲'}
+                      {quote.dataState === 'simulated' ? '模擬' : quote.dataState === 'live' ? '即時' : '延遲'}
                       {quote.cacheStatus === 'stale' ? ' · 舊資料' : ''}
                     </small>
                   </span>

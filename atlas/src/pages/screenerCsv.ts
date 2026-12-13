@@ -1,5 +1,5 @@
 import type { GroupItem } from '../report/schema';
-import { displayTicker, maDistance, maValue } from '../ui/format';
+import { maDistance, maValue } from '../ui/format';
 
 /** Excel only reads UTF-8 Chinese correctly when the file starts with a byte-order mark. */
 const BOM = '﻿';
@@ -30,9 +30,9 @@ export function screenerCsv(items: readonly GroupItem[]): string {
   // Metric columns the screener list can filter on; written only when some row has the value, so a file built
   // before the column existed exports exactly as before.
   const metricColumns = CSV_METRIC_COLUMNS.filter(({ value }) => items.some((item) => value(item) !== null));
-  const header = ['代號', '名稱', '收盤', '漲跌幅%', '成交量', ...periods.flatMap((period) => [`MA${period}`, `距MA${period}%`]), '資料日', '備註', ...metricColumns.map(({ title }) => title)];
+  const header = ['代號', '名稱', '收盤', '漲跌幅%', '成交量（股）', ...periods.flatMap((period) => [`MA${period}`, `距MA${period}%`]), '資料日', '備註', ...metricColumns.map(({ title }) => title)];
   const rows = items.map((item) => [
-    displayTicker(item.symbol),
+    item.symbol,
     item.name,
     item.close,
     round(item.changePct, 2),

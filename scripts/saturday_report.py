@@ -17,6 +17,9 @@ def merge_us(previous, current):
         us = [row for row in current[key] if row[field].lower() == "us"]
         report[key] = other + us
     report["scanCoverage"] = {"TW": previous["scanCoverage"]["TW"], "US": current["scanCoverage"]["US"]}
+    report.pop("warnings", None)
+    if current.get("warnings"):
+        report["warnings"] = current["warnings"]
     return report
 
 

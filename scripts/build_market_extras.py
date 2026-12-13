@@ -41,6 +41,20 @@ def fetch(url):
     r.raise_for_status()
     return r.json()
 
+IPO_RETENTION = timedelta(days=90)
+IPO_DATES = ('filedDate', 'listingDate', 'expectedPricingDate', 'pricingDate')
+
+
+def ipo_date(raw):
+    if isinstance(raw, str):
+        for fmt in ('%m/%d/%Y', '%Y-%m-%d'):
+            try:
+                return datetime.strptime(raw.strip(), fmt).date().isoformat()
+            except ValueError:
+                continue
+    return None
+
+
 def ipo_companies(payload, checked_at):
     label = f'US Nasdaq IPO {checked_at[:7]}'
     require(isinstance(payload, dict), label, 'calendar is not an object')
@@ -70,12 +84,61 @@ def ipo_companies(payload, checked_at):
             # Nasdaq expectedPriceDate is a pricing estimate, not a listing date.
             expected_pricing = row.get('expectedPriceDate') if section == 'upcoming' else None
             key = 'nasdaq-' + str(row.get('dealID') or symbol or name)
-            output[key] = {'id': key, 'name': name[:250], 'symbol': symbol,
+            item = {'id': key, 'name': name[:250], 'symbol': symbol,
                 'aliases': [], 'status': status, 'exchange': str(row.get('proposedExchange') or '')[:100],
                 'filedDate': row.get('filedDate'), 'listingDate': row.get('listingDate'),
                 'expectedPricingDate': expected_pricing, 'pricingDate': row.get('pricedDate') if section == 'priced' else None, 'price': row.get('proposedSharePrice'),
                 'checkedAt': checked_at, 'sourceUrl': 'https://www.nasdaq.com/market-activity/ipos'}
+            for field in IPO_DATES:
+                item[field] = ipo_date(item[field]) or output.get(key, {}).get(field)
+            output[key] = item
     return list(output.values())
+
+
+def ipo_window(getter, now, checked):
+    month = now.replace(day=1)
+    months = [month, month + timedelta(days=32)]
+    if now.day <= 7:
+        months.append(month - timedelta(days=1))
+    fresh = []
+    for date in months:
+        try:
+            calendar = getter(f'https://api.nasdaq.com/api/ipo/calendar?date={date:%Y-%m}')
+            fresh.extend(ipo_companies(calendar, checked))
+        except (requests.RequestException, ValueError, TypeError, OutputRejected) as exc:
+            if date == month:
+                raise  # current month still protects the complete previous snapshot
+            print(f'::warning::Nasdaq IPO {date:%Y-%m}: {type(exc).__name__}; keeping prior entries')
+    return fresh
+
+
+def merge_ipos(previous, seeds, fresh, now):
+    # Never refresh checkedAt just for carrying a filing across a calendar boundary.
+    companies = {}
+    for item in previous + seeds + fresh:
+        if item['id'].startswith('nasdaq-'):
+            stamp = instant(item.get('checkedAt'), now)
+            if not stamp or now - stamp > IPO_RETENTION:
+                continue
+        item = {**item, **{field: ipo_date(item.get(field)) for field in IPO_DATES}}
+        key = item['symbol'] or item['id']
+        old = companies.get(key)
+        if not old:
+            companies[key] = item
+            continue
+        curated = not old['id'].startswith('nasdaq-')
+        if curated and item['id'].startswith('nasdaq-') and old['name'].casefold() not in item['name'].casefold():
+            continue  # don't mix a curated issuer with an unrelated ticker reuse
+        # A neighbouring month's filing must not replace actual pricing terms.
+        def priority(row):
+            return (bool(row['pricingDate']), bool(row['expectedPricingDate']), row['checkedAt'])
+        best, other = sorted((old, item), key=priority, reverse=True)
+        merged = {**other, **{k: v for k, v in best.items() if v not in (None, '', [])}}
+        if curated:
+            merged.update(id=old['id'], name=old['name'], aliases=old['aliases'])
+        companies[key] = merged
+    return companies
+
 
 def extended_quote(payload, symbol, mode, now):
     page = f'https://www.nasdaq.com/market-activity/stocks/{symbol.lower()}/' + ('pre-market' if mode == 'pre' else 'after-hours')
@@ -308,32 +371,9 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     # Curated verified records are a floor, never stamped fresh just because a run happened.
     seeds = read(root / 'config/ipo-watch.json', [])
     previous = read(dest / 'ipo-watch.json', {})
-    companies = {}
-    for item in previous.get('companies', []) + seeds:
-        if item.get('checkedAt', '') >= companies.get(item['id'], {}).get('checkedAt', ''):
-            companies[item['id']] = item
     try:
-        calendar = getter(f'https://api.nasdaq.com/api/ipo/calendar?date={now:%Y-%m}')
-        fresh = ipo_companies(calendar, checked)
-        # Remove only this source's prior calendar entries; curated issuer filings are retained.
-        companies = {k: v for k, v in companies.items() if not k.startswith('nasdaq-')}
-        for item in fresh:
-            curated = next((old for old in companies.values() if not old['id'].startswith('nasdaq-')
-                and old['symbol'] == item['symbol'] and old['name'].casefold() in item['name'].casefold()), None)
-            if curated:
-                # Preserve issuer aliases/official link while enriching with actually published terms.
-                merged = {**curated, **{k: v for k, v in item.items() if v not in (None, '', [])}}
-                merged.update(id=curated['id'], name=curated['name'], aliases=curated['aliases'])
-                companies[curated['id']] = merged
-            else:
-                companies[item['id']] = item
-        for row in ((calendar.get('data') or {}).get('priced') or {}).get('rows') or []:
-            for key, company in companies.items():
-                if company['symbol'] and company['symbol'] == row.get('proposedTickerSymbol') and company['name'].casefold() in str(row.get('companyName', '')).casefold():
-                    companies[key] = {**company, 'status': '已定價，掛牌狀態請查官方公告',
-                        'price': row.get('proposedSharePrice') or company['price'], 'pricingDate': row.get('pricedDate'), 'checkedAt': checked,
-                        'sourceUrl': 'https://www.nasdaq.com/market-activity/ipos'}
-                    # pricedDate is pricing day, not listing day; never substitute one for the other.
+        fresh = ipo_window(getter, now, checked)
+        companies = merge_ipos(previous.get('companies', []), seeds, fresh, now)
         failure = None if fresh else '本月行事曆暫無資料'
     except (requests.RequestException, ValueError, TypeError, OutputRejected) as exc:
         # Failure reason goes to the job log; the previous file (including reason/generatedAt) stays byte-for-byte.

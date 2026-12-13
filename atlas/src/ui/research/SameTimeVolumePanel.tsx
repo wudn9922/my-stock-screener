@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 import type { MarketDataProvider } from "../../market-data/MarketDataProvider";
+import { usePageActive } from "../../app/pageActivity";
+import { inRegularSession, LIVE_INTERVAL_MS } from "../../market-data/LiveQuotes";
+import { getMarketProfile } from "../../market-data/MarketProfile";
+import { watchIntradayRefresh } from "../../market-data/intradayRefresh";
 import { marketCalendar } from "../../market-data/MarketCalendar";
 import {
   sameTimeVolume,
@@ -21,10 +25,12 @@ export function SameTimeVolumePanel({
     provider: MarketDataProvider;
     result: SameTimeVolume;
   }>();
+  const active = usePageActive();
   useEffect(() => {
+    if (!active) return;
     const abort = new AbortController();
     const load = () =>
-      void provider.getBars(symbol, "5m", undefined, abort.signal).then(
+      provider.getBars(symbol, "5m", undefined, abort.signal).then(
         async (result) => {
           const now = Date.now();
           await marketCalendar.ensure(now);
@@ -47,13 +53,20 @@ export function SameTimeVolumePanel({
             });
         },
       );
-    load();
-    const timer = setInterval(load, 60000);
+    let initial = true;
+    const stop = watchIntradayRefresh({ lastAttempt: -Infinity }, LIVE_INTERVAL_MS, async () => {
+      if (!initial) {
+        await marketCalendar.ensure(Date.now());
+        if (document.hidden || abort.signal.aborted || !inRegularSession(getMarketProfile(symbol), Date.now(), 0)) return;
+      }
+      initial = false;
+      await load();
+    });
     return () => {
-      clearInterval(timer);
+      stop();
       abort.abort();
     };
-  }, [symbol, provider]);
+  }, [symbol, provider, active]);
   const result =
     state?.symbol === symbol && state.provider === provider
       ? state.result

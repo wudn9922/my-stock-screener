@@ -125,8 +125,9 @@ def refresh(selected, ciks, path, client, current):
                     print(f"{symbol}: no valid 10-K in recent submissions", flush=True)
                     continue
                 old = rows.get(symbol)
-                if (pe.valid_segment_row(old) and old.get("parser") == pe.SEGMENT_PARSER_VERSION
-                        and old["cik"] == cik and old["accession"] == row["accession"]):
+                if (pe.valid_segment_row(old) and old["cik"] == cik and old["accession"] == row["accession"]
+                        and (old.get("parser") == pe.SEGMENT_PARSER_VERSION
+                             or old.get("parser") == 3 and pe.usable_segment_facts(old))):
                     print(f"{symbol}: unchanged {row['accession']}", flush=True)
                     continue
                 body = client.get(row["url"])
@@ -166,11 +167,11 @@ def refresh(selected, ciks, path, client, current):
     present = sum(bool(pe.usable_segment_facts(row)) for row in valid)
     empty = len(valid) - present
     print(f"US eligible: {len(us)}; with facts: {present}; confirmed empty: {empty}; uncached: {len(us)-present-empty}", flush=True)
-    reasons = Counter(row["reason"] for row in valid if row.get("parser") == pe.SEGMENT_PARSER_VERSION and "reason" in row)
+    reasons = Counter(row["reason"] for row in valid if row.get("parser", 1) >= 3 and "reason" in row)
     print("Parser reasons:", json.dumps(dict(sorted(reasons.items()))), flush=True)
-    risk_rows = [row for row in valid if row.get("parser") == pe.SEGMENT_PARSER_VERSION]
+    risk_rows = [row for row in valid if row.get("parser", 1) >= 3]
     print(f"Risk factors: {sum(bool(row.get('riskFactors')) for row in risk_rows)}/{len(us)} US eligible; "
-          f"parser v3: {len(risk_rows)}", flush=True)
+          f"parser v3+: {len(risk_rows)}", flush=True)
     for symbol in ("CACI", "BCPC", "BAC"):
         if row := rows.get(symbol):
             print(f"{symbol} riskFactors: {json.dumps(row.get('riskFactors', []), ensure_ascii=False)}", flush=True)
@@ -187,6 +188,7 @@ def main(argv=None):
     # The existing local-only SEC policy and User-Agent implementation are shared.
     sys.path.insert(0, str(pe.ROOT / "atlas/scripts"))
     from seed_financials_sec import refusal_reason, resolve_user_agent, UserAgentError
+    from sec_client import TICKERS_URL, parse_ticker_map
 
     if reason := refusal_reason(os.environ):
         parser.error(reason)
@@ -198,7 +200,20 @@ def main(argv=None):
     selected = pe.select_public(args.selector, current)
     ciks = cik_map(json.loads(US_SEC.read_text(encoding="utf-8")))
     with requests.Session() as session:
-        return refresh(selected, ciks, pe.US_SEGMENTS, Client(session, agent, args.budget), current)
+        client = Client(session, agent, args.budget)
+        missing = {s for s, row in selected.items() if row["market"] == "US" and s not in ciks}
+        if missing:
+            # SEC frame coverage is narrower than the issuer directory. Use
+            # the existing paced, local-only client; never query in daily AI.
+            try:
+                tickers = parse_ticker_map(json.loads(client.get(TICKERS_URL)))
+                ciks.update({s: int(tickers[s]) for s in missing if s in tickers})
+            except StopFetch as error:
+                print(f"WARNING: stopped: {error}; no further SEC requests")
+                return 2
+            except (pe.Invalid, requests.RequestException, ValueError) as error:
+                print(f"WARNING: SEC issuer directory unavailable ({type(error).__name__})")
+        return refresh(selected, ciks, pe.US_SEGMENTS, client, current)
 
 
 if __name__ == "__main__":

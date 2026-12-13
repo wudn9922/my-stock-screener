@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchUpcomingEvents, fomcSource, fomcTime, generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent, type UpcomingEvents } from '../src/events/UpcomingEvents';
+import { eventDayLabel, fetchUpcomingEvents, fomcSource, fomcTime, generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent, type UpcomingEvents } from '../src/events/UpcomingEvents';
 import { initialUpcomingEventsRefresh, refreshUpcomingEvents, type UpcomingEventsRefreshState } from '../src/events/UpcomingEventsRefresh';
 
 const row = (symbol: string | null, date: string, kind: UpcomingEvent['kind'] = 'earnings'): UpcomingEvent =>
@@ -16,6 +16,12 @@ describe('upcoming events', () => {
     expect(groups.map(g => [g.date, g.rows.length])).toEqual([['2026-11-27', 3], ['2026-12-11', 1]]);
     expect(groups[0]?.rows.map(r => r.days)).toEqual([0, 0, 0]);
     expect(groups[1]?.rows[0]?.days).toBe(14);
+  });
+  it('disambiguates the same civil date during early Taipei morning', () => {
+    const date = '2026-12-11';
+    const [group] = groupUpcomingEvents([row('NVDA', date), { ...row('2330.TW', date), market: 'TW' }],
+      ['NVDA', '2330.TW'], Date.parse('2026-12-11T01:00:00+08:00'));
+    expect(group.rows.map(eventDayLabel)).toEqual(['美東 明天', '今天']);
   });
   it('groups only officially timed decisions in Taipei; rejects unrelated source links', () => {
     const day = { ...row(null, '2026-12-09', 'fomc'), source: 'https://www.federalreserve.gov/newsevents/2026-December.htm' };

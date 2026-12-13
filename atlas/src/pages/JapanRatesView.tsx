@@ -50,7 +50,7 @@ export default function JapanRatesView() {
     <RatesKeyNumbers items={[
       { key: '10y', label: '10年期', value: fmtYield(value), change: tenThen ? (value - tenThen.value) * 100 : null },
       { key: '10yboj', label: '10Y−BOJ', value: fmtYield(spread), change: spreadChange, badge: spread < 0 ? '倒掛' : null },
-      { key: 'boj', label: '日銀目標區間', value: fmtYield(policy), change: policyThen ? (policy - policyThen.value) * 100 : null, title: '日銀目前公布單一利率目標，未提供上下限區間' },
+      { key: 'boj', label: '日銀政策利率', value: fmtYield(policy), change: policyThen ? (policy - policyThen.value) * 100 : null, title: '日銀目前公布單一利率目標，未提供上下限區間' },
     ]} />
     <div className="rates-grid">
       <YieldBandCard country="JP" policy={policy} value={value} date={asOf} />

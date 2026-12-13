@@ -12,7 +12,7 @@ const file = (underlying: string, warrants: ReturnType<typeof warrant>[]) => ({
 });
 const warrant = (code: string, type = 'call', expiryDate = '2027-01-08', market = 'TWSE') => ({
   code, symbol: code + (market === 'TPEx' ? '.TWO' : '.TW'), name: '測試權證 ' + code, type,
-  strikePrice: 100, exerciseRatio: 0.01, expiryDate, lastTradingDate: expiryDate, issuer: '測試券商', market,
+  strikePrice: 1285.7, exerciseRatio: 0.01, expiryDate, lastTradingDate: expiryDate, issuer: '測試券商', market,
 });
 const book = (bid: number | null, ask: number | null, quoteTime: number | null, status = 'available') => ({
   status, bid, ask, bidSize: bid == null ? null : 10, askSize: ask == null ? null : 10, quoteTime,
@@ -110,6 +110,7 @@ test('ranks every matching warrant across sequential quote batches before paging
   await expect(page.getByText('全部結果已查詢，依目前可用價差率排序')).toBeVisible();
   await expect(list(page).first()).toHaveAttribute('aria-label', '066209.TW');
   await expect(list(page).first()).toContainText('1.46%');
+  await expect(list(page).first().getByText('1,285.70', { exact: true })).toBeVisible();
   await expect(list(page).first().getByText('2027-01-08 · 剩 42 天', { exact: true })).toBeVisible();
   await expect(page.getByText(/已查詢 24／24 檔 · 24 檔有來源結果 · 21 檔可比較/)).toBeVisible();
   expect(requests.map(request => request.length)).toEqual([20, 4]);
@@ -123,8 +124,8 @@ test('ranks every matching warrant across sequential quote batches before paging
   await page.getByRole('button', { name: '下一頁' }).click();
   await expect(list(page)).toHaveCount(4);
   const single = row(page, '066206.TW');
-  await expect(single.locator('.warrant-book dd')).toHaveText(['1', '—', '—']);
-  await expect(row(page, '066207.TW').locator('.warrant-book dd')).toHaveText(['—', '0.8', '—']);
+  await expect(single.locator('.warrant-book dd')).toHaveText(['1.00', '—', '—']);
+  await expect(row(page, '066207.TW').locator('.warrant-book dd')).toHaveText(['—', '0.80', '—']);
   await expect(row(page, '066208.TW')).toContainText('過期報價');
   await expect(row(page, '066208.TW').locator('.warrant-book dd')).toHaveText(['—', '—', '—']);
   expect(requests).toHaveLength(2);
@@ -322,7 +323,7 @@ test('invalid expiry dates suspend quote scans; correction, clearing and valid z
     await expect(alert).toHaveCount(0);
     await expect(count).toContainText('符合 1 檔。');
     await expect(list(page)).toHaveCount(1);
-    await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.5', '0.55', '9.52%']);
+    await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.50', '0.55', '9.52%']);
     expect(requests).toEqual(['066186.TW']);
 
     // An existing scan must not auto-refresh while the interval is inverted.
@@ -335,7 +336,7 @@ test('invalid expiry dates suspend quote scans; correction, clearing and valid z
     await expect(to).toHaveValue('');
     await expect(alert).toHaveCount(0);
     await expect(count).toContainText('符合 1 檔。');
-    await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.5', '0.55', '9.52%']);
+    await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.50', '0.55', '9.52%']);
     expect(requests).toEqual(['066186.TW', '066186.TW']);
 
     // A valid but empty interval is still explicitly a genuine zero.
@@ -400,7 +401,7 @@ test('expires intraday prices, stops off-page and hidden requests, and starts af
   } finally {
     returning.resolve();
   }
-  await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.5', '0.51', '1.98%']);
+  await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.50', '0.51', '1.98%']);
 
   const setHidden = (hidden: boolean) => page.evaluate(value => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
@@ -424,7 +425,7 @@ test('expires intraday prices, stops off-page and hidden requests, and starts af
   await expect(list(page).first()).toHaveAttribute('aria-label', '714060.TWO');
   await expect(list(page).first().locator('.warrant-book dd')).toHaveText(['—', '—', '—']);
   await page.clock.fastForward(4_100);
-  await expect(list(page).first().locator('.warrant-book dd')).toHaveText(['1.1', '1.2', '8.70%']);
+  await expect(list(page).first().locator('.warrant-book dd')).toHaveText(['1.10', '1.20', '8.70%']);
   expect(requests.at(-1)).toBe('714060.TWO');
 });
 
@@ -590,7 +591,7 @@ test('failed warrant retry can be retried again, and switching underlying cancel
     await expect.poll(() => cancellations.length).toBeGreaterThan(0);
     await expect(list(page)).toHaveCount(1);
     await expect(row(page, '714060.TWO')).toBeVisible();
-    await expect(row(page, '714060.TWO').locator('.warrant-book dd')).toHaveText(['1.1', '1.2', '8.70%']);
+    await expect(row(page, '714060.TWO').locator('.warrant-book dd')).toHaveText(['1.10', '1.20', '8.70%']);
     old.resolve();
     await oldSettled.promise;
     await page.clock.fastForward(1_000);

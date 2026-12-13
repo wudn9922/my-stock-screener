@@ -47,30 +47,30 @@ for (const [name, date, symbol] of [
   ['美股感恩節', '2026-11-26T16:00:00Z', 'AAPL'],
 ] as const) test(`D1 ${name} keeps the initial close and does not poll`, async ({ page }) => {
   const state = await setup(page, date, { symbol });
-  await expect(page.getByTestId('ohlc-header')).toContainText('1201.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,201.00');
   await page.clock.fastForward(181_000);
-  await expect(page.getByTestId('ohlc-header')).toContainText('1201.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,201.00');
   expect(state.batches).toHaveLength(1); expect(state.reads()).toBe(1);
 });
 
 test('D1 early-close day updates before 13:00 NY then stops exactly at the close', async ({ page }, info) => {
   const state = await setup(page, '2026-11-27T17:57:00Z');
-  await expect(page.getByTestId('ohlc-header')).toContainText('1201.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,201.00');
   await page.clock.fastForward(61_000);
-  await expect(page.getByTestId('ohlc-header')).toContainText('1202.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,202.00');
   expect(state.batches).toHaveLength(2);
   await page.clock.fastForward(121_000); // 13:00:02 NY; no ordinary final-print grace on early closes.
   await page.clock.fastForward(600_000);
-  await expect(page.getByTestId('ohlc-header')).toContainText('1202.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,202.00');
   expect(state.batches).toHaveLength(2); expect(state.reads()).toBe(1);
   await page.screenshot({ path: info.outputPath('calendar-early-close.png') });
 });
 
 for (const failure of ['404', 'invalid'] as const) test(`D1 ${failure} calendar preserves weekday minute refresh fallback`, async ({ page }) => {
   const state = await setup(page, '2026-11-26T16:00:00Z', { calendar: failure });
-  await expect(page.getByTestId('ohlc-header')).toContainText('1201.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,201.00');
   await page.clock.fastForward(61_000);
-  await expect(page.getByTestId('ohlc-header')).toContainText('1202.00');
+  await expect(page.getByTestId('ohlc-header')).toContainText('1,202.00');
   expect(state.batches).toHaveLength(2);
 });
 

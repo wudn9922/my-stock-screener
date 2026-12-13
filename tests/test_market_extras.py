@@ -320,12 +320,12 @@ class MarketExtrasTests(unittest.TestCase):
         companies = ipo_companies(fixture, NOW.isoformat())
         self.assertEqual({c['symbol'] for c in companies}, {'FAKEF', 'FAKEU', 'FAKEP'})
         priced = next(c for c in companies if c['symbol'] == 'FAKEP')
-        self.assertEqual(priced['pricingDate'], '11/02/2026')
+        self.assertEqual(priced['pricingDate'], '2026-11-02')
         self.assertIsNone(priced['listingDate'])
         self.assertEqual(priced['price'], '10.00')
         self.assertIn('已定價', priced['status'])
         upcoming = next(c for c in companies if c['symbol'] == 'FAKEU')
-        self.assertEqual(upcoming['expectedPricingDate'], '11/12/2026')
+        self.assertEqual(upcoming['expectedPricingDate'], '2026-11-12')
     def test_empty_current_month_calendar_has_explicit_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -348,7 +348,7 @@ class MarketExtrasTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIsNone(rows[0]['price'])
         self.assertIsNone(rows[0]['listingDate'])
-        self.assertEqual(rows[0]['expectedPricingDate'], '11/12/2026')
+        self.assertEqual(rows[0]['expectedPricingDate'], '2026-11-12')
     def test_bounded_collection_writes_only_new_snapshots_and_preserves_failed_quote_time(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); report = root / 'docs/report'; report.mkdir(parents=True)
@@ -408,9 +408,9 @@ class MarketExtrasTests(unittest.TestCase):
             self.assertIn('已定價', company['status'])
             self.assertEqual(company['price'], '20.00')
             self.assertIsNone(company['listingDate'])
-            self.assertEqual(company['pricingDate'], '11/03/2026')
+            self.assertEqual(company['pricingDate'], '2026-11-03')
             self.assertEqual(company['aliases'], ['Brand'])
-    def test_schema_rejection_preserves_bytes_and_explicit_zero_replaces(self):
+    def test_schema_rejection_preserves_bytes_and_explicit_zero_expires_only_old_filings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / 'docs/report/ipo-watch.json'
@@ -422,10 +422,13 @@ class MarketExtrasTests(unittest.TestCase):
                     self.assertEqual(collect(root, lambda url, bad=bad: bad if '/ipo/' in url else payload(), NOW, limit=1), 1)
                     self.assertEqual(path.read_bytes(), before)
             self.assertEqual(collect(root, lambda url: calendar() if '/ipo/' in url else payload(), NOW, limit=1), 0)
+            self.assertEqual(json.loads(path.read_text())['companies'], json.loads(before)['companies'])
+            self.assertEqual(collect(root, lambda url: calendar() if '/ipo/' in url else payload(),
+                                     NOW + timedelta(days=91), limit=1), 0)
             self.assertEqual(json.loads(path.read_text())['companies'], [])
             self.assertNotEqual(path.read_bytes(), before)
 
-    def test_null_calendar_replaces_previous_nasdaq_entries(self):
+    def test_null_calendar_preserves_recent_nasdaq_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / 'docs/report/ipo-watch.json'
@@ -436,7 +439,34 @@ class MarketExtrasTests(unittest.TestCase):
             self.assertEqual(collect(root, lambda url: null_calendar if '/ipo/' in url else payload(), NOW, limit=1), 0)
             value = json.loads(path.read_text())
             self.assertEqual(value['reason'], '本月行事曆暫無資料')
-            self.assertEqual(value['companies'], [])
+            self.assertEqual(value['companies'], json.loads(before)['companies'])
             self.assertNotEqual(path.read_bytes(), before)
+
+    def test_rollover_deduplicates_and_normalizes_real_nasdaq_dates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'docs/report/ipo-watch.json'
+            calls = []
+            def getter(url):
+                if '/ipo/' not in url:
+                    return payload()
+                month = url.split('=')[-1]
+                calls.append(month)
+                common = {'companyName': 'Alpha Inc', 'proposedTickerSymbol': 'ALP', 'dealID': month}
+                if month == '2026-12':
+                    return calendar(filed={'rows': [{**common, 'filedDate': '12/29/2026', 'listingDate': '13/31/26'}]})
+                if month == '2027-01':
+                    return calendar(upcoming={'rows': [{**common, 'expectedPriceDate': '01/09/2027'}]})
+                return calendar()
+            collect(root, getter, datetime(2026, 12, 31, tzinfo=timezone.utc), limit=1)
+            self.assertEqual(calls, ['2026-12', '2027-01'])
+            calls.clear()
+            for day in (2, 10):
+                collect(root, getter, datetime(2027, 1, day, tzinfo=timezone.utc), limit=1)
+                company, = json.loads(path.read_text())['companies']
+                self.assertEqual(company['filedDate'], '2026-12-29')
+                self.assertEqual(company['expectedPricingDate'], '2027-01-09')
+                self.assertIsNone(company['listingDate'])
+            self.assertEqual(calls, ['2027-01', '2027-02', '2026-12', '2027-01', '2027-02'])
 
 if __name__ == '__main__': unittest.main()

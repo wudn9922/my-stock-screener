@@ -204,3 +204,21 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   await page.getByTestId('stock-tab-volume').click();
   await expect(page.getByRole('region', {name:'前一交易日同時間量比'})).toContainText('2026-12-08 分 K 加總與同場累計不符');
 });
+
+test('background tabs do not request further same-time volume bars', async ({ page }) => {
+  const requests = await chart(page, '2330.TW', [
+    { date: '2026-10-07', buckets: 54, volume: () => 1000 },
+    { date: '2026-10-08', buckets: 18, volume: () => 1350 },
+  ]);
+  await page.getByTestId('stock-tab-volume').click();
+  await expect(page.getByRole('region', { name: '前一交易日同時間量比' })).toContainText('本次 24 張');
+  const before = requests.length;
+  expect(before).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.fastForward(180_000);
+  expect(requests).toHaveLength(before);
+});

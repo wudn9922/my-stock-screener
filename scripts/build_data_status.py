@@ -19,11 +19,13 @@ import exchange_calendars as xcals
 
 if __package__:
     from . import artifact_outcomes, data_status_history, market_holds, workflow_cadence, workflow_delivery_status
+    from . import research_freshness as research
     from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
     import artifact_outcomes
     import data_status_history
     import market_holds
+    import research_freshness as research
     import workflow_cadence
     import workflow_delivery_status
     from universe_eligibility_policy import STALE_TRADING_DAYS
@@ -83,7 +85,20 @@ SOURCES = (
     Source("breakout-warning-us", "美股突破達成率警示", "US", "breakout-warning.json", "markets.us.asOf",
            calendar="XNYS", publish_minutes=0),
     Source("themes-tw", "台股題材", "TW", "themes-tw.json", "asOf", publish_minutes=TW_PIPELINE_MINUTES),
-    Source("rates", "利率（FRED）", "全球", "rates.json", "asOf", 3, 6, calendar="XNYS", publish_minutes=360),
+    Source("rates", "利率（FRED）", "全球", "rates.json", "asOf", 1, 3, calendar="XNYS", publish_minutes=0),
+    Source("jp-band", "日債殖利率帶（月度擬合）", "全球", "jp-rates.json", "monthlyFit.asOf",
+           26, 32, "monthly", "XTKS", source_status_field="monthlyFit.status"),
+    *(Source("index-" + key, label, "全球", "latest.json", f"worldIndices.{symbol}.asOf",
+             calendar=cal, publish_minutes=6 * 60) for key, label, symbol, cal in (
+                 ("jp", "日經 225", "^N225", "XTKS"), ("kr", "KOSPI", "^KS11", "XKRX"),
+                 ("hk", "恒生指數", "^HSI", "XHKG"), ("au", "澳洲 ASX 200", "^AXJO", "XASX"))),
+    *(Source("world-" + key, label, "全球", research.WORLD_PATH, f"series.{key}.asOf",
+             research.ASSET_LAG, 3, calendar="24/7" if key == "btcusdt" else "24/5",
+             publish_minutes=research.PUBLISH_HOURS * 60, generated_field="",
+             source_status_field=f"series.{key}.status") for key, label in research.ASSET_NAMES.items()),
+    Source("sec-radar", "SEC 雷達", "US", research.RADAR_PATH, "asOf",
+           research.RADAR_LAG, 4, calendar="XNYS", publish_minutes=0, generated_field="",
+           source_status_field="status"),
     Source("chips-twse", "台股籌碼 TWSE（上市外資）", "TW", "tw-chips.json", "sources.twse.asOf",
            publish_minutes=CHIPS_PIPELINE_MINUTES, generated_field="", source_status_field="sources.twse.status"),
     Source("chips-tpex", "台股籌碼 TPEx（上櫃外資）", "TW", "tw-chips.json", "sources.tpex.asOf",
@@ -122,7 +137,7 @@ def parsed_time(value):
     return result.replace(tzinfo=timezone.utc) if result.tzinfo is None else result
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=16)
 def calendar_for(name, year):
     # Explicit bounds, like market_clock.get_exchange_calendar; don't silently
     # substitute weekdays when the exchange calendar is absent/out of range.
@@ -180,6 +195,13 @@ def lag_days(source, data_date, expected):
 
 def select(document, field):
     for alternative in field.split("|"):
+        if alternative.startswith("worldIndices."):
+            _, symbol, column = alternative.split(".")
+            rows = [row for row in document.get("worldIndices", [])
+                    if isinstance(row, dict) and row.get("symbol") == symbol]
+            if len(rows) != 1 or not rows[0].get(column):
+                raise ValueError(f"{symbol} 指數資料日缺少或重複")
+            return rows[0][column]
         if alternative == "fetch.latest-season.at":
             fetch = document.get("fetch", {})
             seasons = sorted(k for k in fetch if re.fullmatch(r"\d{4}Q[1-4]", k))
@@ -233,14 +255,21 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             raise ValueError("資料不是 JSON 物件")
         # Date-only fields are source session labels. Timestamp-only sources use
         # their exchange timezone; a fresh collection is not a new fiscal period.
-        if source.source_status_field and "sources" not in document:
+        if source.source_status_field.startswith("sources.") and "sources" not in document:
             raise ValueError("舊版籌碼快照未提供各來源日期及狀態；不能以整包 generatedAt 推定已更新")
         value = select(document, source.date_field)
         if source.source_status_field and (not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
-            raise ValueError("籌碼來源 asOf 必須是有效的 ISO 日期")
+            raise ValueError("來源 asOf 必須是有效的 ISO 日期")
         timestamp = parsed_time(value)
         day = timestamp.date().isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else timestamp.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
         today = now.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
+        # us-sec.asOf was the UTC extraction date, not an exchange session label.
+        # Disambiguate only when the actual producer timestamp confirms it.
+        if source.id == "sec" and "T" not in value:
+            produced = parsed_time(document.get("generatedAt"))
+            if (produced <= now and produced.astimezone(timezone.utc).date().isoformat() == day
+                    and "T" in document["generatedAt"]):
+                day = produced.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
         result["dataDate"] = day
         if day > today:
             reason_code = "future-data"
@@ -282,8 +311,14 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                 result["status"] = "missing"
                 result["reason"] = "來源暫時無法取得；" + result["reason"]
             elif upstream != "ok":
-                raise ValueError("籌碼來源未提供可辨識的更新狀態")
+                raise ValueError("來源未提供可辨識的更新狀態")
             result["reason"] += "依各來源有效資料日判定，整包快照時間不代表該來源更新時間。"
+        if source.id == "jp-band":
+            fit = document["monthlyFit"]
+            if fit.get("reason") == "waiting":
+                result["reason"] = "FRED 尚未公布較新的完整月份，沿用上次擬合。"
+            elif fit.get("reason") == "failed":
+                result["reason"] += "月度樣本不完整或擬合失敗，沿用上次參數。"
         if source.id in ("breakouts-tw", "breakouts-us"):
             result["reason"] += "每週更新一次（週六），平日沿用上次有效報表。"
         if source.id == "tw-finmind":
@@ -312,6 +347,15 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                     f"未列入選股名單：近 {STALE_TRADING_DAYS} 個交易日無日 K {counts.get('stale', '未知')} 檔、"
                     f"歷史日 K 不完整 {counts.get('missing', '未知')} 檔。這兩項不含已列入、但資料日較早的股票。"
                 )
+                if source.id == "universe-us":
+                    check = document["markets"]["US"].get("sameDayCheck")
+                    if isinstance(check, dict):
+                        off, samples = check.get("closeOff"), check.get("samples")
+                        if (type(off) is int and type(samples) is int and 0 < off <= samples
+                                and off * 5 > samples):
+                            result["reason"] += f"同日收盤比對警示：{off}/{samples} 檔收盤差逾 0.5%，超過樣本的 20%。"
+                            # Quote agreement is separate from publication lag.
+                            result["name"] += f"（收盤差異警示 {off}/{samples}）"
             else:
                 result["reason"] += f"個股落後 {counts.get('stale', '未知')} 檔、缺少 {counts.get('missing', '未知')} 檔。"
         reason_code = history_reason

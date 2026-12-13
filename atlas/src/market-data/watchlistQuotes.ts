@@ -19,3 +19,12 @@ export function subscribeWatchlistQuotes(symbols: readonly string[], feed: Pick<
   });
   return () => { active = false; for (const stop of stops) stop(); };
 }
+
+/** Keep overlapping rows subscribed while the viewport scrolls. */
+export function syncVisibleQuotes(active: Map<string, () => void>, visible: readonly string[], subscribe: (symbol: string) => () => void) {
+  const next = new Set(visible);
+  for (const [symbol, stop] of active) {
+    if (!next.has(symbol)) { stop(); active.delete(symbol); }
+  }
+  for (const symbol of next) if (!active.has(symbol)) active.set(symbol, subscribe(symbol));
+}

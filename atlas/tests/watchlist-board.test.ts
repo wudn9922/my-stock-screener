@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { listSnapshot } from '../src/watchlists/listSnapshot';
 import { rowQuote, savedListRows } from '../src/ui/WatchlistBoard';
 import { createWatchlist, visitWatchlist } from '../src/watchlists/model';
 
@@ -18,6 +19,15 @@ describe('watchlist board rows', () => {
     expect(visited).toEqual(before);
   });
 
+  it('chooses lastViewed over a newer unseen history for both rows and events', () => {
+    const list = createWatchlist({ name: '動能', market: 'TW', group: 'universe-tw', filters: '' });
+    const viewed = visitWatchlist(list, [{ symbol: '2330.TW', name: '台積電' }], '2026-10-27').list;
+    const next = visitWatchlist(viewed, [{ symbol: '2317.TW', name: '鴻海' }], '2026-10-28').list;
+    const mixed = { ...next, lastViewed: viewed.lastViewed };
+    expect(listSnapshot(mixed)?.members).toEqual([{ symbol: '2330.TW', name: '台積電' }]);
+    expect(savedListRows(mixed)).toEqual(listSnapshot(mixed)?.members);
+    expect(listSnapshot({ ...mixed, lastViewed: null })?.members[0].symbol).toBe('2317.TW');
+  });
   it('keeps a manual list in its own order and falls back to the symbol for unknown names', () => {
     const list = createWatchlist({ name: '手動', market: 'US', group: 'universe-us', filters: '', kind: 'manual', symbols: ['NVDA', 'AAPL'] });
     expect(savedListRows(list)).toEqual([{ symbol: 'NVDA', name: 'NVDA' }, { symbol: 'AAPL', name: 'AAPL' }]);

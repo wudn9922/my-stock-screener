@@ -22,7 +22,7 @@ import {
   type HoldingQuote,
 } from './model';
 import type { ImportSymbol } from './import';
-import { toneClass } from '../ui/format';
+import { Signed } from './Signed';
 import './holdings.css';
 import { MexcPanel } from './MexcPanel';
 import { MexcFuturesPanel } from './MexcFuturesPanel';
@@ -64,15 +64,6 @@ const CSV_MARKETS: {
   },
 ];
 const amount = formatAmount;
-function Signed({ value, percent = false }: { value: string | null; percent?: boolean }) {
-  return (
-    <span title={value ?? undefined} className={toneClass(value === null ? null : Number(value))}>
-      {value !== null && new Money(value).gt(0) ? '+' : ''}
-      {amount(value)}
-      {percent && value !== null ? '%' : ''}
-    </span>
-  );
-}
 // The link is scoped to the storage identity, account and broker (new links create a new account id).
 const statementResultKey = (context: string, accountId: string, broker: string) => JSON.stringify([context, accountId, broker]);
 

@@ -66,6 +66,11 @@ export function fomcTime(row: UpcomingEvent): string | undefined {
   return `台北 ${format('TW')} · 美東 ${format('US')}`;
 }
 
+export function eventDayLabel(row: UpcomingEvent & { days: number }) {
+  const relative = row.days === 0 ? '今天' : row.days === 1 ? '明天' : row.days + ' 天後';
+  return row.market === 'US' && !fomcTime(row) ? '美東 ' + relative : relative;
+}
+
 export function groupUpcomingEvents(events: readonly UpcomingEvent[], symbols: readonly string[], now: number) {
   const keys = new Set(symbols.map(s => s.trim().toUpperCase()));
   const groups = new Map<string, (UpcomingEvent & { days: number })[]>();
