@@ -1,0 +1,240 @@
+/* -- Markets */
+.markets-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 18px;
+  align-items: start;
+}
+.index-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+.index-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 12px 8px;
+  color: inherit;
+  text-decoration: none;
+  transition:
+    border-color 0.15s,
+    transform 0.15s var(--ease),
+    background 0.15s;
+  min-width: 0;
+}
+.index-card:hover {
+  border-color: var(--border-strong);
+  background: #131820;
+}
+.index-card:active {
+  transform: scale(0.995);
+}
+.index-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.index-card-name {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.index-card-name b {
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.index-card-name small {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.index-card > .trend-badge {
+  align-self: flex-start;
+}
+.index-card-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.index-card-quote b {
+  font-size: 20px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.index-card-quote span {
+  font-size: 13px;
+  font-weight: 650;
+}
+.index-card-quote small.index-card-live {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-3);
+}
+.index-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+.ma-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.ma-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ma-chip i {
+  width: 10px;
+  height: 2px;
+  border-radius: 2px;
+}
+.ma-chip em {
+  font-family: var(--font-num);
+  font-style: normal;
+  font-weight: 600;
+}
+.ma-chip-prefix,
+.index-card-sign,
+.change-sign {
+  font-style: normal;
+}
+.ma-chip-prefix {
+  display: none;
+}
+.card-chevron {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.mini-chart {
+  position: relative;
+  width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.mini-chart-canvas {
+  position: absolute;
+  inset: 0;
+}
+.mini-chart-skeleton {
+  position: absolute;
+  inset: 8px 0;
+  border-radius: 8px;
+  opacity: 0.6;
+}
+.mini-chart-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--text-3);
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.line-card {
+  overflow: hidden;
+}
+.line-blocks {
+  padding: 8px 14px 14px;
+}
+.line-heading {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-2);
+  margin: 12px 0 6px;
+}
+.line-heading.tone-bull {
+  color: var(--up-text);
+}
+.line-heading.tone-bear {
+  color: var(--down-text);
+}
+.line-divider {
+  border: 0;
+  border-top: 1px dashed var(--border-strong);
+  margin: 10px 0;
+}
+.line-text {
+  margin: 6px 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.line-status {
+  display: flex;
+  gap: 10px;
+  padding: 10px 10px 10px 8px;
+  margin: 6px 0;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--border-strong);
+}
+.line-status.tone-bull {
+  border-left-color: var(--up);
+}
+.line-status.tone-bear {
+  border-left-color: var(--down);
+}
+.line-status.tone-pullback,
+.line-status.tone-rebound {
+  border-left-color: var(--warn);
+}
+.line-icon {
+  font-size: 16px;
+  line-height: 1.4;
+  width: 22px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.line-status-body {
+  min-width: 0;
+  flex: 1;
+}
+.line-status-body > b {
+  font-size: 14px;
+}
+.line-status-body dl {
+  margin: 4px 0 0;
+  display: grid;
+  gap: 3px;
+  font-size: 13px;
+}
+.line-status-body dl div {
+  display: flex;
+  gap: 8px;
+}
+.line-status-body dt {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.line-status-body dt::after {
+  content: '';
+}
+.line-status-body dd {
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.line-raw {
+  margin: 0;
+  padding: 12px 14px 16px;
+  font: 13px/1.7 var(--font-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}

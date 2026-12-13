@@ -19,6 +19,8 @@ on:
       - 'scripts/build_conservative_pe.py'
       - 'scripts/benchmark_conservative_pe.py'
       - '.github/workflows/conservative-pe-benchmark.yml'
+      - '.github/workflows/conservative-pe-hydrogen-compare.yml'
+      - '.github/workflows/conservative-pe-muse-compare.yml'
       - 'scripts/build_us_segments.py'
       - 'atlas/scripts/seed_financials_sec.py'
       - 'atlas/scripts/sec_client.py'

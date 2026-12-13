@@ -1,0 +1,281 @@
+/* ------------------------------------------------------------ Responsive */
+@media (max-width: 1280px) {
+  .markets-layout {
+    grid-template-columns: minmax(0, 1fr) 320px;
+  }
+}
+@media (max-width: 1099px) {
+  :root {
+    --topbar: 52px;
+  }
+  .site {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: calc(var(--topbar) + var(--safe-top)) minmax(0, 1fr) calc(var(--tabbar) + var(--safe-bottom));
+    grid-template-areas:
+      'top'
+      'main'
+      'tab';
+  }
+  .site:is(.on-chart, .on-financial-stock) {
+    grid-template-rows: 0 minmax(0, 1fr) calc(var(--tabbar) + var(--safe-bottom));
+  }
+  .site:is(.on-chart, .on-financial-stock) .site-topbar {
+    visibility: hidden;
+    padding-top: 0;
+    border: 0;
+    overflow: hidden;
+  }
+  .site:is(.on-chart, .on-financial-stock) .site-main {
+    padding-top: var(--safe-top);
+  }
+  .site-rail {
+    display: none;
+  }
+  .site-topbar {
+    padding: var(--safe-top) calc(8px + var(--safe-right)) 0 calc(14px + var(--safe-left));
+    gap: 10px;
+  }
+  .brand-sub {
+    display: none;
+  }
+  .site-brand b {
+    font-size: 16px;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+  }
+  .site-page-title {
+    display: block;
+    padding-left: 10px;
+    border-left: 1px solid var(--border-strong);
+    white-space: nowrap;
+  }
+  .site-tabbar {
+    grid-area: tab;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    z-index: 10;
+  }
+  .site-tabbar button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: var(--tabbar);
+    color: var(--text-3);
+    font-size: 11px;
+    font-weight: 600;
+    transition: color 0.15s;
+    position: relative;
+  }
+  .site-tabbar button.active {
+    color: var(--accent-text);
+  }
+  /* A marker on the bar's top edge, so the current tab reads without relying on colour alone. */
+  .site-tabbar button.active::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 50%;
+    width: 28px;
+    height: 2px;
+    border-radius: 0 0 2px 2px;
+    background: var(--accent);
+    transform: translateX(-50%);
+  }
+  .search-sheet-backdrop {
+    align-items: stretch;
+    background: var(--surface);
+    animation: none;
+  }
+  .search-sheet {
+    width: 100%;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding-top: var(--safe-top);
+    animation: page-in 0.18s var(--ease);
+  }
+  .search-sheet-head > .symbol-search-box {
+    max-height: calc(100dvh - var(--safe-top) - 20px);
+  }
+  .markets-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 767px) {
+  :root {
+    --topbar: 52px;
+    --tabbar: 64px;
+  }
+  /* Phone shell: 52px header preserves chart and compact-card viewport height. */
+  .site-topbar {
+    padding: var(--safe-top) calc(16px + var(--safe-right)) 0 calc(16px + var(--safe-left));
+    gap: 4px;
+    border-bottom: 0;
+    background: var(--bg);
+  }
+  .site-brand { display: none; }
+  .site-page-title {
+    padding: 0;
+    border: 0;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+  }
+  .site-topbar-end { gap: 4px; }
+  .site-topbar-end > .icon-button {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--text);
+  }
+  .site-tabbar {
+    background: #12151A;
+    border-top: 1px solid var(--border-strong);
+  }
+  .site-tabbar button { gap: 4px; font-size: 12px; }
+  .site-tabbar button svg { width: 22px; height: 22px; }
+  /* The reference marks the active item by amber icon and label, not a top stripe. */
+  .site-tabbar button.active::before { display: none; }
+  .page {
+    padding: 14px 16px 20px;
+  }
+  .page-head {
+    margin-bottom: 8px;
+  }
+  .page-title {
+    display: none;
+  }
+  .page-sub {
+    margin: 0;
+  }
+  .tabs {
+    margin: 0 -16px 12px;
+    padding: 0 10px;
+  }
+  .market-tabs button {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding: 0 6px;
+    gap: 4px;
+    font-size: 14px;
+  }
+  .line-status {
+    padding: 8px 8px 8px 6px;
+    margin: 4px 0;
+  }
+  .line-status-body dl {
+    font-size: 12px;
+  }
+  .index-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .report-date {
+    display: none;
+  }
+  .overlay-wrap {
+    height: 290px;
+    padding-left: 4px;
+  }
+  .series-legend {
+    grid-template-columns: 1fr 1fr;
+    padding: 6px;
+  }
+  .series-legend button {
+    font-size: 12px;
+    gap: 6px;
+    padding: 0 6px;
+  }
+  .card-head {
+    padding: 10px 12px 8px;
+  }
+  .data-table td,
+  .data-table tbody th {
+    padding: 8px 8px;
+  }
+  .data-table tbody th {
+    position: sticky;
+    left: 0;
+    background: var(--surface);
+    z-index: 1;
+  }
+  .data-table tbody tr:hover th {
+    background: var(--surface-2);
+  }
+  .page-foot {
+    flex-direction: column;
+  }
+}
+.index-score {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.index-score b {
+  color: var(--text-2);
+  font-weight: 600;
+}
+/* 16px inputs keep iOS / LINE from zooming the page on focus. */
+.filter-field input,
+.sort-field select {
+  font-size: 16px;
+}
+.legend-more {
+  margin: -6px 10px 10px;
+}
+
+/* Quote, percentage, ticker and date typography; no CJK web-font download. */
+.num, .report-date, .row-id b, .row-quote, .row-pe, .change-pill,
+.ma-pill, .chip-count, .chip-unmatched,
+.index-score b, .index-value, .index-change, .tile-value,
+.asset-list-row b, .asset-list-row strong, time {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Numeric-role typography shared across page families; preserve Chinese labels. */
+.site :is(time, output, data, [data-numeric], [data-ticker], [data-price], [data-percent],
+  .wb-name b, .wb-quote, .wb-change, .wb-extended, .wb-live-time,
+  .index-card-quote, .ma-chip em, .index-score, .count-pill,
+  .ws-symbol-text b, .ws-quote, .ws-extended-line, .ws-valuation dd,
+  .ws-volatility-values dd, .ohlc-header, .stock-chart-quote, .stock-chart-date,
+  .fin-quarter-change, .watchlist-counts, .status-counts,
+  .console-page .saved-member-list time,
+  .fin-big, .fin-metric .fin-period, .fin-chart-window, .fin-key-value, .fin-key-period, .fin-inputs dd,
+  .fin-detail-head b, .fin-detail-value b, .fin-detail-value small, .fin-range button, .fin-quarter-period,
+  .fin-quarter-value, .fin-tile-value, .fin-table thead th b, .fin-table thead th small, .fin-cell-value, .fin-cell-yoy,
+  .fin-peers tbody th > button.text-button, .fin-peers tbody th small, .fin-peers tbody td:not(:last-child), .pe-river-legend span, .pe-river-legend b,
+  figure.chip-spark figcaption > span:first-child, figure.chip-spark figcaption > span:last-child,
+  .breadth-pct, .breadth-row-foot, .breadth-axis, .breadth-chart-axis, .breadth-trade-plan dd, .breadth-seg tbody td,
+  .bo-method-index, .bo-win, .bo-metrics dd, .bo-ratio, .bo-row-foot b, .bo-history-table tbody th,
+  .bo-history-table td, .mt-data-table td:nth-child(-n + 4), .mt-gauge-head b,
+  .mt-gauge-ticks span:first-child, .mt-gauge-ticks span:last-child, .mt-plot-foot span:first-child,
+  .mt-plot-foot span:last-child, .mt-history svg text:not(:first-of-type), .mw-score > b, .mw-values dd, .mw-latest,
+  .mw-tools select) {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+/* :has() rules stay outside the list above: an engine without :has() drops every selector in a list that contains one. */
+.site .bo-table-wrap td:has(> small),
+.site .fin-title:has(.fin-currency) > b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+/* Chinese labels inside those number elements keep the UI font. */
+.site :is(.fin-key-period small, .bo-win small, .bo-ratio span, .breadth-row-foot > span, .mw-score > b > small,
+  .mw-latest small, .mw-summary-count small) {
+  font-family: var(--font-ui);
+}
