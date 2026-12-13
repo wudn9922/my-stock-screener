@@ -98,7 +98,7 @@ def checks(raw, sources, segments, symbol):
     return "control-pass" if re.search(cue, answer["concern"] + answer["evidence"]) else "needs-review"
 
 
-def router_levels(session, model):
+def router_levels(session, model, override):
     # https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
     # No inference from the paid variant or from a generic 'reasoning' flag.
     try:
@@ -110,6 +110,9 @@ def router_levels(session, model):
             price = entry["pricing"].get(field, "0" if field == "request" else None)
             if isinstance(price, bool) or float(price) != 0:
                 return None
+        advertised = (entry.get("top_provider") or {}).get("max_completion_tokens")
+        if override and advertised is not None and (type(advertised) is not int or advertised < override):
+            return None
         reasoning = entry.get("reasoning") or {}
         efforts = reasoning.get("supported_efforts", [])
         if not isinstance(efforts, list):
@@ -237,6 +240,44 @@ def attempt(providers, row, effort, result):
             result["seconds"] = round(providers.latency[key], 3)
 
 
+def prepare_caps(parser, args, rows):
+    if args.profile == "common":
+        for row in rows:
+            row.update(max_output_tokens=4000, timeout_seconds=60)
+    if not args.output_cap and args.rerun_reason == "none":
+        return
+    if (args.auth_only or len(rows) != 1 or args.effort == "supported" or args.cases != 1
+            or args.rerun_reason == "none"):
+        parser.error("A cap increase requires one route, one effort, one case and a prior truncation signal.")
+    row = rows[0]
+    # Existing local ceiling (also Groq's max); below Gemini's synchronous
+    # 65,536 and the pinned free route's 524,288. Keep the full CF daily
+    # reservation from load_providers; never trade its slots for a larger cap.
+    limit = 16384
+    if row["id"] == "groq-qwen":
+        prompt = sample(CASES[args.case_start - 1])[0]
+        limit = min(limit, pe.GROQ_MINUTE_TOKENS - pe.request_tokens(dict(row, max_output_tokens=0), prompt))
+    elif row["id"] == "cloudflare-qwen":
+        framing = (pe.MAX_PROMPT_BYTES + pe.CHAT_OVERHEAD_TOKENS) * 40909
+        limit = min(limit, (10_000 * 1_000_000 // row["daily_limit"] - framing) // 290909)
+    original = row["max_output_tokens"]
+    if not original < args.output_cap <= limit:
+        parser.error(f"Output cap must exceed the profile cap ({original}) and fit the free route limit ({limit}).")
+    row["max_output_tokens"] = args.output_cap
+
+
+def cap_signal(result):
+    # A manual rerun must match the original case, route, level and profile.
+    # Never flag throttling, deadlines or ordinary validation errors.
+    if result["status"] in ("incomplete:length", "incomplete:MAX_TOKENS"):
+        return result.get("finish")
+    if (result["status"] == "invalid-json" and result.get("finish") in ("stop", "STOP")
+            and result.get("visibleTokens") is not None and result["visibleTokens"] <= 32
+            and result.get("outputTokens") is not None and result["outputTokens"] * 100 >= result["cap"] * 95):
+        return "near-zero-visible"
+    return None
+
+
 def run(args, rows, env, session):
     results = []
     providers = None
@@ -259,8 +300,6 @@ def run(args, rows, env, session):
     matrix = []
     for row in rows:
         key, model = row["id"], row["model"]
-        if args.profile == "common":
-            row.update(max_output_tokens=4000, timeout_seconds=60)
         levels = LEVELS.get((key, model))
         blocked = None
         if key == ROUTER:
@@ -269,7 +308,7 @@ def run(args, rows, env, session):
             elif auth != "authenticated":
                 blocked = "auth-unavailable"
             else:
-                levels = router_levels(session, model)
+                levels = router_levels(session, model, args.output_cap)
                 if not levels:
                     blocked = "free-catalog-unverified"
         if providers and key not in providers.rows:
@@ -282,7 +321,9 @@ def run(args, rows, env, session):
     for symbol in CASES[args.case_start - 1:args.case_start - 1 + args.cases]:
         for row, effort, blocked in matrix:
             result = dict(provider=row["id"], model=row["model"], requested=effort, case=symbol,
-                          cap=row["max_output_tokens"], timeout=row["timeout_seconds"])
+                          cap=row["max_output_tokens"], timeout=row["timeout_seconds"], profile=args.profile)
+            if args.output_cap:
+                result["priorSignal"] = args.rerun_reason
             if blocked:
                 status = blocked
             elif not args.live:
@@ -296,6 +337,8 @@ def run(args, rows, env, session):
                 if row["id"] == ROUTER and remaining is not None and "seconds" in result:
                     remaining -= 1
             result["status"] = status
+            if signal := cap_signal(result):
+                result["capSignal"] = signal
             results.append(result)
     return results
 
@@ -303,9 +346,10 @@ def run(args, rows, env, session):
 def summary(rows, profile):
     lines = [f"### Public controls · {profile}",
              "Requested ≠ verified. No reported effort/token count = unknown. Checks are mechanical, not human review.",
+             "A case passes only with both validated and control-pass. Discovery alone cannot validate the other three cases.",
              "Free quota consumed by probes is not persisted; reserve separate headroom before another run.",
-             "| Route | Case | Requested / reported | Cap / timeout s | Status | Finish | Seconds | Reasoning / visible tokens | Check |",
-             "|---|---|---|---|---|---|---|---|---|"]
+             "| Route | Case | Requested / reported | Cap / timeout s | Status | Finish | Seconds | Reasoning / visible tokens | Check | Cap signal |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     for row in rows:
         if row["case"] == "auth":
             lines.insert(1, f'OpenRouter auth: {row["status"]}; free tier: {row["freeTier"]}; reported free requests left: {row["freeRemaining"] if row["freeRemaining"] is not None else "unknown"}.')
@@ -314,7 +358,7 @@ def summary(rows, profile):
             return "—" if item.get(field) is None else item[field]
         lines.append(f'| {value("provider")} | {value("case")} | {value("requested")} / {value("reportedEffort")} '
                      f'| {value("cap")} / {value("timeout")} | {value("status")} | {value("finish")} | {value("seconds")} '
-                     f'| {value("reasoningTokens")} / {value("visibleTokens")} | {value("quality")} |')
+                     f'| {value("reasoningTokens")} / {value("visibleTokens")} | {value("quality")} | {value("capSignal")} |')
     return "\n".join(lines)
 
 
@@ -327,12 +371,16 @@ def main(argv=None):
     parser.add_argument("--case-start", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--cases", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--max-calls", type=int, choices=range(1, 25), default=24)
+    parser.add_argument("--output-cap", type=int, default=0, help="Matched one-case rerun only; 0 keeps profile defaults.")
+    parser.add_argument("--rerun-reason", choices=("none", "length", "MAX_TOKENS", "near-zero-visible"),
+                        default="none", help="Attest the cap signal of the same route, effort, case and profile.")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--auth-only", action="store_true")
     args = parser.parse_args(argv)
     if args.case_start + args.cases > 5 or args.auth_only and not (args.live and args.provider == ROUTER):
         parser.error("Select cases 1–4. Auth check requires --live --provider openrouter-free.")
     selected = [r for r in rows if args.provider in ("all", r["id"])]
+    prepare_caps(parser, args, selected)
     try:
         with requests.Session() if args.live else contextlib.nullcontext() as session:
             results = run(args, selected, os.environ, session)

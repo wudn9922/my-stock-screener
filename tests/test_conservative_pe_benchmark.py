@@ -189,6 +189,55 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(self.http.post.call_count, 1)
         self.assertNotIn("seconds", result[-1])
 
+    def test_matched_rerun_changes_only_cap(self):
+        args = ("--live", "--provider", bench.ROUTER, "--effort", "high", "--profile", "common")
+        self.http.post.return_value = reply("length")
+        previous = self.run_cli(*args)[-1]
+        self.assertEqual((previous["capSignal"], previous["cap"], self.http.post.call_count), ("length", 4000, 1))
+        self.http.get.side_effect = [auth(), catalog("high")]
+        self.http.post.return_value = reply()
+        rerun = self.run_cli(*args, "--output-cap", "8192", "--rerun-reason", previous["capSignal"])[-1]
+        self.assertEqual((rerun["cap"], rerun["priorSignal"], rerun["timeout"]), (8192, "length", 60))
+        before, after = (call.kwargs["json"].copy() for call in self.http.post.call_args_list)
+        self.assertEqual((before.pop("max_tokens"), after.pop("max_tokens")), (4000, 8192))
+        self.assertEqual(before, after)
+        self.assertEqual(after["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
+
+    def test_override_rejects_unmatched_or_unsafe_cases_before_network(self):
+        args = ("--live", "--provider", "groq-qwen", "--effort", "low", "--rerun-reason", "length")
+        with contextlib.redirect_stderr(io.StringIO()):
+            for change in (("--cases", "2"), ("--provider", "all"), ("--effort", "supported"),
+                           ("--rerun-reason", "none"), ("--rerun-reason", "http-429"),
+                           ("--output-cap", "4000"), ("--output-cap", "3999"), ("--output-cap", "7000"),
+                           ("--provider", "cloudflare-qwen", "--output-cap", "4021"),
+                           ("--provider", "gemini-hydrogen", "--output-cap", "16385")):
+                with self.subTest(change=change), self.assertRaises(SystemExit):
+                    self.run_cli(*args, "--output-cap", "5000", *change)
+        self.session.assert_not_called()
+
+    def test_targeted_rerun_preserves_configured_timeout_and_free_counter(self):
+        args = ("--live", "--effort", "high", "--profile", "configured", "--output-cap", "12000")
+        self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
+        row = self.run_cli(*args, "--provider", "gemini-hydrogen", "--rerun-reason", "MAX_TOKENS")[0]
+        self.assertEqual((row["cap"], row["timeout"], row["capSignal"]), (12000, 60, "MAX_TOKENS"))
+        self.assertEqual(self.http.post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 12000)
+        self.http.get.side_effect = [auth(0), catalog("high")]
+        row = self.run_cli(*args, "--provider", bench.ROUTER, "--rerun-reason", "length")[-1]
+        self.assertEqual(row["status"], "free-budget")
+        self.assertEqual(self.http.post.call_count, 1)
+
+    def test_near_zero_requires_actual_usage_not_just_empty_text(self):
+        args = ("--live", "--provider", "groq-qwen", "--effort", "high")
+        unknown = reply(raw="")
+        del unknown.json.return_value["usage"]["completion_tokens_details"]
+        self.http.post.side_effect = [reply(raw=""), unknown, response(429), requests.Timeout()]
+        self.assertEqual(self.run_cli(*args)[0]["capSignal"], "near-zero-visible")
+        for status in ("invalid-json", "http-429", "timeout"):
+            row = self.run_cli(*args)[0]
+            self.assertEqual(row["status"], status)
+            self.assertNotIn("capSignal", row)
+        self.assertEqual(self.http.post.call_count, 4)
+
     def test_manual_only_workflow(self):
         workflow = Path(".github/workflows/conservative-pe-benchmark.yml").read_text()
         self.assertIn("workflow_dispatch:", workflow)

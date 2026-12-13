@@ -33,6 +33,15 @@ on:
         description: 'Cases per level, starting at selected case (stop at or before case 4)'
         options: ['1', '2', '3', '4']
         default: '1'
+      output_cap:
+        type: number
+        description: '0 keeps profile cap; increase only for one matched case, route and effort'
+        default: 0
+      rerun_reason:
+        type: choice
+        description: 'Confirm prior Cap signal for same profile/route/effort/case. Never use for 429 or timeout.'
+        options: [none, length, MAX_TOKENS, near-zero-visible]
+        default: none
       max_calls:
         type: number
         description: 'Maximum inference requests across all routes (1–24)'
@@ -70,6 +79,8 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           CASE_START: ${{ inputs.case_start }}
           CASES: ${{ inputs.cases }}
+          OUTPUT_CAP: ${{ inputs.output_cap }}
+          RERUN_REASON: ${{ inputs.rerun_reason }}
           MAX_CALLS: ${{ inputs.max_calls }}
           LIVE: ${{ inputs.live }}
           AUTH_ONLY: ${{ inputs.auth_only }}
@@ -85,4 +96,5 @@ jobs:
           if [ "$LIVE" = true ]; then flags+=(--live); fi
           if [ "$AUTH_ONLY" = true ]; then flags+=(--auth-only); fi
           python -m scripts.benchmark_conservative_pe --provider "$PROVIDER" --effort "$EFFORT" \
+            --output-cap "$OUTPUT_CAP" --rerun-reason "$RERUN_REASON" \
             --profile "$PROFILE" --case-start "$CASE_START" --cases "$CASES" --max-calls "$MAX_CALLS" "${flags[@]}"
