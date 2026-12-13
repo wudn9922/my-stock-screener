@@ -12,6 +12,20 @@ TODAY = date(2026, 12, 1)
 
 
 class Form4Test(unittest.TestCase):
+    def test_wrapped_form_index_before_company_cutover(self):
+        # SEC daily-index/2026/QTR4/form.20261204.idx, trailing spaces removed.
+        index = (
+            b"Form Type   Company Name                                                  CIK\n"
+            b"      Date Filed  File Name\n"
+            + b"-" * 141 + b"\n"
+            b"4                AFLAC INC                                                     4977        20261204    "
+            b"edgar/data/4977/0001104659-26-134601.txt\n"
+        )
+        day = date(2026, 12, 4)
+        self.assertEqual(list(parse_form_index(index, day)), ["0001104659-26-134601"])
+        with self.assertRaises(FormError):
+            parse_form_index(index.replace(b"CIK\n", b"\n"), day)
+
     def test_daily_form_index_is_structural_and_deduplicates_joint_filers(self):
         raw = b"""Description: Daily Form Index of EDGAR Dissemination Feed
 Form Type   Company Name                               CIK       Date Filed  Filename

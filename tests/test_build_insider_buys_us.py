@@ -75,6 +75,32 @@ class ProducerTest(unittest.TestCase):
         self.assertEqual(previous_edgar_date(datetime(2026, 7, 8, 6, 59, tzinfo=timezone.utc)), date(2026, 7, 6))
         self.assertEqual(previous_edgar_date(datetime(2026, 7, 8, 7, 0, tzinfo=timezone.utc)), date(2026, 7, 7))
 
+    def test_real_sec_company_index_wrapped_heading_for_insiders_and_radar(self):
+        from build_insider_buys_us import _parse_company
+        from build_sec_radar import parse_index
+        from insider_form4 import FormError
+
+        # SEC daily-index/2026/QTR4/company.20261211.idx, two public issuer rows.
+        index = (
+            b"Company Name                                                  Form Type   CIK\n"
+            b"      Date Filed  File Name\n"
+            + b"-" * 145 + b"\n"
+            b"ACADIA PHARMACEUTICALS INC                                    4                1070494     20261211    "
+            b"edgar/data/1070494/0001996325-26-000003.txt\n"
+            b"AGCO CORP /DE                                                 8-K              880266      20261211    "
+            b"edgar/data/880266/0000880266-26-000083.txt\n"
+        )
+        day = date(2026, 12, 11)
+        self.assertEqual(list(_parse_company(index, day)), ["0001996325-26-000003"])
+        events = parse_index(index, {"0000880266": ["AGCO"]}, day=day)
+        self.assertEqual([(e["symbol"], e["date"]) for e in events], [("AGCO", "2026-12-11")])
+        for bad in (index.replace(b"Date Filed", b"Other Date"), index.replace(b"CIK\n", b"CIK\nerror\n"),
+                    index.replace(b"1070494/", b"1070495/"), index.replace(b"-" * 145, b"")):
+            with self.assertRaises(FormError):
+                _parse_company(bad, day)
+            with self.assertRaises(ValueError):
+                parse_index(bad, {}, day=day)
+
     def test_december_changeover_and_latest_published_date(self):
         # Dec 13 SEC QTR4 directory excerpt: company continued, form did not.
         class Inventory(FakeSec):

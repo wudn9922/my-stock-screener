@@ -11,6 +11,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import re
 from xml.etree import ElementTree as ET
 
+from sec_daily_index import index_lines
+
 
 class FormError(ValueError):
     """Malformed, incomplete or mismatched upstream filing."""
@@ -36,15 +38,11 @@ def parse_date(text: str) -> date:
 
 def parse_form_index(raw: bytes, index_day: date) -> dict[str, dict]:
     """Parse the SEC form-sorted index (fixed-width company name, not CSV)."""
-    lines = raw.decode("latin-1").splitlines()
-    separator = next(
-        (i for i, line in enumerate(lines) if re.fullmatch(r"-{5,}\s*", line)),
-        -1,
-    )
-    if separator < 1 or not re.search(r"Form Type\s+Company Name\s+CIK\s+Date Filed\s+File\s*Name", lines[separator - 1], re.I):
+    heading, rows = index_lines(raw)
+    if not re.fullmatch(r"Form Type\s+Company Name\s+CIK\s+Date Filed\s+File\s*Name", heading.strip(), re.I):
         raise FormError("invalid EDGAR form index header")
     activity = {}
-    for line in lines[separator + 1:]:
+    for line in rows:
         match = _FORM.match(line)
         if not match:
             continue

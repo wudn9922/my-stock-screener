@@ -9,15 +9,29 @@ _SUFFIX = re.compile(
 )
 
 
+def index_lines(body):
+    """Return the heading and rows, preserving the fixed-width form offset."""
+    lines = body.decode("latin-1").splitlines()
+    for i, line in enumerate(lines):
+        if i and re.fullmatch(r"-{5,}\s*", line):
+            heading = lines[i - 1]
+            # SEC's form.20261204.idx and company.20261211.idx wrap after CIK.
+            # Fold only this boundary, never a filing row or arbitrary preamble.
+            if i >= 2 and re.fullmatch(r"\s*Date Filed\s+File\s*Name\s*", heading, re.I):
+                if re.search(r"\bCIK\s*$", lines[i - 2], re.I):
+                    heading = lines[i - 2] + " " + heading
+            return heading, lines[i + 1:]
+    return "", []
+
+
 def company_rows(body, day):
     """Yield the same fields as master.idx. Never turn bad input into a zero day."""
-    lines = body.decode("latin-1").splitlines()
-    header = next((i for i, line in enumerate(lines) if _HEADER.fullmatch(line.strip())), None)
-    if header is None or header + 1 >= len(lines) or not re.fullmatch(r"-{5,}\s*", lines[header + 1]):
+    heading, rows = index_lines(body)
+    if not _HEADER.fullmatch(heading.strip()):
         raise ValueError("invalid SEC company index header")
-    split = lines[header].lower().index("form type")
+    split = heading.lower().index("form type")
     found = False
-    for line in lines[header + 2:]:
+    for line in rows:
         if not line.strip():
             continue
         match = _SUFFIX.search(line)
