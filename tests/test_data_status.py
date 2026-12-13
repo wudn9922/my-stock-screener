@@ -295,7 +295,14 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual(rows["world-btcusdt"]["status"], "late")
         self.assertEqual(rows["world-eurusd"]["status"], "missing")
         radar = next(s for s in SOURCES if s.id == "sec-radar")
-        self.assertEqual(evaluate(radar, {"asOf": "2026-12-11", "status": "stale"}, observed)["status"], "stale")
+        history = []
+        retained = evaluate(radar, {"asOf": "2026-12-11", "status": "stale"}, observed, history=history)
+        self.assertEqual((retained["status"], retained["lagTradingDays"]), ("retained", 0))
+        self.assertEqual((history[0]["status"], history[0]["reasonCode"]), ("retained", "upstream-retained"))
+        self.assertIn("沿用有效資料", retained["reason"])
+        self.assertNotIn("已達正常更新範圍", retained["reason"])
+        self.assertEqual(evaluate(radar, {"asOf": "2026-12-04", "status": "stale"}, observed)["status"], "stale")
+        self.assertEqual(evaluate(radar, {"asOf": "2026-12-11", "status": "ok"}, observed)["status"], "ok")
         band = next(s for s in SOURCES if s.id == "jp-band")
         row = evaluate(band, {"generatedAt": observed.isoformat(), "monthlyFit": {
             "asOf": "2026-11-17", "status": "stale", "reason": "waiting"}}, observed)

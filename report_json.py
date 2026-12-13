@@ -1215,6 +1215,35 @@ def validate_report(payload, previous):
         retain_count(world, prior_world, label + " worldIndices", min_share=.85)
 
 
+def _session_lists(payload, previous):
+    """A rerun may advance just one market. Keep the first accepted list for the other."""
+    def members(groups):
+        return {(group["key"], row.get("symbol")) for group in groups for row in group["items"]}
+
+    coverage = dict(payload["scanCoverage"])
+    lists = payload["groups"]
+    for market in ("TW", "US"):
+        day = coverage[market]["asOf"]
+        prior = (previous or {}).get("scanCoverage", {}).get(market)
+        if not prior or day != prior["asOf"]:
+            continue
+        saved = [group for group in previous["groups"] if group.get("market") == market]
+        incoming = [group for group in lists if group.get("market") == market]
+        # Keep coverage paired with the list it describes. No change to actual
+        # LINE messages, other markets, sectors or the generation timestamp.
+        coverage[market] = prior
+        if saved == incoming:
+            continue
+        before, after = members(saved), members(incoming)
+        print(f"{market} {day}: retaining first report lists; rerun changed "
+              f"{len(after - before)} added / {len(before - after)} removed memberships")
+        first = next((i for i, group in enumerate(lists) if group.get("market") == market), len(lists))
+        lists = [group for group in lists if group.get("market") != market]
+        lists[first:first] = saved
+    return {**payload, "reportDate": max(coverage[m]["asOf"] for m in ("TW", "US")),
+            "groups": lists, "scanCoverage": coverage}
+
+
 def write_report_json(
     payload,
     report_dir=REPORT_DIR,
@@ -1231,7 +1260,14 @@ def write_report_json(
     previous = None
     if os.path.exists(path):
         previous = jsonio.read_json(path)
+    # Validate the actual run *before* retaining any prior lists: weak
+    # coverage or a regressed market must still stop publication.
     validate_report(payload, previous)
+    if "scanCoverage" in payload:
+        payload = _session_lists(payload, previous)
+        # The old reportDate could be a non-session generation date. The
+        # per-market monotonicity and all retention gates ran above.
+        validate_report(payload, None)
     write_json_atomic(path, payload)
 
     print(

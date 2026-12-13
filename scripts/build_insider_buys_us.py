@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 from insider_form4 import FormError, aggregate, parse_filing, parse_form_index
 from research_io import ROOT, read, stamp, write
+from sec_daily_index import company_rows
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
 from sec_client import MIN_INTERVAL, UserAgentError, resolve_user_agent, sec_request
@@ -47,7 +48,8 @@ RETRY_WAIT_SECONDS = 1.0
 MAX_RETRY_WAIT_SECONDS = 10.0
 RETRYABLE_HTTP = {408, 500, 502, 503, 504}
 NEW_YORK = ZoneInfo("America/New_York")
-_INDEX_NAME = re.compile(r"form\.(\d{8})\.idx$")
+_INDEX_NAME = re.compile(r"(form|company)\.(\d{8})\.idx$")
+EMPTY_INVENTORY_LIMIT = 3
 
 
 class SourceError(RuntimeError):
@@ -77,7 +79,9 @@ class RequestFault(Exception):
 
 def endpoint_category(url):
     if url.startswith(DAILY_INDEX):
-        return "quarter-index" if url.endswith("/index.json") else "daily-form-index"
+        if url.endswith("/index.json"):
+            return "quarter-index"
+        return "daily-company-index" if "/company." in url else "daily-form-index"
     return "filing" if url.startswith(ARCHIVES + "edgar/data/") else "archive"
 
 
@@ -227,9 +231,10 @@ def quarter_path(day):
     return f"{day.year}/QTR{((day.month - 1) // 3) + 1}/"
 
 
-def published_index_days(client, start, end):
+def published_index_days(client, start, end, *, formats=None):
     quarter_names = {quarter_path(start + timedelta(days=i)) for i in range((end - start).days + 1)}
-    dates = set()
+    dates = {} if formats is None else formats
+    empty = set()
     for quarter in sorted(quarter_names):
         try:
             raw = client.get(DAILY_INDEX + quarter + "index.json")
@@ -239,16 +244,18 @@ def published_index_days(client, start, end):
             directory = json.loads(raw)["directory"]["item"]
             if not isinstance(directory, list):
                 raise TypeError
-            count_before = len(dates)
+            listed = {}
             for item in directory:
                 match = _INDEX_NAME.fullmatch(item["name"])
                 if match:
-                    d = date.fromisoformat(match[1])
+                    d = date.fromisoformat(match[2])
                     if quarter_path(d) != quarter:
                         raise ValueError
-                    dates.add(d)
-            if len(dates) == count_before:
-                raise ValueError("unexpected empty EDGAR quarter")
+                    if d not in listed or match[1] == "form":
+                        listed[d] = match[1]
+            if not listed:
+                empty.add(quarter)
+            dates.update(listed)
         except (InventoryUnavailable, ValueError, KeyError, TypeError):
             from pandas.tseries.holiday import USFederalHolidayCalendar
 
@@ -256,15 +263,59 @@ def published_index_days(client, start, end):
             # to *require*, never evidence of publication or an empty day.
             holidays = set(USFederalHolidayCalendar().holidays(start=start, end=end).date)
             days = (start + timedelta(days=i) for i in range((end - start).days + 1))
-            dates.update(d for d in days if quarter_path(d) == quarter and d.weekday() < 5 and d not in holidays)
+            dates.update((d, "form") for d in days if quarter_path(d) == quarter and d.weekday() < 5 and d not in holidays)
             print(f"::warning::EDGAR {quarter} inventory unavailable; requiring daily form indexes")
-    if end not in dates:
-        raise SourceError("expected EDGAR business-day index not yet in the official inventory")
+    # An absent completed quarter inside a non-empty window is not evidence
+    # that there were no filings. Never silently publish that partial window.
+    if any(q < quarter_path(d) for q in empty for d in dates if start <= d <= end):
+        raise SourceError("missing preceding quarter of EDGAR indexes")
     return sorted(d for d in dates if start <= d <= end)
+
+
+def _collection_window(client, db, expected, previous):
+    formats = {}
+    start = expected - timedelta(days=93)
+    days = published_index_days(client, start, expected, formats=formats)
+    # Count only valid inventory observations; transport and filing failures
+    # keep their own fail-closed semantics. The existing Actions cache is local.
+    with db:
+        if days:
+            db.execute("DELETE FROM empty_inventory")
+        else:
+            db.execute("INSERT INTO empty_inventory VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET count=count+1")
+            count, = db.execute("SELECT count FROM empty_inventory").fetchone()
+    if not days:
+        error = SourceError if count >= EMPTY_INVENTORY_LIMIT else CollectionPending
+        raise error(f"EDGAR no index dates in inventory ({count}/{EMPTY_INVENTORY_LIMIT})")
+    actual = days[-1]
+    if actual < expected:
+        print(f"::warning::EDGAR expected {expected}; latest listed index {actual}")
+        if previous and previous.get("asOf", "") >= actual.isoformat():
+            raise CollectionPending("no newer published EDGAR index")
+        # Preserve the full window even if the fallback crosses a quarter.
+        first = actual - timedelta(days=93)
+        if quarter_path(first) != quarter_path(start):
+            if not published_index_days(client, first, start - timedelta(days=1), formats=formats):
+                raise SourceError("cannot establish complete EDGAR lookback")
+        start = first
+    return start, actual, [(d, formats[d]) for d in sorted(formats) if start <= d <= actual]
+
+
+def _parse_company(raw, day):
+    try:
+        # Reuse all accession, amendment and issuer checks of the existing parser.
+        rows = ["Form Type  Company Name  CIK  Date Filed  File Name", "-----"]
+        for cik, name, form, filed, path in company_rows(raw, day):
+            if form in {"4", "4/A"}:
+                rows.append(f"{form}  {name}  {cik}  {filed}  {path}")
+    except ValueError as exc:
+        raise FormError(str(exc)) from exc
+    return parse_form_index("\n".join(rows).encode("latin-1"), day)
 
 
 def _store(db):
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS empty_inventory (id INTEGER PRIMARY KEY, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS day_index (day TEXT PRIMARY KEY, records TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS filing (accession TEXT PRIMARY KEY, indexed_day TEXT NOT NULL, payload TEXT);
     """)
@@ -290,19 +341,20 @@ def build(*, client, cache, universe, report, as_of):
     if previous and previous.get("asOf", "") > as_of.isoformat():
         raise SourceError("EDGAR report cannot move backwards")
     # Retain enough index dates to match an eligible original to a late amendment.
-    start = as_of - timedelta(days=93)
     cache.parent.mkdir(parents=True, exist_ok=True)
     filings = {}
     with closing(sqlite3.connect(cache)) as db:
         _store(db)
-        for day in published_index_days(client, start, as_of):
+        start, as_of, indices = _collection_window(client, db, as_of, previous)
+        for day, kind in indices:
             day_text = day.isoformat()
             cached = db.execute("SELECT records FROM day_index WHERE day = ?", (day_text,)).fetchone()
             if cached:
                 index = json.loads(cached[0])
             else:
-                url = DAILY_INDEX + quarter_path(day) + f"form.{day:%Y%m%d}.idx"
-                index = parse_form_index(client.get(url), day)
+                url = DAILY_INDEX + quarter_path(day) + f"{kind}.{day:%Y%m%d}.idx"
+                parser = _parse_company if kind == "company" else parse_form_index
+                index = parser(client.get(url), day)
                 with db:
                     db.execute("INSERT INTO day_index VALUES (?, ?)", (day_text, json.dumps(index)))
             for accession, record in index.items():

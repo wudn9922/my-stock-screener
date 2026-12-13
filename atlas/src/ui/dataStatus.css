@@ -81,6 +81,7 @@
 .data-status-badge.is-ok {
   color: var(--positive);
 }
+.data-status-badge.is-retained,
 .data-status-badge.is-late {
   color: var(--warn);
 }

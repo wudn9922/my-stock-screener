@@ -52,11 +52,76 @@ class WorkflowGuardTests(unittest.TestCase):
                 self.assertRegex(query["created"][0], r"^>=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
                 if created_since is not None:
                     self.assertEqual(query["created"], [f">={created_since}"])
-                return {"workflow_runs": runs}
-            return {"jobs": jobs[raw.path]}
+                return {"workflow_runs": runs, "total_count": len(runs)}
+            return {"jobs": jobs[raw.path], "total_count": len(jobs[raw.path])}
 
         return guard.published_run(rest, workflow, clock, publication, 10, attempt, event_schedule,
                                    opted_in_dispatch=opted_in_dispatch)
+
+    def test_saturday_backup_and_delayed_cron_serialize_and_use_one_receipt(self):
+        file = "schedule-us-saturday.yml"
+        directory = Path(__file__).resolve().parents[1] / ".github/workflows"
+        config = yaml.safe_load((directory / file).read_text())
+        self.assertEqual(config["concurrency"], {"group": "daily-stock-screener", "cancel-in-progress": False})
+        publish = next(s for s in config["jobs"]["build"]["steps"] if s.get("id") == "publish")
+        self.assertEqual(publish["name"], guard.SATURDAY_PUSH)
+        slot, backup = "2026-12-19T08:47:00Z", "2026-12-19T09:00:00Z"
+        finished = "2026-12-19T09:13:00Z"
+        cron = run(9, slot)
+        manual = run(9, backup, event="workflow_dispatch")
+        marker = external_marker(completed_at=backup)
+        final = receipt(slot, completed_at=finished)
+        push = publication_step(guard.SATURDAY_PUSH, completed_at=finished)
+        final["steps"].insert(0, push)
+
+        def check(when, prior=None, jobs=(), expected=None):
+            result = self.decide(when, [prior] if prior else [], {"actions/runs/9/attempts/1/jobs": jobs},
+                                 workflow=file, clock=guard.clock_for(file), publication=guard.POLICIES[file],
+                                 opted_in_dispatch=when == backup)
+            self.assertEqual(result, (stamp(slot), expected))
+
+        check(backup)  # Native cron never arrived.
+        check(backup, cron, [final], 9)  # Created before the first build finished, checked after the lock.
+        check(slot, manual, [marker, final], 9)  # Later contender acquired the lock first.
+        check("2026-12-20T01:54:00Z", manual, [marker, final], 9)
+        check(backup, dict(cron, status="in_progress"), [final], 9)
+        check(slot, dict(manual, display_title="Saturday US preview"), [job(dict(push, conclusion="skipped"))])
+        check(backup, cron, [job(dict(push, conclusion="skipped"), conclusion="failure")])
+        check(backup, cron, [{"name": "build", "steps": [], "status": "completed", "conclusion": "skipped"}])
+        for state in ("success", "failure", "cancelled", None):
+            with self.subTest(state=state), self.assertRaisesRegex(guard.SaturdayUnverified, "run 9 attempt 1"):
+                step = dict(push, status="completed" if state else "in_progress", conclusion=state)
+                check(backup, cron, [job(step, conclusion=state)])
+        with self.assertRaisesRegex(guard.SaturdayUnverified, "republish blocked"):
+            check(slot, manual, [marker, job(push)])
+        with self.assertRaisesRegex(guard.SaturdayUnverified, "republish blocked"):
+            check(backup, cron, [dict(final, conclusion="failure")])
+        with self.assertRaisesRegex(guard.SaturdayUnverified, "republish blocked"):
+            check(backup, cron, [])
+        with self.assertRaisesRegex(guard.SaturdayUnverified, "republish blocked"):
+            check(slot, dict(manual, display_title="Saturday US publication"), [marker])
+
+    def test_saturday_incomplete_actions_page_cannot_authorize_writes(self):
+        for kind in ("workflow_runs", "jobs"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(guard.SaturdayUnverified, "Incomplete"):
+                list(guard.paginate(lambda _, key=kind: {key: [], "total_count": 1}, "path", kind, verify_count=True))
+
+    def test_saturday_unverified_fails_without_authorizing_build(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "out"
+            environment = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+                           "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "example/repo",
+                           "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1"}
+            for fault, expected in ((OSError("sensitive payload"), "OSError"),
+                                    (guard.SaturdayUnverified("Incomplete Saturday Actions listing"), "Incomplete")):
+                with self.subTest(reason=expected), patch("sys.argv", ["guard", guard.SATURDAY, "--delivery"]), \
+                        patch.dict("os.environ", environment, clear=True), \
+                        patch.object(guard, "github_request", side_effect=fault):
+                    with self.assertRaisesRegex(SystemExit, expected) as failure:
+                        guard.main()
+                    self.assertNotIn("sensitive payload", str(failure.exception))
+                    self.assertFalse(output.exists())
 
     def test_external_and_a_delayed_cron_share_slot_across_midnight(self):
         expected = stamp("2026-12-04T08:47:00Z")

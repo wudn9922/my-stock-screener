@@ -7,7 +7,7 @@ SAMPLE_LIMIT = 5
 SYMBOL = re.compile(r"(?:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,6})?|[0-9]{4,6}[A-Z]?\.(?:TW|TWO))")
 ARCHIVE_REASONS = frozenset({
     "verification-required", "archive-unusable", "insufficient-budget", "history-unavailable",
-    "incomplete-history", "inconsistent-history",
+    "incomplete-history", "inconsistent-history", "us-source-revision",
 })
 CURRENCY_REASONS = {
     "awaiting a second qualifying observation at least 24h apart": "awaiting-confirmation",

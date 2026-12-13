@@ -6,6 +6,7 @@ export const DATA_STATUS_LABELS = {
   ok: "正常",
   late: "延遲",
   stale: "過期",
+  retained: "更新失敗、資料仍有效",
   missing: "缺少",
 } as const;
 export const STATUS_MARKETS = ["TW", "US", "全球", "無"] as const;
@@ -32,6 +33,7 @@ const timestamp = z
       /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value)),
   );
 export const HOLD_REASON_LABELS = {
+  "us-source-revision": "美股來源修正比對未通過",
   "verification-required": "需要進一步驗證",
   "archive-unusable": "封存交易日不可用",
   "insufficient-budget": "本輪時間不足",
@@ -140,7 +142,7 @@ const schema = z.object({
         lagTradingDays: z.number().int().nonnegative().nullable(),
         // TDCC weekly data uses calendar age, never a trading-day lag.
         ageCalendarDays: z.number().int().nonnegative().nullable().optional(),
-        status: z.enum(["ok", "late", "stale", "missing"]),
+        status: z.enum(["ok", "late", "stale", "missing", "retained"]),
         reason: z.string(),
         counts: z
           .object({
@@ -199,7 +201,7 @@ export function parseDataStatus(value: unknown): DataStatusResult {
   return { status: "ok", data: parsed.data };
 }
 export function statusSummary(sources: readonly DataSourceStatus[], workflows: DataStatus["workflows"] = []) {
-  const counts = { ok: 0, late: 0, stale: 0, missing: 0 };
+  const counts = { ok: 0, late: 0, stale: 0, missing: 0, retained: 0 };
   sources.forEach((source) => counts[source.status]++);
   counts.late += workflows.filter(run => run.status === "late").length;
   return counts;

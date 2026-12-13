@@ -25,3 +25,18 @@ test('news digest renders text, expands screenshot and switches history', async 
   await card.getByLabel('歷史新聞').selectOption('2026-11-28T00:00:00Z');
   if (page.viewportSize()?.width === 390 && info.project.name.includes('webkit')) await card.screenshot({path:info.outputPath('news-digest-390.png')});
 });
+
+test('stale news separates the Wayback capture from the last successful publication', async ({ page }) => {
+  await mockSite(page);
+  await page.clock.setFixedTime(new Date('2026-12-13T15:00:00Z'));
+  await page.route('**/report/news-digest.json', route => route.fulfill({ status: 404 }));
+  await page.route('**/news/state.json', route => route.fulfill({ json: { version: 1, sources: {
+    "Barron's": { file: 'docs/news/barrons-20261208-1b954817c785.jpg',
+      snapshot: '2026-12-07T04:58:12Z', sentAt: '2026-12-08T09:30:54Z' },
+  } } }));
+  await page.route('**/news/*.jpg', route => route.fulfill({contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200"/>'}));
+  await page.goto('./?page=markets&market=us');
+  const caption = page.getByRole('region', { name: '華爾街新聞' }).locator('figcaption');
+  await expect(caption).toContainText(/快照 2026\/12\/7.*截圖已過期.*上次成功發布 2026\/12\/8/);
+});

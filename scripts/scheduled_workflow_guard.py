@@ -20,6 +20,12 @@ UTC = timezone.utc
 EARLY_DISPATCH = timedelta(minutes=3)
 RECEIPT = "Scheduled delivery receipt"
 EXTERNAL_OPT_IN = "External scheduled delivery opt-in"
+SATURDAY = "schedule-us-saturday.yml"
+SATURDAY_PUSH = "Publish Saturday US report and theme rotation"
+
+
+class SaturdayUnverified(RuntimeError):
+    """Do not retry writes until an operator has reconciled both branches."""
 
 
 def parse_timestamp(value: str) -> datetime:
@@ -155,7 +161,7 @@ POLICIES = {
         (("publish-recollection", RECEIPT),),
     ), healthy_jobs=True),
     "schedule.yml": DAILY_PUBLICATION,
-    "schedule-us-saturday.yml": proof("build", RECEIPT),
+    SATURDAY: proof("build", RECEIPT),
     # Its legacy publisher can succeed after a failed/empty chips build.
     "tw-chips.yml": proof("build", RECEIPT),
     "universe-full.yml": Publication((
@@ -215,12 +221,20 @@ def github_request(repository, token):
     return fetch
 
 
-def paginate(fetch, path, kind, **query):
+def paginate(fetch, path, kind, *, verify_count=False, **query):
+    expected = None
     for page in range(1, 11):
         params = urlencode(query | {"page": page, "per_page": 100})
-        rows = fetch(f"{path}?{params}")[kind]
+        response = fetch(f"{path}?{params}")
+        rows = response[kind]
         if not isinstance(rows, list):
             raise ValueError("Invalid Actions listing")
+        if verify_count:
+            if page == 1:
+                expected = response.get("total_count")
+            if (not isinstance(expected, int) or response.get("total_count") != expected
+                    or len(rows) != min(100, max(0, expected - 100 * (page - 1)))):
+                raise SaturdayUnverified("Incomplete Saturday Actions listing; check prior deliveries before retry.")
         yield from rows
         if len(rows) < 100:
             return
@@ -251,20 +265,40 @@ def allowed_receipt_slots(workflow, slot, event_schedule, prior_event):
     return {slot}
 
 
+def saturday_uncertain(run, jobs):
+    # publish daily writes main and generated separately. Even failure or
+    # cancellation can follow a push. A manual preview never runs this step.
+    for job in jobs:
+        if job.get("name") != "build":
+            continue
+        if job.get("conclusion") == "skipped":
+            return False
+        for step in job.get("steps", ()):
+            if step.get("name") == SATURDAY_PUSH:
+                return step.get("conclusion") != "skipped"
+    # No step evidence: fail closed on production runs, but don't let a
+    # preview or a legacy maintenance run suppress a scheduled delivery.
+    return run["event"] == "schedule" or run.get("display_title") == "Saturday US publication"
+
+
 def published_run(fetch, workflow, clock, publication, run_id, run_attempt, event_schedule=None,
                   *, opted_in_dispatch=False):
     slot = delivery_slot(fetch, clock, run_id, event_schedule, opted_in_dispatch=opted_in_dispatch)
+    saturday = workflow == SATURDAY
+    uncertain = None
     events = {"schedule", "workflow_dispatch"}
     created_since = (slot - EARLY_DISPATCH).strftime("%Y-%m-%dT%H:%M:%SZ")
     # A later contender may have acquired the workflow lock first.
     for run in paginate(fetch, f"actions/workflows/{workflow}/runs", "workflow_runs",
-                        branch="main", created=f">={created_since}"):
+                        verify_count=saturday, branch="main", created=f">={created_since}"):
         if (run.get("head_branch") != "main" or run.get("event") not in events
                 or run.get("status") not in {"completed", "in_progress"}):
             continue
         external = run["event"] == "workflow_dispatch"
         lead = EARLY_DISPATCH if external else timedelta(0)
         if parse_timestamp(run["created_at"]) < slot - lead:
+            continue
+        if saturday and clock.containing_slot(parse_timestamp(run["created_at"]) + lead) != slot:
             continue
         receipt_slots = allowed_receipt_slots(workflow, slot, event_schedule, run["event"])
         other_id = int(run["id"])
@@ -276,12 +310,19 @@ def published_run(fetch, workflow, clock, publication, run_id, run_attempt, even
         # Never combine successful steps from different attempts.
         for attempt in range(attempts, 0, -1):
             path = f"actions/runs/{other_id}/attempts/{attempt}/jobs"
-            if publication.present(
-                paginate(fetch, path, "jobs"), slot,
-                receipt_slots=receipt_slots,
-                external=external,
-            ):
+            jobs = paginate(fetch, path, "jobs", verify_count=saturday)
+            if saturday:
+                jobs = list(jobs)
+            if publication.present(jobs, slot, receipt_slots=receipt_slots, external=external):
                 return slot, other_id
+            if saturday and saturday_uncertain(run, jobs):
+                uncertain = other_id, attempt
+    if uncertain:
+        raise SaturdayUnverified(
+            f"Saturday slot {slot.isoformat()}: run {uncertain[0]} attempt {uncertain[1]} "
+            "has no verified receipt and a publish cannot be ruled out. "
+            "Check main and generated before retry; automatic republish blocked."
+        )
     return slot, None
 
 
@@ -315,6 +356,8 @@ def main():
             slot, result = published_run(fetch, args.workflow, clock, POLICIES[args.workflow],
                                          run_id, int(os.environ["GITHUB_RUN_ATTEMPT"]),
                                          event_schedule=event_schedule, opted_in_dispatch=args.delivery)
+        except SaturdayUnverified as error:
+            raise SystemExit(str(error)) from None
         except Exception as error:
             # This is an operational failure, not successful publication. Do
             # not risk replacing newer output when the read API is unavailable.

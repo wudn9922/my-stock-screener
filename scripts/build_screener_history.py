@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture public screener inputs by observed session, without rewriting any prior snapshot.
+"""Capture public screener inputs by observed session, preserving each first aligned observation.
 
 These are collection-time snapshots, not a reconstruction of information known at
 the historical close. No source/price/fundamental/archive files are written.
@@ -90,6 +90,80 @@ def group_dates(snapshot):
     return dates
 
 
+def market_report(report, market):
+    groups = [g.copy() for g in report.get("groups", []) if g.get("market") == market]
+    coverage = (report.get("scanCoverage") or {}).get(market) or {}
+    for group in groups:
+        if group.get("kind") == "scan" and group.get("items") == []:
+            if coverage.get("evaluable"):
+                group["asOf"] = coverage.get("asOf")
+    current = {"version": 1, "groups": groups}
+    if coverage and coverage.get("asOf") != scan_day(current, market):
+        # A stale tail in a newer scan cannot represent the older full list.
+        return {"version": 1, "groups": []}
+    return current
+
+
+def scan_day(report, market):
+    """Only the full-market list dates the report; a stale custom quote cannot."""
+    dates = group_dates({"report": report})
+    day = dates.get(market.lower() + "_all")
+    if not isinstance(day, str) or any(date and (not isinstance(date, str) or date > day) for date in dates.values()):
+        return None
+    return day
+
+
+def align_reports(folder, market, days, latest, now):
+    """Match delayed reports without re-dating universe inputs.
+
+    Old snapshots can contain yesterday's report. Gather donors first and
+    keep only the small reports in memory. Fix a mismatch once, retaining its
+    original report and capture time, never replacing a matched list.
+    """
+    dates, donors = {}, {}
+    for day in days:
+        snap = read(folder / f"{market}-{day}.json")
+        if not isinstance(snap, dict) or snap.get("market") != market or snap.get("dataDate") != day:
+            dates[day] = {}
+            continue
+        dates[day] = group_dates(snap) or snap.get("pendingGroupDates", {})
+        report = snap.get("report")
+        observed = scan_day(report, market)
+        if observed and observed < day and snap.get("capturedAt"):
+            donors.setdefault(observed, (report, snap["capturedAt"], day))
+    current = market_report(latest, market)
+    observed = scan_day(current, market)
+    if observed:
+        donors.setdefault(observed, (current, now, "latest"))
+
+    for day in days:
+        if day not in donors or dates[day].get(market.lower() + "_all") == day:
+            continue
+        path = folder / f"{market}-{day}.json"
+        snap = read(path)
+        label = f"{market} screener-history {day}"
+        require(isinstance(snap, dict) and snap.get("market") == market and snap.get("dataDate") == day
+                and snap["universe"]["markets"][market]["asOf"] == day, label, "snapshot identity mismatch")
+        report, captured, origin = donors[day]
+        # Fixed and custom groups also contain unmatched items; only a
+        # scan's count is the actual number of rows.
+        require(all(g.get("market") == market and isinstance(g.get("items"), list)
+                    and (g.get("kind") != "scan" or g.get("count", len(g["items"])) == len(g["items"]))
+                    for g in report["groups"]),
+                label, "invalid donor groups")
+        if snap.get("report", {}).get("groups"):
+            snap["unalignedReport"] = snap["report"]
+        snap.pop("pendingGroupDates", None)
+        snap["universeCapturedAt"] = snap["capturedAt"]
+        snap["reportOrigin"] = origin
+        snap["capturedAt"] = captured
+        snap["report"] = report
+        write(path, snap)
+        dates[day] = group_dates(snap)
+        print(f"{market} {day}: matched report from {origin}, captured {captured}")
+    return dates
+
+
 def capture(root=ROOT, now=None):
     root = Path(root)
     folder = root / "docs/report/screener-history"
@@ -114,7 +188,7 @@ def capture(root=ROOT, now=None):
             require(False, f"{market} screener-history {day}", "invalid observation date")
         path = folder / f"{market}-{day}.json"
         if path.exists():
-            # First observed snapshot wins. A later job cannot change the past.
+            # Never replace the first observed universe, even if waiting for the list.
             continue
         validate_snapshot(folder, market, day, source, universe.get("fields"))
         candidates.append((market, day, path, source))
@@ -126,21 +200,22 @@ def capture(root=ROOT, now=None):
             index = fields.index("symbol") if "symbol" in fields else 0
             symbols = {str(row[0]).replace(".", "-") for row in source["rows"] if isinstance(row, list) and row}
             stock_growth = {**growth, "rows": [r for r in growth["rows"] if isinstance(r, list) and len(r) > index and str(r[index]).replace(".", "-") in symbols]}
-        groups = [g for g in report.get("groups", []) if g.get("market") == market]
-        for group in groups:
-            if group.get("kind") == "scan" and group.get("items") == []:
-                coverage = (report.get("scanCoverage") or {}).get(market) or {}
-                if coverage.get("evaluable"):
-                    group["asOf"] = coverage.get("asOf")
+        # Publish the universe on time (signal capture needs it), but never
+        # freeze a stale hit list under the universe's newer date.
+        current = market_report(report, market)
+        pending = {}
+        observed = scan_day(current, market)
+        if observed != day:
+            pending = {"pendingGroupDates": group_dates({"report": current}) if observed else {}}
+            current = {"version": 1, "groups": []}
         write(path, {"version": 1, "market": market, "dataDate": day, "capturedAt": now,
                      "universe": {"version": 1, "generatedAt": universe.get("generatedAt"), "fields": universe.get("fields"), "markets": {market: source}},
-                     "report": {"version": 1, "groups": groups},
+                     "report": current, **pending,
                      "growth": stock_growth,
                      "usGrowth": read(root / "docs/atlas/valuation/us-growth.json") if market == "US" else None,
                      "valuation": read(root / f"docs/atlas/valuation/{market.lower()}.json")})
         count += 1
-    # Rebuild from the owned files. A kept snapshot is never rewritten; only dates older than
-    # the latest KEEP_DATES per market are removed.
+    # Preserve the existing rolling retention. Alignment itself never deletes a snapshot.
     dates = {}
     for market in ("TW", "US"):
         kept = snapshot_dates(folder, market)
@@ -148,7 +223,7 @@ def capture(root=ROOT, now=None):
             (folder / f"{market}-{old}.json").unlink()
         dates[market] = kept[-KEEP_DATES:]
     if any(dates.values()):
-        report_dates = {market: {day: group_dates(read(folder / f"{market}-{day}.json")) for day in days}
+        report_dates = {market: align_reports(folder, market, days, report, now)
                         for market, days in dates.items()}
         write(folder / "index.json", {"version": 1, "generatedAt": now, "markets": dates,
                                       "groupDates": report_dates})

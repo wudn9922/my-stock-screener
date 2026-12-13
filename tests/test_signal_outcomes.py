@@ -415,6 +415,45 @@ class SignalOutcomesTests(unittest.TestCase):
                 self.assertEqual(summary["samples"], expected)
                 self.assertEqual(summary["horizons"]["1"]["mean"], (9 - expected) / 2)
 
+    def test_overdue_failed_tails_are_excluded_not_silently_approved(self):
+        from scripts import market_holds
+        now = datetime.fromisoformat("2026-12-13T10:42:40+00:00")
+        entry = {"archiveAdjustmentBlocked": True, "archiveAdjustmentBlockReason": "us-source-revision",
+                 "archiveAdjustmentBlockedAt": "2026-12-07T22:30:00Z", "fails": 3}
+        holds = {"AAPL": entry, "NVDA": {**entry, "archiveAdjustmentBlockReason": "insufficient-budget"},
+                 "MSFT": {**entry, "archiveAdjustmentBlockedAt": "2026-12-08T22:30:00Z"},
+                 "FB": {**entry, "archiveAdjustmentBlockedAt": None}, "NFLX": {**entry, "fails": 1},
+                 "AMD": {**entry, "usMinorRevisionGate": True}, "DELL": {**entry, "usRevisionProofId": "proof"},
+                 "TSLA": {**entry, "archiveAdjustmentBlockReason": "history-unavailable"},
+                 "MU": {**entry, "archiveAdjustmentBlocked": False},
+                 "2330.TW": {**entry, "archiveAdjustmentBlockReason": "inconsistent-history"}}
+        self.assertEqual(so.unverifiable_tails(holds, "US", now, ()), {"AAPL"})
+        self.assertFalse(so.unverifiable_tails(holds, "US", now, {"2026-12-09"}))
+        self.assertEqual(so.unverifiable_tails(holds, "TW", now, ()), {"2330.TW"})
+        report = market_holds.archive_blocks(holds, now.isoformat())
+        self.assertEqual(report["reasonCounts"]["us-source-revision"], 6)
+        self.assertEqual(market_holds.archive_observation(report, now)["count"], 9)
+
+        blocked = frozenset({"archiveAdjustmentBlocked"})
+        a = so.PendingVerification("AAPL", blocked)
+        b = so.PendingVerification("NVDA", blocked)
+        mixed = so.PendingVerification("AAPL", blocked | {"nonpositive-or-nonfinite-price"})
+        day = "2026-12-03"
+        rows = [(day, x) for x in [a, a, b, mixed, None, so.ZERO_VOLUME, {1: (2., 1.)}]]
+        rows.append(("2026-12-02", a))
+        before = so.window_summary(rows, day)
+        result = so.window_summary(rows, day, unverifiable={"AAPL"})
+        self.assertEqual(result["unverifiable"], {"count": 2, "symbols": ["AAPL"],
+                                                "reasons": {"archiveAdjustmentBlocked": 1}})
+        self.assertEqual(result["pendingVerification"]["count"], 2)
+        self.assertEqual(result["unavailable"], 2)
+        self.assertEqual(result["samples"], 1)
+        self.assertEqual(result["horizons"], before["horizons"])
+        with self.assertRaises(OutputRejected):
+            so.check_availability("US", "ambush-v1", rows)
+        self.assertEqual(so.window_summary([(day, {1: (2., 1.)})], day,
+                                           unverifiable={"AAPL"})["unverifiable"]["count"], 0)
+
     def test_dated_rejections_and_live_adjustment_block_rejoin_after_recovery(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

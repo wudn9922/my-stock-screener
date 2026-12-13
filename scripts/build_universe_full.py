@@ -1582,7 +1582,7 @@ def describe(market, info, listed, rows, reasons, profiles_date):
 
     note = (
         f"名單 {listed:,} 檔、列出 {rows:,} 檔{tail}。不含 ETF、基金、權證、權利、單位、特別股、債券與 SPAC。"
-        f"{profile}。"
+        f"{profile}。相對強弱以 SPY（ETF）為基準；訊號事後表現比較同期 S&P 500 價格指數（^GSPC）。"
     )
     return label, note
 

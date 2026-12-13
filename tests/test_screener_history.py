@@ -24,6 +24,78 @@ class ScreenerHistoryTests(unittest.TestCase):
             self.assertEqual(index["groupDates"]["US"]["2026-12-11"]["us_all"], "2026-12-10")
             self.assertEqual(index["groupDates"]["TW"]["2026-12-11"]["tw_all"], "2026-12-11")
 
+    def test_late_report_fills_only_its_session_then_freezes_even_after_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "docs/report"
+            report.mkdir(parents=True)
+            history = report / "screener-history"
+            first, second = "2026-12-10", "2026-12-11"
+
+            def run(universe_day, scan_day, symbol):
+                source = {"fields": ["symbol"], "markets": {"US": {"asOf": universe_day, "rows": [["A"]]}}}
+                (report / "universe.json").write_text(json.dumps(source))
+                group = {"key": "us_all", "market": "US", "kind": "scan",
+                         "items": [{"asOf": scan_day, "symbol": symbol}]}
+                (report / "latest.json").write_text(json.dumps({"groups": [group]}))
+                return capture(folder)
+
+            self.assertEqual(run(first, "2026-12-09", "STALE"), 1)
+            path = history / f"US-{first}.json"
+            before = json.loads(path.read_text())
+            self.assertEqual(before["report"]["groups"], [])
+            # A newer report with only a halted stock from the prior day
+            # does not prove that prior day's complete membership.
+            stale = {"key": "us_all", "market": "US", "kind": "scan",
+                     "items": [{"asOf": first, "symbol": "HALTED"}]}
+            (report / "latest.json").write_text(json.dumps({
+                "groups": [stale], "scanCoverage": {"US": {"asOf": second, "evaluable": 500}}}))
+            self.assertEqual(capture(folder), 0)
+            self.assertEqual(json.loads(path.read_text()), before)
+            self.assertEqual(run(second, first, "A"), 1)
+            aligned = json.loads(path.read_text())
+            self.assertEqual(aligned["universe"], before["universe"])
+            self.assertEqual(aligned["universeCapturedAt"], before["capturedAt"])
+            self.assertEqual(aligned["report"]["groups"][0]["items"][0]["symbol"], "A")
+            saved = path.read_bytes()
+            self.assertEqual(run(second, first, "CHANGED"), 0)
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertEqual(run(second, second, "B"), 0)
+            index = json.loads((history / "index.json").read_text())
+            self.assertEqual(index["groupDates"]["US"], {day: {"us_all": day} for day in (first, second)})
+
+    def test_legacy_chain_repaired_once_without_moving_universe_or_losing_old_reports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "docs/report"
+            history = report / "screener-history"
+            history.mkdir(parents=True)
+            days = [f"2026-12-{day:02d}" for day in (3, 4, 7, 8, 9, 10, 11)]
+
+            def scan(day):
+                return {"version": 1, "groups": [{"key": "us_all", "market": "US", "kind": "scan",
+                                                "count": 1, "items": [{"asOf": day, "symbol": "T"}]},
+                                               {"key": "us_g1", "market": "US", "kind": "fixed",
+                                                "count": 0, "unmatchedCount": 1,
+                                                "items": [{"asOf": day, "symbol": "U"}]}]}
+
+            for prior, day in zip(days[:-1], days[1:], strict=True):
+                universe = {"markets": {"US": {"asOf": day, "rows": [["T"]]}}, "fields": ["symbol"]}
+                snap = {"version": 1, "market": "US", "dataDate": day, "capturedAt": day + "T17:00:00Z",
+                        "universe": universe, "report": scan(prior)}
+                (history / f"US-{day}.json").write_text(json.dumps(snap))
+            (report / "universe.json").write_text(json.dumps(universe))
+            (report / "latest.json").write_text(json.dumps(scan(days[-1])))
+            self.assertEqual(capture(folder), 0)
+            files = {p: p.read_bytes() for p in history.glob("US-*.json")}
+            self.assertEqual(len(files), len(days) - 1)
+            for prior, day in zip(days[:-1], days[1:], strict=True):
+                snap = json.loads(files[history / f"US-{day}.json"])
+                self.assertEqual(snap["universe"]["markets"]["US"]["asOf"], day)
+                self.assertEqual(snap["report"], scan(day))
+                self.assertEqual(snap["unalignedReport"], scan(prior))
+                self.assertEqual(snap["universeCapturedAt"], day + "T17:00:00Z")
+            self.assertEqual(capture(folder), 0)
+            self.assertEqual({p: p.read_bytes() for p in history.glob("US-*.json")}, files)
+
     def test_first_snapshot_wins_market_dates_growth_and_source_bytes(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

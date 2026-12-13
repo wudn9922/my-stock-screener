@@ -99,6 +99,13 @@ describe("data status contract", () => {
     expect(parsed.status).toBe("ok");
     if (parsed.status === "ok") expect(parsed.data.workflows[0].cadence).toEqual(cadence);
   });
+  it("counts retained current radar separately from stale data", () => {
+    const parsed = parseDataStatus({ ...statusFixture, sources: [source("sec-radar", "US", "retained")] });
+    expect(parsed.status).toBe("ok");
+    if (parsed.status === "ok") {
+      expect(statusSummary(parsed.data.sources)).toEqual({ ok: 0, late: 0, stale: 0, missing: 0, retained: 1 });
+    }
+  });
   it("preserves date-only refresh precision", () => {
     const parsed = parseDataStatus({
       ...statusFixture,
@@ -128,6 +135,7 @@ describe("data status contract", () => {
       late: 1,
       stale: 1,
       missing: 1,
+      retained: 0,
     });
     expect(workflowLabel(parsed.data.workflows[0])).toBe("失敗");
   });
@@ -146,7 +154,7 @@ describe("data status contract", () => {
       ["chips-tdcc", "2026-10-08", "ok", null],
     ]);
     expect(parsed.data.sources[2]).toMatchObject({ ageCalendarDays: 8, lagTradingDays: null, expectedDate: "2026-10-08" });
-    expect(statusSummary(parsed.data.sources)).toEqual({ ok: 2, late: 0, stale: 1, missing: 0 });
+    expect(statusSummary(parsed.data.sources)).toEqual({ ok: 2, late: 0, stale: 1, missing: 0, retained: 0 });
     const legacy = parseDataStatus({ ...statusFixture, sources: [source("chips", "TW", "ok")] });
     expect(legacy.status).toBe("ok");
     if (legacy.status === "ok") {

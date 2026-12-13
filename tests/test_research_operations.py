@@ -203,6 +203,33 @@ class StablePublication(unittest.TestCase):
             result = read(root / "sec-radar.json")
             self.assertEqual((result["status"], result["asOf"]), ("ok", "2026-12-11"))
 
+    def test_radar_company_index_after_master_stops(self):
+        import time
+        from unittest.mock import Mock
+        from sec_daily_index import company_rows
+        index = (b"Company Name                Form Type  CIK       Date Filed  File Name\n"
+                 b"-----------------------------------------------------------------------\n"
+                 b"APPLE INC                   8-K        320193    20261211    edgar/data/320193/0000320193-26-000009.txt\n")
+        for bad in (index.replace(b"320193/", b"320194/"), index.replace(b"20261211", b"20261214"),
+                    index.split(b"APPLE")[0], b"<html>denied</html>"):
+            with self.assertRaises(ValueError):
+                list(company_rows(bad, date(2026, 12, 11)))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"SEC_USER_AGENT": "Test test@example.com"}):
+            root = Path(tmp)
+            write(root / "cache/sec-tickers.json", {"AAPL": "0000320193"})
+            write(root / "cache/sec-radar-state.json", {"tickerMapAt": time.time()})
+            opener = Mock(side_effect=[io.BytesIO(index), io.BytesIO(b"<html>short</html>")])
+            http = SecHttp({}, opener=opener, sleeper=lambda _: None)
+            with patch("build_sec_radar.SecHttp", return_value=http), patch("build_sec_radar.universe",
+                       return_value={"US": {"AAPL"}}):
+                sec_build(SimpleNamespace(out=root, cache=root / "cache", as_of=date(2026, 12, 12),
+                                          days=1, budget=840, limit=0, symbols=""))
+            self.assertTrue(opener.call_args_list[0].args[0].full_url.endswith("/company.20261211.idx"))
+            result = read(root / "sec-radar.json")
+            self.assertEqual((result["status"], result["asOf"]), ("ok", "2026-12-11"))
+            self.assertIn("2026-12-11", result["indexedDates"])
+            self.assertEqual(result["events"][0]["symbol"], "AAPL")
+
     def test_radar_http_refusal_is_an_actions_warning_not_successful_coverage(self):
         import urllib.error
         from unittest.mock import Mock
