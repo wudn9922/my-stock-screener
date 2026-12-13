@@ -87,6 +87,8 @@ export interface EpsQuality {
   epsDilutedEnd?: string;
   epsDilutedSource?: 'SEC 8-K EX-99.1';
   epsBasicFiled?: string;
+  /** Verified historical SEC fill of a previously empty Q4, not an ordinary late filing. */
+  historicalBlankQ4?: true;
 }
 
 export interface FinancialSeries {
@@ -330,6 +332,41 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
 const marketOf = (value: unknown, symbol: string): 'US' | 'TW' =>
   value === 'TW' || value === 'US' ? value : /\.TWO?$/.test(symbol) ? 'TW' : 'US';
 
+function matchesFiling(row: Record<string, unknown>, cik: string): boolean {
+  const { accession, url } = row;
+  if (typeof accession !== 'string' || !/^\d{10}-\d{2}-\d{6}$/.test(accession) || typeof url !== 'string') return false;
+  const prefix = `https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${accession.replaceAll('-', '')}/`;
+  return url.startsWith(prefix) && /^[\w-]+\.htm$/.test(url.slice(prefix.length));
+}
+
+// Only the two-filing historical process guarantees both EPS fields and their
+// filing dates used to be absent. Never infer a blank from a late date alone.
+function markHistoricalQ4(history: FinancialHistory, sources: unknown): void {
+  const { quarterly: series, symbol } = history;
+  const receipts = recordOf(sources);
+  series.end.forEach((end, i) => {
+    const q = series.epsQuality?.[i];
+    if (series.fq[i] !== 4 || series.src[i] !== 'sec' || q?.epsDilutedSource !== 'SEC 8-K EX-99.1' ||
+        q.epsDilutedEnd !== end || q.epsDiluted !== 'A' || q.epsBasic !== 'A') return;
+    const receipt = recordOf(receipts[end]);
+    const { cik, filingDate, reportedEnd } = receipt;
+    const confirmation = recordOf(receipt.confirmedBy);
+    const reported = recordOf(receipt.reported);
+    if (receipt.scope !== 'historical-sec-q4' || receipt.method !== '8-K EX-99.1' || receipt.grade !== 'A' ||
+        receipt.currency !== 'USD' || !symbol || receipt.symbol !== symbol || reportedEnd !== end ||
+        typeof cik !== 'string' || !/^\d{10}$/.test(cik) || !Number(cik) ||
+        !matchesFiling(receipt, cik) || !matchesFiling(confirmation, cik) || receipt.accession === confirmation.accession) return;
+    const original = validDate(filingDate);
+    const filed = validDate(confirmation.filingDate);
+    if (!original || original !== filingDate || !filed || filed !== confirmation.filingDate || original <= end || filed <= original ||
+        q.epsBasicFiled !== filed || q.epsDilutedFiled !== filed) return;
+    const fields = ['revenue', 'netIncome', 'epsBasic', 'epsDiluted'] as const;
+    if (fields.every((field) => typeof reported[field] === 'number' && reported[field] === series.values[field][i])) {
+      q.historicalBlankQ4 = true;
+    }
+  });
+}
+
 const historySchema = z
   .object({
     version: z.unknown().optional(),
@@ -344,6 +381,7 @@ const historySchema = z
     fyEndMonth: z.unknown().optional(),
     annual: z.unknown().optional(),
     quarterly: z.unknown().optional(),
+    q4EpsSources: z.unknown().optional(),
     split: z.unknown().optional(),
     stockDividends: z.unknown().optional(),
     capitalReductions: z.unknown().optional(),
@@ -398,6 +436,7 @@ const historySchema = z
         revisions: parseRevisions(quality.revisions),
       },
     };
+    if (market === 'US' && history.currency === 'USD' && !history.foreignReporter && raw.q4EpsSources) markHistoricalQ4(history, raw.q4EpsSources);
     return history;
   });
 

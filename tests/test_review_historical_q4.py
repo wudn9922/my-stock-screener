@@ -103,6 +103,7 @@ class HistoricalTests(unittest.TestCase):
                 self.assertEqual(new["annual"], out["annual"])
                 self.assertEqual(new["q4EpsSources"]["2016-12-31"], out["q4EpsSources"]["2016-12-31"])
                 receipt = out["q4EpsSources"][r.end]
+                self.assertEqual(receipt["symbol"], key)
                 self.assertEqual(receipt["accession"], r.original.accession)
                 self.assertEqual(receipt["confirmedBy"]["accession"], r.comparator.accession)
                 self.assertEqual(receipt["start"], r.start)

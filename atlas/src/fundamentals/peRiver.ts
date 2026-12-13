@@ -69,6 +69,8 @@ export interface EpsPeriod {
   endSec: number;
   /** First instant the figure may be used (end + publish delay). */
   availSec: number;
+  /** A historical fill must not hide the previously observable empty quarter. */
+  blankFromSec?: number;
   /** Diluted EPS, else basic; null when the file has neither. */
   eps: number | null;
   /** True when this period only had basic EPS. */
@@ -163,7 +165,12 @@ function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 
     const defaultDelay = market === 'US' && isYearEnd && !Number.isFinite(filingSec) ? US_UNFILED_YEAR_END_FALLBACK_DAYS : delay;
     const defaultAvailableSec = endSec + defaultDelay * DAY_SECONDS;
     const availSec = Number.isFinite(filingSec) ? Math.max(defaultAvailableSec, filingSec) : defaultAvailableSec;
-    out.push({ end, endSec, availSec, eps, basic: diluted === null && basicValue !== null });
+    const period: EpsPeriod = { end, endSec, availSec, eps, basic: diluted === null && basicValue !== null };
+    if (isQ4 && evidence?.historicalBlankQ4) {
+      const blankFromSec = endSec + US_UNFILED_YEAR_END_FALLBACK_DAYS * DAY_SECONDS;
+      if (blankFromSec < availSec) period.blankFromSec = blankFromSec;
+    }
+    out.push(period);
   });
   return out.sort((a, b) => a.endSec - b.endSec);
 }
@@ -208,9 +215,9 @@ export function epsAt(
   const obsDay = new Date(obsSec * 1000).toISOString().slice(0, 10);
   const basisEps = (period: EpsPeriod): number | null =>
     events === null || period.eps === null ? period.eps : adjustEps(period.eps, period.end, events, obsDay, false, reductions);
-  const published = periods.quarters.filter((period) => period.availSec <= obsSec);
-  const last4 = published.slice(-4);
-  if (last4.length === 4 && last4.every((period) => basisEps(period) !== null)) {
+  // Preserve the former blank slot for window selection, never its future EPS.
+  const last4 = periods.quarters.filter((period) => (period.blankFromSec ?? period.availSec) <= obsSec).slice(-4);
+  if (last4.length === 4 && last4.every((period) => period.availSec <= obsSec && basisEps(period) !== null)) {
     const consecutive = last4.every((period, i) => {
       if (i === 0) return true;
       const gap = daysBetween(last4[i - 1]!.endSec, period.endSec);
