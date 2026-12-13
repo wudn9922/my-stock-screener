@@ -247,8 +247,21 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
     data.indicators.quote[0]!.volume.fill(271_591_579);
     return route.fulfill({ json: payload });
   });
+  // The daily route first resolves the main series, then makes its distinct volume request.
+  const volume = page.waitForResponse(response => {
+    const params = new URL(response.url()).searchParams;
+    return params.get('symbol') === 'NVDA' && params.get('interval') === '5m';
+  });
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  expect((await volume).ok()).toBe(true);
   await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  if (page.viewportSize()!.width >= 1100) {
+    const icon = (await page.locator('.ws-symbol-icon').boundingBox())!;
+    const tag = (await page.locator('.ws-symbol .ws-market-tag').boundingBox())!;
+    const price = (await page.getByTestId('header-quote').locator('b').boundingBox())!;
+    expect(tag.x + tag.width).toBeLessThanOrEqual(icon.x);
+    expect(icon.x + icon.width).toBeLessThanOrEqual(price.x);
+  }
   for (const selector of ['[data-volume-value]', '[data-volume-average]']) {
     const field = page.locator(selector);
     await expect(field).toHaveText('271,591,579 股');
