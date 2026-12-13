@@ -273,12 +273,19 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
   const painted = () => page.evaluate(() => (window as Window & { maPaint?: { font: number; radius: number; opacity: number } }).maPaint);
-  // Initial 190-bar range spans ~2px/bar on phones vs ~6px on desktops. Zoom until labels
-  // are comfortably readable, then compare the actual painted dot radius, font and opacity.
+  // Zoom until labels are comfortably readable, then compare the actual
+  // painted dot radius, font and opacity, not just the number of clicks.
   for (let j = 0; j < (isMobile ? 10 : 6); j++) await clickDrawingUtility(page, '放大圖表');
   await expect.poll(async () => (await painted())?.font ?? 0).toBeGreaterThanOrEqual(10);
   const wide = (await painted())!;
-  for (let j = 0; j < 4; j++) await clickDrawingUtility(page, '縮小圖表');
+  // With five future bars, four steps back from touch zoom can still leave
+  // tablets at the 18px/bar style cap. Exercise at least four steps and
+  // continue to the first smaller font, while keeping labelled bars in view.
+  for (let j = 0; j < 8; j++) {
+    await clickDrawingUtility(page, '縮小圖表');
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    if (j >= 3 && ((await painted())?.font ?? wide.font) < wide.font) break;
+  }
   await expect.poll(async () => {
     const small = await painted();
     return !!small && small.radius < wide.radius && small.font < wide.font && small.opacity < wide.opacity;
