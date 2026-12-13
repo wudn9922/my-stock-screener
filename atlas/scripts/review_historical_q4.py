@@ -186,7 +186,7 @@ def candidate(doc, tickers, exhibits, today):
     quality = result["quarterly"]["epsQuality"][i]
     quality.update(epsBasicFiled=review.comparator.filed, epsDilutedFiled=review.comparator.filed,
                    epsDilutedSource="SEC 8-K EX-99.1", epsDilutedEnd=end)
-    result["q4EpsSources"][end].update(cik=f"{review.cik:010d}", start=review.start, reportedEnd=end,
+    result["q4EpsSources"][end].update(symbol=key, cik=f"{review.cik:010d}", start=review.start, reportedEnd=end,
                                       confirmedBy=second, scope="historical-sec-q4", currency="USD",
                                       reported=dict(zip(FIELDS, quarter, strict=True)))
     fin.read_sections(result)
