@@ -1,0 +1,68 @@
+name: Conservative PE free effort controls
+on:
+  workflow_dispatch:
+    inputs:
+      live:
+        type: boolean
+        description: 'I reserved separate free quota. Off = offline plan. No persistent accounting.'
+        default: false
+      setting:
+        type: choice
+        options: [default, lower, upper, minimal, low, medium, high, xhigh, max, max-16384]
+        description: '8192/60s. lower: default/minimal/low/medium; upper: high/xhigh/max; max-16384 is separate.'
+        default: default
+      case_start:
+        type: choice
+        options: ['1', '2', '3', '4']
+        description: 'First control: 1 NHC, 2 CBAN, 3 AME, 4 ORCL'
+        default: '1'
+      cases:
+        type: choice
+        options: ['1', '2', '3', '4']
+        description: 'Consecutive cases per setting, up to control 4. Stops at first HTTP 429.'
+        default: '1'
+      review_certificate:
+        type: string
+        description: 'Live requires a PUBLIC RSA certificate (base64 PEM) for sealed final answers. Never paste a private key.'
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: conservative-pe-benchmark
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: inputs.live
+        with:
+          ref: generated
+          path: benchmark-budget
+          persist-credentials: false
+          sparse-checkout: docs/report/conservative-pe-budget.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests lxml
+      - name: Compare public controls on the pinned free route
+        env:
+          SETTING: ${{ inputs.setting }}
+          REVIEW_CERTIFICATE: ${{ inputs.review_certificate }}
+          CASE_START: ${{ inputs.case_start }}
+          CASES: ${{ inputs.cases }}
+          LIVE: ${{ inputs.live }}
+          CONSERVATIVE_PE_AI_ENABLED: ${{ vars.CONSERVATIVE_PE_AI_ENABLED }}
+          CONSERVATIVE_PE_AI_FREE_TIER: ${{ vars.CONSERVATIVE_PE_AI_FREE_TIER }}
+          OPENROUTER_API_KEY: ${{ inputs.live && secrets.OPENROUTER_API_KEY || '' }}
+        run: |
+          flags=()
+          if [ "$LIVE" = true ]; then flags+=(--live); fi
+          python -m scripts.benchmark_conservative_pe --provider openrouter-free --profile muse-free \
+            --muse-setting "$SETTING" --case-start "$CASE_START" --cases "$CASES" --max-calls 16 "${flags[@]}"

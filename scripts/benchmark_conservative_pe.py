@@ -30,6 +30,10 @@ LEVELS = {
     ("gemini-flash", "gemini-3.8-flash"): ("low", "medium", "high"),
 }
 ROUTER = "openrouter-free"
+# Two disjoint blocks under the existing request ceiling. A single setting
+# plus case-start/cases can resume a partial block without repeating wins.
+MUSE_BLOCKS = {"lower": ("default", "minimal", "low", "medium"), "upper": ("high", "xhigh", "max")}
+MUSE_SETTINGS = (*MUSE_BLOCKS, *MUSE_BLOCKS["lower"], *MUSE_BLOCKS["upper"], "max-16384")
 # Fixed experimental cells: effort, paired cap(s), request timeout. They are
 # neither production settings nor user-supplied overrides.
 REVIEWED = {
@@ -232,11 +236,14 @@ def seal(cert, data):
 @contextlib.contextmanager
 def review_recipient(args):
     encoded = os.environ.get("REVIEW_CERTIFICATE", "")
+    muse = args.profile == "muse-free" and args.provider == ROUTER
     if not encoded:
+        if args.live and muse:
+            raise pe.Invalid("A public certificate is required before consuming free requests")
         yield None
         return
-    if (not args.live or args.profile not in ("reviewed", "hydrogen-180") or args.provider != "gemini-hydrogen"
-            or len(encoded) > 8192):
+    hydrogen = args.profile in ("reviewed", "hydrogen-180") and args.provider == "gemini-hydrogen"
+    if not args.live or not (hydrogen or muse) or len(encoded) > 8192:
         raise pe.Invalid("Unexpected review recipient")
     try:
         pem = base64.b64decode(encoded, validate=True)
@@ -412,6 +419,9 @@ def run(args, rows, env, session, cert=None):
         providers = pe.Providers(Meter(session), env, state=pe.budget_state(budget, pe.now()), config=rows)
 
     matrix = []
+    muse = args.profile == "muse-free"
+    stopped = None
+    rejected = set()
     for row in rows:
         key, model = row["id"], row["model"]
         levels = LEVELS.get((key, model))
@@ -429,7 +439,12 @@ def run(args, rows, env, session, cert=None):
                     blocked = "free-catalog-unverified"
         if providers and key not in providers.rows:
             blocked = "not-configured"
-        if args.profile in FIXED_PROFILES:
+        if muse:
+            large = args.muse_setting == "max-16384"
+            efforts = MUSE_BLOCKS.get(args.muse_setting, ("max" if large else args.muse_setting,))
+            cells = [(dict(row, max_output_tokens=16384 if large else 8192, timeout_seconds=60), level)
+                     for level in efforts]
+        elif args.profile in FIXED_PROFILES:
             effort, caps, timeout = FIXED_PROFILES[args.profile][key, model]
             cells = [(dict(row, max_output_tokens=cap, timeout_seconds=timeout), effort) for cap in caps]
         else:
@@ -445,7 +460,7 @@ def run(args, rows, env, session, cert=None):
     for index, symbol in enumerate(CASES[args.case_start - 1:args.case_start - 1 + args.cases]):
         # Complete a control across all routes before the next one. Counterbalance
         # which cap runs first; a skipped cell is missing evidence, not a loss.
-        reverse = args.profile in FIXED_PROFILES and index % 2
+        reverse = (args.case_start - 1 + index) % 2 if muse else args.profile in FIXED_PROFILES and index % 2
         for row, effort, blocked in (reversed(matrix) if reverse else matrix):
             result = dict(provider=row["id"], model=row["model"], requested=effort, case=symbol,
                           cap=row["max_output_tokens"], timeout=row["timeout_seconds"], profile=args.profile)
@@ -455,6 +470,10 @@ def run(args, rows, env, session, cert=None):
                 status = blocked
             elif not args.live:
                 status = "planned"
+            elif stopped:
+                status = stopped
+            elif effort in rejected:
+                status = "not-attempted:unsupported"
             elif row["id"] == ROUTER and remaining == 0:
                 status = "free-budget"
             elif providers.session.calls >= args.max_calls:
@@ -466,6 +485,14 @@ def run(args, rows, env, session, cert=None):
                 status = attempt(providers, row, effort, result, cert)
                 if row["id"] == ROUTER and remaining is not None and "seconds" in result:
                     remaining -= 1
+            if muse:
+                result["attempted"] = "seconds" in result
+                if result.get("http") == 429:
+                    stopped = "not-attempted:rate-limit"
+                elif status == "unverified-free-response":
+                    stopped = "not-attempted:free-unverified"
+                elif status == "unsupported":
+                    rejected.add(effort)
             result["status"] = status
             if signal := cap_signal(result):
                 result["capSignal"] = signal
@@ -497,7 +524,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["all"] + [r["id"] for r in rows], default="all")
     parser.add_argument("--effort", choices=("supported", "default", *EFFORTS), default="supported")
-    parser.add_argument("--profile", choices=("common", "configured", *FIXED_PROFILES), default="common")
+    parser.add_argument("--profile", choices=("common", "configured", "muse-free", *FIXED_PROFILES), default="common")
+    parser.add_argument("--muse-setting", choices=MUSE_SETTINGS)
     parser.add_argument("--case-start", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--cases", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--max-calls", type=int, choices=range(1, 25), default=24)
@@ -510,7 +538,14 @@ def main(argv=None):
     if args.case_start + args.cases > 5 or args.auth_only and not (args.live and args.provider == ROUTER):
         parser.error("Select cases 1–4. Auth check requires --live --provider openrouter-free.")
     selected = [r for r in rows if args.provider in ("all", r["id"])]
-    if args.profile in FIXED_PROFILES:
+    if args.profile == "muse-free":
+        if (args.provider != ROUTER or len(selected) != 1 or selected[0]["model"] != "meta/muse-ember-1.1:free"
+                or not args.muse_setting or args.auth_only or args.effort != "supported"
+                or args.output_cap or args.rerun_reason != "none"):
+            parser.error("Use the exact free route with a fixed comparison setting and no overrides.")
+    elif args.muse_setting is not None:
+        parser.error("The comparison setting is only for the pinned free profile.")
+    elif args.profile in FIXED_PROFILES:
         selected = reviewed_routes(parser, args, selected)
     else:
         prepare_caps(parser, args, selected)
@@ -519,11 +554,15 @@ def main(argv=None):
             with requests.Session() if args.live else contextlib.nullcontext() as session:
                 results = run(args, selected, os.environ, session, cert)
     except (pe.Invalid, requests.RequestException):
-        raise SystemExit("Benchmark unavailable: check free opt-in, selected provider and budget.") from None
+        raise SystemExit("Benchmark unavailable: check free opt-in, selected provider, budget and review certificate.") from None
     if cert is not None:
         # Separate bounded lines so a large multi-case report is not truncated.
         for row in results:
+            if row["case"] == "auth":
+                continue
             packet = {k: row[k] for k in ("case", "cap", "status")}
+            if args.profile == "muse-free":
+                packet["requested"] = row["requested"]
             print(json.dumps(dict(packet, encryptedAnswer=row.pop("encryptedAnswer", None))))
     print(json.dumps(results, allow_nan=False))
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):

@@ -424,3 +424,100 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(paired.count("secrets."), 1)
         self.assertIn("inputs.live && secrets.GEMINI_API_KEY", paired)
         self.assertNotIn("upload-artifact", paired)
+
+    def muse(self, setting, *options):
+        output = io.StringIO()
+        os.environ["OPENROUTER_API_KEY"] = "synthetic-api-credential"
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            bench.main(["--live", "--provider", bench.ROUTER, "--profile", "muse-free",
+                        "--muse-setting", setting, *options])
+        for marker in ("synthetic-api-credential", "do-not-record", "hidden-reasoning"):
+            self.assertNotIn(marker, output.getvalue())
+        *packets, rows = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(len(packets), len(rows) - 1)  # auth has no answer
+        return packets, rows[1:]
+
+    def test_muse_exact_controls_and_sealed_final_only(self):
+        key = self.make_recipient()
+        self.http.get.side_effect = [auth(50), catalog("minimal", "low", "medium")]
+        self.http.post.return_value.json.return_value["choices"][0]["message"]["reasoning"] = "hidden-reasoning"
+        packets, rows = self.muse("lower", "--cases", "4")
+        self.assertEqual((len(rows), self.http.post.call_count, self.http.get.call_count), (16, 16, 2))
+        order = ["default", "minimal", "low", "medium"]
+        self.assertEqual([r["requested"] for r in rows], (order + order[::-1]) * 2)
+        self.assertEqual([r["case"] for r in rows], [symbol for symbol in bench.CASES for _ in order])
+        for packet, row, call in zip(packets, rows, self.http.post.call_args_list, strict=True):
+            self.assertTrue(row["attempted"])
+            self.assertEqual((packet["requested"], packet["case"]), (row["requested"], row["case"]))
+            body = call.kwargs["json"]
+            self.assertEqual((body["model"], body["max_tokens"], call.kwargs["timeout"]),
+                             ("meta/muse-ember-1.1:free", 8192, 60))
+            self.assertEqual(body["messages"][0]["content"], bench.sample(row["case"])[0])
+            self.assertFalse(body["provider"]["allow_fallbacks"])
+            self.assertTrue(body["provider"]["require_parameters"])
+            self.assertEqual(body["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
+            if row["requested"] == "default":
+                self.assertNotIn("reasoning", body)
+            else:
+                self.assertEqual(body["reasoning"], {"effort": row["requested"], "exclude": True})
+        decoded = subprocess.run(["/usr/bin/openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                  "-inkey", key], input=base64.b64decode(packets[1]["encryptedAnswer"]),
+                                 capture_output=True, env={"LC_ALL": "C"}, check=True)
+        expected = {k: rows[1][k] for k in ("case", "model", "requested", "cap", "timeout", "seconds")}
+        self.assertEqual(json.loads(decoded.stdout), dict(expected, answer=answer()))
+
+    def test_muse_429_ends_block_without_retries_or_extra_evidence(self):
+        self.make_recipient()
+        self.http.get.side_effect = [auth(50), catalog("high", "max")]
+        self.http.post.side_effect = [reply(), response(429)]
+        packets, rows = self.muse("upper", "--cases", "4")
+        self.assertEqual(self.http.post.call_count, 2)
+        self.assertEqual([r["status"] for r in rows[:3]], ["validated", "not-advertised", "http-429"])
+        self.assertTrue(all(r["status"] == ("not-advertised" if r["requested"] == "xhigh"
+                                             else "not-attempted:rate-limit") for r in rows[3:]))
+        self.assertTrue(all(not r["attempted"] and "seconds" not in r for r in rows[3:]))
+        self.assertTrue(all(p["encryptedAnswer"] is None for p in packets[1:]))
+        self.http.get.side_effect = [auth(), catalog("max")]
+        self.http.post.side_effect = [reply()]
+        _, resumed = self.muse("max", "--case-start", "2", "--cases", "1")
+        self.assertEqual([(r["case"], r["requested"], r["cap"]) for r in resumed], [("CBAN", "max", 8192)])
+
+    def test_muse_strict_capability_and_zero_charge(self):
+        self.make_recipient()
+        smaller = catalog("max")
+        smaller.json.return_value["data"][0]["top_provider"] = {"max_completion_tokens": 8192}
+        self.http.get.side_effect = [auth(), smaller, auth(), catalog("max"), auth(1), catalog("max")]
+        _, failed = self.muse("max-16384")
+        self.assertEqual(failed[0]["status"], "above-advertised-cap")
+        self.http.post.assert_not_called()
+        nonzero = reply()
+        nonzero.json.return_value["usage"]["cost"] = 0.01
+        self.http.post.side_effect = [nonzero, reply()]
+        packets, failed = self.muse("max-16384", "--cases", "2")
+        self.assertEqual([r["status"] for r in failed], ["unverified-free-response", "not-attempted:free-unverified"])
+        self.assertTrue(all(p["encryptedAnswer"] is None for p in packets))
+        _, ok = self.muse("max-16384", "--cases", "2")
+        self.assertEqual([r["status"] for r in ok], ["validated", "free-budget"])
+        self.assertEqual(self.http.post.call_count, 2)
+        wire = self.http.post.call_args.kwargs["json"]
+        self.assertEqual((wire["max_tokens"], wire["reasoning"]["effort"]), (16384, "max"))
+
+    def test_muse_requires_explicit_live_review_and_pinned_settings(self):
+        args = ("--profile", "muse-free", "--provider", bench.ROUTER, "--muse-setting", "upper")
+        self.assertEqual(len(self.run_cli(*args)), 3)
+        with self.assertRaises(SystemExit):
+            self.run_cli(*args, "--live")  # no certificate
+        with contextlib.redirect_stderr(io.StringIO()):
+            for change in (("--provider", "all"), ("--provider", "gemini-hydrogen"),
+                           ("--muse-setting", "none"), ("--profile", "reviewed"),
+                           ("--output-cap", "8192"), ("--effort", "high"), ("--auth-only",)):
+                with self.subTest(change=change), self.assertRaises(SystemExit):
+                    self.run_cli(*args, "--live", *change)
+        self.session.assert_not_called()
+        workflow = Path(".github/workflows/conservative-pe-muse-compare.yml").read_text()
+        self.assertIn("--provider openrouter-free --profile muse-free", workflow)
+        self.assertIn("--max-calls 16", workflow)
+        self.assertEqual(workflow.count("secrets."), 1)
+        self.assertIn("inputs.live && secrets.OPENROUTER_API_KEY", workflow)
+        self.assertIn("group: conservative-pe-benchmark", workflow)
+        self.assertNotIn("upload-artifact", workflow)
