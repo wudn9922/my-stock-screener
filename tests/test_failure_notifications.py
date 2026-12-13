@@ -161,11 +161,28 @@ class WorkflowCoverageTest(unittest.TestCase):
     HELPERS = {'notify-failure.yml', 'failure-notice-fallback.yml', 'scheduled-slot-guard.yml',
                'upstream-publication.yml'}
 
+    # These checks never deliver a production report. Do not infer exceptions
+    # from workflow_dispatch alone: many production workflows can run manually.
+    MANUAL_DIAGNOSTICS = {'conservative-pe-benchmark.yml'}
+
+    def test_manual_diagnostics_are_dispatch_only_read_only_and_do_not_notify(self):
+        for filename in self.MANUAL_DIAGNOSTICS:
+            raw = (ROOT / '.github/workflows' / filename).read_text()
+            doc = yaml.load(raw, Loader=yaml.BaseLoader)
+            self.assertEqual(set(doc['on']), {'workflow_dispatch'}, filename)
+            self.assertEqual(doc['permissions'], {'contents': 'read'}, filename)
+            self.assertEqual(set(doc['jobs']), {'benchmark'}, filename)
+            job = doc['jobs']['benchmark']
+            self.assertEqual(job['if'], "github.ref == 'refs/heads/main'")
+            self.assertEqual(job.get('permissions', doc['permissions']), {'contents': 'read'})
+            self.assertNotIn('uses', job)
+            self.assertNotRegex(raw.lower(), r'notify[-_]failure|discord|line_access_token|line_user|api[.]line[.]me')
+
     def test_all_producers_notify_without_altering_review_workflows(self):
         count = 0
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             doc = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-            if path.name in self.REVIEW | self.HELPERS:
+            if path.name in self.REVIEW | self.HELPERS | self.MANUAL_DIAGNOSTICS:
                 self.assertNotIn('notify-system-failure', doc.get('jobs', {}), path.name)
                 continue
             count += 1
@@ -227,7 +244,7 @@ class WorkflowCoverageTest(unittest.TestCase):
         names = set(doc['on']['workflow_run']['workflows'])
         expected = set()
         for path in (ROOT / '.github/workflows').glob('*.yml'):
-            if path.name not in self.REVIEW | self.HELPERS:
+            if path.name not in self.REVIEW | self.HELPERS | self.MANUAL_DIAGNOSTICS:
                 expected.add(yaml.load(path.read_text(), Loader=yaml.BaseLoader)['name'])
         self.assertEqual(names, expected)
         job = doc['jobs']['fallback']
