@@ -1,0 +1,200 @@
+import { SCREENER_DISPLAY_GROUPS, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
+import { type UIEvent } from 'react';
+import { Info } from 'lucide-react';
+import type { PageProps } from './pageProps';
+import { type GroupItem, type ReportGroup } from '../report/schema';
+import { type PeFigures } from '../app/dataSources';
+import { chartList } from '../app/listContext';
+import { STATUS_VIEW_LABELS } from './screenerItems';
+import { type FilterState } from './screenerFilters';
+import { UNIVERSE_LABELS, type UniverseMarketKey } from '../report/universe';
+import { displayTicker } from '../ui/format';
+import { PageState } from '../ui/PageState';
+import { StockChartList } from '../ui/StockChartList';
+import { useStockParameters } from '../cloud/useStockParameters';
+import type { ScreenerSource } from './ScreenerGroups';
+import type { ScreenerResults } from './useScreenerResults';
+import type { RefObject } from 'react';
+import type { UniverseState } from './useScreenerSources';
+import { Row } from './ScreenerResultRow';
+
+export const ROW_HEIGHT = 64;
+
+/** Placeholder while a full-market list loads, or why it cannot be shown. */
+function UniverseStatus({ state, market, onRetry }: { state: UniverseState; market: UniverseMarketKey; onRetry: () => void }) {
+  if (state.status === 'idle' || state.status === 'loading') return <PageState kind="loading" title="載入全市場資料…" />;
+  if (state.status === 'ok')
+    return <PageState kind="empty" title={`${UNIVERSE_LABELS[market]}資料尚未產生`} message="每日報告更新後提供。你仍可使用其他群組。" />;
+  return (
+    <PageState
+      kind={state.status === 'missing' ? 'empty' : 'error'}
+      title={state.status === 'missing' ? '全市場資料尚未產生' : '全市場資料暫時無法顯示'}
+      message={`${state.message}你仍可使用其他群組。`}
+      onRetry={onRetry}
+    />
+  );
+}
+
+export function ScreenerResultList({
+  source, results, group, compact, filters, query, displayMode, universePending, charts, chartParameters,
+  chartListContext, listRef, onScroll, slice, start, scroll, pe, setExplainSymbol, setSheetOpen, navigate,
+  openChart,
+}: {
+  source: ScreenerSource;
+  results: ScreenerResults;
+  group: ReportGroup;
+  compact: boolean;
+  filters: FilterState;
+  query: string;
+  displayMode: ScreenerDisplayMode;
+  universePending: boolean;
+  charts: boolean;
+  chartParameters: ReturnType<typeof useStockParameters>;
+  chartListContext: ReturnType<typeof chartList>;
+  listRef: RefObject<HTMLDivElement | null>;
+  onScroll: (event: UIEvent<HTMLDivElement>) => void;
+  slice: GroupItem[];
+  start: number;
+  scroll: { top: number; height: number };
+  pe: Record<string, PeFigures>;
+  setExplainSymbol: (value: string) => void;
+  setSheetOpen: (value: boolean) => void;
+  navigate: PageProps['navigate'];
+  openChart: PageProps['openChart'];
+}) {
+  const { market, manualList, isTrending, trendingData, trending, retryTrending, universe, sourceMarket,
+    retryUniverse } = source;
+  const { items, pills, activeView, chips, growth, growthSourceFailed, fixedMAs, barScale, observationDate,
+    insiderBlocked, insiderBuys, insiderSourceStatus, setInsiderAttempt, monthlyRevenueBlocked,
+    monthlyRevenue, setMonthlyRevenueAttempt, growthBlocked, setGrowthAttempt, peFigures, retryPe, peRiver,
+    retryPeRiver, ambushUnavailable, valuationStatus } = results;
+  const appliedCount = chips.filter((chip) => !chip.unavailable).length;
+  // The header names one MA only when every shown row measures against that same period.
+  const groupFirstMa = group.maList[0];
+  const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
+  // Rows below the list's visible area (phone and tablet show the count under the list, like the reference).
+  const remaining = items.length - Math.min(items.length, Math.floor((scroll.top + scroll.height) / ROW_HEIGHT));
+
+  return (
+    <>
+      {!charts && (compact ? (
+        <div className="screener-head" aria-hidden="true">
+          <span>代號／名稱</span>
+          <span className="head-ma">{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標' : firstMa ? `距 MA${firstMa}` : '均線乖離'}</span>
+          <span className="num">本益比</span>
+          <span className="num">收盤／漲跌</span>
+        </div>
+      ) : (
+        <div className="screener-head" aria-hidden="true">
+          <span>代號／名稱</span>
+          <span>{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標・均線乖離' : '均線乖離・備註'}</span>
+          <span className="num">本益比</span>
+          <span className="num">收盤／漲跌</span>
+          <span />
+        </div>
+      ))}
+      {isTrending && !trendingData ? (
+        <PageState kind={trending ? 'empty' : 'loading'} title={trending?.status === 'error' ? trending.message : '載入 LINE 熱門美股…'}
+          onRetry={trending ? retryTrending : undefined} />
+      ) : universePending ? (
+        <UniverseStatus state={universe} market={sourceMarket!} onRetry={retryUniverse} />
+      ) : insiderBlocked ? (
+        <PageState kind={market === 'US' && insiderBuys === undefined ? 'loading' : 'error'}
+          title={insiderSourceStatus ?? ''}
+          message="內部人集體買進條件尚未驗證，不會顯示未經篩選的結果。"
+          onRetry={insiderBuys === null ? () => setInsiderAttempt(attempt => attempt + 1) : undefined} />
+      ) : monthlyRevenueBlocked ? (
+        <PageState
+          kind={monthlyRevenue === undefined ? 'loading' : 'error'}
+          title={monthlyRevenue === undefined ? '載入月營收資料…' : '月營收資料尚未產生或暫時無法取得'}
+          message="月營收條件尚未驗證；請等待資料、重試或移除條件。不會顯示未經篩選的結果。"
+          onRetry={monthlyRevenue === null ? () => setMonthlyRevenueAttempt(attempt => attempt + 1) : undefined}
+        />
+      ) : growthBlocked ? (
+        <PageState
+          kind={growth === undefined ? 'loading' : 'error'}
+          title={growth === undefined ? '載入基本面資料（財報成長）…'
+            : growth === null ? '基本面資料（財報成長）尚未產生或暫時無法取得'
+              : '所選財報成長條件缺少比較資料'}
+          message={growth
+            ? '已取得部分成長資料，但所選條件的比較欄位或群組財報品質資料無法驗證；請重試或移除條件。不會顯示未經驗證的結果。'
+            : '已套用的財報成長條件尚未驗證；請等待資料、重試或移除條件。不會顯示未經篩選的結果。'}
+          onRetry={growth !== undefined ? () => setGrowthAttempt(attempt => attempt + 1) : undefined}
+        />
+      ) : filters.pe && peFigures === undefined ? (
+        <PageState kind="loading" title="載入本益比資料…" />
+      ) : filters.pe && peFigures === null ? (
+        <PageState kind="error" title="本益比資料尚未產生或暫時無法取得" message="請重新載入，或移除本益比條件；不會顯示未經篩選的結果。" onRetry={retryPe} />
+      ) : filters.per && peRiver === undefined ? (
+        <PageState kind="loading" title="載入本益比河流資料…" />
+      ) : filters.per && peRiver === null ? (
+        <PageState kind="error" title="本益比河流資料尚未產生或暫時無法取得" message="請重新載入，或移除河流分位條件；不會顯示未經篩選的結果。" onRetry={retryPeRiver} />
+      ) : ambushUnavailable ? (
+        <PageState kind="error" title={ambushUnavailable} message="流動性條件無法套用；請移除條件或等資料更新。" />
+      ) : valuationStatus ? (
+        <PageState kind="error" title="這個群組的股票沒有可用的本益比河流" message="河流分位條件尚未驗證；請移除該條件。" />
+      ) : charts && items.length > 0 ? (
+        <div className="screener-charts">
+          {chartParameters.error && <p role="status">{chartParameters.error}</p>}
+          <StockChartList key={group.key} rows={items} parameters={chartParameters.stocks} groupPeriods={group.maList}
+            openChart={options => openChart({ ...options, tf: '1D', maList: items.find(item => item.symbol === options.symbol)?.maList, list: chartListContext })} />
+        </div>
+      ) : (
+        <>
+        <div className="screener-list card" ref={listRef} onScroll={onScroll} role="list" aria-label={`${group.name}篩選結果`}>
+          {items.length ? (
+            <div className="screener-rows" style={{ height: items.length * ROW_HEIGHT }}>
+              {slice.map((item, offset) => (
+                <div role="listitem" key={item.symbol}>
+                  <Row
+                    item={item}
+                    marketDate={observationDate}
+                    pe={peFigures?.[item.symbol] ?? pe[item.symbol]}
+                    pills={pills}
+                    growth={growth}
+                    growthSourceFailed={growthSourceFailed}
+                    filters={filters}
+                    fixedMAs={fixedMAs}
+                    top={(start + offset) * ROW_HEIGHT}
+                    compact={compact}
+                    barScale={barScale}
+                    displayMode={displayMode}
+                    onOpen={() => openChart({ symbol: item.symbol, name: item.name, tf: '1D', maList: item.maList, list: chartListContext })}
+                  />
+                  <button type="button" className="screener-why" style={{ top: (start + offset) * ROW_HEIGHT }}
+                    aria-label={`查看 ${displayTicker(item.symbol)} 名單原因`} aria-haspopup="dialog"
+                    onClick={() => setExplainSymbol(item.symbol)}>
+                    <Info size={17} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="list-empty">
+              {manualList?.symbols.length === 0 ? (
+                <>這份手動自選清單還沒有股票。<br />
+                  <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>加入或移除股票</button></>
+              ) : query ? (
+                `沒有符合「${query}」的股票`
+              ) : appliedCount ? (
+                <>
+                  沒有符合篩選條件的股票
+                  <br />
+                  <button type="button" className="text-button" onClick={() => setSheetOpen(true)}>
+                    調整條件
+                  </button>
+                </>
+              ) : (
+                activeView === 'all' ? '此群組今日沒有股票' : `此群組今日沒有${STATUS_VIEW_LABELS[activeView]}的股票`
+              )}
+            </div>
+          )}
+        </div>
+        {compact && remaining > 0 && (
+          <p className="screener-more">往下還有 <span className="num">{remaining.toLocaleString('en-US')}</span> 檔</p>
+        )}
+        </>
+      )}
+    </>
+  );
+}
