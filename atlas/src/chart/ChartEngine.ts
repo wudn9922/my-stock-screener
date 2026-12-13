@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { usGridMinutes, usGridStart } from '../market-data/usIntradayGrid';
 import { isTaiwanNativeInterval } from '../market-data/taiwanIntradayClock';
 import { indexCandleDay } from '../market-data/indexCandleDay';
@@ -110,7 +111,7 @@ export class ChartEngine {
   private header: HTMLElement;
   private sourceLabel: HTMLElement;
   private legend: HTMLElement | null;
-  private upDown = { up: '#FF5A5F', down: '#2BC8A8' };
+  private upDown = { up: palette.red, down: palette.green };
   constructor(
     readonly host: HTMLElement,
     header: HTMLElement,
@@ -124,26 +125,26 @@ export class ChartEngine {
     this.chart = createChart(host, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: '#0E1014' },
+        background: { type: ColorType.Solid, color: palette.bg },
         textColor: AXIS_TEXT_COLOR,
         fontFamily: AXIS_FONT_FAMILY,
         fontSize: axisFontSize(),
         attributionLogo: true,
       },
-      grid: { vertLines: { color: '#1E232B' }, horzLines: { color: '#1E232B' } },
+      grid: { vertLines: { color: palette.grid }, horzLines: { color: palette.grid } },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: '#6b7587', width: 1, labelBackgroundColor: '#2b3340' },
-        horzLine: { color: '#6b7587', width: 1, labelBackgroundColor: '#2b3340' },
+        vertLine: { color: palette.crosshair, width: 1, labelBackgroundColor: palette.label },
+        horzLine: { color: palette.crosshair, width: 1, labelBackgroundColor: palette.label },
       },
       rightPriceScale: {
         alignLabels: true, // Native collision layout keeps close, MA and post-price badges readable.
-        borderColor: '#2A303A',
+        borderColor: palette.border,
         minimumWidth: 0,
         scaleMargins: { top: 0.05, bottom: 0.22 },
       },
       timeScale: {
-        borderColor: '#2A303A',
+        borderColor: palette.border,
         rightOffset: 40,
         barSpacing: 6,
         timeVisible: true,
@@ -159,11 +160,11 @@ export class ChartEngine {
       localization: { locale: 'en-US', priceFormatter: compactAxisPrice },
     });
     this.candles = this.chart.addSeries(CandlestickSeries, {
-      upColor: '#FF5A5F',
-      downColor: '#2BC8A8',
+      upColor: this.upDown.up,
+      downColor: this.upDown.down,
       borderVisible: false,
-      wickUpColor: '#FF5A5F',
-      wickDownColor: '#2BC8A8',
+      wickUpColor: this.upDown.up,
+      wickDownColor: this.upDown.down,
       // The native axis badge is the last *visible* close, even if priceLineSource is LastBar.
       lastValueVisible: false,
       priceLineVisible: false,
@@ -178,7 +179,7 @@ export class ChartEngine {
     });
     this.volume.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
     this.volumeAverage = this.chart.addSeries(LineSeries, {
-      color: '#f0b35b',
+      color: palette.average,
       lineWidth: 2,
       priceScaleId: 'volume',
       priceLineVisible: false,
@@ -233,8 +234,8 @@ export class ChartEngine {
       this.latestCandleLine.applyOptions({ price: bar.close });
     } else {
       this.latestCandleLine = this.candles.createPriceLine({
-        price: bar.close, color: '#6b7587', lineWidth: 1, lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true, title: '',
+        price: bar.close, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true, axisLabelTextColor: palette.bg, title: '',
       });
     }
   }
@@ -247,7 +248,7 @@ export class ChartEngine {
       this.postAxisLine.applyOptions({ price });
     } else {
       this.postAxisLine = this.candles.createPriceLine({
-        price, color: '#b694ef', lineVisible: false, axisLabelVisible: true, title: '',
+        price, color: palette.violet, lineVisible: false, axisLabelVisible: true, title: '',
       });
     }
   }
@@ -551,7 +552,7 @@ export class ChartEngine {
                 m.action === 'BUY' || m.action === 'COVER'
                   ? ('belowBar' as const)
                   : ('aboveBar' as const),
-              color: m.action === 'BUY' || m.action === 'COVER' ? '#66dbbb' : '#f09baa',
+              color: m.action === 'BUY' || m.action === 'COVER' ? palette.green : palette.red,
               shape:
                 m.action === 'BUY' || m.action === 'COVER'
                   ? ('arrowUp' as const)
@@ -597,7 +598,7 @@ export class ChartEngine {
             {
               time: time as UTCTimestamp,
               position: 'aboveBar' as const,
-              color: '#bca5e0',
+              color: palette.violet,
               shape: 'circle' as const,
               text: `SEC ${e.form}`,
               id: e.accession,

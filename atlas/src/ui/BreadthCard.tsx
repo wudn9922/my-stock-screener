@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useEffect, useState } from 'react';
 import { Gauge } from 'lucide-react';
@@ -122,13 +123,13 @@ function BreadthChart({
     return i >= 0 && history.ma20Pct[i] != null;
   }).sort();
   const thresholds = signals ? (['ma20', 'ma60'] as const).flatMap(ma => (['p10', 'p90'] as const).map(p => ({
-    id: ma.toUpperCase() + ' ' + p.toUpperCase(), color: ma === 'ma20' ? '#4699ef' : '#dfb550',
+    id: ma.toUpperCase() + ' ' + p.toUpperCase(), color: ma === 'ma20' ? palette.accent : palette.warn,
     value: signals.thresholds[ma][p],
   }))) : [];
   const lines: ChartLine[] = [
-    { id: 'MA20', color: '#4699ef', points: points(history.ma20Pct), markers: markers.map(time => ({ time, position: 'inBar', color: '#d3ddec', shape: 'circle' })) },
-    { id: 'MA60', color: '#dfb550', points: points(history.ma60Pct) },
-    { id: '50% 參考', color: '#6b7587', dashed: true, width: 1, points: history.dates.map(time => ({ time, value: 50 })) },
+    { id: 'MA20', color: palette.accent, points: points(history.ma20Pct), markers: markers.map(time => ({ time, position: 'inBar', color: palette.text, shape: 'circle' })) },
+    { id: 'MA60', color: palette.warn, points: points(history.ma60Pct) },
+    { id: '50% 參考', color: palette.crosshair, dashed: true, width: 1, points: history.dates.map(time => ({ time, value: 50 })) },
     ...thresholds.map(({id,color,value}): ChartLine => ({ id, color, dashed: true, width: 1, points: history.dates.map(time => ({ time, value })) })),
   ];
   return (

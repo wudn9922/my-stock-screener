@@ -137,7 +137,7 @@
     background: var(--accent-soft);
   }
   .screener-page .filter-badge {
-    color: #14110A;
+    color: var(--on-accent);
   }
   .screener-page .sort-field {
     position: relative;
@@ -419,7 +419,7 @@
     text-overflow: ellipsis;
     border: 0;
     background: var(--accent);
-    color: #14110A;
+    color: var(--on-accent);
     font-size: 15px;
     font-weight: 700;
   }

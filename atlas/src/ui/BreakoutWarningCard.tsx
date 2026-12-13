@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { useEffect, useId, useState } from 'react';
 import {
   loadBreakoutWarning, type BreakoutWarning, type BreakoutWarningMarket, type BreakoutWarningMethod,
@@ -27,11 +28,11 @@ const percentileScale: ChartScale = { format: rankFormat, range: { min: 0, max: 
 
 function CombinedChart({ market, method, limit }: { market: BreakoutWarningMarket; method: BreakoutWarningMethod; limit: number }) {
   const lines: ChartLine[] = [
-    { id: '指數', scale: 'left', color: '#d3ddec', points: market.closes.map(row => ({ time: row.date, value: row.close })) },
-    { id: '分位', scale: 'right', color: '#86b7eb', points: method.rows.map(row => ({ time: row.date, value: row.pct })) },
-    { id: 'P' + limit + ' 門檻', scale: 'right', color: '#e45858', dashed: true, width: 1, points: method.rows.map(row => ({ time: row.date, value: limit })) },
+    { id: '指數', scale: 'left', color: palette.text, points: market.closes.map(row => ({ time: row.date, value: row.close })) },
+    { id: '分位', scale: 'right', color: palette.accent, points: method.rows.map(row => ({ time: row.date, value: row.pct })) },
+    { id: 'P' + limit + ' 門檻', scale: 'right', color: palette.red, dashed: true, width: 1, points: method.rows.map(row => ({ time: row.date, value: limit })) },
   ];
-  const bands = method.rows.filter(row => row.low).map(row => ({ from: row.date, to: row.date, color: '#e4585833' }));
+  const bands = method.rows.filter(row => row.low).map(row => ({ from: row.date, to: row.date, color: palette.red + '33' }));
   return <>
     <TimeChart lines={lines} format={rankFormat} leftScale={indexScale} rightScale={percentileScale} bands={bands} zoom
       className="bw-chart bw-combined" ariaLabel={market.index.name + '與' + method.label + '達成率分位合併圖'} />

@@ -1,4 +1,4 @@
-.signal-outcomes { min-width: 0; width: 100%; }
+.signal-outcomes { font-variant-numeric: tabular-nums; min-width: 0; width: 100%; }
 .signal-outcomes > summary { cursor: pointer; padding: 12px 14px; font-weight: 650; }
 .signal-window { display: flex; gap: 8px; flex-wrap: wrap; }
 .signal-window button { border: 1px solid currentColor; border-radius: 8px; padding: 8px 12px; background: transparent; color: inherit; font: inherit; }
@@ -7,6 +7,7 @@
 .signal-cohort h3 { font-size: 15px; margin: 8px 0; }
 .signal-horizon { margin: 8px 0; min-width: 0; }
 .signal-outcomes .bo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.signal-outcomes .bo-metrics dd { text-align: right; }
 .signal-comparison {
   width: 100%;
   border-collapse: collapse;

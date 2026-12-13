@@ -1,4 +1,5 @@
-import { settleLayout } from './layout';
+import './screener-cards.scenario';
+import { resultScroller, settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { isCompactConsole } from './console-nav';
@@ -8,8 +9,12 @@ for (const short of [false, true]) test(`screener data health follows the virtua
   await mockSite(page);
   if (short) await page.setViewportSize({ width: 390, height: 520 });
   await page.goto('./?page=screener&group=tw_all');
-  const list = page.locator('.screener-list'); await expect(list).toBeVisible();
-  // Virtualized stock list keeps its own bounded, working scroll area.
+  const list = resultScroller(page); await expect(list).toBeVisible();
+  await expect(page.locator('.screener-row').first()).toBeVisible();
+  if (page.viewportSize()!.width <= 600) {
+    expect(await page.locator('.screener-list').evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+  }
+  // The virtualized rows must remain reachable via their actual scroll owner.
   expect(await list.evaluate(el => el.scrollHeight)).toBeGreaterThan(await list.evaluate(el => el.clientHeight));
   await list.evaluate(el => { el.scrollTop = 2000; });
   await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);

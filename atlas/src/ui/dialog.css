@@ -3,7 +3,7 @@
   position: fixed;
   inset: 0;
   z-index: 1300;
-  background: rgba(4, 6, 10, 0.6);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -16,7 +16,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   padding: 8px 18px 18px;
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 30px 80px var(--shadow);
 }
 .dialog-head {
   display: flex;
@@ -77,7 +77,7 @@
 .segmented > .active {
   background: var(--surface-3);
   color: var(--text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 1px 2px var(--shadow);
 }
 .segmented.compact > button {
   min-height: 40px;
@@ -89,10 +89,10 @@
   width: 18px;
   height: 12px;
   border-radius: 3px;
-  background: linear-gradient(90deg, #FF5A5F 50%, #2BC8A8 50%);
+  background: linear-gradient(90deg, var(--negative) 50%, var(--positive) 50%);
 }
 .swatch.us {
-  background: linear-gradient(90deg, #2BC8A8 50%, #FF5A5F 50%);
+  background: linear-gradient(90deg, var(--positive) 50%, var(--negative) 50%);
 }
 .dialog-facts {
   margin: 0 0 12px;

@@ -1,8 +1,8 @@
 .loupe {
   position: absolute;
-  border: 1px solid #7988a5;
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
-  box-shadow: 0 4px 14px #0008;
+  box-shadow: 0 4px 14px var(--shadow);
   z-index: 4;
   pointer-events: none;
 }

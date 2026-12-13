@@ -18,7 +18,7 @@
 }
 .earn-badge.soon {
   color: var(--warn);
-  background: rgba(224, 164, 58, 0.14);
+  background: var(--warn-soft);
 }
 
 /* Desktop rows are 64px tall and stack ticker / name: put the badge beside the ticker instead of a third line. */

@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getDailyBarResult } from "../app/dataSources";
 import type { BarResult } from "../market-data/MarketDataProvider";
@@ -86,7 +87,7 @@ export function RelativeStrengthPanel({ symbol, options, onChange }: {
         ? [
             {
               id: symbol,
-              color: "#3987e5",
+              color: palette.accent,
               points: comparison.points.map((point) => ({
                 time: point.time,
                 value: point.stock,
@@ -94,7 +95,7 @@ export function RelativeStrengthPanel({ symbol, options, onChange }: {
             },
             {
               id: benchmark,
-              color: "#c98500",
+              color: palette.warn,
               points: comparison.points.map((point) => ({
                 time: point.time,
                 value: point.benchmark,

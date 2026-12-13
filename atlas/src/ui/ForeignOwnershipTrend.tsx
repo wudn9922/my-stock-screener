@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LineSeries, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import type { Bar } from '../market-data/MarketDataProvider';
@@ -8,7 +9,7 @@ import { foreignShareChipsForSymbol, formatCount, isForeignStale, loadTwChips, t
 
 const source = 'https://data.gov.tw/dataset/20214';
 const title = '外資及陸資總持股（股）';
-const lineColor = '#2784c6';
+const lineColor = palette.accent;
 type Point = { time: UTCTimestamp; value: number; date: string };
 
 /** A missing observation lifts the pen. Only dates that already belong to the daily candle axis are plotted. */

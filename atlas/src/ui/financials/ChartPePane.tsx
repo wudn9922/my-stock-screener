@@ -1,3 +1,4 @@
+import { palette } from '../../app/palette';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createTextWatermark, LineSeries, type IChartApi, type ISeriesApi, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts';
 import { alignPePane, pePaneStrokes, tradedPeCandles } from '../../chart/PePaneData';
@@ -9,7 +10,7 @@ import { getMarketProfile } from '../../market-data/MarketProfile';
 import { loadWeeklyPrices, type PriceLoad } from './PeRiverCard';
 
 const TITLE = '歷史本益比 · 週收盤（倍）';
-const COLOR = '#7baaf4';
+const COLOR = palette.accent;
 
 async function loadDailyEvidence(symbol: string): Promise<Bar[] | null> {
   try {

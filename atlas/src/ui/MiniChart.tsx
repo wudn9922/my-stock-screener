@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   CandlestickSeries,
@@ -192,13 +193,13 @@ export function MiniChart({
     const chart: IChartApi = createChart(host, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: '#8A94A3',
+        background: { type: ColorType.Solid, color: palette.bg },
+        textColor: palette.axis,
         fontSize: 10,
         fontFamily: AXIS_FONT_FAMILY,
         attributionLogo: interactive,
       },
-      grid: { vertLines: { visible: false }, horzLines: { color: '#1E232B' } },
+      grid: { vertLines: { visible: false }, horzLines: { color: palette.grid } },
       crosshair: { mode: interactive ? CrosshairMode.Normal : CrosshairMode.Hidden },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: drawVolume ? 0.25 : 0.08 } },
       timeScale: { borderVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true, tickMarkFormatter },

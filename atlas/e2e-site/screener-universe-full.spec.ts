@@ -1,3 +1,4 @@
+import { resultScroller } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildLargeUniverse } from './largeUniverse';
@@ -39,7 +40,7 @@ test('US full-market list: scope, count and exclusions are shown; 6,000 rows sta
   const sortMs = Date.now() - mark;
 
   // Scroll to the end of the list and back: rows keep rendering.
-  const list = page.locator('.screener-list');
+  const list = resultScroller(page);
   mark = Date.now();
   await list.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
   await expect(page.locator('.screener-row').last()).toBeVisible();

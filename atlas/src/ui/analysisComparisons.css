@@ -91,6 +91,7 @@
   display: flex;
   align-items: center;
 }
+.screener-delta, .screener-changes { font-variant-numeric: tabular-nums; }
 .screener-changes {
   flex: 0 0 auto;
   margin: 0;

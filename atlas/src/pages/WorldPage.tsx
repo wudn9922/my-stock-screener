@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { chartList } from '../app/listContext';
 import { serializeRoute } from '../app/routes';
@@ -43,7 +44,7 @@ const RatesView = lazy(() => import('./RatesView'));
 const WorldAssetsView = lazy(() => import('./WorldAssetsView'));
 
 /** Categorical slots validated for the dark chart surface (fixed order; color follows the index). */
-export const SERIES_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];
+export const SERIES_COLORS = [palette.accent, palette.orange, palette.green, palette.warn, palette.rose, palette.lime, palette.violet, palette.red];
 const DEFAULT_VISIBLE = 6;
 const LEGEND_COLLAPSED = 8;
 const CONCURRENCY = 4;
@@ -82,17 +83,17 @@ function OverlayChart({
     const chart = createChart(host, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: '#8A94A3',
+        background: { type: ColorType.Solid, color: palette.bg },
+        textColor: palette.axis,
         fontSize: 11,
         fontFamily: '"IBM Plex Mono", ui-monospace, monospace',
         attributionLogo: false,
       },
-      grid: { vertLines: { visible: false }, horzLines: { color: '#1E232B' } },
+      grid: { vertLines: { visible: false }, horzLines: { color: palette.grid } },
       crosshair: {
         mode: CrosshairMode.Magnet,
-        vertLine: { color: '#6b7587', labelBackgroundColor: '#2b3340' },
-        horzLine: { color: '#6b7587', labelBackgroundColor: '#2b3340' },
+        vertLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
+        horzLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
       },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.08 } },
       timeScale: { borderVisible: false, rightOffset: 3 },
@@ -156,7 +157,7 @@ function OverlayChart({
       series.set(index.symbol, line);
     });
     const first = series.values().next().value;
-    first?.createPriceLine({ price: 0, color: '#4a5363', lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
+    first?.createPriceLine({ price: 0, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
     chart.timeScale().fitContent();
   }, [indices, loads, visible, window]);
   return <div ref={hostRef} className="overlay-chart" role="img" aria-label="世界指數相對表現走勢圖（起點為 0%）" />;

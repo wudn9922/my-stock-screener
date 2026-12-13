@@ -148,6 +148,8 @@ export function DrawableCandleChart({
     const chart = engine.current;
     if (!chart || !shown.length) return;
     const s = store.symbol(symbol);
+    // Volume points carry resolved colours and must be painted with this convention on first load, too.
+    chart.setUpDownColors(upDownColors(prefs.colors));
     chart.load(
       symbol,
       timeframe,
@@ -176,9 +178,8 @@ export function DrawableCandleChart({
       chart.volume.applyOptions({ priceFormat });
       chart.volumeAverage.applyOptions({ priceFormat });
     }
-  }, [state.ready, symbol, timeframe, shown, source, market, marketSymbol, precision, priceFormatter, unit, calendar, showVolume, showIndicators]);
+  }, [state.ready, symbol, timeframe, shown, source, market, marketSymbol, precision, priceFormatter, unit, calendar, showVolume, showIndicators, prefs.colors]);
   useEffect(() => {
-    engine.current?.setUpDownColors(upDownColors(prefs.colors));
     engine.current?.sync(
       saved.drawings,
       showIndicators ? saved.indicators : [],

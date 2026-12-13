@@ -364,7 +364,7 @@
 }
 .fin-chip.warn {
   color: var(--warn);
-  background: rgba(224, 164, 58, 0.12);
+  background: var(--warn-soft);
 }
 .fin-chip.basis {
   color: var(--text-3);
@@ -466,7 +466,7 @@
   fill: var(--accent-soft);
 }
 .fin-bar.selected .fin-hit {
-  fill: rgba(255, 255, 255, 0.035);
+  fill: color-mix(in srgb, var(--text) 4%, transparent);
 }
 .fin-value {
   fill: var(--text-2);

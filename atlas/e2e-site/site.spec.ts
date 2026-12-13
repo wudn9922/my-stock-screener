@@ -1,3 +1,4 @@
+import { resultScroller } from './layout';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
@@ -304,7 +305,7 @@ test('screener virtualizes a long list and opens rows without preset MAs', async
   const rendered = await page.locator('.screener-row').count();
   expect(rendered).toBeGreaterThan(5);
   expect(rendered).toBeLessThan(80);
-  await page.locator('.screener-list').evaluate((list) => list.scrollTo({ top: 64 * 400 }));
+  await resultScroller(page).evaluate((list) => list.scrollTo({ top: 64 * 400 }));
   await expect(page.locator('.screener-row').filter({ hasText: /./ }).first()).toBeVisible();
   await page.getByRole('searchbox', { name: '在群組內篩選' }).fill('台泥');
   await expect(page.locator('.screener-row')).toHaveCount(1);

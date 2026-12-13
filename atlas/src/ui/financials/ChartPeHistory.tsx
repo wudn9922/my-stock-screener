@@ -1,3 +1,4 @@
+import { palette } from '../../app/palette';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { loadFinancials, type FinancialsLoadResult } from '../../fundamentals/FinancialHistory';
 import { buildPeRiver, formatMultiple } from '../../fundamentals/peRiver';
@@ -26,7 +27,7 @@ export function ChartPeHistory({ symbol }: { symbol: string }) {
   const result = useMemo(() => loaded?.financials.status === 'ok' && loaded.prices.status === 'ok'
     ? buildPeRiver(loaded.financials.data, loaded.prices.bars, { asOfSec: loaded.prices.asOfSec, priceBasis: loaded.prices.priceBasis }) : null, [loaded]);
   const data = useMemo(() => result?.status === 'ok' ? buildRiverChartData(result.model, getMarketProfile(symbol)) : null, [result, symbol]);
-  const lines = useMemo(() => data ? [{ id: 'pe', color: '#6ba3f2', points: Object.entries(data.peByDate).map(([time, value]) => ({ time, value })) }] : [], [data]);
+  const lines = useMemo(() => data ? [{ id: 'pe', color: palette.accent, points: Object.entries(data.peByDate).map(([time, value]) => ({ time, value })) }] : [], [data]);
   const error = loaded?.financials.status !== 'ok' ? loaded?.financials.message : loaded.prices.status === 'error' ? loaded.prices.message : undefined;
   const headline = result?.status === 'ok'
     ? result.model.current ? formatMultiple(result.model.current.pe) : result.model.currentReason ?? '目前本益比無法計算。'

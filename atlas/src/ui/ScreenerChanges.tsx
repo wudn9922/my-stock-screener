@@ -198,7 +198,8 @@ function Comparison({
       if (disclosure.current) disclosure.current.open = !disclosure.current.open;
     }}>
       {issue ? "名單變化暫無法比較" : !result ? "載入名單變化…" :
-        `${period}新進入 ${result.rows.filter(r => r.kind === "entered").length} 檔、離開 ${result.rows.filter(r => r.kind === "left").length} 檔`}
+        <>{period}<span className="up">新進入 {result.rows.filter(r => r.kind === "entered").length} 檔</span>、
+          <span className="down">離開 {result.rows.filter(r => r.kind === "left").length} 檔</span></>}
     </button>
     <details ref={disclosure} className="research-disclosure screener-changes"
       onToggle={event => setOpen(event.currentTarget.open)}>
@@ -267,7 +268,7 @@ function Comparison({
                     onClick={() => setKind(key)}
                   >
                     {CHANGE_LABELS[key]}{" "}
-                    {result.rows.filter((row) => row.kind === key).length}
+                    <span className={key === "entered" ? "up" : key === "left" ? "down" : undefined}>{result.rows.filter((row) => row.kind === key).length}</span>
                   </button>
                 ))}
               </div>

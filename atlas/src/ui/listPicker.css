@@ -6,7 +6,7 @@
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.6);
+  background: var(--shadow);
 }
 .list-picker {
   box-sizing: border-box;
@@ -39,7 +39,7 @@
   cursor: pointer;
 }
 .list-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
-.list-option.unavailable { cursor: default; opacity: 0.6; }
+.list-option.unavailable { cursor: default; color: var(--text-3); }
 .list-option input { width: 20px; height: 20px; margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
 .list-option-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-option-meta { flex: 0 0 auto; color: var(--text-3); font-size: 12px; }

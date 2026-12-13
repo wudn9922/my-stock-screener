@@ -1,5 +1,5 @@
 import { SCREENER_DISPLAY_GROUPS, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
-import { type UIEvent } from 'react';
+import type { useScreenerViewport } from './useScreenerViewport';
 import { Info } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { type GroupItem, type ReportGroup } from '../report/schema';
@@ -14,11 +14,8 @@ import { StockChartList } from '../ui/StockChartList';
 import { useStockParameters } from '../cloud/useStockParameters';
 import type { ScreenerSource } from './ScreenerGroups';
 import type { ScreenerResults } from './useScreenerResults';
-import type { RefObject } from 'react';
 import type { UniverseState } from './useScreenerSources';
 import { Row } from './ScreenerResultRow';
-
-export const ROW_HEIGHT = 64;
 
 /** Placeholder while a full-market list loads, or why it cannot be shown. */
 function UniverseStatus({ state, market, onRetry }: { state: UniverseState; market: UniverseMarketKey; onRetry: () => void }) {
@@ -37,7 +34,7 @@ function UniverseStatus({ state, market, onRetry }: { state: UniverseState; mark
 
 export function ScreenerResultList({
   source, results, group, compact, filters, query, displayMode, universePending, charts, chartParameters,
-  chartListContext, listRef, onScroll, slice, start, scroll, pe, setExplainSymbol, setSheetOpen, navigate,
+  chartListContext, viewport, slice, pe, setExplainSymbol, setSheetOpen, navigate,
   openChart,
 }: {
   source: ScreenerSource;
@@ -51,17 +48,15 @@ export function ScreenerResultList({
   charts: boolean;
   chartParameters: ReturnType<typeof useStockParameters>;
   chartListContext: ReturnType<typeof chartList>;
-  listRef: RefObject<HTMLDivElement | null>;
-  onScroll: (event: UIEvent<HTMLDivElement>) => void;
+  viewport: ReturnType<typeof useScreenerViewport>;
   slice: GroupItem[];
-  start: number;
-  scroll: { top: number; height: number };
   pe: Record<string, PeFigures>;
   setExplainSymbol: (value: string) => void;
   setSheetOpen: (value: boolean) => void;
   navigate: PageProps['navigate'];
   openChart: PageProps['openChart'];
 }) {
+  const { listRef, start, scroll, rowHeight, cards, density, phone } = viewport;
   const { market, manualList, isTrending, trendingData, trending, retryTrending, universe, sourceMarket,
     retryUniverse } = source;
   const { items, pills, activeView, chips, growth, growthSourceFailed, fixedMAs, barScale, observationDate,
@@ -72,12 +67,18 @@ export function ScreenerResultList({
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
   const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
-  // Rows below the list's visible area (phone and tablet show the count under the list, like the reference).
-  const remaining = items.length - Math.min(items.length, Math.floor((scroll.top + scroll.height) / ROW_HEIGHT));
+  // Rows below the list's visible area (tablets show the count under the list).
+  const remaining = items.length - Math.min(items.length, Math.floor((scroll.top + scroll.height) / rowHeight));
 
   return (
     <>
-      {!charts && (compact ? (
+      {!charts && (cards || density === 'compact' ? (
+        <div className="screener-head" aria-hidden="true">
+          <span>代號／名稱</span>
+          {cards && <span className="num">收盤</span>}
+          <span className="num">漲跌幅</span>
+        </div>
+      ) : compact ? (
         <div className="screener-head" aria-hidden="true">
           <span>代號／名稱</span>
           <span className="head-ma">{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標' : firstMa ? `距 MA${firstMa}` : '均線乖離'}</span>
@@ -141,9 +142,9 @@ export function ScreenerResultList({
         </div>
       ) : (
         <>
-        <div className="screener-list card" ref={listRef} onScroll={onScroll} role="list" aria-label={`${group.name}篩選結果`}>
+        <div className="screener-list card" ref={listRef} role="list" aria-label={`${group.name}篩選結果`}>
           {items.length ? (
-            <div className="screener-rows" style={{ height: items.length * ROW_HEIGHT }}>
+            <div className="screener-rows" style={{ height: items.length * rowHeight }}>
               {slice.map((item, offset) => (
                 <div role="listitem" key={item.symbol}>
                   <Row
@@ -155,13 +156,15 @@ export function ScreenerResultList({
                     growthSourceFailed={growthSourceFailed}
                     filters={filters}
                     fixedMAs={fixedMAs}
-                    top={(start + offset) * ROW_HEIGHT}
+                    top={(start + offset) * rowHeight}
                     compact={compact}
+                    cards={cards}
+                    simple={density === 'compact'}
                     barScale={barScale}
                     displayMode={displayMode}
                     onOpen={() => openChart({ symbol: item.symbol, name: item.name, tf: '1D', maList: item.maList, list: chartListContext })}
                   />
-                  <button type="button" className="screener-why" style={{ top: (start + offset) * ROW_HEIGHT }}
+                  <button type="button" className="screener-why" style={{ top: (start + offset) * rowHeight }}
                     aria-label={`查看 ${displayTicker(item.symbol)} 名單原因`} aria-haspopup="dialog"
                     onClick={() => setExplainSymbol(item.symbol)}>
                     <Info size={17} aria-hidden="true" />
@@ -190,7 +193,7 @@ export function ScreenerResultList({
             </div>
           )}
         </div>
-        {compact && remaining > 0 && (
+        {compact && !phone && remaining > 0 && (
           <p className="screener-more">往下還有 <span className="num">{remaining.toLocaleString('en-US')}</span> 檔</p>
         )}
         </>

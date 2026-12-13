@@ -1,3 +1,4 @@
+import { palette } from '../../app/palette';
 import { useEffect, useRef } from 'react';
 import './timeChart.css';
 import { TimeBands, type TimeBand } from './TimeBands';
@@ -23,9 +24,9 @@ import {
  * Categorical slots validated for the dark chart surface (same order as the world overlay chart;
  * duplicated here so the lazily loaded rates view does not import the world page module).
  */
-export const RATES_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#9085e9'] as const;
+export const RATES_COLORS = [palette.accent, palette.orange, palette.green, palette.warn, palette.rose, palette.violet] as const;
 /** Warning hue for inverted spreads (a state, not a price direction, so it ignores 紅漲綠跌). */
-export const WARN_COLOR = '#e0a43a';
+export const WARN_COLOR = palette.warn;
 
 export interface ChartLine {
   id: string;
@@ -97,17 +98,17 @@ export function TimeChart({
     const chart = createChart(host, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: '#8a93a3',
+        background: { type: ColorType.Solid, color: palette.bg },
+        textColor: palette.axis,
         fontSize: 11,
         fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif',
         attributionLogo: false,
       },
-      grid: { vertLines: { visible: false }, horzLines: { color: '#1b212b' } },
+      grid: { vertLines: { visible: false }, horzLines: { color: palette.grid } },
       crosshair: {
         mode: CrosshairMode.Magnet,
-        vertLine: { color: '#6b7587', labelBackgroundColor: '#2b3340' },
-        horzLine: { color: '#6b7587', labelBackgroundColor: '#2b3340' },
+        vertLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
+        horzLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
       },
       leftPriceScale: { visible: false, borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
@@ -196,7 +197,7 @@ export function TimeChart({
     }
     if (zeroLine) {
       const first = series.values().next().value;
-      first?.createPriceLine({ price: 0, color: '#4a5363', lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
+      first?.createPriceLine({ price: 0, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
     }
     chart.timeScale().fitContent();
     if (countRef.current) countRef.current.textContent = String(pointsRef.current);

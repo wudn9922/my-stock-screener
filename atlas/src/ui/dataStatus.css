@@ -79,13 +79,13 @@
   white-space: nowrap;
 }
 .data-status-badge.is-ok {
-  color: var(--positive, #4bbb8b);
+  color: var(--positive);
 }
 .data-status-badge.is-late {
-  color: var(--warning, #e8b768);
+  color: var(--warn);
 }
 .data-status-badge.is-stale {
-  color: var(--negative, #ee6c76);
+  color: var(--negative);
 }
 .data-status-badge.is-unknown {
   color: var(--text-3);
@@ -98,7 +98,7 @@
   color: var(--text-3);
 }
 .data-status-delivery .data-status-badge.is-missing {
-  color: var(--negative, #ee6c76);
+  color: var(--negative);
 }
 .data-status-reason {
   padding: 0 8px 10px;

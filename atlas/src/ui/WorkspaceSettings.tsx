@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { AppStore } from '../app/AppStore';
@@ -18,7 +19,7 @@ const workspaceTools: Array<{ id: ToolKind; label: string; filled?: boolean; lab
 
 function styleFor(style: Partial<DrawingStyle> | undefined, filled: boolean): DrawingStyle {
   return {
-    color: style?.color ?? '#5ca9ff',
+    color: style?.color ?? palette.drawing,
     lineWidth: style?.lineWidth ?? 1,
     widthMode: style ? style.widthMode ?? 'pixels' : 'atr',
     lineStyle: style?.lineStyle ?? 'solid',

@@ -1,3 +1,4 @@
+import { palette } from '../../app/palette';
 import { useMemo, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Rates, RatesSpread } from '../../report/rates';
@@ -12,7 +13,7 @@ const RANGES = [
   { value: '5y' as const, label: '5年' },
   { value: 'all' as const, label: '全部' },
 ];
-const LINE_COLOR = '#3d8bfd';
+const LINE_COLOR = palette.accent;
 const MAX_EPISODES = 4;
 const finite = (x: number | null | undefined): x is number => typeof x === 'number' && Number.isFinite(x);
 

@@ -113,7 +113,7 @@
   flex-direction: row-reverse;
 }
 .sort-idle {
-  opacity: 0.4;
+  color: var(--text-3);
 }
 .data-table tbody tr {
   cursor: pointer;

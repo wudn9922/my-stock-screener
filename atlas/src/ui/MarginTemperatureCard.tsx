@@ -42,8 +42,8 @@ function Regions({ rows }: { rows: TemperatureReading[] }) {
   const widths = SPAN / Math.max(1, rows.length - 1);
   return <>
     {rows.map((row, i) => (row.hot || row.cold) && <g key={row.date}>
-      {row.hot && <rect data-state="hot" x={xp(i, rows.length) - widths / 2} y="12" width={widths + .8} height="188" fill="#df923b" fillOpacity=".20" />}
-      {row.cold && <rect data-state="cold" x={xp(i, rows.length) - widths / 2} y="12" width={widths + .8} height="188" fill="#398fe4" fillOpacity=".25" />}
+      {row.hot && <rect data-state="hot" x={xp(i, rows.length) - widths / 2} y="12" width={widths + .8} height="188" fill="var(--warn)" fillOpacity=".20" />}
+      {row.cold && <rect data-state="cold" x={xp(i, rows.length) - widths / 2} y="12" width={widths + .8} height="188" fill="var(--accent)" fillOpacity=".25" />}
     </g>)}
   </>;
 }
@@ -57,13 +57,13 @@ function SparkPanel({ rows, kind }: { rows: TemperatureReading[]; kind: 'pct' | 
   const value = heat ? latest.pct : latest.mdd;
   return <svg viewBox="0 0 900 124" preserveAspectRatio="none" role="img"
     aria-label={heat ? '融資熱度百分位週線，虛線為過熱門檻 90' : '融資冷度高點降幅週線，虛線為過冷門檻負 30%'}>
-    <text x="1" y="19" fill="#a9b1bf" fontSize="13">{heat ? '熱度' : '冷度'}</text>
-    <text x="1" y="45" fill="#8491a2" fontSize="11">{highest}</text>
-    <text x="1" y="112" fill="#8491a2" fontSize="11">{lowest}</text>
-    <line x1={LEFT} x2={RIGHT} y1={y(threshold)} y2={y(threshold)} stroke={heat ? '#df923b' : '#398fe4'} strokeDasharray="7 5" strokeWidth="1.4" />
-    <text x={RIGHT - 4} y={y(threshold) - 5} textAnchor="end" fill={heat ? '#dfab6c' : '#91c1fa'} fontSize="12">{heat ? '90' : '−30%'}</text>
-    <path d={pathFor(rows, r => r[kind], y)} stroke={heat ? '#edb06e' : '#86b7eb'} strokeWidth="2.2" vectorEffect="non-scaling-stroke" fill="none" />
-    {value !== null && <circle cx={xp(rows.length - 1, rows.length)} cy={y(value)} r="4.5" fill={heat ? '#edb06e' : '#86b7eb'} stroke="#101720" strokeWidth="1.5" />}
+    <text x="1" y="19" fill="var(--text-2)" fontSize="13">{heat ? '熱度' : '冷度'}</text>
+    <text x="1" y="45" fill="var(--text-3)" fontSize="11">{highest}</text>
+    <text x="1" y="112" fill="var(--text-3)" fontSize="11">{lowest}</text>
+    <line x1={LEFT} x2={RIGHT} y1={y(threshold)} y2={y(threshold)} stroke={heat ? 'var(--warn)' : 'var(--accent)'} strokeDasharray="7 5" strokeWidth="1.4" />
+    <text x={RIGHT - 4} y={y(threshold) - 5} textAnchor="end" fill={heat ? 'var(--warn)' : 'var(--accent-text)'} fontSize="12">{heat ? '90' : '−30%'}</text>
+    <path d={pathFor(rows, r => r[kind], y)} stroke={heat ? 'var(--warn)' : 'var(--accent)'} strokeWidth="2.2" vectorEffect="non-scaling-stroke" fill="none" />
+    {value !== null && <circle cx={xp(rows.length - 1, rows.length)} cy={y(value)} r="4.5" fill={heat ? 'var(--warn)' : 'var(--accent)'} stroke="var(--bg)" strokeWidth="1.5" />}
   </svg>;
 }
 function HistoricalChart({ rows, focusDate, onSelectDate }: {
@@ -86,13 +86,13 @@ function HistoricalChart({ rows, focusDate, onSelectDate }: {
     <svg className="mt-price-chart" viewBox="0 0 900 215" preserveAspectRatio="none" role="img"
       aria-label="加權指數對數刻度週線；橘色背景表示過熱提醒，藍色背景表示過冷提醒">
       <Regions rows={rows} />
-      <line x1={LEFT} x2={RIGHT} y1="200" y2="200" stroke="#364152" />
-      <text x="3" y="24" fill="#9ba7b7" fontSize="13">指數</text>
-      <text x="3" y="43" fill="#9ba7b7" fontSize="11">{number(Math.exp(max))}</text>
-      <text x="3" y="198" fill="#9ba7b7" fontSize="11">{number(Math.exp(min))}</text>
-      <path d={pathFor(rows, r => r.close, plotY)} fill="none" stroke="#d3ddec" strokeWidth="2" vectorEffect="non-scaling-stroke" />
-      <circle cx={xp(rows.length - 1, rows.length)} cy={plotY(latest.close)} r="4" fill="#d3ddec" />
-      {focusIndex >= 0 && <line data-testid="margin-temperature-history-marker" x1={markerX} x2={markerX} y1="12" y2="201" stroke="#a9b1bf" strokeDasharray="3 5" />}
+      <line x1={LEFT} x2={RIGHT} y1="200" y2="200" stroke="var(--grid)" />
+      <text x="3" y="24" fill="var(--text-3)" fontSize="13">指數</text>
+      <text x="3" y="43" fill="var(--text-3)" fontSize="11">{number(Math.exp(max))}</text>
+      <text x="3" y="198" fill="var(--text-3)" fontSize="11">{number(Math.exp(min))}</text>
+      <path d={pathFor(rows, r => r.close, plotY)} fill="none" stroke="var(--text-2)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      <circle cx={xp(rows.length - 1, rows.length)} cy={plotY(latest.close)} r="4" fill="var(--text-2)" />
+      {focusIndex >= 0 && <line data-testid="margin-temperature-history-marker" x1={markerX} x2={markerX} y1="12" y2="201" stroke="var(--text-2)" strokeDasharray="3 5" />}
     </svg>
     <div className="mt-plot-foot"><span>{rows[0]?.date}</span><span>加權指數（對數軸）</span><span>{latest.date}</span></div>
     <SparkPanel rows={rows} kind="pct" />
@@ -117,7 +117,7 @@ function Gauge({ title, value, range, threshold, cold }: {
   return <div className="mt-gauge">
     <div className="mt-gauge-head"><span>{title}</span><b>{percent(value)}</b></div>
     <div className="mt-gauge-track" role="meter" aria-label={title} aria-valuemin={lo} aria-valuemax={hi} aria-valuenow={value ?? undefined}>
-      <span className="mt-gauge-fill" style={{ width: `${value === null ? 0 : pct(value)}%`, background: cold ? '#398fe4' : '#df923b' }} />
+      <span className="mt-gauge-fill" style={{ width: `${value === null ? 0 : pct(value)}%`, background: cold ? 'var(--accent)' : 'var(--warn)' }} />
       <i className="mt-gauge-threshold" style={{ left: `${pct(threshold)}%` }} />
     </div>
     <div className="mt-gauge-ticks"><span>{lo}%</span><span>提醒門檻 {threshold}%</span><span>{hi}%</span></div>

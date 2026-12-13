@@ -1,3 +1,4 @@
+import { sitePreferences, type ScreenerDensity } from '../app/sitePreferences';
 import { ScreenerDisplaySelector, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
 import { X } from 'lucide-react';
 import type { PageProps } from './pageProps';
@@ -11,10 +12,11 @@ import type { ScreenerSource } from './ScreenerGroups';
 import type { ScreenerResults } from './useScreenerResults';
 
 export function ScreenerResultSummary({
-  source, results, compact, filters, setFilters, setView, charts, displayMode, setDisplayMode, scopedResults,
+  density, source, results, compact, filters, setFilters, setView, charts, displayMode, setDisplayMode, scopedResults,
   fixedDailyGroup, reportDay, resultCount, groupDateText, latestReportDay, universePending, noteOpen,
   setNoteOpen, openChart,
 }: {
+  density: ScreenerDensity;
   source: ScreenerSource;
   results: ScreenerResults;
   compact: boolean;
@@ -78,7 +80,15 @@ export function ScreenerResultSummary({
         <span className="result-count" aria-live="polite">{resultCount}</span>
         {fixedDailyGroup && <span className="screener-scope-note">日報符合 {counts.matched.toLocaleString('en-US')} 檔 · 日報日期 {reportDay}</span>}
       </div>}
-      {!charts && <ScreenerDisplaySelector mode={displayMode} onSelect={setDisplayMode} />}
+      {!charts && <>
+        <div className="segmented screener-density" role="group" aria-label="選股結果顯示方式">
+          {(['compact', 'detail'] as const).map(value => (
+            <button type="button" key={value} aria-pressed={value === density} className={value === density ? 'active' : ''}
+              onClick={() => sitePreferences.setScreenerDensity(value)}>{value === 'compact' ? '精簡' : '詳細'}</button>
+          ))}
+        </div>
+        {density === 'detail' && <ScreenerDisplaySelector mode={displayMode} onSelect={setDisplayMode} />}
+      </>}
       </div>
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
@@ -158,7 +168,7 @@ export function ScreenerResultSummary({
           名單範圍說明{noteOpen && <span>{universeMarketData.rosterCounts && '來源所稱「列出」是有資料的列數，不是套用條件後的結果。'}{universeMarketData.note}</span>}
         </button>
       )}
-      {!charts && displayMode === 'default' && growth && pills.some(isGrowthPill) && (
+      {!charts && density === 'detail' && displayMode === 'default' && growth && pills.some(isGrowthPill) && (
         <p className="screener-growth-legend">推＝含推算第 4 季，低＝低信心 EPS 排除，{LEVEL_TEXT.partial}／{LEVEL_TEXT.limited}＝財報品質。點成長率查看來源。</p>
       )}
     </>

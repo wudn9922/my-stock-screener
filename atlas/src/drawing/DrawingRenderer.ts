@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { drawFibonacci } from '../tools/Fibonacci';
 import { rectangleCorners, drawRectangle } from '../tools/Rectangle';
 import { measurementLabel, compactMeasurementLabel } from '../tools/Measurement';
@@ -44,10 +45,10 @@ function drawMeasurementLabel(
     Math.min(height - boxHeight - 4 * ry, Math.min(a.y, b.y) * ry - boxHeight - 3 * ry),
   );
   ctx.globalAlpha = 0.92;
-  ctx.fillStyle = '#0f1319';
+  ctx.fillStyle = palette.bg;
   ctx.fillRect(x, y, boxWidth, boxHeight);
   ctx.globalAlpha = 1;
-  ctx.fillStyle = '#e5efff';
+  ctx.fillStyle = palette.text;
   ctx.fillText(display, x + 4 * rx, y + 11 * ry);
   ctx.restore();
 }
@@ -167,7 +168,7 @@ export class DrawingRenderer implements IPrimitivePaneRenderer {
               // Drawing opacity affects the object and its fill, while handles stay crisp.
               ctx.globalAlpha = 1;
               ctx.beginPath();
-              ctx.fillStyle = '#0f1319';
+              ctx.fillStyle = palette.bg;
               ctx.strokeStyle = d.style.color;
               ctx.lineWidth = 1.5 * rx;
               ctx.ellipse(p.x * rx, p.y * ry, 5 * rx, 5 * ry, 0, 0, Math.PI * 2);
@@ -190,7 +191,7 @@ export class DrawingRenderer implements IPrimitivePaneRenderer {
           const p = this.projection.toPoint(scene.candidate);
           if (p) {
             ctx.save();
-            ctx.strokeStyle = '#d9e7fa';
+            ctx.strokeStyle = palette.text;
             ctx.lineWidth = rx;
             ctx.setLineDash([3 * rx, 3 * rx]);
             ctx.beginPath();

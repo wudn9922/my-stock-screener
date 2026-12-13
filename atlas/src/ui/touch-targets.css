@@ -1,0 +1,118 @@
+/* The page and chart load separate CSS chunks. Keep hit areas on the actual
+   controls (or their native labels), including the horizontally scrolling rows. */
+@media (max-width: 600px) {
+  .screener-page .screener-market-switch { padding-block: 0; }
+  .screener-page .chip-row { padding-block: 0; }
+  .screener-page .screener-market-switch > button::before,
+  .screener-page .chip::before { content: none; }
+  .screener-page :is(.screener-market-switch, .active-filters, .status-seg) button,
+  .screener-page button.chip,
+  .screener-page button.screener-note,
+  .screener-page .screener-context summary,
+  .screener-page .screener-context .analysis-comparison-row > button,
+  .page-footer-note .help-disclosure > summary,
+  .watchlist-page .upcoming-events > summary,
+  .watchlist-page .wb-detail th a,
+  .fs-sheet :is(button, summary, .fs-switch, .fs-number, .fs-number input),
+  .fs-sheet .fs-selection button,
+  .fs-sheet .fs-details > summary {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .screener-page .screener-tools .filter-field input,
+  .screener-page .screener-tools .sort-field select { min-height: 44px; }
+  .screener-page .screener-tools .sort-field select { top: -1px; }
+
+  .fs-sheet .fs-switch { align-items: center; }
+  .fs-sheet .fs-handle { min-height: 44px; align-items: center; }
+  .fs-sheet .fs-range-track { height: 44px; }
+  .fs-sheet .fs-range-track::before,
+  .fs-sheet .fs-range-fill { top: 20px; }
+  .fs-sheet .fs-range-zero { top: 16px; }
+  /* Expand each native thumb by 11px per side without moving its centre or
+     changing the usable extent of the dual slider. Only thumbs take touches. */
+  .fs-sheet .fs-range-track input[type='range'] {
+    left: -11px;
+    width: calc(100% + 22px);
+    max-width: none;
+    height: 44px;
+    --thumb: radial-gradient(circle, var(--text) 8px, var(--accent) 8px 11px, transparent 11px);
+  }
+  .fs-sheet .fs-range-track input[type='range']::-webkit-slider-runnable-track { height: 44px; }
+  .fs-sheet .fs-range-track input[type='range']::-webkit-slider-thumb {
+    width: 44px;
+    height: 44px;
+    margin-top: 0;
+    background: var(--thumb);
+    border: 0;
+  }
+  .fs-sheet .fs-range-track input[type='range']::-moz-range-thumb {
+    width: 44px;
+    height: 44px;
+    background: var(--thumb);
+    border: 0;
+  }
+
+  /* Spend the existing 6px above the tabs instead of taking 4px from the plot. */
+  .ws-header.ws-header-compact > .ws-stock-controls { margin-top: 2px; }
+  .ws-header.ws-header-compact .stock-page-controls > .stock-tabs { gap: 8px; }
+  .ws-header.ws-header-compact .stock-page-controls .stock-tabs > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .ws-header.ws-header-compact .stock-page-controls .stock-tabs > button::before,
+  .app-shell .chart-toolbar .timeframe-buttons button::before { content: none; }
+  /* Grow upward into the non-interactive price row, not over the tabs. */
+  .ws-header.ws-header-compact .ws-stock-statistics .ws-stats-menu > .ws-stats-toggle::before {
+    inset: -25px -12px -2px;
+  }
+
+  .ws-header.ws-header-compact .ws-extended-line {
+    min-height: 44px;
+  }
+  .ws-header.ws-header-compact .ws-extended-line::before { position: static; }
+  /* Keep the vendor mark unobscured in its original position. */
+  .chart-host #tv-attr-logo::before {
+    content: '';
+    position: absolute;
+    inset: -21px -5px -4px -4px;
+  }
+
+  .app-shell .chart-toolbar .timeframe-buttons button {
+    min-width: 44px;
+    height: 44px;
+  }
+  .app-shell .chart-toolbar .timeframe-intraday-wrap { min-width: 61px; }
+  .app-shell:has(.chart-host[data-away-from-latest]) > .chart-toolbar .timeframe-intraday-wrap { margin-left: 0; }
+  .app-shell .chart-toolbar .toolbar-button { padding-inline: 6px; }
+  .app-shell .chart-toolbar { padding-inline: 6px; gap: 3px; }
+  .bottom-sheet .sheet-tabs button,
+  .bottom-sheet .help-disclosure > summary,
+  .bottom-sheet .indicator-panel .foreign-flow-control,
+  .app-shell .foreign-flow-mobile .foreign-flow-disclosure,
+  .app-shell .foreign-flow-mobile a,
+  .chart-pe-history .help-disclosure > summary {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .app-shell .foreign-flow-mobile a { display: inline-flex; align-items: center; }
+}
+
+/* At the smallest widths the drawing tools can scroll rather than covering the
+   primary periods. Keep a whole 44px intraday interval beside the scroll hint. */
+@media (max-width: 389px) {
+  .app-shell:not(.chart-focus) > .chart-toolbar {
+    padding-inline: 2px;
+    gap: 2px;
+    overflow-x: auto;
+  }
+  .app-shell .chart-toolbar .timeframe-buttons:has(.timeframe-intraday-wrap) { min-width: 199px; }
+}
+
+/* 320px: seven 44px controls leave 12px for the divider, hint and gaps. */
+@media (max-width: 339px) {
+  .app-shell:not(.chart-focus) > .chart-toolbar { padding-inline: 0; gap: 1px; }
+  .app-shell .chart-toolbar .timeframe-buttons:has(.timeframe-intraday-wrap) { min-width: 185px; padding: 0; }
+  .app-shell .chart-toolbar .timeframe-intraday-wrap { margin-left: 0; min-width: 53px; }
+  .app-shell .chart-toolbar .timeframe-scroll-hint { flex-basis: 8px; font-size: 10px; }
+}

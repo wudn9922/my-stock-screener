@@ -3,7 +3,7 @@ import { PageFooterNote } from '../ui/PageFooterNote';
 // Keep the original stylesheet order even when display controls live in child modules.
 import './screener-display-group.css';
 import type { ScreenerDisplayMode } from './ScreenerDisplayGroup';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type UIEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PageProps } from './pageProps';
 import { ReportGate } from './ReportGate';
 import { type GroupItem, type Report } from '../report/schema';
@@ -32,11 +32,11 @@ import { ScreenerGroups, useScreenerGroup } from './ScreenerGroups';
 import { useScreenerResults } from './useScreenerResults';
 import { screenerToolbar } from './ScreenerToolbar';
 import { ScreenerResultSummary } from './ScreenerResultSummary';
-import { ROW_HEIGHT, ScreenerResultList } from './ScreenerResultList';
+import { ScreenerResultList } from './ScreenerResultList';
 import '../ui/research.css';
 import './screener-overview.css';
-
-const OVERSCAN = 8;
+import { useScreenerViewport } from './useScreenerViewport';
+import './screener-cards.css';
 
 /** The screener's `f` parameter, read from the address bar (the site router keeps it there). */
 /** Shortest 52-week window among rows that do not have a full year yet (median of the short ones). */
@@ -85,9 +85,7 @@ function ScreenerView({
   const [noteOpen, setNoteOpen] = useState(false);
   const [explainSymbol, setExplainSymbol] = useState("");
   const [draftNeedsGrowth, setDraftNeedsGrowth] = useState(false);
-  const [scroll, setScroll] = useState({ top: 0, height: 600 });
   const [pe, setPe] = useState<Record<string, PeFigures>>({});
-  const listRef = useRef<HTMLDivElement>(null);
   const filterButtonRef = useRef<HTMLButtonElement>(null);
   const compact = useCompactLayout();
   const pageActive = usePageActive();
@@ -103,26 +101,14 @@ function ScreenerView({
     growth, growthLoading, valuationStatus, valuationStatusFor, availability, countFor, coverage,
     resultsBlocked, ambushUnavailable, peFigures, peRiver, retryPe, retryPeRiver } = results;
 
-  useEffect(() => {
-    listRef.current?.scrollTo?.({ top: 0 });
-    setScroll((previous) => ({ ...previous, top: 0 }));
-  }, [group?.key, query, activeSort, filterText, activeView]);
-  useEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const measure = () => setScroll((previous) => ({ ...previous, height: list.clientHeight || 600 }));
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(list);
-    return () => observer.disconnect();
-  }, [group?.key, charts]);
-  const start = Math.max(0, Math.floor(scroll.top / ROW_HEIGHT) - OVERSCAN);
-  const end = Math.min(items.length, Math.ceil((scroll.top + scroll.height) / ROW_HEIGHT) + OVERSCAN);
+  const viewport = useScreenerViewport(pageActive, items.length,
+    JSON.stringify([group?.key, query, activeSort, filterText, activeView]));
+  const { start, end, density } = viewport;
   const slice = items.slice(start, end);
   // P/E for the rows on screen only, after scrolling settles.
-  const visibleKey = slice.map((item) => item.symbol).join(',');
+  const visibleKey = density === 'compact' ? '' : slice.map((item) => item.symbol).join(',');
   useEffect(() => {
+    if (!visibleKey) return;
     let live = true;
     const timer = setTimeout(() => {
       const wanted = slice.filter((item) => !pe[item.symbol] && !item.symbol.startsWith('^') && item.status !== 'failed');
@@ -165,10 +151,6 @@ function ScreenerView({
         <b>報告沒有選股群組</b>
       </div>
     );
-  const onScroll = (event: UIEvent<HTMLDivElement>) => {
-    const top = event.currentTarget.scrollTop;
-    setScroll((previous) => (Math.abs(previous.top - top) < ROW_HEIGHT / 2 ? previous : { ...previous, top }));
-  };
   const changeGroup = (key: string) => {
     setView('all');
     setCharts(false);
@@ -224,14 +206,14 @@ function ScreenerView({
 
   return (
     <>
-    <div className="screener-body">
+    <div className="screener-body" data-density={density}>
       <ScreenerGroups
         source={source} group={group} compact={compact} headDate={headDate} reportDay={reportDay}
         filterText={filterText} fixedDailyGroup={fixedDailyGroup} scopedResults={scopedResults}
         switchMarket={switchMarket} changeGroup={changeGroup} navigate={navigate} changes={changes}
       />
       {tools}
-      <ScreenerResultSummary
+      <ScreenerResultSummary density={density}
         source={source} results={results} compact={compact} filters={filters} setFilters={setFilters}
         setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={setDisplayMode}
         scopedResults={scopedResults} fixedDailyGroup={fixedDailyGroup} reportDay={reportDay}
@@ -241,8 +223,8 @@ function ScreenerView({
       <ScreenerResultList
         source={source} results={results} group={group} compact={compact} filters={filters} query={query}
         displayMode={displayMode} universePending={universePending} charts={charts}
-        chartParameters={chartParameters} chartListContext={chartListContext} listRef={listRef} onScroll={onScroll}
-        slice={slice} start={start} scroll={scroll} pe={pe} setExplainSymbol={setExplainSymbol}
+        chartParameters={chartParameters} chartListContext={chartListContext} viewport={viewport}
+        slice={slice} pe={pe} setExplainSymbol={setExplainSymbol}
         setSheetOpen={setSheetOpen} navigate={navigate} openChart={openChart}
       />
       {dock}

@@ -390,7 +390,7 @@ export function Site() {
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
-          <button ref={settingsButton} type="button" className="icon-button" aria-label="顯示設定" aria-haspopup="dialog" title="顯示設定" onClick={() => setSettingsOpen(true)}>
+          <button ref={settingsButton} type="button" className="icon-button" aria-label="顯示設定" aria-haspopup="dialog" title="顯示設定（漲跌顏色）" onClick={() => setSettingsOpen(true)}>
             <Settings size={18} />
           </button>
         </div>

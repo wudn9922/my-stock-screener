@@ -211,20 +211,20 @@ export function HistoryPlot({
                 y={Math.min(y(v), y(0))}
                 width={Math.min(10, 520 / points.length)}
                 height={Math.max(1, Math.abs(y(v) - y(0)))}
-                fill={v >= 0 ? "#e67c73" : "#45b69c"}
+                fill={v >= 0 ? "var(--up)" : "var(--down)"}
               >
                 <title>{d} {pointTitle(v)}</title>
               </rect>
             ),
           )
         ) : (
-          <path d={line(points)} fill="none" stroke="#3987e5" strokeWidth="2" />
+          <path d={line(points)} fill="none" stroke="var(--accent)" strokeWidth="2" />
         )}
         {secondary && (
           <path
             d={line(secondary, true)}
             fill="none"
-            stroke="#d5a02e"
+            stroke="var(--warn)"
             strokeWidth="2"
           />
         )}

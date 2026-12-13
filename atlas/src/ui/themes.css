@@ -138,16 +138,16 @@
 }
 @supports (background: color-mix(in srgb, red 10%, blue)) {
   .theme-tile.heat-up {
-    background: color-mix(in srgb, var(--up) var(--mix), var(--surface-2));
+    background: color-mix(in srgb, var(--up) min(36%, calc(var(--mix) * 0.5)), var(--surface-2));
     border-color: color-mix(in srgb, var(--up) var(--mix), var(--border));
   }
   .theme-tile.heat-down {
-    background: color-mix(in srgb, var(--down) var(--mix), var(--surface-2));
+    background: color-mix(in srgb, var(--down) min(36%, calc(var(--mix) * 0.5)), var(--surface-2));
     border-color: color-mix(in srgb, var(--down) var(--mix), var(--border));
   }
 }
 .theme-tile.thin {
-  opacity: 0.6;
+  color: var(--text-2);
   border-style: dashed;
 }
 .tile-top {
@@ -175,9 +175,10 @@
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   color: var(--text);
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--shadow);
 }
 .tile-value {
+  text-align: right;
   font-size: 24px;
   line-height: 1.15;
   font-weight: 700;
@@ -191,24 +192,25 @@
 }
 .tile-spark .spark-line {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.9);
+  stroke: var(--text);
   stroke-width: 1.7;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 .tile-spark .spark-area {
-  fill: rgba(255, 255, 255, 0.13);
+  fill: color-mix(in srgb, var(--text) 13%, transparent);
   stroke: none;
 }
 .tile-spark.flat .spark-line {
   stroke: var(--text-3);
 }
 .tile-spark.flat .spark-area {
-  fill: rgba(255, 255, 255, 0.05);
+  fill: color-mix(in srgb, var(--text) 5%, transparent);
 }
 .tile-sub {
+  text-align: right;
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.78);
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -408,7 +410,7 @@
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: rgba(4, 6, 10, 0.62);
+  background: var(--scrim);
   animation: fade-in 0.15s ease-out;
 }
 .theme-sheet {
@@ -420,7 +422,7 @@
   border: 1px solid var(--border-strong);
   border-bottom: 0;
   border-radius: 18px 18px 0 0;
-  box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 -20px 60px var(--shadow);
   padding-bottom: var(--safe-bottom);
   animation: sheet-up 0.24s var(--ease);
   transition: transform 0.18s var(--ease);
@@ -823,7 +825,7 @@
   .theme-sheet-backdrop {
     align-items: stretch;
     justify-content: flex-end;
-    background: rgba(4, 6, 10, 0.4);
+    background: var(--scrim);
   }
   .theme-sheet {
     width: 480px;
@@ -832,7 +834,7 @@
     border: 0;
     border-left: 1px solid var(--border-strong);
     border-radius: 0;
-    box-shadow: -20px 0 60px rgba(0, 0, 0, 0.45);
+    box-shadow: -20px 0 60px var(--shadow);
     animation: sheet-in 0.22s var(--ease);
   }
   .sheet-head {
@@ -992,10 +994,10 @@
 }
 @supports (background: color-mix(in srgb, red 10%, blue)) {
   .map-cell.heat-up {
-    background: color-mix(in srgb, var(--up) var(--mix), var(--surface-2));
+    background: color-mix(in srgb, var(--up) min(36%, calc(var(--mix) * 0.5)), var(--surface-2));
   }
   .map-cell.heat-down {
-    background: color-mix(in srgb, var(--down) var(--mix), var(--surface-2));
+    background: color-mix(in srgb, var(--down) min(36%, calc(var(--mix) * 0.5)), var(--surface-2));
   }
 }
 .map-cell.heat-na {
@@ -1018,6 +1020,7 @@
   overflow-wrap: anywhere;
 }
 .map-cell .map-pct {
+  font-variant-numeric: tabular-nums;
   font-size: 0.9em;
   line-height: 1.1;
 }
@@ -1031,7 +1034,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 20px var(--shadow);
   font-size: 12px;
   line-height: 1.4;
   color: var(--text-2);

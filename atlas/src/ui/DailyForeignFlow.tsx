@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reserveForeignFlowSpace, retainForeignTimeWindow, useNarrowForeignFlow } from './mobileForeignFlow';
 import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
@@ -132,7 +133,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
     placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
     series.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
-    series.createPriceLine({ price: 0, color: '#8491a3', lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
+    series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     histogram.current = series;
     setOwnershipHistogram({ chart, series });
     return () => {
@@ -143,7 +144,7 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   useLayoutEffect(() => {
     const { up, down } = upDownColors(colors);
     histogram.current?.setData(available.map(({ time, value }) => ({
-      time, value, color: value === 0 ? '#8491a3' : value > 0 ? up : down,
+      time, value, color: value === 0 ? palette.axis : value > 0 ? up : down,
     })));
     paint();
   }, [colors, available, paint]);

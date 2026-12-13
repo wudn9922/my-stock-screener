@@ -1,3 +1,4 @@
+import { ScreenerSparkline } from './ScreenerSparkline';
 import { ScreenerDisplayMetrics, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
 import { useState, type MouseEvent } from 'react';
 import { itemStatusOf, type GroupItem } from '../report/schema';
@@ -23,14 +24,14 @@ export function maBarScale(items: readonly GroupItem[]) {
 }
 
 /** Distance to the row's first MA as a centred bar: right (up) for above, left (down) for below, full at ±scale%. */
-function MaBar({ distance, scale = 20 }: { distance: number | null; scale?: number }) {
+function MaBar({ distance, period, scale = 20 }: { distance: number | null; period?: number; scale?: number }) {
   const width = distance === null ? 0 : (Math.min(Math.abs(distance), scale) / scale) * 50;
   return (
     <span className={`row-ma-bar ${toneClass(distance)}`} aria-hidden="true">
       <span className="ma-bar-track">
         <span className="ma-bar-fill" style={{ width: `${width}%` }} />
       </span>
-      <span className="ma-bar-value">{formatPercent(distance, 1)}</span>
+      <span className="ma-bar-value">{period ? `MA${period} ` : null}{formatPercent(distance, 1)}</span>
     </span>
   );
 }
@@ -46,6 +47,7 @@ export function Row({
   top,
   onOpen,
   marketDate,
+  cards, simple,
   compact = false,
   barScale,
   displayMode,
@@ -63,6 +65,8 @@ export function Row({
   marketDate?: string | null;
   /** Phone and tablet grid: distance bar, P/E column, ▲/▼ change; the MA list and the note move into the title. */
   compact?: boolean;
+  simple: boolean;
+  cards: boolean;
   barScale?: number;
   displayMode: ScreenerDisplayMode;
 }) {
@@ -157,7 +161,7 @@ export function Row({
             {pill.text}
           </span>
         ))}
-        {compact && !shownPills.length && <MaBar distance={distances[0]?.distance ?? null} scale={barScale} />}
+        {compact && !shownPills.length && <MaBar distance={distances[0]?.distance ?? null} scale={barScale} period={cards ? distances[0]?.period : undefined} />}
         {distances.map(({ period, distance }) => (
           <span key={period} className={`ma-pill ${toneClass(distance)}`} title={`收盤相對 MA${period} 的乖離`}>
             MA{period} {distance === null ? '—' : formatPercent(distance, 1)}
@@ -167,12 +171,20 @@ export function Row({
         {note && <span className="row-note">{note}</span>}
       </span>
   );
-  const cells = (
+  const changeCell = (
+    <span className={`row-quote ${tone}`}>
+      {!simple && <b>{formatPrice(item.close)}</b>}
+      <span className="change-pill"><i className="change-sign">{changeSign}</i>{changeSign ? change.slice(1) : change}</span>
+    </span>
+  );
+  if (simple) return <a {...rowProps} {...linkProps}>{identity}{changeCell}</a>;
+  const indicators = (
     <>
       {displayMode === 'default' ? defaultMetricCell : (
         <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} growthSourceFailed={growthSourceFailed} />
       )}
       <span className="row-pe" title={unresolvedPeText ?? peDescription ?? undefined}>
+        {cards && <small className="card-pe-label" aria-hidden="true">本益比</small>}
         {hasPe && pe ? (
           <>
             <span className="sr-only">{peDescription}</span>
@@ -197,11 +209,18 @@ export function Row({
           <span className="row-pe-none">—</span>
         ) : null}
       </span>
-      <span className={`row-quote ${tone}`}>
-        <b>{formatPrice(item.close)}</b>
-        {/* Phone and tablet draw ▲/▼ before the unsigned value; the signed text stays on wider screens. */}
-        <span className="change-pill"><i className="change-sign">{changeSign}</i>{changeSign ? change.slice(1) : change}</span>
-      </span>
+    </>
+  );
+  const cells = (
+    <>
+      {cards ? (
+        <span className="screener-card-data">
+          {displayMode === 'default' && !shownPills.length && <span className="card-rs">RS {item.metrics?.rsRank ?? '—'}</span>}
+          {indicators}
+          <ScreenerSparkline symbol={item.symbol} />
+        </span>
+      ) : indicators}
+      {changeCell}
     </>
   );
   if (!shownPills.some(({ pill }) => pill.growth)) return <a {...rowProps} {...linkProps}>{identity}{cells}</a>;

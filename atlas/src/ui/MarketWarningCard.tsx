@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import { useEffect, useId, useState } from 'react';
 import type { MarketWarnings } from '../report/schema';
 import { loadMarketWarnings, weeklySample, type WarningsResult } from '../report/marketWarnings';
@@ -10,7 +11,7 @@ import './marketWarnings.css';
 const ratio = (value: number | null | undefined) => value == null ? '資料不足' : `${(value * 100).toFixed(1)}%`;
 const percent = (value: number) => `${(value * 100).toFixed(0)}%`;
 const number = (value: number) => value.toFixed(1);
-const COLORS = ['#4699ef', '#35bba0', '#dfb550', '#a798e8'];
+const COLORS = [palette.accent, palette.green, palette.warn, palette.violet];
 const priceScale: ChartScale = { logarithmic: true, format: value => value.toLocaleString('zh-TW', { maximumFractionDigits: 2 }) };
 const ratioScale: ChartScale = { format: percent };
 const countScale: ChartScale = { format: number };
@@ -31,12 +32,12 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
   const grey = (symbol: string): TimeBand[] => {
     const rows = report.indices[symbol]!.series, first = rows[0]!.date, last = rows.at(-1)!.date;
     return report.indices[symbol]!.corrections.filter(band => band.end >= first && band.start <= last)
-      .map(band => ({ from: band.start < first ? first : band.start, to: band.end > last ? last : band.end, color: '#919bad23' }));
+      .map(band => ({ from: band.start < first ? first : band.start, to: band.end > last ? last : band.end, color: palette.axis + '23' }));
   };
   const chosen = weeklySample(index.series, window <= 10);
   const hasClose = index.series.some(row => row.close != null);
   const priceLine: ChartLine = {
-    id: selected + ' 收盤', color: '#d3ddec', scale: 'left',
+    id: selected + ' 收盤', color: palette.text, scale: 'left',
     points: index.series.map(row => ({ time: row.date, value: row.close ?? null })),
   };
   const withIndex = (lines: ChartLine[]): ChartLine[] => hasClose ? [priceLine, ...lines] : lines;
@@ -84,14 +85,14 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
       <p className="source-note">{index.validated ? '僅台股有歷史參考價值' : '此指數無歷史驗證'}{index.proxy ? ` · 成交量代理 ${index.proxy}` : ''} · {sourceLabel(index.meta?.price.source)}{index.proxy && index.meta?.volume ? ` · 量來源：${sourceLabel(index.meta.volume.source)}` : ''}</p>
       <dl className="mw-values"><div><dt>上漲日量增</dt><dd>{ratio(index.latest[`up_vol_up_ratio_${window}`])}</dd></div><div><dt>下跌日量縮</dt><dd>{ratio(index.latest[`down_vol_down_ratio_${window}`])}</dd></div><div><dt>avg60／過去中位數</dt><dd>{ratio(index.latest.avg60)}／{ratio(index.latest.median756)}</dd></div></dl>
       <TimeChart lines={withIndex(volumeLines)} format={percent} leftScale={priceScale} rightScale={ratioScale} zoom className="mw-plot" ariaLabel={`${selected} 指數價量比例圖`}
-        bands={[...grey(selected), ...stateBands(index.series, i => index.series[i]!.vol60_weak === true, '#e4585828')]} />
+        bands={[...grey(selected), ...stateBands(index.series, i => index.series[i]!.vol60_weak === true, palette.red + '28')]} />
       <p className="mw-legend">{scaleLegend} 藍：上漲日量增 · 綠：下跌日量縮 · 黃：60日平均 · 紫虛線：前 {params.medianWindow} 日中位數；紅底：平均低於中位數 {params.volumeGap * 100} 點</p>
     </div>
     <div className="mw-chart-block"><h3>領頭羊 vs 全市場突破成功率</h3>
       <dl className="mw-values"><div><dt>領頭羊</dt><dd>{ratio(latest.leader_success)}</dd></div><div><dt>全市場</dt><dd>{ratio(latest.market_success)}</dd></div></dl>
       <TimeChart lines={withIndex([marketLine('leader_success', '領頭羊', COLORS[0]!), marketLine('market_success', '全市場', COLORS[1]!)])}
         format={percent} leftScale={priceScale} rightScale={ratioScale} zoom className="mw-plot" ariaLabel="領頭羊與全市場突破成功率圖"
-        bands={[...grey(cfg.indices[0]!), ...stateBands(report.series, i => report.series[i]!.leader_lag === true, '#e4585828')]} />
+        bands={[...grey(cfg.indices[0]!), ...stateBands(report.series, i => report.series[i]!.leader_lag === true, palette.red + '28')]} />
       <p className="mw-legend">{scaleLegend} 藍：領頭羊 · 綠：全市場；上漲走勢且領頭羊落後 {params.leaderGap * 100} 點以上塗色。{cfg.successWindow} 日成熟窗口、{params.smoothDays} 日平均；少於 {params.minBreakouts} 次留空。</p>
     </div>
     <div className="mw-chart-block"><h3>突破家數 · 每千檔</h3><p className="mw-latest">{latest.breakout_count_per_1000 === null ? '資料不足' : number(latest.breakout_count_per_1000)}<small>／近 {params.countWindow} 日</small></p>

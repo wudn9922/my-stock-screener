@@ -1,3 +1,4 @@
+import { palette } from '../app/palette';
 import type { Drawing, DrawingProjection, Point } from '../drawing/DrawingModel';
 import { segmentDistance } from './TrendLine';
 import { formatDrawingPrice } from './formatDrawingPrice';
@@ -75,7 +76,7 @@ export function drawFibonacci(
     let text = String(line.level);
     if (projection.width() >= 500 && right - left >= 160) text += `  ${formatDrawingPrice(projection, d.symbol, line.price)}`;
     const width = ctx.measureText(text).width;
-    ctx.fillStyle = '#0e1521e6';
+    ctx.fillStyle = palette.overlay;
     ctx.fillRect(left * rx, (line.a.y - 14) * ry, width + 6 * rx, 14 * ry);
     ctx.fillStyle = d.style.color;
     ctx.fillText(text, (left + 3) * rx, (line.a.y - 3) * ry);

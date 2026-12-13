@@ -210,7 +210,7 @@
 }
 .trend-neutral {
   color: var(--warn);
-  background: rgba(224, 164, 58, 0.12);
+  background: var(--warn-soft);
 }
 .trend-unknown {
   color: var(--text-2);

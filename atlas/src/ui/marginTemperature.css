@@ -5,22 +5,22 @@
 .mt-status-line time { color: var(--text-2); }
 .mt-status-tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .mt-label { display: inline-flex; align-items: center; padding: 4px 9px; border: 1px solid transparent; border-radius: 30px; font-weight: 650; }
-.mt-label.mt-hot { color: #f5be81; border-color: #956328; background: #df923b1b; }
-.mt-label.mt-cold { color: #a4ccfd; border-color: #286cb8; background: #398fe41b; }
+.mt-label.mt-hot { color: var(--warn); border-color: var(--border-strong); background: var(--warn-soft); }
+.mt-label.mt-cold { color: var(--accent-text); border-color: var(--border-strong); background: var(--accent-soft); }
 .mt-label.mt-neutral { color: var(--text-2); border-color: var(--border-strong); }
-.mt-persist { color: #f5be81; font-weight: 600; }
+.mt-persist { color: var(--warn); font-weight: 600; }
 .mt-relative { margin: 12px 0 0; font-size: 12px; color: var(--text-2); }
 .mt-relative b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
-.mt-relative[data-state="hot"] b { color: #f5be81; }
-.mt-provisional { color: #dfb550; }
+.mt-relative[data-state="hot"] b { color: var(--warn); }
+.mt-provisional { color: var(--warn); }
 .mt-gauge-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .mt-gauge { min-width: 0; padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; }
 .mt-gauge-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 10px; margin-bottom: 12px; }
 .mt-gauge-head span { font-size: 12px; color: var(--text-2); }
 .mt-gauge-head b { font-size: 22px; font-variant-numeric: tabular-nums; }
-.mt-gauge-track { height: 9px; border-radius: 5px; position: relative; background: #2b3442; }
+.mt-gauge-track { height: 9px; border-radius: 5px; position: relative; background: var(--surface-3); }
 .mt-gauge-fill { display: block; height: 100%; border-radius: inherit; }
-.mt-gauge-threshold { position: absolute; height: 18px; width: 2px; top: -4px; background: #eef1f7; }
+.mt-gauge-threshold { position: absolute; height: 18px; width: 2px; top: -4px; background: var(--text); }
 .mt-gauge-ticks { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; font-size: 10px; color: var(--text-3); margin-top: 7px; }
 .mt-fixed { font-size: 12px; color: var(--text-2); margin: 14px 0; }
 .mt-chart-tools { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
@@ -34,11 +34,11 @@
 .mt-chart-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 11px; color: var(--text-2); margin: 8px 0; }
 .mt-chart-legend > span { display: flex; align-items: center; gap: 6px; }
 .mt-chart-legend i { display: inline-block; height: 4px; width: 20px; flex: none; }
-.mt-legend-index { background: #d3ddec; }
-.mt-legend-hot { border-left: 6px solid #df923b; background: #df923b3a; }
-.mt-legend-cold { border-left: 6px dashed #398fe4; background: #398fe445; }
-.mt-legend-hot-line { border-top: 3px dashed #edb06e; }
-.mt-legend-cold-line { border-top: 3px dashed #86b7eb; }
+.mt-legend-index { background: var(--text-2); }
+.mt-legend-hot { border-left: 6px solid var(--warn); background: var(--warn-soft); }
+.mt-legend-cold { border-left: 6px dashed var(--accent); background: var(--accent-soft); }
+.mt-legend-hot-line { border-top: 3px dashed var(--warn); }
+.mt-legend-cold-line { border-top: 3px dashed var(--accent); }
 .mt-plot-foot { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--text-3); }
 .mt-inspector { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); margin-top: 8px; }
 .mt-inspector input { flex: 1; min-width: 0; }
