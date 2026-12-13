@@ -1,3 +1,4 @@
+import { restoreViewRange } from '../src/chart/ChartPreferences';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
@@ -331,7 +332,9 @@ test('[chart-resume] MA return overlay keeps same-candle colors and values separ
   const packet = yahooChart('AAPL', '1d');
   const row = packet.chart.result[0];
   const candles = row.indicators.quote[0];
-  const target = row.timestamp.length - 1 - 55;
+  // Zoom anchors the viewport midpoint; the old n - 55 assumed 40 future bars.
+  const { from, to } = restoreViewRange(undefined, row.timestamp.length);
+  const target = Math.round((from + to) / 2);
   for (const key of ['open', 'high', 'low', 'close'] as const) candles[key].fill(100);
   for (const [offset, price] of [[-2, 98], [-1, 104], [0, 106], [1, 104]] as const) {
     for (const key of ['open', 'high', 'low', 'close'] as const) candles[key][target + offset] = price;
