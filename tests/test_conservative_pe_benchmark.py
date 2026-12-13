@@ -238,6 +238,67 @@ class Benchmark(unittest.TestCase):
             self.assertNotIn("capSignal", row)
         self.assertEqual(self.http.post.call_count, 4)
 
+    def test_reviewed_profile_uses_exact_wire_settings_for_every_control(self):
+        self.http.get.side_effect = [auth(), catalog("max")]
+        def receive(url, *, json, **_):
+            if "generationConfig" in json:
+                return response(200, candidates=[dict(finishReason="MAX_TOKENS")])
+            return reply("length")
+
+        self.http.post.side_effect = receive
+        rows = self.run_cli("--profile", "reviewed", "--cases", "4", "--live")[1:]
+        expected = [("gemini-hydrogen", "high", 8192, 60), ("gemini-hydrogen", "high", 16384, 60),
+                    ("gemini-flash", "medium", 8192, 180),
+                    (bench.ROUTER, "max", 8192, 60), (bench.ROUTER, "max", 16384, 60)]
+        self.assertEqual((len(rows), self.http.post.call_count), (20, 20))
+        for index, symbol in enumerate(bench.CASES):
+            subset = rows[index * 5:index * 5 + 5]
+            self.assertEqual({row["case"] for row in subset}, {symbol})
+            self.assertEqual([(r["provider"], r["requested"], r["cap"], r["timeout"]) for r in subset],
+                             expected[::-1] if index % 2 else expected)
+        for row, call in zip(rows, self.http.post.call_args_list, strict=True):
+            body = call.kwargs["json"]
+            self.assertEqual(call.kwargs["timeout"], row["timeout"])
+            if row["provider"] == bench.ROUTER:
+                self.assertEqual((body["model"], body["reasoning"]["effort"], body["max_tokens"]),
+                                 (MODEL, "max", row["cap"]))
+                self.assertFalse(body["provider"]["allow_fallbacks"])
+                self.assertEqual(body["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
+                prompt = body["messages"][0]["content"]
+            else:
+                self.assertIn(row["model"] + ":generateContent", call.args[0])
+                gen = body["generationConfig"]
+                self.assertEqual(gen["maxOutputTokens"], row["cap"])
+                self.assertEqual(gen["thinkingConfig"]["thinkingLevel"], row["requested"].upper())
+                prompt = body["contents"][0]["parts"][0]["text"]
+            self.assertEqual(prompt, bench.sample(row["case"])[0])
+        self.assertEqual(self.http.get.call_count, 2)  # key + one free catalog
+
+    def test_reviewed_route_pair_shares_budget_and_honors_exact_capability(self):
+        args = ("--profile", "reviewed", "--provider", bench.ROUTER, "--live")
+        self.http.get.side_effect = [auth(1), catalog("max")]
+        pair = self.run_cli(*args)[1:]
+        self.assertEqual([r["status"] for r in pair], ["validated", "free-budget"])
+        self.http.get.side_effect = [auth(), catalog("xhigh")]
+        self.assertEqual([r["status"] for r in self.run_cli(*args)[1:]], ["not-advertised"] * 2)
+        limited = catalog("max")
+        limited.json.return_value["data"][0]["top_provider"] = {"max_completion_tokens": 8192}
+        self.http.get.side_effect = [auth(), limited]
+        self.assertEqual([r["status"] for r in self.run_cli(*args)[1:]], ["validated", "above-advertised-cap"])
+        self.assertEqual(self.http.post.call_count, 2)
+
+    def test_reviewed_profile_no_arbitrary_overrides_or_extra_routes(self):
+        args = ("--profile", "reviewed")
+        self.assertEqual(len(self.run_cli(*args)), 5)
+        self.assertEqual(len(self.run_cli(*args, "--provider", "gemini-flash", "--case-start", "3")), 1)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for change in (("--provider", "groq-qwen"), ("--provider", "cloudflare-qwen"),
+                           ("--output-cap", "9000"), ("--effort", "low"), ("--rerun-reason", "length"),
+                           ("--max-calls", "4"), ("--cases", "2"), ("--cases", "3")):
+                with self.subTest(change=change), self.assertRaises(SystemExit):
+                    self.run_cli(*args, "--live", *change)
+        self.session.assert_not_called()
+
     def test_manual_only_workflow(self):
         workflow = Path(".github/workflows/conservative-pe-benchmark.yml").read_text()
         self.assertIn("workflow_dispatch:", workflow)
