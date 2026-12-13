@@ -163,7 +163,8 @@ class WorkflowCoverageTest(unittest.TestCase):
 
     # These checks never deliver a production report. Do not infer exceptions
     # from workflow_dispatch alone: many production workflows can run manually.
-    MANUAL_DIAGNOSTICS = {'conservative-pe-benchmark.yml', 'conservative-pe-hydrogen-compare.yml'}
+    MANUAL_DIAGNOSTICS = {'conservative-pe-benchmark.yml', 'conservative-pe-hydrogen-compare.yml',
+                          'conservative-pe-muse-compare.yml'}
 
     def test_manual_diagnostics_are_dispatch_only_read_only_and_do_not_notify(self):
         for filename in self.MANUAL_DIAGNOSTICS:
