@@ -5,9 +5,9 @@ import os
 from datetime import timezone
 
 from build_financials import (
-    ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, MIN_SPLIT_RATIO, Q4_ISSUE, RESTATE_TOLERANCE,
+    EPS_BASIC_CONCEPT, ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, MIN_SPLIT_RATIO, Q4_ISSUE, RESTATE_TOLERANCE,
     SAME_PERIOD_DAYS, SEC_CHECKED_KEY, SEC_FOREIGN_ISSUES, SOURCE_MIXED, VERSION,
-    adjust_splits, adr_eps_factor, assign_fiscal_labels, days_between, dedupe,
+    adjust_splits, adr_eps_factor, assign_fiscal_labels, clean_value, days_between, dedupe,
     eps_inconsistent, fill_q4_eps, financials_key, finite_number, fiscal_label_eligible_ends,
     fy_end_month, index_item, load_document, market_of, merge_events, merge_revisions,
     merge_section, parse_day, parse_splits, period, quality, read_sections, relative_change,
@@ -16,7 +16,8 @@ from build_financials import (
 from build_valuation_us import read_json, write_atomic
 import sec_ifrs
 from sec_parse import (
-    CONCEPTS, CURRENCY, EXISTENCE_FIELDS, GATE_FIELDS, GATE_YEARS, IMPLIED_MIN_EPS, OVERLAP_DAYS,
+    CONCEPTS, CONTINUING_TOLERANCE, CURRENCY, EXISTENCE_FIELDS, GATE_FIELDS, GATE_YEARS, IMPLIED_MIN_EPS,
+    LP_UNIT_EPS_CONCEPT, OVERLAP_DAYS,
     Q4_PER_SHARE_FIELDS, SEC_ISSUES, SRC, YAHOO_MATCH_DAYS, YAHOO_QUARTER_MATCH_DAYS, scale_sec_to_adr,
 )
 
@@ -248,6 +249,51 @@ def _implied_shares(annual, quarterly):
     return changed
 
 
+def _lp_unit_value(facts, item):
+    """The partnership per-unit EPS of the period (its SEC end, else its end; nearest within SAME_PERIOD_DAYS)."""
+    end = item.get("extra", {}).get("secEnd") or item["end"]
+    near = [(abs(days_between(day, end)), day) for day in facts if abs(days_between(day, end)) <= SAME_PERIOD_DAYS]
+    return facts[min(near)[1]] if near else None
+
+
+def fill_lp_unit_eps(annual, quarterly, facts):
+    """
+    Fill the null epsBasic of SEC periods, in place, with the partnership's per-unit net income
+    (sec_parse.lp_unit_eps: SEC-reported annual and 3-month 10-Q values, never derived), after every other step
+    of the merge, so nothing else the merge does sees it. A value is taken only when:
+    - the period is a SEC period without epsBasic (no value is ever replaced);
+    - the quarter is not a fourth quarter (fq 4, or ending with an annual period): Q4 EPS is another decision;
+    - the period's own net income and diluted share count exist, net income has the value's sign, and the value
+      is within CONTINUING_TOLERANCE of net income / diluted shares (the same test as a continuing-operations
+      EPS standing in for the EPS): a pre-split or otherwise other-basis value, or a partnership whose general
+      partner takes a share of net income, stays null.
+    A filled period records the concept in extra[EPS_BASIC_CONCEPT]. → [(frequency, end)] filled.
+    """
+    filled = []
+    year_ends = [p["end"] for p in annual]
+    for frequency, periods in (("annual", annual), ("quarterly", quarterly)):
+        table = (facts or {}).get(frequency) or {}
+        if not table:
+            continue
+        for item in periods:
+            values = item["values"]
+            if item["src"] != SRC or values.get("epsBasic") is not None:
+                continue
+            if frequency == "quarterly" and (item.get("fq") == 4 or any(
+                    abs(days_between(end, item["end"])) <= SAME_PERIOD_DAYS for end in year_ends)):
+                continue
+            value = _lp_unit_value(table, item)
+            income, shares = values.get("netIncome"), values.get("dilutedShares")
+            if value is None or not value or not income or not shares or (value > 0) != (income > 0):
+                continue
+            if abs(value - income / shares) > CONTINUING_TOLERANCE * abs(value):
+                continue
+            values["epsBasic"] = clean_value(value)
+            item.setdefault("extra", {})[EPS_BASIC_CONCEPT] = LP_UNIT_EPS_CONCEPT
+            filled.append((frequency, item["end"]))
+    return filled
+
+
 def merge_into_document(previous, sec, key, now, fetch_splits=None):
     """
     Merge one SecResult into the stored document (None for a new file) → (document or None, info).
@@ -406,6 +452,9 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
     # it across a split (an annual EPS restated after the split next to Q1..Q3 still pre-split, NFLX 2023-2024),
     # and the same rule as repair_q4_eps.py applies to the stored file (build_financials.fill_q4_eps)
     q4_filled = bool(fill_q4_eps(annual, quarterly))
+    # A partnership's per-unit EPS fills epsBasic gaps last (domestic files on the SEC basis only)
+    if adr_factor in (None, 1) and not migrated_foreign and "foreign-filer" not in sec.issues:
+        counts["lpUnitEps"] = len(fill_lp_unit_eps(annual, quarterly, getattr(sec, "lp_unit_eps", None)))
 
     revisions = merge_revisions(stored["revisions"], revised, annual, quarterly, renamed)
     # (frequency, SEC end) of the SEC periods written: an aligned period counts under its SEC end

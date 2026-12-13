@@ -197,6 +197,10 @@ _EPS_CONCEPTS = tuple(dict.fromkeys(concept for name in Q4_PER_SHARE_FIELDS for 
 _FIELD_OF_CONCEPT = {concept: name for name, pairs in reversed(CONCEPTS.items()) for concept, _ in pairs}
 
 _UNIT_OF_CONCEPT = {concept: FIELD_UNITS[name] for name, pairs in CONCEPTS.items() for concept, _ in pairs}
+# A partnership's income-statement EPS line (EPD 2012+, which tags no EarningsPerShareBasic from then on). Not a
+# CONCEPTS candidate, so it changes no concept choice, plausibility drop or derived Q4 of the extraction:
+# sec_merge.fill_lp_unit_eps puts it into epsBasic only where the finished period has none (lp_unit_eps).
+LP_UNIT_EPS_CONCEPT = "NetIncomeLossPerOutstandingLimitedPartnershipUnitBasicNetOfTax"
 _INSTANT_CONCEPTS = frozenset(concept for name in INSTANT_FIELDS for concept, _ in CONCEPTS[name])
 # Payments concepts: reported as positive outflows (a negative fact is the filer's sign flip, see _store)
 _OUTFLOW_CONCEPTS = frozenset(concept for name in OUTFLOW_FIELDS for concept, _ in CONCEPTS[name])
@@ -204,6 +208,40 @@ _NON_NEGATIVE_CONCEPTS = frozenset(
     concept for name in NON_NEGATIVE_FIELDS & FLOW_FIELDS for concept, _ in CONCEPTS[name]
 )
 _OFFSETS = [0] + [sign * days for days in range(1, SAME_PERIOD_DAYS + 1) for sign in (-1, 1)]
+
+
+def lp_unit_eps(companyfacts):
+    """
+    companyfacts → {"annual": {end: value}, "quarterly": {end: value}} of LP_UNIT_EPS_CONCEPT (USD/shares, ends as
+    YYYY-MM-DD): annual-length facts of 10-K-type forms and 3-month facts of 10-Q forms only (a 10-K's 3-month value
+    would be a Q4 or a recast quarter). Per end the latest filed fact; an end whose latest filing tags two values
+    is left out. Only what SEC reports for the period itself: nothing is derived.
+    """
+    facts = companyfacts.get("facts") if isinstance(companyfacts, dict) else None
+    gaap = facts.get("us-gaap") if isinstance(facts, dict) else None
+    entry = gaap.get(LP_UNIT_EPS_CONCEPT) if isinstance(gaap, dict) else None
+    units = entry.get("units") if isinstance(entry, dict) else None
+    points = units.get(FIELD_UNITS["epsBasic"]) if isinstance(units, dict) else None
+    chosen = {"annual": {}, "quarterly": {}}
+    for fact in map(_parse_fact, points if isinstance(points, list) else ()):
+        if fact is None or fact.start is None:
+            continue
+        if fact.form in ANNUAL_FORMS and _within(fact.days(), ANNUAL_DAYS):
+            table = "annual"
+        elif fact.form in QUARTERLY_FORMS and _within(fact.days(), QUARTER_DAYS):
+            table = "quarterly"
+        else:
+            continue
+        chosen[table].setdefault(fact.end.isoformat(), []).append(fact)
+    result = {}
+    for table, ends in chosen.items():
+        result[table] = {}
+        for end, items in sorted(ends.items()):
+            latest = max(fact.filed for fact in items)
+            values = {fact.value for fact in items if fact.filed == latest}
+            if len(values) == 1:
+                result[table][end] = values.pop()
+    return result
 
 
 @dataclass
@@ -232,6 +270,7 @@ class SecResult:
       "dilutedShares" / "epsDiluted" / "epsBasic" unit errors (_Facts._clean_per_share) and derived Q4
       EPS of the wrong sign, partial "totalDebt" balances (_suspect_debt), and "unitRefiled": filed
       versions passed over as another version's 10^(3k) scale error (_resolve_versions).
+    lp_unit_eps: lp_unit_eps(companyfacts), for sec_merge.fill_lp_unit_eps.
     """
     annual: list = field(default_factory=list)
     quarterly: list = field(default_factory=list)
@@ -247,6 +286,7 @@ class SecResult:
     dropped: dict = field(default_factory=dict)
     restatement_revisions: list = field(default_factory=list)
     prefer_latest_filing: bool = False
+    lp_unit_eps: dict = field(default_factory=dict)
 
 
 class _Fact(NamedTuple):
@@ -1471,6 +1511,7 @@ def _extract_periods(companyfacts, reference=None):
         result.entity = name.strip() if isinstance(name, str) and name.strip() else None
     facts = _Facts(companyfacts)
     orders, result.arbiter = _concept_orders(facts, reference if isinstance(reference, dict) else None)
+    result.lp_unit_eps = lp_unit_eps(companyfacts)
 
     for end in facts.annual_ends:
         item, used, issues = _annual_period(facts, end, orders)
