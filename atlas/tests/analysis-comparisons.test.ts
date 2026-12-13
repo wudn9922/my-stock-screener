@@ -188,6 +188,28 @@ describe("historical screener results", () => {
     );
     expect(gap.rows.every((row) => row.kind === "unavailable")).toBe(true);
   });
+  it("reports exactly one failed filter even if the stock never entered, without counting stale or missing scan observations", () => {
+    const side = (asOf: string) => ({
+      items: [
+        ["BOTH", 1, 30], ["RS", 2, 30], ["PASS", 2, 90], ["STALE", 1, 90], ["VOLUME", 1, 90],
+      ].map(([symbol, ratio, rank]) => universeRowToItem(
+        [symbol, symbol, 100, ratio, rank, symbol === "STALE" ? "2026-12-08" : asOf],
+        { symbol: 0, name: 1, close: 2, volVsPrev: 3, rsRank: 4, asOf: 5 },
+        { benchmark: "^TWII", asOf },
+      )!),
+      context: { market: "TW" as const, asOf },
+    });
+    const before = side("2026-12-10"), after = side("2026-12-11");
+    const result = compareScreenerResults(before, after, parseFilters("vr:1.5;rs:80"));
+    expect(result.rows.map(row => row.symbol)).toEqual(["PASS"]);
+    expect(result.nearMisses).toMatchObject([
+      { symbol: "RS", condition: "RS 百分位 ≥80" },
+      { symbol: "VOLUME", condition: "量比 ≥1.5" },
+    ]);
+    expect(compareScreenerResults(before, { ...after, group: null }, parseFilters("rs:80")).nearMisses).toEqual([]);
+    expect(compareScreenerResults(before, after, parseFilters("")).nearMisses).toEqual([]);
+  });
+
   it("retains unknown quality with a usable same-market source but blocks an unverifiable quality history", () => {
     const before = [item("D", "2026-10-27", 2)];
     const after = [item("D", "2026-10-28", 2)];

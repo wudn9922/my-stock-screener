@@ -55,6 +55,25 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
         <div className="signal-window" role="group" aria-label="訊號期間">
           {MONTHS.map(m => <button key={m} type="button" aria-pressed={months === m} onClick={() => setMonths(m)}>近 {m} 月</button>)}
         </div>
+        <table className="signal-comparison">
+          <caption>近 {months} 月 · 訊號與同期大盤平均報酬</caption>
+          <thead><tr>
+            <th scope="col">群組</th><th scope="col">天期</th><th scope="col">成熟筆數</th>
+            <th scope="col">訊號</th><th scope="col">同期大盤</th>
+          </tr></thead>
+          <tbody>
+            {HORIZONS.flatMap(n => (['ambush-v2', 'daily-scan-v1'] as const).map(kind => {
+              // Each group has its own benchmark, paired by signal date and horizon.
+              const h = entry.signals[kind]?.windows[months].horizons[n];
+              return <tr key={kind + n}>
+                <th scope="row">{kind === 'ambush-v2' ? '潛伏 v2' : '每日掃描'}</th>
+                <td>T+{n}</td><td>{h?.mature.toLocaleString() ?? '—'}</td>
+                <td>{h?.mature ? pct(h.mean) : '—'}</td>
+                <td>{h?.mature ? pct(h.benchmarkMean) : '—'}</td>
+              </tr>;
+            }))}
+          </tbody>
+        </table>
         {TYPES.map(kind => {
           const signal = entry.signals[kind];
           if (!signal) return <p key={kind} className="bo-note">{NAMES[kind]}：尚無可確認的訊號日期。</p>;

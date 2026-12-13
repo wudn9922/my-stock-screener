@@ -226,6 +226,19 @@ test("historical screener uses the same condition for entries, retained and exit
     }),
   );
   await page.goto("./?page=screener&group=universe-tw&f=vr:1.5");
+  const daily = page.getByRole("button", { name: /新進入 1 檔、離開 1 檔/ });
+  await expect(daily).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "查看 2330 名單原因" }).click();
+  const why = page.getByRole("dialog", { name: /2330.*名單原因/ });
+  await expect(why).toContainText("原先未通過：量比");
+  await why.getByRole("button", { name: "關閉" }).click();
+  await daily.click();
+  await expect(daily).toHaveAttribute("aria-expanded", "true");
+  await page.getByText("只差一項 · 比較日 1 檔").click();
+  await expect(page.locator(".screener-near li")).toContainText("1101.TW");
+  await expect(page.locator(".screener-near li")).toContainText("未通過：量比 ≥1.5");
+  await daily.click();
+  await expect(daily).toHaveAttribute("aria-expanded", "false");
   await page
     .locator("summary")
     .filter({ hasText: /^選股結果變化$/ })
@@ -427,6 +440,10 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await page.goto("./?page=screener&group=tw_all");
   await page.getByText("訊號事後表現", { exact: true }).click();
   const card = page.locator(".signal-outcomes");
+  const comparison = card.getByRole("table", { name: /訊號與同期大盤/ });
+  await expect(comparison.locator("tbody tr")).toHaveCount(6);
+  await expect(comparison.locator("tbody tr").first().locator("th,td")).toHaveText(["潛伏 v2", "T+1", "25", "2.00%", "0.50%"]);
+  await expect(comparison.locator("tbody tr").last().locator("th,td")).toHaveText(["每日掃描", "T+20", "0", "—", "—"]);
   const legacy = card.getByRole('region', { name: '全市場潛伏 v1（歷史條件）' });
   const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
   const oldScan = card.getByRole('region', { name: '每日公開掃描清單' });
@@ -442,6 +459,7 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await expect(active.getByLabel("T+20", { exact: true })).toContainText("尚未成熟 30");
   await card.getByRole("button", { name: "近 3 月" }).click();
   await expect(card.getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
+  await expect(comparison).toHaveAccessibleName(/近 3 月/);
   await expect(active.getByRole("note", { name: "近 3 月待查證訊號" })).toContainText("2 筆訊號待查證，暫不計入：封存調整待確認 1 檔（2330.TW）");
   await expect(oldScan.getByRole("note")).toContainText("舊版資料未分列近 3 月");
   await card.getByRole("button", { name: "近 6 月" }).click();
