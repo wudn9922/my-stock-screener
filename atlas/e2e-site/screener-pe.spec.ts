@@ -145,10 +145,18 @@ for (const market of ['TW', 'US'] as const) {
     await page.getByRole('textbox', { name: '自選清單名稱' }).fill(`本益比 ${market}`);
     await page.getByRole('button', { name: '儲存並追蹤清單' }).click();
     await expect(page).toHaveURL(/page=watchlist&list=/);
+    // The tracked names render before the daily rows and quote batch. Leaving
+    // immediately can cancel their HTTPS fixtures before requestfinished.
+    const expectSavedQuotes = async () => {
+      await expect(page.locator('.wb-rows .wb-quote-date')).toHaveCount(2);
+      await expect(page.getByTestId('board-live-time')).toBeVisible();
+    };
     await expect(page.getByRole('region', { name: '清單追蹤結果' })).toContainText('本益比 10～20 倍');
     await expect(page.getByRole('region', { name: '清單追蹤結果' })).toContainText(data.symbols[0]!.replace(/\.TW$/, ''));
+    await expectSavedQuotes();
     await page.reload();
     await expect(page.getByRole('region', { name: '清單追蹤結果' })).toContainText(data.symbols[5]!.replace(/\.TW$/, ''));
+    await expectSavedQuotes();
     await page.goto(`./?page=screener&group=${data.group.key}`);
     await expect(page.locator('.screener-row')).toHaveCount(6);
     expect(new URL(page.url()).searchParams.get('f')).toBeNull();
