@@ -27,6 +27,13 @@ LEVELS = {
     ("gemini-flash", "gemini-3.8-flash"): ("low", "medium", "high"),
 }
 ROUTER = "openrouter-free"
+# Fixed experimental cells: effort, paired cap(s), request timeout. They are
+# neither production settings nor user-supplied overrides.
+REVIEWED = {
+    ("gemini-hydrogen", "gemini-4-hydrogen"): ("high", (8192, 16384), 60),
+    ("gemini-flash", "gemini-3.8-flash"): ("medium", (8192,), 180),
+    (ROUTER, "meta/muse-ember-1.1:free"): ("max", (8192, 16384), 60),
+}
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # Public SEC evidence only. Short descriptions below are paraphrases, not
 # invented headlines. The controls intentionally include unsupported losses.
@@ -98,7 +105,7 @@ def checks(raw, sources, segments, symbol):
     return "control-pass" if re.search(cue, answer["concern"] + answer["evidence"]) else "needs-review"
 
 
-def router_levels(session, model, override):
+def router_levels(session, model):
     # https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
     # No inference from the paid variant or from a generic 'reasoning' flag.
     try:
@@ -111,13 +118,14 @@ def router_levels(session, model, override):
             if isinstance(price, bool) or float(price) != 0:
                 return None
         advertised = (entry.get("top_provider") or {}).get("max_completion_tokens")
-        if override and advertised is not None and (type(advertised) is not int or advertised < override):
+        if advertised is not None and (type(advertised) is not int or advertised < 1):
             return None
         reasoning = entry.get("reasoning") or {}
         efforts = reasoning.get("supported_efforts", [])
         if not isinstance(efforts, list):
             return None
-        return ("default", *(v for v in EFFORTS if v in efforts and not (v == "none" and reasoning.get("mandatory"))))
+        levels = ("default", *(v for v in EFFORTS if v in efforts and not (v == "none" and reasoning.get("mandatory"))))
+        return levels, advertised
     except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError, StopIteration):
         return None
 
@@ -278,6 +286,19 @@ def cap_signal(result):
     return None
 
 
+def reviewed_routes(parser, args, rows):
+    if (args.auth_only or args.output_cap or args.rerun_reason != "none" or args.effort != "supported"
+            or args.cases not in (1, 4)):
+        parser.error("Reviewed comparison requires fixed efforts and caps, no auth-only mode, and 1 or 4 cases.")
+    selected = [r for r in rows if (r["id"], r["model"]) in REVIEWED]
+    if len(selected) != (len(REVIEWED) if args.provider == "all" else 1):
+        parser.error("Select all reviewed routes or one exact reviewed provider.")
+    total = sum(len(REVIEWED[r["id"], r["model"]][1]) for r in selected) * args.cases
+    if total > args.max_calls:
+        parser.error(f"Reviewed profile needs room for {total} calls. Select fewer routes or cases.")
+    return selected
+
+
 def run(args, rows, env, session):
     results = []
     providers = None
@@ -301,25 +322,38 @@ def run(args, rows, env, session):
     for row in rows:
         key, model = row["id"], row["model"]
         levels = LEVELS.get((key, model))
-        blocked = None
+        blocked = advertised = None
         if key == ROUTER:
             if not args.live:
                 blocked = "requires-free-catalog"
             elif auth != "authenticated":
                 blocked = "auth-unavailable"
             else:
-                levels = router_levels(session, model, args.output_cap)
-                if not levels:
+                catalog = router_levels(session, model)
+                if catalog:
+                    levels, advertised = catalog
+                else:
                     blocked = "free-catalog-unverified"
         if providers and key not in providers.rows:
             blocked = "not-configured"
-        for effort in ((levels or ("supported",)) if args.effort == "supported" else (args.effort,)):
+        if args.profile == "reviewed":
+            effort, caps, timeout = REVIEWED[key, model]
+            cells = [(dict(row, max_output_tokens=cap, timeout_seconds=timeout), effort) for cap in caps]
+        else:
+            efforts = (levels or ("supported",)) if args.effort == "supported" else (args.effort,)
+            cells = [(row, effort) for effort in efforts]
+        for cell, effort in cells:
             status = blocked
             if not status and (not levels or effort not in levels):
                 status = "not-advertised" if key == ROUTER else "unsupported"
-            matrix.append((row, effort, status))
-    for symbol in CASES[args.case_start - 1:args.case_start - 1 + args.cases]:
-        for row, effort, blocked in matrix:
+            if not status and advertised is not None and cell["max_output_tokens"] > advertised:
+                status = "above-advertised-cap"
+            matrix.append((cell, effort, status))
+    for index, symbol in enumerate(CASES[args.case_start - 1:args.case_start - 1 + args.cases]):
+        # Complete a control across all routes before the next one. Counterbalance
+        # which cap runs first; a skipped cell is missing evidence, not a loss.
+        reverse = args.profile == "reviewed" and index % 2
+        for row, effort, blocked in (reversed(matrix) if reverse else matrix):
             result = dict(provider=row["id"], model=row["model"], requested=effort, case=symbol,
                           cap=row["max_output_tokens"], timeout=row["timeout_seconds"], profile=args.profile)
             if args.output_cap:
@@ -333,6 +367,9 @@ def run(args, rows, env, session):
             elif providers.session.calls >= args.max_calls:
                 status = "call-limit"
             else:
+                # Providers indexes routes by id. Select the exact cell for this
+                # POST, retaining the same pacing, disable flags and quota ledger.
+                providers.rows[row["id"]] = row
                 status = attempt(providers, row, effort, result)
                 if row["id"] == ROUTER and remaining is not None and "seconds" in result:
                     remaining -= 1
@@ -367,7 +404,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["all"] + [r["id"] for r in rows], default="all")
     parser.add_argument("--effort", choices=("supported", "default", *EFFORTS), default="supported")
-    parser.add_argument("--profile", choices=("common", "configured"), default="common")
+    parser.add_argument("--profile", choices=("common", "configured", "reviewed"), default="common")
     parser.add_argument("--case-start", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--cases", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--max-calls", type=int, choices=range(1, 25), default=24)
@@ -380,7 +417,10 @@ def main(argv=None):
     if args.case_start + args.cases > 5 or args.auth_only and not (args.live and args.provider == ROUTER):
         parser.error("Select cases 1–4. Auth check requires --live --provider openrouter-free.")
     selected = [r for r in rows if args.provider in ("all", r["id"])]
-    prepare_caps(parser, args, selected)
+    if args.profile == "reviewed":
+        selected = reviewed_routes(parser, args, selected)
+    else:
+        prepare_caps(parser, args, selected)
     try:
         with requests.Session() if args.live else contextlib.nullcontext() as session:
             results = run(args, selected, os.environ, session)
