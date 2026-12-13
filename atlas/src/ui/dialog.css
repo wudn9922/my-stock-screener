@@ -1,0 +1,120 @@
+/* ----------------------------------------------------------------- Dialog */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(4, 6, 10, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fade-in 0.15s ease-out;
+}
+.site-dialog {
+  width: min(420px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 8px 18px 18px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+}
+.dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 52px;
+  font-size: 16px;
+}
+.segmented-field {
+  border: 0;
+  margin: 6px 0 14px;
+  padding: 0;
+}
+.segmented-field legend {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-bottom: 8px;
+}
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.segmented-field .segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: 100%;
+}
+.segmented > label,
+.segmented > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.segmented > label input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.segmented > label:focus-within {
+  outline: 2px solid var(--accent);
+}
+.segmented > .active {
+  background: var(--surface-3);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+.segmented.compact > button {
+  min-height: 40px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.swatch {
+  width: 18px;
+  height: 12px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #FF5A5F 50%, #2BC8A8 50%);
+}
+.swatch.us {
+  background: linear-gradient(90deg, #2BC8A8 50%, #FF5A5F 50%);
+}
+.dialog-facts {
+  margin: 0 0 12px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.dialog-facts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dialog-facts dt {
+  color: var(--text-3);
+}
+.dialog-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.dialog-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 1.6;
+}
