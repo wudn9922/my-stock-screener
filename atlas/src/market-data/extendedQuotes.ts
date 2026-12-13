@@ -126,8 +126,8 @@ export function inlineExtended(symbol: string, mode: 'pre' | 'post', quote: Quot
  * `closeQuotes` are extra quotes that may carry the matched New York regular close for the percent.
  */
 export function selectExtendedQuote(symbol: string, quote: Quote | null | undefined, snapshot?: ExtendedSnapshot,
-  now = Date.now() / 1000, { calendar = marketCalendar, closeQuotes = [], live }: {
-    calendar?: SessionCalendar; closeQuotes?: readonly (Quote | null | undefined)[]; live?: LiveExtendedPrices | null;
+  now = Date.now() / 1000, { calendar = marketCalendar, closeQuotes = [], live, dailyDate }: {
+    dailyDate?: string | null; calendar?: SessionCalendar; closeQuotes?: readonly (Quote | null | undefined)[]; live?: LiveExtendedPrices | null;
   } = {}): SelectedExtendedPrice | undefined {
   const valid = (value: ExtendedPrice | undefined): value is ExtendedPrice => validExtended(value, now);
   const values: SelectedExtendedPrice[] = [];
@@ -137,6 +137,9 @@ export function selectExtendedQuote(symbol: string, quote: Quote | null | undefi
     const recorded = slot?.status !== 'unavailable' && slot?.price && slot.asOf ? { price: slot.price, asOf: Date.parse(slot.asOf) / 1000, source: snapshot?.source } : undefined;
     const value = valid(inline) && (!valid(recorded) || inline.asOf >= recorded.asOf) ? { ...inline, source: 'Yahoo 延遲行情' } : valid(recorded) ? recorded : undefined;
     if (!value || extendedSuperseded(value, quote, symbol)) continue;
+    // A daily bar is date evidence even without a regular print. Compare venue dates,
+    // not UTC: a 19:59 New York trade in December falls on the next UTC day.
+    if (dailyDate && sessionDate(value.asOf, getMarketProfile(symbol)) < dailyDate) continue;
     const changePercent = regularClosePercent(symbol, [quote, ...closeQuotes], mode, value, calendar);
     values.push({ ...value, mode, ...(Number.isFinite(changePercent) ? { changePercent } : {}) });
   }

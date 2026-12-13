@@ -222,3 +222,43 @@ test('background tabs do not request further same-time volume bars', async ({ pa
   await page.clock.fastForward(180_000);
   expect(requests).toHaveLength(before);
 });
+
+test('NVDA daily legend keeps the complete volume and MA20 visible alongside an unverified ratio', async ({ page }) => {
+  const start = Date.parse('2026-12-11T14:30:00Z') / 1000;
+  await page.clock.setFixedTime(new Date('2026-12-11T21:15:00Z'));
+  await mockSite(page);
+  await mockCalendar(page);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const p = new URL(route.request().url()).searchParams;
+    if (p.get('symbol') !== 'NVDA') return route.fallback();
+    if (p.get('interval') === '5m') {
+      const payload = fiveMinute('NVDA', [
+        { date: '2026-12-10', buckets: 78, volume: () => 1_000_000 },
+        { date: '2026-12-11', buckets: 78, volume: i => i === 13 ? 205_352_208 : 1_000_000 },
+      ]);
+      Object.assign(payload.chart.result[0]!.meta, { regularMarketTime: start + 390 * 60, regularMarketVolume: 271_591_579,
+        currentTradingPeriod: { regular: { start, end: start + 390 * 60 } } });
+      return route.fulfill({ json: payload });
+    }
+    const payload = yahooChart('NVDA', '1d');
+    const data = payload.chart.result[0]!;
+    data.meta.regularMarketTime = start + 390 * 60;
+    data.timestamp[data.timestamp.length - 1] = start;
+    data.indicators.quote[0]!.volume.fill(271_591_579);
+    return route.fulfill({ json: payload });
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  for (const selector of ['[data-volume-value]', '[data-volume-average]']) {
+    const field = page.locator(selector);
+    await expect(field).toHaveText('271,591,579 股');
+    expect(await field.evaluate(el => {
+      const strip = el.closest('.indicator-chips')!.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rect = range.getBoundingClientRect();
+      return rect.left >= strip.left - 1 && rect.right <= strip.right + 1 &&
+        rect.top >= strip.top - 1 && rect.bottom <= strip.bottom + 1;
+    })).toBe(true);
+  }
+});

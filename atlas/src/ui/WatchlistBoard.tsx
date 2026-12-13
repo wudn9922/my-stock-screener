@@ -203,7 +203,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
               {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct).replace(/^[+-]/, '')}`}
             </small>
           </span>
-          {profile.market === 'US' && !isIndexSymbol(row.symbol) && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} closeQuotes={[historyQuote]} active={live} compact />}
+          {profile.market === 'US' && !isIndexSymbol(row.symbol) && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
       </a>

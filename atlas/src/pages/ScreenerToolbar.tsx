@@ -132,7 +132,7 @@ export function screenerToolbar({
         <button type="button" className="ghost-button" disabled={actionsBlocked || (!!manualList && !items.length)} onClick={toggleSaving}>
           {manualList ? '另存為手動自選' : '存成自選清單'}
         </button>
-        <button type="button" className="text-button" disabled={actionsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>匯出 CSV</button>
+        <button type="button" className="ghost-button" disabled={actionsBlocked || !items.length} title={csvTitle} onClick={exportCsv}>匯出 CSV</button>
 
       {showChartToggle && <button type="button" className="ghost-button screener-chart-toggle"
         aria-pressed={charts} onClick={() => { if (!actionsBlocked) setCharts(value => !value); }}>

@@ -158,3 +158,15 @@ it('retains genuine post-market trades across a confirmed holiday, not invented 
   expect(extendedHeadlineUntil(early,early.asOf,calendar)).toBeGreaterThan(early.asOf);
   expect(extendedHeadlineUntil({...early,asOf:unix('2026-11-27T23:01:00Z')},unix('2026-11-27T23:02:00Z'),calendar)).toBeNull();
 });
+
+it.each([
+  ['IONQ', 28.32, '2026-12-03T00:59:00Z'],
+  ['JBL', 230.00, '2026-12-11T00:56:00Z'],
+] as const)('uses the last daily candle even without a regular quote: %s', (symbol, price, asOf) => {
+  const weekend = unix('2026-12-13T07:12:28Z');
+  const recorded: ExtendedSnapshot = { ...snapshot, symbol, pre: { status: 'unavailable' }, post: { status: 'ok', price, asOf } };
+  expect(selectExtendedQuote(symbol, undefined, recorded, weekend, { dailyDate: '2026-12-11' })).toBeUndefined();
+  expect(selectExtendedQuote(symbol, undefined, recorded, weekend, { dailyDate: '2026-12-02' })).toMatchObject({ price });
+  expect(selectExtendedQuote(symbol, undefined, { ...recorded, post: { ...recorded.post, asOf: '2026-12-12T00:59:00Z' } },
+    weekend, { dailyDate: '2026-12-11' })).toMatchObject({ price });
+});

@@ -24,7 +24,7 @@ import {
   type MouseEventParams,
 } from 'lightweight-charts';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
-import { captureViewRange, latestViewRange, restoreViewRange, type ViewRange } from './ChartPreferences';
+import { captureViewRange, DEFAULT_RIGHT_BARS, latestViewRange, restoreViewRange, type ViewRange } from './ChartPreferences';
 import { applyChartDateRange, resolveChartDate, type DateJumpResult } from './ChartDateJump';
 import { TimeMapper, type SessionCalendar } from './TimeMapper';
 import { ChartTransform } from './ChartTransform';
@@ -145,7 +145,7 @@ export class ChartEngine {
       },
       timeScale: {
         borderColor: palette.border,
-        rightOffset: 40,
+        rightOffset: DEFAULT_RIGHT_BARS,
         barSpacing: 6,
         timeVisible: true,
         secondsVisible: false,
@@ -740,8 +740,7 @@ export class ChartEngine {
     this.scheduleView();
   }
   resetView() {
-    const n = this.bars.length - 1;
-    this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 40 });
+    this.chart.timeScale().setVisibleLogicalRange(restoreViewRange(undefined, this.bars.length));
     this.candles.priceScale().applyOptions({ autoScale: true });
     this.scheduleView();
   }

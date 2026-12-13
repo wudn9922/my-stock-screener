@@ -6,6 +6,8 @@ export interface ViewRange {
   anchor?: { time: number; index: number };
 }
 
+export const DEFAULT_RIGHT_BARS = 5;
+
 type Timed = { time: number };
 export function captureViewRange(range: ViewRange, bars: readonly Timed[]): ViewRange {
   const { from, to } = range;
@@ -17,7 +19,7 @@ export function captureViewRange(range: ViewRange, bars: readonly Timed[]): View
 /** Anchor history by its candle time, not by the number of new bars. Keep legacy unanchored views tail-relative. */
 export function restoreViewRange(range: ViewRange | undefined, barCount: number, bars?: readonly Timed[]): ViewRange {
   const n = barCount - 1,
-    defaultRange = { from: Math.max(0, n - 150), to: n + 40 };
+    defaultRange = { from: Math.max(0, n - 150), to: n + DEFAULT_RIGHT_BARS };
   if (!range) return defaultRange;
   let offset = range.barCount === undefined ? 0 : barCount - range.barCount;
   if (range.anchor && bars?.length) {
