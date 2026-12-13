@@ -2,7 +2,7 @@
 
 Reuse the repository's exact CIK normalizer/ticker mapping and configured SEC contact.
 At most 1.5 requests/s in this serial process; 403/429 persists cooldown, no UA/IP rotation.
-Daily master index discovers market-wide filings, submissions prioritise report/watchlist symbols.
+Daily company index discovers market-wide filings, submissions prioritise report/watchlist symbols.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import urllib.request
 import zlib
 from research_io import ROOT, SourceError, meta, read, stamp, universe, write
 from research_store import MarketStore
+from sec_daily_index import company_rows
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
 from seed_financials_sec import parse_ticker_map, TICKERS_URL
@@ -107,6 +108,9 @@ class SecHttp:
                     raise NotPublished("SEC HTTP 404") from exc
                 if exc.code not in (403, 429):
                     raise SourceError(f"SEC HTTP {exc.code}") from exc
+                endpoint = ("daily-index" if "/daily-index/" in url else "submissions" if "/submissions/" in url
+                            else "ticker-map" if url == TICKERS_URL else "filing")
+                print(f"SEC {endpoint}: HTTP {exc.code}", flush=True)
                 limited = exc.code == 429
                 if not limited:
                     # SEC also answers 403 when its fair-access threshold is exceeded.
@@ -242,11 +246,14 @@ def submissions(data, symbol, cik, since):
     return result
 
 
-def parse_index(body, mapping):
-    """Official pipe-delimited daily master index; each accession, not ticker, is identity."""
+def parse_index(body, mapping, *, day=None):
+    """Daily company or legacy master index; accession, not ticker, is identity."""
     out = []
-    for line in body.decode("latin1").splitlines():
-        parts = line.split("|")
+    if day is not None and not re.search(rb"CIK\|Company Name\|Form Type\|Date Filed\|File ?[Nn]ame", body):
+        records = company_rows(body, day)
+    else:
+        records = (line.split("|") for line in body.decode("latin1").splitlines())
+    for parts in records:
         if (
             len(parts) != 5
             or not parts[0].isdigit()
@@ -461,18 +468,16 @@ def build(args):
             if time.monotonic() - start > args.budget * 0.85:
                 break
             q = (day.month - 1) // 3 + 1
-            url = f"https://www.sec.gov/Archives/edgar/daily-index/{day.year}/QTR{q}/master.{day:%Y%m%d}.idx"
+            # Official company and master indexes contain the same filings.
+            # The Q4 2026 directory lists company but no master on Dec 7–11.
+            url = f"https://www.sec.gov/Archives/edgar/daily-index/{day.year}/QTR{q}/company.{day:%Y%m%d}.idx"
             try:
                 body = http.get(url)
             except Cooldown:
                 raise
             except NotPublished:
                 continue  # holiday or not published: never mark the cursor complete
-            if not re.search(
-                rb"CIK\|Company Name\|Form Type\|Date Filed\|File ?[Nn]ame", body
-            ):
-                raise SourceError("SEC daily index header changed")
-            for row in parse_index(body, reverse):
+            for row in parse_index(body, reverse, day=day):
                 add(row, keep_existing=True)
             indexed.add(day.isoformat())
         for group in rows.values():

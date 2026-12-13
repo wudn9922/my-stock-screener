@@ -70,6 +70,31 @@ class LatestReportGateTest(unittest.TestCase):
         report["scanCoverage"] = built["scanCoverage"]
         return report
 
+    def test_same_session_keeps_first_lists_and_new_us_session_can_advance_on_sunday(self):
+        friday = self.candidate_report(21)
+        friday["scanCoverage"]["US"]["asOf"] = friday["markets"][-1]["indices"][0]["asOf"] = "2026-11-26"
+        sunday = self.candidate_report(20)
+        sunday.update(reportDate="2026-11-29", generatedAt="2026-11-29T09:30:00Z")
+        with tempfile.TemporaryDirectory() as directory, patch.object(report_json, "is_public_report_owner", return_value=True):
+            path = Path(directory) / "latest.json"
+            for payload in [friday, friday, sunday, sunday]:
+                report_json.write_report_json(payload, directory, source_user_id="owner")
+                saved = json.loads(path.read_text())
+                self.assertEqual(saved["groups"][0], friday["groups"][0])
+                self.assertEqual(saved["groups"][1], payload["groups"][1])
+                self.assertEqual(saved["reportDate"], "2026-11-27")
+                self.assertEqual(saved["generatedAt"], payload["generatedAt"])
+            self.assertEqual(sunday["reportDate"], "2026-11-29")  # raw run was not mutated
+            bad = deepcopy(sunday)
+            bad["scanCoverage"]["TW"]["evaluable"] = 1
+            with self.assertRaises(OutputRejected):
+                report_json.write_report_json(bad, directory, source_user_id="owner")
+            self.assertEqual(json.loads(path.read_text()), saved)
+            monday = self.candidate_report(22, session="2026-11-30")
+            monday["reportDate"] = "2026-11-30"
+            report_json.write_report_json(monday, directory, source_user_id="owner")
+            self.assertEqual(json.loads(path.read_text())["groups"], monday["groups"])
+
     def test_170_to_100_matches_publish_with_complete_candidates_even_on_upgrade(self):
         candidate = self.candidate_report(100)
         for prior in (fixture(n=170), self.candidate_report(170)):

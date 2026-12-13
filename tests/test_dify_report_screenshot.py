@@ -414,6 +414,26 @@ class CaptureFlowTest(unittest.TestCase):
             self.assertEqual(saved["failStreak"], 0)
             self.assertEqual(saved["snapshot"], captured[1]["snapshot"])
 
+    def test_wayback_canonical_homepages_only_no_login_or_direct_retry(self):
+        class Redirect(FakePage):
+            suffix = ""
+            @property
+            def url(self):
+                return super().url.replace("if_/https://www.", "/http://").rstrip("/") + self.suffix
+
+        page = Redirect([FakeFrame("Top stories")])
+        self.assertEqual(len(self.capture(page)[0]), 2)
+        for suffix in (".example.org", "/subscribe", "/login", "?redirect=blocked"):
+            page.suffix = suffix
+            captured, failures, _ = self.capture(page)
+            self.assertFalse(captured)
+            self.assertEqual(len(failures), 2)
+            self.assertEqual(news_screenshots._navigation_failure(failures[0]["reason"]), "replay-url")
+        with mock.patch.object(news_screenshots, "get_wayback_snapshot", side_effect=RuntimeError("unavailable")):
+            offline = FakePage([])
+            self.assertFalse(self.capture(offline)[0])
+            self.assertEqual(offline.goto_urls, [])
+
     def test_timeout_bounded_and_denials_or_expired_replay_do_not_retry(self):
         page = FakePage([FakeFrame("Top stories")])
         with mock.patch.object(page, "goto", side_effect=RuntimeError("Page.goto: Timeout 90000ms")) as visit, \

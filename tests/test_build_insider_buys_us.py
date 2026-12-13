@@ -75,6 +75,62 @@ class ProducerTest(unittest.TestCase):
         self.assertEqual(previous_edgar_date(datetime(2026, 7, 8, 6, 59, tzinfo=timezone.utc)), date(2026, 7, 6))
         self.assertEqual(previous_edgar_date(datetime(2026, 7, 8, 7, 0, tzinfo=timezone.utc)), date(2026, 7, 7))
 
+    def test_december_changeover_and_latest_published_date(self):
+        # Dec 13 SEC QTR4 directory excerpt: company continued, form did not.
+        class Inventory(FakeSec):
+            empty = False
+            latest = 11
+
+            def get(self, url):
+                if url.endswith("index.json"):
+                    names = []
+                    if "QTR3" in url and not self.empty:
+                        names = ["form.20260930.idx"]
+                    if "QTR4" in url and not self.empty:
+                        names = ["form.20261204.idx", "company.20261204.idx",
+                                 "index.20261211.json", "crawler.20261211.idx"]
+                        names.extend(f"company.202612{d:02d}.idx" for d in range(7, self.latest + 1))
+                    return json.dumps({"directory": {"item": [{"name": name} for name in names]}}).encode()
+                if "company." in url:
+                    self.queried.append(url)
+                    return (b"Company Name                Form Type  CIK       Date Filed  File Name\n"
+                            b"-----------------------------------------------------------------------\n"
+                            b"EXAMPLE ISSUER INC          4          1090001   20261127    edgar/data/1090001/0001090001-26-000001.txt\n")
+                return super().get(url)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            universe, report, cache = (root / n for n in ("universe.json", "report.json", "cache.sqlite"))
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+            source = Inventory()
+            def collect():
+                return build(client=source, cache=cache, universe=universe, report=report,
+                             as_of=previous_edgar_date(datetime(2026, 12, 13, 8, 10, tzinfo=timezone.utc)))
+            source.empty = True
+            for i in (1, 2):
+                with self.assertRaisesRegex(CollectionPending, f"{i}/3"):
+                    collect()
+            with self.assertRaisesRegex(SourceError, "3/3") as error:
+                collect()
+            self.assertNotIsInstance(error.exception, CollectionPending)
+            self.assertFalse(report.exists())
+            source.empty = False
+            source.latest = 10
+            self.assertEqual(collect()["asOf"], "2026-12-10")
+            prior = report.read_bytes()
+            with self.assertRaises(CollectionPending):
+                collect()
+            self.assertEqual(report.read_bytes(), prior)
+            source.latest = 11
+            self.assertEqual(collect()["asOf"], "2026-12-11")
+            self.assertEqual(json.loads(report.read_text())["stocks"]["EXMP"]["totalAmount"], 1785)
+            self.assertEqual([u.rsplit("/", 1)[1] for u in source.queried if u.endswith(".idx")],
+                             ["form.20260930.idx", "form.20261204.idx", "company.20261207.idx", "company.20261208.idx",
+                              "company.20261209.idx", "company.20261210.idx", "company.20261211.idx"])
+            source.empty = True
+            with self.assertRaisesRegex(CollectionPending, "1/3"):
+                collect()
+
     def test_request_pacing_and_required_user_agent(self):
         now = 0.0
         started = []

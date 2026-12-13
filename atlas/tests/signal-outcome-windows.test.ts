@@ -20,6 +20,11 @@ describe('signal verification window metadata', () => {
     expect(cohort?.windows).toEqual(windows);
     expect(cohort?.pendingVerification?.count).toBe(5);
   });
+  it('keeps failed comparisons distinct from pending and scored signals', () => {
+    const w = { ...emptyWindow, pendingVerification: pending(1), unverifiable: pending(2) };
+    const data = parseSignalOutcomes(document({ '1': w, '3': w, '6': w }));
+    expect(data?.markets.US?.signals['daily-scan-v1']?.windows['1']).toEqual(w);
+  });
   it('reads old snapshots without fabricating a one- or three-month summary', () => {
     const windows = { '1': emptyWindow, '3': emptyWindow, '6': emptyWindow };
     for (const legacy of [pending(5), undefined]) {

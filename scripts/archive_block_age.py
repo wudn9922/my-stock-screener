@@ -31,7 +31,7 @@ def parsed_stamp(value):
         return None
 
 
-def measure(entries, market, now, closed_dates=()):
+def overdue_entries(entries, market, now, closed_dates=()):
     """Count completed exchange sessions strictly after the first observed failure."""
     valid, unknown = [], 0
     for symbol, entry in entries.items():
@@ -52,8 +52,7 @@ def measure(entries, market, now, closed_dates=()):
             from exchange_calendars import get_calendar
             from exchange_calendars.errors import CalendarError
         except ImportError:
-            return {"version": 1, "observedAt": stamp(now), "thresholdSessions": THRESHOLD_SESSIONS,
-                    "overdueCount": 0, "unknownAgeCount": unknown + len(valid), "samples": []}
+            return [], unknown + len(valid)
         try:
             calendar = get_calendar(name, start=begin - timedelta(days=7), end=end + timedelta(days=7))
             for day in calendar.sessions_in_range(begin, end):
@@ -68,6 +67,11 @@ def measure(entries, market, now, closed_dates=()):
     overdue = [(len(closes) - bisect_right(closes, started), symbol, started) for symbol, started in valid]
     overdue = sorted((item for item in overdue if item[0] > THRESHOLD_SESSIONS),
                      key=lambda item: (-item[0], item[1]))
+    return overdue, unknown
+
+
+def measure(entries, market, now, closed_dates=()):
+    overdue, unknown = overdue_entries(entries, market, now, closed_dates)
     samples = [{"symbol": symbol, "blockedSince": stamp(started), "overdueSessions": age, "reason": REASON}
                for age, symbol, started in overdue if SYMBOL.fullmatch(symbol)][:SAMPLE_LIMIT]
     return {"version": 1, "observedAt": stamp(now), "thresholdSessions": THRESHOLD_SESSIONS,

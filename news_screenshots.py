@@ -253,6 +253,8 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
 
 
 def _navigation_failure(reason):
+    if "Wayback 回放網址不符" in reason:
+        return "replay-url"
     if "NS_ERROR_NET_RESET" in reason:
         return "connection-reset"
     if "Timeout" in reason or "NS_ERROR_NET_TIMEOUT" in reason:
@@ -450,7 +452,7 @@ def capture_and_upload_screenshots(state=None):
     """
     截取 WSJ 與 Barron's 首頁（向下捲動後），存成 JPEG。
 
-    兩者都截 Wayback 最近存檔（避開防機器人驗證）；沒有期限內存檔時才直接連線。
+    只使用 Wayback 期限內的公開存檔，沒有存檔或拒絕存取時保留舊圖。
     任何一個被擋或失敗都不會被送出，而是記錄在 failures。
     發佈與去重複由 capture_prepare_and_publish() 處理。
 
@@ -492,10 +494,6 @@ def capture_and_upload_screenshots(state=None):
             browser = p.firefox.launch(headless=True)
 
             context = browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) "
-                    "Gecko/20100101 Firefox/130.0"
-                ),
                 # 增加高度，讓 Dify 一次看到更多新聞標題
                 viewport={"width": 1440, "height": 1200},
                 locale="en-US",
@@ -505,34 +503,12 @@ def capture_and_upload_screenshots(state=None):
 
             page = context.new_page()
 
-            page.add_init_script(
-                """
-                Object.defineProperty(
-                    navigator,
-                    'webdriver',
-                    {get: () => undefined}
-                );
-                """
-            )
-
             for target in targets:
                 try:
-                    page_url = target["url"]
-                    snapshot_time = None
                     backup = []
-
-                    if target.get("wayback_site"):
-                        try:
-                            page_url, snapshot_time = get_wayback_snapshot(
-                                target["wayback_site"],
-                                target["url"],
-                                backup=backup,
-                            )
-                        except Exception as wayback_error:
-                            print(
-                                f"{target['name']} 取得 Wayback 存檔失敗，"
-                                f"改為直接連線：{wayback_error}"
-                            )
+                    page_url, snapshot_time = get_wayback_snapshot(
+                        target["wayback_site"], target["url"], backup=backup,
+                    )
 
                     print(f"正在進入 {target['name']} 首頁...")
 
@@ -555,7 +531,10 @@ def capture_and_upload_screenshots(state=None):
                         if getattr(response, "status", None) != 200:
                             raise RuntimeError("Wayback 回放未成功")
                         match = re.fullmatch(
-                            r"https://web\.archive\.org/web/(\d{14})if_/" + re.escape(target["url"].rstrip("/")) + "/?",
+                            # Same publisher homepage only: Wayback may canonicalise
+                            # the archived protocol, www or replay modifier.
+                            r"https://web\.archive\.org/web/(\d{14})(?:if_)?/https?://(?:www\.)?"
+                            + re.escape(target["wayback_site"]) + r"/?",
                             page.url,
                         )
                         if not match:

@@ -33,7 +33,7 @@ else:
     from universe_eligibility_policy import STALE_TRADING_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
-STATES = ("ok", "late", "stale", "missing")
+STATES = ("ok", "late", "stale", "missing", "retained")
 
 
 @dataclass(frozen=True)
@@ -339,8 +339,13 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             upstream = select(document, source.source_status_field)
             if upstream == "stale":
                 history_reason = "upstream-retained"
-                result["status"] = "stale"
-                result["reason"] = "來源本次更新失敗，沿用舊資料；" + result["reason"]
+                if source.id == "sec-radar" and result["status"] == "ok":
+                    result["status"] = "retained"
+                    result["reason"] = (f"本次更新失敗，沿用有效資料（落後 {lag} 個交易日，"
+                                        f"正常容許 {source.normal_delay} 個交易日）。")
+                else:
+                    result["status"] = "stale"
+                    result["reason"] = "來源本次更新失敗，沿用舊資料；" + result["reason"]
             elif upstream == "unavailable":
                 history_reason = "upstream-unavailable"
                 result["status"] = "missing"
@@ -427,7 +432,7 @@ def evaluate_screenshot(source, document, now, root, history=None):
         if document["version"] != 1 or type(streak) is not int or streak < 0:
             raise ValueError
         if streak:
-            detail = {"connection-reset": "連線重設", "timeout": "連線逾時"}.get(entry.get("failureCode"), "擷取失敗")
+            detail = {"connection-reset": "連線重設", "timeout": "連線逾時", "replay-url": "回放網址不符"}.get(entry.get("failureCode"), "擷取失敗")
             result["reason"] = f"連續 {streak} 次截圖失敗（{detail}）；尚無可驗證的截圖。"
         filename = entry["file"]
         prefix = source.id.removeprefix("news-shot-")

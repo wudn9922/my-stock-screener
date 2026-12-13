@@ -113,7 +113,7 @@ export function DataStatusPanel() {
     );
   const { data } = state;
   const counts = statusSummary(data.sources, data.workflows);
-  const total = counts.ok + counts.late + counts.stale + counts.missing;
+  const total = counts.ok + counts.late + counts.stale + counts.missing + counts.retained;
   const allOk = counts.ok === total;
   const digestWarning = data.artifactOutcomes && !["updated", "unchanged"].includes(data.artifactOutcomes.stockDigest?.status ?? "");
   const archiveWarning = Object.values(data.archiveHealth?.metrics ?? {}).some(metric => metric.state === "warning");
@@ -124,7 +124,7 @@ export function DataStatusPanel() {
           {allOk
             ? (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
               ? "新鮮度全部正常" : "全部正常")
-            : `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
+            : (counts.retained ? counts.retained + " 項更新失敗但仍有效・" : "") + `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </h2>
         <p>
           正常 {counts.ok}／共 {total} 項 · 檢查時間{" "}

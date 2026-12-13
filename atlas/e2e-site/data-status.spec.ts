@@ -496,3 +496,14 @@ test("a missed Saturday publication appears in health totals, not as an unknown 
   await expect(panel.getByText("逾期／未執行", { exact: true })).toHaveClass(/\bis-late\b/);
   await expect(panel).toContainText(run.reason);
 });
+
+test("current SEC radar with refresh failure is not expired or healthy", async ({ page }) => {
+  await mockSite(page);
+  const radar = { ...sources[1], id: "sec-radar", name: "SEC 雷達", market: "US",
+    status: "retained", expectedDate: "2026-12-11", dataDate: "2026-12-11", lagTradingDays: 0,
+    reason: "本次更新失敗，沿用有效資料。" };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, sources: [radar] } }));
+  await page.goto("./?page=console&view=status");
+  await expect(page.locator(".data-status-source .data-status-badge")).toHaveText("更新失敗、資料仍有效");
+  await expect(page.locator(".data-status-summary")).toContainText("1 項更新失敗但仍有效・0 項延遲・0 項過期");
+});

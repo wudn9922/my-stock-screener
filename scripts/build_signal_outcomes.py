@@ -20,6 +20,7 @@ from scripts.output_guard import require, finite, unique_keys
 from scripts.market_sessions import exchange_sessions as calendar_sessions, verified_closures, read_policy
 from scripts.kline_archive import symbol_rows, indexed_witness_rows, market_of, instrument_url_path, LOG
 from scripts import tw_archive_split_basis as tw_split_basis
+from scripts import archive_block_age, us_revision_evidence
 import kline_integrity as ki
 from scripts.build_screener_history import write
 
@@ -276,11 +277,25 @@ def rejected_dates(journal, start, end):
 
 def current_adjustment_blocks(path):
     if not path.is_file():
-        return set()  # No cache snapshot: no exemption.
+        return {}  # No cache snapshot: no exemption.
     state = load(path)
     if not isinstance(state, dict) or state.get("version") != 1 or not isinstance(state.get("symbols"), dict):
-        return set()
-    return {s for s, e in state["symbols"].items() if isinstance(e, dict) and e.get("archiveAdjustmentBlocked") is True}
+        return {}
+    return {s: e for s, e in state["symbols"].items()
+            if isinstance(e, dict) and e.get("archiveAdjustmentBlocked") is True}
+
+
+def unverifiable_tails(blocks, market, now, closed):
+    """Report only overdue failed comparisons; never clear a hold or stop its retries."""
+    failed = {
+        symbol: entry for symbol, entry in blocks.items()
+        if valid_symbol(symbol, market)
+        and entry.get("archiveAdjustmentBlockReason") in ("us-source-revision", "inconsistent-history", "incomplete-history")
+        and type(entry.get("fails")) is int and entry["fails"] >= 2
+        and not entry.get(us_revision_evidence.MARK) and not entry.get(us_revision_evidence.STATE_KEY)
+    }
+    overdue, _ = archive_block_age.overdue_entries(failed, market, now, closed)
+    return {symbol for _, symbol, _ in overdue}
 
 
 def pending_summary(results):
@@ -464,12 +479,19 @@ def summarize(records):
             "mae": statistics.mean(r["mae"] for r in complete) if complete else None}
 
 
-def window_summary(results, cutoff):
+def window_summary(results, cutoff, *, unverifiable=()):
     """Use the same inclusive signal-date cutoff for scored and excluded signals."""
     rows = [(stamp, r) for stamp, r in results if stamp >= cutoff]
+    # Partition only after check_availability; all verification exclusions still
+    # count toward the same coverage guard, and mixed causes remain pending.
+    pending, failed = [], []
+    for stamp, result in rows:
+        if isinstance(result, PendingVerification):
+            excluded = result.reasons == {"archiveAdjustmentBlocked"} and result.symbol in unverifiable
+            (failed if excluded else pending).append((stamp, result))
     return {**summarize([r for _, r in rows if isinstance(r, dict)]),
             "unavailable": sum(r is None or r is ZERO_VOLUME for _, r in rows),
-            "pendingVerification": pending_summary(rows)}
+            "pendingVerification": pending_summary(pending), "unverifiable": pending_summary(failed)}
 
 
 def months_before(value, months):
@@ -496,8 +518,9 @@ def build(root, archive):
     earliest = max(start, months_before(latest, 6) - timedelta(days=14))
     end = datetime.now(timezone.utc).date() + timedelta(days=40)
     policy = read_policy(report / "market-closures.json")
+    blocks = current_adjustment_blocks(root / ".cache/universe-full/state.json")
     bars = archive_reader(archive, earliest, end, factors_journal=root / LOG, policy=policy,
-                          adjustment_blocks=current_adjustment_blocks(root / ".cache/universe-full/state.json"))
+                          adjustment_blocks=blocks)
     markets = {}
     for market, benchmark in MARKETS.items():
         stamps = [stamp for (m, _), rows in cohorts.items() if m == market for stamp, _ in rows]
@@ -519,6 +542,7 @@ def build(root, archive):
         anchor = max(latest_signal, through)
         require(anchor in dates, LABEL, "non-session report anchor")
         cutoffs = {str(m): months_before(day(anchor), m).isoformat() for m in (1, 3, 6)}
+        unverifiable = unverifiable_tails(blocks, market, datetime.now(timezone.utc), closed)
         types = {}
         for kind in TYPES:
             batches = cohorts.get((market, kind), [])
@@ -532,10 +556,10 @@ def build(root, archive):
                 for symbol, _observed_close in rows:
                     results.append((stamp, evaluate(stamp, symbol, dates, through, bars, benchmark)))
             check_availability(market, kind, results)
-            windows = {m: window_summary(results, cutoff) for m, cutoff in cutoffs.items()}
+            windows = {m: window_summary(results, cutoff, unverifiable=unverifiable) for m, cutoff in cutoffs.items()}
             types[kind] = {"startDate": batches[0][0], "lastSignalDate": batches[-1][0],
                            "capturedSessions": len(batches), "pendingVerification": windows["6"]["pendingVerification"],
-                           "windows": windows}
+                           "unverifiable": windows["6"]["unverifiable"], "windows": windows}
         markets[market] = {"observedThrough": through, "asOf": anchor, "benchmark": benchmark, "signals": types}
         markets[market]["missingDailyScanDates"] = missing_daily_scan_dates(
             dates, max(min(stamps), cutoffs["6"]), anchor, cohorts.get((market, "daily-scan-v1"), []))

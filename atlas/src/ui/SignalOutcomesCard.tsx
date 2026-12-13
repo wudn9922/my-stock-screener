@@ -48,7 +48,7 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
     <div className="bo-body">
       <p className="bo-note">公開全市場訊號，與目前個人篩選條件無關。每檔每交易日各算一筆；以訊號日收盤至後續收盤的分割調整價格計算，不含股息及交易成本。</p>
       {error ? <p role="status">{error}</p> : !data ? <p role="status">載入中…</p> : !entry ? <p role="status">此市場尚未開始累積。</p> : <>
-        <p className="bo-note">行情觀察至 {entry.observedThrough} · 訊號窗口基準 {entry.asOf} · 大盤：{market === 'TW' ? '加權指數' : 'S&P 500'}</p>
+        <p className="bo-note">行情觀察至 {entry.observedThrough} · 訊號窗口基準 {entry.asOf} · 大盤：{market === 'TW' ? '加權指數' : 'S&P 500 價格指數（^GSPC），全市場相對強弱則以 SPY（ETF）為基準'}</p>
         {!!entry.missingDailyScanDates?.length && <p className="bo-note">
           {market === 'TW' ? '台股' : '美股'}每日掃描缺漏日期：{entry.missingDailyScanDates.join('、')}
         </p>}
@@ -87,6 +87,10 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
             {pending && <p className="bo-note" role="note" aria-label={legacyScope ? '近 6 月待查證訊號（舊版資料）' : `近 ${months} 月待查證訊號`}>
               {legacyScope ? `舊版資料未分列近 ${months} 月；近 6 月` : `近 ${months} 月`}
               {pending.count ? `有 ${pending.count.toLocaleString()} 筆訊號待查證，暫不計入${pendingDetails(pending)}` : '沒有待查證訊號'}。
+            </p>}
+            {!!result.unverifiable?.count && <p className="bo-note" role="note">
+              封存逾期且比對未通過：{result.unverifiable.reasons.archiveAdjustmentBlocked} 檔、
+              {result.unverifiable.count.toLocaleString()} 筆訊號無法驗證，不計入績效。封存恢復後重算。
             </p>}
             {!!result.unavailable && <p className="bo-note">另有 {result.unavailable.toLocaleString()} 筆因停牌、零成交或缺少 K 線而未計入。</p>}
             {HORIZONS.map(n => {
