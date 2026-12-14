@@ -73,8 +73,10 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/build_financials.py
 
+      # 美股 SEC EPS 空格：每日接在 Yahoo 更新後跑；手動觸發（不填 q4_fill）也會跑。
+      # 只補「兩種 EPS 都空、SEC 直接申報且各版本一致、與淨利÷股數差 3% 內」的格子，不新增期別、不改任何已有值。
       - name: Check confirmed US EPS gaps after the normal refresh
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.q4_fill == '')
         working-directory: atlas
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
