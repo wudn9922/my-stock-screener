@@ -288,7 +288,7 @@ def fillable(document):
         count = len(series["end"])
         values = series.get("values") or {}
 
-        def cell(name, i):
+        def cell(name, i, values=values, count=count):
             column = values.get(name)
             return column[i] if isinstance(column, list) and len(column) == count else None
 
@@ -420,12 +420,15 @@ def only_filled(before, after):
             fresh = (new.get("values") or {}).get(name)
             if not isinstance(fresh, list) or len(fresh) != len(column):
                 return False
-            if any(a is not None and a != b for a, b in zip(column, fresh)):
+            if any(a is not None and a != b for a, b in zip(column, fresh, strict=True)):
                 return False
         for name, column in old.items():
-            if name in ("values", "fieldSrc"):
+            if name in ("values", "fieldSrc") or not isinstance(column, list):
                 continue
-            if isinstance(column, list) and any(a is not None and a != b for a, b in zip(column, new.get(name) or [])):
+            fresh = new.get(name)
+            if not isinstance(fresh, list) or len(fresh) != len(column):
+                return False
+            if any(a is not None and a != b for a, b in zip(column, fresh, strict=True)):
                 return False
     return all(after.get(name) == value for name, value in before.items()
                if name not in ("annual", "quarterly", "generatedAt", "secConcepts"))
