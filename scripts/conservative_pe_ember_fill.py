@@ -75,7 +75,7 @@ def limit_reason(session, key):
     """
     row = pe.openrouter_provider()
     body = {"model": row["model"], "messages": [{"role": "user", "content": "Reply with {}"}],
-            "max_tokens": 16, "provider": {"allow_fallbacks": False,
+            "max_tokens": 16, "provider": {"allow_fallbacks": True,
                                            "max_price": {"prompt": 0, "completion": 0, "request": 0}}}
     try:
         response = session.post(row["base_url"] + "/chat/completions", json=body, timeout=30,
@@ -184,7 +184,8 @@ def main(argv=None):
     sec = pe.SecSegments()
     session = requests.Session()
     before = free_requests_left(session, key)
-    row = dict(pe.openrouter_provider(), daily_limit=args.max_calls)
+    # Let OpenRouter try the model's other free endpoint when one is rate-limited upstream.
+    row = dict(pe.openrouter_provider(), daily_limit=args.max_calls, free_fallbacks=True)
     # Private in-memory accounting: the shared daily ledger is not read or written.
     providers = pe.Providers(session, {"OPENROUTER_API_KEY": key}, state=pe.empty_budget(current),
                              config=[row], deadline=deadline, current=pe.now)

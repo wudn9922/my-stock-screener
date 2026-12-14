@@ -64,7 +64,7 @@ class RunTests(unittest.TestCase):
         self.directory.cleanup()
 
     def providers(self, limit=50):
-        row = dict(pe.openrouter_provider(), daily_limit=limit)
+        row = dict(pe.openrouter_provider(), daily_limit=limit, free_fallbacks=True)
         return pe.Providers(self.session, {"OPENROUTER_API_KEY": KEY}, config=[row],
                             current=lambda: NOW, clock=lambda: 0, sleep=Mock())
 
@@ -85,7 +85,15 @@ class RunTests(unittest.TestCase):
             self.assertEqual((report["provider"], report["model"]), ("openrouter-free", MODEL))
         body = self.session.post.call_args.kwargs["json"]
         self.assertEqual(body["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
-        self.assertFalse(body["provider"]["allow_fallbacks"])
+        self.assertTrue(body["provider"]["allow_fallbacks"])
+        self.assertTrue(body["provider"]["require_parameters"])
+
+    def test_fallback_flag_is_opt_in_and_strictly_boolean(self):
+        self.assertNotIn("free_fallbacks", pe.openrouter_provider())
+        for bad in (False, 1, "true"):
+            with self.assertRaises(pe.Invalid):
+                pe.check_openrouter(dict(pe.openrouter_provider(), free_fallbacks=bad))
+        pe.check_openrouter(dict(pe.openrouter_provider(), free_fallbacks=True))
 
     def test_quota_refusal_stops_and_keeps_the_qwen_report(self):
         old = self.output / "QW.json"
