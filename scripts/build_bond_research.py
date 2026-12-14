@@ -173,12 +173,13 @@ def run(out_dir, get=None, today=None, refit=False, now=None):
     now = now or datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     out = Path(out_dir)
     params_file, jp_file = out / 'yield-band-params.json', out / 'jp-rates.json'
-    params = fred.read_json(params_file) or fred.read_json(SEED)
+    baseline = fred.read_json(SEED)
+    params = fred.read_json(params_file) or baseline
     if not params:
         raise ValueError('missing yield-band bootstrap')
     # Legacy and seed rows used top-level asof as their refresh date. Do not
     # let the other country's newer sample advance a baseline's retry clock.
-    baseline_date = fred.read_json(SEED)["asof"]
+    baseline_date = (baseline or params)["asof"]
     previous = fred.read_json(jp_file)
     points, missing = {}, []
     for path in MOF_FILES:

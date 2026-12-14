@@ -241,6 +241,20 @@ describe('MIS warrant failures', () => {
     expect(await check()).toMatchObject({ status: 'available', bid: 1 });
     expect(fetcher).toHaveBeenCalledTimes(calls + 1);
   });
+  it('does not mislabel a cached failure that expires during another symbol’s fetch', async () => {
+    let now = MIS_NOW;
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response('', { status: 403 })).mockImplementationOnce(async () => {
+      now += 100;
+      return success();
+    });
+    const mis = new TwseMisClient({ now: () => now, fetcher });
+    const other = '066187.TW';
+    await mis.getWarrantQuotes([other]);
+    now += 2950;
+    const batch = await mis.getWarrantQuotes([other, symbol]);
+    expect(batch.results[other]).toMatchObject({ reason: 'http_error' });
+    expect(batch.results[symbol]).toMatchObject({ status: 'available' });
+  });
   it('recovers after one transient failure without bypassing the shared rate limit', async () => {
     let now = MIS_NOW;
     const fetcher = vi.fn().mockResolvedValueOnce(new Response('', { status: 502 })).mockResolvedValueOnce(success());

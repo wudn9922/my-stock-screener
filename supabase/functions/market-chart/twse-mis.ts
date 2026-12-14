@@ -448,9 +448,11 @@ export class TwseMisClient {
               ? warrantBook(entry.raw, now)
               : {
                 ...emptyBook("source_unavailable"),
-                reason: entry?.reason && now - entry.at < WARRANT_FAILURE_CACHE_MS
-                  ? entry.reason
-                  : "queue_timeout" as const,
+                // A cached entry can expire while we refresh a different
+                // symbol. Only attribute a timeout to an actual lost queue slot.
+                reason: !queued && needsFetch(symbol)
+                  ? "queue_timeout" as const
+                  : entry?.reason,
               },
           ];
         }),
