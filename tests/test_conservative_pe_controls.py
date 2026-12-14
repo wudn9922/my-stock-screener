@@ -136,6 +136,36 @@ class PairedControls(unittest.TestCase):
             self.execute(self.env())
         self.assertEqual(self.http.post.call_count, 3)
 
+    def test_no_observation_uses_google_quota_not_the_local_daily_ceiling(self):
+        env = self.env("flash-low", cases="2,3") | {"PROJECT_OBSERVATION": ""}
+        self.state["providers"]["gemini-flash"] = 21
+        self.state["windows"]["GEMINI_API_KEY:gemini-3.8-flash"] = dict(
+            day="2026-12-15", used=19, attempts=19, tokens=100)
+        reply = self.http.post.side_effect
+        self.http.post.side_effect = lambda url, **kw: (
+            reply(url, **kw) if self.http.post.call_count == 1 else response(429))
+        packets, rows = self.execute(env)
+        self.assertEqual([r["status"] for r in rows],
+                         ["validated", "http-429", "not-attempted:http-429", "not-attempted:http-429"])
+        self.assertIsNotNone(packets[0]["encryptedAnswer"])
+        self.assertIsNone(packets[1]["encryptedAnswer"])
+        self.assertEqual(len(self.saved), 2)
+        self.assertEqual(self.state["providers"]["gemini-flash"], 23)
+        self.assertEqual(self.state["windows"]["GEMINI_API_KEY:gemini-3.8-flash"]["attempts"], 21)
+        self.assertEqual(self.state["used"], 45)
+
+    def test_no_observation_still_requires_owner_free_project_and_durable_ledger(self):
+        env = self.env() | {"PROJECT_OBSERVATION": ""}
+        for key, value in (("GITHUB_ACTOR_ID", "400"), ("PROJECT_CONFIRMED", "0"),
+                           ("CONSERVATIVE_PE_AI_FREE_TIER", "0"), ("GEMINI_API_KEY", "")):
+            with self.subTest(key=key), self.assertRaises(pe.Invalid):
+                self.execute(env | {key: value})
+        self.file.return_value = False
+        with self.assertRaises(pe.Invalid):
+            self.execute(env)
+        self.http.post.assert_not_called()
+        self.publish.assert_not_called()
+
     def test_confirmed_only_in_exclusive_fresh_scope(self):
         env = self.env()
         for k, value in (("GITHUB_ACTOR_ID", "400"), ("GITHUB_TRIGGERING_ACTOR", "other"),

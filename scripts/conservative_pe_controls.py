@@ -1,10 +1,11 @@
-"""Paired public controls. Offline unless a fresh, exclusive owner window is confirmed.
+"""Paired public controls. Offline unless the owner confirms the dedicated unbilled project.
 
-Comparison observation (UTC): YYYY-MM-DDTHH:MMZ MODEL EFFORT used/rpd 0/rpm 0/tpm PT=n UTC=m EXTRA=k
+Optional comparison observation (UTC): YYYY-MM-DDTHH:MMZ MODEL EFFORT used/rpd 0/rpm 0/tpm PT=n UTC=m EXTRA=k
 PT is the current Pacific window's gross attempts, UTC the provider's daily
 count. Both come from the restored budget. EXTRA is independently verified
 unrecorded requests in the same Pacific day (including failed attempts). Only the owner can attest to the
-same dedicated key/project, Free Tier, billing disabled and external usage.
+same dedicated key/project, Free Tier and billing disabled. With no observation,
+Google determines quota availability; the local ledger records requests instead.
 """
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -65,7 +66,7 @@ class Window:
                 and state["providers"].get(self.row["id"], 0) == self.utc + sent)
 
 
-def owner_grant(env, state, stamp):
+def owner_grant(env, state, stamp, cells):
     owner = "wudn9922"
     actor = env.get("GITHUB_ACTOR_ID", "")
     if (not all(env.get(k) == "1" for k in ("PROJECT_CONFIRMED", "CONSERVATIVE_PE_AI_ENABLED",
@@ -79,17 +80,6 @@ def owner_grant(env, state, stamp):
             or not re.fullmatch(r"[1-9][0-9]*", actor) or env.get("GITHUB_REPOSITORY_OWNER_ID") != actor):
         raise pe.Invalid("Not an owner-confirmed window")
     provider, model, effort, ceiling = PRESETS[env["CONTROL"]]
-    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z) " + re.escape(model)
-                         + " " + effort.upper() + r" ([0-9]{1,3})/([1-9][0-9]{0,3}) 0/([1-9][0-9]{0,3}) "
-                         r"0/([1-9][0-9]{0,8}) PT=([0-9]{1,3}) UTC=([0-9]{1,3}) EXTRA=([0-9]{1,3})", env.get("PROJECT_OBSERVATION", ""))
-    if not match:
-        raise pe.Invalid("Exact usage observation required")
-    seen = datetime.strptime(match[1], "%Y-%m-%dT%H:%MZ").replace(tzinfo=pe.UTC)
-    used, rpd, rpm, tpm, pt, utc, extra = map(int, match.groups()[1:])
-    if (not seen <= stamp < seen + timedelta(minutes=30) or used != pt + extra or used > rpd
-            or tpm < max(CAPS) + pe.MAX_PROMPT_BYTES + pe.CHAT_OVERHEAD_TOKENS
-            or (provider == project.ID and ((rpd, rpm, tpm) != (20, 5, 250000) or used != pt or used != utc))):
-        raise pe.Invalid("Stale or inconsistent window")
     if provider != project.ID:
         configured = next((r for r in pe.load_providers() if r["id"] == provider), {})
         if (configured.get("model") != model or configured.get("secret") != SECRET
@@ -97,9 +87,30 @@ def owner_grant(env, state, stamp):
             raise pe.Invalid("Configuration changed")
         ceiling = min(ceiling, configured["daily_limit"])
     row = dict(id=provider, type="gemini", model=model, base_url=URL, secret=SECRET,
-               daily_limit=min(ceiling, rpd), counts_failed_requests=True, min_interval_seconds=60,
+               daily_limit=ceiling, counts_failed_requests=True, min_interval_seconds=60,
                timeout_seconds=TIMEOUT, thinking_level=effort.upper(), max_output_tokens=max(CAPS))
     usage = pe.provider_usage(state, row, stamp)
+    observation = env.get("PROJECT_OBSERVATION", "")
+    if not observation:
+        # Limit this dispatch to the planned cells, not an estimate of Google's
+        # remaining allowance. Production keeps its own stricter daily policy.
+        pt = usage.get("attempts", usage["used"])
+        utc = state["providers"].get(provider, 0)
+        row["daily_limit"] = max(pt, utc) + cells
+        seen, used = stamp, pt
+    else:
+        match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z) " + re.escape(model)
+                             + " " + effort.upper() + r" ([0-9]{1,3})/([1-9][0-9]{0,3}) 0/([1-9][0-9]{0,3}) "
+                             r"0/([1-9][0-9]{0,8}) PT=([0-9]{1,3}) UTC=([0-9]{1,3}) EXTRA=([0-9]{1,3})", observation)
+        if not match:
+            raise pe.Invalid("Invalid optional usage observation")
+        seen = datetime.strptime(match[1], "%Y-%m-%dT%H:%MZ").replace(tzinfo=pe.UTC)
+        used, rpd, rpm, tpm, pt, utc, extra = map(int, match.groups()[1:])
+        if (not seen <= stamp < seen + timedelta(minutes=30) or used != pt + extra or used > rpd
+                or tpm < max(CAPS) + pe.MAX_PROMPT_BYTES + pe.CHAT_OVERHEAD_TOKENS
+                or (provider == project.ID and ((rpd, rpm, tpm) != (20, 5, 250000) or used != pt or used != utc))):
+            raise pe.Invalid("Stale or inconsistent window")
+        row["daily_limit"] = min(ceiling, rpd)
     if (pt != usage["used"] or pt != usage.get("attempts", pt) or utc != state["providers"].get(provider, 0)):
         raise pe.Invalid("Ledger changed since attestation")
     # Legacy probes were not persisted. Debit confirmed additional usage
@@ -110,7 +121,7 @@ def owner_grant(env, state, stamp):
         state["providers"][provider] = utc + delta
 
     def midnight(tz):
-        return (seen.astimezone(tz) + timedelta(days=1)).replace(hour=0, minute=0)
+        return (seen.astimezone(tz) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
 
     expires = min(seen + timedelta(hours=1), *(midnight(tz) for tz in (pe.PACIFIC, pe.UTC, ZoneInfo("Asia/Taipei"))))
     return Window(row, seen, expires, sha256(env[SECRET].encode()).digest(), used, utc + delta)
@@ -149,7 +160,7 @@ def run(env, results, cert, session):
         raise pe.Invalid("Missing certificate or restored budget")
     stamp = pe.now()
     state = pe.budget_state(pe.BUDGET, stamp)
-    grant = owner_grant(env, state, stamp)
+    grant = owner_grant(env, state, stamp, len(results))
     meter = ReservedMeter(session, grant, state)
     p = pe.Providers(meter, {SECRET: env[SECRET]}, config=[grant.row], state=state, current=pe.now, publish=meter.reserve)
     key = grant.row["id"]
