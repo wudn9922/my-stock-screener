@@ -232,7 +232,7 @@ class PrivateFreePool(unittest.TestCase):
             self.review = evidence(reviewed())
         self.session.post.assert_not_called()
 
-    def run_main(self, folder, state, symbols=None, **env_changes):
+    def run_main(self, folder, state, symbols=None, *, evidence=None, **env_changes):
         tmp = Path(folder)
         out = tmp / "reports"
         out.mkdir(exist_ok=True)
@@ -249,7 +249,7 @@ class PrivateFreePool(unittest.TestCase):
               patch.object(m, "budget_state", return_value=state), patch.object(m, "publish_budget"),
               patch.object(m, "OUTPUT", out), patch.object(m, "STRESS_OUTPUT", tmp / "stress.json"),
               patch.object(m, "refresh_reports", side_effect=partial(m.refresh_reports, current=self.current)),
-              patch.object(m, "evidence_for", side_effect=lambda company, *_: (company, NEWS, SEGMENTS)),
+              patch.object(m, "evidence_for", side_effect=evidence or (lambda company, *_: (company, NEWS, SEGMENTS))),
               patch.object(m.Providers, "wait_for_request")):
             m.main()
         for private in (KEY, "private-index", "private-decision", "29.875"):
@@ -313,6 +313,25 @@ class PrivateFreePool(unittest.TestCase):
             self.assertEqual(report["modelRevision"], reviewed()["candidate"]["revision"])
             self.assertEqual(report["modelEffort"], "high")
             self.assertIn("upgraded: 1", (Path(folder) / "summary").read_text())
+
+    def test_only_confirmed_absence_of_evidence_can_exempt_a_missing_stock(self):
+        for error, calls in ((m.NoEvidence("No recent public evidence"), 1),
+                             (m.Skipped("Public company name unavailable"), 0),
+                             (m.Invalid("RSS unavailable"), 0)):
+            def evidence(company, *_, error=error):
+                if company["symbol"] == "MISS":
+                    raise error
+                return company, NEWS, SEGMENTS
+
+            with self.subTest(error=error), TemporaryDirectory() as directory:
+                state = dict(m.empty_budget(NOW), used=45)
+                old = self.previous(directory)
+                before = old.read_bytes()
+                self.run_main(directory, state, ["TEST", "MISS"], evidence=evidence)
+                self.assertFalse((old.parent / "MISS.json").exists())
+                self.assertEqual(self.session.post.call_count, calls)
+                self.assertEqual(old.read_bytes() != before, bool(calls))
+                self.session.post.reset_mock()
 
     def test_no_upgrade_when_gap_remains_or_effort_or_score_is_unknown_or_not_better(self):
         for changes in (dict(modelEffort=None), dict(modelRevision="other"), dict(index=29.875),

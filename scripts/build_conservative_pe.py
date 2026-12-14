@@ -115,6 +115,10 @@ class Skipped(Exception):
     """No usable recent public evidence, not a provider failure."""
 
 
+class NoEvidence(Skipped):
+    """The stock has no applicable evidence, before provider-specific trimming."""
+
+
 class RouteDeferred(Skipped):
     """Optional route unavailable before a POST; continue on normal routes."""
 
@@ -1801,7 +1805,7 @@ def evidence_for(public, session, sec, current):
         raise Invalid("RSS unavailable") from None
     segments = sec.segments(public, current.date())
     if not news and not (segments and segments["facts"] and segments.get("riskFactors")):
-        raise Skipped("No recent public evidence")
+        raise NoEvidence("No recent public evidence")
     return public, news, segments
 
 
@@ -1870,12 +1874,14 @@ def reserve_upgrade(public, news, segments, providers, state, publish):
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now, *, upgrade=None):
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
+    no_evidence = set()
+
     def batches():
         for company in chosen:
             yield company, None
         # Don't upgrade while a missing stock has failed or not been tried.
         if (upgrade and not counts["failed"] and not counts.get("validation_skips")
-                and all((output / (s + ".json")).is_file() for s in upgrade)):
+                and all(s in no_evidence or (output / (s + ".json")).is_file() for s in upgrade)):
             providers.extra_only = True
             yield from upgrade_candidates(upgrade, state, output, providers, current())
 
@@ -1929,6 +1935,8 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             status, reason = "validation-skip", stock_failure_reason(error)
             counts.setdefault("validation_skips", {})[symbol] = (reason, error.retry_reason)
         except (Skipped, StopRun) as error:
+            if isinstance(error, NoEvidence):
+                no_evidence.add(symbol)
             status, reason = "skipped", stock_failure_reason(error)
             stop = isinstance(error, StopRun)
         except (Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
