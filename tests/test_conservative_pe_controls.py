@@ -120,6 +120,54 @@ class PairedControls(unittest.TestCase):
             self.saved.clear()
             self.http.post.reset_mock()
 
+    def test_blind_review_retains_invalid_citation_beside_valid_control(self):
+        good = answer()
+        bad = deepcopy(good)
+        bad["news"][0]["date"] = "2000-01-01"
+        expected = (bad, good)
+        self.http.post.side_effect = [self.final_response(json.dumps(a)) for a in expected]
+        packets, rows = self.execute(self.env())
+        self.assertEqual([r["status"] for r in rows], ["validation:citation-not-in-input", "validated"])
+        self.assertNotIn("quality", rows[0])
+        for row, packet, original in zip(rows, packets, expected, strict=True):
+            self.assertTrue(row["sealed"])
+            self.assertEqual(packet["status"], row["status"])
+            restored = subprocess.run(["/usr/bin/openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                       "-inkey", self.key], input=base64.b64decode(packet["encryptedAnswer"]),
+                                      capture_output=True, env={"LC_ALL": "C"}, check=True)
+            self.assertEqual(json.loads(restored.stdout)["answer"], original)
+
+    @staticmethod
+    def final_response(raw, *, model=c.project.MODEL, effort="HIGH", finish="STOP"):
+        return response(200, modelVersion=model, thinkingLevel=effort, candidates=[dict(finishReason=finish,
+                        content=dict(parts=[dict(thought=True, text="hidden-reasoning"), dict(text=raw)]))])
+
+    def test_no_blind_packet_on_incomplete_unsafe_or_wrong_receipt(self):
+        raw = json.dumps(answer())
+        fragmented = self.final_response(raw)
+        fragmented.json.return_value["candidates"][0]["content"]["parts"] = [dict(text=raw[:10]), dict(text=raw[10:])]
+        stream = self.final_response(raw)
+        stream.headers["Content-Type"] = "text/event-stream"
+        for idx, (res, expected) in enumerate((
+                (self.final_response(raw, model="other"), "different-model-version"),
+                (self.final_response(raw, effort="LOW"), "different-effort"),
+                (self.final_response(raw, effort="OTHER"), "different-effort"),
+                (self.final_response(raw, finish="MAX_TOKENS"), "incomplete:MAX_TOKENS"),
+                (c.requests.Timeout(), "timeout"),
+                (self.final_response(raw[:-2]), "capture-failed"),
+                (self.final_response(json.dumps(dict(answer(), evidence=KEY))), "capture-failed"),
+                (self.final_response(json.dumps(dict(answer(), concern="<think>hidden-reasoning</think>"))), "capture-failed"),
+                (self.final_response(json.dumps(dict(answer(), unknown="extra"))), "capture-failed"),
+                (self.final_response('{"concern":"other",' + raw[1:]), "capture-failed"),
+                (self.final_response('{"concern":"incomplete"}'), "capture-failed"),
+                (fragmented, "capture-failed"), (stream, "capture-failed"))):
+            with self.subTest(idx=idx):
+                self.http.post.side_effect = [res]
+                packets, rows = self.execute(self.env(pt=idx, utc=idx))
+                self.assertEqual(rows[0]["status"], expected)
+                self.assertNotIn("sealed", rows[0])
+                self.assertIsNone(packets[0]["encryptedAnswer"])
+
     def test_no_partial_pair_and_no_replay_after_failed_attempt(self):
         self.state["providers"]["gemini-flash"] = 12
         packets, rows = self.execute(self.env("flash-low", cases="1,2", utc=12, extra=4))
