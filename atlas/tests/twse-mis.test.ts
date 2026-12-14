@@ -204,13 +204,64 @@ it('serves fresh warrant books during queue contention without reviving expired 
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect((await client.getWarrantQuotes([existing])).results[existing]).toEqual(seed);
   const mixed = client.getWarrantQuotes([existing, absent]);
-  await vi.advanceTimersByTimeAsync(2501);
-  expect((await mixed).results).toMatchObject({ [existing]: seed, [absent]: { status: 'source_unavailable' } });
+  await vi.advanceTimersByTimeAsync(3501);
+  expect((await mixed).results).toMatchObject({ [existing]: seed, [absent]: { status: 'source_unavailable', reason: 'queue_timeout' } });
   await vi.advanceTimersByTimeAsync(15_000);
   const expired = client.getWarrantQuotes([existing]);
-  await vi.advanceTimersByTimeAsync(2501);
+  await vi.advanceTimersByTimeAsync(3501);
   expect((await expired).results[existing]).toMatchObject({ status: 'source_unavailable', bid: null, ask: null });
   unblock(Response.json({ rtcode: '0000', msgArray: [] }));
   await busy;
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+describe('MIS warrant failures', () => {
+  const symbol = '066186.TW';
+  const success = () => Response.json({ msgArray: [
+    { ex: 'tse', c: '066186', rch: '2330', d: '20261105', t: '09:46:55', b: '1.00', a: '1.05' },
+  ] });
+  it.each([
+    ['timeout', () => { throw new DOMException('expired', 'TimeoutError'); }, 2],
+    ['network_error', () => { throw new TypeError('offline'); }, 2],
+    ['http_error', () => new Response('', { status: 503 }), 2],
+    ['http_error', () => new Response('', { status: 403 }), 1],
+    ['parse_error', () => new Response('{'), 1],
+    ['parse_error', () => Response.json({ rtcode: '5000', msgArray: [] }), 1],
+  ] as const)('returns %s and caches failure only briefly', async (reason, fail, calls) => {
+    let now = MIS_NOW;
+    const fetcher = vi.fn(async () => fail());
+    const mis = new TwseMisClient({ now: () => now, fetcher, sleep: async ms => { now += ms; } });
+    const check = async () => (await mis.getWarrantQuotes([symbol])).results[symbol];
+    expect(await check()).toMatchObject({ status: 'source_unavailable', reason, bid: null, ask: null });
+    now += 2999;
+    expect(await check()).toMatchObject({ reason });
+    expect(fetcher).toHaveBeenCalledTimes(calls);
+    now += 1;
+    fetcher.mockResolvedValueOnce(success());
+    expect(await check()).toMatchObject({ status: 'available', bid: 1 });
+    expect(fetcher).toHaveBeenCalledTimes(calls + 1);
+  });
+  it('does not mislabel a cached failure that expires during another symbol’s fetch', async () => {
+    let now = MIS_NOW;
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response('', { status: 403 })).mockImplementationOnce(async () => {
+      now += 100;
+      return success();
+    });
+    const mis = new TwseMisClient({ now: () => now, fetcher });
+    const other = '066187.TW';
+    await mis.getWarrantQuotes([other]);
+    now += 2950;
+    const batch = await mis.getWarrantQuotes([other, symbol]);
+    expect(batch.results[other]).toMatchObject({ reason: 'http_error' });
+    expect(batch.results[symbol]).toMatchObject({ status: 'available' });
+  });
+  it('recovers after one transient failure without bypassing the shared rate limit', async () => {
+    let now = MIS_NOW;
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response('', { status: 502 })).mockResolvedValueOnce(success());
+    const mis = new TwseMisClient({ now: () => now, fetcher, sleep: async ms => { now += ms; } });
+    const result = await mis.getWarrantQuotes([symbol]);
+    expect(result.results[symbol]).toMatchObject({ status: 'available', ask: 1.05 });
+    expect(now - MIS_NOW).toBeGreaterThanOrEqual(1000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });

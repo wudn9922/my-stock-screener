@@ -3,6 +3,12 @@ export const MIS_CACHE_MS = 15_000;
 const MIN_REQUEST_GAP_MS = 1000;
 const TIMEOUT_MS = 2000;
 const MAX_QUEUE_WAIT_MS = 2500;
+const WARRANT_QUEUE_MS = MIN_REQUEST_GAP_MS + TIMEOUT_MS + 500;
+const WARRANT_FAILURE_CACHE_MS = 3000;
+type MisFailure = "timeout" | "http_error" | "parse_error" | "network_error";
+type MisResult =
+  | { rows: unknown[]; reason?: never }
+  | { rows: null; reason: MisFailure; retry: boolean; status?: number };
 const MAX_SYMBOLS = 40;
 const MAX_CACHE_ENTRIES = 10_000;
 const TAIPEI_OFFSET = 8 * 3600;
@@ -160,6 +166,7 @@ type WarrantLevels = {
   askSize: number | null;
 };
 type WarrantBook = WarrantLevels & {
+  reason?: MisFailure | "queue_timeout";
   closeCandidate?: WarrantLevels;
   quoteTime: number | null;
   status: WarrantStatus;
@@ -264,7 +271,7 @@ interface MisOptions {
   timeoutMs?: number;
 }
 
-/** Per-isolate shared cache + serialized requests. Failures are negatively cached for 15 s. */
+/** Per-isolate shared cache + serialized requests. Warrant failures expire sooner than quotes. */
 export class TwseMisClient {
   private readonly fetcher: typeof fetch;
   private readonly now: () => number;
@@ -279,7 +286,7 @@ export class TwseMisClient {
   >();
   private readonly warrantCache = new Map<
     string,
-    { at: number; raw?: unknown; failed: boolean }
+    { at: number; raw?: unknown; reason?: MisFailure }
   >();
   private day = "";
   private queue: Promise<void> = Promise.resolve();
@@ -290,7 +297,11 @@ export class TwseMisClient {
     this.sleep = options.sleep ??
       ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
-  private async queued<T>(fallback: T, work: () => Promise<T>): Promise<T> {
+  private async queued<T>(
+    fallback: T,
+    work: () => Promise<T>,
+    waitMs = MAX_QUEUE_WAIT_MS,
+  ): Promise<T> {
     const enqueuedAt = this.now();
     let expired = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -298,11 +309,11 @@ export class TwseMisClient {
       timer = setTimeout(() => {
         expired = true;
         resolve(fallback);
-      }, MAX_QUEUE_WAIT_MS);
+      }, waitMs);
     });
     const run = async () => {
       clearTimeout(timer);
-      if (expired || this.now() - enqueuedAt > MAX_QUEUE_WAIT_MS) {
+      if (expired || this.now() - enqueuedAt > waitMs) {
         return fallback;
       }
       return await work();
@@ -317,10 +328,10 @@ export class TwseMisClient {
   private async requestRows(
     symbols: readonly string[],
     allowed = () => true,
-  ): Promise<unknown[] | null> {
+  ): Promise<MisResult> {
     const pause = MIN_REQUEST_GAP_MS - (this.now() - this.lastRequest);
     if (pause > 0) await this.sleep(pause);
-    if (!allowed()) return null;
+    if (!allowed()) return { rows: null, reason: "timeout", retry: false };
     this.lastRequest = this.now();
     try {
       const url = new URL("https://mis.twse.com.tw/stock/api/getStockInfo.jsp");
@@ -335,7 +346,12 @@ export class TwseMisClient {
       });
       if (!response.ok) {
         await response.body?.cancel();
-        return null;
+        return {
+          rows: null,
+          reason: "http_error",
+          status: response.status,
+          retry: response.status === 408 || response.status >= 500,
+        };
       }
       const payload = await response.json() as {
         msgArray?: unknown;
@@ -343,25 +359,46 @@ export class TwseMisClient {
       } | null;
       return (payload?.rtcode === undefined || payload.rtcode === "0000") &&
           Array.isArray(payload?.msgArray)
-        ? payload.msgArray
-        : null;
-    } catch {
-      return null;
+        ? { rows: payload.msgArray }
+        : { rows: null, reason: "parse_error", retry: false };
+    } catch (error) {
+      const name = (error as { name?: string } | null)?.name;
+      if (name === "SyntaxError") {
+        return { rows: null, reason: "parse_error", retry: false };
+      }
+      return {
+        rows: null,
+        reason: name === "TimeoutError" || name === "AbortError"
+          ? "timeout"
+          : "network_error",
+        retry: true,
+      };
     }
   }
 
   async getWarrantQuotes(symbols: readonly string[]) {
     const needsFetch = (symbol: string) => {
       const entry = this.warrantCache.get(symbol);
-      return !entry || this.now() - entry.at >= MIS_CACHE_MS;
+      return !entry || this.now() - entry.at >=
+        (entry.reason ? WARRANT_FAILURE_CACHE_MS : MIS_CACHE_MS);
     };
     // Cache hits are local reads; do not strand them behind another user's
     // in-flight request. Misses still use the shared rate-limited MIS queue.
+    let queued = true;
     if (symbols.some(needsFetch)) {
-      await this.queued(undefined, async () => {
+      queued = await this.queued(false, async () => {
         const missing = symbols.filter(needsFetch);
         if (missing.length) {
-          const rows = await this.requestRows(missing);
+          let result = await this.requestRows(missing);
+          if (result.rows === null && result.retry) {
+            // One retry, still serialized through the same minimum request gap.
+            await this.sleep(350);
+            result = await this.requestRows(missing);
+          }
+          const { rows, reason } = result;
+          if (result.rows === null) {
+            console.warn("MIS warrant batch", reason, result.status, missing.length);
+          }
           const byChannel = new Map<string, unknown>();
           for (const raw of rows ?? []) {
             if (typeof raw !== "object" || raw === null) continue;
@@ -384,7 +421,7 @@ export class TwseMisClient {
             this.warrantCache.set(symbol, {
               at: this.now(),
               raw: byChannel.get(misChannel(symbol)!),
-              failed: rows === null,
+              reason,
             });
           }
         }
@@ -392,7 +429,9 @@ export class TwseMisClient {
           this.warrantCache
             .delete(this.warrantCache.keys().next().value!);
         }
-      });
+        return true;
+      }, WARRANT_QUEUE_MS);
+      if (!queued) console.warn("MIS warrant batch queue_timeout");
     }
     const now = this.now();
     return {
@@ -402,12 +441,19 @@ export class TwseMisClient {
       results: Object.fromEntries(
         symbols.map((symbol) => {
           const entry = this.warrantCache.get(symbol);
-          const fresh = entry && !entry.failed && now - entry.at < MIS_CACHE_MS;
+          const fresh = entry && !entry.reason && now - entry.at < MIS_CACHE_MS;
           return [
             symbol,
             fresh
               ? warrantBook(entry.raw, now)
-              : emptyBook("source_unavailable"),
+              : {
+                ...emptyBook("source_unavailable"),
+                // A cached entry can expire while we refresh a different
+                // symbol. Only attribute a timeout to an actual lost queue slot.
+                reason: !queued && needsFetch(symbol)
+                  ? "queue_timeout" as const
+                  : entry?.reason,
+              },
           ];
         }),
       ),
@@ -436,7 +482,7 @@ export class TwseMisClient {
         const chunk = missing.slice(i, i + MAX_SYMBOLS);
         const allowed = () =>
           inMisSession(this.now()) && taipeiDate(this.now()) === date;
-        const rows = await this.requestRows(chunk, allowed);
+        const { rows } = await this.requestRows(chunk, allowed);
         if (!rows && !allowed()) break;
         const found = new Map<string, MisSnapshot>();
         for (const raw of rows ?? []) {

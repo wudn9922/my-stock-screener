@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import requests
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
-from build_market_extras import CORE_QUOTES, collect, extended_quote, ipo_companies
+from build_market_extras import CORE_QUOTES, collect, extended_quote, ipo_companies, ipo_watch_rows, merge_ipos
 
 NOW = datetime(2026, 11, 4, 2, tzinfo=timezone.utc)
 def payload(mode='post'):
@@ -16,6 +16,25 @@ def calendar(**sections):
     return {'data': {'filed': {'rows': []}, 'upcoming': {'upcomingTable': {'rows': []}}, 'priced': {'rows': []}, **sections}}
 
 class MarketExtrasTests(unittest.TestCase):
+    def test_december_12_calendar_disclosures_and_retirement(self):
+        # Deal IDs, listing fields and dates from the 2026-12-12 01:47 UTC snapshot.
+        rows = [
+            dict(id='nasdaq-1413432-120192', symbol='JUDYU', exchange='', filedDate='12/09/2026'),
+            dict(id='nasdaq-1412515-120127', symbol='FFM', exchange='', filedDate='12/02/2026'),
+            dict(id='nasdaq-1401430-119311', symbol='FBLLU', exchange='NASDAQ Global', pricingDate='12/04/2026'),
+        ]
+        now = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+        previous = [dict(r, listingDate=None, checkedAt='2026-12-12T01:47:11+00:00') for r in rows]
+        merged = merge_ipos(previous, [], [], now)
+        judy, ffm, football = ipo_watch_rows(merged.values(), set(), now)
+        self.assertEqual((judy['exchange'], ffm['exchange']), ('Nasdaq Global Market', 'Nasdaq Capital Market'))
+        self.assertIsNone(judy['listingDate'])
+        self.assertEqual((football['listingDate'], football['status']), ('2026-12-04', '已上市'))
+        self.assertEqual(list(ipo_watch_rows(merged.values(), set(), now + timedelta(days=6))), [judy, ffm])
+        reuse = dict(rows[2], id='nasdaq-different-deal')
+        self.assertEqual(list(ipo_watch_rows([reuse], set(), now)), [reuse])
+        self.assertEqual(list(ipo_watch_rows([football], {'FBLLU'}, now)), [])
+
     def test_core_first_then_least_recently_attempted_even_beyond_original_cap(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); dest = root / 'docs/report'

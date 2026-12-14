@@ -6,6 +6,14 @@ const row = (symbol: string | null, date: string, kind: UpcomingEvent['kind'] = 
   ({ symbol, market: 'US', date, kind, detail: 'test', source: 'fixture' });
 
 describe('upcoming events', () => {
+  it('keeps one distinguishable holiday per market even with identical date and detail', () => {
+    for (const date of ['2026-12-25', '2027-01-01']) {
+      const us = { ...row(null, date, 'holiday'), detail: '交易所休市' };
+      const tw = { ...us, market: 'TW' as const };
+      const groups = groupUpcomingEvents([tw, us, tw, us], [], Date.parse(date + 'T14:00:00Z'));
+      expect(groups[0]?.rows.map(r => r.market).sort()).toEqual(['TW', 'US']);
+    }
+  });
   it('groups by market-local day, intersects and excludes outside 0–14 days', () => {
     const now = Date.parse('2026-11-28T02:00:00Z'); // still Nov 27 in New York
     const groups = groupUpcomingEvents([

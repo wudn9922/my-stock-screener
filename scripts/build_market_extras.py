@@ -45,6 +45,39 @@ IPO_RETENTION = timedelta(days=90)
 IPO_DATES = ('filedDate', 'listingDate', 'expectedPricingDate', 'pricingDate')
 
 
+# Verified per deal AND symbol: never transfer an exchange or actual first trade
+# to a reused ticker. S-1 proposals are not confirmation of listing.
+IPO_DISCLOSURES = {
+    ("nasdaq-1413432-120192", "JUDYU"): (
+        "Nasdaq Global Market", None, "2163649/000118518526005904/judyss1110526.htm"),
+    ("nasdaq-1412515-120127", "FFM"): (
+        "Nasdaq Capital Market", None, "2160342/000110465926133855/tmb-20261201xs1.htm"),
+    # Underwriter confirms the first trade (not inferred from pricing):
+    # https://www.newswire.com/newsroom/en/banking-and-financial-services/d.-boral-capital-acted-as-sole-bookrunner-to-football-manager-spac-inc.-na-1550509
+    ("nasdaq-1401430-119311", "FBLLU"): (
+        "Nasdaq Global Market", "2026-12-04", "2133939/000110465926135248/tm2631365d1_8k.htm"),
+}
+
+
+def ipo_watch_rows(companies, listed, now):
+    day = now.astimezone(ZoneInfo("America/New_York")).date()
+    for item in companies:
+        if item.get("symbol") in listed:
+            continue  # retain the existing directory precedence
+        proof = IPO_DISCLOSURES.get((item["id"], item.get("symbol")))
+        if proof:
+            exchange, first_trade, path = proof
+            if not item.get("exchange"):
+                item = dict(item, exchange=exchange, sourceUrl="https://www.sec.gov/Archives/edgar/data/" + path)
+            if first_trade and day.isoformat() >= first_trade:
+                # Directory excludes SPAC units; don't keep rediscovering a priced deal.
+                if (day - datetime.fromisoformat(first_trade).date()).days >= 14:
+                    continue
+                item = dict(item, listingDate=first_trade, status="已上市",
+                            sourceUrl="https://www.sec.gov/Archives/edgar/data/" + path)
+        yield item
+
+
 def ipo_date(raw):
     if isinstance(raw, str):
         for fmt in ('%m/%d/%Y', '%Y-%m-%d'):
@@ -85,7 +118,7 @@ def ipo_companies(payload, checked_at):
             expected_pricing = row.get('expectedPriceDate') if section == 'upcoming' else None
             key = 'nasdaq-' + str(row.get('dealID') or symbol or name)
             item = {'id': key, 'name': name[:250], 'symbol': symbol,
-                'aliases': [], 'status': status, 'exchange': str(row.get('proposedExchange') or '')[:100],
+                'aliases': [], 'status': status, 'exchange': str(row.get('proposedExchange') or row.get('exchange') or '').strip()[:100],
                 'filedDate': row.get('filedDate'), 'listingDate': row.get('listingDate'),
                 'expectedPricingDate': expected_pricing, 'pricingDate': row.get('pricedDate') if section == 'priced' else None, 'price': row.get('proposedSharePrice'),
                 'checkedAt': checked_at, 'sourceUrl': 'https://www.nasdaq.com/market-activity/ipos'}
@@ -383,7 +416,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     else:
         ipo_failed = False
         listed = listed_us_symbols(read(dest / 'universe.json', {}))
-        pending = [company for company in companies.values() if company.get('symbol') not in listed]
+        pending = list(ipo_watch_rows(companies.values(), listed, now))
         write(dest / 'ipo-watch.json', {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': pending[:1000]})
     trending = read(dest / 'trending-stocks.json')
     report = read(dest / 'latest.json')

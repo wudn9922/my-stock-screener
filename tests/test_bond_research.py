@@ -12,6 +12,7 @@ import build_bond_research as br
 
 MOF = '国債金利情報\n基準日,1年,10年,20年\nR8.10.27,1.0,2.830,3.0\nR8.10.28,1.0,2.867,3.0\n,,,,\n注意\n'
 SEED = json.loads(br.SEED.read_text())
+PUBLISHED_SEED = dict(SEED, asof="2026-09-01")
 
 
 class BondResearchTests(unittest.TestCase):
@@ -73,7 +74,7 @@ class BondResearchTests(unittest.TestCase):
             self.assertEqual(data['asOf'], '2026-10-28')
             self.assertEqual(data['policy']['date'], '2026-09-24')
             self.assertAlmostEqual(data['spreadPp'], 1.617)
-            self.assertEqual(json.loads((out / 'yield-band-params.json').read_text()), SEED)
+            self.assertEqual(json.loads((out / 'yield-band-params.json').read_text()), PUBLISHED_SEED)
             self.assertEqual(original.read_text(), 'unchanged')
             self.assertTrue(all(url.startswith(br.MOF_URL) for url in calls))
 
@@ -92,7 +93,7 @@ class BondResearchTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / 'jp-rates.json').exists())
 
     def test_jp_unchanged_release_checks_only_tail_and_warns_on_third_day(self):
-        params = dict(SEED, US=dict(SEED["US"], fittedAt="2026-12-02"),
+        params = dict(SEED, US=dict(SEED["US"], fittedAt="2026-12-02", last="2026-11-01"),
                       JP=dict(SEED["JP"], fittedAt="2026-11-17", last="2026-10-01"))
         calls = []
 
@@ -111,7 +112,7 @@ class BondResearchTests(unittest.TestCase):
                 self.assertEqual(fit["status"], "stale" if day == 12 else "ok")
                 self.assertEqual(fit["reason"], "waiting")
             self.assertEqual(calls, [{"id": "IRLTLT01JPM156N", "cosd": "2026-10-01"}] * 3)
-            self.assertEqual(json.loads((out / "yield-band-params.json").read_text()), params)
+            self.assertEqual(json.loads((out / "yield-band-params.json").read_text()), dict(params, asof="2026-11-01"))
 
     def test_partial_mof_input_never_regresses_a_retained_date(self):
         previous = br.japan_payload({'2026-10-28': 2.867}, None, date(2026, 10, 29), 'old', [])
@@ -123,7 +124,7 @@ class BondResearchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(br.fred, 'make_fetchers', return_value=[('csv', lambda key: [])]):
                 self.assertEqual(br.run(tmp, get=lambda *args: (200, MOF), today=date(2026, 11, 2)), 0)
-            self.assertEqual(json.loads((Path(tmp) / 'yield-band-params.json').read_text()), SEED)
+            self.assertEqual(json.loads((Path(tmp) / 'yield-band-params.json').read_text()), PUBLISHED_SEED)
 
     def test_full_sample_requests_do_not_inherit_the_ui_history_cutoff(self):
         calls = []
@@ -142,7 +143,7 @@ class BondResearchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(br.fred, 'make_fetchers', return_value=[('csv', lambda key: series.get(key, []))]):
                 br.run(tmp, get=lambda *args: (200, MOF), today=date(2026, 11, 2))
-            self.assertEqual(json.loads((Path(tmp) / 'yield-band-params.json').read_text()), SEED)
+            self.assertEqual(json.loads((Path(tmp) / 'yield-band-params.json').read_text()), PUBLISHED_SEED)
 
     def test_each_country_can_refresh_independently_and_incomplete_model_retry_is_not_suppressed(self):
         dates = [f'{year}-{month:02d}-01' for year in range(1954, 2027) for month in range(1, 13) if (1954, 7) <= (year, month) <= (2026, 10)]
@@ -155,6 +156,7 @@ class BondResearchTests(unittest.TestCase):
             p = json.loads((Path(tmp) / 'yield-band-params.json').read_text())
             self.assertEqual(p['US']['fittedAt'], '2026-11-02')
             self.assertEqual(p['US']['last'], '2026-10-01')
+            self.assertEqual(p['asof'], '2026-10-01')
             self.assertEqual(p['JP'], SEED['JP'])
             ids = []
             with patch.object(br.fred, 'make_fetchers', return_value=[('csv', lambda key: ids.append(key) or [])]):

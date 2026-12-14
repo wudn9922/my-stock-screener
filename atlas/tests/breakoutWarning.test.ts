@@ -19,6 +19,12 @@ const tw = { asOf: '2026-11-19', index: { symbol: '^TWII', name: '加權指數' 
 const payload = { version: 1, generatedAt: '2026-11-20T00:00:00Z', params, markets: { tw } };
 
 describe('突破達成率警示資料契約', () => {
+  it('separates archived, successfully read and actively traded stocks', () => {
+    const data = parseBreakoutWarning({ ...payload, markets: { tw: { ...tw, stocks: 1990, failedStocks: 2 } } }).data!;
+    const html = renderToStaticMarkup(createElement(WarningBody, { data, market: data.markets.tw! }));
+    expect(html).toContain('封存股票共 1,990 檔，成功讀取 1,988 檔');
+    expect(html).toContain('成交量大於零');
+  });
   it('接受只含部分口徑與部分市場的檔案', () => {
     const result = parseBreakoutWarning(payload);
     expect(result.error).toBeUndefined();

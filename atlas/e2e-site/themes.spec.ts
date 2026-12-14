@@ -37,9 +37,10 @@ test('tiles view: periods, relative mode and parent filter', async ({ page }) =>
   const first = await page.locator('.theme-tile .tile-value').first().textContent();
   await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '3月' }).click();
   await expect(page.locator('.theme-tile .tile-value').first()).not.toHaveText(first ?? '');
-  // The fifth tile by 3-month return is sixth by momentum.
+  // Regenerated US constituents: AI applications are fifth by 3-month return but tenth by momentum.
+  await expect(page.locator('.theme-tile').nth(4)).toContainText('AI應用軟體');
   const rank = page.locator('.theme-tile').nth(4).locator('.tile-rank');
-  await expect(rank).toHaveText('動能 #6');
+  await expect(rank).toHaveText('動能 #10');
   await expect(rank).toHaveAttribute('title', /依動能分數排名/);
   await expect(page.locator('.themes-cards .card-rank').first()).toHaveText('動能 #1');
   await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對 SPY' }).click();

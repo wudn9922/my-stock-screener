@@ -127,6 +127,63 @@ class CandleSources(unittest.TestCase):
                 build_world_candles(out, data, http, now + timedelta(days=1))
                 self.assertIn("::warning::eurusd", str(log.call_args_list))
 
+    def test_fx_pairs_accept_only_their_own_same_direction_aliases(self):
+        for name, symbol, identity, _ in ASSETS.values():
+            if not identity.startswith("FX-"):
+                continue
+            base, quote = name.split("/")
+            for ticker in (symbol, (base + quote + "=X").lower()):
+                with self.subTest(ticker=ticker):
+                    self.assertTrue(parse_ohlc(payload(ticker), symbol)[0])
+            with self.assertRaises(SourceError):
+                parse_ohlc(payload(quote + base + "=X"), symbol)
+
+    def test_krw_audits_history_once_and_only_fills_verified_missing_dates(self):
+        from unittest.mock import Mock
+        # Yahoo KRW=X daily: Oct 22 is already verified, Nov 9 is 2.42 bp
+        # outside the envelope; Nov 22 is 13.44 bp outside and must stay out.
+        points = [
+            (1634857200, 1176.56, 1179.98, 1172.95, 1176.55),
+            (1636416000, 1199.5699462890625, 1199.5699462890625, 1171.8900146484375, 1199.8599853515625),
+            (1637539200, 1187.0999755859375, 1190.030029296875, 1183.9000244140625, 1191.6300048828125),
+            (1735689600, None, None, None, None),
+            (1796947200, 1327.80, 1335.23, 1321.77, 1325.91),
+        ]
+        response = payload("USDKRW=X")
+        item = response["chart"]["result"][0]
+        item["meta"].update(exchangeTimezoneName="Europe/London", currency="KRW", instrumentType="CURRENCY")
+        def set_points(values):
+            item["timestamp"] = [r[0] for r in values]
+            item["indicators"]["quote"][0] = {
+                k: [r[i] for r in values] for i, k in enumerate(("open", "high", "low", "close"), 1)
+            }
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(ASSETS, {"usdkrw": ASSETS["usdkrw"]}, clear=True):
+            root = Path(tmp)
+            out, records = root / "world-assets.json", root / "records"
+            path = records / "FX-USDKRW.csv"
+            old = ["2021-10-22", 1176.56, 1179.98, 1172.95, 1176.550048828125, 0]
+            save_csv(path, [old])
+            http = Mock()
+            http.json.side_effect = lambda url: crypto_response(url) or response
+            now = datetime(2026, 12, 14, 5, tzinfo=timezone.utc)
+            set_points(points)
+            build_world_candles(out, records, http, now)
+            self.assertIn("period1=1634774400", http.json.call_args_list[0].args[0])
+            asset = read(out)["series"]["usdkrw"]
+            self.assertEqual(asset["historyGaps"], {"2021-11-22": "invalid-ohlc", "2025-01-01": "unusable-source-ohlc"})
+            self.assertEqual(asset["repaired"]["2021-11-09"]["originalHigh"], points[1][2])
+            rows = read_csv(path)
+            self.assertEqual(rows[0], old)
+            self.assertEqual(rows[1][2], points[1][-1])
+            self.assertEqual(len(rows), 3)
+            http.reset_mock()
+            set_points(points[-1:])
+            build_world_candles(out, records, http, now)
+            self.assertIn("range=1mo", http.json.call_args_list[0].args[0])
+            self.assertEqual(read(out)["series"]["usdkrw"]["historyGaps"], asset["historyGaps"])
+            self.assertEqual(read_csv(path), rows)
+
     def test_latest_completed_invalid_bar_refetches_once_before_the_forming_row(self):
         from unittest.mock import Mock
         p = payload()
@@ -189,8 +246,11 @@ class CandleSources(unittest.TestCase):
             original = read(out)["series"]["usdjpy"]
             before = csv.read_bytes(), snapshot.read_bytes()
             self.assertEqual(original["status"], "ok")
+            quote["chart"]["result"][0]["meta"]["symbol"] = "usdjpy=x"
+            build_world_candles(out, records, http, now=clock)
+            self.assertIsNone(read(out)["series"]["usdjpy"]["missingReason"])
             for reported, label in (
-                ("usdjpy=x", "USDJPY=X"), ("JPYUSD=X", "JPYUSD=X"),
+                ("usdcny=x", "USDCNY=X"), ("JPYUSD=X", "JPYUSD=X"),
                 ("GC=F", "GC=F"), (None, "<missing>"),
                 ("https://example.invalid/?key=private", "<unrecognized>"),
                 ("JPY=X\nprivate", "<unrecognized>"), ({"private": 1}, "<unrecognized>"),

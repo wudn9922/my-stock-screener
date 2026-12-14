@@ -203,6 +203,11 @@ class BreakoutsArchiveTest(unittest.TestCase):
                 self.assertEqual(snapshot.read_bytes(), self.report.read_bytes())
                 self.assertEqual(sorted(p.name for p in snapshot.parent.iterdir()), [snapshot.name])
 
+    def test_minimum_age_waits_for_next_available_report(self):
+        dates = ["2026-10-21", "2026-11-09", "2026-11-10", "2026-11-27", "2026-12-03"]
+        kept = [day for day in dates if self.publish(day)]
+        self.assertEqual(kept, ["2026-10-21", "2026-11-10", "2026-12-03"])
+
     def test_19_calendar_days_does_not_archive(self):
         first = self.publish("2026-09-30")
         self.assertIsNone(self.publish("2026-10-19"))
