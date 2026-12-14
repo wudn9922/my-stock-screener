@@ -1,0 +1,172 @@
+"""Owner-run manual fill on OpenRouter's free meta/muse-ember-1.1:free route.
+
+Order: first missing reports, then (optionally) reports written by a Qwen
+provider, oldest first. Uses only OPENROUTER_API_KEY with zero-price routing
+and a usage.cost == 0 receipt check; never touches Gemini/Groq/Cloudflare keys
+or the shared daily ledger. Stops at the first quota/rate-limit refusal. A
+failed replacement keeps the existing report.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import time
+
+import requests
+
+from scripts import build_conservative_pe as pe
+
+QWEN_PROVIDERS = frozenset({"groq-qwen", "cloudflare-qwen"})
+MAX_CALLS = 50  # OpenRouter :free daily ceiling for accounts under 10 credits; pinned row cap.
+
+
+def is_qwen(report):
+    return report.get("provider") in QWEN_PROVIDERS or "qwen" in str(report.get("model") or "").lower()
+
+
+def read_report(path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def plan(selected, output, *, replace_qwen, has_segments=lambda company: False):
+    missing, qwen = [], []
+    for symbol, company in selected.items():
+        path = output / (symbol + ".json")
+        if not path.is_file():
+            missing.append(company)
+            continue
+        report = read_report(path)
+        if replace_qwen and report is not None and is_qwen(report):
+            qwen.append((str(report.get("generatedAt") or ""), symbol, company))
+    # Stocks with filing segments give the model the most evidence; try them first.
+    missing.sort(key=lambda company: (not has_segments(company), company["symbol"]))
+    qwen.sort(key=lambda row: row[:2])
+    return missing, [row[2] for row in qwen]
+
+
+def free_requests_left(session, key):
+    """Informational only: OpenRouter GET /key free-model counter, or None."""
+    try:
+        response = session.get(pe.openrouter_provider()["base_url"] + "/key",
+                               headers={"Authorization": "Bearer " + key}, timeout=10, allow_redirects=False)
+        quota = response.json()["data"]["free_model_daily_requests"]
+        remaining, limit = quota["remaining"], quota["limit"]
+        if type(remaining) is int and type(limit) is int:
+            return remaining, limit
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def run(chosen, output, session, sec, providers, current=pe.now):
+    """chosen: list of (kind, company). Returns per-kind counters and result rows."""
+    counts = {kind: dict(written=0, skipped=0, failed=0) for kind in ("missing", "qwen")}
+    rows = []
+    stop_reason = "list finished"
+    for kind, company in chosen:
+        symbol = company["symbol"]
+        try:
+            if not providers.available(wait=True):
+                stop_reason = "free route unavailable (quota, rate limit or rejected response)"
+                break
+        except pe.StopRun:
+            stop_reason = "run time limit"
+            break
+        stamp = current()
+        stop = False
+        try:
+            public, news, segments = pe.evidence_for(company, session, sec, stamp)
+            path = output / (public["symbol"] + ".json")
+            answer = providers.analyze(public, news, segments)
+            pe.write_report(path, public, answer, current())
+            status, reason = "written", "Report written"
+        except pe.UnresolvedEvidence as error:
+            status, reason = "skipped", pe.stock_failure_reason(error)
+        except (pe.Skipped, pe.StopRun) as error:
+            status, reason = "skipped", pe.stock_failure_reason(error)
+            stop = isinstance(error, pe.StopRun)
+        except (pe.Invalid, pe.Transient, requests.RequestException, KeyError, TypeError, ValueError) as error:
+            status, reason = "failed", pe.stock_failure_reason(error)
+            stop = isinstance(error, pe.Exhausted) or (isinstance(error, pe.UpstreamFailure) and error.exhausted)
+        except pe.ET.ParseError:
+            status, reason = "failed", "RSS unavailable"
+        counts[kind][status] += 1
+        rows.append((kind, symbol, status, reason))
+        print(f"stock_result kind={kind} symbol={pe.normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
+        if stop:
+            stop_reason = reason
+            break
+    return counts, rows, stop_reason
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--selector", required=True)
+    parser.add_argument("--max-calls", type=int, default=MAX_CALLS)
+    parser.add_argument("--replace-qwen", action="store_true")
+    args = parser.parse_args(argv)
+    env = os.environ
+    key = env.get("OPENROUTER_API_KEY", "").strip()
+    if env.get("EMBER_FILL_CONFIRMED") != "1" or not key:
+        raise pe.Invalid("Owner confirmation and OPENROUTER_API_KEY required")
+    if not 1 <= args.max_calls <= MAX_CALLS:
+        raise pe.Invalid("max calls must be 1-50")
+    job_started = int(env.get("EMBER_FILL_JOB_STARTED") or time.time())
+    deadline = time.monotonic() + min(pe.RUN_SECONDS, max(0, 55 * 60 - (time.time() - job_started)))
+    current = pe.now()
+    selected = pe.select_public(args.selector, current)
+    sec = pe.SecSegments()
+    session = requests.Session()
+    before = free_requests_left(session, key)
+    row = dict(pe.openrouter_provider(), daily_limit=args.max_calls)
+    # Private in-memory accounting: the shared daily ledger is not read or written.
+    providers = pe.Providers(session, {"OPENROUTER_API_KEY": key}, state=pe.empty_budget(current),
+                             config=[row], deadline=deadline, current=pe.now)
+    pe.OUTPUT.mkdir(parents=True, exist_ok=True)
+    missing, qwen = plan(selected, pe.OUTPUT, replace_qwen=args.replace_qwen,
+                         has_segments=lambda company: company["market"] == "US" and bool(sec.segments(company, current.date())))
+    if before is not None and before[0] == 0:
+        chosen = []
+        stop_reason = "no free requests left today"
+        counts = {kind: dict(written=0, skipped=0, failed=0) for kind in ("missing", "qwen")}
+        rows = []
+    else:
+        chosen = [("missing", company) for company in missing] + [("qwen", company) for company in qwen]
+        counts, rows, stop_reason = run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers)
+    after = free_requests_left(session, key)
+    remaining_missing = sum(not (pe.OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
+    remaining_qwen = sum(1 for symbol in selected
+                         if (report := read_report(pe.OUTPUT / (symbol + ".json"))) is not None and is_qwen(report))
+    def quota(value):
+        return "unknown" if value is None else f"{value[0]}/{value[1]}"
+    content = ("## Conservative PE ember fill (OpenRouter free)\n"
+               f"Model: {row['model']} | requests this run: {providers.used.get(row['id'], 0)}/{args.max_calls} | "
+               f"retries: {providers.retries.get(row['id'], 0)} | free requests left before/after: {quota(before)} / {quota(after)}\n\n"
+               f"Stopped: {stop_reason}\n\n"
+               f"Missing: planned {len(missing)} | filled {counts['missing']['written']} | skipped {counts['missing']['skipped']} | "
+               f"failed {counts['missing']['failed']} | still missing {remaining_missing}\n\n"
+               f"Qwen: planned {len(qwen)} | replaced {counts['qwen']['written']} | skipped {counts['qwen']['skipped']} | "
+               f"failed {counts['qwen']['failed']} | still Qwen {remaining_qwen}\n\n"
+               "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
+    content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n" for kind, symbol, status, reason in rows)
+    pe.summary(env, content + "\n" + pe.provider_failure_summary(providers))
+    if output := env.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as stream:
+            written = counts["missing"]["written"] + counts["qwen"]["written"]
+            stream.write(f"publish_reports={'true' if written else 'false'}\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except pe.Invalid as error:
+        safe = str(error) in ("Owner confirmation and OPENROUTER_API_KEY required", "max calls must be 1-50")
+        raise SystemExit(f"Ember fill stopped: {error if safe else 'unavailable'}") from None
+    except (pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
+        raise SystemExit("Ember fill stopped: unavailable; no sensitive error details logged") from None

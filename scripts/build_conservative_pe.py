@@ -946,6 +946,15 @@ def check_openrouter(row):
         raise Invalid("Only the pinned free route is supported")
 
 
+def openrouter_model_matches(actual, requested):
+    # OpenRouter may answer with the dated snapshot of the pinned alias. The
+    # :free suffix must still be present (e.g. meta/muse-ember-1.1-20261208:free).
+    if not isinstance(actual, str) or not requested.endswith(":free"):
+        return actual == requested
+    base = requested.removesuffix(":free")
+    return actual == requested or re.fullmatch(re.escape(base) + r"-[0-9]{8}:free", actual) is not None
+
+
 def quota_day(row, current):
     return current.astimezone(PACIFIC if row["type"] == "gemini" else UTC).date().isoformat()
 
@@ -1455,7 +1464,7 @@ class Providers:
             if not dynamic and row["secret"] == "OPENROUTER_API_KEY":
                 usage = payload.get("usage") if isinstance(payload, dict) else None
                 cost = usage.get("cost") if isinstance(usage, dict) else None
-                if type(cost) not in (int, float) or cost != 0 or payload.get("model") != model:
+                if type(cost) not in (int, float) or cost != 0 or not openrouter_model_matches(payload.get("model"), model):
                     self.disabled.add(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
             if row["type"] == "gemini":
