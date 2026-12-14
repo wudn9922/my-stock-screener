@@ -252,7 +252,7 @@ class PrivateFreePool(unittest.TestCase):
               patch.object(m, "evidence_for", side_effect=evidence or (lambda company, *_: (company, NEWS, SEGMENTS))),
               patch.object(m.Providers, "wait_for_request")):
             m.main()
-        for private in (KEY, "private-index", "private-decision", "29.875"):
+        for private in (KEY, sha256(KEY.encode()).hexdigest(), "private-index", "private-decision", "29.875"):
             self.assertNotIn(private, log.getvalue() + "".join(p.read_text() for p in tmp.rglob("*") if p.is_file()))
         self.assertEqual((out / "DONE.json").read_text(), '{"already":"published"}')
         return sorted(p.stem for p in out.glob("*.json")), (tmp / "outputs").read_text()
@@ -385,6 +385,93 @@ class PrivateFreePool(unittest.TestCase):
 
     def project_env(self, **changes):
         return dict(GEMINI_API_KEY=KEY, CONSERVATIVE_PE_PROJECT_REVIEW=json.dumps(self.project_proof(**changes)))
+
+    def owner_env(self, **changes):
+        return dict(ENV, GEMINI_API_KEY=KEY, GITHUB_ACTOR="wudn9922", GITHUB_TRIGGERING_ACTOR="wudn9922",
+                    GITHUB_REPOSITORY="wudn9922/my-stock-screener", GITHUB_REPOSITORY_OWNER="wudn9922",
+                    GITHUB_ACTOR_ID="123", GITHUB_REPOSITORY_OWNER_ID="123",
+                    GITHUB_RUN_ATTEMPT="1", PROJECT_CONFIRMED="1", PROJECT_DELIVERY="0",
+                    PROJECT_OBSERVATION="2026-11-26T23:15Z " + project.MODEL + " HIGH 0/20 0/5 0/250000") | changes
+
+    def test_owner_dispatch_needs_fresh_confirmation_on_main_and_is_never_a_delivery(self):
+        state = m.empty_budget(NOW)
+        self.assertIsNone(project.owner_window(ENV, state, NOW, "normal"))
+        for key, wrong in (("GITHUB_ACTOR_ID", "456"), ("GITHUB_TRIGGERING_ACTOR", "other"),
+                           ("GITHUB_ACTOR", "other"), ("GITHUB_RUN_ATTEMPT", "2"),
+                           ("GITHUB_REPOSITORY", "other/fork"), ("GITHUB_REF", "refs/heads/test"),
+                           ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_EVENT_NAME", "schedule"),
+                           ("PROJECT_CONFIRMED", "0"), ("PROJECT_DELIVERY", "1"),
+                           ("PROJECT_OBSERVATION", ""), ("GEMINI_API_KEY", "")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                project.owner_window(self.owner_env(**{key: wrong}), state, NOW, "normal")
+        with self.assertRaises(ValueError):
+            project.owner_window(self.owner_env(), state, NOW, "probe")
+        for before, after in (("HIGH", "LOW"), (project.MODEL, "other"), ("0/20", "1/20"),
+                              ("0/20", "0/200"), ("0/5", "1/5"), ("0/25", "0/12"),
+                              ("23:15", "16:00"), ("26T23", "27T01"), ("Z", "+00:00"),
+                              ("Z", "Z\n"), ("23:15", "18:01")):
+            value = self.owner_env()["PROJECT_OBSERVATION"].replace(before, after)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                project.owner_window(self.owner_env(PROJECT_OBSERVATION=value), state, NOW, "normal")
+        for hour in (8, 16):  # Pacific and Taipei midnight in November
+            stamp = NOW + m.dt.timedelta(hours=hour)
+            observation = (stamp - m.dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%MZ")
+            value = self.owner_env()["PROJECT_OBSERVATION"].replace("2026-11-26T23:15Z", observation)
+            with self.subTest(hour=hour), self.assertRaises(ValueError):
+                project.owner_window(self.owner_env(PROJECT_OBSERVATION=value), state, stamp, "normal")
+
+    def test_owner_dispatch_main_writes_missing_reports_only_and_does_not_reuse_quota(self):
+        state = dict(m.empty_budget(NOW), used=45)
+        direct = model_answer("gemini", json.dumps(ANSWER))
+        direct.json.return_value["modelVersion"] = project.MODEL
+        self.session.post.return_value = direct
+        symbols = [f"T{i:02}" for i in range(22)] + ["DONE", "ALREADY"]
+        with TemporaryDirectory() as directory, patch.object(m, "BUDGET", Path(directory) / "budget"):
+            with self.assertRaises(m.Invalid):
+                self.run_main(directory, state, symbols, **self.owner_env())
+            m.write_json(m.BUDGET, state)
+            reports, outputs = self.run_main(directory, state, symbols, **self.owner_env())
+            self.assertEqual(reports, ["DONE", *symbols[:20]])
+            for expected in ("publish_reports=true", "publish_stress=true", "analysis_outcome=ok"):
+                self.assertIn(expected, outputs)
+            self.assertEqual(state["providers"], {project.ID: 20})
+            self.assertEqual(state["used"], 45)
+            m.write_json(m.BUDGET, state)
+            restored = m.budget_state(m.BUDGET, NOW)
+            with self.assertRaises(ValueError):
+                self.run_main(directory, restored, symbols, **self.owner_env())
+            self.assertEqual(self.session.post.call_count, 20)
+            for call in self.session.post.call_args_list:
+                self.assertTrue(call.args[0].endswith("/" + project.MODEL + ":generateContent"))
+                self.assertFalse(call.kwargs["allow_redirects"])
+                self.assertEqual(call.kwargs["json"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "HIGH")
+            self.session.get.assert_not_called()
+            self.models.assert_not_called()
+
+    def test_owner_window_will_not_fall_back_or_repeat_a_failed_attempt(self):
+        state = m.empty_budget(NOW)
+        self.session.post.return_value = Mock(status_code=429)
+        with TemporaryDirectory() as directory, patch.object(m, "BUDGET", Path(directory) / "budget"):
+            m.write_json(m.BUDGET, state)
+            reports, _ = self.run_main(directory, state, **self.owner_env())
+            self.assertEqual(reports, ["DONE"])
+            self.assertEqual(state["providers"], {project.ID: 1})
+            with self.assertRaises(ValueError):
+                self.run_main(directory, state, **self.owner_env())
+            self.session.post.assert_called_once()
+            self.session.get.assert_not_called()
+            self.models.assert_not_called()
+
+    def test_owner_window_does_not_override_a_lower_administrator_cap(self):
+        state = m.empty_budget(NOW)
+        direct = model_answer("gemini", json.dumps(ANSWER))
+        direct.json.return_value["modelVersion"] = project.MODEL
+        self.session.post.return_value = direct
+        with TemporaryDirectory() as directory, patch.object(m, "BUDGET", Path(directory) / "budget"):
+            m.write_json(m.BUDGET, state)
+            reports, _ = self.run_main(directory, state, **self.owner_env(CONSERVATIVE_PE_AI_LIMIT="1"))
+            self.assertEqual(reports, ["AAA", "DONE"])
+            self.session.post.assert_called_once()
 
     def test_project_free_proof_is_specific_to_key_model_effort_and_pacific_quota_window(self):
         for bad in (dict(keySha256="unbound"), dict(projectChecked=False), dict(dedicatedWindow=False),

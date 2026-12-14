@@ -1082,7 +1082,7 @@ def incomplete_reason(reason):
 
 class Providers:
     def __init__(self, session, env, state=None, publish=None, config=None,
-                 sleep=time.sleep, clock=time.monotonic, deadline=None, current=now, *, pool=None):
+                 sleep=time.sleep, clock=time.monotonic, deadline=None, current=now, *, pool=None, project_only=False):
         self.session, self.env, self.sleep, self.clock = session, env, sleep, clock
         self.current = current
         self.state = state if state is not None else empty_budget(current())
@@ -1104,7 +1104,10 @@ class Providers:
         self.groq_windows = {}
         self.tpm_wait_count = 0
         self.tpm_wait_seconds = 0.
-        for row in load_providers(env=env) if config is None else config:
+        if project_only and (config is not None or not pool or not pool.project or pool.profile):
+            raise Invalid("Owner window requires one verified project")
+        regular = load_providers(env=env) if config is None else config
+        for row in (() if project_only else regular):
             check_openrouter(row)
             value = env.get(row["secret"])
             if not value or (row["secret"] == "OPENROUTER_API_KEY" and not value.strip()):
@@ -2092,6 +2095,11 @@ def main():
     cap = analysis_limit(env)
     # Only repository public financial records are read; no user data or Supabase key (ADR-031).
     current = now()
+    state = budget_state(BUDGET, current)
+    from scripts.conservative_pe_project import owner_window
+    private = owner_window(env, state, current, args.mode)
+    if private and (not cap or not BUDGET.is_file()):
+        raise Invalid("Missing analysis budget or disabled")
     selected = select_public(args.selector, current)
     sec = SecSegments()
     if args.mode == "normal":
@@ -2101,14 +2109,15 @@ def main():
         if output := env.get("GITHUB_OUTPUT"):
             with open(output, "a", encoding="utf-8") as stream:
                 stream.write("publish_stress=true\n")
-    state = budget_state(BUDGET, current)
     session = requests.Session()
     pool = None
     if args.mode != "probe":
         from scripts.conservative_pe_pool import Pool, select_pool
         from scripts.conservative_pe_project import grant
         primary = {row["id"]: row for row in load_providers()}
-        if cap == 0:
+        if private:
+            pool = Pool("project-only")
+        elif cap == 0:
             pool = Pool("administrator-limit")
         elif state.get("poolHalted") or state["providers"].get("openrouter-free", 0) >= 50:
             pool = Pool("daily-stop")
@@ -2117,9 +2126,9 @@ def main():
         else:
             pool = select_pool(session, env, primary, now)
         if cap and deadline - time.monotonic() >= MIN_REMAINING:
-            pool.include_project(grant(env, primary, state, now()))
-    providers = Providers(session, env, state=state, publish=publish_budget if args.mode != "probe" else None,
-                          deadline=deadline, current=now, pool=pool)
+            pool.include_project(grant(private or env, primary, state, now()))
+    providers = Providers(session, private or env, state=state, publish=publish_budget if args.mode != "probe" else None,
+                          deadline=deadline, current=now, pool=pool, project_only=bool(private))
     news_session = NewsPacer(session)
     if args.mode == "probe":
         summary(env, probe(selected, news_session, sec, providers) + "\n" +
@@ -2129,7 +2138,11 @@ def main():
         with open(output, "a", encoding="utf-8") as stream:
             stream.write("publish_reports=true\n")
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    chosen = plan_reports(selected, state, cap, OUTPUT, current, sec=sec)
+    # Only missing reports in the owner-confirmed window. Preserve the
+    # complete selection for the independent mechanical stress publisher.
+    eligible = ({s: r for s, r in selected.items() if not (OUTPUT / (s + ".json")).exists()}
+                if private else selected)
+    chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec)
     extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
         # Keep initial evidence ordering, but put all unpublished reports
@@ -2144,7 +2157,7 @@ def main():
         chosen = missing_first + pending
         chosen.extend(rest[:max(0, cap - state["used"] - len(chosen))])
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
-                             upgrade=selected if extra else None)
+                             upgrade=selected if extra and not private else None)
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '

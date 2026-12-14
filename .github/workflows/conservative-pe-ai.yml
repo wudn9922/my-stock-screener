@@ -13,6 +13,14 @@ on:
         type: choice
         options: [normal, probe]
         default: normal
+      confirm_project:
+        description: 'Owner only: I confirm the existing key is on the same dedicated, unbilled Free Tier project. No other use, limits or paid fallback. Fill missing reports only.'
+        type: boolean
+        default: false
+      project_observation:
+        description: 'Only with confirmation: UTC observation, model, effort and exact RPD RPM TPM usage: YYYY-MM-DDTHH:MMZ gemini-3.6-flash HIGH 0/20 0/5 0/250000'
+        type: string
+        default: ''
   pull_request:
     branches: [main]
     paths:
@@ -52,7 +60,7 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: conservative-pe-ai.yml
-      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' }}
+      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.confirm_project && !inputs.project_observation }}
   verify:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -91,7 +99,15 @@ jobs:
         working-directory: atlas
   refresh:
     needs: delivery-slot
-    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'pull_request' && vars.GENERATED_BRANCH_MODE == '1' && vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1') }}
+    if: >-
+      ${{ !cancelled() &&
+      (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) &&
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+      vars.GENERATED_BRANCH_MODE == '1' && vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1' &&
+      ((!inputs.confirm_project && !inputs.project_observation) ||
+       (github.event_name == 'workflow_dispatch' && inputs.confirm_project && inputs.project_observation &&
+        !inputs.delivery && inputs.mode == 'normal' && github.run_attempt == '1' &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -141,14 +157,17 @@ jobs:
         if: steps.budget.outputs.analyze != 'false'
         run: python -u scripts/build_conservative_pe.py --selector /tmp/conservative-pe-selector.mjs --mode "$ANALYSIS_MODE"
         env:
+          PROJECT_CONFIRMED: ${{ inputs.confirm_project && '1' || '0' }}
+          PROJECT_OBSERVATION: ${{ inputs.project_observation }}
+          PROJECT_DELIVERY: ${{ inputs.delivery && '1' || '0' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
-          CONSERVATIVE_PE_PROJECT_REVIEW: ${{ inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_PROJECT_REVIEW || '' }}
-          CONSERVATIVE_PE_FREE_REVIEW: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_FREE_REVIEW || '' }}
-          OPENROUTER_API_KEY: ${{ inputs.mode != 'probe' && vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && secrets.OPENROUTER_API_KEY || '' }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CONSERVATIVE_PE_PROJECT_REVIEW: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_PROJECT_REVIEW || '' }}
+          CONSERVATIVE_PE_FREE_REVIEW: ${{ !inputs.confirm_project && vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_FREE_REVIEW || '' }}
+          OPENROUTER_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && secrets.OPENROUTER_API_KEY || '' }}
+          GROQ_API_KEY: ${{ !inputs.confirm_project && secrets.GROQ_API_KEY || '' }}
+          CLOUDFLARE_API_TOKEN: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_API_TOKEN || '' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
           ANALYSIS_MODE: ${{ inputs.mode || 'normal' }}
           CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
           CONSERVATIVE_PE_AI_ENABLED: ${{ vars.CONSERVATIVE_PE_AI_ENABLED }}
