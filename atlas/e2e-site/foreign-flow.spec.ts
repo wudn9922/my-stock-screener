@@ -507,6 +507,9 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     status: 206, contentType: 'application/json', body,
   }));
 
+  // TEMP DIAG
+  page.on('pageerror', e => console.log('DIAG pageerror', e.message, e.stack?.split('\n').slice(0, 4).join(' | ')));
+  page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') console.log('DIAG console', m.type(), m.text()); });
   await page.setViewportSize({ width: 375, height: 844 });
   await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
   const header = page.getByTestId('ohlc-header');
@@ -557,6 +560,9 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
       // Use hover in each viewport (this listens to crosshair movement, not
       // clicks). Actual touch is separately exercised by the compact test.
       await page.mouse.move(x, y);
+      // TEMP DIAG
+      console.log('DIAG move', fraction, JSON.stringify(box), prior, '->', await header.innerText(),
+        await page.evaluate(([px, py]) => { const el = document.elementFromPoint(px, py); return el ? `${el.tagName}.${el.className}` : 'none'; }, [x, y]));
       await expect(header).not.toHaveText(prior);
       sampled.push((await header.innerText()).replace(/\s+/g, ' ').trim());
     }
