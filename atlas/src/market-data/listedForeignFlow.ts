@@ -16,14 +16,16 @@ const responseSchema = z.union([
 export type ListedHistory = z.infer<typeof responseSchema>;
 
 // The response is private to this chart mount, not an input to the shared research or candle caches.
-export async function loadListedFlow(symbol: string, signal: AbortSignal): Promise<ListedHistory | null> {
+// 'denied' means this account may not read it; null means the request itself failed and may be retried.
+export async function loadListedFlow(symbol: string, signal: AbortSignal): Promise<ListedHistory | 'denied' | null> {
   const proxy = defaultMarketProxyUrl();
-  if (!proxy || !marketProxyAccess.canRequest()) return null;
+  if (!proxy || !marketProxyAccess.canRequest()) return 'denied';
   const url = new URL(proxy);
   url.search = new URLSearchParams({ listedFlow: symbol }).toString();
   const response = await marketProxyAccess.fetch(fetch, url.href, {
     signal, cache: 'no-store', redirect: 'error', credentials: 'omit',
   });
+  if (response.status === 401 || response.status === 403) return 'denied';
   if (!response.ok) return null;
   const result = responseSchema.safeParse(await response.json());
   return result.success && result.data.symbol === symbol ? result.data : null;

@@ -19,8 +19,11 @@ export function WatchlistSessionSpark({
   history,
   dailyBarTime,
   descriptionId,
+  change,
 }: {
   symbol: string;
+  /** The row's change against the previous close; the session line takes the same colour. */
+  change?: number | null;
   active: boolean;
   descriptionId: string;
   quote?: Quote;
@@ -88,7 +91,7 @@ export function WatchlistSessionSpark({
   return (
     <span className="wb-spark-cell" title={note}>
       <svg
-        className={'wb-spark ' + toneClass(path ? path.trend : history?.trend)}
+        className={'wb-spark ' + toneClass(path ? (change ?? path.trend) : history?.trend)}
         viewBox="0 0 72 24"
         role="img"
         aria-label={note}

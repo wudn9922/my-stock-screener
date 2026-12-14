@@ -755,10 +755,10 @@ describe('personal listed-stock history on the actual market-chart handler', () 
     });
   }
 
-  it('denies guests, forged identity, other cloud users, admin, and missing or bad opt-ins before any data source', async () => {
+  it('denies guests, forged identity, other cloud users, and missing or bad opt-ins before any data source', async () => {
     const listedResponse = fixture();
     const h = harness({ env, listedResponse });
-    for (const token of [null, 'line-token-invalid-001', 'line-token-cloud-001', 'line-token-admin-001']) {
+    for (const token of [null, 'line-token-invalid-001', 'line-token-cloud-001']) {
       const answer = await h.request(query, token, { headers: { 'X-Account-Key': USER } });
       expect(answer.status).toBe(token === null || token === 'line-token-invalid-001' ? 401 : 403);
       expect(answer.headers.get('Cache-Control')).toContain('no-store');
@@ -776,10 +776,32 @@ describe('personal listed-stock history on the actual market-chart handler', () 
     const owner = await h.request('quotes=2330.TW');
     expect(owner.headers.get('Cache-Control')).toBe('private, no-store');
     expect(await owner.json()).toMatchObject({ listedFlow: true });
-    expect(await (await h.request('quotes=2330.TW', 'line-token-admin-001')).json()).not.toHaveProperty('listedFlow');
+    expect(await (await h.request('quotes=2330.TW', 'line-token-cloud-001')).json()).not.toHaveProperty('listedFlow');
     expect(await (await harness().request('quotes=2330.TW')).json()).not.toHaveProperty('listedFlow');
     expect(await (await h.request('quotes=6488.TWO')).json()).not.toHaveProperty('listedFlow');
     expect(listedResponse).not.toHaveBeenCalled();
+  });
+
+  it('follows the owner: the admin and the admin-granted secondary account, even with no extra accounts listed', async () => {
+    const owners = { FINMIND_PRIVATE_FLOW_ENABLED: 'true', FINMIND_PRIVATE_FLOW_TOKEN: 'test-only' };
+    const secondary = { key: CLOUD as string | null, missingTable: false };
+    const listedResponse = fixture();
+    const h = harness({ now, env: { ...owners, FUGLE_SELF_ACCOUNT_GRANTS: 'true' }, listedResponse, secondary });
+    for (const token of ['line-token-admin-001', 'line-token-cloud-001']) {
+      expect((await h.request(query, token)).status).toBe(200);
+      expect(await (await h.request('quotes=2330.TW', token)).json()).toMatchObject({ listedFlow: true });
+    }
+    expect((await h.request(query)).status).toBe(403);
+    expect(await (await h.request('quotes=2330.TW')).json()).not.toHaveProperty('listedFlow');
+    // Revoking the secondary grant, a missing grant table, or switching the grant feature off closes it again.
+    secondary.key = null;
+    expect((await h.request(query, 'line-token-cloud-001')).status).toBe(403);
+    secondary.key = CLOUD; secondary.missingTable = true;
+    expect((await h.request(query, 'line-token-cloud-001')).status).toBe(403);
+    secondary.missingTable = false;
+    const off = harness({ now, env: owners, listedResponse, secondary });
+    expect((await off.request(query, 'line-token-cloud-001')).status).toBe(403);
+    expect((await off.request(query, 'line-token-admin-001')).status).toBe(200);
   });
 
   it('only accepts one exact listed equity, verified against the TWSE issuer directory', async () => {

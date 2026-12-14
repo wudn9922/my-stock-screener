@@ -18,8 +18,11 @@ type Grant = { accounts: string[]; token: string };
 export function listedFlowGrant(get: (name: string) => string | undefined): Grant | null {
   if (get("FINMIND_PRIVATE_FLOW_ENABLED") !== "true") return null;
   const token = get("FINMIND_PRIVATE_FLOW_TOKEN")?.trim();
-  const accounts = get("FINMIND_PRIVATE_FLOW_ACCOUNTS")?.split(",").map((key) => key.trim());
-  if (!token || !accounts?.length || !accounts.every((key) => ACCOUNT_KEY_PATTERN.test(key))) return null;
+  // Extra accounts are optional: the admin and the admin's own secondary account are
+  // authorized by the caller. A malformed list still disables the whole feed.
+  const listed = get("FINMIND_PRIVATE_FLOW_ACCOUNTS")?.trim();
+  const accounts = listed ? listed.split(",").map((key) => key.trim()) : [];
+  if (!token || !accounts.every((key) => ACCOUNT_KEY_PATTERN.test(key))) return null;
   return { token, accounts };
 }
 
@@ -67,12 +70,12 @@ async function query<T>(fetcher: typeof fetch, token: string, dataset: string, c
   }
 }
 
-export async function listedFlowResponse(params: URLSearchParams, verifiedAccount: string, grant: Grant,
+export async function listedFlowResponse(params: URLSearchParams, allowed: boolean, grant: Grant,
   fetcher: typeof fetch, now: number, cors: Record<string, string>) {
   const respond = (body: unknown, status = 200) => Response.json(body, { status, headers: {
     ...cors, "Cache-Control": "private, no-store", Vary: "X-Atlas-Token, Authorization, Origin",
   } });
-  if (!grant.accounts.includes(verifiedAccount)) return respond({ status: "denied" }, 403);
+  if (!allowed) return respond({ status: "denied" }, 403);
   const symbol = params.get("listedFlow") ?? "";
   if ([...params].length !== 1 || !/^(?!91)[1-9]\d{3}\.TW$/.test(symbol)) return respond({ status: "invalid" }, 400);
   const code = symbol.slice(0, 4);

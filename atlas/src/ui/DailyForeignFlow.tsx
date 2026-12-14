@@ -76,7 +76,7 @@ const listedSource = 'https://finmind.github.io/tutor/TaiwanMarket/Chip/';
 const attribution = 'FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究';
 
 function ListedFlow(props: Props) {
-  const [data, setData] = useState<ListedHistory | null>();
+  const [data, setData] = useState<ListedHistory | 'denied' | null>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -88,19 +88,27 @@ function ListedFlow(props: Props) {
       .finally(() => clearTimeout(timer));
     return () => { active = false; clearTimeout(timer); controller.abort(); };
   }, [props.symbol, attempt]);
-  const shares = useMemo(() => new Map(data?.status === 'ok' ? data.flow.map(row => [row.date, row.net]) : []), [data]);
-  const positions = data?.status === 'ok' ? data.holdings : null;
+  const history = data && data !== 'denied' ? data : undefined;
+  const shares = useMemo(() => new Map(history?.status === 'ok' ? history.flow.map(row => [row.date, row.net]) : []), [history]);
+  const positions = history?.status === 'ok' ? history.holdings : null;
   const holding = useMemo(() => {
     if (!Array.isArray(positions)) return null;
     const last = positions.at(-1);
     return last ? { asOf: last.date, count: last.count, pct: last.pct,
       dates: positions.map(row => row.date), series: positions.map(row => row.count) } : null;
   }, [positions]);
-  if (!data) return <ListedFlowNotice />;
+  const retry = () => { setData(undefined); setAttempt(n => n + 1); };
+  if (data === undefined) return <span role="status">上市外資買賣超載入中…</span>;
+  if (data === 'denied') return <ListedFlowNotice />;
+  if (data === null) return <>
+    <a href={listedSource} target="_blank" rel="noreferrer">{attribution}</a>
+    <span>上市外資買賣超暫時無法讀取</span>
+    <button type="button" onClick={retry}>重試</button>
+  </>;
   if (data.status !== 'ok') return <>
     <a href={listedSource} target="_blank" rel="noreferrer">{attribution}</a>
     <span>{data.status === 'quota' ? '查詢額度不足，請稍後再試' : data.status === 'empty' ? '期間無外資買賣超紀錄' : '來源暫時無法讀取'}</span>
-    {data.status === 'unavailable' && <button type="button" onClick={() => { setData(undefined); setAttempt(n => n + 1); }}>重試</button>}
+    {data.status === 'unavailable' && <button type="button" onClick={retry}>重試</button>}
   </>;
   const stale = !!holding && isForeignStale(holding.asOf);
   const ratio = holding?.pct != null ? `${holding.pct.toFixed(2)}%${stale ? '（較舊）' : ''}` : '未提供';

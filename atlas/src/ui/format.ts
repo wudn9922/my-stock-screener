@@ -96,13 +96,15 @@ export function formatMarketVolume(shares: number | null | undefined, symbolOrMa
   if (unit === '張' && Math.abs(shares) >= 1000) {
     return `${volumeNumber(shares / 1000, 0)} 張`;
   }
-  return `${volumeNumber(shares, digits)} ${unit === '張' ? '股' : unit}`;
+  // Shares and lots are whole units: averages such as MA20 drop their fraction.
+  if (unit === '張' || unit === '股') return `${volumeNumber(shares, 0)} 股`;
+  return `${volumeNumber(shares, digits)} ${unit}`;
 }
 
 /** Preserve the original share count in detailed readouts when the overview rounds lots. */
 export function formatMarketVolumeDetail(shares: number | null | undefined, symbolOrMarket: string): string {
   return shares != null && Number.isFinite(shares) && marketVolumeUnit(symbolOrMarket) === '張'
-    ? `${volumeNumber(shares, 3)} 股` : formatMarketVolume(shares, symbolOrMarket);
+    ? `${volumeNumber(shares, 0)} 股` : formatMarketVolume(shares, symbolOrMarket);
 }
 
 /** Moving-average value from a report record keyed `20`, `MA20`, `ma20` or `sma20`. */
