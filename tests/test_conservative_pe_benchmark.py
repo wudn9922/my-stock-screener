@@ -517,7 +517,117 @@ class Benchmark(unittest.TestCase):
         workflow = Path(".github/workflows/conservative-pe-muse-compare.yml").read_text()
         self.assertIn("--provider openrouter-free --profile muse-free", workflow)
         self.assertIn("--max-calls 16", workflow)
-        self.assertEqual(workflow.count("secrets."), 1)
+        self.assertEqual(workflow.count("secrets."), 2)
         self.assertIn("inputs.live && secrets.OPENROUTER_API_KEY", workflow)
+        self.assertIn("inputs.live && inputs.setting == 'max-16000-180' && secrets.CONSERVATIVE_PE_FREE_REVIEW", workflow)
+        self.assertNotIn("GEMINI_API_KEY", workflow)
+        self.assertIn("--profile sealed-review", workflow)
         self.assertIn("group: conservative-pe-benchmark", workflow)
         self.assertNotIn("upload-artifact", workflow)
+
+    def test_sealed_cells_are_fixed_offline_and_direct_live_is_not_allowed(self):
+        args = ("--profile", "sealed-review", "--cases", "4")
+        rows = self.run_cli(*args, "--provider", bench.ROUTER)
+        self.assertEqual([(r["case"], r["model"], r["requested"], r["cap"], r["timeout"]) for r in rows],
+                         [(symbol, MODEL, "max", 16000, 180) for symbol in bench.CASES])
+        self.assertTrue(all(not row["attempted"] for row in rows))
+        with self.assertRaises(SystemExit):
+            self.run_cli(*args, "--provider", bench.ROUTER, "--live")
+        self.make_recipient()
+        with contextlib.redirect_stderr(io.StringIO()):
+            for change in (("--provider", "gemini-direct-high"), ("--provider", "gemini-flash"),
+                           ("--provider", "all"), ("--provider", "gemini-hydrogen"), ("--effort", "max"),
+                           ("--muse-setting", "max"), ("--max-calls", "3"), ("--case-start", "2"),
+                           ("--output-cap", "16384"), ("--rerun-reason", "length"), ("--auth-only",)):
+                with self.subTest(change=change), self.assertRaises(SystemExit):
+                    self.run_cli(*args, "--provider", bench.ROUTER, "--live", *change)
+        self.session.assert_not_called()
+        self.assertIn("Legacy aggregate only", bench.summary([{"provider": "gemini-flash", "case": "NHC"}], "reviewed"))
+
+    def fixed_review(self):
+        import test_conservative_pe_pool as f
+        self.enterContext(patch.object(pe, "now", return_value=f.NOW))
+        self.enterContext(patch.object(Path, "is_file", return_value=True))
+        profile = f.reviewed(MODEL)
+        profile["candidate"].update(cap=16384, timeout=180, effort="max")
+        profile["rating"]["effort"] = "max"
+        profile["terms"].update(maxOutput=16384, efforts=["max"])
+        model, detail = f.catalog(profile)
+        model["reasoning"]["supported_efforts"] = ["max"]
+        detail["endpoints"][0]["max_completion_tokens"] = 16384
+        self.enterContext(patch.object(f.pool.catalog, "read_catalog", return_value=(f.STAMP, [model])))
+        self.enterContext(patch.object(f.pool.catalog, "get_data", return_value=detail))
+        os.environ.update(OPENROUTER_API_KEY=f.KEY, CONSERVATIVE_PE_FREE_REVIEW=json.dumps(f.evidence(profile)),
+                          CONSERVATIVE_PE_OPENROUTER_ENABLED="1")
+        self.http.get.side_effect = None
+        self.http.get.return_value = f.quota(4)
+        return model
+
+    def sealed(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            bench.main(["--profile", "sealed-review", "--provider", bench.ROUTER, "--cases", "4", "--live"])
+        *packets, rows = map(json.loads, output.getvalue().splitlines())
+        for marker in ("do-not-record", "private-decision", "fictional-noncredential", "hidden-reasoning",
+                       "PRIVATE KEY", "private-index"):
+            self.assertNotIn(marker, output.getvalue() + bench.summary(rows, "sealed-review"))
+        return packets, rows
+
+    @staticmethod
+    def trial_reply(symbol, cost=0):
+        import test_conservative_pe_pool as f
+        body = f.receipt()
+        body.update(model=MODEL, reasoning_effort="max")
+        meta = body["openrouter_metadata"]
+        meta["requested"] = meta["attempts"][0]["model"] = meta["endpoints"]["available"][0]["model"] = MODEL
+        body["usage"]["cost"] = cost
+        final = answer(symbol, .0931 if symbol == "CBAN" else None)
+        body["choices"][0]["message"].update(content=json.dumps(final), reasoning="hidden-reasoning")
+        result = f.response(body)
+        result.json.return_value = body
+        return result
+
+    def test_sealed_controls_use_reviewed_zero_cost_leaf_and_exact_smaller_cap(self):
+        key = self.make_recipient()
+        self.fixed_review()
+        self.http.post.side_effect = [self.trial_reply(symbol) for symbol in bench.CASES]
+        packets, rows = self.sealed()
+        self.assertEqual([r["status"] for r in rows], ["validated"] * 4)
+        self.assertEqual(self.http.get.call_count, 5)  # initial + after every reservation
+        for row, packet, call in zip(rows, packets, self.http.post.call_args_list, strict=True):
+            body = call.kwargs["json"]
+            self.assertEqual((body["model"], body["max_tokens"], call.kwargs["timeout"]), (MODEL, 16000, 180))
+            self.assertEqual(body["reasoning"], dict(effort="max", exclude=True))
+            self.assertEqual(body["provider"], dict(only=["example/one"], allow_fallbacks=False,
+                             require_parameters=True, max_price=dict(prompt=0, completion=0, request=0)))
+            self.assertEqual(body["messages"][0]["content"], bench.sample(row["case"])[0])
+            decoded = subprocess.run(["/usr/bin/openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                      "-inkey", key], input=base64.b64decode(packet["encryptedAnswer"]),
+                                     capture_output=True, env={"LC_ALL": "C"}, check=True)
+            expected = {k: row[k] for k in ("case", "model", "requested", "cap", "timeout", "seconds")}
+            expected["answer"] = answer(row["case"], .0931 if row["case"] == "CBAN" else None)
+            self.assertEqual(json.loads(decoded.stdout), expected)
+
+    def test_sealed_review_fail_closed_before_and_after_post(self):
+        import test_conservative_pe_pool as f
+        self.make_recipient()
+        model = self.fixed_review()
+        del model["pricing"]["internal_reasoning"]
+        self.assertEqual(self.sealed()[1][0]["status"], "free-review:unqualified")
+        model["pricing"]["internal_reasoning"] = "0"
+        self.http.get.side_effect = [f.quota(4), f.quota(0)]
+        self.assertEqual(self.sealed()[1][0]["status"], "free-recheck-blocked")
+        self.http.post.assert_not_called()
+        self.http.get.side_effect = None
+        for first, reason in ((self.trial_reply("NHC", .01), "unverified-free-response"),
+                              (response(429), "http-429")):
+            self.http.post.side_effect = [first]
+            packets, rows = self.sealed()
+            self.assertEqual(rows[0]["status"], reason)
+            self.assertEqual(sum(row["attempted"] for row in rows), 1)
+            self.assertTrue(all(p["encryptedAnswer"] is None for p in packets))
+        self.http.post.side_effect = [self.trial_reply("NHC")]
+        with patch.object(bench, "encrypted_answer", return_value=None):
+            packets, rows = self.sealed()
+        self.assertEqual(rows[0]["status"], "capture-failed")
+        self.assertTrue(all(p["encryptedAnswer"] is None for p in packets))
