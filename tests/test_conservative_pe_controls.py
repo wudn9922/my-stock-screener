@@ -136,6 +136,37 @@ class PairedControls(unittest.TestCase):
             self.execute(self.env())
         self.assertEqual(self.http.post.call_count, 3)
 
+    def test_all_gemini_plans_exactly_40_unique_cells(self):
+        _, rows = self.execute(dict(CONTROL="all-gemini", CASES="1,2,3,4"))
+        self.assertEqual(len(rows), 40)
+        self.assertEqual(len({r["cell"] for r in rows}), 40)
+        self.assertEqual([(rows[i]["model"], rows[i]["requested"]) for i in range(0, 40, 8)],
+                         [(c.PRESETS[k][1], c.PRESETS[k][2]) for k in c.CONTROL_ORDER])
+        self.http.post.assert_not_called()
+
+    def test_all_gemini_continues_after_503_and_stops_429_for_only_that_model(self):
+        env = self.env(cases="1,2") | {"CONTROL": "all-gemini", "PROJECT_OBSERVATION": ""}
+        reply = self.http.post.side_effect
+
+        def mixed(url, **kw):
+            if self.http.post.call_count == 1:
+                return response(503)
+            if self.http.post.call_count == 3:
+                return response(429)
+            return reply(url, **kw)
+
+        self.http.post.side_effect = mixed
+        packets, rows = self.execute(env)
+        self.assertEqual([r["status"] for r in rows], [
+            "http-503", "validated", "http-429", "not-attempted:http-429",
+            *(["validated"] * 8), *(["not-attempted:http-429"] * 8)])
+        self.assertEqual(self.http.post.call_count, 11)
+        self.assertEqual(len(self.saved), 11)
+        self.assertEqual(sum(p["encryptedAnswer"] is not None for p in packets), 9)
+        self.assertEqual(self.state["providers"],
+                         {"gemini-flash": 3, c.project.ID: 4, "gemini-hydrogen": 4})
+        self.assertEqual(self.state["used"], 45)
+
     def test_no_observation_uses_google_quota_not_the_local_daily_ceiling(self):
         env = self.env("flash-low", cases="2,3") | {"PROJECT_OBSERVATION": ""}
         self.state["providers"]["gemini-flash"] = 21

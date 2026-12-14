@@ -27,6 +27,8 @@ PRESETS = {
     "hydrogen-high": ("gemini-hydrogen", "gemini-4-hydrogen", "high", 18),
     "direct-high": (project.ID, project.MODEL, "high", 20),
 }
+ALL_CONTROLS = "all-gemini"
+CONTROL_ORDER = ("flash-low", "direct-high", "hydrogen-high", "flash-medium", "flash-high")
 CAPS = (8000, 16000)
 TIMEOUT = 180
 URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -174,7 +176,7 @@ def run(env, results, cert, session):
                   or not grant.valid(state, pe.now(), meter.calls, CELL_SECONDS * 2)):
                 stopped = "insufficient-pair-time"
         if stopped:
-            result["status"] = stopped
+            result.update(status=stopped, attempted=False)
             continue
         row = dict(grant.row, max_output_tokens=result["cap"])
         p.rows[key] = row
@@ -185,18 +187,49 @@ def run(env, results, cert, session):
         result["status"] = status
         result["attempted"] = "seconds" in result
         print(json.dumps(dict(cell=result["cell"], status=status, encryptedAnswer=packet)), flush=True)
+        if (not env.get("PROJECT_OBSERVATION")
+                and (status in ("http-503", "timeout", "connection", "invalid-json") or status.startswith("incomplete:"))):
+            # One failing cell is evidence, not a reason to suppress the next.
+            # Retain the normal per-request pacing, but not the production
+            # circuit breaker for this bounded comparison. Never retry this cell.
+            p.cooling.pop(key, None)
+            p.transient_streak.pop(key, None)
+            p.last_failed_symbol.pop(key, None)
+            continue
         if status != "validated" and not status.startswith("validation:"):
             stopped = "not-attempted:" + status
+    return stopped
+
+
+def compare(env, groups, cert, session):
+    blocked = {}
+    halted = None
+    for control, rows in groups:
+        provider = PRESETS[control][0]
+        skip = halted or blocked.get(provider)
+        if skip:
+            for row in rows:
+                row.update(status=skip, attempted=False)
+            continue
+        stop = run(dict(env, CONTROL=control), rows, cert, session)
+        if stop == "not-attempted:http-429":
+            blocked[provider] = stop
+        if stop in ("not-attempted:http-401", "not-attempted:http-403"):
+            halted = stop  # All groups use the same key.
 
 
 def main():
     env = os.environ
-    results = plan(env.get("CONTROL"), env.get("CASES", ""))
+    control, cases = env.get("CONTROL"), env.get("CASES", "")
+    if control == ALL_CONTROLS and env.get("PROJECT_OBSERVATION"):
+        raise pe.Invalid("Use the dedicated unbilled project confirmation without a single-model observation")
+    groups = [(name, plan(name, cases)) for name in (CONTROL_ORDER if control == ALL_CONTROLS else (control,))]
+    results = [row for _, rows in groups for row in rows]
     live = env.get("PROJECT_CONFIRMED") == "1"
     args = SimpleNamespace(live=live, profile=bench.FIXED_COMPARISON, provider=results[0]["provider"])
     if live:
         with bench.review_recipient(args) as cert, requests.Session() as session:
-            run(env, results, cert, session)
+            compare(env, groups, cert, session)
     elif env.get("PROJECT_OBSERVATION") or env.get("REVIEW_CERTIFICATE"):
         raise pe.Invalid("Unexpected evidence for offline plan")
     print(json.dumps(results, allow_nan=False))

@@ -23,8 +23,8 @@ on:
         default: ''
       controls:
         type: choice
-        options: [none, flash-low, flash-medium, flash-high, hydrogen-high, direct-high]
-        description: 'Comparison only: 8000 + 16000 / 180s per public case. Leave confirmation off for an offline plan.'
+        options: [none, all-gemini, flash-low, flash-medium, flash-high, hydrogen-high, direct-high]
+        description: 'Comparison only: 8000 + 16000 / 180s per public case. all-gemini covers all five presets sequentially; leave confirmation off for an offline plan.'
         default: none
       control_cases:
         type: string
@@ -131,7 +131,9 @@ jobs:
       group: conservative-pe-benchmark
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    # Five sequential presets, each retaining the existing 45-minute process
+    # and 180-second request limits. Dispatch outside normal publication windows.
+    timeout-minutes: ${{ inputs.controls == 'all-gemini' && 245 || 55 }}
     permissions:
       contents: write
     steps:
