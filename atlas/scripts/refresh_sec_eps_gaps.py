@@ -249,11 +249,260 @@ def run(report, out, now, client, clock=time.monotonic):
     return checked, written
 
 
+
+# ---------------------------------------------------------------------------------------------
+# Fill-only SEC re-check of empty EPS cells (no new periods, no stored value ever changed)
+#
+# The full SEC re-seed (seed_financials_sec.py) rewrites history with the latest filed versions and stays a local,
+# manual step. This lane only reaches what it can prove: a stored period (SEC, or a Yahoo label of the same
+# period) whose diluted and basic EPS are both empty gets the EPS that SEC reports directly for that period.
+# A value is taken only when:
+# - exactly one extracted SEC period lies within SAME_PERIOD_DAYS of it and its net income agrees with the stored
+#   one (RESTATE_TOLERANCE); a stored share count may not disagree with SEC's by more than FILL_TOLERANCE;
+# - the period is not a fourth quarter (Q4 keeps its separate gate) and carries no reviewed overlay;
+# - every filed version of that EPS for the period is one value, reported for the period itself (a 10-K year or a
+#   3-month value, never a difference), and its first filing is the receipt (epsFiling);
+# - it has net income's sign and lies within FILL_TOLERANCE (3%, the per-share rule used elsewhere) of the stored
+#   net income / share count; a partnership's per-unit net income (sec_parse.lp_unit_eps) stands in only when SEC
+#   has no EPS for the period, and is marked epsBasicConcept so that no Q4 is derived from it.
+# Periods ending before the last stored split are left alone. Filled cells of a Yahoo-labelled period record
+# fieldSrc "sec".
+# ---------------------------------------------------------------------------------------------
+FILL_CHECKED = "secFillCheckedAt"
+MAX_FILL_FACTS = 24
+FILL_BUDGET_SECONDS = 150
+FILL_RECHECK_DAYS = 30            # a file whose empty cells are all older
+FILL_RECENT_RECHECK_DAYS = 7      # a file whose newest annual or quarter is empty and recent
+FILL_RECENT_DAYS = 150
+FILL_TOLERANCE = sec_parse.CONTINUING_TOLERANCE
+FILL_PROTECTED = ("epsQuality", "secKeepAsReported", "secRestatementIssues", "yahooAnnualBackfill")
+
+
+def fillable(document):
+    """(kind, index) of the newest 10 annual / 20 quarterly periods with net income and no EPS at all."""
+    annual_ends = list((document.get("annual") or {}).get("end") or [])
+    for kind, limit in (("annual", 10), ("quarterly", 20)):
+        series = document.get(kind)
+        if not isinstance(series, dict) or not series.get("end"):
+            continue
+        count = len(series["end"])
+        values = series.get("values") or {}
+
+        def cell(name, i, values=values, count=count):
+            column = values.get(name)
+            return column[i] if isinstance(column, list) and len(column) == count else None
+
+        for i in range(count - 1, max(-1, count - limit - 1), -1):
+            if kind == "quarterly":
+                fq = (series.get("fq") or [None] * count)[i]
+                if fq not in (1, 2, 3) or any(abs(fin.days_between(series["end"][i], end)) <= fin.SAME_PERIOD_DAYS
+                                              for end in annual_ends):
+                    continue
+            if any(isinstance(series.get(key), list) and len(series[key]) == count and series[key][i]
+                   for key in FILL_PROTECTED):
+                continue
+            if cell("netIncome", i) and all(cell(name, i) is None for name in EPS):
+                yield kind, i
+
+
+def _filing(facts, tags, kind, end, value, today):
+    """The first filing of an EPS reported for the period itself, when every filed version agrees, else None."""
+    if len(tags) != 1:
+        return None
+    records = ((facts.get("facts") or {}).get("us-gaap") or {}).get(tags[0]) or {}
+    records = (records.get("units") or {}).get(sec_parse.FIELD_UNITS["epsDiluted"]) or []
+    forms = sec_parse.ANNUAL_FORMS if kind == "annual" else sec_parse.QUARTERLY_FORMS | sec_parse.ANNUAL_FORMS
+    bounds = sec_parse.ANNUAL_DAYS if kind == "annual" else (80, 100)
+    found = []
+    for r in records:
+        if r.get("end") != end or r.get("form") not in forms or not fin.parse_day(r.get("start")):
+            continue
+        filed = fin.parse_day(r.get("filed"))
+        if not filed or filed > today or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", r.get("accn") or ""):
+            continue
+        if not bounds[0] <= fin.days_between(r["start"], end) + 1 <= bounds[1]:
+            continue
+        found.append(r)
+    if not found or any(r.get("val") != value for r in found):
+        return None
+    first = min(found, key=lambda r: (r["filed"], r["accn"]))
+    return dict(accession=first["accn"], filed=first["filed"], start=first["start"], end=end,
+                form=first["form"], concept=tags[0])
+
+
+def fill(doc, key, cik, facts, now):
+    """→ (document, [(kind, end, fields)]) with proven empty EPS cells filled, or (None, []) when none is."""
+    if not eligible(doc, key) or not facts:
+        return None, []
+    targets = list(fillable(doc))
+    if not targets:
+        return None, []
+    parsed = sec_parse.extract_periods(facts, sec_merge.reference_from_document(doc))
+    if parsed.skip or parsed.cik != cik or "foreign-filer" in parsed.issues:
+        return None, []
+    stored = fin.read_sections(doc)
+    last_split = max((day for day, _ in stored["events"]), default="")
+    partnership = sec_parse.lp_unit_eps(facts)
+    today = now.date()
+    result = deepcopy(doc)
+    filled, used = [], set()
+    for kind, i in targets:
+        prior = stored[kind][i]
+        actual = prior["extra"].get("secEnd") or prior["end"]
+        if actual < last_split:
+            continue
+        rows = [p for p in getattr(parsed, kind) if abs(fin.days_between(p["end"], actual)) <= fin.SAME_PERIOD_DAYS]
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        income = prior["values"].get("netIncome")
+        if not income or not row["values"].get("netIncome") or (
+                fin.relative_change(income, row["values"]["netIncome"]) > fin.RESTATE_TOLERANCE):
+            continue
+        stored_shares, sec_shares = prior["values"].get("dilutedShares"), row["values"].get("dilutedShares")
+        if stored_shares and sec_shares and fin.relative_change(stored_shares, sec_shares) > FILL_TOLERANCE:
+            continue
+        shares = stored_shares or sec_shares
+        if not shares or shares <= 0:
+            continue
+        concepts = parsed.period_concepts.get((kind, row["end"]), {})
+        offered = {name: (row["values"].get(name), concepts.get(name, [])) for name in EPS}
+        if all(value is None for value, _ in offered.values()):
+            unit = partnership.get(kind, {}).get(row["end"])
+            offered = {"epsBasic": (unit, [sec_parse.LP_UNIT_EPS_CONCEPT])} if unit is not None else {}
+        taken = {}
+        for name, (value, tags) in offered.items():
+            if (value is None or not value or (value > 0) != (income > 0)
+                    or abs(value - income / shares) > FILL_TOLERANCE * abs(value)):
+                continue
+            receipt = _filing(facts, tags, kind, row["end"], value, today)
+            if receipt:
+                taken[name] = (value, receipt)
+        if not taken:
+            continue
+        series = result[kind]
+        count = len(series["end"])
+        names = list(taken)
+        if stored_shares is None and sec_shares:
+            names.append("dilutedShares")
+        for name in names:
+            value = taken[name][0] if name in taken else sec_shares
+            series["values"].setdefault(name, [None] * count)[i] = fin.clean_value(value)
+        receipt = taken.get("epsDiluted", taken.get("epsBasic"))[1]
+        series.setdefault("epsFiling", [None] * count)[i] = receipt
+        if receipt["concept"] == sec_parse.LP_UNIT_EPS_CONCEPT:
+            series.setdefault(fin.EPS_BASIC_CONCEPT, [None] * count)[i] = sec_parse.LP_UNIT_EPS_CONCEPT
+        if prior["src"] != "sec":
+            sources = series.setdefault("fieldSrc", [None] * count)
+            sources[i] = {**(sources[i] or {}), **dict.fromkeys(names, "sec")}
+        used.update((name, taken[name][1]["concept"]) for name in taken
+                    if taken[name][1]["concept"] != sec_parse.LP_UNIT_EPS_CONCEPT)
+        filled.append((kind, prior["end"], names))
+    if not filled:
+        return None, []
+    secconcepts = result.setdefault("secConcepts", {})
+    for name, tag in used:
+        secconcepts[name] = sorted(set(secconcepts.get(name, [])) | {tag})
+    result["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+    fin.read_sections(result)
+    if not only_filled(doc, result):
+        raise ValueError(f"{key}: the empty-EPS fill would change a stored value")
+    return result, filled
+
+
+def only_filled(before, after):
+    """True when after keeps every period and every non-null stored value of before (cells may only go from null)."""
+    for kind in ("annual", "quarterly"):
+        old, new = before.get(kind) or {}, after.get(kind) or {}
+        if old.get("end") != new.get("end") or old.get("src") != new.get("src"):
+            return False
+        for name, column in (old.get("values") or {}).items():
+            fresh = (new.get("values") or {}).get(name)
+            if not isinstance(fresh, list) or len(fresh) != len(column):
+                return False
+            if any(a is not None and a != b for a, b in zip(column, fresh, strict=True)):
+                return False
+        for name, column in old.items():
+            if name in ("values", "fieldSrc") or not isinstance(column, list):
+                continue
+            fresh = new.get(name)
+            if not isinstance(fresh, list) or len(fresh) != len(column):
+                return False
+            if any(a is not None and a != b for a, b in zip(column, fresh, strict=True)):
+                return False
+    return all(after.get(name) == value for name, value in before.items()
+               if name not in ("annual", "quarterly", "generatedAt", "secConcepts"))
+
+
+def fill_candidates(index, out, turnover, today):
+    """Files with empty EPS cells, recent gaps first, then the oldest check; each checked at most per its interval."""
+    queue = []
+    for key, item in sorted(index["items"].items()):
+        if (not isinstance(item, dict) or item.get("market") != "US" or item.get("currency") != "USD"
+                or key in fin.FOREIGN_MANUAL or fin.financials_key(key) != key):
+            continue
+        state, doc = fin.load_document(out / (key + ".json"), key)
+        if state != "ok" or not eligible(doc, key) or not fin.has_sec(doc):
+            continue
+        holes_found = list(fillable(doc))
+        if not holes_found:
+            continue
+        recent = any(i == len(doc[kind]["end"]) - 1 and fin.parse_day(doc[kind]["end"][i])
+                     and 0 <= (today - fin.parse_day(doc[kind]["end"][i])).days <= FILL_RECENT_DAYS
+                     for kind, i in holes_found)
+        checked = fin.parse_day(item.get(FILL_CHECKED))
+        if checked and (today - checked).days < (FILL_RECENT_RECHECK_DAYS if recent else FILL_RECHECK_DAYS):
+            continue
+        queue.append((not recent, checked or datetime.min.date(), -turnover.get(key, 0), key))
+    return [row[-1] for row in sorted(queue)]
+
+
+def run_fill(report, out, now, client, clock=time.monotonic):
+    """→ (companyfacts fetched, files written). Stops on the first SEC refusal; never touches other files."""
+    start = clock()
+    state, index = sec_merge.read_index(out)
+    if state != "ok":
+        return 0, 0
+    turnover = {fin.financials_key(key): volume or 0 for key, volume in
+                fin.universe_rows(read_json(report / "universe.json"), "US")}
+    queue = fill_candidates(index, out, turnover, now.date())
+    if not queue or clock() - start >= FILL_BUDGET_SECONDS:
+        return 0, 0
+    checked = written = 0
+    try:
+        tickers = client.ticker_map()
+        for key in queue:
+            if checked >= MAX_FILL_FACTS or clock() - start >= FILL_BUDGET_SECONDS:
+                break
+            cik = tickers.get(key)
+            if not cik:
+                continue
+            path = out / (key + ".json")
+            facts = client.company_facts(cik)
+            checked += 1
+            try:
+                updated, filled = fill(read_json(path), key, cik, facts, now)
+            except (AttributeError, KeyError, ValueError, TypeError, IndexError, OverflowError):
+                print(f"::warning::{key}: no usable SEC evidence for empty EPS; file kept")
+                updated, filled = None, []
+            if updated:
+                write_atomic(str(path), updated)
+                written += 1
+                print(f"{key}: filled " + ", ".join(f"{kind} {end} {'/'.join(names)}" for kind, end, names in filled))
+            index["items"][key][FILL_CHECKED] = now.date().isoformat()
+    except (sec_client.FetchError, sec_client.TooManyFailures, sec_client.SecForbidden):
+        print("SEC empty-EPS check stopped; files already written kept")
+    if checked:
+        write_atomic(str(out / "index.json"), index)
+    return checked, written
+
 if __name__ == "__main__":
     if os.environ.get("SEC_USER_AGENT", "").strip():
         client = sec_client.SecClient(sec_client.resolve_user_agent(os.environ), backoff=(), stop_on_forbidden=True)
         report = Path(os.environ.get("ATLAS_REPORT_DIR", "../docs/report"))
         out = Path(os.environ.get("ATLAS_FINANCIALS_DIR", report / "financials"))
-        print("SEC gap check (checked, written):", run(report, out, datetime.now(timezone.utc), client))
+        now = datetime.now(timezone.utc)
+        print("SEC gap check (checked, written):", run(report, out, now, client))
+        print("SEC empty-EPS fill (checked, written):", run_fill(report, out, now, client))
     else:
         print("SEC gap check inactive: SEC_USER_AGENT not configured")
