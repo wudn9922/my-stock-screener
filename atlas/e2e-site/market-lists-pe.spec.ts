@@ -513,7 +513,7 @@ test('daily P/E stays one line across no-trade days and breaks only where TTM EP
   // Inspect the rendered series, not just the DOM readout. Ignore the watermark
   // at the upper left. The visible range holds exactly two strokes: before and
   // after the loss stretch, with no extra breaks at the zero-volume Fridays.
-  await expect.poll(() => canvas.evaluate((el, [r, g, b]) => {
+  const strokes = () => canvas.evaluate((el, [r, g, b]) => {
     const c = el as HTMLCanvasElement;
     const scale = c.width / c.getBoundingClientRect().width;
     const pixels = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
@@ -531,9 +531,12 @@ test('daily P/E stays one line across no-trade days and breaks only where TTM EP
         else runs.push({ first: x, last: x });
       }
     }
-    const strokes = runs.filter(r => (r.last - r.first) / scale > 7);
-    return strokes.length === 2 && (strokes[1]!.first - strokes[0]!.last) / scale > 7;
-  }, peHistory)).toBe(true);
+    // CSS-pixel [first, last] of each stroke wider than an isolated 4px marker.
+    return runs.filter(r => (r.last - r.first) / scale > 7).map(r => [Math.round(r.first / scale), Math.round(r.last / scale)]);
+  }, peHistory);
+  await expect.poll(strokes).toHaveLength(2);
+  const [before, after] = await strokes();
+  expect(after![0]! - before![1]!).toBeGreaterThan(7);
 });
 
 for (const width of [375, 390]) {
