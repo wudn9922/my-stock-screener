@@ -57,6 +57,8 @@ const quote = z.object({
   status: z.enum(['available', 'no_book', 'no_quote', 'stale', 'source_unavailable']),
   quoteTime: timestamp.nullable(),
   closeCandidate: levels.optional(),
+  // Older proxies omit the reason; a new reason must not discard the rest of a batch.
+  reason: z.enum(['timeout', 'http_error', 'parse_error', 'queue_timeout', 'network_error']).optional().catch(undefined),
 }).and(levels);
 export const warrantQuotesSchema = z.object({
   asOf: timestamp, source: z.literal('twse-mis'), session: z.enum(['regular', 'closed']),
@@ -135,7 +137,7 @@ export function currentWarrantQuotes(samples: Record<string, WarrantQuoteSample>
       else if (session === 'regular' && (time < midnight || time >= midnight + 86_400 || now / 1000 - time > QUOTE_MAX_AGE)) status = 'stale';
     }
     if (status === 'available') return [symbol, session === 'closed' ? { ...book, snapshot: true } : book];
-    return [symbol, { status, quoteTime: time, bid: null, ask: null, bidSize: null, askSize: null }];
+    return [symbol, { status, ...(status === 'source_unavailable' && book.reason ? { reason: book.reason } : {}), quoteTime: time, bid: null, ask: null, bidSize: null, askSize: null }];
   }));
 }
 

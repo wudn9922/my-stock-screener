@@ -38,6 +38,25 @@ function deferred() {
   return { promise, resolve };
 }
 
+test('the MIS session and each failed book show distinct, safe reasons with an older-proxy fallback', async ({ page }) => {
+  await site(page, REGULAR);
+  const reasons = ['timeout', 'queue_timeout', 'http_error', 'parse_error', 'network_error', 'unknown', undefined];
+  const rows = reasons.map((_, i) => warrant(String(66186 + i).padStart(6, '0')));
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', rows) }));
+  await page.route('**/functions/v1/market-chart**', route => {
+    if (!new URL(route.request().url()).searchParams.has('warrantQuotes')) return route.fallback();
+    return route.fulfill({ json: reply(REGULAR / 1000, 'regular', Object.fromEntries(rows.map(({ symbol }, i) => [
+      symbol, { ...book(null, null, null, 'source_unavailable'), reason: reasons[i] },
+    ]))) });
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByText(/證交所 MIS · 交易時段即時掛價/)).toBeVisible();
+  await expect(page.getByText(/0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(list(page).locator('p.muted')).toHaveText([
+    '證交所回應逾時', '報價請求排隊逾時', '證交所回傳錯誤', '無法解析證交所報價', '無法連線至證交所', '來源暫不可用', '來源暫不可用',
+  ]);
+});
+
 test('the warrant underlying search resolves the official bare Taiwan ETF code', async ({ page }) => {
   await mockSite(page, { report: 'missing' });
   for (const underlying of ['2330.TW', '0050.TW']) {
@@ -180,16 +199,16 @@ test('closed large scan keeps static rows and resumes at open; regular no-book i
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
   await expect(page.getByText(/本頁已查詢 20／20 檔 · 20 檔有來源結果 · 0 檔可比較/)).toBeVisible();
-  await expect(page.getByText(/末批非交易時段／收盤快照/)).toBeVisible();
+  await expect(page.getByText(/非交易時段／收盤快照/)).toBeVisible();
   await page.clock.fastForward(65_000);
   expect(requests).toHaveLength(1);
   await expect(page.getByText(/符合 220 檔。清單依代號分頁/)).toBeVisible();
   await page.getByRole('button', { name: '下一頁' }).click();
   await expect(list(page).first()).toHaveAttribute('aria-label', '066020.TW');
   await expect.poll(() => requests.length).toBe(2);
-  await expect(page.getByText(/末批非交易時段／收盤快照/)).toBeVisible();
+  await expect(page.getByText(/非交易時段／收盤快照/)).toBeVisible();
   await page.clock.fastForward(61_000);
-  await expect(page.getByText(/末批交易時段/)).toBeVisible();
+  await expect(page.getByText(/交易時段即時掛價/)).toBeVisible();
   expect(requests).toEqual([rows.slice(0, 20).map(w => w.symbol), ...Array.from({ length: 2 }, () => rows.slice(20, 40).map(w => w.symbol))]);
 });
 

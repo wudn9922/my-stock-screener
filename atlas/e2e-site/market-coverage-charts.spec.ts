@@ -34,6 +34,7 @@ test('world index archive restores guest period returns without replacing the da
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
   await expect(n225).toContainText('封存至 2026-12-02');
+  await expect(n225.locator('.world-chart-link')).toHaveAttribute('title', /日報 2026-12-03.*道氏波段.*30、5 根日 K.*756 根/);
   await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
   await expect(table.getByRole('columnheader', { name: '收盤快照' })).toBeVisible();

@@ -48,6 +48,8 @@ export const SERIES_COLORS = [palette.accent, palette.orange, palette.green, pal
 const DEFAULT_VISIBLE = 6;
 const LEGEND_COLLAPSED = 8;
 const CONCURRENCY = 4;
+// index_trend.py uses the two Dow states, not the MA score or a fixed return window.
+const trendBasis = '道氏波段：大趨勢、小走勢分別以前後各 30、5 根日 K 確認波峰與波谷。未確認反轉前延續原狀態，大趨勢收盤突破前 756 根最高價也轉多。因此近一週、一月下跌仍可能是多頭。';
 
 type Load = { status: 'loading' } | { status: 'ready'; bars: Bar[]; archiveDate?: string } | { status: 'error' };
 
@@ -386,6 +388,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   <td>
                     <TrendBadge trend={row.index.trend} label={row.index.trendLabel} />
                     <a className="world-chart-link"
+                      title={`日報${row.index.asOf ? ' ' + row.index.asOf : ''} · ${trendBasis}`}
                       href={serializeRoute({ page: 'chart', symbol: row.index.symbol, tf: '1D' })}
                       aria-label={`${row.name}，開啟圖表`}
                       onClick={event => {
@@ -401,7 +404,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           </table>
         </div>
         <HelpDisclosure label="報酬計算說明">
-          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。標有「封存至」的列，1週／1月／今年報酬取自歷史封存。封存日期比日報新時，收盤與 1 日漲跌優先採用封存日 K，缺值的欄位沿用日報。趨勢標籤來自每日報告。
+          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。標有「封存至」的列，1週／1月／今年報酬取自歷史封存。封存日期比日報新時，收盤與 1 日漲跌優先採用封存日 K，缺值的欄位沿用日報。趨勢標籤來自每日報告。{trendBasis}
         </HelpDisclosure>
       </section>
     </>

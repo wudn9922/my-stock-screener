@@ -167,7 +167,7 @@ test('stock volume reads as whole Taiwan lots or shares, with exact data in the 
     ['2330.TW', 29_738_013, '29,738 張', '成交量'],
     ['1101.TW', 1_000, '1 張', '成交量'],
     ['6488.TWO', 999, '999 股', '成交量'],
-    ['NVDA', 29_738_013, '29,738,013 股', '成交量（股）'],
+    ['NVDA', 29_738_013, '29,738,013 股', '成交量'],
   ] as const;
   await page.route('https://edge.test/functions/v1/market-chart**', async route => {
     const query = new URL(route.request().url()).searchParams;

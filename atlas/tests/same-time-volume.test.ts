@@ -23,6 +23,15 @@ const result = (bars: Bar[], asOf: number): BarResult => ({
   dataState: "delayed",
 });
 describe("same-session elapsed-time volume", () => {
+  it("reports a lag beyond the forming bucket only during the same open session", () => {
+    const now = t("2026-12-14T04:57:00Z");
+    const bars = [...session("2026-12-11T01:00:00Z", 54, 100), ...session("2026-12-14T01:00:00Z", 44, 150)];
+    const series = result(bars, now);
+    expect(sameTimeVolume(series, "2317.TW", now)).toMatchObject({ cutoff: "12:40", delayMinutes: 17, ratio: 1.5 });
+    for (const at of ["04:42", "05:30", "06:00"]) {
+      expect(sameTimeVolume(series, "2317.TW", t(`2026-12-14T${at}:00Z`))).not.toHaveProperty("delayMinutes");
+    }
+  });
   it("compares completed buckets across a weekend and DST boundary, excluding the forming bucket and pre/post bars", () => {
     const bars = [
       ...session("2026-10-30T13:30:00Z", 78, 100),

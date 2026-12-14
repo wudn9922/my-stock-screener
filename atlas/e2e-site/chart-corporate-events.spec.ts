@@ -187,3 +187,38 @@ test("five years of frequent distributions stay readable on the weekly chart wit
     });
   }
 });
+
+test("compact NVDA dividend buttons open the full date and amount without clipping at phone widths", async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  // Shift the synthetic Thursday endpoint to 12/10, retaining weekdays.
+  const shift = 9 * 7 * 86400;
+  await page.route("https://edge.test/functions/v1/market-chart**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("symbol") !== "NVDA" || params.get("interval") !== "1d") return route.fallback();
+    const raw = yahooChart("NVDA", "1d");
+    const item = raw.chart.result[0]!;
+    item.timestamp = item.timestamp.map(t => t + shift);
+    item.meta.regularMarketTime += shift;
+    const dates = [-117, -62, -7].map(index => item.timestamp.at(index)!);
+    Object.assign(item, {
+      events: { dividends: Object.fromEntries(dates.map(date => [date, { date, currency: "USD", amount: 0.25 }])) },
+    });
+    return route.fulfill({ json: raw });
+  });
+  for (const width of [390, 500]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("./?page=chart&symbol=NVDA&tf=1D");
+    const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
+    const button = rail.getByRole("button", { name: /2026-12-02 除息 0.25/ });
+    await expect(button).toBeVisible();
+    await expect(rail.getByRole("button")).toHaveCount(3);
+    const boxes = await rail.getByRole("button").evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().toJSON()));
+    expect(boxes.every((box, i) => box.left >= (i ? boxes[i - 1].right : 0) && box.right <= width)).toBe(true);
+    await button.click();
+    const detail = rail.getByRole("status");
+    await expect(detail).toBeVisible();
+    await expect(detail).toContainText("2026-12-02 除息 0.25");
+    expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+  }
+});
