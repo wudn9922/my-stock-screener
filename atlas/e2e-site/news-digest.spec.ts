@@ -1,6 +1,9 @@
 import { test } from '../e2e-support/test';
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
+
+// The digest is collapsed by default; open it before reading its contents.
+const openNews = (page: Page) => page.getByRole('region', { name: '華爾街新聞' }).getByRole('button', { name: /^華爾街新聞/ }).click();
 
 test('news digest renders text, expands screenshot and switches history', async ({ page }, info) => {
   await mockSite(page);
@@ -11,6 +14,13 @@ test('news digest renders text, expands screenshot and switches history', async 
   await page.route('**/news/*.jpg', route => route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="500"><rect width="300" height="500" fill="#ddd"/></svg>'}));
   await page.goto('./?page=markets&market=us');
   const card = page.getByRole('region',{name:'華爾街新聞'});
+  const toggle = card.getByRole('button',{name:/^華爾街新聞/});
+  // Collapsed by default, with the latest report time beside the title.
+  await expect(toggle).toHaveAttribute('aria-expanded','false');
+  await expect(toggle).toContainText('11/28');
+  await expect(card.getByText('<b>新聞原文</b>',{exact:true})).toBeHidden();
+  await openNews(page);
+  await expect(toggle).toHaveAttribute('aria-expanded','true');
   await expect(card.getByText('<b>新聞原文</b>',{exact:true})).toBeVisible();
   await card.getByRole('button',{name:'WSJ 放大截圖'}).click();
   const viewer = page.getByRole('dialog',{name:'WSJ 新聞截圖'});
@@ -37,6 +47,7 @@ test('stale news separates the Wayback capture from the last successful publicat
   await page.route('**/news/*.jpg', route => route.fulfill({contentType: 'image/svg+xml',
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200"/>'}));
   await page.goto('./?page=markets&market=us');
+  await openNews(page);
   const caption = page.getByRole('region', { name: '華爾街新聞' }).locator('figcaption');
   await expect(caption).toContainText(/快照 2026\/12\/7.*截圖已過期.*上次成功發布 2026\/12\/8/);
 });

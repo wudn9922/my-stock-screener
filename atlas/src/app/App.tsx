@@ -623,6 +623,21 @@ export function App({
       onError: () => setTaiwanQuote({ symbol }),
     });
   }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
+  // Intraday charts refresh their own candles once a minute but carry no daily quote, so the header price
+  // stayed at the price read when the page opened while the candles moved on. Keep it on the shared
+  // once-a-minute daily feed (the 1D/1W/1M chart already does this in its live refresh; Taiwan uses its own feed).
+  const intradayHeaderFeed = active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
+    && tf !== '1D' && tf !== '1W' && tf !== '1M' && getMarketProfile(symbol).market !== 'TW' && isLiveSymbol(symbol);
+  useEffect(() => {
+    if (!intradayHeaderFeed) return;
+    return liveQuotes().subscribe(symbol, ({ quote: value }) => {
+      if (!value) return;
+      // An unchanged print keeps its object, so the header's update time only moves when the price does.
+      setQuote(previous => previous?.symbol === symbol && previous.provider === providerId
+        && previous.quote.price === value.price && previous.quote.asOf === value.asOf
+        ? previous : { symbol, provider: providerId, quote: value });
+    }, { freshOnSubscribe: true });
+  }, [intradayHeaderFeed, symbol, providerId]);
   const closingRead = useRef(new Map<string, string>());
   const intradayVisible = active && stockView === 'chart';
   const liveState = useRef({ result, tool, selected });

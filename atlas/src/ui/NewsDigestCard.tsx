@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { fetchNewsDigest, newsImageUrl, staleSnapshot, type NewsDigestResult, type NewsImage } from '../report/newsDigest';
 import './newsDigest.css';
 
@@ -65,6 +65,10 @@ export function NewsDigestCard() {
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState('');
   const [image, setImage] = useState<NewsImage | null>(null);
+  // Collapsed by default so the digest does not push the market cards down; the report still loads in
+  // the background, so opening it is instant.
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
   useEffect(() => {
     const controller = new AbortController();
     void fetchNewsDigest(controller.signal).then(data => {
@@ -82,8 +86,15 @@ export function NewsDigestCard() {
   const entries = load.status === 'ready' ? load.entries : null;
   const entry = entries?.find(row => row.generatedAt === selected) ?? entries?.[0];
   const images = entry?.screenshots ?? ('images' in load ? load.images : []);
-  return <section className="card news-digest-card" aria-label="華爾街新聞">
-    <h2>華爾街新聞</h2>
+  const latestLabel = entry ? new Date(entry.generatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '';
+  return <section className={`card news-digest-card${open ? ' open' : ''}`} aria-label="華爾街新聞">
+    <h2><button type="button" className="news-digest-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(value => !value)}>
+      <span>華爾街新聞</span>
+      {latestLabel && <small>{latestLabel}</small>}
+      <span className="news-digest-chevron" aria-hidden="true">⌄</span>
+      <span className="sr-only">{open ? '收合' : '展開'}</span>
+    </button></h2>
+    <div id={bodyId} className="news-digest-body" hidden={!open}>
     {entry ? <>
       <label>歷史報告 <select aria-label="歷史新聞" value={entry.generatedAt} onChange={event => { setSelected(event.target.value); setImage(null); }}>
         {entries?.map(row => <option key={row.generatedAt} value={row.generatedAt}>{new Date(row.generatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}</option>)}
@@ -102,6 +113,7 @@ export function NewsDigestCard() {
         <figcaption>{item.source} · {item.snapshot ? '快照 ' + new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '快照時間未提供'} {staleSnapshot(item) ? '（舊）· 截圖已過期，超過 36 小時' : ''}
           {!entry && staleSnapshot(item) && <> · 上次成功發布 {new Date(item.sentAt).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' })}</>}</figcaption>
       </figure>)}</div>}
+    </div>
     {image && <ImageViewer key={image.file} image={image} onClose={() => setImage(null)} />}
   </section>;
 }

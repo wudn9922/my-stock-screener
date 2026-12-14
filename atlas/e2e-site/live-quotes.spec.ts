@@ -175,6 +175,33 @@ test('during the session the chart price and its update time move again a minute
   await page.screenshot({ path: test.info().outputPath('live-time-header.png') });
 });
 
+test('a US intraday chart keeps its header price on the minute feed instead of the price at opening', async ({ page }) => {
+  // Wednesday 2026-11-04 10:00 in New York (23:00 in Taipei): the US session is open.
+  await page.clock.install({ time: new Date('2026-11-04T15:00:00Z') });
+  await mockSite(page);
+  let price = 1000;
+  await page.route('https://edge.test/functions/v1/market-chart**', (route) => {
+    const symbols = new URL(route.request().url()).searchParams.get('quotes');
+    if (!symbols) return route.fallback();
+    const results = Object.fromEntries(symbols.split(',').map((symbol) => {
+      const payload = yahooChart(symbol, '1d');
+      const data = payload.chart.result[0]!, quote = data.indicators.quote[0]!, last = quote.close.length - 1;
+      quote.close[last] = price;
+      quote.high[last] = Math.max(quote.high[last]!, price);
+      quote.low[last] = Math.min(quote.low[last]!, price);
+      data.meta.regularMarketPrice = price;
+      return [symbol, payload];
+    }));
+    return route.fulfill({ json: { asOf: 0, results, errors: {} } });
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=5m');
+  await expect(page.getByTestId('header-quote')).toContainText('1,000.00');
+  price = 1010;
+  await page.clock.fastForward(61_000);
+  await expect(page.getByTestId('header-quote')).toContainText('1,010.00');
+  await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 23:01:\d{2} 台北$/);
+});
+
 test('market index cards follow the live refresh without rebuilding their chart', async ({ page }) => {
   // A Saturday fetch must show Friday's source observation, not Saturday's request time.
   await page.clock.install({ time: new Date('2026-12-12T10:00:00+08:00') });
