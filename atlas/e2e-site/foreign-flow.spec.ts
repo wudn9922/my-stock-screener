@@ -507,9 +507,6 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     status: 206, contentType: 'application/json', body,
   }));
 
-  // TEMP DIAG
-  page.on('pageerror', e => console.log('DIAG pageerror', e.message, e.stack?.split('\n').slice(0, 4).join(' | ')));
-  page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') console.log('DIAG console', m.type(), m.text()); });
   await page.setViewportSize({ width: 375, height: 844 });
   await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
   const header = page.getByTestId('ohlc-header');
@@ -553,6 +550,11 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     const canvas = pane(0);
     await canvas.scrollIntoViewIfNeeded();
     const box = (await canvas.boundingBox())!;
+    // Scrolling can leave the pointer resting over the plot (the browser then
+    // hovers whatever bar is under it), possibly the very bar sampled first.
+    // Park it on the price axis so every sample starts from the resting header.
+    await page.mouse.move(box.x + box.width + 10, box.y + box.height / 2);
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     const sampled: string[] = [];
     for (const fraction of [.18, .40, .62]) {
       const prior = await header.innerText();
@@ -560,9 +562,6 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
       // Use hover in each viewport (this listens to crosshair movement, not
       // clicks). Actual touch is separately exercised by the compact test.
       await page.mouse.move(x, y);
-      // TEMP DIAG
-      console.log('DIAG move', fraction, JSON.stringify(box), prior, '->', await header.innerText(),
-        await page.evaluate(([px, py]) => { const el = document.elementFromPoint(px, py); return el ? `${el.tagName}.${el.className}` : 'none'; }, [x, y]));
       await expect(header).not.toHaveText(prior);
       sampled.push((await header.innerText()).replace(/\s+/g, ' ').trim());
     }
