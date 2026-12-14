@@ -8,8 +8,9 @@ import hashlib
 import math
 from pathlib import Path
 
-import kline_integrity as kline
+# Direct script launches start in scripts/; research_io adds the repository root.
 from research_io import SourceError, meta, retain, stamp, write
+import kline_integrity as kline
 from research_candles import FIELDS, read_csv, save_csv
 
 API = "https://data-api.binance.vision/api/v3"
