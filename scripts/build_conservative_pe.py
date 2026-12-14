@@ -1119,6 +1119,7 @@ class Providers:
         self.upgrading = None
         self.verified_routes = set()
         self.project_id = None
+        self.project_only = project_only
         self.observed = {}
         if pool and pool.profile:
             row = pool.row()
@@ -1386,8 +1387,20 @@ class Providers:
             if dynamic:
                 self.halt_pool(provider)
             if project:
+                last_error = self.failure(provider, reason, ProviderTransient)
+                # A 503 on an owner-only fill can retry once. Keep the failed
+                # reservation and pass through all pre-POST checks again.
+                if self.project_only and reason == "http-503" and not attempt and not single_attempt:
+                    stamp = self.current()
+                    hint = retry_seconds(retry_after, stamp) if retry_after is not None else 0
+                    if hint is not None and hint <= PROVIDER_MAX_WAIT:
+                        delay = max(20, hint, row["min_interval_seconds"])
+                        if (self.pool.project.current(stamp, wait=delay)
+                                and self.deadline - self.clock() >= delay + minimum_budget
+                                and provider_available(self.state, row, stamp, prompt)):
+                            continue
                 self.disabled.add(provider)
-                raise self.failure(provider, reason, ProviderTransient)
+                raise last_error
             last_error = self.failure(provider, reason, ProviderTransient)
             if reason == "http-429" and row["secret"] == "GROQ_API_KEY":
                 print(f"provider_rate_limit provider={provider} symbol={normalize(symbol) or '-'} "

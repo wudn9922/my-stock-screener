@@ -462,6 +462,91 @@ class PrivateFreePool(unittest.TestCase):
             self.session.get.assert_not_called()
             self.models.assert_not_called()
 
+    def resume(self, used=1):
+        state = dict(m.empty_budget(NOW), used=45, providers={project.ID: used})
+        state["attempted"]["DHI"] = state["day"]
+        state["windows"]["GEMINI_API_KEY:" + project.MODEL] = dict(
+            day="2026-11-26", used=used, attempts=used, tokens=14374 * used)
+        env = self.owner_env(PROJECT_OBSERVATION=(
+            f"2026-11-27T00:00Z {project.MODEL} HIGH RESUME-503 {used}/20 0/5 0/250000"))
+        return state, env
+
+    def test_resume_keeps_prior_reservation_and_retry_debits_then_stops_at_twenty(self):
+        state, env = self.resume()
+        direct = model_answer("gemini", json.dumps(ANSWER))
+        direct.json.return_value["modelVersion"] = project.MODEL
+        self.session.post.side_effect = [Mock(status_code=503, headers={}), *([direct] * 18)]
+        symbols = ["DHI", *(f"T{i:02}" for i in range(22))]
+        with TemporaryDirectory() as directory, patch.object(m, "BUDGET", Path(directory) / "budget"):
+            m.write_json(m.BUDGET, state)
+            reports, outputs = self.run_main(directory, state, symbols, **env)
+            self.assertEqual(reports, ["DONE", *symbols[1:19]])
+            self.assertIn("analysis_outcome=ok", outputs)
+            self.assertEqual(state["providers"], {project.ID: 20})
+            self.assertEqual(state["windows"]["GEMINI_API_KEY:" + project.MODEL]["attempts"], 20)
+            self.assertEqual(self.session.post.call_count, 19)
+            first, retry = self.session.post.call_args_list[:2]
+            self.assertEqual(first, retry)
+            self.assertNotIn("DHI", json.dumps(first.kwargs["json"]))
+            self.assertEqual(state["used"], 45)
+            with self.assertRaises(ValueError):
+                self.run_main(directory, state, symbols, **env)
+            self.session.get.assert_not_called()
+
+    def test_resume_rejects_unconfirmed_stale_or_divergent_counts_and_foreign_windows(self):
+        state, env = self.resume()
+        observed = env["PROJECT_OBSERVATION"]
+        for value in ("0", "1", "RESUME-503 0", "RESUME-503 2", "RESUME-503 20"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                project.owner_window(self.owner_env(PROJECT_OBSERVATION=observed.replace(
+                    "RESUME-503 1", value)), state, NOW, "normal")
+        with self.assertRaises(ValueError):
+            project.owner_window(env, state, NOW + m.dt.timedelta(minutes=31), "normal")
+        for bad in (dict(used=0), dict(attempts=2), dict(tokens=0), dict(day="2026-11-25")):
+            state, env = self.resume()
+            state["windows"]["GEMINI_API_KEY:" + project.MODEL].update(bad)
+            with self.assertRaises(ValueError):
+                project.owner_window(env, state, NOW, "normal")
+        state, env = self.resume()
+        state["providers"].clear()
+        with self.assertRaises(ValueError):
+            project.owner_window(env, state, NOW, "normal")
+        self.session.post.assert_not_called()
+
+    def test_only_owner_503_may_retry_once_with_available_quota_time_and_no_evidence_repair(self):
+        for status, hint, used, deadline, repair, owner, posts in (
+                (503, "25", 1, 900, False, True, 2), (503, "61", 1, 900, False, True, 1),
+                (503, "bad", 1, 900, False, True, 1), (503, "10", 19, 900, False, True, 1),
+                (503, "5", 1, 270, False, True, 1), (503, "5", 1, 900, True, True, 1),
+                (503, "5", 1, 900, False, False, 1), (429, "10", 1, 900, False, True, 1)):
+            state, env = self.resume(used)
+            private = project.owner_window(env, state, NOW, "normal")
+            group = pool.Pool("disabled")
+            group.include_project(project.grant(private, {}, state, NOW))
+            clock = [0]
+            def sleep(delay, clock=clock):
+                clock[0] += delay
+            reservations = []
+            def persist(ledger, reservations=reservations):
+                reservations.append(ledger["providers"][project.ID])
+            def send(*_, status=status, hint=hint, reservations=reservations, used=used, **kwargs):
+                self.assertEqual(reservations[-1], used + self.session.post.call_count)
+                return Mock(status_code=status, headers={"Retry-After": hint})
+            self.session.post.side_effect = send
+            provider = m.Providers(self.session, private, state=state, pool=group, current=self.current,
+                                   clock=lambda clock=clock: clock[0], sleep=sleep, deadline=deadline,
+                                   project_only=owner, publish=persist)
+            with self.subTest(status=status, hint=hint, posts=posts):
+                with self.assertRaises(m.ProviderTransient):
+                    provider.call(project.ID, "example", single_attempt=repair)
+                self.assertEqual(self.session.post.call_count, posts)
+                self.assertEqual(reservations, list(range(used + 1, used + posts + 1)))
+                self.assertEqual(clock[0], posts * 60)
+                self.assertNotIn(project.ID, provider.available())
+                if owner:
+                    self.assertFalse(provider.available())
+                self.session.post.reset_mock()
+
     def test_owner_window_does_not_override_a_lower_administrator_cap(self):
         state = m.empty_budget(NOW)
         direct = model_answer("gemini", json.dumps(ANSWER))
