@@ -276,6 +276,11 @@ FILL_BUDGET_SECONDS = 150
 FILL_RECHECK_DAYS = 30            # a file whose empty cells are all older
 FILL_RECENT_RECHECK_DAYS = 7      # a file whose newest annual or quarter is empty and recent
 FILL_RECENT_DAYS = 150
+# One manual run that works through the whole queue (workflow_dispatch input sec_fill_all): no file cap, a time
+# budget well inside the job's timeout so that the growth rebuild and the publish step still run.
+FILL_ALL_BUDGET_SECONDS = 40 * 60
+FILL_ALL_ENV = "SEC_FILL_ALL"
+FILL_INDEX_EVERY = 50
 FILL_TOLERANCE = sec_parse.CONTINUING_TOLERANCE
 FILL_PROTECTED = ("epsQuality", "secKeepAsReported", "secRestatementIssues", "yahooAnnualBackfill")
 COMMON_INCOME = {
@@ -515,7 +520,7 @@ def fill_candidates(index, out, turnover, today):
     return [row[-1] for row in sorted(queue)]
 
 
-def run_fill(report, out, now, client, clock=time.monotonic):
+def run_fill(report, out, now, client, clock=time.monotonic, max_facts=MAX_FILL_FACTS, budget=FILL_BUDGET_SECONDS):
     """→ (companyfacts fetched, files written). Stops on the first SEC refusal; never touches other files."""
     start = clock()
     state, index = sec_merge.read_index(out)
@@ -524,13 +529,14 @@ def run_fill(report, out, now, client, clock=time.monotonic):
     turnover = {fin.financials_key(key): volume or 0 for key, volume in
                 fin.universe_rows(read_json(report / "universe.json"), "US")}
     queue = fill_candidates(index, out, turnover, now.date())
-    if not queue or clock() - start >= FILL_BUDGET_SECONDS:
+    print(f"SEC empty-EPS fill: {len(queue)} files due")
+    if not queue or clock() - start >= budget:
         return 0, 0
     checked = written = 0
     try:
         tickers = client.ticker_map()
         for key in queue:
-            if checked >= MAX_FILL_FACTS or clock() - start >= FILL_BUDGET_SECONDS:
+            if (max_facts is not None and checked >= max_facts) or clock() - start >= budget:
                 break
             cik = tickers.get(key)
             if not cik:
@@ -548,6 +554,8 @@ def run_fill(report, out, now, client, clock=time.monotonic):
                 written += 1
                 print(f"{key}: filled " + ", ".join(f"{kind} {end} {'/'.join(names)}" for kind, end, names in filled))
             index["items"][key][FILL_CHECKED] = now.date().isoformat()
+            if checked % FILL_INDEX_EVERY == 0:
+                write_atomic(str(out / "index.json"), index)
     except (sec_client.FetchError, sec_client.TooManyFailures, sec_client.SecForbidden):
         print("SEC empty-EPS check stopped; files already written kept")
     if checked:
@@ -561,6 +569,10 @@ if __name__ == "__main__":
         out = Path(os.environ.get("ATLAS_FINANCIALS_DIR", report / "financials"))
         now = datetime.now(timezone.utc)
         print("SEC gap check (checked, written):", run(report, out, now, client))
-        print("SEC empty-EPS fill (checked, written):", run_fill(report, out, now, client))
+        if os.environ.get(FILL_ALL_ENV, "").strip() == "1":
+            limits = dict(max_facts=None, budget=FILL_ALL_BUDGET_SECONDS)
+        else:
+            limits = {}
+        print("SEC empty-EPS fill (checked, written):", run_fill(report, out, now, client, **limits))
     else:
         print("SEC gap check inactive: SEC_USER_AGENT not configured")

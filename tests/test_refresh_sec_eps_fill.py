@@ -159,6 +159,30 @@ class FillTests(unittest.TestCase):
             self.assertEqual(gaps.read_json(out / "AZO.json")["annual"]["values"]["epsDiluted"][1], 152.55)
             self.assertEqual(gaps.fill_candidates(saved and {"items": saved}, out, {}, NOW.date()), [])
 
+    def test_a_fill_all_run_has_no_file_cap_and_keeps_the_time_budget(self):
+        with TemporaryDirectory() as temp:
+            report = Path(temp)
+            out = report / "financials"
+            keys = [f"S{n:02d}" for n in range(30)]
+            gaps.write_atomic(str(report / "universe.json"), {"markets": {"US": {"rows": [[s] for s in keys]}}})
+            index = {"version": 1, "items": {}}
+            for key in keys:
+                index["items"][key] = {"market": "US", "currency": "USD", "checkedAt": "2026-12-13"}
+                gaps.write_atomic(str(out / (key + ".json")), stored(key))
+            gaps.write_atomic(str(out / "index.json"), index)
+            client = Mock()
+            client.ticker_map.return_value = dict.fromkeys(keys, CIK)
+            client.company_facts.return_value = company()
+            self.assertEqual(gaps.run_fill(report, out, NOW, client, max_facts=None, budget=3600), (30, 30))
+            self.assertEqual(gaps.fill_candidates(gaps.read_json(out / "index.json"), out, {}, NOW.date()), [])
+
+            ticks = iter(range(0, 10_000, 10))
+            for key in keys:
+                gaps.write_atomic(str(out / (key + ".json")), stored(key))
+            gaps.write_atomic(str(out / "index.json"), index)
+            checked, _ = gaps.run_fill(report, out, NOW, client, clock=lambda: next(ticks), max_facts=None, budget=95)
+            self.assertLess(checked, 30)
+
 
 # ACRES-shaped: preferred dividends take most of net income; EPS follows the income available to common.
 PREF_CIK = "0001332551"

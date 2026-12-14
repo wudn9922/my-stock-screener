@@ -19,6 +19,11 @@ on:
         type: string
         required: false
         default: ""
+      sec_fill_all:
+        description: "一次補完所有美股 EPS 空格（只補空值，跳過 Yahoo 更新，最多約 40 分鐘）"
+        type: boolean
+        required: false
+        default: false
 
 env:
   GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
@@ -47,7 +52,7 @@ jobs:
           ((github.event_name != 'workflow_run' && needs.upstream.result == 'skipped') ||
            (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' && inputs.sec_fill_all) && 60 || 30 }}
     steps:
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -68,6 +73,7 @@ jobs:
         run: pip install --quiet 'curl_cffi>=0.7,<1'
 
       - name: Build financial statement history
+        if: github.event_name != 'workflow_dispatch' || !inputs.sec_fill_all
         working-directory: atlas
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
@@ -75,11 +81,13 @@ jobs:
 
       # 美股 SEC EPS 空格：每日接在 Yahoo 更新後跑；手動觸發（不填 q4_fill）也會跑。
       # 只補「兩種 EPS 都空、SEC 直接申報且各版本一致、與淨利÷股數差 3% 內」的格子，不新增期別、不改任何已有值。
+      # 手動勾 sec_fill_all：不限檔數，一次跑完整個佇列（約 40 分鐘預算）。
       - name: Check confirmed US EPS gaps after the normal refresh
         if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.q4_fill == '')
         working-directory: atlas
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          SEC_FILL_ALL: ${{ (github.event_name == 'workflow_dispatch' && inputs.sec_fill_all) && '1' || '' }}
         run: python -u scripts/refresh_sec_eps_gaps.py
 
       - name: Fill one reviewed missing fourth-quarter EPS from SEC
