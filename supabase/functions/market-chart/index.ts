@@ -108,10 +108,24 @@ function createGate() {
     consumeQuota: (request) => consumeQuotaRpc(database, request),
     adminId,
   });
+  // The listed-stock flow follows the same owner as Fugle: the admin, and the one secondary
+  // account the admin granted to themself (only while that grant feature is switched on).
+  const listedOwner = async (account: string) => {
+    if (account === adminId) return true;
+    if (Deno.env.get("FUGLE_SELF_ACCOUNT_GRANTS") !== "true") return false;
+    try {
+      return await mayUseFugleAsSecondary(database, adminId, account, AbortSignal.timeout(DATABASE_TIMEOUT_MS));
+    } catch {
+      return false;
+    }
+  };
   // Private flow re-verifies the credential on each request, never using the ordinary chart identity cache.
-  return { check: auth().check, freshGate: auth, realtime };
+  return { check: auth().check, freshGate: auth, realtime, listedOwner };
 }
 const gate = createGate();
+async function mayReadListedFlow(accounts: string[], account: string): Promise<boolean> {
+  return accounts.includes(account) || (await gate?.listedOwner(account)) === true;
+}
 const GATE_UNAVAILABLE: GateFailure = {
   ok: false,
   status: 503,
@@ -344,7 +358,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     : GATE_UNAVAILABLE;
   if (!access.ok) return gateResponse(origin, access);
 
-  if (grant) return listedFlowResponse(params, access.userId, grant, fetch, Date.now(), corsHeaders(origin, allowedOrigins));
+  if (grant) {
+    const allowed = await mayReadListedFlow(grant.accounts, access.userId);
+    return listedFlowResponse(params, allowed, grant, fetch, Date.now(), corsHeaders(origin, allowedOrigins));
+  }
   if (params.has("mexcMarket") || params.has("mexcPair")) {
     const request = validateMexcCandleRequest(params);
     if (!request) {
@@ -390,8 +407,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (quotes !== null) {
     // Availability hint only: ordinary users must not probe a disabled feed or spend an extra request.
     // The data endpoint always verifies the current credential and allowlist again.
-    const offered = quotes.split(",").some((symbol) => symbol.endsWith(".TW")) &&
-      listedFlowGrant((name) => Deno.env.get(name))?.accounts.includes(access.userId) === true;
+    const listedGrant = quotes.split(",").some((symbol) => symbol.endsWith(".TW"))
+      ? listedFlowGrant((name) => Deno.env.get(name))
+      : null;
+    const offered = !!listedGrant && await mayReadListedFlow(listedGrant.accounts, access.userId);
     return quoteBatch(origin, quotes, offered);
   }
 

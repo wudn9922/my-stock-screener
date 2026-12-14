@@ -23,7 +23,10 @@ describe('formatting', () => {
     expect(formatMarketVolume(0, '2330.TW')).toBe('0 股');
     expect(formatMarketVolumeDetail(29_738_013, '2330.TW')).toBe('29,738,013 股');
     expect(formatMarketVolume(29_738_013, 'AAPL')).toBe('29,738,013 股');
-    expect(formatMarketVolume(1.125, 'AAPL')).toBe('1.125 股');
+    // Volume averages are whole shares on screen; no fractional shares.
+    expect(formatMarketVolume(1.125, 'AAPL')).toBe('1 股');
+    expect(formatMarketVolumeDetail(7_738_985.25, '6488.TWO')).toBe('7,738,985 股');
+    expect(formatMarketVolume(999.6, '2330.TW')).toBe('1,000 股');
     expect(formatMarketVolume(null, 'TW')).toBe('—');
     expect(marketVolumeValue(Number.NaN, 'TW')).toBeNull();
   });

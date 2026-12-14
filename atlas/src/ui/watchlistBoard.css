@@ -147,6 +147,7 @@
   .wb-caption { flex-direction: column; }
 }
 
+.wb-quote-pending { opacity: .5; transition: opacity .2s; }
 .wb-live-time { flex: none; margin-left: auto; color: var(--text-3); font-size: 10px; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .wb-extended { color: var(--text-2); font-size: 9px; line-height: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .wb-quote-detail { display: flex; align-items: baseline; gap: 4px; }
@@ -207,6 +208,10 @@
 /* Desktop retains the original 清單｜持股 control order; phones show 持股 as the fourth source tab. */
 @media (min-width: 1100px) {
   .watchlist-board .wb-toolbar .wb-view-switch { order: -1; }
+  /* 圖表 keeps its place at the right edge; the update time appears to its left instead of splitting the row. */
+  .watchlist-board .wb-list-toolbar .wb-live-time { order: 1; }
+  .watchlist-board .wb-list-toolbar .wb-chart-toggle { order: 2; }
+  .watchlist-board .wb-list-toolbar:has(.wb-live-time) .wb-chart-toggle { margin-left: 0; }
 }
 @media (max-width: 1099px) {
   .watchlist-page:has(.watchlist-board) .wb-view-switch button:first-child { display: none; }

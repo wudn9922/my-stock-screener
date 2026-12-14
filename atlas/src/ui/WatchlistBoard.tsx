@@ -115,6 +115,8 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
     }).catch(() => { if (alive.current) setHistoryNote('封存價格差異超過 2%，暫顯示較短的 Yahoo 範圍；較長歷史暫時無法取得'); });
   };
   const [regularQuote, setRegularQuote] = useState<Quote>();
+  // Until the first live price arrives, the row shows the report's last close faded, not as current.
+  const [liveSettled, setLiveSettled] = useState(false);
   const [dailyBarTime, setDailyBarTime] = useState<number>();
   const [historyQuote, setHistoryQuote] = useState<Quote>();
   const [resolvedName, setResolvedName] = useState<{ symbol: string; name: string }>();
@@ -160,7 +162,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   useEffect(() => {
     if (!live) return;
     return liveQuotes().subscribe(row.symbol, (value) =>
-      { setFailure(null); setRegularQuote(value.quote); setDailyBarTime(value.bars.at(-1)?.time);
+      { setFailure(null); setLiveSettled(true); setRegularQuote(value.quote); setDailyBarTime(value.bars.at(-1)?.time);
         const current = barsRef.current;
         const merged = current && fromArchive.current ? mergeArchiveDaily(current, value.bars, row.symbol, archivedThrough.current) : null;
         const next = (merged?.bars ?? (current ? mergeDailyBars(current, value.bars) : value.bars)).slice(-126);
@@ -168,6 +170,12 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
         if (merged?.splitMismatch) replaceSplitHistory();
       });
   }, [live, row.symbol]);
+  useEffect(() => {
+    if (!live || liveSettled) return;
+    const timer = setTimeout(() => setLiveSettled(true), 8000);
+    return () => clearTimeout(timer);
+  }, [live, liveSettled]);
+  const awaitingLive = live && !liveSettled && !failure;
   const quote = Array.isArray(bars) ? rowQuote(bars) : null;
   const profile = getMarketProfile(row.symbol);
   const quoteDay = quote?.time == null ? null : calendarDate(quote.time, profile);
@@ -194,8 +202,9 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBarTime={dailyBarTime} descriptionId={sparkId}/>
-        <span className="wb-quote">
+        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBarTime={dailyBarTime} descriptionId={sparkId} change={quote?.changePct}/>
+        <span className={awaitingLive ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={awaitingLive || undefined}
+          title={awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
           <b>{formatPrice(quote?.close)}</b>
           <span className="wb-quote-detail">
             {quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
