@@ -6,7 +6,9 @@ A table is used only when it agrees with what the file already holds for that qu
   - exactly one column shows the stored Q4 net income, after a unit scale of 1, 1e3, 1e6 or 1e9
     (within NI_TOLERANCE);
   - the diluted EPS in that column has the sign of net income;
-  - when the table shows diluted weighted shares: |net income / shares - EPS| <= max(5% of |EPS|, 0.02).
+  - when the table shows diluted weighted shares: |net income / shares - EPS| <= max(3% of |EPS|, 0.01);
+  - backtest and fill: when the file holds diluted EPS for Q1-Q3 of that fiscal year and for the full year,
+    |Q1 + Q2 + Q3 + EPS - full year| <= max(3% of |full year|, 0.02).
 Tables from one filing must agree on diluted EPS.
 
 Modes:
@@ -62,8 +64,10 @@ ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/"
 
 SCALES = (1, 1e3, 1e6, 1e9)
 NI_TOLERANCE = 0.002       # relative: stored Q4 net income against the table (plus half a unit of its scale)
-SHARES_TOLERANCE = 0.05    # relative: net income / shares against EPS (absolute floor EPS_FLOOR)
-EPS_FLOOR = 0.02
+SHARES_TOLERANCE = 0.03    # relative: net income / shares against EPS (absolute floor EPS_FLOOR)
+EPS_FLOOR = 0.01           # one cent: a release rounds EPS to cents and shares to thousands
+ANNUAL_TOLERANCE = 0.03    # relative: stored Q1-Q3 diluted EPS + this Q4 against the stored full-year diluted EPS
+ANNUAL_FLOOR = 0.02        # absolute floor: four EPS values each rounded to the cent
 STRICT_UNIT_CAP = 0.01     # the strict half-unit slack is at most this share of the target (S1-CF C1; table_eps, S2a-2 (e))
 DEV_FIXTURES = os.path.join(REPO, "tests", "fixtures", "q4_8k", "s1_fixtures.json")   # gate: devTickers
 GATE_EXIT = 3             # --mode gate: an answer-set (key, end) is in no report or in more than one (S3.3)
@@ -1816,6 +1820,38 @@ def verify_quarter(sec, cik, filings, end, net, eps, doc):
     return {"status": "unavailable", "reason": reason, "debug": debug[:2]}
 
 
+def annual_eps_check(doc, index, eps):
+    """
+    True when the stored diluted EPS of Q1-Q3 of the same fiscal year plus eps agree with the stored full-year diluted
+    EPS within max(ANNUAL_TOLERANCE * |annual|, ANNUAL_FLOOR); False when they do not; None when a piece is missing.
+    All values are on today's split basis.
+    """
+    quarterly = doc.get("quarterly") or {}
+    fiscal, fq = quarterly.get("fy") or [], quarterly.get("fq") or []
+    eps_column = (quarterly.get("values") or {}).get("epsDiluted") or []
+    if index is None or eps is None or index >= len(fiscal) or len(fiscal) != len(fq):
+        return None
+    year = fiscal[index]
+    pieces = {}
+    for j, (fy_j, fq_j) in enumerate(zip(fiscal, fq, strict=True)):
+        if j != index and fy_j == year and fq_j in (1, 2, 3):
+            if fq_j in pieces:
+                return None
+            pieces[fq_j] = eps_column[j] if j < len(eps_column) else None
+    if sorted(pieces) != [1, 2, 3] or any(value is None for value in pieces.values()):
+        return None
+    annual = doc.get("annual") or {}
+    years = annual.get("fy") or []
+    annual_eps = (annual.get("values") or {}).get("epsDiluted") or []
+    if year not in years or years.index(year) >= len(annual_eps):
+        return None
+    total = annual_eps[years.index(year)]
+    if total is None:
+        return None
+    gap = round(abs(sum(pieces.values()) + eps - total), 6)   # cents summed in binary floating point
+    return gap <= max(ANNUAL_TOLERANCE * abs(total), ANNUAL_FLOOR)
+
+
 def q4_periods(doc):
     """Every Q4 quarter that holds net income: index, end, stored net income, stored diluted EPS and its derived flag."""
     quarterly = doc.get("quarterly") or {}
@@ -1863,6 +1899,12 @@ def process_ticker(sec, key, cik, doc, mode, rows, *, only_end=None, only_access
                               dilutedShares=None if result["dilutedShares"] is None
                               else round(result["dilutedShares"] * factor, 1))
         if mode in ("backtest", "fill") and result is not None:
+            annual_check = annual_eps_check(doc, p["index"], result["epsDiluted"])
+            if annual_check is False:
+                result, reason = None, "the first three quarters plus this EPS differ from the full-year EPS"
+            else:
+                result = dict(result, annualCheck=annual_check)
+        if mode in ("backtest", "fill") and result is not None:
             result = dict(result, verified=verify_quarter(sec, cik, filings, p["end"], result["net"],
                                                           result["epsDiluted"], doc))
         rows.append({"key": key, "end": p["end"], "stored": p["eps"], "target": p["target"], "derived": p["derived"],
@@ -1874,7 +1916,8 @@ def apply_fill(doc, found):
     """
     Writes accepted values into null fields only; records the source of every filled quarter and a quality grade
     per written EPS field (the grade is what the consumers read): "A" when the next year's release confirms the
-    value, "C" otherwise. C is never selected as a US Q4 EPS.
+    value, or when the stored Q1-Q3 diluted EPS plus this value agree with the stored full-year diluted EPS (the
+    10-K) and the next year's release does not contradict it; "C" otherwise. C is never selected as a US Q4 EPS.
     """
     quarterly = doc["quarterly"]
     ends = quarterly["end"]
@@ -1884,7 +1927,9 @@ def apply_fill(doc, found):
         result = found.get(end)
         if not result:
             continue
-        grade = "A" if (result.get("verified") or {}).get("status") == "confirmed" else "C"
+        confirmed = (result.get("verified") or {}).get("status") == "confirmed"
+        conflict = (result.get("verified") or {}).get("status") == "conflict"
+        grade = "A" if confirmed or (result.get("annualCheck") is True and not conflict) else "C"
         written = []
         for field in ("epsDiluted", "epsBasic", "dilutedShares"):
             value = result.get(field)
