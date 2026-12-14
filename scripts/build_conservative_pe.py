@@ -942,6 +942,12 @@ def check_openrouter(row):
         if row["reasoning_effort"] not in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
             raise Invalid("Invalid free provider reasoning effort")
         expected["reasoning_effort"] = row["reasoning_effort"]
+    if "free_fallbacks" in row:
+        # Only between endpoints of the same :free model; max_price 0 and the
+        # usage.cost == 0 receipt still apply. Used by the owner-run ember fill.
+        if row["free_fallbacks"] is not True:
+            raise Invalid("Invalid free provider fallback")
+        expected["free_fallbacks"] = True
     if row != expected or row["counts_failed_requests"] is not True:
         raise Invalid("Only the pinned free route is supported")
 
@@ -1285,7 +1291,7 @@ class Providers:
                     "response_format": {"type": "json_object"}}
             if row["secret"] == "OPENROUTER_API_KEY":
                 body["max_tokens"] = row["max_output_tokens"]
-                body["provider"] = {"allow_fallbacks": False, "require_parameters": True,
+                body["provider"] = {"allow_fallbacks": row.get("free_fallbacks") is True, "require_parameters": True,
                                     "max_price": {"prompt": 0, "completion": 0, "request": 0}}
                 if row.get("reasoning_effort"):
                     body["reasoning"] = {"effort": row["reasoning_effort"], "exclude": True}
