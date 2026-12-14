@@ -88,6 +88,14 @@ class TableEpsTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(reason, "net income divided by shares differs from EPS")
 
+    def test_net_income_over_shares_must_be_within_three_percent_of_eps(self):
+        html = RELEASE.replace("<td>1,234</td>", "<td>12,340</td>")
+        for eps, accepted in (("2.55", True), ("2.60", False)):           # 2% and 4% away from 2.50
+            with self.subTest(eps=eps):
+                result, reason = bq.table_eps(table_of(html.replace("<td>0.25</td>", f"<td>{eps}</td>")),
+                                              12_340_000, END)
+                self.assertEqual(result is not None, accepted, reason)
+
     def test_a_table_for_another_period_is_not_used(self):
         result, reason = bq.table_eps(table_of(RELEASE), 1_234_000, "2023-06-30")
         self.assertEqual((result, reason), (None, None))
@@ -579,6 +587,65 @@ class AppleFiscal2026Tests(unittest.TestCase):
             "filingDate": filing_date, "grade": "C",
         })
 
+
+    @staticmethod
+    def with_fiscal_year(document, quarters, annual_eps):
+        """Adds stored Q1-Q3 diluted EPS of fiscal 2026 before the Q4 and the full-year diluted EPS."""
+        quarterly = document["quarterly"]
+        ends = ["2025-12-27", "2026-03-28", "2026-06-27"]
+        quarterly["end"] = ends + quarterly["end"]
+        quarterly["fq"] = [1, 2, 3] + quarterly["fq"]
+        quarterly["fy"] = [2026, 2026, 2026] + quarterly["fy"]
+        quarterly["src"] = ["sec"] * 3 + quarterly["src"]
+        for name, column in quarterly["values"].items():
+            quarterly["values"][name] = (list(quarters) if name == "epsDiluted" else [None] * 3) + column
+        document["annual"]["values"]["epsDiluted"] = [annual_eps]
+        return document
+
+    def test_the_full_year_check_passes_and_grades_the_value_a(self):
+        sec, document, (_, _, end, _, _) = self.example()
+        self.with_fiscal_year(document, (2.40, 1.65, 1.57), 7.72)       # 2.40 + 1.65 + 1.57 + 2.10 = 7.72
+        rows = []
+        self.assertTrue(bq.process_ticker(sec, "AAPL", 320193, document, "fill", rows))
+        self.assertEqual(len(rows), 1)
+        result = rows[0]["result"]
+        self.assertIs(result["annualCheck"], True)
+        self.assertEqual(result["verified"]["status"], "unavailable")
+        bq.apply_fill(document, {end: result})
+        self.assertEqual(document["quarterly"]["values"]["epsDiluted"], [2.40, 1.65, 1.57, 2.10])
+        self.assertEqual(document["quarterly"]["epsQuality"][3]["epsDiluted"], "A")
+        self.assertEqual(document["q4EpsSources"][end]["grade"], "A")
+
+    def test_a_value_that_breaks_the_full_year_by_more_than_three_percent_is_rejected(self):
+        sec, document, _ = self.example()
+        self.with_fiscal_year(document, (2.40, 1.65, 1.57), 8.00)       # 7.72 is 3.5% below 8.00
+        rows = []
+        self.assertTrue(bq.process_ticker(sec, "AAPL", 320193, document, "fill", rows))
+        self.assertIsNone(rows[0]["result"])
+        self.assertEqual(rows[0]["reason"], "the first three quarters plus this EPS differ from the full-year EPS")
+
+    def test_the_full_year_check_allows_two_cents_of_rounding(self):
+        doc = self.with_fiscal_year(self.example()[1], (0.10, 0.12, 0.11), 0.55)
+        self.assertTrue(bq.annual_eps_check(doc, 3, 0.20))               # 0.53 against 0.55
+        self.assertFalse(bq.annual_eps_check(doc, 3, 0.19))              # 0.52 against 0.55
+
+    def test_without_every_quarter_and_the_full_year_the_check_is_not_run(self):
+        sec, document, _ = self.example()
+        self.with_fiscal_year(document, (2.40, None, 1.57), 7.72)
+        self.assertIsNone(bq.annual_eps_check(document, 3, 2.10))
+        rows = []
+        bq.process_ticker(sec, "AAPL", 320193, document, "fill", rows)
+        self.assertIsNone(rows[0]["result"]["annualCheck"])
+        bq.apply_fill(document, {rows[0]["end"]: rows[0]["result"]})
+        self.assertEqual(document["quarterly"]["epsQuality"][3]["epsDiluted"], "C")
+
+    def test_a_next_year_conflict_keeps_grade_c_even_when_the_full_year_agrees(self):
+        doc = {"quarterly": {"end": ["2024-12-31"], "fq": [4], "values": {"epsDiluted": [None]}}}
+        found = {"2024-12-31": {"epsDiluted": 0.25, "epsBasic": None, "dilutedShares": None, "accession": "a",
+                                "url": "u", "filingDate": "2025-02-05", "annualCheck": True,
+                                "verified": {"status": "conflict"}}}
+        bq.apply_fill(doc, found)
+        self.assertEqual(doc["quarterly"]["epsQuality"][0]["epsDiluted"], "C")
 
     def test_targeted_financial_history_reads_real_shaped_exhibit_and_fills_only_diluted_eps(self):
         sec, doc, (_, accession, end, filed, url) = self.example()
