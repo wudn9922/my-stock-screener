@@ -24,22 +24,43 @@ export class ForeignPaneLegend implements IPanePrimitive {
   private flow: LegendPart | null = null;
   private holding: LegendPart | null = null;
   private readonly views: readonly IPanePrimitivePaneView[];
+  private text = '';
+  private drawn = '';
+  private frame = 0;
   constructor(private readonly onText?: (text: string) => void) {
     const renderer: IPrimitivePaneRenderer = { draw: target => this.draw(target) };
     this.views = [{ zOrder: () => 'top', renderer: () => renderer }];
   }
   attached(param: PaneAttachedParameter) { this.attachedTo = param; param.requestUpdate(); }
-  detached() { this.attachedTo = undefined; }
+  detached() {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    this.attachedTo = undefined;
+  }
   paneViews() { return this.views; }
   setFlow(part: LegendPart | null) { this.flow = part; this.changed(); }
   setHolding(part: LegendPart | null) { this.holding = part; this.changed(); }
   private parts() { return [this.flow, this.holding].filter((part): part is LegendPart => !!part); }
   private changed() {
-    this.onText?.(this.parts().map(part => part.text).join(' · '));
-    this.attachedTo?.requestUpdate();
+    const text = this.parts().map(part => part.text).join(' · ');
+    if (text === this.text) return;
+    this.text = text;
+    this.onText?.(text);
+    if (!this.attachedTo || this.frame) return;
+    // A crosshair move already repaints the pane's top layer, where this legend is drawn.
+    // requestUpdate() is a full chart update that re-lays out every pane and axis, so
+    // calling it on each move can shift the candles under a still pointer. Only ask for it
+    // when nothing has drawn the new text, e.g. a keyboard choice or newly loaded data.
+    this.frame = requestAnimationFrame(() => {
+      this.frame = requestAnimationFrame(() => {
+        this.frame = 0;
+        if (this.attachedTo && this.drawn !== this.text) this.attachedTo.requestUpdate();
+      });
+    });
   }
   private draw(target: CanvasRenderingTarget2D) {
     const parts = this.parts();
+    this.drawn = this.text;
     if (!parts.length) return;
     target.useMediaCoordinateSpace(({ context }) => {
       const size = axisFontSize() - 1;
