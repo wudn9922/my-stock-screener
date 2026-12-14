@@ -631,7 +631,11 @@ export function App({
   useEffect(() => {
     if (!intradayHeaderFeed) return;
     return liveQuotes().subscribe(symbol, ({ quote: value }) => {
-      if (value) setQuote({ symbol, provider: providerId, quote: value });
+      if (!value) return;
+      // An unchanged print keeps its object, so the header's update time only moves when the price does.
+      setQuote(previous => previous?.symbol === symbol && previous.provider === providerId
+        && previous.quote.price === value.price && previous.quote.asOf === value.asOf
+        ? previous : { symbol, provider: providerId, quote: value });
     }, { freshOnSubscribe: true });
   }, [intradayHeaderFeed, symbol, providerId]);
   const closingRead = useRef(new Map<string, string>());
