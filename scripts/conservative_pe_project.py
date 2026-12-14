@@ -9,12 +9,16 @@ CONSERVATIVE_PE_PROJECT_REVIEW is an operator's *private*, independently
 reviewed AI Studio project quota snapshot. It is not a billing credential.
 Check the key's project, tier, billing and usage against the local ledger;
 do not issue one if another client/project key uses this model during the grant.
-Renew in the same secret, never via a dispatch input, at most one Pacific day.
+Renew in the same secret, at most one Pacific day. Never pass this secret
+as an input. A separate owner-confirmed empty window is single-use and
+supplies no key, digest, private data or ratings through the dispatch.
 """
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
+import re
+from zoneinfo import ZoneInfo
 
 from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_catalog as catalog
@@ -89,3 +93,55 @@ def grant(env, rows, state, stamp, *, reserved=False):
         return result if result.current(stamp, wait=0 if reserved else 60) else None
     except (OSError, *BAD_DATA):
         return None
+
+
+def owner_window(env, state, stamp, mode):
+    """A fresh, explicit owner confirmation, not an arbitrary grant document.
+
+    Only an unused, exclusive window is admissible. The first reservation
+    consumes the observation for new runs. The in-process grant is subsequently
+    revalidated by grant() on every POST, with the ordinary durable counters.
+    """
+    confirmed = env.get("PROJECT_CONFIRMED", "0")
+    observation = env.get("PROJECT_OBSERVATION", "")
+    if confirmed == "0" and not observation:
+        return None
+    owner = env.get("GITHUB_REPOSITORY_OWNER")
+    actor_id = env.get("GITHUB_ACTOR_ID", "")
+    key = env.get("GEMINI_API_KEY", "")
+    if (confirmed != "1" or not key.strip() or mode != "normal"
+            or env.get("PROJECT_DELIVERY") != "0" or env.get("GITHUB_RUN_ATTEMPT") != "1"
+            or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or env.get("GITHUB_REF") != "refs/heads/main"
+            or env.get("GITHUB_REPOSITORY") != "wudn9922/my-stock-screener"
+            or owner != "wudn9922" or env.get("GITHUB_ACTOR") != owner
+            or env.get("GITHUB_TRIGGERING_ACTOR") != owner or not re.fullmatch("[1-9][0-9]*", actor_id)
+            or env.get("GITHUB_REPOSITORY_OWNER_ID") != actor_id):
+        raise ValueError("Invalid project confirmation")
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z) "
+                         + re.escape(MODEL) + r" HIGH 0/(20) 0/(5) 0/(250000)", observation)
+    if not match:
+        raise ValueError("Unsupported project observation")
+    observed = datetime.strptime(match[1], "%Y-%m-%dT%H:%MZ").replace(tzinfo=pe.UTC)
+    rpd, rpm, tpm = map(int, match.groups()[1:])
+
+    def midnight(tz):
+        return (observed.astimezone(tz) + timedelta(days=1)).replace(hour=0, minute=0)
+
+    expiry = min(observed + timedelta(hours=6), midnight(pe.PACIFIC), midnight(ZoneInfo("Asia/Taipei")))
+    if not observed <= stamp < expiry:
+        raise ValueError("Expired project observation")
+    # Only the owner attests to project membership, tier, exclusivity and
+    # absence of other limits. No fingerprint leaves the analysis process.
+    proof = dict(version=1, keySha256=sha256(key.encode()).hexdigest(), model=MODEL, effort="high",
+                 observedAt=int(observed.timestamp()), expires=int(expiry.timestamp()),
+                 pacificDay=observed.astimezone(pe.PACIFIC).date().isoformat(),
+                 projectChecked=True, freeTier=True, billingDisabled=True, dedicatedWindow=True,
+                 noPaidFallback=True, noOtherLimits=True, rpm=rpm, tpm=tpm, rpd=rpd, used=0,
+                 remaining=rpd, ledgerAttempts=0, standard=[])
+    private = dict(GEMINI_API_KEY=key, CONSERVATIVE_PE_PROJECT_REVIEW=json.dumps(proof))
+    checked = grant(private, {}, state, stamp)
+    if (not checked or state["providers"].get(ID) or pe.provider_usage(state, checked.row, stamp)["used"]
+            or pe.provider_usage(state, checked.row, stamp).get("attempts")):
+        raise ValueError("Project window not empty or unavailable")
+    return private

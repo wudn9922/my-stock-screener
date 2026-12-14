@@ -156,6 +156,29 @@ class ResearchRecollectionTests(unittest.TestCase):
 
 
 class ConservativePePublicationTests(unittest.TestCase):
+    def test_one_use_quota_is_owner_only_never_delivery_and_never_exposes_secondary_credentials(self):
+        job = workflow("conservative-pe-ai.yml")
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        inputs = job["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["confirm_project"]["default"], "false")
+        self.assertEqual(inputs["project_observation"]["default"], "")
+        checks = job["jobs"]
+        self.assertEqual(checks["verify"]["if"], "github.event_name == 'pull_request'")
+        self.assertIn("!inputs.confirm_project && !inputs.project_observation",
+                      checks["delivery-slot"]["with"]["compatible-inputs"])
+        refresh = checks["refresh"]
+        for check in ("github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'",
+                      "github.actor == github.repository_owner", "github.triggering_actor == github.repository_owner",
+                      "github.run_attempt == '1'", "!inputs.delivery", "inputs.mode == 'normal'"):
+            self.assertIn(check, refresh["if"])
+        analysis = next(step for step in refresh["steps"] if step.get("id") == "analyze")
+        self.assertNotIn("inputs.", analysis["run"])
+        self.assertIn("inputs.confirm_project", analysis["env"]["PROJECT_CONFIRMED"])
+        self.assertIn("inputs.project_observation", analysis["env"]["PROJECT_OBSERVATION"])
+        for key, value in analysis["env"].items():
+            if "secrets." in value and key != "GEMINI_API_KEY":
+                self.assertIn("!inputs.confirm_project &&", value)
+
     def test_capacity_warning_only_after_completed_publications_and_successful_normal_analysis(self):
         steps = workflow("conservative-pe-ai.yml")["jobs"]["refresh"]["steps"]
         assert_final_publication_receipt(self, steps, "finalize_publication")
