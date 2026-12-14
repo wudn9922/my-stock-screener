@@ -136,6 +136,35 @@ class RunTests(unittest.TestCase):
         self.assertEqual(counts["missing"]["written"], 2)
 
 
+class ReasonTests(unittest.TestCase):
+    def test_reason_is_short_and_never_contains_the_key(self):
+        session = Mock()
+        session.post.return_value = response(429, payload={"error": {"code": 429, "message": "Rate limited upstream " + KEY,
+                                                                      "metadata": {"provider_name": "Meta", "raw": "x" * 500}}})
+        reason = fill.limit_reason(session, KEY)
+        self.assertTrue(reason.startswith("http-429 provider=Meta message=Rate limited upstream [key]"))
+        self.assertNotIn(KEY, reason)
+        self.assertLessEqual(len(reason), 320)
+        body = session.post.call_args.kwargs["json"]
+        self.assertEqual(body["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
+        self.assertEqual(body["max_tokens"], 16)
+
+    def test_reason_is_logged_once_per_run(self):
+        explain = Mock(return_value="http-429 provider=Meta message=busy")
+        session = Mock()
+        session.post.return_value = response(429)
+        row = dict(pe.openrouter_provider())
+        providers = pe.Providers(session, {"OPENROUTER_API_KEY": KEY}, config=[row],
+                                 current=lambda: NOW, clock=lambda: 0, sleep=Mock())
+        with TemporaryDirectory() as directory, \
+                patch.object(pe, "evidence_for", side_effect=lambda c, *a: (dict(c, companyName="T"), NEWS, SEGMENTS)), \
+                redirect_stdout(StringIO()) as log:
+            fill.run([("missing", company("A"))], Path(directory), Mock(), Mock(), providers, current=lambda: NOW,
+                     quota_left=lambda: (40, 50), sleep=Mock(), explain=explain)
+        explain.assert_called_once()
+        self.assertIn("rate_limit_reason http-429 provider=Meta message=busy", log.getvalue())
+
+
 class MainTests(unittest.TestCase):
     def test_requires_owner_confirmation_and_key(self):
         for env in ({}, {"EMBER_FILL_CONFIRMED": "1"}, {"OPENROUTER_API_KEY": KEY}):
