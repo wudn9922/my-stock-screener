@@ -432,7 +432,7 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await expect(control).not.toBeChecked();
   await control.check();
   await closePanel(page);
-  await expect(valuation).toContainText(/週收盤.*\d+\.\d+ 倍/);
+  await expect(valuation).toContainText(/日收盤.*\d{4}-\d{2}-\d{2} · \d+\.\d+ 倍/);
   await expect(panes).toHaveCount(3);
   await settleLayout(page);
   const chartBox = (await chart.boundingBox())!;
@@ -454,7 +454,7 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await openPanel(page, 'indicators');
   await control.check();
   await closePanel(page);
-  await expect(valuation).toContainText(/週收盤.*2026-10-02/);
+  await expect(valuation).toContainText(/週收盤.*\d{4}-\d{2}-\d{2} 當週 · \d+\.\d+ 倍/);
   await expect(panes).toHaveCount(2);
   for (const timeframe of ['1M', '5m']) {
     await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();
@@ -464,21 +464,21 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
     await closePanel(page);
   }
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
-  await expect(valuation).toContainText(/週收盤.*倍/);
+  await expect(valuation).toContainText(/日收盤.*倍/);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
   await openPanel(page, 'indicators');
   await expect(control).not.toBeChecked();
   await expect(valuation).toHaveCount(0);
   await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
-  await expect(valuation).toContainText(/週收盤.*倍/);
+  await expect(valuation).toContainText(/日收盤.*倍/);
   await page.reload();
-  await expect(valuation).toContainText(/週收盤.*倍/);
+  await expect(valuation).toContainText(/日收盤.*倍/);
   await openPanel(page, 'indicators');
   await expect(control).toBeChecked();
 });
 
-test('fragmented historical P/E still paints weekly trend strokes separated by real no-trade gaps', async ({ page }) => {
+test('daily P/E stays one line across no-trade days and breaks only where TTM EPS is a loss', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page);
   const symbol = '2330.TW';
@@ -486,8 +486,7 @@ test('fragmented historical P/E still paints weekly trend strokes separated by r
   const data = daily.chart.result[0]!;
   const volumes = data.indicators.quote[0]!.volume;
   const fridays = data.timestamp.flatMap((time, index) => new Date(time * 1000).getUTCDay() === 5 ? [index] : []);
-  // Keep plenty of historical gaps, then build longer recent runs so the
-  // strokes remain unambiguous even in a narrow mobile Chromium viewport.
+  // Zero-volume Fridays are not closes, but they must not break the daily P/E line.
   const gaps = fridays.filter((_, i) => i < fridays.length - 25 ? i % 3 === 0 : (fridays.length - i) % 5 === 0);
   gaps.forEach(index => { volumes[index] = 0; });
   expect(gaps.length).toBeGreaterThan(24);
@@ -500,18 +499,20 @@ test('fragmented historical P/E still paints weekly trend strokes separated by r
     version: 1, symbol, market: 'TW', currency: 'TWD', split: { adjusted: false, events: [] },
     annual: { end: ['2021-12-31', '2022-12-31', '2023-12-31', '2024-12-31', '2025-12-31'],
       fy: [2021, 2022, 2023, 2024, 2025], fq: [null, null, null, null, null], values: { epsDiluted: [100, 100, 100, 100, 100] } },
-    quarterly: { end: [], fy: [], fq: [], values: {} },
+    // TTM: positive until 2026Q1 is published (05-15), a loss until 2026Q2 is published (08-29), positive again after.
+    quarterly: { end: ['2024-12-31', '2025-03-31', '2025-06-30', '2025-09-30', '2025-12-31', '2026-03-31', '2026-06-30'],
+      fy: [2024, 2025, 2025, 2025, 2025, 2026, 2026], fq: [4, 1, 2, 3, 4, 1, 2], values: { epsDiluted: [30, 30, 30, 30, 30, -200, 200] } },
   } }));
   await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await openPanel(page, 'indicators');
   await page.getByRole('checkbox', { name: '歷史本益比（副圖）' }).check();
   await closePanel(page);
-  await expect(page.getByTestId('pe-history-pane')).toContainText(/週收盤.*倍/);
+  await expect(page.getByTestId('pe-history-pane')).toContainText(/日收盤.*倍/);
   const canvas = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)').last().locator('td:nth-child(2) canvas').first();
   // Inspect the rendered series, not just the DOM readout. Ignore the watermark
-  // at the upper left and require two strokes wider than a 4px isolated marker
-  // with a genuine unpainted interval between them (devicePixelRatio aware).
+  // at the upper left. The visible range holds exactly two strokes: before and
+  // after the loss stretch, with no extra breaks at the zero-volume Fridays.
   await expect.poll(() => canvas.evaluate((el, [r, g, b]) => {
     const c = el as HTMLCanvasElement;
     const scale = c.width / c.getBoundingClientRect().width;
@@ -531,7 +532,7 @@ test('fragmented historical P/E still paints weekly trend strokes separated by r
       }
     }
     const strokes = runs.filter(r => (r.last - r.first) / scale > 7);
-    return strokes.some((r, i) => i > 0 && (r.first - strokes[i - 1]!.last) / scale > 7);
+    return strokes.length === 2 && (strokes[1]!.first - strokes[0]!.last) / scale > 7;
   }, peHistory)).toBe(true);
 });
 
@@ -610,7 +611,7 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
   await expect.poll(() => requests).toBeGreaterThan(0);
   await snap('foreign, PE pending', 2);
   release();
-  await expect(pePanel).toContainText(/週收盤.*倍/);
+  await expect(pePanel).toContainText(/日收盤.*倍/);
   const foreignFirst = await snap('both foreign first', 3);
   await flow.getByRole('button', {name: /外資明細/}).click();
   const ownership = flow.getByRole('button', { name: '總持股趨勢' });
@@ -623,7 +624,7 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
   await set(foreign, false);
   await snap('neither', 1);
   await set(pe, true);
-  await expect(pePanel).toContainText(/週收盤.*倍/);
+  await expect(pePanel).toContainText(/日收盤.*倍/);
   await snap('PE only', 2);
   await set(foreign, true);
   const peFirst = await snap('both PE first', 3);
