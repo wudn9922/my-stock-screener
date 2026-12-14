@@ -264,7 +264,9 @@ def run(report, out, now, client, clock=time.monotonic):
 #   3-month value, never a difference), and its first filing is the receipt (epsFiling);
 # - it has net income's sign and lies within FILL_TOLERANCE (3%, the per-share rule used elsewhere) of the stored
 #   net income / share count; a partnership's per-unit net income (sec_parse.lp_unit_eps) stands in only when SEC
-#   has no EPS for the period, and is marked epsBasicConcept so that no Q4 is derived from it.
+#   has no EPS for the period, and is marked epsBasicConcept so that no Q4 is derived from it;
+# - or, for filers with preferred dividends, it lies within FILL_TOLERANCE of SEC's net income available to common
+#   shareholders over its share count (basic: SEC's basic weighted average; the receipt names that basis).
 # Periods ending before the last stored split are left alone. Filled cells of a Yahoo-labelled period record
 # fieldSrc "sec".
 # ---------------------------------------------------------------------------------------------
@@ -276,6 +278,12 @@ FILL_RECENT_RECHECK_DAYS = 7      # a file whose newest annual or quarter is emp
 FILL_RECENT_DAYS = 150
 FILL_TOLERANCE = sec_parse.CONTINUING_TOLERANCE
 FILL_PROTECTED = ("epsQuality", "secKeepAsReported", "secRestatementIssues", "yahooAnnualBackfill")
+COMMON_INCOME = {
+    "epsBasic": ("NetIncomeLossAvailableToCommonStockholdersBasic",),
+    "epsDiluted": ("NetIncomeLossAvailableToCommonStockholdersDiluted",
+                   "NetIncomeLossAvailableToCommonStockholdersBasic"),
+}
+BASIC_SHARES = "WeightedAverageNumberOfSharesOutstandingBasic"
 
 
 def fillable(document):
@@ -305,12 +313,10 @@ def fillable(document):
                 yield kind, i
 
 
-def _filing(facts, tags, kind, end, value, today):
-    """The first filing of an EPS reported for the period itself, when every filed version agrees, else None."""
-    if len(tags) != 1:
-        return None
-    records = ((facts.get("facts") or {}).get("us-gaap") or {}).get(tags[0]) or {}
-    records = (records.get("units") or {}).get(sec_parse.FIELD_UNITS["epsDiluted"]) or []
+def _direct(facts, tag, unit, kind, end, today):
+    """Filed records of one us-gaap tag reported for the period itself (a 10-K year or a 3-month value)."""
+    records = ((facts.get("facts") or {}).get("us-gaap") or {}).get(tag) or {}
+    records = (records.get("units") or {}).get(unit) or []
     forms = sec_parse.ANNUAL_FORMS if kind == "annual" else sec_parse.QUARTERLY_FORMS | sec_parse.ANNUAL_FORMS
     bounds = sec_parse.ANNUAL_DAYS if kind == "annual" else (80, 100)
     found = []
@@ -323,11 +329,54 @@ def _filing(facts, tags, kind, end, value, today):
         if not bounds[0] <= fin.days_between(r["start"], end) + 1 <= bounds[1]:
             continue
         found.append(r)
+    return found
+
+
+def _single(facts, tag, unit, kind, end, today):
+    """The one value every filed version of a tag reports for the period, else None."""
+    values = {r.get("val") for r in _direct(facts, tag, unit, kind, end, today)}
+    value = values.pop() if len(values) == 1 else None
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _filing(facts, tags, kind, end, value, today):
+    """The first filing of an EPS reported for the period itself, when every filed version agrees, else None."""
+    if len(tags) != 1:
+        return None
+    found = _direct(facts, tags[0], sec_parse.FIELD_UNITS["epsDiluted"], kind, end, today)
     if not found or any(r.get("val") != value for r in found):
         return None
     first = min(found, key=lambda r: (r["filed"], r["accn"]))
     return dict(accession=first["accn"], filed=first["filed"], start=first["start"], end=end,
                 form=first["form"], concept=tags[0])
+
+
+def _common_eps(facts, name, kind, end, shares, today):
+    """
+    (value, receipt) of an EPS that SEC reports for the period and that agrees, within FILL_TOLERANCE, with the
+    net income available to common shareholders over its own share count (diluted: the checked diluted count;
+    basic: SEC's basic weighted average), else None. Preferred dividends make such an EPS far from net income /
+    shares (sec_parse drops it as an outlier), so it is proven against SEC's common figure instead.
+    """
+    unit = sec_parse.FIELD_UNITS["epsDiluted"]
+    tags = [tag for tag, how in sec_parse.CONCEPTS[name] if how == "value"]
+    offered = [(tag, _single(facts, tag, unit, kind, end, today)) for tag in tags]
+    offered = [(tag, value) for tag, value in offered if value is not None]
+    if not offered or len({value for _, value in offered}) != 1:
+        return None
+    tag, value = offered[0]
+    common = next(((concept, amount) for concept in COMMON_INCOME[name]
+                   if (amount := _single(facts, concept, "USD", kind, end, today)) is not None), None)
+    if name == "epsBasic":
+        shares = _single(facts, BASIC_SHARES, "shares", kind, end, today)
+    if not common or not common[1] or not value or not shares or shares <= 0:
+        return None
+    if (value > 0) != (common[1] > 0) or abs(value - common[1] / shares) > FILL_TOLERANCE * abs(value):
+        return None
+    receipt = _filing(facts, [tag], kind, end, value, today)
+    if not receipt:
+        return None
+    return value, {**receipt, "basis": common[0]}
 
 
 def fill(doc, key, cik, facts, now):
@@ -367,9 +416,6 @@ def fill(doc, key, cik, facts, now):
             continue
         concepts = parsed.period_concepts.get((kind, row["end"]), {})
         offered = {name: (row["values"].get(name), concepts.get(name, [])) for name in EPS}
-        if all(value is None for value, _ in offered.values()):
-            unit = partnership.get(kind, {}).get(row["end"])
-            offered = {"epsBasic": (unit, [sec_parse.LP_UNIT_EPS_CONCEPT])} if unit is not None else {}
         taken = {}
         for name, (value, tags) in offered.items():
             if (value is None or not value or (value > 0) != (income > 0)
@@ -378,6 +424,18 @@ def fill(doc, key, cik, facts, now):
             receipt = _filing(facts, tags, kind, row["end"], value, today)
             if receipt:
                 taken[name] = (value, receipt)
+        for name in EPS:
+            if name not in taken:
+                common = _common_eps(facts, name, kind, row["end"], shares, today)
+                if common:
+                    taken[name] = common
+        if not taken and all(value is None for value, _ in offered.values()):
+            unit = partnership.get(kind, {}).get(row["end"])
+            if (unit is not None and unit and (unit > 0) == (income > 0)
+                    and abs(unit - income / shares) <= FILL_TOLERANCE * abs(unit)):
+                receipt = _filing(facts, [sec_parse.LP_UNIT_EPS_CONCEPT], kind, row["end"], unit, today)
+                if receipt:
+                    taken["epsBasic"] = (unit, receipt)
         if not taken:
             continue
         series = result[kind]
