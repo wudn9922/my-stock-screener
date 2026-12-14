@@ -30,6 +30,7 @@ LEVELS = {
     ("gemini-flash", "gemini-3.8-flash"): ("low", "medium", "high"),
 }
 ROUTER = "openrouter-free"
+FIXED_COMPARISON = "sealed-review"
 # Two disjoint blocks under the existing request ceiling. A single setting
 # plus case-start/cases can resume a partial block without repeating wins.
 MUSE_BLOCKS = {"lower": ("default", "minimal", "low", "medium"), "upper": ("high", "xhigh", "max")}
@@ -198,6 +199,10 @@ class Meter:
         self.session = session
         self.calls = 0
 
+    def get(self, url, **kwargs):
+        # The reviewed route rechecks account limits immediately before POST.
+        return self.session.get(url, **kwargs)
+
     def post(self, url, **kwargs):
         self.calls += 1
         self.result["timeout"] = round(kwargs["timeout"], 2)
@@ -236,14 +241,14 @@ def seal(cert, data):
 @contextlib.contextmanager
 def review_recipient(args):
     encoded = os.environ.get("REVIEW_CERTIFICATE", "")
-    muse = args.profile == "muse-free" and args.provider == ROUTER
+    required = args.profile == FIXED_COMPARISON or (args.profile == "muse-free" and args.provider == ROUTER)
     if not encoded:
-        if args.live and muse:
+        if args.live and required:
             raise pe.Invalid("A public certificate is required before consuming free requests")
         yield None
         return
     hydrogen = args.profile in ("reviewed", "hydrogen-180") and args.provider == "gemini-hydrogen"
-    if not args.live or not (hydrogen or muse) or len(encoded) > 8192:
+    if not args.live or not (hydrogen or required) or len(encoded) > 8192:
         raise pe.Invalid("Unexpected review recipient")
     try:
         pem = base64.b64decode(encoded, validate=True)
@@ -302,6 +307,9 @@ def encrypted_answer(cert, raw, result, seconds, credential):
 def attempt(providers, row, effort, result, cert=None):
     key = row["id"]
     symbol = result["case"]
+    guarded = result["profile"] == FIXED_COMPARISON
+    if guarded and not cert:
+        return "certificate-required"
     prompt, sources, segments = sample(symbol)
     if row["type"] == "gemini":
         row["thinking_level"] = effort.upper()
@@ -319,7 +327,7 @@ def attempt(providers, row, effort, result, cert=None):
             raw, _ = providers.call(key, prompt, symbol, single_attempt=True)
         if providers.latency[key] > result["timeout"]:
             return "deadline"
-        if cert is not None:
+        if cert is not None and not guarded:
             result["encryptedAnswer"] = encrypted_answer(cert, raw, result, providers.latency[key],
                                                           providers.env[row["secret"]])
         result["quality"] = checks(raw, sources, segments, symbol)
@@ -327,7 +335,20 @@ def attempt(providers, row, effort, result, cert=None):
             return "different-model-version"
         if result.get("reportedEffort") and effort != "default" and effort != result["reportedEffort"]:
             return "different-effort"
+        if guarded:
+            # Seal only a validated final answer with an exact model receipt.
+            if result.get("modelMatch") is not True:
+                return "different-model-version"
+            try:
+                packet = encrypted_answer(cert, raw, result, providers.latency[key], providers.env[row["secret"]])
+            except pe.Invalid:
+                packet = None
+            if not packet:
+                return "capture-failed"
+            result["encryptedAnswer"] = packet
         return "validated"
+    except pe.RouteDeferred:
+        return "free-recheck-blocked"
     except pe.ProviderInvalid as error:
         return str(error)
     except pe.ProviderTransient as error:
@@ -399,7 +420,73 @@ def reviewed_routes(parser, args, rows):
     return selected
 
 
+def fixed_comparison(args, env, session, cert):
+    """One isolated cell; never admit an unreviewed route or write a report."""
+    from scripts import conservative_pe_pool as pool
+
+    model = pe.openrouter_provider()["model"]
+    effort = "max"
+    results = [dict(provider=args.provider, model=model, requested=effort, case=symbol,
+                    cap=16000, timeout=180, profile=FIXED_COMPARISON, attempted=False,
+                    status="requires-free-review")
+               for symbol in CASES[args.case_start - 1:args.case_start - 1 + args.cases]]
+    if not args.live:
+        return results
+    if (args.provider != ROUTER or cert is None or env.get("CONSERVATIVE_PE_AI_ENABLED") != "1"
+            or env.get("CONSERVATIVE_PE_AI_FREE_TIER") != "1"):
+        raise pe.Invalid("Missing comparison prerequisites")
+    path = Path("benchmark-budget/docs/report/conservative-pe-budget.json")
+    if not path.is_file():
+        raise pe.Invalid("Missing production budget snapshot")
+    state = pe.budget_state(path, pe.now())
+    if state.get("poolHalted"):
+        for row in results:
+            row["status"] = "daily-stop"
+        return results
+
+    # Reuse a current reviewed route with an output ceiling that covers this
+    # smaller cap. Keep the reviewed identity intact for each recheck. This
+    # trial is NOT a receipt for the other cap and never enters qualification.
+    private = {key: env.get(key, "") for key in (
+        "CONSERVATIVE_PE_OPENROUTER_ENABLED", "CONSERVATIVE_PE_FREE_REVIEW", "OPENROUTER_API_KEY")}
+    selection = pool.select_pool(session, private, {}, pe.now)
+    if not selection.profile:
+        for row in results:
+            row["status"] = "free-review:" + selection.status
+        return results
+    c = selection.profile.candidate
+    if (c.route, c.model, c.effort, c.cap, c.timeout) != (ROUTER, model, effort, 16384, 180):
+        return results
+
+    class Trial(pool.Pool):
+        def row(self):
+            return dict(super().row(), max_output_tokens=16000)
+
+    guarded = Trial("qualified", profile=selection.profile, remaining=selection.remaining)
+    providers = pe.Providers(Meter(session), private, state=state, current=pe.now, pool=guarded)
+    stopped = None
+    for result in results:
+        if stopped:
+            status = stopped
+        elif not guarded.remaining:
+            status = "free-budget"
+        else:
+            status = attempt(providers, guarded.row(), effort, result, cert)
+            result["attempted"] = "seconds" in result
+            if result.get("http") == 429:
+                stopped = "not-attempted:rate-limit"
+            elif guarded.status != "qualified" or status in (
+                    "capture-failed", "deadline", "different-model-version", "different-effort"):
+                stopped = "not-attempted:guard"
+        result["status"] = status
+        if signal := cap_signal(result):
+            result["capSignal"] = signal
+    return results
+
+
 def run(args, rows, env, session, cert=None):
+    if args.profile == FIXED_COMPARISON:
+        return fixed_comparison(args, env, session, cert)
     results = []
     providers = None
     auth = remaining = None
@@ -500,13 +587,18 @@ def run(args, rows, env, session, cert=None):
     return results
 
 
-def summary(rows, profile):
+def summary(rows, profile, *, durable=False):
     lines = [f"### Public controls · {profile}",
              "Requested ≠ verified. No reported effort/token count = unknown. Checks are mechanical, not human review.",
              "A case passes only with both validated and control-pass. Discovery alone cannot validate the other three cases.",
-             "Free quota consumed by probes is not persisted; reserve separate headroom before another run.",
+             ("Project requests reserve quota before sending. No valuation reports or stock slots are written." if durable
+              else "Free quota consumed by probes is not persisted; reserve separate headroom before another run."),
              "| Route | Case | Requested / reported | Cap / timeout s | Status | Finish | Seconds | Reasoning / visible tokens | Check | Cap signal |",
              "|---|---|---|---|---|---|---|---|---|---|"]
+    if profile == FIXED_COMPARISON:
+        lines.insert(1, "Validated means an encrypted final answer was captured. No sealed packet = not comparable.")
+    elif any(r["provider"] == "gemini-flash" for r in rows):
+        lines.insert(1, "Legacy aggregate only: this run does not retain final answers for content comparison.")
     for row in rows:
         if row["case"] == "auth":
             lines.insert(1, f'OpenRouter auth: {row["status"]}; free tier: {row["freeTier"]}; reported free requests left: {row["freeRemaining"] if row["freeRemaining"] is not None else "unknown"}.')
@@ -524,7 +616,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["all"] + [r["id"] for r in rows], default="all")
     parser.add_argument("--effort", choices=("supported", "default", *EFFORTS), default="supported")
-    parser.add_argument("--profile", choices=("common", "configured", "muse-free", *FIXED_PROFILES), default="common")
+    parser.add_argument("--profile", choices=("common", "configured", "muse-free", FIXED_COMPARISON, *FIXED_PROFILES), default="common")
     parser.add_argument("--muse-setting", choices=MUSE_SETTINGS)
     parser.add_argument("--case-start", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--cases", type=int, choices=range(1, 5), default=1)
@@ -538,7 +630,12 @@ def main(argv=None):
     if args.case_start + args.cases > 5 or args.auth_only and not (args.live and args.provider == ROUTER):
         parser.error("Select cases 1–4. Auth check requires --live --provider openrouter-free.")
     selected = [r for r in rows if args.provider in ("all", r["id"])]
-    if args.profile == "muse-free":
+    if args.profile == FIXED_COMPARISON:
+        if (args.provider != ROUTER or args.muse_setting is not None
+                or args.auth_only or args.effort != "supported" or args.output_cap
+                or args.rerun_reason != "none" or args.cases > args.max_calls):
+            parser.error("Expected one fixed sealed comparison without overrides.")
+    elif args.profile == "muse-free":
         if (args.provider != ROUTER or len(selected) != 1 or selected[0]["model"] != "meta/muse-ember-1.1:free"
                 or not args.muse_setting or args.auth_only or args.effort != "supported"
                 or args.output_cap or args.rerun_reason != "none"):
@@ -561,7 +658,7 @@ def main(argv=None):
             if row["case"] == "auth":
                 continue
             packet = {k: row[k] for k in ("case", "cap", "status")}
-            if args.profile == "muse-free":
+            if args.profile in ("muse-free", FIXED_COMPARISON):
                 packet["requested"] = row["requested"]
             print(json.dumps(dict(packet, encryptedAnswer=row.pop("encryptedAnswer", None))))
     print(json.dumps(results, allow_nan=False))

@@ -11,7 +11,7 @@ on:
         default: false
       mode:
         type: choice
-        options: [normal, probe]
+        options: [normal, probe, comparison]
         default: normal
       confirm_project:
         description: 'Owner only: I confirm the existing key is on the same dedicated, unbilled Free Tier project. No other use, limits or paid fallback. For RESUME-503 I rechecked quota after HTTP 503. Fill gaps only.'
@@ -20,6 +20,27 @@ on:
       project_observation:
         description: 'Only with confirmation: YYYY-MM-DDTHH:MMZ gemini-3.6-flash HIGH 0/20 0/5 0/250000. After a 503 only, use a fresh UTC observation and replace 0/20 with RESUME-503 N/20 (observed daily use, 1–19).'
         type: string
+        default: ''
+      controls:
+        type: choice
+        options: [none, flash-low, flash-medium, flash-high, hydrogen-high, direct-high]
+        description: 'Comparison only: 8000 + 16000 / 180s per public case. Leave confirmation off for an offline plan.'
+        default: none
+      control_cases:
+        type: string
+        description: 'Comparison only: unique 1–4 comma-separated, e.g. 1,2 (NHC, CBAN, AME, ORCL). Skip previously run pairs.'
+        default: '1'
+      confirm_comparison:
+        type: boolean
+        description: 'Owner: existing key, same dedicated unbilled Free Tier project, no other use, limits or paid fallback. Checked all attempts and quota. Run only untested pairs; reserve quota only.'
+        default: false
+      control_observation:
+        type: string
+        description: 'Comparison only: YYYY-MM-DDTHH:MMZ MODEL EFFORT used/rpd 0/rpm 0/tpm PT=n UTC=m EXTRA=k (verified unrecorded attempts).'
+        default: ''
+      review_certificate:
+        type: string
+        description: 'Live comparison requires a PUBLIC base64 PEM certificate. Never paste a private key.'
         default: ''
   pull_request:
     branches: [main]
@@ -60,7 +81,7 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: conservative-pe-ai.yml
-      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.confirm_project && !inputs.project_observation }}
+      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.confirm_project && !inputs.project_observation && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') }}
   verify:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -97,12 +118,52 @@ jobs:
           PY
       - run: npx vitest run tests/conservative-pe-ai.test.ts
         working-directory: atlas
+  comparison:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.mode == 'comparison' && !inputs.confirm_project && !inputs.project_observation && !inputs.delivery && github.run_attempt == '1' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (!inputs.confirm_comparison || (vars.GENERATED_BRANCH_MODE == '1' &&
+       vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1')) }}
+    # Workflow lock already serializes with daily publication. Also exclude
+    # concurrent legacy diagnostics against the same provider quotas.
+    concurrency:
+      group: conservative-pe-benchmark
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests lxml
+      - if: inputs.confirm_comparison
+        run: python scripts/generated_branch.py restore
+      - name: Compare fixed public controls with quota-only reservations
+        env:
+          CONTROL: ${{ inputs.controls }}
+          CASES: ${{ inputs.control_cases }}
+          REVIEW_CERTIFICATE: ${{ inputs.review_certificate }}
+          PROJECT_CONFIRMED: ${{ inputs.confirm_comparison && '1' || '0' }}
+          PROJECT_OBSERVATION: ${{ inputs.control_observation }}
+          PROJECT_DELIVERY: ${{ inputs.delivery && '1' || '0' }}
+          CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
+          CONSERVATIVE_PE_AI_ENABLED: ${{ vars.CONSERVATIVE_PE_AI_ENABLED }}
+          CONSERVATIVE_PE_AI_FREE_TIER: ${{ vars.CONSERVATIVE_PE_AI_FREE_TIER }}
+          GEMINI_API_KEY: ${{ inputs.confirm_comparison && secrets.GEMINI_API_KEY || '' }}
+        run: python -u -m scripts.conservative_pe_controls
   refresh:
     needs: delivery-slot
     if: >-
       ${{ !cancelled() &&
       (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) &&
       github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+      inputs.mode != 'comparison' && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') &&
       vars.GENERATED_BRANCH_MODE == '1' && vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1' &&
       ((!inputs.confirm_project && !inputs.project_observation) ||
        (github.event_name == 'workflow_dispatch' && inputs.confirm_project && inputs.project_observation &&
@@ -203,7 +264,7 @@ jobs:
         if: needs.delivery-slot.outputs.slot != '' && steps.finalize_publication.outcome == 'success'
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
-    needs: ["delivery-slot", "verify", "refresh"]
+    needs: ["delivery-slot", "verify", "comparison", "refresh"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

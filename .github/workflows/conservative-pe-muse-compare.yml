@@ -8,8 +8,8 @@ on:
         default: false
       setting:
         type: choice
-        options: [default, lower, upper, minimal, low, medium, high, xhigh, max, max-16384]
-        description: '8192/60s. lower: default/minimal/low/medium; upper: high/xhigh/max; max-16384 is separate.'
+        options: [default, lower, upper, minimal, low, medium, high, xhigh, max, max-16384, max-16000-180]
+        description: '8192/60s; max-16384 = 60s; max-16000-180 = reviewed only.'
         default: default
       case_start:
         type: choice
@@ -60,9 +60,15 @@ jobs:
           LIVE: ${{ inputs.live }}
           CONSERVATIVE_PE_AI_ENABLED: ${{ vars.CONSERVATIVE_PE_AI_ENABLED }}
           CONSERVATIVE_PE_AI_FREE_TIER: ${{ vars.CONSERVATIVE_PE_AI_FREE_TIER }}
+          CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
+          CONSERVATIVE_PE_FREE_REVIEW: ${{ inputs.live && inputs.setting == 'max-16000-180' && secrets.CONSERVATIVE_PE_FREE_REVIEW || '' }}
           OPENROUTER_API_KEY: ${{ inputs.live && secrets.OPENROUTER_API_KEY || '' }}
         run: |
           flags=()
           if [ "$LIVE" = true ]; then flags+=(--live); fi
+          if [ "$SETTING" = max-16000-180 ]; then
+            exec python -m scripts.benchmark_conservative_pe --provider openrouter-free --profile sealed-review \
+              --case-start "$CASE_START" --cases "$CASES" --max-calls 4 "${flags[@]}"
+          fi
           python -m scripts.benchmark_conservative_pe --provider openrouter-free --profile muse-free \
             --muse-setting "$SETTING" --case-start "$CASE_START" --cases "$CASES" --max-calls 16 "${flags[@]}"
