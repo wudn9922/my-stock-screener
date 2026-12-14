@@ -34,6 +34,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "late", "stale", "missing", "retained")
+FORMER_QUOTE_STALE_PERCENT = 20
 
 
 @dataclass(frozen=True)
@@ -330,13 +331,23 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             lag = lag_days(source, day, result["expectedDate"])
             result["lagTradingDays"] = lag
             result["status"] = "ok" if lag <= source.normal_delay else "stale" if lag >= source.stale_after else "late"
-            result["reason"] = ("已達正常更新範圍" if result["status"] == "ok" else f"落後 {lag} 個交易日") + f"；正常容許 {source.normal_delay} 個交易日。"
+            lag_reason = f"落後 {lag} 個交易日；正常容許 {source.normal_delay} 個交易日。"
+            result["reason"] = (f"已達正常更新範圍；正常容許 {source.normal_delay} 個交易日。"
+                                if result["status"] == "ok" else f"最後有效資料日 {day}，{lag_reason}")
         history_reason = {"ok": "within-window", "late": "late-source",
                           "stale": "stale-source"}[result["status"]]
         if source.source_status_field:
             # The producer may have retained old data after this source failed,
             # even if a different source advanced the enclosing file timestamp.
             upstream = select(document, source.source_status_field)
+            if upstream in ("stale", "unavailable") and not source.weekly_observation:
+                result["reason"] = f"最後有效資料日 {day}，{lag_reason}"
+                if source.path == research.WORLD_PATH:
+                    # Retention preserves this asset's own success time, not the bundle clock.
+                    series = document["series"][source.id.removeprefix("world-")]
+                    fetched = series.get("fetchedAt")
+                    if fetched and series.get("checkedAt") and parsed_time(fetched) <= now:
+                        result["reason"] += f"最後成功擷取日 {parsed_time(fetched).astimezone(timezone.utc):%Y-%m-%d}（UTC）。"
             if upstream == "stale":
                 history_reason = "upstream-retained"
                 if source.id == "sec-radar" and result["status"] == "ok":
@@ -363,7 +374,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
         if source.id == "jp-band":
             fit = document["monthlyFit"]
             if fit.get("reason") == "waiting":
-                result["reason"] = "FRED 尚未公布較新的完整月份，沿用上次擬合。"
+                result["reason"] = "FRED 尚未公布較新的完整月份，沿用上次擬合。" + f"最後有效資料日 {day}，{lag_reason}"
             elif fit.get("reason") == "failed":
                 result["reason"] += "月度樣本不完整或擬合失敗，沿用上次參數。"
         if source.id in ("breakouts-tw", "breakouts-us"):
@@ -385,9 +396,21 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                         or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))
                         or type(hours) not in (int, float) or not 0 < hours <= 24 * 30):
                     raise ValueError("延長盤快照涵蓋率無效")
-                result["reason"] += f"落後指關注名單股票任一延長時段逾 {hours:g} 小時未嘗試擷取，不是最後成交的時間。"
+                # Former symbols are retained for 30 days and refreshed only when
+                # the active roster leaves room. Keep their coverage separate.
+                if "formerSymbols" in document or "formerStale" in document:
+                    former, expired = document.get("formerSymbols"), document.get("formerStale")
+                    if type(former) is not int or type(expired) is not int or not 0 <= expired <= former:
+                        raise ValueError("延長盤保留名單涵蓋率無效")
+                    if former:
+                        high = expired * 100 > former * FORMER_QUOTE_STALE_PERCENT
+                        if high and result["status"] == "ok":
+                            result["status"], history_reason = "late", "late-source"
+                            result["reason"] = f"快照日期 {day}，保留名單過期比例超過 {FORMER_QUOTE_STALE_PERCENT}%。"
+                        result["reason"] += f"已離開關注名單的保留報價過期 {expired}/{former} 檔（{expired / former:.1%}）。"
                 if document.get("rosterValidated") is not True:
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
+                result["reason"] += f"過期或落後指任一延長時段逾 {hours:g} 小時未嘗試擷取或缺少嘗試紀錄，不是最後成交的時間。關注名單："
             result["counts"] = {k: counts.get(k) for k in ("stale", "missing")}
             if source.id in ("universe-tw", "universe-us"):
                 result["reason"] += (

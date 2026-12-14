@@ -30,7 +30,8 @@ ASSETS = {
     "usdkrw": ("USD/KRW", "KRW=X", "FX-USDKRW", "KRW/USD"),
 }
 # Only aliases with identical quote direction, never inverse pairs.
-_FX_ALIASES = {"TWD=X": "USDTWD=X", "KRW=X": "USDKRW=X"}
+_FX_ALIASES = {"TWD=X": "USDTWD=X", "KRW=X": "USDKRW=X",
+               "JPY=X": "USDJPY=X", "CNY=X": "USDCNY=X"}
 # EUR/USD 2026-12-11: close 1.0761945 vs low 1.0764842 (2.69 bp).
 _FX_ENVELOPE_LIMIT = 0.0003
 
@@ -79,16 +80,18 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
                      if datetime.fromtimestamp(ts, zone).date() < today
                      and not (period.get("start", float("inf")) <= ts and clock.timestamp() < period.get("end", 0))]
         data = item["indicators"]["quote"][0]
-        rows, excluded, repairs = {}, 0, {}
+        rows, excluded, repairs, gaps = {}, 0, {}, {}
         for i in completed:
             day = datetime.fromtimestamp(item["timestamp"][i], zone).date()
             if day.isoformat() in excluded_dates:
+                gaps[day.isoformat()] = "quarantined"
                 continue
             values = [data[k][i] for k in ("open", "high", "low", "close")]
             if any(
                 v is None or not isinstance(v, (int, float)) or not math.isfinite(v)
                 for v in values
             ):
+                gaps[day.isoformat()] = "unusable-source-ohlc"
                 continue
             o, h, l, c = map(float, values)
             # Completed FX only. Preserve the actual O/C and raw bounds for audit.
@@ -109,6 +112,7 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
                             source_url=source_url, fetched_at=stamp(), reason='world-invalid-source-bar-refetched', log_path=log_path)
                     return retried, metadata
                 excluded += 1
+                gaps[day.isoformat()] = "invalid-ohlc"
                 kline.log_event(identity, day.isoformat(), "rejected",
                                 old=dict(zip(FIELDS[1:5], (o, h, l, c), strict=False)),
                                 source_url=source_url, fetched_at=clock.isoformat(),
@@ -124,7 +128,8 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
             raise SourceError("No completed daily OHLC observations")
         latest_completed = max(datetime.fromtimestamp(item["timestamp"][i], zone).date() for i in completed)
         return [rows[d] for d in sorted(rows)], dict(
-            info, excludedInvalidOHLC=excluded, repaired=repairs, latestCompletedDate=latest_completed.isoformat()
+            info, excludedInvalidOHLC=excluded, repaired=repairs, sourceGaps=gaps,
+            latestCompletedDate=latest_completed.isoformat()
         )
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise SourceError("World OHLC response schema changed") from exc
@@ -206,7 +211,17 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
         try:
             if blocked is not None:
                 raise blocked
-            fresh, info = parse_ohlc(http.json(url), ticker, now=clock, refetch=lambda url=url: http.json(url))
+            # The original KRW history predates the audited 3 bp FX repair.
+            # Recheck that exact span once, including dates outside a rolling 5y window.
+            rows = {r[0]: r for r in read_csv(path)}
+            backfill = key == "usdkrw" and bool(rows) and "historyGaps" not in (old or {})
+            if backfill:
+                first = min(rows)
+                start = datetime.fromisoformat(first).replace(tzinfo=timezone.utc) - timedelta(days=1)
+                url = (url.split("?")[0] + f"?period1={int(start.timestamp())}"
+                       f"&period2={int(clock.timestamp())}&interval=1d")
+            with kline.batched_journal():
+                fresh, info = parse_ohlc(http.json(url), ticker, now=clock, refetch=lambda url=url: http.json(url))
             kind = "forex" if identity.startswith("FX-") else "futures"
             if info.get("instrumentType") != (
                 "CURRENCY" if kind == "forex" else "FUTURE"
@@ -215,11 +230,12 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
             expected_currency = unit.split("/")[0]
             if info.get("currency") != expected_currency:
                 raise SourceError("Source currency disagrees with quote direction")
-            rows = {r[0]: r for r in read_csv(path)}
             # An adjusted range must not replace a previously accepted raw bar.
             repairs = dict((old or {}).get("repaired", {}))
             for row in fresh:
                 day = row[0]
+                if backfill and (day < first or day in rows):
+                    continue  # Fill gaps only; leave all verified dates intact.
                 if day in info["repaired"]:
                     if day in rows:
                         continue
@@ -288,6 +304,13 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                 excludedInvalidOHLC=info["excludedInvalidOHLC"],
                 **({"repaired": {r[0]: repairs[r[0]] for r in usable if r[0] in repairs}} if repairs else {}),
             )
+            if key == "usdkrw" and (not backfill or fresh[0][0] <= first):
+                # Only report Yahoo timestamps, never infer OTC sessions from a peer.
+                gaps = {**(old or {}).get("historyGaps", {}), **info["sourceGaps"]}
+                accepted = {row[0] for row in usable}
+                assets[key]["historyGaps"] = {
+                    d: gaps[d] for d in sorted(gaps) if d >= usable[0][0] and d not in accepted
+                }
         except SourceError as exc:
             if exc.status in (403, 429):
                 blocked = exc

@@ -176,6 +176,9 @@ def run(out_dir, get=None, today=None, refit=False, now=None):
     params = fred.read_json(params_file) or fred.read_json(SEED)
     if not params:
         raise ValueError('missing yield-band bootstrap')
+    # Legacy and seed rows used top-level asof as their refresh date. Do not
+    # let the other country's newer sample advance a baseline's retry clock.
+    baseline_date = fred.read_json(SEED)["asof"]
     previous = fred.read_json(jp_file)
     points, missing = {}, []
     for path in MOF_FILES:
@@ -189,8 +192,8 @@ def run(out_dir, get=None, today=None, refit=False, now=None):
             print(f'MOF {path}: unavailable ({type(exc).__name__}); retaining prior observations')
     jp = japan_payload(points, previous, today, now, missing)
     # Each country independently retries a missing monthly update; incomplete current months never enter OLS.
-    needed = [c for c in ('US', 'JP') if refit or params.get(c, {}).get('fittedAt', params.get('asof', ''))[:7] < today.isoformat()[:7]]
-    last_fit = params["JP"].get("fittedAt", params.get("asof"))
+    needed = [c for c in ('US', 'JP') if refit or params.get(c, {}).get('fittedAt', baseline_date)[:7] < today.isoformat()[:7]]
+    last_fit = params["JP"].get("fittedAt", baseline_date)
     fit_state = {"asOf": last_fit, "status": "ok"}
     previous_fit = (previous or {}).get("monthlyFit", {})
 
@@ -242,12 +245,14 @@ def run(out_dir, get=None, today=None, refit=False, now=None):
                 if country == "JP":
                     keep_jp("failed")
                 print(f'{country}: monthly fit unavailable ({type(exc).__name__}); keeping previous parameters')
-    # Do not restamp old model dates or use the attachment's historical quotes as today's prices.
+    # The file covers the latest monthly observation across both markets.
+    # Each market retains its own last observation and actual fit date.
+    params["asof"] = max(params[c]["last"] for c in ("US", "JP"))
     fred.write_atomic(str(params_file), params)
     if jp:
         jp["monthlyFit"] = fit_state
         fred.write_atomic(str(jp_file), jp)
-        print(f"Japan spread updated through {jp['asOf']}; band fits: " + ', '.join(f"{c} {params[c].get('fittedAt', params.get('asof'))}" for c in ('US', 'JP')))
+        print(f"Japan spread updated through {jp['asOf']}; band fits: " + ', '.join(f"{c} {params[c].get('fittedAt', baseline_date)}" for c in ('US', 'JP')))
         return 0
     print('Japan rates not updated: no official or retained observations')
     return 1

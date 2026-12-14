@@ -55,7 +55,8 @@ THEMES = [
             ("SNDK", "晟碟 Sandisk", "快閃記憶體（SSD、記憶卡），2025 年從 WDC 分拆"),
             ("WDC", "西部數據", "硬碟大廠"),
             ("STX", "希捷", "硬碟大廠，資料中心大容量硬碟"),
-            ("PSTG", "Pure Storage", "企業級全快閃儲存設備"),
+            # https://investor.everpuredata.com/investor-resources/faqs/default.aspx
+            ("P", "Everpure", "原 Pure Storage，企業級全快閃儲存設備"),
             ("NTAP", "NetApp", "企業資料儲存與管理"),
         ],
     },
@@ -290,7 +291,8 @@ THEMES = [
             ("RDDT", "Reddit", "論壇社群，廣告與 AI 資料授權"),
             ("RBLX", "Roblox", "兒少為主的線上遊戲平台"),
             ("TTWO", "Take-Two", "GTA 系列遊戲發行商"),
-            ("ROKU", "Roku", "電視串流平台與廣告"),
+            # ROKU acquired 2026-11-06. Do not proxy Roku returns with its buyer.
+            # https://www.sec.gov/Archives/edgar/data/1428439/000119312526451874/d181620d8k.htm
             ("DIS", "迪士尼", "電影、串流、樂園"),
         ],
     },

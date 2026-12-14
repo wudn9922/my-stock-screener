@@ -78,7 +78,10 @@ export function Segmented<T extends string>({
 
 /** 「資料日 …、待核對」 next to hand-entered ETF fields (expense ratio, published duration, index…). */
 export function StaticMark({ etf }: { etf: Pick<RatesEtf, 'staticAsOf' | 'staticSource' | 'verified'> }) {
-  const text = `資料日 ${slashDate(etf.staticAsOf)}${etf.verified ? '' : '、待核對'}`;
+  // Compare civil days in Taipei, not the viewer's browser time zone.
+  const today = Math.floor((Date.now() + 8 * 3_600_000) / 86_400_000);
+  const old = etf.staticAsOf && today - Date.parse(etf.staticAsOf) / 86_400_000 > 30;
+  const text = `資料日 ${slashDate(etf.staticAsOf)}${old ? '、資料較舊' : ''}${etf.verified ? '' : '、待核對'}`;
   const safe = etf.staticSource && /^https:\/\//.test(etf.staticSource) ? etf.staticSource : null;
   return safe ? (
     <a className="rates-static" href={safe} target="_blank" rel="noreferrer noopener" title="發行商頁面（靜態資料出處）">

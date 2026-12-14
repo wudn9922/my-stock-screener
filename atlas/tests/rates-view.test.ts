@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { ChangeBp } from '../src/ui/rates/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { ChangeBp, StaticMark } from '../src/ui/rates/shared';
 import { parseRatesHistory, type HistoryBlock, type RatesHistory, type RatesSpread } from '../src/report/rates';
 import {
   SPREAD_DEFS,
@@ -28,6 +28,20 @@ const history = (() => {
 })();
 
 const block = (dates: string[], series: Record<string, (number | null)[]>): HistoryBlock => ({ dates, series });
+
+it('warns only after 30 Taipei calendar days since the duration observation', () => {
+  const now = vi.spyOn(Date, 'now');
+  const mark = (staticAsOf: string) => renderToStaticMarkup(createElement(StaticMark, {
+    etf: { staticAsOf, staticSource: 'https://advisors.vanguard.com/', verified: true },
+  }));
+  try {
+    now.mockReturnValue(Date.parse('2026-11-30T15:59:59Z'));
+    expect(mark('2026-10-31')).not.toContain('資料較舊');
+    now.mockReturnValue(Date.parse('2026-11-30T16:00:00Z'));
+    expect(mark('2026-10-31')).toContain('資料日 2026/10/31、資料較舊');
+    expect(mark('2026-11-30')).not.toContain('資料較舊');
+  } finally { now.mockRestore(); }
+});
 
 describe('spreadSeries', () => {
   it('subtracts the short leg from the long leg in basis points and keeps gaps', () => {

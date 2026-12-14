@@ -158,13 +158,14 @@ test('missing and unreadable rates.json show friendly states', async ({ page }) 
 
 test('duration checks show each issuer date separately from the expense review', async ({ page }) => {
   await mockRates(page);
+  await page.clock.setFixedTime(new Date('2026-12-14T05:00:00Z'));
   const body = readFileSync(resolve(fixtures, 'backend-sample-rates.json'), 'utf8');
   await page.route('**/my-stock-screener/report/rates.json', route => route.fulfill({ contentType: 'application/json', body }));
   await page.goto('./?page=world');
   const etf = card(page, '長天期美債 ETF 比較');
   for (const [symbol, day] of [['TLT', '12/10'], ['EDV', '10/31'], ['GOVZ', '12/10'], ['ZROZ', '11/30']]) {
     const row = etf.getByRole('row', { name: new RegExp(symbol) });
-    await expect(row.getByRole('link', { name: /資料日/ })).toHaveText('資料日 2026/' + day);
+    await expect(row.getByRole('link', { name: /資料日/ })).toHaveText('資料日 2026/' + day + (symbol === 'EDV' ? '、資料較舊' : ''));
     await expect(row.getByRole('link', { name: /發行商/ })).toContainText('2026/12/05');
   }
   await expect(etf.getByRole('row', { name: /TMF/ })).toContainText('未提供');

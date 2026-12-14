@@ -184,7 +184,7 @@ def insufficient_markets(payload):
 
 
 def archive_snapshot(report_path, as_of):
-    """Keep one immutable byte-for-byte report every 20 calendar days.
+    """Keep immutable reports at least 20 calendar days apart, on available data dates.
 
     A temporary file + exclusive hard link publishes complete JSON without ever
     replacing an existing archive. Only staging files are removed, never archives.

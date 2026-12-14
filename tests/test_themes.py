@@ -48,6 +48,11 @@ def geometric(calendar, start, daily):
 
 
 class ConfigTest(unittest.TestCase):
+    def test_current_storage_symbol_and_acquired_streamer(self):
+        names = {symbol: name for theme in themes_us.THEMES for symbol, name, _ in theme['tickers']}
+        self.assertEqual(names['P'], 'Everpure')
+        self.assertTrue({'PSTG', 'ROKU'}.isdisjoint(names))
+
     def test_theme_list_is_well_formed(self):
         themes = themes_us.THEMES
         self.assertGreaterEqual(len(themes), 20)

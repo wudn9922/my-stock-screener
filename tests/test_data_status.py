@@ -196,6 +196,39 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual(evaluate(source, {**doc, "maxUnattemptedHours": "48"}, now)["status"], "missing")
         self.assertEqual(evaluate(source, {**doc, "counts": {"stale": -1}}, now)["status"], "missing")
 
+    def test_former_quote_coverage_is_separate_and_can_only_downgrade(self):
+        source = next(s for s in SOURCES if s.id == "extended-quotes")
+        observed = now("2026-12-14T04:55:00Z")
+        doc = {"version": 1, "generatedAt": "2026-12-12T01:49:44.499296+00:00",
+               "counts": {"stale": 0, "missing": 0}, "activeSymbols": 190, "formerSymbols": 373,
+               "formerStale": 243, "maxUnattemptedHours": 48.0, "rosterValidated": True, "expiredRemoved": 0}
+        history = []
+        row = evaluate(source, doc, observed, history=history)
+        self.assertEqual((row["status"], row["lagTradingDays"], row["counts"]), ("late", 0, doc["counts"]))
+        self.assertEqual(history[0]["reasonCode"], "late-source")
+        self.assertIn("243/373 檔（65.1%）", row["reason"])
+        self.assertNotIn("已達正常更新範圍", row["reason"])
+        for total, expired, expected in [(0, 0, "ok"), (5, 1, "ok"), (4, 1, "late"), (1, 2, "missing")]:
+            sample = {**doc, "formerSymbols": total, "formerStale": expired}
+            self.assertEqual(evaluate(source, sample, observed)["status"], expected)
+        self.assertEqual(evaluate(source, doc, observed + timedelta(days=6))["status"], "stale")
+
+    def test_fx_retention_and_calendar_lag_do_not_issue_contradictory_messages(self):
+        source = next(s for s in SOURCES if s.id == "world-usdjpy")
+        observed = now("2026-12-14T04:55:00Z")
+        for day, state, expected, lag in [("11", "ok", "ok", 0), ("11", "stale", "stale", 0),
+                                          ("09", "ok", "late", 2), ("08", "ok", "stale", 3)]:
+            doc = {"series": {"usdjpy": {"asOf": "2026-12-" + day, "status": state,
+                   "fetchedAt": "2026-12-13T13:40:48+00:00", "checkedAt": "2026-12-13T17:20:34+00:00"}}}
+            row = evaluate(source, doc, observed)
+            self.assertEqual((row["status"], row["lagTradingDays"]), (expected, lag))
+            self.assertEqual("已達正常更新範圍" in row["reason"], expected == "ok")
+            if expected != "ok":
+                self.assertIn("最後有效資料日 2026-12-" + day, row["reason"])
+                self.assertIn(f"落後 {lag} 個交易日", row["reason"])
+            if state == "stale":
+                self.assertIn("最後成功擷取日 2026-12-13（UTC）", row["reason"])
+
     def test_large_archive_manifest_uses_authenticated_raw_media_without_a_base64_envelope(self):
         manifest = {'version': 2, 'markets': {'tw': {'lastDate': '2026-11-04'}}, 'bySymbol': {'synthetic': 'x' * 1_100_000}}
         with patch('build_data_status.urlopen', return_value=io.BytesIO(json.dumps(manifest).encode())) as request:

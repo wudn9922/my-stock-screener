@@ -127,7 +127,7 @@ export function SymbolSearch({
     };
   }, [includeTaiwanFunds, trimmed]);
   const results = useMemo<SearchResult[]>(() => {
-    const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed, listedUs).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: 'IPO 申報', kind: 'ipo', ipo }));
+    const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed, listedUs).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: ipo.status === '已上市' ? 'IPO 已上市' : 'IPO 申報', kind: 'ipo', ipo }));
     if (unsupportedMainlandSymbol(trimmed)) return [];
     if (!trimmed) return [...recent.filter(item => !unsupportedMainlandSymbol(item.symbol)).map((item) => ({ ...item, badge: '最近', kind: 'recent' as const })), ...ipoResults];
     const local = matchLocalSymbols(trimmed, localSymbols).map((item) => ({
@@ -332,7 +332,7 @@ export function SymbolSearch({
             </p>
           )}
           {pending && !results.some(mayAutoSelect) && <p className="search-empty" role="status">搜尋中…</p>}
-          {results.some(item => item.kind === 'ipo') && <p className="search-empty">{ipos?.reason ?? 'IPO 為待上市申報資料，擬用代號不代表已掛牌。'}</p>}
+          {results.some(item => item.kind === 'ipo') && <p className="search-empty">{ipos?.reason ?? 'IPO 包含申報與近期掛牌資料，請以官方公告為準。'}</p>}
           </>}
         </div>
       )}
