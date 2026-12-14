@@ -5,10 +5,11 @@ import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import './foreignOwnershipTrend.css';
 import type { ForeignSession } from './foreignSessionSelection';
-import { foreignShareChipsForSymbol, formatCount, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
+import { formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
+import { foreignShareChipsForSymbol, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const source = 'https://data.gov.tw/dataset/20214';
-const title = '外資及陸資總持股（股）';
+const title = '外資及陸資總持股（張）';
 const lineColor = palette.accent;
 type Point = { time: UTCTimestamp; value: number; date: string };
 
@@ -37,6 +38,7 @@ type Props = {
   chart: IChartApi;
   selection: ForeignSession;
   histogram: ISeriesApi<'Histogram'> | null;
+  legend: ForeignPaneLegend | null;
 };
 
 export default function ForeignOwnershipTrend(props: Props) {
@@ -52,10 +54,11 @@ export default function ForeignOwnershipTrend(props: Props) {
   return <OwnershipPlot {...props} holding={holding} stale={!!stale} missing={report ? '尚無已收錄快照' : '讀取中…'} />;
 }
 
-export function OwnershipPlot({ symbol, bars, chart, histogram, selection, holding, stale, missing, listed = false }:
+export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
   Props & { holding: ForeignShareChips | null; stale: boolean; missing: string; listed?: boolean }) {
-  const caption = listed ? '外資總持股（股）' : title;
-  const [enabled, setEnabled] = useState(false);
+  const caption = listed ? '外資總持股（張）' : title;
+  // Shown by default; the button hides the line.
+  const [enabled, setEnabled] = useState(true);
   const readout = useRef<HTMLOutputElement>(null);
   const segments = useMemo(() => holding ? ownershipSegments(bars, holding, symbol) : [], [bars, holding, symbol]);
   const points = useMemo(() => segments.flat(), [segments]);
@@ -69,10 +72,10 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, selection, holdi
       const series = chart.addSeries(LineSeries, {
         priceScaleId: 'foreign-holding-shares', color: lineColor, lineWidth: 2,
         lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: segment.length === 1,
-        priceFormat: { type: 'price', precision: 0, minMove: 1 },
+        priceFormat: lotAxisFormat,
       }, pane.paneIndex());
-      series.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
-      series.setData(segment.map(({ time, value }) => ({ time, value })));
+      series.priceScale().applyOptions({ scaleMargins: { top: 0.26, bottom: 0.1 } });
+      series.setData(segment.map(({ time, value }) => ({ time, value: toLots(value) })));
       return series;
     });
     return () => { lines.forEach(line => chart.removeSeries(line)); };
@@ -80,15 +83,19 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, selection, holdi
   useLayoutEffect(() => {
     if (!enabled || !canPlot) return;
     const byTime = new Map(points.map(point => [Number(point.time), point]));
-    return selection.subscribe(() => {
-      if (!readout.current) return;
+    const unsubscribe = selection.subscribe(() => {
       const time = selection.get();
       const point = time === undefined ? points.at(-1) : byTime.get(time);
-      readout.current.value = point ? `${point.date} · ${formatCount(point.value)} 股` : '該交易日無總持股紀錄';
+      legend?.setHolding({ text: `持股 ${point ? formatLots(point.value) : '無紀錄'}`, color: lineColor });
+      if (readout.current) readout.current.value = point ? `${point.date} · ${formatLots(point.value)}` : '該交易日無總持股紀錄';
     });
-  }, [selection, canPlot, enabled, points]);
+    return () => {
+      unsubscribe();
+      legend?.setHolding(null);
+    };
+  }, [selection, canPlot, enabled, points, legend]);
 
-  const latest = holding && `${formatCount(holding.count)} 股（${holding.asOf}${stale ? '，較舊快照' : ''}）`;
+  const latest = holding && `${formatLots(holding.count)}（${holding.asOf}${stale ? '，較舊快照' : ''}）`;
   // An invisible grid measuring cell reserves the widest real amount and full date before toggling.
   // Switching to the hover/keyboard readout must not add a legend row and shrink the main chart.
   const widestCount = useMemo(() => holding?.series.reduce<number>((max, value) => Math.max(max, value ?? 0), 0), [holding]);
@@ -96,7 +103,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, selection, holdi
   return <span className="foreign-position">
     {listed ? caption : <a href={source} target="_blank" rel="noreferrer">櫃買中心 · {title}</a>}
     {' '}{holding ? <>
-      <span className="foreign-ownership-value" data-measure={`${formatCount(widestCount ?? holding.count)} 股（${holding.asOf}，較舊快照）`}>
+      <span className="foreign-ownership-value" data-measure={`${formatLots(widestCount ?? holding.count)}（${holding.asOf}，較舊快照）`}>
         {active ? <output aria-label={caption} ref={readout} tabIndex={0}
           aria-description="按左右方向鍵切換已收錄日期" onKeyDown={event => {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -108,7 +115,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, selection, holdi
             if (next) selection.select(Number(next.time));
           }} /> : <span>{latest}</span>}
       </span>
-      {canPlot ? <>{' '}<button type="button" aria-pressed={active} title="藍線用總持股股數的獨立刻度"
+      {canPlot ? <>{' '}<button type="button" aria-pressed={active} title="藍線用總持股張數的獨立刻度"
         onClick={() => setEnabled(value => !value)}>
         總持股趨勢
       </button></>

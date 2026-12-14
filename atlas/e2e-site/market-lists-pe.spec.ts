@@ -587,7 +587,7 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
   await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
     version: 1, axes: { foreignShares: dates }, sources: { tpex: { status: 'ok' }, tpexShares: { status: 'ok' } },
     stocks: { [symbol]: { foreign: { pct: 18.23, asOf: dates[3] },
-      foreignShares: { count: 1040103, asOf: dates[3], series: [1000000, 1010000, 1030000, 1040103] } } },
+      foreignShares: { count: 1040103000, asOf: dates[3], series: [1000000000, 1010000000, 1030000000, 1040103000] } } },
   } }));
   await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
   const chart = page.getByTestId('chart');
@@ -620,8 +620,8 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
   const foreignFirst = await snap('both foreign first', 3);
   await flow.getByRole('button', {name: /外資明細/}).click();
   const ownership = flow.getByRole('button', { name: '總持股趨勢' });
-  await ownership.click();
-  await expect(flow.getByLabel('外資及陸資總持股（股）')).toContainText('1,040,103 股');
+  await expect(ownership).toHaveAttribute('aria-pressed', 'true');
+  await expect(flow.getByLabel('外資及陸資總持股（張）')).toContainText('1,040,103 張');
   await snap('both with trend', 3);
   await flow.getByRole('button', {name: /外資明細/}).click();
   await set(pe, false);

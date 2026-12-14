@@ -59,7 +59,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const field = (row: unknown[], name: string) => spec.shapes[String(row[0])].indexOf(name) + 1;
   const rowsAt = field(record, 'rows');
   const example = record[rowsAt][1];
-  const signed = ['+12,345 股', '-9,876 股', '0 股', '無資料'];
+  const signed = ['+12,345 張', '-9,876 張', '0 張', '無資料'];
   const expected = new Map<string, { text: string; open: string }>();
   record[rowsAt] = [null];
   for (const [i, bar] of bars.slice(-100).entries()) {
@@ -68,10 +68,11 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     if (i % 4 === 3) continue;
     const row = structuredClone(example);
     row[field(row, 'date')] = date;
-    const value = [12345, -9876, 0][i % 4]!;
+    // Shares, shown in lots (張) of 1,000.
+    const value = [12345000, -9876000, 0][i % 4]!;
     const flow = row[field(row, 'foreignExDealer')];
-    flow[field(flow, 'buy')] = 20000 + value;
-    flow[field(flow, 'sell')] = 20000;
+    flow[field(flow, 'buy')] = 20000000 + value;
+    flow[field(flow, 'sell')] = 20000000;
     flow[field(flow, 'net')] = value;
     record[rowsAt].push(row);
   }
@@ -79,7 +80,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const ownershipDates = [8, 9, 22, 83].map(i => days[i]!);
   await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
     version: 1, axes: { foreignShares: ownershipDates }, sources: { tpexShares: { status: 'ok' } },
-    stocks: { [symbol]: { foreignShares: { count: 11000, asOf: days[83], series: [10400, 10600, 0, 11000] } } },
+    stocks: { [symbol]: { foreignShares: { count: 11000000, asOf: days[83], series: [10400000, 10600000, 0, 11000000] } } },
   } }));
   const body = JSON.stringify(record);
   spec.records[symbol] = [2, Buffer.byteLength(body), 0];
@@ -133,8 +134,11 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const box = (await foreignCanvas.boundingBox())!;
   const y = box.y + box.height / 2;
   const toggle = flow.getByRole('button', { name: '總持股趨勢' });
-  const total = flow.getByLabel('外資及陸資總持股（股）');
-  for (const [i, ownership] of [[8, '10,400 股'], [65, null], [22, '0 股'], [83, '11,000 股']] as const) {
+  const total = flow.getByLabel('外資及陸資總持股（張）');
+  // The pane's own legend (drawn in the chart) is mirrored for assistive technology.
+  const paneLegend = flow.locator('.foreign-pane-readout');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  for (const [i, ownership] of [[8, '10,400 張'], [65, null], [22, '0 張'], [83, '11,000 張']] as const) {
     const day = days[i]!, sample = expected.get(day)!;
     const area = (await foreignCanvas.boundingBox())!;
     const x = sessionX(area, bars.length, bars.length - 100 + i);
@@ -143,15 +147,18 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
     if (!isMobile) await expect(header).toContainText(`O ${sample.open}`);
     if (i === 8) {
-      // Turning on the series triggers real native chart reprojections, without
+      // Hiding and showing the series triggers real native chart reprojections, without
       // touching a different candle. It must inherit the already selected day.
-      if (isMobile) await toggle.tap();
-      else await toggle.press('Enter');
-      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-      await settleLayout(page);
+      for (const pressed of ['false', 'true']) {
+        if (isMobile) await toggle.tap();
+        else await toggle.press('Enter');
+        await expect(toggle).toHaveAttribute('aria-pressed', pressed);
+        await settleLayout(page);
+      }
     }
     await expect(total).toHaveText(ownership === null ? '該交易日無總持股紀錄' : `${day} · ${ownership}`);
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
+    await expect(paneLegend).toHaveText(`外資 ${sample.text} · 持股 ${ownership ?? '無紀錄'}`);
   }
   if (!isMobile) {
     await page.mouse.move(0, 0);
@@ -445,7 +452,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
     const box = (await foreignCanvas.boundingBox())!;
     const y = box.y + box.height / 2;
     const headline = await disclosure.innerText();
-    const signed = [/\+123,456,789/, /-98,765,432/, / · 0 股$/];
+    const signed = [/\+123,457 張$/, /-98,765 張$/, / · 0 張$/];
     const found = new Set<RegExp>();
     for (let x = box.x + box.width * .35; found.size < signed.length && x < box.x + box.width * .70; x++) {
       if (isMobile) await page.touchscreen.tap(x, y); else await page.mouse.move(x, y);
@@ -453,6 +460,8 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
       const text = await readout.textContent() ?? '';
       for (const match of signed) if (!found.has(match) && match.test(text)) {
         found.add(match);
+        // The amount under the crosshair is drawn in the pane; the compact row never reflows.
+        await expect(flow.locator('.foreign-pane-readout')).toHaveText('外資 ' + text.split(' · ')[1]);
         await expect(disclosure).toHaveText(headline, { useInnerText: true });
         await checkCollapsed(width);
       }
@@ -461,10 +470,10 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
     await disclosure.click();
     await expect(details.getByRole('link', { name: '櫃買中心 · 外資買賣超' })).toBeVisible();
     await expect(details.getByRole('link', { name: '外資及陸資持股比例' })).toBeVisible();
-    await expect(details).toContainText('每日淨買賣股數（不含外資自營商）');
+    await expect(details).toContainText('每日淨買賣張數（不含外資自營商）');
     await expect(details).toContainText('2026-10-06，較舊快照');
     await expect(details).toContainText(`${day(bars[0]!.time)} 至 ${day(bars.at(-2)!.time)} · 99 日`);
-    await expect(details.locator('.foreign-flow-value')).toContainText(/\d{4}-\d{2}-\d{2} · (?:無資料|[+\-\d,]+ 股)/);
+    await expect(details.locator('.foreign-flow-value')).toContainText(/\d{4}-\d{2}-\d{2} · (?:無資料|[+\-\d,]+ 張)/);
     await disclosure.click();
     await checkCollapsed(width);
     await page.mouse.move(1, 1);
@@ -541,6 +550,11 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     const canvas = pane(0);
     await canvas.scrollIntoViewIfNeeded();
     const box = (await canvas.boundingBox())!;
+    // Scrolling can leave the pointer resting over the plot (the browser then
+    // hovers whatever bar is under it), possibly the very bar sampled first.
+    // Park it on the price axis so every sample starts from the resting header.
+    await page.mouse.move(box.x + box.width + 10, box.y + box.height / 2);
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     const sampled: string[] = [];
     for (const fraction of [.18, .40, .62]) {
       const prior = await header.innerText();
@@ -655,8 +669,8 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
     sources: { tpex: { status: 'ok' }, tpexShares: { status: 'stale' } },
     stocks: { [symbol]: {
       foreign: { pct: 18.23, asOf: dates[2] },
-      foreignShares: { count: 1040103, asOf: dates[3], series: mode === 'single' ? [null, null, null, 1040103]
-        : mode === 'isolated' ? [0, null, null, 1040103] : [0, null, 1000000, 1040103] },
+      foreignShares: { count: 1040103000, asOf: dates[3], series: mode === 'single' ? [null, null, null, 1040103000]
+        : mode === 'isolated' ? [0, null, null, 1040103000] : [0, null, 1000000000, 1040103000] },
     } },
   } }));
   await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
@@ -664,7 +678,6 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   const disclosure = flow.getByRole('button', { name: /外資明細/ });
   await expect(flow).toContainText('18.23%');
   if (await disclosure.isVisible()) await disclosure.click();
-  await expect(flow).toContainText(`1,040,103 股（${dates[3]}，較舊快照）`);
   await expect(flow.locator('.foreign-flow-value')).toHaveText(/^\d{4}-\d{2}-\d{2} · /);
   const rows = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
   const panes = await rows.count();
@@ -672,21 +685,23 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   const pricePane = rows.first().locator('td:nth-child(2)');
   const before = await pricePane.boundingBox();
   const toggle = flow.getByRole('button', { name: '總持股趨勢' });
-  await toggle.click();
+  // The trend is shown without a click.
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  const readout = flow.getByLabel('外資及陸資總持股（股）');
-  await expect(readout).toHaveText(`${dates[3]} · 1,040,103 股`);
+  const readout = flow.getByLabel('外資及陸資總持股（張）');
+  await expect(readout).toHaveText(`${dates[3]} · 1,040,103 張`);
+  await expect(flow.locator('.foreign-pane-readout')).toContainText('持股 1,040,103 張');
   await readout.press('ArrowLeft');
-  await expect(readout).toHaveText(`${dates[2]} · 1,000,000 股`);
+  await expect(readout).toHaveText(`${dates[2]} · 1,000,000 張`);
   await expect(flow.locator('.foreign-flow-value')).toContainText(dates[2]!);
   await readout.press('ArrowLeft');
-  await expect(readout).toHaveText(`${dates[0]} · 0 股`);
+  await expect(readout).toHaveText(`${dates[0]} · 0 張`);
   await expect(rows).toHaveCount(panes);
   expect(await pricePane.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await expect(flow.getByLabel('外資及陸資總持股（股）')).toHaveCount(0);
-  await expect(flow).toContainText(`${dates[3]}，較舊快照`);
+  await expect(flow.getByLabel('外資及陸資總持股（張）')).toHaveCount(0);
+  await expect(flow.locator('.foreign-pane-readout')).not.toContainText('持股');
+  await expect(flow).toContainText(`1,040,103 張（${dates[3]}，較舊快照）`);
   await expect(rows).toHaveCount(panes);
   expect(await pricePane.boundingBox()).toMatchObject({ width: before!.width, height: before!.height });
 
@@ -700,7 +715,7 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   await expect(toggle).toHaveCount(0);
   await switchStock(page, '2330.TW');
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
-  await expect(flow).not.toContainText('1,040,103 股');
+  await expect(flow).not.toContainText('1,040,103');
 });
 
 // The first chart request is asynchronous and precedes the personal series.
@@ -734,8 +749,8 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
     expect(route.request().headers()['x-atlas-token']).toBe('test-token');
     if (stock !== symbol) return route.fulfill({ status: 403, json: { status: 'denied' } });
     return route.fulfill({ json: { symbol, status: 'ok',
-      flow: [{ date: dates[0], net: -1100 }, { date: dates[2], net: 0 }, { date: dates[3], net: 3289 }],
-      holdings: dates.map((date, i) => ({ date, count: 80100 + i, pct: 3.2 })) } });
+      flow: [{ date: dates[0], net: -1100000 }, { date: dates[2], net: 0 }, { date: dates[3], net: 3289000 }],
+      holdings: dates.map((date, i) => ({ date, count: (80100 + i) * 1000, pct: 3.2 })) } });
   });
   await openPersonalChart(page);
   const region = page.getByRole('region', { name: '外資買賣超' });
@@ -746,15 +761,17 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   const panes = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
   await expect(panes).toHaveCount(2);
   const flow = region.locator('.foreign-flow-value');
-  await expect(flow).toHaveText(dates[3] + ' · +3,289 股');
-  await region.getByRole('button', { name: '總持股趨勢' }).click();
-  const total = region.getByLabel('外資總持股（股）');
-  await expect(total).toHaveText(dates[3] + ' · 80,103 股');
+  await expect(flow).toHaveText(dates[3] + ' · +3,289 張');
+  await expect(region.getByRole('button', { name: '總持股趨勢' })).toHaveAttribute('aria-pressed', 'true');
+  const total = region.getByLabel('外資總持股（張）');
+  await expect(total).toHaveText(dates[3] + ' · 80,103 張');
+  await expect(region.locator('.foreign-pane-readout')).toHaveText('外資 +3,289 張 · 持股 80,103 張');
   await expect(panes).toHaveCount(2);
-  for (const [i, amount] of [[2, '0 股'], [1, '無資料'], [0, '-1,100 股']] as const) {
+  for (const [i, amount] of [[2, '0 張'], [1, '無資料'], [0, '-1,100 張']] as const) {
     await total.press('ArrowLeft');
-    await expect(total).toHaveText(dates[i] + ' · 80,10' + i + ' 股');
+    await expect(total).toHaveText(dates[i] + ' · 80,10' + i + ' 張');
     await expect(flow).toHaveText(dates[i] + ' · ' + amount);
+    await expect(region.locator('.foreign-pane-readout')).toHaveText(`外資 ${amount} · 持股 80,10${i} 張`);
   }
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
   await expect(region).not.toContainText('FinMind');
@@ -785,7 +802,7 @@ test('[foreign-flow] quota and empty do not appear as zero; hidden listed indica
   await expect(flow).toContainText('查詢額度不足');
   await Promise.all([page.waitForResponse('**/market-chart?listedFlow=2330.TW'), page.reload()]);
   await expect(flow).toContainText('期間無外資買賣超紀錄');
-  await expect(flow).not.toContainText('0 股');
+  await expect(flow).not.toContainText('0 張');
   const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
   if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
   await control.uncheck();
@@ -803,13 +820,13 @@ test('[foreign-flow] a signed-out visitor cannot inherit the previous private ch
   let queries = 0;
   await page.route('**/market-chart?listedFlow=*', route => {
     queries++;
-    return route.fulfill({ json: { symbol, status: 'ok', flow: [{ date: '2026-10-08', net: 54321 }], holdings: 'unavailable' } });
+    return route.fulfill({ json: { symbol, status: 'ok', flow: [{ date: '2026-10-08', net: 54321000 }], holdings: 'unavailable' } });
   });
   await openPersonalChart(page);
   const flow = page.getByRole('region', { name: '外資買賣超' });
   await expect(flow).toContainText('FinMind');
   await openForeignDetails(flow);
-  await expect(flow).toContainText('+54,321 股');
+  await expect(flow).toContainText('+54,321 張');
   await expect(flow).toContainText('持股暫時無法讀取');
   await page.evaluate(() => {
     (window as unknown as { __lineAccount: string | null }).__lineAccount = null;
