@@ -9,11 +9,15 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
+from typing import TYPE_CHECKING
 
 import requests
 
 from scripts import conservative_pe_catalog as catalog
 from scripts import conservative_pe_qualification as q
+
+if TYPE_CHECKING:
+    from scripts.conservative_pe_project import Grant
 
 ROUTER = q.bench.ROUTER
 BASE = "https://openrouter.ai/api/v1"
@@ -145,16 +149,32 @@ class Pool:
     constraints: dict | None = None
     ratings: tuple = field(default=(), repr=False)
     expires: int = 0
+    project: "Grant | None" = field(default=None, repr=False)
+
+    def include_project(self, grant):
+        if not grant:
+            return
+        # Never mix index vintages or resolve conflicting assessments by
+        # picking the higher score. Independent capacities stay independent.
+        if self.scores and grant.scores:
+            if (len({r.index_version for r in (*self.scores.values(), *grant.scores.values())}) != 1
+                    or any(self.scores[k] != grant.scores[k] for k in self.scores.keys() & grant.scores.keys())):
+                return
+        self.project = grant
 
     def score(self, key, now):
+        if self.project and now < self.project.expires and key in self.project.scores:
+            r = self.project.scores[key]
+            if q.current(now, r.measured, q.RATING_TTL):
+                return r
         r = self.scores.get(key)
         if r and now < self.expires and q.current(now, r.measured, q.RATING_TTL):
             return r
         return None
 
-    def improves(self, old, now):
+    def improves(self, old, now, key):
         """No inference from old model names, alias families or mutable defaults."""
-        target = self.score(ROUTER, now)
+        target = self.score(key, now)
         if not target:
             return False
         if old.get("provider") == ROUTER:
@@ -165,7 +185,6 @@ class Pool:
         return any(r and (r.model, r.revision, r.effort) == identity
                    and q.current(now, r.measured, q.RATING_TTL) and target.index_version == r.index_version
                    and target.index > r.index for r in ratings)
-
 
     def row(self):
         c = self.profile.candidate

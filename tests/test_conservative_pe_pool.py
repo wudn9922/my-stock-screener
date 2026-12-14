@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import conservative_pe_pool as pool
+from scripts import conservative_pe_project as project
 from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, m, model_answer
 from test_conservative_pe_catalog import FULL
 
@@ -340,6 +341,7 @@ class PrivateFreePool(unittest.TestCase):
                 m.write_json(path, state)
                 tomorrow = m.budget_state(path, NOW + m.dt.timedelta(days=1))
                 p = self.provider()
+                p.upgrading = ROUTER
                 with self.assertRaisesRegex(m.Skipped, "already attempted"):
                     m.reserve_upgrade(PUBLIC, NEWS, SEGMENTS, p, tomorrow, Mock())
                 self.assertEqual(self.session.post.call_count, 1)
@@ -352,6 +354,92 @@ class PrivateFreePool(unittest.TestCase):
         self.assertTrue(self.selection().profile)
         self.review["expires"] = STAMP + 430
         self.assertIsNone(self.selection().profile)
+
+    def project_proof(self, **changes):
+        target = rating(project.MODEL, project.MODEL, 39, "high")
+        return dict(version=1, keySha256=sha256(KEY.encode()).hexdigest(), observedAt=STAMP-10,
+                    expires=STAMP+3600, pacificDay="2026-11-26", model=project.MODEL, effort="high",
+                    projectChecked=True, freeTier=True, billingDisabled=True, dedicatedWindow=True,
+                    noPaidFallback=True, noOtherLimits=True, rpm=1, tpm=20_000, rpd=8, used=7, remaining=1,
+                    ledgerAttempts=0, indexVersion="private-index",
+                    standard=[dict(provider=project.ID, immutable=True, rating=target)]) | changes
+
+    def project_env(self, **changes):
+        return dict(GEMINI_API_KEY=KEY, CONSERVATIVE_PE_PROJECT_REVIEW=json.dumps(self.project_proof(**changes)))
+
+    def test_project_free_proof_is_specific_to_key_model_effort_and_pacific_quota_window(self):
+        for bad in (dict(keySha256="unbound"), dict(projectChecked=False), dict(dedicatedWindow=False),
+                    dict(noPaidFallback=False), dict(noOtherLimits=False), dict(billingDisabled=False),
+                    dict(freeTier=False), dict(model="gemini-3.8-flash"), dict(effort="medium"),
+                    dict(used=8, remaining=0), dict(remaining=2), dict(rpd=True), dict(tpm=1000), dict(rpm=0),
+                    dict(observedAt=STAMP+1), dict(pacificDay="2026-11-27"), dict(expires=STAMP+180),
+                    dict(expires=STAMP+86400), dict(ledgerAttempts=1)):
+            with self.subTest(bad=bad), TemporaryDirectory() as directory:
+                self.run_main(directory, dict(m.empty_budget(NOW), used=45),
+                              CONSERVATIVE_PE_OPENROUTER_ENABLED="0", **self.project_env(**bad))
+        self.session.post.assert_not_called()
+
+    def test_project_one_remaining_attempt_ranked_first_then_other_confirmed_capacity(self):
+        # One reviewed call even though another model still has an unrelated balance.
+        state = dict(m.empty_budget(NOW), used=45)
+        other = self.rows["gemini-flash"]
+        state["windows"][m.quota_key(other)] = dict(day="2026-11-26", used=10, tokens=1000)
+        direct = model_answer("gemini", json.dumps(ANSWER))
+        direct.json.return_value["modelVersion"] = project.MODEL
+        self.session.get.return_value = quota(1)
+        self.session.post.side_effect = [direct, response(receipt())]
+        with TemporaryDirectory() as directory:
+            reports, _ = self.run_main(directory, state, **self.project_env())
+            self.assertEqual(reports, ["AAA", "BBB", "DONE"])
+            first, second = self.session.post.call_args_list
+            self.assertTrue(first.args[0].endswith("/models/gemini-3.6-flash:generateContent"))
+            generation = first.kwargs["json"]["generationConfig"]
+            self.assertEqual(generation["thinkingConfig"], {"thinkingLevel": "HIGH", "includeThoughts": False})
+            self.assertEqual(generation["maxOutputTokens"], 8192)
+            self.assertEqual(first.kwargs["timeout"], 180)
+            self.assertIn("openrouter.ai", second.args[0])
+            self.assertEqual(state["providers"], {ROUTER: 1, project.ID: 1})
+            self.assertEqual(state["windows"][m.quota_key(other)]["used"], 10)
+            self.assertEqual(state["windows"]["GEMINI_API_KEY:" + project.MODEL]["attempts"], 1)
+            again, _ = self.run_main(directory, state, CONSERVATIVE_PE_OPENROUTER_ENABLED="0", **self.project_env())
+            self.assertEqual(reports, again)
+            self.assertEqual(self.session.post.call_count, 2)
+
+    def test_project_free_grant_rechecked_after_durable_reservation_and_on_rotation(self):
+        env = self.project_env()
+        state = m.empty_budget(NOW)
+        checked = project.grant(env, self.rows, state, NOW)
+        self.assertTrue(checked)
+        group = pool.Pool("disabled")
+        group.include_project(checked)
+        def revoke(ledger):
+            env.update(self.project_env(billingDisabled=False))
+        p = m.Providers(self.session, env, state=state, pool=group, current=self.current, publish=revoke, sleep=Mock())
+        with self.assertRaises(m.RouteDeferred):
+            p.call(project.ID, "test")
+        self.session.post.assert_not_called()
+        self.assertIsNone(project.grant(self.project_env(), self.rows, state, NOW))
+        self.assertIsNone(project.grant(self.project_env(), self.rows, state, NOW + m.dt.timedelta(days=1)))
+        # Newly verified snapshot: 9 total / 8 used, one extra, including the
+        # prior reservation in ledgerAttempts. Neither count can be added twice.
+        rechecked = self.project_env(rpd=9, used=8, ledgerAttempts=1)
+        self.assertEqual(project.grant(rechecked, self.rows, state, NOW).row["daily_limit"], 2)
+
+    def test_project_rejects_wrong_response_and_no_benchmark_or_static_registration(self):
+        env = self.project_env()
+        state = m.empty_budget(NOW)
+        checked = project.grant(env, self.rows, state, NOW)
+        self.assertNotIn(project.ID, [row["id"] for row in m.load_providers(env=env)])
+        group = pool.Pool("disabled")
+        group.include_project(checked)
+        p = m.Providers(self.session, env, state=state, pool=group, current=self.current, sleep=Mock())
+        direct = model_answer("gemini", json.dumps(ANSWER))
+        direct.json.return_value["modelVersion"] = "gemini-3.8-flash"
+        self.session.post.return_value = direct
+        with self.assertRaisesRegex(m.ProviderInvalid, "unverified-project-model"):
+            p.call(project.ID, "test")
+        self.assertNotIn(project.ID, p.available())
+        self.assertEqual(state["providers"], {project.ID: 1})
 
     def test_extra_requires_proof_reduced_admin_limit_or_exhausted_shared_counter_stops(self):
         for kwargs in (dict(CONSERVATIVE_PE_FREE_REVIEW=""), dict(CONSERVATIVE_PE_AI_LIMIT="1"),

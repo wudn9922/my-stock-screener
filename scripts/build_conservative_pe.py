@@ -1109,12 +1109,25 @@ class Providers:
                 continue
             self.rows[row["id"]] = row
         self.pool, self.extra_only = pool, False
+        self.upgrading = None
+        self.verified_routes = set()
+        self.project_id = None
         self.observed = {}
         if pool and pool.profile:
             row = pool.row()
             if config is not None or row["id"] in self.rows:
                 raise Invalid("Duplicate free provider configuration")
             self.rows[row["id"]] = row
+            self.verified_routes.add(row["id"])
+        if pool and pool.project:
+            row = pool.project.row
+            if config is not None or row["id"] in self.rows or any(
+                    r["model"] == row["model"] for r in self.rows.values()):
+                raise Invalid("Duplicate project configuration")
+            self.rows[row["id"]] = row
+            self.project_id = row["id"]
+            self.next[self.project_id] = self.clock() + row["min_interval_seconds"]
+            self.verified_routes.add(self.project_id)
         if not self.rows:
             raise Invalid("No free-tier provider credentials configured")
 
@@ -1134,7 +1147,11 @@ class Providers:
                 return -rating.index if rating else 1
             candidates.sort(key=priority)  # stable for ties and the original unrated providers
             if self.extra_only:
-                candidates = [key for key in candidates if key == "openrouter-free"]
+                candidates = [key for key in candidates if key in self.verified_routes]
+            if self.upgrading:
+                candidates = [key for key in candidates if key == self.upgrading]
+            if self.project_id in candidates and not self.pool.project.current(current):
+                candidates.remove(self.project_id)
             if not self.pool.remaining and "openrouter-free" in candidates:
                 candidates.remove("openrouter-free")
         return candidates
@@ -1231,7 +1248,8 @@ class Providers:
         else:
             check_openrouter(row)
         configured_timeout = row.get("timeout_seconds", 90)
-        minimum_budget = MIN_REQUEST_SECONDS + REQUEST_CLEANUP_SECONDS
+        project = provider == self.project_id
+        minimum_budget = (configured_timeout if project else MIN_REQUEST_SECONDS) + REQUEST_CLEANUP_SECONDS
         model = row["model"]
         url = row["base_url"]
         if row["type"] == "gemini":
@@ -1294,6 +1312,12 @@ class Providers:
                 if last_error is not None:
                     raise last_error from None
                 raise
+            if project:
+                from scripts.conservative_pe_project import grant
+                proof = grant(self.env, self.rows, self.state, self.current(), reserved=True)
+                if not proof or proof != self.pool.project or proof.row != row:
+                    self.disabled.add(provider)
+                    raise RouteDeferred("Project review no longer valid")
             if dynamic:
                 if self.deadline - self.clock() < configured_timeout + REQUEST_CLEANUP_SECONDS:
                     raise StopRun()
@@ -1306,7 +1330,7 @@ class Providers:
             # Reserving/publishing the ledger takes real time. Re-read the monotonic
             # clock right before the POST rather than granting a new full timeout.
             timeout = min(configured_timeout, self.deadline - self.clock() - REQUEST_CLEANUP_SECONDS)
-            if timeout < (configured_timeout if dynamic else MIN_REQUEST_SECONDS) or self.current().date().isoformat() != self.state["day"]:
+            if timeout < (configured_timeout if dynamic or project else MIN_REQUEST_SECONDS) or self.current().date().isoformat() != self.state["day"]:
                 # Leave any already persisted pre-request reservation intact, fail closed.
                 raise last_error or StopRun()
             self.used[provider] = self.used.get(provider, 0) + 1
@@ -1354,6 +1378,9 @@ class Providers:
                       f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt) or single_attempt).lower()}", flush=True)
             if dynamic:
                 self.halt_pool(provider)
+            if project:
+                self.disabled.add(provider)
+                raise self.failure(provider, reason, ProviderTransient)
             last_error = self.failure(provider, reason, ProviderTransient)
             if reason == "http-429" and row["secret"] == "GROQ_API_KEY":
                 print(f"provider_rate_limit provider={provider} symbol={normalize(symbol) or '-'} "
@@ -1431,7 +1458,10 @@ class Providers:
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise self.failure(provider, "invalid-json", ProviderInvalid) from None
         actual = payload.get("modelVersion" if row["type"] == "gemini" else "model")
-        self.observed[provider] = actual if isinstance(actual, str) and re.fullmatch(
+        if project and actual != model:
+            self.disabled.add(provider)
+            raise self.failure(provider, "unverified-project-model", ProviderInvalid)
+        self.observed[provider] = actual if isinstance(actual, str) and actual != self.env[row["secret"]] and re.fullmatch(
             r"[@A-Za-z0-9][A-Za-z0-9._/@:-]{0,199}", actual) else None
         return raw, model
 
@@ -1463,8 +1493,8 @@ class Providers:
                     raise
                 break
             except RouteDeferred:
-                if self.extra_only:
-                    raise StopRun() from None
+                # The candidate list was already scoped to verified routes
+                # after the base budget, and to one pinned key for upgrades.
                 deferred = True
                 continue
             except (Transient, Skipped) as error:
@@ -1697,7 +1727,7 @@ def followup_has_budget(path, current, env):
             and not state.get("poolHalted") and state["providers"].get("openrouter-free", 0) < 50)
     cap = analysis_limit(env)
     return ((state["used"] < cap and any(provider_available(state, row, current) for row in load_providers()))
-            or (cap == DAILY_LIMIT and hint))
+            or (cap == DAILY_LIMIT and (hint or env.get("PROJECT_REVIEW_PRESENT") == "1")))
 
 
 def plan_reports(selected, state, limit, output, current, *, sec=None):
@@ -1797,18 +1827,26 @@ def stock_failure_reason(error):
     return "Invalid public data" if isinstance(error, (Invalid, KeyError, TypeError, ValueError)) else "Analysis unavailable"
 
 
-def upgrade_candidates(selected, state, output, pool, stamp):
+def upgrade_candidates(selected, state, output, providers, stamp):
     """Compare current, known, like-for-like analyses only. Never score an alias."""
     for symbol, company in sorted(selected.items()):
         path = output / (symbol + ".json")
         if state["attempted"].get(symbol) == state["day"] or not recent(path, stamp, company["baseline"]):
             continue
+        providers.upgrading = None
         try:
+            available = providers.available()
+            if not available:
+                return
+            target = available[0]
             old = json.loads(path.read_text(encoding="utf-8"))
             if (old["symbol"] == symbol and isinstance(old.get("provider"), str)
                     and "scenarioEps" in old and "affectedEarningsRatio" in old
-                    and pool.improves(old, int(stamp.timestamp()))):
+                    and providers.pool.improves(old, int(providers.current().timestamp()), target)):
+                providers.upgrading = target
                 yield company, old
+        except StopRun:
+            return
         except (OSError, KeyError, TypeError, ValueError):
             continue
 
@@ -1816,8 +1854,11 @@ def upgrade_candidates(selected, state, output, pool, stamp):
 def reserve_upgrade(public, news, segments, providers, state, publish):
     # Hash only the actual trimmed public input and the candidate identity.
     # Fresh AA observations, timestamps and queue order do not reset dedup.
-    prompt, _, _ = build_prompt(public, news, segments, providers.pool.row())
-    c = providers.pool.profile.candidate
+    target = providers.upgrading
+    prompt, _, _ = build_prompt(public, news, segments, providers.rows[target])
+    c = providers.pool.score(target, int(providers.current().timestamp()))
+    if not c:
+        raise Skipped("Prior analysis retained")
     identity = json.dumps([PROMPT_VERSION, prompt, c.model, c.revision, c.effort])
     digest = sha256(identity.encode()).hexdigest()
     hashes = state.setdefault("upgrades", {}).setdefault(public["symbol"], [])
@@ -1836,13 +1877,13 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         if (upgrade and not counts["failed"] and not counts.get("validation_skips")
                 and all((output / (s + ".json")).is_file() for s in upgrade)):
             providers.extra_only = True
-            yield from upgrade_candidates(upgrade, state, output, providers.pool, current())
+            yield from upgrade_candidates(upgrade, state, output, providers, current())
 
     for company, old in batches():
         # The original stock budget is not evidence of extra provider capacity.
-        # After it, the only admissible calls use the independently proven route.
+        # After it, calls require an independently proven allocation.
         if state["used"] >= DAILY_LIMIT:
-            if not providers.pool or not providers.pool.profile:
+            if not providers.verified_routes:
                 break
             providers.extra_only = True
         try:
@@ -1870,11 +1911,14 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             answer = providers.analyze(public, news, segments)
             completed = current()
             if old is not None:
-                if (answer.get("affectedEarningsRatio") is None or not answer.get("segment")
+                target = providers.upgrading
+                best = providers.pool.score(target, int(completed.timestamp()))
+                if (not best or answer.get("provider") != target or answer.get("model") != best.model
+                        or answer.get("affectedEarningsRatio") is None or not answer.get("segment")
                         or public["symbol"] != symbol or public["baseline"] != old["baseline"]
-                        or not providers.pool.improves(old, int(completed.timestamp()))
-                        or answer.get("modelRevision") != providers.pool.profile.candidate.revision
-                        or answer.get("modelEffort") != providers.pool.profile.candidate.effort
+                        or not providers.pool.improves(old, int(completed.timestamp()), target)
+                        or answer.get("modelRevision") != best.revision
+                        or answer.get("modelEffort") != best.effort
                         or json.loads(path.read_text(encoding="utf-8")) != old):
                     raise Skipped("Prior analysis retained")
             write_report(path, public, answer, completed)
@@ -2054,6 +2098,7 @@ def main():
     pool = None
     if args.mode != "probe":
         from scripts.conservative_pe_pool import Pool, select_pool
+        from scripts.conservative_pe_project import grant
         primary = {row["id"]: row for row in load_providers()}
         if cap == 0:
             pool = Pool("administrator-limit")
@@ -2063,6 +2108,8 @@ def main():
             pool = Pool("time-limit")
         else:
             pool = select_pool(session, env, primary, now)
+        if cap and deadline - time.monotonic() >= MIN_REMAINING:
+            pool.include_project(grant(env, primary, state, now()))
     providers = Providers(session, env, state=state, publish=publish_budget if args.mode != "probe" else None,
                           deadline=deadline, current=now, pool=pool)
     news_session = NewsPacer(session)
@@ -2075,7 +2122,7 @@ def main():
             stream.write("publish_reports=true\n")
     OUTPUT.mkdir(parents=True, exist_ok=True)
     chosen = plan_reports(selected, state, cap, OUTPUT, current, sec=sec)
-    extra = cap == DAILY_LIMIT and pool.profile and pool.remaining
+    extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
         # Keep initial evidence ordering, but put all unpublished reports
         # ahead of age refresh and upgrades. Use normal evidence validation.
@@ -2096,8 +2143,8 @@ def main():
                f'skipped: {counts["skipped"]} | failed: {counts["failed"]} | missing reports: {missing}\n\n'
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
                f'actionable {counts["failed"] - counts["capacity_failed"]}\n\n'
-               f'Free route: {pool.status} | upgraded: {counts.get("upgraded", 0)} | '
-               f'AA unrated: {", ".join(k for k in providers.rows if k not in pool.scores) or "-"}\n\n'
+               f'Free route: {pool.status} | project: {"verified" if pool.project else "not admitted"} | upgraded: {counts.get("upgraded", 0)} | '
+               f'AA unrated: {", ".join(k for k in providers.rows if not pool.score(k, int(now().timestamp()))) or "-"}\n\n'
                f'UTC slots reserved: {state["used"]}/{cap} | reviewed route requests: {state["providers"].get("openrouter-free", 0)}/50\n\n'
                f'{validation_skip_summary(counts)}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
