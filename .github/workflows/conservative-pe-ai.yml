@@ -14,11 +14,11 @@ on:
         options: [normal, probe]
         default: normal
       confirm_project:
-        description: 'Owner only: I confirm the existing key is on the same dedicated, unbilled Free Tier project. No other use, limits or paid fallback. Fill missing reports only.'
+        description: 'Owner only: I confirm the existing key is on the same dedicated, unbilled Free Tier project. No other use, limits or paid fallback. For RESUME-503 I rechecked quota after HTTP 503. Fill gaps only.'
         type: boolean
         default: false
       project_observation:
-        description: 'Only with confirmation: UTC observation, model, effort and exact RPD RPM TPM usage: YYYY-MM-DDTHH:MMZ gemini-3.6-flash HIGH 0/20 0/5 0/250000'
+        description: 'Only with confirmation: YYYY-MM-DDTHH:MMZ gemini-3.6-flash HIGH 0/20 0/5 0/250000. After a 503 only, use a fresh UTC observation and replace 0/20 with RESUME-503 N/20 (observed daily use, 1–19).'
         type: string
         default: ''
   pull_request:

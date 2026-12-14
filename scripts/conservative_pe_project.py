@@ -10,7 +10,7 @@ reviewed AI Studio project quota snapshot. It is not a billing credential.
 Check the key's project, tier, billing and usage against the local ledger;
 do not issue one if another client/project key uses this model during the grant.
 Renew in the same secret, at most one Pacific day. Never pass this secret
-as an input. A separate owner-confirmed empty window is single-use and
+as an input. A separate owner-confirmed observation is single-use and
 supplies no key, digest, private data or ratings through the dispatch.
 """
 from dataclasses import dataclass, field
@@ -98,8 +98,8 @@ def grant(env, rows, state, stamp, *, reserved=False):
 def owner_window(env, state, stamp, mode):
     """A fresh, explicit owner confirmation, not an arbitrary grant document.
 
-    Only an unused, exclusive window is admissible. The first reservation
-    consumes the observation for new runs. The in-process grant is subsequently
+    After a 503 a fresh confirmation must match both gross and used counters.
+    One reservation consumes the observation. The in-process grant is
     revalidated by grant() on every POST, with the ordinary durable counters.
     """
     confirmed = env.get("PROJECT_CONFIRMED", "0")
@@ -119,11 +119,14 @@ def owner_window(env, state, stamp, mode):
             or env.get("GITHUB_REPOSITORY_OWNER_ID") != actor_id):
         raise ValueError("Invalid project confirmation")
     match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z) "
-                         + re.escape(MODEL) + r" HIGH 0/(20) 0/(5) 0/(250000)", observation)
+                         + re.escape(MODEL) + r" HIGH (?:0|RESUME-503 ([1-9]|1[0-9]))/(20) 0/(5) 0/(250000)", observation)
     if not match:
         raise ValueError("Unsupported project observation")
     observed = datetime.strptime(match[1], "%Y-%m-%dT%H:%MZ").replace(tzinfo=pe.UTC)
-    rpd, rpm, tpm = map(int, match.groups()[1:])
+    used = int(match[2] or 0)
+    rpd, rpm, tpm = map(int, match.groups()[2:])
+    if used and stamp - observed > timedelta(minutes=30):
+        raise ValueError("Resume requires a fresh quota observation")
 
     def midnight(tz):
         return (observed.astimezone(tz) + timedelta(days=1)).replace(hour=0, minute=0)
@@ -137,11 +140,16 @@ def owner_window(env, state, stamp, mode):
                  observedAt=int(observed.timestamp()), expires=int(expiry.timestamp()),
                  pacificDay=observed.astimezone(pe.PACIFIC).date().isoformat(),
                  projectChecked=True, freeTier=True, billingDisabled=True, dedicatedWindow=True,
-                 noPaidFallback=True, noOtherLimits=True, rpm=rpm, tpm=tpm, rpd=rpd, used=0,
-                 remaining=rpd, ledgerAttempts=0, standard=[])
+                 noPaidFallback=True, noOtherLimits=True, rpm=rpm, tpm=tpm, rpd=rpd, used=used,
+                 remaining=rpd - used, ledgerAttempts=used, standard=[])
     private = dict(GEMINI_API_KEY=key, CONSERVATIVE_PE_PROJECT_REVIEW=json.dumps(proof))
     checked = grant(private, {}, state, stamp)
-    if (not checked or state["providers"].get(ID) or pe.provider_usage(state, checked.row, stamp)["used"]
-            or pe.provider_usage(state, checked.row, stamp).get("attempts")):
-        raise ValueError("Project window not empty or unavailable")
+    # Require exact agreement, never reset a window or infer that a 503 was
+    # free. A new attempt (including a failed retry) invalidates this input.
+    if not checked or state["day"] != stamp.astimezone(pe.UTC).date().isoformat():
+        raise ValueError("Project window unavailable")
+    usage = pe.provider_usage(state, checked.row, stamp)
+    if (state["providers"].get(ID, 0) != used or usage["used"] != used
+            or usage.get("attempts", 0) != used or bool(usage["tokens"]) != bool(used)):
+        raise ValueError("Project usage does not match reservations")
     return private
