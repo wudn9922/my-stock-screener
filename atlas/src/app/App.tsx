@@ -1,4 +1,5 @@
 import { readWorkspaceBars } from '../market-data/twRealtime';
+import { isStorageScopeChange } from '../market-data/CachedMarketDataProvider';
 import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
@@ -286,6 +287,8 @@ export function App({
   useEffect(() => setQuickEditing(false), [symbol, tf, selected]);
   const [catalogEntries, setCatalogEntries] = useState<SymbolCatalogEntry[]>([]);
   const refreshController = useRef<AbortController | null>(null);
+  // Reloads after the account's storage scope changed mid-load (sign-in settling on a cold start).
+  const storageScopeReloads = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const loadHistory = useChartHistoryLoad(active && !result && !refreshing);
   const refreshPendingNotice = useRef('');
@@ -546,6 +549,7 @@ export function App({
           legacyVolumeFor(symbol, settings.preferences, tf),
         );
         setResult(result);
+        storageScopeReloads.current = 0;
         liveState.current.result = result;
         intradayClock.current = { key: chartContext, lastAttempt: Date.now() };
         setLoadedSeries({ context: chartContext, result });
@@ -584,6 +588,13 @@ export function App({
           });
       },
       (error) => {
+        // The cache refuses to finish a read started under another account scope. That is the
+        // account settling, not a market-data failure, so load again under the current scope.
+        if (live && !abort.signal.aborted && isStorageScopeChange(error) && storageScopeReloads.current < 3) {
+          storageScopeReloads.current++;
+          setReloadToken((n) => n + 1);
+          return;
+        }
         if (isMarketLoginRequired(error)) setLoginRequired(true);
         else setDataError(reportError('market', error));
         setLoading(false);

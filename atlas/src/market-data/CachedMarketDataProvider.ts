@@ -614,6 +614,13 @@ export class CachedMarketDataProvider implements MarketDataProvider {
   }
 
   private assertContext(context: string) {
-    if (context !== getStorageContextKey()) throw new DOMException('Account storage context changed', 'AbortError');
+    if (context !== getStorageContextKey()) throw new DOMException(STORAGE_SCOPE_CHANGED, 'AbortError');
   }
+}
+
+const STORAGE_SCOPE_CHANGED = 'Account storage context changed';
+/** A read that started under a different account scope was refused; the caller may read again. */
+export function isStorageScopeChange(error: unknown): boolean {
+  const value = error as { name?: unknown; message?: unknown } | null;
+  return !!value && value.name === 'AbortError' && value.message === STORAGE_SCOPE_CHANGED;
 }
