@@ -1,10 +1,14 @@
 import { test } from '../e2e-support/test';
 import { readFileSync } from 'node:fs';
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from "./mocks";
 import { openStockMenu, closeStockMenu } from '../e2e/site-helpers';
+
+// The digest is collapsed by default; open it before reading its contents.
+const openNews = (page: Page) => page.getByRole('region', { name: '華爾街新聞' }).getByRole('button', { name: /^華爾街新聞/ }).click();
+
 const at = Date.parse("2026-11-03T16:02:00Z") / 1000;
 
 test("ANT and Claude find the IPO record, open details and never open a fictitious stock chart", async ({
@@ -217,6 +221,7 @@ test('news digest retries 503 in place and shows the next 200 only after loading
   const retry = card.getByRole('button', { name: '重新載入新聞', exact: true });
   try {
     await page.goto('./?page=markets&market=us');
+    await openNews(page);
     await expect(card.getByRole('alert')).toHaveText('新聞載入失敗，請稍後重試。');
     await expect(retry).toBeVisible();
     await expect(card.getByText('目前沒有新聞報告。', { exact: true })).toHaveCount(0);
@@ -250,6 +255,7 @@ test('news digest keeps repeated failures retryable and distinguishes a valid em
       : route.fulfill({ json: { version: 1, latest: null, history: [] } });
   });
   await page.goto('./?page=markets&market=us');
+  await openNews(page);
   const card = page.getByRole('region', { name: '華爾街新聞' });
   const retry = card.getByRole('button', { name: '重新載入新聞', exact: true });
   await expect(card.getByRole('alert')).toHaveText('新聞載入失敗，請稍後重試。');
@@ -304,12 +310,14 @@ test('news digest aborts on leaving the market and ignores a late response after
   const card = page.getByRole('region', { name: '華爾街新聞' });
   try {
     await page.goto('./?page=markets&market=us');
+    await openNews(page);
     await expect(card.getByRole('status')).toHaveText('正在載入新聞…');
     await expect.poll(() => requests).toBe(1);
     await page.getByRole('tab', { name: '台灣', exact: true }).click();
     await expect(card).toHaveCount(0);
     await expect(page.locator('html')).toHaveAttribute('data-old-news-aborted', 'yes');
     await page.getByRole('tab', { name: '美國', exact: true }).click();
+    await openNews(page);
     await expect(card.getByText('新請求的新聞', { exact: true })).toBeVisible();
     expect(requests).toBe(2);
   } finally {
@@ -352,6 +360,7 @@ test('news screenshot 404 is isolated from the digest, healthy image and histori
     return route.fulfill({ contentType: 'image/jpeg', body: screenshotJpeg });
   });
   await page.goto('./?page=markets&market=us');
+  await openNews(page);
   const card = page.getByRole('region', { name: '華爾街新聞' });
   await expect(card.getByText('有內容的新聞正文', { exact: true })).toBeVisible();
   const healthy = card.getByRole('button', { name: 'FT 放大截圖', exact: true });
@@ -419,6 +428,7 @@ test('closing a pending screenshot keeps a late 404 out of the next viewer', asy
   const goodViewer = page.getByRole('dialog', { name: 'FT 新聞截圖', exact: true });
   try {
     await page.goto('./?page=markets&market=us', { waitUntil: 'domcontentloaded' });
+    await openNews(page);
     const pendingButton = card.getByRole('button', { name: 'WSJ 放大截圖', exact: true });
     await pendingButton.scrollIntoViewIfNeeded();
     await expect.poll(() => badRequests).toBeGreaterThanOrEqual(1);
@@ -548,6 +558,7 @@ test('unpublished text shows the existing public screenshots and retries to a fu
   await page.route('**/news/*.jpg', r => r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"></svg>'}));
   await page.clock.setFixedTime(new Date('2026-12-11T09:40:00Z'));
   await page.goto('./?page=markets&market=us');
+  await openNews(page);
   const card = page.getByRole('region',{name:'華爾街新聞'});
   await expect(card.getByRole('status')).toContainText('文字摘要尚未發布');
   await expect(card.locator('figure').filter({hasText:"Barron's"})).toContainText('（舊）');
@@ -575,6 +586,7 @@ test('news digest 503 still opens public screenshots and retries without claimin
   });
   await page.route('**/news/*.jpg', r => r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"></svg>'}));
   await page.goto('./?page=markets&market=us');
+  await openNews(page);
   const card = page.getByRole('region',{name:'華爾街新聞'});
   await expect(card.getByRole('alert')).toContainText('摘要載入失敗');
   await expect(card).not.toContainText('尚未發布');
@@ -595,6 +607,7 @@ test('missing public index is distinct from a valid empty digest; broken index i
   let attempts = 0;
   await page.route('**/news/state.json', r => r.fulfill({status:++attempts === 1 ? 503 : 404,body:'unavailable'}));
   await page.goto('./?page=markets&market=us');
+  await openNews(page);
   const card = page.getByRole('region',{name:'華爾街新聞'});
   await expect(card.getByRole('alert')).toContainText('新聞載入失敗');
   await card.getByRole('button',{name:'重新載入新聞'}).click();
