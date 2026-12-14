@@ -68,10 +68,10 @@ class RunTests(unittest.TestCase):
         return pe.Providers(self.session, {"OPENROUTER_API_KEY": KEY}, config=[row],
                             current=lambda: NOW, clock=lambda: 0, sleep=Mock())
 
-    def go(self, chosen, providers):
+    def go(self, chosen, providers, **options):
         with patch.object(pe, "evidence_for", side_effect=lambda c, *a: (dict(c, companyName="Test Inc."), NEWS, SEGMENTS)), \
                 redirect_stdout(StringIO()) as log:
-            result = fill.run(chosen, self.output, Mock(), Mock(), providers, current=lambda: NOW)
+            result = fill.run(chosen, self.output, Mock(), Mock(), providers, current=lambda: NOW, **options)
         self.assertNotIn(KEY, log.getvalue())
         return result
 
@@ -97,7 +97,31 @@ class RunTests(unittest.TestCase):
         self.assertEqual(old.read_text(), original)
         self.assertEqual(counts["qwen"]["written"], 0)
         self.assertEqual(len(rows), 1)
-        self.assertIn("unavailable", reason)
+        self.assertIn("HTTP 429", reason)
+
+    def test_busy_upstream_with_free_requests_left_waits_and_retries_same_stock(self):
+        self.session.post.side_effect = [response(429), response(429), completion()]
+        sleep = Mock()
+        counts, rows, reason = self.go([("missing", company("A"))], self.providers(),
+                                       quota_left=lambda: (40, 50), sleep=sleep)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [60, 120])
+        self.assertEqual((counts["missing"]["written"], rows), (1, [("missing", "A", "written", "Report written")]))
+        self.assertEqual(reason, "list finished")
+
+    def test_persistent_rate_limit_or_empty_quota_stops_without_more_requests(self):
+        self.session.post.return_value = response(429)
+        sleep = Mock()
+        counts, rows, reason = self.go([("missing", company("A")), ("missing", company("B"))], self.providers(),
+                                       quota_left=lambda: (40, 50), sleep=sleep)
+        self.assertEqual(sleep.call_count, len(fill.RATE_LIMIT_WAITS))
+        self.assertEqual(self.session.post.call_count, len(fill.RATE_LIMIT_WAITS) + 1)
+        self.assertEqual([r[1] for r in rows], ["A"])
+        self.assertIn("upstream still busy", reason)
+        self.session.post.reset_mock()
+        sleep.reset_mock()
+        counts, rows, reason = self.go([("missing", company("C"))], self.providers(), quota_left=lambda: (0, 50), sleep=sleep)
+        self.assertEqual((self.session.post.call_count, sleep.call_count), (1, 0))
+        self.assertIn("no free requests left", reason)
 
     def test_unverified_cost_stops_after_one_request(self):
         self.session.post.return_value = completion(usage={"cost": 0.001})

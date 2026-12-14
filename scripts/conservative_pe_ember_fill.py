@@ -20,6 +20,9 @@ from scripts import build_conservative_pe as pe
 
 QWEN_PROVIDERS = frozenset({"groq-qwen", "cloudflare-qwen"})
 MAX_CALLS = 50  # OpenRouter :free daily ceiling for accounts under 10 credits; pinned row cap.
+# An instant HTTP 429 while the account still has free requests left is shared
+# upstream capacity, not our daily quota: wait and retry the same stock.
+RATE_LIMIT_WAITS = (60, 120, 240, 300, 300)
 
 
 def is_qwen(report):
@@ -64,12 +67,16 @@ def free_requests_left(session, key):
     return None
 
 
-def run(chosen, output, session, sec, providers, current=pe.now):
+def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep):
     """chosen: list of (kind, company). Returns per-kind counters and result rows."""
     counts = {kind: dict(written=0, skipped=0, failed=0) for kind in ("missing", "qwen")}
     rows = []
     stop_reason = "list finished"
-    for kind, company in chosen:
+    route = next(iter(providers.rows))
+    streak = 0
+    queue = list(chosen)
+    while queue:
+        kind, company = queue[0]
         symbol = company["symbol"]
         try:
             if not providers.available(wait=True):
@@ -80,6 +87,7 @@ def run(chosen, output, session, sec, providers, current=pe.now):
             break
         stamp = current()
         stop = False
+        limited_before = providers.failures.get(route, {}).get("http-429", 0)
         try:
             public, news, segments = pe.evidence_for(company, session, sec, stamp)
             path = output / (public["symbol"] + ".json")
@@ -96,6 +104,24 @@ def run(chosen, output, session, sec, providers, current=pe.now):
             stop = isinstance(error, pe.Exhausted) or (isinstance(error, pe.UpstreamFailure) and error.exhausted)
         except pe.ET.ParseError:
             status, reason = "failed", "RSS unavailable"
+        limited = status == "failed" and providers.failures.get(route, {}).get("http-429", 0) > limited_before
+        if limited:
+            left = quota_left()
+            wait = RATE_LIMIT_WAITS[streak] if streak < len(RATE_LIMIT_WAITS) else None
+            print(f"rate_limited symbol={pe.normalize(symbol) or '-'} free_left={'unknown' if left is None else left[0]} "
+                  f"wait={wait if wait is not None else 'none'}", flush=True)
+            if (wait is not None and left is not None and left[0] > 0
+                    and providers.deadline - providers.clock() >= wait + pe.MIN_REMAINING):
+                streak += 1
+                sleep(wait)
+                providers.disabled.discard(route)
+                providers.cooling.pop(route, None)
+                continue  # Same stock again; the failed attempt is not counted as a result.
+            stop, reason = True, "OpenRouter rate limit (HTTP 429)" + (
+                "; no free requests left today" if left is not None and left[0] == 0 else "; upstream still busy")
+        elif status == "written":
+            streak = 0
+        queue.pop(0)
         counts[kind][status] += 1
         rows.append((kind, symbol, status, reason))
         print(f"stock_result kind={kind} symbol={pe.normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
@@ -138,7 +164,8 @@ def main(argv=None):
         rows = []
     else:
         chosen = [("missing", company) for company in missing] + [("qwen", company) for company in qwen]
-        counts, rows, stop_reason = run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers)
+        counts, rows, stop_reason = run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
+                                        quota_left=lambda: free_requests_left(session, key))
     after = free_requests_left(session, key)
     remaining_missing = sum(not (pe.OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     remaining_qwen = sum(1 for symbol in selected
