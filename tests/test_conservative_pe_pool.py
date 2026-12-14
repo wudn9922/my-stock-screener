@@ -1,0 +1,374 @@
+"""Production entry points, synthetic evidence only; no live requests or writes."""
+from contextlib import redirect_stdout
+from functools import partial
+from hashlib import sha256
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from scripts import conservative_pe_pool as pool
+from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, m, model_answer
+from test_conservative_pe_catalog import FULL
+
+STAMP = int(NOW.timestamp())
+KEY = "fictional-noncredential"
+ID = "fictional/temporary:free"
+TAG = "example/one"
+ROUTER = "openrouter-free"
+ENV = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
+       "CONSERVATIVE_PE_OPENROUTER_ENABLED": "1", "OPENROUTER_API_KEY": KEY,
+       "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+       "GROQ_API_KEY": "fixture"}
+
+
+def rating(name, revision, index, effort="low"):
+    return dict(model=name, revision=revision, effort=effort, evaluation_id="private-decision-" + name,
+                index_version="private-index", measured=STAMP - 10, index=index)
+
+
+def reviewed(name=ID, tag=TAG, index=29.875, finance=15):
+    revision = name[:-5] + "-20261101"
+    cases = [*pool.q.bench.CASES, *(f"holdout:{i:064x}" for i in range(16))]
+    return dict(candidate=dict(route=ROUTER, model=name, revision=revision,
+                               endpoint=tag, effort="high", cap=8192, timeout=60),
+                rating=dict(rating(name, revision, index, "high"), finance=finance),
+                terms=dict(proofs=sorted(pool.q.PROOFS), model=FULL.copy(), endpoint=FULL.copy(),
+                           efforts=["high"], context=32768, maxPrompt=16384, maxOutput=8192),
+                expires=STAMP+3600, promptVersion=m.PROMPT_VERSION,
+                trials=[dict(trial=str(i), case=case, at=STAMP-100+i, elapsedMs=1500,
+                             outcome="control-pass", cost="0", observedProfileVerified=True)
+                        for i, case in enumerate(cases)])
+
+
+def evidence(*profiles):
+    return dict(version=1, keySha256=sha256(KEY.encode()).hexdigest(), reviewedAt=STAMP-2,
+                expires=STAMP+3600, indexVersion="private-index", standard=[], profiles=list(profiles))
+
+
+def catalog(profile):
+    c = profile["candidate"]
+    model = dict(id=c["model"], canonical_slug=c["revision"], created=STAMP-86400, expiration_date=None,
+                 reasoning={"supported_efforts": ["high"]}, pricing=FULL.copy())
+    endpoint = dict(model_id=c["model"], canonical_slug=c["revision"], tag=c["endpoint"],
+                    service_tier=None, pricing=FULL.copy(), reasoning=model["reasoning"],
+                    context_length=32768, max_prompt_tokens=16384, max_completion_tokens=8192,
+                    supported_parameters=["max_tokens", "response_format", "reasoning"])
+    return model, dict(id=c["model"], created=model["created"], endpoints=[endpoint])
+
+
+def response(payload):
+    return Mock(status_code=200, content=json.dumps(payload).encode())
+
+
+def quota(left=2, **changes):
+    data = dict(is_management_key=False, is_free_tier=True, limit=0, limit_remaining=0,
+                include_byok_in_limit=True, byok_usage_daily=0, expires_at=None,
+                free_model_daily_requests=dict(limit=50, used=50-left, remaining=left))
+    return response({"data": data | changes})
+
+
+def receipt():
+    endpoint = dict(model=ID, provider=TAG)
+    return dict(**endpoint, usage=dict(cost=0, is_byok=False),
+                openrouter_metadata=dict(requested=ID, strategy="direct", is_byok=False, attempt=1,
+                    attempts=[dict(endpoint, status=200)], endpoints=dict(total=1, available=[dict(endpoint, selected=True)])),
+                choices=[dict(finish_reason="stop", message={"content": json.dumps(ANSWER)})])
+
+
+class PrivateFreePool(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("socket.socket", side_effect=AssertionError("no network")))
+        self.session = Mock()
+        self.session.get.return_value = quota()
+        self.session.post.return_value = response(receipt())
+        self.model, self.detail = catalog(reviewed())
+        self.models = self.enterContext(patch.object(pool.catalog, "read_catalog", return_value=(STAMP, [self.model])))
+        self.endpoint = self.enterContext(patch.object(pool.catalog, "get_data", return_value=self.detail))
+        self.review = evidence(reviewed())
+        self.rows = {r["id"]: r for r in m.load_providers()}
+        self.current = lambda: NOW
+
+    def env(self):
+        return dict(ENV, CONSERVATIVE_PE_FREE_REVIEW=json.dumps(self.review))
+
+    def selection(self):
+        return pool.select_pool(self.session, self.env(), self.rows, self.current)
+
+    def provider(self, **kwargs):
+        return m.Providers(self.session, self.env(), pool=self.selection(), current=self.current, sleep=Mock(), **kwargs)
+
+    def test_private_evidence_and_account_must_match(self):
+        for changes in ({"keySha256": "other"}, {"reviewedAt": STAMP+1}, {"expires": STAMP},
+                        {"indexVersion": "other"}, {"profiles": []}, {"profiles": [None]}):
+            self.review = evidence(reviewed()) | changes
+            self.assertIsNone(self.selection().profile)
+        self.review = evidence(reviewed())
+        for bad in (quota(0), quota(limit=None), quota(limit=1), quota(is_free_tier=False),
+                    quota(include_byok_in_limit=False), quota(free_model_daily_requests={"remaining": 42}),
+                    quota(expires_at=NOW.isoformat()), Mock(status_code=429), response({"data": None})):
+            self.session.get.return_value = bad
+            self.assertIsNone(self.selection().profile)
+        self.session.post.assert_not_called()
+
+    def test_never_infer_prices_capabilities_or_independent_controls(self):
+        for key in pool.q.CHARGES:
+            for row in (self.model, self.detail["endpoints"][0]):
+                del row["pricing"][key]
+                self.assertIsNone(self.selection().profile, key)
+                row["pricing"][key] = "0"
+        for proof in pool.q.PROOFS:
+            p = reviewed()
+            p["terms"]["proofs"].remove(proof)
+            self.review = evidence(p)
+            self.assertIsNone(self.selection().profile)
+        for trial in ("missing", "duplicate", "too-old", "billing", "unverified", "wrong-effort"):
+            p = reviewed()
+            r = p["trials"][-1]
+            if trial == "missing":
+                p["trials"].pop()
+            elif trial == "duplicate":
+                r["case"] = "NHC"
+            elif trial == "too-old":
+                r["at"] -= 7 * 86400
+            elif trial == "billing":
+                r["cost"] = "1e-1000"
+            elif trial == "unverified":
+                r["observedProfileVerified"] = False
+            else:
+                p["rating"]["effort"] = "max"
+            self.review = evidence(p)
+            self.assertIsNone(self.selection().profile, trial)
+        self.session.post.assert_not_called()
+
+    def test_highest_exact_index_beats_finance_and_unrated_defaults_keep_order(self):
+        alternate = reviewed("fictional/second:free", "other/two", 41, 5)
+        model2, detail2 = catalog(alternate)
+        self.models.return_value = (STAMP, [self.model, model2])
+        self.endpoint.side_effect = lambda path: detail2 if "second" in path else self.detail
+        self.review = evidence(reviewed(), alternate)
+        self.assertEqual(self.selection().profile.candidate.model, model2["id"])
+        row = self.rows["groq-qwen"]
+        rank = rating(row["model"], row["model"], 52)
+        self.review["standard"] = [dict(provider=row["id"], immutable=True, rating=rank)]
+        self.assertEqual(self.provider().available(), [row["id"], ROUTER])
+        for change in (dict(effort="high"), dict(revision="different"), dict(index_version="unknown"),
+                       dict(measured=STAMP - 86400), dict(index=17)):
+            self.review["standard"][0]["rating"] = rank | change
+            self.assertEqual(self.provider().available(), [ROUTER, row["id"]])
+        self.models.return_value = (STAMP, [self.model])
+        self.assertEqual(self.selection().profile.candidate.model, ID)
+        self.models.return_value = (STAMP, [])
+        self.assertEqual(self.provider().available(), [row["id"]])
+
+    def test_recheck_after_reservation_and_stop_on_tiny_cost_no_more_posts(self):
+        def change(ledger):
+            self.detail["endpoints"][0]["pricing"]["internal_reasoning"] = "0.00001"
+        p = self.provider(publish=change)
+        self.session.post.return_value = model_answer("groq", json.dumps(ANSWER))
+        self.assertEqual(p.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "groq-qwen")
+        self.assertEqual(self.session.post.call_count, 1)
+        self.assertNotIn("openrouter.ai", self.session.post.call_args.args[0])
+        self.detail["endpoints"][0]["pricing"]["internal_reasoning"] = "0"
+        p = self.provider()
+        self.session.post.return_value = Mock(status_code=200, content=json.dumps(receipt()).replace('"cost": 0', '"cost": 1e-900').encode())
+        with self.assertRaisesRegex(m.ProviderInvalid, "unverified-free-response"):
+            p.call(ROUTER, "test")
+        self.assertTrue(p.state["poolHalted"])
+        self.assertNotIn(ROUTER, p.available())
+        self.assertEqual(self.session.get.call_args.args[0], pool.BASE + "/key")
+        self.assertFalse(self.session.get.call_args.kwargs["allow_redirects"])
+        self.assertEqual(self.session.post.call_args.kwargs["json"]["provider"], dict(
+            only=[TAG], allow_fallbacks=False, require_parameters=True, max_price=dict(prompt=0, completion=0, request=0)))
+        self.assertEqual(self.session.post.call_args.kwargs["json"]["reasoning"], dict(effort="high", exclude=True))
+
+    def test_no_provider_reply_model_never_substitutes_a_configured_default(self):
+        p = m.Providers(self.session, ENV, current=self.current, sleep=Mock())
+        self.session.post.return_value = model_answer("groq", json.dumps(ANSWER))
+        self.assertIsNone(p.analyze(PUBLIC, NEWS, SEGMENTS)["model"])
+
+    def test_429_does_not_unlock_extra_capacity_or_switch_back_to_a_disabled_route(self):
+        p = self.provider()
+        self.session.post.side_effect = [Mock(status_code=429), model_answer("groq", json.dumps(ANSWER))]
+        self.assertEqual(p.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "groq-qwen")
+        self.assertTrue(p.state["poolHalted"])
+        self.assertNotIn(ROUTER, p.available())
+        p.extra_only = True
+        self.assertEqual(p.available(), [])
+        self.assertEqual(self.session.post.call_count, 2)
+
+    def test_incomplete_or_mismatched_receipt_never_admitted(self):
+        for path, key, value in (
+            ("", "model", "alias"), ("", "provider", "example"), ("usage", "cost", None),
+            ("usage", "is_byok", True), ("usage", "cost_details", {"request_cost": 1}),
+            ("openrouter_metadata", "attempt", 2), ("openrouter_metadata", "is_byok", True),
+            ("openrouter_metadata", "strategy", "fallback"), ("openrouter_metadata", "attempts", [])):
+            data = receipt()
+            (data[path] if path else data)[key] = value
+            self.assertIsNone(pool.verified_response(response(data), self.selection().profile))
+
+    def test_no_post_on_quota_change_expiry_new_day_or_deadline(self):
+        for case in ("quota", "expired", "midnight", "deadline"):
+            self.session.get.return_value = quota()
+            p = self.provider()
+            def reserve(ledger, case=case, p=p):
+                if case == "quota":
+                    self.session.get.return_value = quota(0)
+                if case == "expired":
+                    self.review["profiles"][0]["expires"] = STAMP
+                    p.env = self.env()
+                if case == "midnight":
+                    p.current = lambda: NOW + m.dt.timedelta(days=1)
+                if case == "deadline":
+                    p.deadline = p.clock() + 10
+            p.publish = reserve
+            with self.assertRaises((m.RouteDeferred, m.StopRun)):
+                p.call(ROUTER, "test")
+            self.review = evidence(reviewed())
+        self.session.post.assert_not_called()
+
+    def run_main(self, folder, state, symbols=None, **env_changes):
+        tmp = Path(folder)
+        out = tmp / "reports"
+        out.mkdir(exist_ok=True)
+        (out / "DONE.json").write_text('{"already":"published"}')
+        state["attempted"]["ALREADY"] = state["day"]
+        stocks = {s: dict(PUBLIC, symbol=s) for s in symbols or ("AAA", "BBB", "CCC", "DONE", "ABSENT", "ALREADY")}
+        sec = Mock()
+        sec.segments.side_effect = lambda company, _: dict(SEGMENTS, metric="operating-income") if company["symbol"] != "ABSENT" else None
+        env = dict(self.env(), GITHUB_OUTPUT=str(tmp / "outputs"), GITHUB_STEP_SUMMARY=str(tmp / "summary"))
+        with (patch.dict(os.environ, env | env_changes, clear=True), redirect_stdout(StringIO()) as log,
+              patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "offline", "--mode", "normal"]),
+              patch.object(m, "now", return_value=NOW), patch.object(m, "select_public", return_value=stocks),
+              patch.object(m, "SecSegments", return_value=sec), patch.object(m.requests, "Session", return_value=self.session),
+              patch.object(m, "budget_state", return_value=state), patch.object(m, "publish_budget"),
+              patch.object(m, "OUTPUT", out), patch.object(m, "STRESS_OUTPUT", tmp / "stress.json"),
+              patch.object(m, "refresh_reports", side_effect=partial(m.refresh_reports, current=self.current)),
+              patch.object(m, "evidence_for", side_effect=lambda company, *_: (company, NEWS, SEGMENTS)),
+              patch.object(m.Providers, "wait_for_request")):
+            m.main()
+        for private in (KEY, "private-index", "private-decision", "29.875"):
+            self.assertNotIn(private, log.getvalue() + "".join(p.read_text() for p in tmp.rglob("*") if p.is_file()))
+        self.assertEqual((out / "DONE.json").read_text(), '{"already":"published"}')
+        return sorted(p.stem for p in out.glob("*.json")), (tmp / "outputs").read_text()
+
+    def test_normal_crosses_45_only_for_verified_unpublished_gaps_and_stops_at_account_limit(self):
+        state = dict(m.empty_budget(NOW), used=44)
+        with TemporaryDirectory() as directory:
+            reports, outputs = self.run_main(directory, state)
+            self.assertEqual(reports, ["AAA", "BBB", "DONE"])
+            self.assertEqual(state["used"], 45)
+            self.assertEqual(state["providers"], {ROUTER: 2})
+            self.assertEqual(self.session.post.call_count, 2)
+            self.assertIn("publish_stress=true", outputs)
+            self.assertIn("analysis_outcome=ok", outputs)
+            self.assertEqual(json.loads((Path(directory) / "reports/BBB.json").read_text())["model"], ID)
+            self.session.get.return_value = quota(0)
+            again, _ = self.run_main(directory, state)
+            self.assertEqual(reports, again)
+            self.assertEqual(self.session.post.call_count, 2)
+
+    def test_daily_sweep_resumes_without_repeating_or_taking_extra_primary_slots(self):
+        state = dict(m.empty_budget(NOW), used=45)
+        with TemporaryDirectory() as directory:
+            self.session.get.return_value = quota(1)
+            reports, outputs = self.run_main(directory, state, GITHUB_EVENT_NAME="schedule")
+            self.assertEqual(reports, ["AAA", "DONE"])
+            self.assertIn("publish_reports=true", outputs)
+            self.assertIn("publish_stress=true", outputs)
+            reports, _ = self.run_main(directory, state)
+            self.assertEqual(reports, ["AAA", "BBB", "DONE"])
+            self.assertEqual(state["providers"], {ROUTER: 2})
+            self.assertEqual(state["used"], 45)
+            self.assertTrue(all("openrouter.ai" in c.args[0] for c in self.session.post.call_args_list))
+            self.assertEqual(self.session.post.call_count, 2)
+
+    def previous(self, folder, index=17, **override):
+        row = self.rows["groq-qwen"]
+        rank = rating(row["model"], row["model"], index)
+        self.review["standard"] = [dict(provider=row["id"], immutable=True, rating=rank)]
+        path = Path(folder) / "reports/TEST.json"
+        path.parent.mkdir(exist_ok=True)
+        answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS),
+                      provider=row["id"], model=row["model"], modelRevision=row["model"], modelEffort="low")
+        m.write_report(path, PUBLIC, answer | override, NOW - m.dt.timedelta(days=1))
+        return path
+
+    def test_fill_first_then_upgrade_only_the_lower_proven_profile(self):
+        state = dict(m.empty_budget(NOW), used=45)
+        with TemporaryDirectory() as folder:
+            old = self.previous(folder)
+            self.run_main(folder, state, ["TEST", "MISS"])
+            prompts = [c.kwargs["json"]["messages"][0]["content"] for c in self.session.post.call_args_list]
+            self.assertEqual(len(prompts), 2)
+            self.assertIn('"symbol":"MISS"', prompts[0])
+            self.assertIn('"symbol":"TEST"', prompts[1])
+            report = json.loads(old.read_text())
+            self.assertEqual(report["model"], ID)
+            self.assertEqual(report["modelRevision"], reviewed()["candidate"]["revision"])
+            self.assertEqual(report["modelEffort"], "high")
+            self.assertIn("upgraded: 1", (Path(folder) / "summary").read_text())
+
+    def test_no_upgrade_when_gap_remains_or_effort_or_score_is_unknown_or_not_better(self):
+        for changes in (dict(modelEffort=None), dict(modelRevision="other"), dict(index=29.875),
+                        dict(index=70), dict(provider="other"), dict(model="unknown"), {}):
+            with TemporaryDirectory() as directory:
+                state = dict(m.empty_budget(NOW), used=45)
+                old = self.previous(directory, **changes)
+                before = old.read_bytes()
+                self.run_main(directory, state, ["TEST"] if changes else ["TEST", "ALREADY"])
+                self.assertEqual(old.read_bytes(), before)
+        self.session.post.assert_not_called()
+
+    def test_abstention_and_failed_validation_retain_previous_report_and_dedup_across_midnight(self):
+        for changes in ({"affectedEarningsRatio": None, "segmentEvidence": None}, {"unknown": "bad schema"}):
+            with TemporaryDirectory() as directory:
+                state = dict(m.empty_budget(NOW), used=45)
+                old = self.previous(directory)
+                before = old.read_bytes()
+                value = receipt()
+                value["choices"][0]["message"]["content"] = json.dumps(ANSWER | changes)
+                self.session.post.return_value = response(value)
+                self.run_main(directory, state, ["TEST"])
+                self.assertEqual(old.read_bytes(), before)
+                self.assertEqual(len(state["upgrades"]["TEST"]), 1)
+                path = Path(directory) / "state"
+                m.write_json(path, state)
+                tomorrow = m.budget_state(path, NOW + m.dt.timedelta(days=1))
+                p = self.provider()
+                with self.assertRaisesRegex(m.Skipped, "already attempted"):
+                    m.reserve_upgrade(PUBLIC, NEWS, SEGMENTS, p, tomorrow, Mock())
+                self.assertEqual(self.session.post.call_count, 1)
+                self.session.post.reset_mock()
+
+    def test_catalog_and_review_have_distinct_expiries(self):
+        self.current = lambda: NOW + m.dt.timedelta(minutes=7)
+        self.assertIsNone(self.selection().profile)
+        self.models.return_value = (STAMP + 420, [self.model])
+        self.assertTrue(self.selection().profile)
+        self.review["expires"] = STAMP + 430
+        self.assertIsNone(self.selection().profile)
+
+    def test_extra_requires_proof_reduced_admin_limit_or_exhausted_shared_counter_stops(self):
+        for kwargs in (dict(CONSERVATIVE_PE_FREE_REVIEW=""), dict(CONSERVATIVE_PE_AI_LIMIT="1"),
+                       dict(CONSERVATIVE_PE_OPENROUTER_ENABLED="0"), dict(CONSERVATIVE_PE_FREE_REVIEW="{")):
+            with TemporaryDirectory() as directory:
+                self.run_main(directory, dict(m.empty_budget(NOW), used=45), **kwargs)
+        with TemporaryDirectory() as directory:
+            state = dict(m.empty_budget(NOW), used=45, providers={ROUTER: 50})
+            self.run_main(directory, state)
+            hint = {**ENV, "OPENROUTER_KEY_PRESENT": "1", "FREE_REVIEW_PRESENT": "1"}
+            path = Path(directory) / "budget.json"
+            m.write_json(path, state)
+            self.assertFalse(m.followup_has_budget(path, NOW, hint))
+            state["providers"][ROUTER] -= 1
+            m.write_json(path, state)
+            self.assertTrue(m.followup_has_budget(path, NOW, hint))
+            state["poolHalted"] = True
+            m.write_json(path, state)
+            self.assertFalse(m.followup_has_budget(path, NOW, hint))
+        self.session.post.assert_not_called()

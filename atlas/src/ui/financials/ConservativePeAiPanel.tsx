@@ -25,6 +25,7 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
   const sameBasis = sameScenarioBaseline(data.baseline, baseline);
   const pe = scenarioPe(price, data, baseline);
   return <section aria-label="市場擔憂情境" style={{ overflowWrap: 'anywhere' }}>
+    <p>AI 分析 {data.generatedAt.slice(0, 10)} · <strong>分析模型：{data.model ?? '未記錄'}</strong>{data.provider && `（${data.provider}）`}</p>
     {data.scenarioEps === null ? <p>分部盈餘證據不足，暫無情境估值。</p> : <p>
       情境本益比 {pe === null ? '暫無' : pe.toFixed(2) + ' 倍'} · 估計 EPS {data.scenarioEps.toFixed(4)}
     </p>}
@@ -32,7 +33,6 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
     <p>基期 EPS {data.baseline.currency} {data.baseline.eps.toFixed(4)}（{data.baseline.basis === 'ttm' ? '近四季' : '年度'}，{data.baseline.end}）
       {data.affectedEarningsRatio !== null && ` · 假設盈餘損失 ${(data.affectedEarningsRatio * 100).toFixed(1)}%`}</p>
     <p>市場擔憂：{data.concern}</p><p>估計依據：{data.evidence}</p>
-    <p>AI 分析 {data.generatedAt.slice(0, 10)} · {data.model}（{data.provider}）</p>
     <p>信心：{{ low: '低', medium: '中', high: '高' }[data.confidence]}</p>
     {data.segment ? <details><summary>{{ 'operating-income': '財報分部營業利益', 'pre-tax-income': '財報分部稅前利益',
       'net-income': '財報分部淨利', 'issuer-reported-profit': '財報公司定義的分部利益' }[data.segment.metric]}</summary>

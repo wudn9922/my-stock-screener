@@ -17,6 +17,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/build_conservative_pe.py'
+      - 'scripts/conservative_pe_*.py'
       - 'scripts/benchmark_conservative_pe.py'
       - '.github/workflows/conservative-pe-benchmark.yml'
       - '.github/workflows/conservative-pe-hydrogen-compare.yml'
@@ -110,6 +111,7 @@ jobs:
         if: (github.event.schedule || needs.delivery-slot.outputs.cron) == '43 15 * * *'
         env:
           CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
+          FREE_REVIEW_PRESENT: ${{ secrets.CONSERVATIVE_PE_FREE_REVIEW != '' && '1' || '0' }}
           OPENROUTER_KEY_PRESENT: ${{ secrets.OPENROUTER_API_KEY != '' && '1' || '0' }}
           CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
         run: |
@@ -140,7 +142,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
-          OPENROUTER_API_KEY: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && secrets.OPENROUTER_API_KEY || '' }}
+          CONSERVATIVE_PE_FREE_REVIEW: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_FREE_REVIEW || '' }}
+          OPENROUTER_API_KEY: ${{ inputs.mode != 'probe' && vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && secrets.OPENROUTER_API_KEY || '' }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

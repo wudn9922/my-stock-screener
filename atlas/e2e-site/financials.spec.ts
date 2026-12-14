@@ -1263,7 +1263,7 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
     segment: { url: 'https://www.sec.gov/Archives/edgar/test.htm', date: '2026-02-05', periodEnd: '2025-12-31',
       metric: 'operating-income', excerpt: 'Segment operating income 40 USD out of consolidated 100 USD', maxRatio: 0.4 },
   };
-  let data = report;
+  let data: Partial<typeof report> = report;
   await page.route('**/my-stock-screener/report/conservative-pe/AAPL.json', route => route.fulfill({ json: data }));
   await page.goto('./?page=financials&symbol=AAPL&p=a');
   const card = page.locator('[data-group="conservative-pe"]');
@@ -1273,7 +1273,7 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
   await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(2)} 倍`);
   await expect(panel).toContainText('基期 EPS USD 10.0000（年度，2025-12-31）');
   await expect(panel).toContainText('假設盈餘損失 30.0%');
-  await expect(panel).toContainText('AI 分析 2026-11-27 · gemini-4-hydrogen');
+  await expect(panel).toContainText('AI 分析 2026-11-27 · 分析模型：gemini-4-hydrogen（gemini-hydrogen）');
   await panel.getByText('財報分部營業利益', { exact: true }).click();
   await expect(panel.getByRole('link', { name: '2025-12-31 財報' })).toBeVisible();
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
@@ -1281,6 +1281,13 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
     await card.getByRole('heading', { name: '方法二：市場擔憂情境' }).evaluate(element => element.scrollIntoView({ block: 'start' }));
     await page.screenshot({ path: info.outputPath('conservative-pe-ai-390.png'), scale: 'css' });
   }
+  data = { ...report };
+  delete data.model;
+  delete data.provider;
+  await page.reload();
+  await openFold(card);
+  await expect(panel).toContainText('分析模型：未記錄');
+  await expect(panel).not.toContainText(report.model);
   data = { ...report, generatedAt: '2026-11-18T00:00:00Z', news: [{ ...report.news[0]!, date: '2026-11-17' }] };
   await page.reload();
   await openFold(card);

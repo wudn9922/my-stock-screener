@@ -42,7 +42,7 @@ class FreeProviderTests(unittest.TestCase):
                 m.Providers(self.session, {"OPENROUTER_API_KEY": key}, config=[self.row])
         self.session.post.assert_not_called()
 
-    def test_production_requires_exact_switch_and_key_and_stays_last_after_slow_flash(self):
+    def test_production_switch_and_key_never_register_static_profile_even_after_slow_flash(self):
         standard = m.load_providers()
         for env in (ENV, {FLAG: "1"}, {FLAG: "1", "OPENROUTER_API_KEY": " "},
                     {**ENV, FLAG: "0"}, {**ENV, FLAG: "true"}):
@@ -50,18 +50,19 @@ class FreeProviderTests(unittest.TestCase):
                 self.assertEqual(m.load_providers(env=env), standard)
                 with self.assertRaises(m.Invalid):
                     m.Providers(self.session, env)
-        self.assertEqual(m.load_providers(env=ENABLED), standard + [self.row])
+        self.assertEqual(m.load_providers(env=ENABLED), standard)
         env = {**ENABLED, "GEMINI_API_KEY": "fake", "GROQ_API_KEY": "fake",
                "CLOUDFLARE_API_TOKEN": "fake", "CLOUDFLARE_ACCOUNT_ID": "a" * 32}
         provider = m.Providers(self.session, env)
-        self.assertEqual(provider.available(), [row["id"] for row in standard] + ["openrouter-free"])
+        self.assertEqual(provider.available(), [row["id"] for row in standard])
         provider.slow_flash = True
-        self.assertEqual(provider.available()[-2:], ["gemini-flash", "openrouter-free"])
+        self.assertEqual(provider.available(), [row["id"] for row in standard])
         self.session.post.assert_not_called()
 
-    def test_daily_fallback_only_after_earlier_route_fails_no_new_transient_retry(self):
+    def test_explicit_benchmark_only_after_earlier_route_fails_no_new_transient_retry(self):
         self.session.post.side_effect = [response(401), completion(), response(503)]
-        provider = m.Providers(self.session, dict(ENABLED, GROQ_API_KEY="fake"), sleep=Mock())
+        provider = m.Providers(self.session, dict(ENABLED, GROQ_API_KEY="fake"), sleep=Mock(),
+                               config=[*m.load_providers(), self.row])
         report = provider.analyze(PUBLIC, NEWS, SEGMENTS)
         self.assertEqual(report["provider"], "openrouter-free")
         self.assertEqual(provider.used, {"groq-qwen": 1, "openrouter-free": 1})
@@ -70,17 +71,16 @@ class FreeProviderTests(unittest.TestCase):
             provider.call("openrouter-free", "test")
         self.assertEqual(self.session.post.call_count, 3)
 
-    def test_probe_respects_opt_in_and_does_not_write(self):
-        for env, enabled in ((ENV, False), ({FLAG: "1"}, False), (ENABLED, True)):
-            with self.subTest(enabled=enabled), patch.object(m, "write_json") as write, patch.object(
+    def test_daily_probe_cannot_enable_static_profile_and_does_not_write(self):
+        for env in (ENV, {FLAG: "1"}, ENABLED):
+            with self.subTest(flag=env.get(FLAG)), patch.object(m, "write_json") as write, patch.object(
                     m, "evidence_for", return_value=(PUBLIC, NEWS, SEGMENTS)):
                 self.session.post.reset_mock()
                 provider = m.Providers(self.session, dict(env, GROQ_API_KEY="fake"), current=lambda: NOW)
                 summary = m.probe({"TEST": PUBLIC}, Mock(), Mock(), provider, current=lambda: NOW)
-                self.assertEqual("openrouter-free" in summary, enabled)
-                self.assertEqual(self.session.post.call_count, 1 + int(enabled))
-                if enabled:
-                    self.assertIn("openrouter-free | 1 | 0 | 1 | 1", summary)
+                self.assertNotIn("openrouter-free", summary)
+                self.assertEqual(self.session.post.call_count, 1)
+                self.assertNotIn("openrouter.ai", self.session.post.call_args.args[0])
                 write.assert_not_called()
 
     def test_budget_preflight_can_use_presence_only_but_cannot_send_requests(self):
@@ -91,6 +91,8 @@ class FreeProviderTests(unittest.TestCase):
             m.write_json(path, state)
             hint = {FLAG: "1", "OPENROUTER_KEY_PRESENT": "1"}
             self.assertFalse(m.followup_has_budget(path, NOW, {FLAG: "1"}))
+            self.assertFalse(m.followup_has_budget(path, NOW, hint))
+            hint["FREE_REVIEW_PRESENT"] = "1"
             self.assertTrue(m.followup_has_budget(path, NOW, hint))
             with self.assertRaises(m.Invalid):
                 m.Providers(self.session, hint)

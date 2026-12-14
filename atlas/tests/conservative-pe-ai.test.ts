@@ -16,6 +16,14 @@ const sample = {
 const price = { value: 70, currency: 'USD' };
 
 describe('scenario PE', () => {
+  it('reads provenance only from each report, including older reports with no model record', () => {
+    expect(scenarioSchema.parse({ ...sample, model: 'vendor/sample:free', provider: 'openrouter-free', modelRevision: 'revision-1', modelEffort: 'high' }))
+      .toMatchObject({ model: 'vendor/sample:free', provider: 'openrouter-free', modelRevision: 'revision-1', modelEffort: 'high' });
+    expect(scenarioSchema.parse({ ...sample, model: undefined, provider: undefined }).model).toBeUndefined();
+    expect(scenarioSchema.safeParse({ ...sample, model: ' ' }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...sample, provider: 'untrusted url' }).success).toBe(false);
+  });
+
   it('divides a comparable close by the validated scenario EPS', () => {
     const data = scenarioSchema.parse(sample);
     expect(scenarioPe(price, data, data.baseline, current)).toBe(10);

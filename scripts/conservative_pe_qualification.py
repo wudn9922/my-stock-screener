@@ -1,9 +1,9 @@
-"""Offline feasibility only. Not a provider, dispatcher, report writer or production config.
+"""Free-route policy only. Not a provider, dispatcher, report writer or production config.
 
-Inputs are trusted, normalized *synthetic* snapshots. None of these attestations
-can be inferred from a model name, a :free suffix, or missing API fields. There
-is deliberately no network adapter: proof of exact routing, billing exclusions
-and a private, licensed, effort-specific AA crosswalk would be needed first.
+Inputs must be independently verified, normalized snapshots. None of these attestations
+can be inferred from a model name, a :free suffix, or missing API fields. The production
+adapter must separately prove exact routing, billing exclusions and a private,
+licensed, effort-specific AA crosswalk before calling these functions.
 Synthetic demonstration: PYTHONPATH=. python tests/test_conservative_pe_qualification.py --demo
 """
 from __future__ import annotations
