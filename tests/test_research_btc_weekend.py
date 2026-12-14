@@ -1,7 +1,11 @@
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -38,6 +42,31 @@ class WeekendBtcPublicationTests(unittest.TestCase):
         }
         self.index.write_text(json.dumps(self.manifest))
         self.before = {p: p.read_bytes() for p in (self.index, self.candle, self.record, self.fx_candle, self.fx_record)}
+
+    def test_clean_workflow_process_reaches_manifest_guard_without_an_artifact(self):
+        # Importing in this test process would mask a missing repo root via _test_paths.
+        # No manifest in the isolated checkout: fail closed before any network request.
+        repo = Path(__file__).resolve().parents[1]
+        checkout = self.artifacts.parent / "checkout"
+        for pattern in ("*.py", "scripts/*.py", "config/kline-archive-instruments.json"):
+            for source in repo.glob(pattern):
+                target = checkout / source.relative_to(repo)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run(
+            [sys.executable, "scripts/research_refresh_module.py", "btc", "--market", "all",
+             "--days", "95", "--dest", str(self.artifacts)],
+            cwd=checkout, env=env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ValueError: Missing current world manifest", result.stderr)
+        self.assertFalse(self.artifacts.exists())
+        with self.assertRaises(FileNotFoundError):
+            overlay(self.artifacts, self.dest, self.records)
+        for path, original in self.before.items():
+            self.assertEqual(path.read_bytes(), original)
 
     def test_native_weekend_publishes_two_completed_days_without_touching_fx_or_old_prices(self):
         for day, previous in ((6, 5), (7, 6)):
