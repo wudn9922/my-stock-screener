@@ -238,6 +238,7 @@ const mis = new TwseMisClient();
 async function quoteBatch(
   origin: string | null,
   value: string,
+  listedFlow: boolean,
 ): Promise<Response> {
   const validation = validateQuotesRequest(value);
   if (!validation.ok) {
@@ -305,13 +306,14 @@ async function quoteBatch(
     );
   }
   return new Response(
-    JSON.stringify({ asOf: Math.floor(Date.now() / 1000), results, errors }),
+    JSON.stringify({ asOf: Math.floor(Date.now() / 1000), results, errors, ...(listedFlow ? { listedFlow: true } : {}) }),
     {
       status: 200,
       headers: {
         ...corsHeaders(origin, allowedOrigins),
         "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": `private, max-age=${QUOTE_CACHE_SECONDS}`,
+        "Cache-Control": listedFlow ? "private, no-store" : `private, max-age=${QUOTE_CACHE_SECONDS}`,
+        Vary: "X-Atlas-Token, Authorization, Origin",
       },
     },
   );
@@ -385,7 +387,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
   const quotes = params.get("quotes");
-  if (quotes !== null) return quoteBatch(origin, quotes);
+  if (quotes !== null) {
+    // Availability hint only: ordinary users must not probe a disabled feed or spend an extra request.
+    // The data endpoint always verifies the current credential and allowlist again.
+    const offered = quotes.split(",").some((symbol) => symbol.endsWith(".TW")) &&
+      listedFlowGrant((name) => Deno.env.get(name))?.accounts.includes(access.userId) === true;
+    return quoteBatch(origin, quotes, offered);
+  }
 
   const validation = validateChartRequest(params);
   if (!validation.ok) {

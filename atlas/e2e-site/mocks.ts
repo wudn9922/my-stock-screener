@@ -222,7 +222,6 @@ export async function mockSite(page: Page, options: MockOptions = {}) {
     const url = new URL(route.request().url());
     // The once-a-minute live refresh (?quotes=) changes nothing unless a test asks for it.
     if (url.searchParams.has('quotes')) return json(route, NO_LIVE_QUOTES);
-    if (url.searchParams.has('listedFlow')) return json(route, { status: 'denied' }, 403);
     const symbol = url.searchParams.get('symbol') ?? '';
     requested.push(symbol);
     if (options.failingSymbols?.includes(symbol)) return json(route, { error: 'upstream' }, 502);

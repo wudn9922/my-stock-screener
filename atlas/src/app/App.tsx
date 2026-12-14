@@ -614,11 +614,11 @@ export function App({
   const quoteAccess = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
   const useTaiwanQuoteFeed = active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
     && getMarketProfile(symbol).market === 'TW' && isLiveSymbol(symbol);
-  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote } | null>(null);
+  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote; listedFlow?: true } | null>(null);
   useEffect(() => {
     if (!useTaiwanQuoteFeed || quoteAccess.status !== 'ready') return;
     setTaiwanQuote(null);
-    return liveQuotes().subscribe(symbol, ({ quote }) => setTaiwanQuote({ symbol, quote }), {
+    return liveQuotes().subscribe(symbol, ({ quote, listedFlow }) => setTaiwanQuote({ symbol, quote, listedFlow }), {
       freshOnSubscribe: true,
       onError: () => setTaiwanQuote({ symbol }),
     });
@@ -1886,7 +1886,7 @@ export function App({
               {active && foreignFlowSupported && foreignFlowEnabled && (
                 <ForeignFlowRegion>
                   {symbol.endsWith('.TW') ? (
-                    tf === '1D' && providerId === 'market' && stockView === 'chart' && quoteAccess.status === 'ready' &&
+                    tf === '1D' && stockView === 'chart' && entryQuote?.listedFlow &&
                       currentSeries && engine.current && catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
                       ? <Suspense fallback={<ListedFlowNotice />}>
                           <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars}

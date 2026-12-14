@@ -770,6 +770,18 @@ describe('personal listed-stock history on the actual market-chart handler', () 
     expect(listedResponse).not.toHaveBeenCalled();
   });
 
+  it('only offers the private chart to listed owners without probing the providers', async () => {
+    const listedResponse = fixture();
+    const h = harness({ env, listedResponse });
+    const owner = await h.request('quotes=2330.TW');
+    expect(owner.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await owner.json()).toMatchObject({ listedFlow: true });
+    expect(await (await h.request('quotes=2330.TW', 'line-token-admin-001')).json()).not.toHaveProperty('listedFlow');
+    expect(await (await harness().request('quotes=2330.TW')).json()).not.toHaveProperty('listedFlow');
+    expect(await (await h.request('quotes=6488.TWO')).json()).not.toHaveProperty('listedFlow');
+    expect(listedResponse).not.toHaveBeenCalled();
+  });
+
   it('only accepts one exact listed equity, verified against the TWSE issuer directory', async () => {
     const listedResponse = fixture();
     const h = harness({ env, listedResponse, now });
