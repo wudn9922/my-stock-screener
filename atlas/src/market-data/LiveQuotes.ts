@@ -449,7 +449,9 @@ export function sameBars(a: readonly Bar[], b: readonly Bar[]): boolean {
   });
 }
 
-/** "12:35:09" in the viewer's clock, for the live "updated at" labels. */
+const liveClock = new Intl.DateTimeFormat('zh-TW', {
+  timeZone: 'Asia/Taipei', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
 export function formatLiveTime(atMs: number): string {
-  return new Date(atMs).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return `${liveClock.format(atMs)} 台北`;
 }

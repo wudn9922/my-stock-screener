@@ -58,6 +58,16 @@ async function chart(page: Page, symbol: string, sessions: Session[], todayDaily
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
+test('late 5m data reports the actual lag without comparing a partial candle', async ({ page }) => {
+  await chart(page, '2317.TW', [
+    { date: '2026-10-07', buckets: 54, volume: () => 1000 },
+    { date: '2026-10-08', buckets: 44, volume: () => 1350 },
+  ], undefined, undefined, new Date('2026-10-08T04:57:00Z'));
+  await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /開盤至 12:40.*資料約延遲 17 分鐘/);
+  await page.getByTestId('stock-tab-volume').click();
+  await expect(page.getByRole('region', { name: '前一交易日同時間量比' })).toContainText('資料約延遲 17 分鐘');
+});
+
 test('the volume legend shows today’s volume against the previous session at the same time', async ({ page }) => {
   const intraday = await chart(page, '2330.TW', [
     { date: '2026-10-07', buckets: 54, volume: () => 1000 },

@@ -55,7 +55,7 @@ import { averageTrueRange } from '../indicators/AverageTrueRange';
 import { getMarketProfile, type MarketProfile } from '../market-data/MarketProfile';
 import { chartTimeZone, marketTimeOptions } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice } from './AxisAppearance';
-import { formatPrice, formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
+import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface ChartCallbacks {
   defaults?: (type: ToolKind) => Partial<DrawingStyle>;
@@ -851,7 +851,7 @@ export class ChartEngine {
     const price = this.priceFormatter ?? ((value: number) => formatPrice(value, this.pricePrecision));
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time)
       ?? (this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, b.time) : null);
-    this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${change >= 0 ? '+' : ''}${price(change)} (${((change / previous) * 100).toFixed(2)}%)`;
+    this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${formatCandleChange(change, previous, price)}`;
     if (b.volumeSuspect) {
       const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
       this.header.textContent += ` · ${clock} 量柱與同場累計量不符，疑似來源異常，保留原量`;

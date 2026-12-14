@@ -92,7 +92,7 @@ export function SameTimeVolumePanel({
           <p>
             本次交易日 <time dateTime={result.date}>{result.date}</time>，對照交易日{" "}
             <time dateTime={result.previousDate}>{result.previousDate}</time>，累計至 {result.cutoff}
-            （交易所時間）
+            （交易所時間）{result.delayMinutes && ` · 資料約延遲 ${result.delayMinutes} 分鐘`}
           </p>
           <p>
             本次 <span title={exact(result.currentVolume)}>{volume(result.currentVolume)}</span>

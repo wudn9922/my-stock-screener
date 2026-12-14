@@ -14,6 +14,7 @@ export type SameTimeVolume =
       previousDate: string;
       previousSessionVerified?: boolean;
       cutoff: string;
+      delayMinutes?: number;
       source: string;
       stale: boolean;
     };
@@ -112,6 +113,15 @@ export function sameTimeVolume(
   if (currentVolume <= 0 && symbol.startsWith("^"))
     return no("此指數今日分時資料沒有成交量");
   const cutoffMinute = profile.sessionOpenMinutes + end + 5;
+  // Measure the age of the comparable cutoff, not a presumed delay for a particular provider.
+  // The unfinished bucket alone accounts for <5 minutes. Do not count time outside this session.
+  const stale = result.cacheStatus === "stale" || date !== sessionDate(now, profile);
+  const todaySession = calendar?.session(profile, now * 1000);
+  const minuteNow = minutes(now);
+  const inSession = todaySession
+    ? now >= todaySession.open && now < todaySession.close
+    : todaySession !== null && minuteNow >= profile.sessionOpenMinutes && minuteNow < profile.sessionCloseMinutes;
+  const lag = Math.floor(minuteNow - cutoffMinute);
   return {
     status: "ok",
     ratio: currentVolume / previousVolume,
@@ -122,6 +132,7 @@ export function sameTimeVolume(
     previousSessionVerified: expectedPrevious !== undefined,
     cutoff: `${String(Math.floor(cutoffMinute / 60)).padStart(2, "0")}:${String(cutoffMinute % 60).padStart(2, "0")}`,
     source: result.source,
-    stale: result.cacheStatus === "stale" || date !== sessionDate(now, profile),
+    stale,
+    ...(!stale && inSession && lag >= 5 ? { delayMinutes: lag } : {}),
   };
 }

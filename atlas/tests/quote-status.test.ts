@@ -4,6 +4,11 @@ import { formatLiveTime, inRegularSession } from '../src/market-data/LiveQuotes'
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 const ms = Date.parse;
 describe('regular-session quote labels', () => {
+  it('labels both TW and US receive times in Taipei, including midnight', () => {
+    const tw = ms('2026-11-04T04:57:11Z'), us = ms('2026-11-04T16:00:01Z');
+    expect(quoteStatus('2317.TW', { dataState: 'live', asOf: tw / 1000 }, tw, tw)).toBe('即時報價 · 更新於 12:57:11 台北');
+    expect(chartQuoteStatus('NVDA', { dataState: 'delayed', asOf: us / 1000 }, us, us)).toBe('延遲報價 · 更新於 00:00:01 台北');
+  });
   it('uses the receive time in an open TW session', () => {
     const now = ms('2026-11-04T04:20:00Z');
     expect(quoteStatus('2330.TW', { asOf: now / 1000 - 900 }, now, now)).toBe(`延遲報價 · 更新於 ${formatLiveTime(now)}`);

@@ -23,6 +23,11 @@ export function formatPercent(value: number | null | undefined, digits = 2): str
   return `${rounded > 0 ? '+' : ''}${rounded.toFixed(digits)}%`;
 }
 
+export function formatCandleChange(change: number, previous: number, price: (value: number) => string): string {
+  const signed = `${change > 0 ? '+' : ''}${price(change)}`;
+  return `${signed} (${previous ? formatPercent(change / previous * 100) : '—'})`;
+}
+
 export function formatRatio(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
   return value >= 1000 ? '>999' : value.toFixed(1);
