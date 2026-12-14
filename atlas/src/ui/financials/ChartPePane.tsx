@@ -1,52 +1,46 @@
 import { palette } from '../../app/palette';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createTextWatermark, LineSeries, type IChartApi, type ISeriesApi, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { alignPePane, pePaneStrokes, tradedPeCandles } from '../../chart/PePaneData';
+import { peObservationTime, pePaneSegments, pePaneStrokes, tradedPeCandles } from '../../chart/PePaneData';
 import { loadFinancials, type FinancialsLoadResult } from '../../fundamentals/FinancialHistory';
-import { buildPeRiver } from '../../fundamentals/peRiver';
-import { marketCalendar } from '../../market-data/MarketCalendar';
-import type { Bar, BarResult } from '../../market-data/MarketDataProvider';
+import { peAtPrices } from '../../fundamentals/peRiver';
+import type { BarResult } from '../../market-data/MarketDataProvider';
 import { getMarketProfile } from '../../market-data/MarketProfile';
-import { loadWeeklyPrices, type PriceLoad } from './PeRiverCard';
 
-const TITLE = '歷史本益比 · 週收盤（倍）';
+const TITLES = { '1D': '歷史本益比 · 日收盤（倍）', '1W': '歷史本益比 · 週收盤（倍）' } as const;
 const COLOR = palette.accent;
-
-async function loadDailyEvidence(symbol: string): Promise<Bar[] | null> {
-  try {
-    const { getDailyBarResult } = await import('../../app/dataSources');
-    return tradedPeCandles((await getDailyBarResult(symbol)).bars);
-  } catch { return null; }
-}
 
 export default function ChartPePane({ symbol, timeframe, result, chart }: {
   symbol: string; timeframe: '1D' | '1W'; result: BarResult; chart: IChartApi;
 }) {
+  const title = TITLES[timeframe];
   const [attempt, setAttempt] = useState(0);
-  const [loaded, setLoaded] = useState<{ financials: FinancialsLoadResult; prices: PriceLoad; dailyEvidence: readonly Bar[] | null }>();
+  const [financials, setFinancials] = useState<FinancialsLoadResult>();
   const [failed, setFailed] = useState(false);
   const readout = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    const abort = new AbortController();
-    void Promise.all([
-      loadFinancials(symbol, attempt > 0),
-      loadWeeklyPrices(symbol, abort.signal),
-      timeframe === '1W' ? loadDailyEvidence(symbol) : Promise.resolve([]),
-      marketCalendar.ensure(Date.now()),
-    ]).then(([financials, prices, dailyEvidence]) => {
-      if (!abort.signal.aborted) setLoaded({ financials, prices, dailyEvidence });
+    let cancelled = false;
+    void loadFinancials(symbol, attempt > 0).then((loaded) => {
+      if (!cancelled) setFinancials(loaded);
     }).catch(() => {
-      if (!abort.signal.aborted) setFailed(true);
+      if (!cancelled) setFailed(true);
     });
-    return () => abort.abort();
-  }, [symbol, timeframe, attempt]);
-  const model = useMemo(() => loaded?.financials.status === 'ok' && loaded.prices.status === 'ok'
-    ? buildPeRiver(loaded.financials.data, loaded.prices.bars, { asOfSec: loaded.prices.asOfSec, priceBasis: loaded.prices.priceBasis })
-    : null, [loaded]);
-  const segments = useMemo(() => model?.status === 'ok' && loaded?.prices.status === 'ok'
-    ? alignPePane(model.model.points, timeframe === '1D' ? tradedPeCandles(result.bars) : result.bars, timeframe, getMarketProfile(symbol),
-      Math.min(loaded.prices.asOfSec, result.asOf ?? Infinity, Date.now() / 1000), marketCalendar, loaded.dailyEvidence ?? undefined)
-    : [], [model, loaded, result, timeframe, symbol]);
+    return () => { cancelled = true; };
+  }, [symbol, attempt]);
+  const series = useMemo(() => {
+    if (financials?.status !== 'ok') return null;
+    const market = getMarketProfile(symbol);
+    const asOf = Math.min(Date.now() / 1000, ...[result.quote?.asOf, result.asOf].filter((value): value is number => typeof value === 'number' && value > 0));
+    // Weekly candles keep the old rule (any non-placeholder week); daily closes must be real trades.
+    const candles = timeframe === '1D' ? tradedPeCandles(result.bars) : result.bars.filter(bar => !bar.noTrade);
+    const prices = candles.map(bar => ({
+      time: bar.time, close: bar.close, observedAt: peObservationTime(bar.time, timeframe, market, asOf),
+    }));
+    return peAtPrices(financials.data, prices, result.priceBasis);
+  }, [financials, result, timeframe, symbol]);
+  const segments = useMemo(() => series?.status === 'ok'
+    ? pePaneSegments(series.points, timeframe, getMarketProfile(symbol))
+    : [], [series, timeframe, symbol]);
   const hasData = segments.length > 0;
   const paneRef = useRef<{
     watermark: ReturnType<typeof createTextWatermark<Time>>;
@@ -81,10 +75,10 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     let lastValue = '';
     const render = (event?: MouseEventParams) => {
       const point = typeof event?.time === 'number' ? byTime.get(event.time) : points.at(-1);
-      const value = point ? `${point.label} · ${point.value.toFixed(1)} 倍` : '該 K 棒無週收盤值';
+      const value = point ? `${point.label} · ${point.value.toFixed(1)} 倍` : '該 K 棒沒有本益比（虧損或沒有已公布的 EPS）';
       if (value === lastValue) return;
       lastValue = value;
-      state.watermark.applyOptions({ lines: [{ text: TITLE, fontSize: 11, color: COLOR }, { text: value, fontSize: 11, color: COLOR }] });
+      state.watermark.applyOptions({ lines: [{ text: title, fontSize: 11, color: COLOR }, { text: value, fontSize: 11, color: COLOR }] });
       if (readout.current) readout.current.textContent = value;
     };
     const showAt = (event: MouseEventParams) => render(event);
@@ -95,16 +89,16 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
       chart.unsubscribeCrosshairMove(showAt);
       chart.unsubscribeClick(showAt);
     };
-  }, [chart, segments]);
-  if (hasData) return <span className="sr-only" data-testid="pe-history-pane">{TITLE} <span ref={readout} /></span>;
-  const error = failed || loaded?.dailyEvidence === null || (loaded && loaded.financials.status !== 'ok' && loaded.financials.status !== 'missing') || loaded?.prices.status === 'error';
+  }, [chart, segments, title]);
+  if (hasData) return <span className="sr-only" data-testid="pe-history-pane">{title} <span ref={readout} /></span>;
+  const error = failed || (financials && financials.status !== 'ok' && financials.status !== 'missing');
   const message = error ? '歷史本益比暫時無法載入。'
-    : !loaded ? '載入歷史本益比…'
-    : loaded.financials.status !== 'ok' || loaded.prices.status !== 'ok' ? '此標的尚無歷史本益比資料。'
-    : model?.status === 'unavailable' ? model.message
-    : '此 K 線區間沒有可對齊的週收盤本益比。';
+    : !financials ? '載入歷史本益比…'
+    : financials.status !== 'ok' ? '此標的尚無歷史本益比資料。'
+    : series?.status === 'unavailable' ? series.message
+    : '此 K 線區間沒有可計算的本益比（虧損或沒有已公布的 EPS）。';
   return <div className="muted small" role="status" data-testid="pe-history-pane-status">
     {message}
-    {error && <button type="button" className="ghost-button" onClick={() => { setLoaded(undefined); setFailed(false); setAttempt(value => value + 1); }}>重試</button>}
+    {error && <button type="button" className="ghost-button" onClick={() => { setFinancials(undefined); setFailed(false); setAttempt(value => value + 1); }}>重試</button>}
   </div>;
 }

@@ -10,6 +10,7 @@ import {
   buildPeRiver,
   dateToSec,
   epsAt,
+  peAtPrices,
   percentRank,
   percentile,
   publishDelayDays,
@@ -521,5 +522,44 @@ describe('with the financials fixtures', () => {
       expect(result.message).toContain('EPS 已按每 ADR 換算');
       expect(result.message).not.toContain('EPS 為每普通股');
     }
+  });
+});
+
+describe('peAtPrices (chart P/E pane)', () => {
+  const daily = (days: string[], close = 40) => days.map((day) => ({ time: dateToSec(day), close, observedAt: dateToSec(day) + 0.5 * DAY_SECONDS }));
+
+  it('gives every close its own P/E with the EPS published by that close', () => {
+    const h = history({ quarters: QUARTER_ENDS.map((end, i) => ({ end, fq: (i % 4) + 1, eps: end === '2024-06-30' ? 3 : 1 })) });
+    // Q2'24 (eps 3) is published 2024-08-14: TTM goes from 4 to 6 that day.
+    const result = peAtPrices(h, daily(['2024-08-12', '2024-08-13', '2024-08-14', '2024-08-15']), 'split-adjusted');
+    expect(result).toEqual({ status: 'ok', points: [
+      { time: dateToSec('2024-08-12'), pe: 10 }, { time: dateToSec('2024-08-13'), pe: 10 },
+      { time: dateToSec('2024-08-14'), pe: 40 / 6 }, { time: dateToSec('2024-08-15'), pe: 40 / 6 },
+    ] });
+  });
+
+  it('is null for losses, closes before any published EPS and outliers', () => {
+    const h = history({ quarters: QUARTER_ENDS.map((end, i) => ({ end, fq: (i % 4) + 1, eps: end === '2024-06-30' ? -5 : 1 })) });
+    const result = peAtPrices(h, [
+      ...daily(['2023-01-10', '2024-08-20']),
+      { time: dateToSec('2024-05-20'), close: 4.1 * (PE_MAX + 1), observedAt: dateToSec('2024-05-20') },
+    ], 'split-adjusted');
+    expect(result.status === 'ok' && result.points.map((p) => p.pe)).toEqual([null, null, null]);
+  });
+
+  it('uses the observation time, not the bar time, so an unfinished bar never sees later EPS', () => {
+    const h = history({ quarters: QUARTER_ENDS.map((end, i) => ({ end, fq: (i % 4) + 1, eps: end === '2024-06-30' ? 3 : 1 })) });
+    const bar = { time: dateToSec('2024-08-12'), close: 40 };
+    expect(peAtPrices(h, [{ ...bar, observedAt: dateToSec('2024-08-13') }], 'split-adjusted')).toMatchObject({ points: [{ pe: 10 }] });
+    expect(peAtPrices(h, [{ ...bar, observedAt: dateToSec('2024-08-16') }], 'split-adjusted')).toMatchObject({ points: [{ pe: 40 / 6 }] });
+  });
+
+  it('refuses untrusted price bases, foreign filers, currency mismatches and files without EPS', () => {
+    const prices = daily(['2024-08-20']);
+    expect(peAtPrices(history({ quarters: flatQuarters() }), prices, 'unknown')).toMatchObject({ status: 'unavailable' });
+    expect(peAtPrices(history({ quarters: flatQuarters(), foreign: true }), prices, 'split-adjusted')).toMatchObject({ status: 'unavailable' });
+    expect(peAtPrices(history({ quarters: flatQuarters(), currency: 'EUR' }), prices, 'split-adjusted')).toMatchObject({ status: 'unavailable' });
+    expect(peAtPrices(history({ quarters: QUARTER_ENDS.map((end) => ({ end, eps: null })) }), prices, 'split-adjusted'))
+      .toEqual({ status: 'unavailable', message: '沒有可用的 EPS 資料，無法畫出本益比河流。' });
   });
 });

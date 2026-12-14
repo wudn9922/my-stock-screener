@@ -245,7 +245,7 @@ export function IndicatorPanel({
             <input type="checkbox" checked={peHistory.enabled} disabled={!peHistory.supportedTimeframe} onChange={peHistory.onToggle} />
             歷史本益比（副圖）
           </label>
-          {!peHistory.supportedTimeframe && <p className="muted small">週收盤本益比請切至日 K 或週 K 查看。</p>}
+          {!peHistory.supportedTimeframe && <p className="muted small">歷史本益比請切至日 K 或週 K 查看。</p>}
         </div>
       )}
       {maReturnOverlay && (

@@ -356,11 +356,9 @@ const unavailable = (reason: PeRiverUnavailableReason, message: string, extra: P
 
 const YEAR_SECONDS = 365.25 * DAY_SECONDS;
 
-/** Builds the P/E river model for one stock from its financials file and weekly (or monthly) bars. */
-export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[], options: PeRiverOptions): PeRiverResult {
-  const sorted = bars.filter((bar) => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.close > 0).sort((a, b) => a.time - b.time);
-  if (sorted.length === 0) return unavailable('no-bars', '沒有股價資料，無法畫出本益比河流。');
-  if (options.priceBasis !== 'split-adjusted')
+/** Price-basis, issuer and currency checks shared by the river and the chart's P/E pane. */
+export function peInputUnavailable(history: FinancialHistory, priceBasis: string | undefined): PeRiverResult | null {
+  if (priceBasis !== 'split-adjusted')
     return unavailable('price-basis', '股價資料未確認已還原股票分割，與 EPS 口徑可能不一致，不畫本益比河流。');
   if (history.foreignReporter || history.quality.issues.includes('foreign-filer')) {
     const message = history.adrRatio
@@ -371,6 +369,48 @@ export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[
   const priceCurrency = history.market === 'TW' ? 'TWD' : 'USD';
   if (history.currency !== priceCurrency || history.quality.issues.includes('foreign-currency') || history.quality.issues.includes('currency-changed'))
     return unavailable('currency', `財報幣別（${history.currency}）與股價幣別（${priceCurrency}）不一致，不畫本益比河流。`);
+  return null;
+}
+
+/** A chart close and the moment it became known (the bar's close, capped at the data date). */
+export interface ObservedPrice {
+  time: number;
+  close: number;
+  observedAt: number;
+}
+
+export type PeSeriesResult =
+  | { status: 'ok'; points: { time: number; pe: number | null }[] }
+  | { status: 'unavailable'; message: string };
+
+/**
+ * P/E for every chart close: the close divided by the EPS (TTM, else annual) already
+ * published when that close was observed. Loss, missing EPS or a P/E above PE_MAX is null.
+ */
+export function peAtPrices(history: FinancialHistory, prices: readonly ObservedPrice[], priceBasis: string | undefined): PeSeriesResult {
+  const guard = peInputUnavailable(history, priceBasis);
+  if (guard?.status === 'unavailable') return { status: 'unavailable', message: guard.message };
+  const periods = buildEpsPeriods(history);
+  if (!periods.quarters.some((p) => p.eps !== null) && !periods.annuals.some((p) => p.eps !== null))
+    return { status: 'unavailable', message: '沒有可用的 EPS 資料，無法畫出本益比河流。' };
+  const points = prices
+    .filter((price) => Number.isFinite(price.time) && Number.isFinite(price.close) && price.close > 0 && Number.isFinite(price.observedAt))
+    .sort((a, b) => a.time - b.time)
+    .map((price) => {
+      const eps = epsAt(price.observedAt, periods)?.eps;
+      const pe = eps !== undefined && eps > 0 ? price.close / eps : null;
+      return { time: price.time, pe: pe !== null && pe <= PE_MAX ? pe : null };
+    });
+  return { status: 'ok', points };
+}
+
+
+/** Builds the P/E river model for one stock from its financials file and weekly (or monthly) bars. */
+export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[], options: PeRiverOptions): PeRiverResult {
+  const sorted = bars.filter((bar) => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.close > 0).sort((a, b) => a.time - b.time);
+  if (sorted.length === 0) return unavailable('no-bars', '沒有股價資料，無法畫出本益比河流。');
+  const guard = peInputUnavailable(history, options.priceBasis);
+  if (guard) return guard;
 
   const periods = buildEpsPeriods(history);
   if (!periods.quarters.some((p) => p.eps !== null) && !periods.annuals.some((p) => p.eps !== null))
