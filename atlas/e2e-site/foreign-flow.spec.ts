@@ -702,3 +702,124 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
   await expect(flow).not.toContainText('1,040,103 股');
 });
+
+// The first chart request is asynchronous and precedes the personal series.
+async function openPersonalChart(page: Page) {
+  await page.route('**/market-chart?quotes=*', route => {
+    const symbols = new URL(route.request().url()).searchParams.get('quotes')!.split(',');
+    return route.fulfill({ json: { listedFlow: true, errors: {},
+      results: Object.fromEntries(symbols.map(symbol => [symbol, yahooChart(symbol, '1d')])) } });
+  });
+  await Promise.all([
+    page.waitForResponse('**/market-chart?listedFlow=2330.TW'),
+    page.goto('./?page=chart&symbol=2330.TW&tf=1D'),
+  ]);
+}
+
+test('[foreign-flow] private listed net shares and ownership share a pane, not the public research cache', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '2330.TW';
+  const dates = dailyBars(symbol).slice(-4).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+  const requests: string[] = [];
+  const leaks: string[] = [];
+  page.on('request', req => {
+    if (/finmindtrade\.com|research\/institutions|tw-chips\.json/.test(req.url())) leaks.push(new URL(req.url()).pathname);
+  });
+  await page.route('**/market-chart?listedFlow=*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    const stock = query.get('listedFlow')!;
+    requests.push(stock);
+    expect([...query.keys()]).toEqual(['listedFlow']);
+    expect(route.request().headers()['x-atlas-token']).toBe('test-token');
+    if (stock !== symbol) return route.fulfill({ status: 403, json: { status: 'denied' } });
+    return route.fulfill({ json: { symbol, status: 'ok',
+      flow: [{ date: dates[0], net: -1100 }, { date: dates[2], net: 0 }, { date: dates[3], net: 3289 }],
+      holdings: dates.map((date, i) => ({ date, count: 80100 + i, pct: 3.2 })) } });
+  });
+  await openPersonalChart(page);
+  const region = page.getByRole('region', { name: '外資買賣超' });
+  await expect(region).toContainText('3.20%');
+  await openForeignDetails(region);
+  await expect(region).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
+  await expect(region).toContainText('資料至 ' + dates[3]);
+  const panes = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+  await expect(panes).toHaveCount(2);
+  const flow = region.locator('.foreign-flow-value');
+  await expect(flow).toHaveText(dates[3] + ' · +3,289 股');
+  await region.getByRole('button', { name: '總持股趨勢' }).click();
+  const total = region.getByLabel('外資總持股（股）');
+  await expect(total).toHaveText(dates[3] + ' · 80,103 股');
+  await expect(panes).toHaveCount(2);
+  for (const [i, amount] of [[2, '0 股'], [1, '無資料'], [0, '-1,100 股']] as const) {
+    await total.press('ArrowLeft');
+    await expect(total).toHaveText(dates[i] + ' · 80,10' + i + ' 股');
+    await expect(flow).toHaveText(dates[i] + ' · ' + amount);
+  }
+  await page.getByRole('button', { name: '週期 1M', exact: true }).click();
+  await expect(region).not.toContainText('FinMind');
+  await expect(panes).toHaveCount(1);
+  await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+  await expect(region.getByRole('link', { name: '證交所日報' })).toBeVisible();
+  expect(requests).toEqual([symbol]);
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  await expect(region).toContainText('3.20%');
+  await switchStock(page, '2317.TW');
+  await expect.poll(() => requests.at(-1)).toBe('2317.TW');
+  await expect(region).toContainText('授權待確認');
+  await expect(region).not.toContainText('80,103');
+  await expect(panes).toHaveCount(1);
+  expect(leaks).toEqual([]);
+});
+
+test('[foreign-flow] quota and empty do not appear as zero; hidden listed indicator makes no request', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '2330.TW';
+  let requests = 0;
+  await page.route('**/market-chart?listedFlow=*', route => route.fulfill({
+    json: { symbol, status: ++requests === 1 ? 'quota' : 'empty' },
+  }));
+  await openPersonalChart(page);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect(flow).toContainText('查詢額度不足');
+  await Promise.all([page.waitForResponse('**/market-chart?listedFlow=2330.TW'), page.reload()]);
+  await expect(flow).toContainText('期間無外資買賣超紀錄');
+  await expect(flow).not.toContainText('0 股');
+  const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
+  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+  await control.uncheck();
+  await expect(flow).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect(flow).toHaveCount(0);
+  expect(requests).toBe(2);
+});
+
+test('[foreign-flow] a signed-out visitor cannot inherit the previous private chart or request private rows', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '2330.TW';
+  let queries = 0;
+  await page.route('**/market-chart?listedFlow=*', route => {
+    queries++;
+    return route.fulfill({ json: { symbol, status: 'ok', flow: [{ date: '2026-10-08', net: 54321 }], holdings: 'unavailable' } });
+  });
+  await openPersonalChart(page);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect(flow).toContainText('FinMind');
+  await openForeignDetails(flow);
+  await expect(flow).toContainText('+54,321 股');
+  await expect(flow).toContainText('持股暫時無法讀取');
+  await page.evaluate(() => {
+    (window as unknown as { __lineAccount: string | null }).__lineAccount = null;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect(flow).toContainText('授權待確認');
+  await expect(flow).not.toContainText('FinMind');
+  await expect(flow).not.toContainText('54,321');
+  // The storage notice lives in 我的, not on the chart. Require the actual guest-only chart prompt.
+  await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+  await expect(page.locator('.market-login-overlay')).toContainText('5m 需登入 Atlas（免費）後查看');
+  expect(queries).toBe(1);
+});

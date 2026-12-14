@@ -29,6 +29,8 @@ if (pageLifetime) {
  * function is in force (marketProxyAccess); signing in or the quota reopening starts it again.
  */
 export interface LiveDaily {
+  /** UI hint only; private rows require a fresh server-side access check. */
+  listedFlow?: true;
   symbol: string;
   /** Validated daily rows (about one month), oldest first. */
   bars: readonly Bar[];
@@ -377,7 +379,7 @@ export class LiveQuoteFeed {
         const response = await this.access.fetch(this.fetcher, quotesUrl(this.proxyUrl, batch), { headers: { Accept: 'application/json' }, signal });
         lifetime?.throwIfAborted();
         if (!response.ok) throw new Error(`quotes ${response.status}`);
-        const body = (await response.json()) as { results?: Record<string, unknown>; errors?: Record<string, string> };
+        const body = (await response.json()) as { results?: Record<string, unknown>; errors?: Record<string, string>; listedFlow?: boolean };
         lifetime?.throwIfAborted();
         const retrievedAt = this.now() / 1000;
         if (opening) {
@@ -389,6 +391,7 @@ export class LiveQuoteFeed {
         for (const symbol of batch) {
           const raw = body.results?.[symbol];
           const value = raw === undefined ? null : normalizeLive(raw, symbol, retrievedAt);
+          if (value && body.listedFlow === true && symbol.endsWith('.TW')) value.listedFlow = true;
           const entry = this.entries.get(symbol);
           if (!entry) { if (value) this.remember(symbol, { fetchedAt: now, last: value }); continue; }
           if (!value) {

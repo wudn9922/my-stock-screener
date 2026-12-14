@@ -128,7 +128,7 @@ import { worldQuoteStamp } from '../market-data/WorldAssetProvider';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
-import { ForeignFlowRegion } from '../ui/ForeignFlowRegion';
+import { ForeignFlowRegion, ListedFlowNotice } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
@@ -614,11 +614,11 @@ export function App({
   const quoteAccess = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
   const useTaiwanQuoteFeed = active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
     && getMarketProfile(symbol).market === 'TW' && isLiveSymbol(symbol);
-  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote } | null>(null);
+  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote; listedFlow?: true } | null>(null);
   useEffect(() => {
     if (!useTaiwanQuoteFeed || quoteAccess.status !== 'ready') return;
     setTaiwanQuote(null);
-    return liveQuotes().subscribe(symbol, ({ quote }) => setTaiwanQuote({ symbol, quote }), {
+    return liveQuotes().subscribe(symbol, ({ quote, listedFlow }) => setTaiwanQuote({ symbol, quote, listedFlow }), {
       freshOnSubscribe: true,
       onError: () => setTaiwanQuote({ symbol }),
     });
@@ -1885,11 +1885,15 @@ export function App({
               )}
               {active && foreignFlowSupported && foreignFlowEnabled && (
                 <ForeignFlowRegion>
-                  {symbol.endsWith('.TW') ? <>
-                    <span title="上市買賣超尚未確認可於圖表公開轉載，並非零交易。">上市買賣超：授權待確認</span>
-                    <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
-                    <a href="https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html" target="_blank" rel="noreferrer">查官方外資持股</a>
-                  </> : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
+                  {symbol.endsWith('.TW') ? (
+                    tf === '1D' && stockView === 'chart' && entryQuote?.listedFlow &&
+                      currentSeries && engine.current && catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
+                      ? <Suspense fallback={<ListedFlowNotice />}>
+                          <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars}
+                            chart={engine.current.chart} colors={colorConvention} />
+                        </Suspense>
+                      : <ListedFlowNotice />
+                  ) : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
                     : currentSeries && result && engine.current
                       ? <Suspense fallback={<span>載入外資買賣超…</span>}>
                           <DailyForeignFlow key={symbol} symbol={symbol} bars={result.bars}

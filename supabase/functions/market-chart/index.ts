@@ -49,6 +49,7 @@ import {
 } from "./twse-mis.ts";
 import { createFugleIntraday, REALTIME_REQUEST_BUDGET_MS } from "./fugle.ts";
 import { reconcileTwFiveMinuteVolume } from "./tw-five-minute-volume.ts";
+import { listedFlowGrant, listedFlowResponse } from "./listed-flow.ts";
 import { fetchMexcCandles, validateMexcCandleRequest } from "./mexc.ts";
 
 const allowedOrigins = parseAllowedOrigins(Deno.env.get("ALLOWED_ORIGINS"));
@@ -95,7 +96,7 @@ function createGate() {
       return data === true;
     },
   });
-  const auth = createMarketChartGate({
+  const auth = () => createMarketChartGate({
     resolveUser: async (token, bearer = false) =>
       requireAccountKey(await resolveAccount(
         database,
@@ -107,7 +108,8 @@ function createGate() {
     consumeQuota: (request) => consumeQuotaRpc(database, request),
     adminId,
   });
-  return { check: auth.check, realtime };
+  // Private flow re-verifies the credential on each request, never using the ordinary chart identity cache.
+  return { check: auth().check, freshGate: auth, realtime };
 }
 const gate = createGate();
 const GATE_UNAVAILABLE: GateFailure = {
@@ -236,6 +238,7 @@ const mis = new TwseMisClient();
 async function quoteBatch(
   origin: string | null,
   value: string,
+  listedFlow: boolean,
 ): Promise<Response> {
   const validation = validateQuotesRequest(value);
   if (!validation.ok) {
@@ -303,13 +306,14 @@ async function quoteBatch(
     );
   }
   return new Response(
-    JSON.stringify({ asOf: Math.floor(Date.now() / 1000), results, errors }),
+    JSON.stringify({ asOf: Math.floor(Date.now() / 1000), results, errors, ...(listedFlow ? { listedFlow: true } : {}) }),
     {
       status: 200,
       headers: {
         ...corsHeaders(origin, allowedOrigins),
         "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": `private, max-age=${QUOTE_CACHE_SECONDS}`,
+        "Cache-Control": listedFlow ? "private, no-store" : `private, max-age=${QUOTE_CACHE_SECONDS}`,
+        Vary: "X-Atlas-Token, Authorization, Origin",
       },
     },
   );
@@ -331,12 +335,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return errorResponse(origin, 405, "method_not_allowed", "Use GET");
   }
   const credential = readAccountCredential(req.headers, req.headers.get(ATLAS_TOKEN_HEADER));
+  const params = new URL(req.url).searchParams;
+  const personal = params.has("listedFlow");
+  const grant = personal ? listedFlowGrant((name) => Deno.env.get(name)) : null;
+  if (personal && !grant) return errorResponse(origin, 403, "denied", "此資料未開放");
   const access = gate
-    ? await gate.check(credential.token, credential.bearer)
+    ? await (personal ? gate.freshGate() : gate).check(credential.token, credential.bearer)
     : GATE_UNAVAILABLE;
   if (!access.ok) return gateResponse(origin, access);
 
-  const params = new URL(req.url).searchParams;
+  if (grant) return listedFlowResponse(params, access.userId, grant, fetch, Date.now(), corsHeaders(origin, allowedOrigins));
   if (params.has("mexcMarket") || params.has("mexcPair")) {
     const request = validateMexcCandleRequest(params);
     if (!request) {
@@ -379,7 +387,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
   const quotes = params.get("quotes");
-  if (quotes !== null) return quoteBatch(origin, quotes);
+  if (quotes !== null) {
+    // Availability hint only: ordinary users must not probe a disabled feed or spend an extra request.
+    // The data endpoint always verifies the current credential and allowlist again.
+    const offered = quotes.split(",").some((symbol) => symbol.endsWith(".TW")) &&
+      listedFlowGrant((name) => Deno.env.get(name))?.accounts.includes(access.userId) === true;
+    return quoteBatch(origin, quotes, offered);
+  }
 
   const validation = validateChartRequest(params);
   if (!validation.ok) {
