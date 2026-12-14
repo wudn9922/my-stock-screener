@@ -67,13 +67,44 @@ def free_requests_left(session, key):
     return None
 
 
-def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep):
+def limit_reason(session, key):
+    """One tiny request after an HTTP 429 to log OpenRouter's own short reason.
+
+    A 429 is not counted against free requests. Only the error code, provider
+    name and a key-redacted, length-capped message are printed.
+    """
+    row = pe.openrouter_provider()
+    body = {"model": row["model"], "messages": [{"role": "user", "content": "Reply with {}"}],
+            "max_tokens": 16, "provider": {"allow_fallbacks": False,
+                                           "max_price": {"prompt": 0, "completion": 0, "request": 0}}}
+    try:
+        response = session.post(row["base_url"] + "/chat/completions", json=body, timeout=30,
+                                headers={"Authorization": "Bearer " + key}, allow_redirects=False)
+    except requests.RequestException:
+        return "connection"
+    if response.status_code == 200:
+        return "http-200 (route answered a short request)"
+    try:
+        error = response.json()["error"]
+        message = str(error.get("message", ""))
+        metadata = error.get("metadata") if isinstance(error.get("metadata"), dict) else {}
+        extra = str(metadata.get("raw", ""))
+        provider = str(metadata.get("provider_name", "-"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        message, extra, provider = "", "", "-"
+    text = " ".join((message + " | " + extra).replace(key, "[key]").split())[:240]
+    return f"http-{response.status_code} provider={provider[:40]} message={text or '-'}"
+
+
+def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep,
+        explain=None):
     """chosen: list of (kind, company). Returns per-kind counters and result rows."""
     counts = {kind: dict(written=0, skipped=0, failed=0) for kind in ("missing", "qwen")}
     rows = []
     stop_reason = "list finished"
     route = next(iter(providers.rows))
     streak = 0
+    explained = False
     queue = list(chosen)
     while queue:
         kind, company = queue[0]
@@ -106,6 +137,9 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
             status, reason = "failed", "RSS unavailable"
         limited = status == "failed" and providers.failures.get(route, {}).get("http-429", 0) > limited_before
         if limited:
+            if not explained and explain is not None:
+                explained = True
+                print(f"rate_limit_reason {explain()}", flush=True)
             left = quota_left()
             wait = RATE_LIMIT_WAITS[streak] if streak < len(RATE_LIMIT_WAITS) else None
             print(f"rate_limited symbol={pe.normalize(symbol) or '-'} free_left={'unknown' if left is None else left[0]} "
@@ -165,7 +199,8 @@ def main(argv=None):
     else:
         chosen = [("missing", company) for company in missing] + [("qwen", company) for company in qwen]
         counts, rows, stop_reason = run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
-                                        quota_left=lambda: free_requests_left(session, key))
+                                        quota_left=lambda: free_requests_left(session, key),
+                                        explain=lambda: limit_reason(session, key))
     after = free_requests_left(session, key)
     remaining_missing = sum(not (pe.OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     remaining_qwen = sum(1 for symbol in selected
