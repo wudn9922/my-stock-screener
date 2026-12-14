@@ -61,8 +61,10 @@ export const scenarioSchema = z.object({
   evidence: z.string().min(1).max(2000),
   confidence: z.enum(['low', 'medium', 'high']),
   // Legacy provider ids remain readable; new ids are reviewed in the backend config.
-  provider: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
-  model: z.string().min(1),
+  provider: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/).nullish(),
+  model: z.string().trim().min(1).nullish(),
+  modelRevision: z.string().min(1).optional(),
+  modelEffort: z.string().min(1).optional(),
   news: z.array(z.object({ url: https, date, title: z.string().min(1).max(300) })).max(20),
   segment: z.object({ url: https, date, periodEnd: date,
     metric: segmentMetric,

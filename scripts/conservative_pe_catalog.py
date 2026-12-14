@@ -32,11 +32,16 @@ class Unavailable(Exception):
     """Fixed error labels only; don't echo an untrusted origin response."""
 
 
-def free_id(value):
+def valid_id(value):
     return (isinstance(value, str) and value.endswith(":free")
             and SLUG.fullmatch(value[:-5]) is not None and ".." not in value
-            and "muse-ember" not in value
             and not re.search(r"(?:/|[-._])(?:auto|default|latest):free$", value))
+
+
+def free_id(value):
+    # Standalone diagnostics keep the existing exclusion. Only an independently
+    # reviewed production binding may opt a temporary offer into the pool.
+    return valid_id(value) and "muse-ember" not in value
 
 
 def unique(pairs):
@@ -55,7 +60,7 @@ def get_data(path):
     # redirects. No link from a catalog response is ever followed.
     pages = {f"{BASE}?offset={i * PAGE}&limit={PAGE}" for i in range(PAGES)}
     suffix = path.removeprefix(BASE + "/").removesuffix("/endpoints")
-    if path not in pages and not (free_id(suffix) and path == f"{BASE}/{suffix}/endpoints"):
+    if path not in pages and not (valid_id(suffix) and path == f"{BASE}/{suffix}/endpoints"):
         raise Unavailable("invalid-path")
     conn = HTTPSConnection(HOST, timeout=8)
     try:
@@ -169,7 +174,7 @@ def diagnose(model, detail, observed, now, *, binding=None):
     if not isinstance(detail, dict) or detail.get("id") != key:
         errors.append("wrong-model")
         return result
-    if (not free_id(key) or type(model.get("created")) is not int or not 0 < model["created"] <= observed
+    if (not (valid_id(key) if binding else free_id(key)) or type(model.get("created")) is not int or not 0 < model["created"] <= observed
             or type(detail.get("created")) is not int or detail["created"] != model["created"]
             or detail.get("canonical_slug", revision) != revision):
         errors.append("model-version-unproven")
@@ -242,6 +247,13 @@ def discover(selected=()):
     if (len(selected) > SAMPLES or any(not free_id(key) for key in selected)
             or len(set(selected)) != len(selected)):
         raise Unavailable("invalid-selection")
+    observed, rows = read_catalog()
+    samples = [(row, get_data(f"{BASE}/{row['id']}/endpoints")) for row in choose(rows, selected)]
+    now = int(time.time())
+    return [diagnose(model, detail, observed, now) for model, detail in samples]
+
+
+def read_catalog():
     observed = int(time.time())
     rows = []
     # Numeric pagination only, never accept an external URL or even an opaque next link.
@@ -254,9 +266,7 @@ def discover(selected=()):
             break
     else:
         raise Unavailable("incomplete-catalog")
-    samples = [(row, get_data(f"{BASE}/{row['id']}/endpoints")) for row in choose(rows, selected)]
-    now = int(time.time())
-    return [diagnose(model, detail, observed, now) for model, detail in samples]
+    return observed, rows
 
 
 def example():
