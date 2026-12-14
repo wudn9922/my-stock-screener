@@ -1,5 +1,5 @@
 import { palette } from '../app/palette';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { reserveForeignFlowSpace, retainForeignTimeWindow, useNarrowForeignFlow } from './mobileForeignFlow';
 import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
@@ -8,7 +8,10 @@ import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
 import { followForeignSession, foreignSessionSelection } from './foreignSessionSelection';
-import ForeignOwnershipTrend from './ForeignOwnershipTrend';
+import ForeignOwnershipTrend, { OwnershipPlot } from './ForeignOwnershipTrend';
+import { accessState } from '../auth/access';
+import { loadListedFlow, type ListedHistory } from '../market-data/listedForeignFlow';
+import { ListedFlowNotice } from './ForeignFlowRegion';
 import { chipsForSymbol, isForeignStale, loadTwChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention };
@@ -21,10 +24,13 @@ export function placeForeignPane(chart: Pick<IChartApi, 'swapPanes'>, paneIndex:
   for (let i = paneIndex; i > 1; i--) chart.swapPanes(i, i - 1);
 }
 
-function dailyFlow(bars: Bar[], rows: Institutions['rows'], symbol: string) {
-  const market = getMarketProfile(symbol);
-  const shares = new Map(rows.flatMap(({ date, foreignExDealer: { buy, sell, net } }) =>
+function otcShares(rows: Institutions['rows']) {
+  return new Map(rows.flatMap(({ date, foreignExDealer: { buy, sell, net } }) =>
     Number.isSafeInteger(buy) && Number.isSafeInteger(sell) && buy - sell === net ? [[date, net] as const] : []));
+}
+
+function dailyFlow(bars: Bar[], shares: Map<string, number>, symbol: string) {
+  const market = getMarketProfile(symbol);
   return bars.map(({ time }) => {
     const date = sessionDate(time, market);
     return { time: time as UTCTimestamp, date, value: shares.get(date) };
@@ -55,18 +61,66 @@ function ForeignOwnership({ position, old, report, retry }: ReturnType<typeof us
   </span>;
 }
 
-export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props) {
+export default function DailyForeignFlow(props: Props) {
+  return props.symbol.endsWith('.TW') ? <ListedSession {...props} /> : <OtcFlow {...props} />;
+}
+
+function ListedSession(props: Props) {
+  const account = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  // Tear down series and in-flight responses synchronously on account changes.
+  return account.settled && account.userId && account.revision !== 'unverified' && !account.error
+    ? <ListedFlow key={account.epoch} {...props} /> : <ListedFlowNotice />;
+}
+
+const listedSource = 'https://finmind.github.io/tutor/TaiwanMarket/Chip/';
+const attribution = 'FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究';
+
+function ListedFlow(props: Props) {
+  const [data, setData] = useState<ListedHistory | null>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 22000);
+    let active = true;
+    void loadListedFlow(props.symbol, controller.signal)
+      .then(value => { if (active) setData(value); })
+      .catch(() => { if (active) setData(null); })
+      .finally(() => clearTimeout(timer));
+    return () => { active = false; clearTimeout(timer); controller.abort(); };
+  }, [props.symbol, attempt]);
+  const shares = useMemo(() => new Map(data?.status === 'ok' ? data.flow.map(row => [row.date, row.net]) : []), [data]);
+  const positions = data?.status === 'ok' ? data.holdings : null;
+  const holding = useMemo(() => {
+    if (!Array.isArray(positions)) return null;
+    const last = positions.at(-1);
+    return last ? { asOf: last.date, count: last.count, pct: last.pct,
+      dates: positions.map(row => row.date), series: positions.map(row => row.count) } : null;
+  }, [positions]);
+  if (!data) return <ListedFlowNotice />;
+  if (data.status !== 'ok') return <>
+    <a href={listedSource} target="_blank" rel="noreferrer">{attribution}</a>
+    <span>{data.status === 'quota' ? '查詢額度不足，請稍後再試' : data.status === 'empty' ? '期間無外資買賣超紀錄' : '來源暫時無法讀取'}</span>
+    {data.status === 'unavailable' && <button type="button" onClick={() => { setData(undefined); setAttempt(n => n + 1); }}>重試</button>}
+  </>;
+  const stale = !!holding && isForeignStale(holding.asOf);
+  const ratio = holding?.pct != null ? `${holding.pct.toFixed(2)}%${stale ? '（較舊）' : ''}` : '未提供';
+  const missing = positions === 'quota' ? '持股查詢額度不足' : positions === 'unavailable' ? '持股暫時無法讀取' : '期間無總持股紀錄';
+  return <FlowPane {...props} shares={shares} ratio={ratio} market="上市"
+    details={<>
+      <a href={listedSource} target="_blank" rel="noreferrer">{attribution}</a>
+      <span>每日淨買賣股數（不含外資自營商）· 資料至 {data.flow.at(-1)!.date}（台北）</span>
+      {holding?.pct != null && <span>持股比例 {ratio}（{holding.asOf}）</span>}
+    </>}
+    trend={(selection, histogram) => <OwnershipPlot {...props} listed holding={holding} stale={stale} missing={missing}
+      selection={selection} histogram={histogram} />} />;
+}
+
+function OtcFlow(props: Props) {
+  const { symbol } = props;
   const ownership = useForeignOwnership(symbol);
-  const narrow = useNarrowForeignFlow();
-  const [expanded, setExpanded] = useState(false);
-  const detailsId = useId();
   const [data, setData] = useState<Institutions>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const label = useRef<HTMLSpanElement>(null);
-  const selection = useMemo(foreignSessionSelection, [chart, symbol]);
-  const histogram = useRef<ISeriesApi<'Histogram'> | null>(null);
-  const [ownershipHistogram, setOwnershipHistogram] = useState<{ chart: IChartApi; series: ISeriesApi<'Histogram'> } | null>(null);
   useEffect(() => {
     const abort = new AbortController();
     // Connectivity can return before fetch rejects or React paints the error.
@@ -99,7 +153,34 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
       abort.abort();
     };
   }, [symbol, attempt]);
-  const points = useMemo(() => data ? dailyFlow(bars, data.rows, symbol) : [], [bars, data, symbol]);
+  const { position, old, report } = ownership;
+  const ratio = position ? `${position.pct.toFixed(2)}%${old ? '（較舊）' : ''}`
+    : !report ? '讀取中' : report.status === 'ok' ? '未收錄' : '暫無資料';
+  const shares = useMemo(() => data ? otcShares(data.rows) : null, [data]);
+  return <FlowPane {...props} market="櫃買" shares={shares} ratio={ratio} error={error}
+    stale={data?.status !== 'ok'} retry={() => setAttempt(n => n + 1)}
+    details={<>
+      <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
+      <span>每日淨買賣股數（不含外資自營商）</span>
+      <ForeignOwnership {...ownership} />
+    </>}
+    trend={(selection, histogram) => <ForeignOwnershipTrend key={`shares:${symbol}`} {...props}
+      selection={selection} histogram={histogram} />} />;
+}
+
+function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details, trend, stale, error, retry }: Props & {
+  shares: Map<string, number> | null; market: '上市' | '櫃買'; ratio: string; details: ReactNode;
+  trend: (selection: ReturnType<typeof foreignSessionSelection>, histogram: ISeriesApi<'Histogram'> | null) => ReactNode;
+  stale?: boolean; error?: string; retry?: () => void;
+}) {
+  const narrow = useNarrowForeignFlow();
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const label = useRef<HTMLSpanElement>(null);
+  const selection = useMemo(foreignSessionSelection, [chart, symbol]);
+  const histogram = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const [ownershipHistogram, setOwnershipHistogram] = useState<{ chart: IChartApi; series: ISeriesApi<'Histogram'> } | null>(null);
+  const points = useMemo(() => shares ? dailyFlow(bars, shares, symbol) : [], [bars, shares, symbol]);
   const available = useMemo(() => points.filter((p): p is typeof p & { value: number } => p.value !== undefined), [points]);
   const hasValues = available.length > 0;
   const byTime = useMemo(() => new Map(points.map(p => [Number(p.time), p])), [points]);
@@ -153,29 +234,23 @@ export default function DailyForeignFlow({ symbol, bars, chart, colors }: Props)
   }, [chart, hasValues, narrow]);
   // Keep the mobile header independent of the selected candle; pointer moves only
   // update the mounted detail readout, so they never reflow the price pane.
-  const { position, old, report } = ownership;
-  const ratio = position ? `${position.pct.toFixed(2)}%${old ? '（較舊）' : ''}`
-    : !report ? '讀取中' : report.status === 'ok' ? '未收錄' : '暫無資料';
   const flowStatus = error ? (error.includes('尚未收錄') ? '未收錄' : '無法取得')
-    : !data ? '載入中' : !hasValues ? '區間無資料' : points.at(-1)?.value === undefined ? '末筆無資料' : data.status !== 'ok' ? '沿用快照' : '';
+    : !shares ? '載入中' : !hasValues ? '區間無資料' : points.at(-1)?.value === undefined ? '末筆無資料' : stale ? '沿用快照' : '';
   return <>
-    <button type="button" className="foreign-flow-disclosure" aria-label={`外資明細：櫃買，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
+    <button type="button" className="foreign-flow-disclosure" aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
       aria-expanded={expanded} aria-controls={detailsId}
       onClick={() => setExpanded(value => !value)}>
-      <strong>櫃買外資</strong><span>持股 {ratio}</span>{flowStatus && <span>{flowStatus}</span>}
+      <strong>{market === '上市' ? 'FinMind ' : ''}{market}外資</strong><span>持股 {ratio}</span>{flowStatus && <span>{flowStatus}</span>}
       <span className="foreign-flow-action">明細 {expanded ? '▴' : '▾'}</span>
     </button>
     <div id={detailsId} className="foreign-flow-details" data-expanded={expanded}>
-      <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
-      <span>每日淨買賣股數（不含外資自營商）</span>
-      <ForeignOwnership {...ownership} />
-      <ForeignOwnershipTrend key={`shares:${symbol}`} symbol={symbol} bars={bars} chart={chart} selection={selection}
-        histogram={hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null} />
-      {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={() => setAttempt(n => n + 1)}>重試</button></>
-        : !data ? <span>載入中…</span> : available.length ? <>
+      {details}
+      {trend(selection, hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null)}
+      {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={retry}>重試</button></>
+        : !shares ? <span>載入中…</span> : available.length ? <>
           <span ref={label} className="foreign-flow-value" />
           {points.at(-1)?.value === undefined && <span>最近有紀錄：{available.at(-1)!.date} · {signed.format(available.at(-1)!.value)} 股</span>}
-          <small>{available[0]!.date} 至 {available.at(-1)!.date} · {available.length} 日{data.status !== 'ok' && ' · 沿用快照'}</small>
+          <small>{available[0]!.date} 至 {available.at(-1)!.date} · {available.length} 日{stale && ' · 沿用快照'}</small>
         </> : <span>目前 K 線區間無資料</span>}
     </div>
   </>;

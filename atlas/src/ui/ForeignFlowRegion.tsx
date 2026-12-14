@@ -29,3 +29,11 @@ export function ForeignFlowRegion({ children }: { children: ReactNode }) {
     <section ref={legend} className="foreign-flow foreign-flow-mobile" aria-label="外資買賣超">{children}</section>, target,
   )}</>;
 }
+
+export function ListedFlowNotice() {
+  return <>
+    <span title="上市買賣超尚未確認可於圖表公開轉載，並非零交易。">上市買賣超：授權待確認</span>
+    <a href="https://www.twse.com.tw/zh/trading/foreign/t86.html" target="_blank" rel="noreferrer">證交所日報</a>
+    <a href="https://www.twse.com.tw/zh/trading/foreign/mi-qfiis.html" target="_blank" rel="noreferrer">查官方外資持股</a>
+  </>;
+}

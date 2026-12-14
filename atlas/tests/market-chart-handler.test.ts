@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import * as validation from '../../supabase/functions/market-chart/validate';
+import * as listed from '../../supabase/functions/market-chart/listed-flow';
 import * as mexc from '../../supabase/functions/market-chart/mexc';
 import { EdgeYahooProvider } from '../src/market-data/EdgeYahooProvider';
 import { MarketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
@@ -59,7 +60,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; secondary?: { key: string | null; missingTable?: boolean } } = {}) {
+function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => Response; now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; secondary?: { key: string | null; missingTable?: boolean } } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -68,6 +69,8 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
   const mexcCalls: { url: URL; init?: RequestInit }[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input)); calls.push(url);
+    if (options.listedResponse && ['openapi.twse.com.tw', 'api.finmindtrade.com'].includes(url.hostname))
+      return options.listedResponse(url, init);
     if (url.href === lineIdToken.LINE_VERIFY_URL) {
       const token = new URLSearchParams(String(init?.body)).get('id_token')!;
       lineCalls.push(token);
@@ -114,7 +117,7 @@ function harness(options: { now?: number; fail?: string; fill?: boolean; chartRe
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...fugle, mayUseFugleAsSecondary, ...verifiedVolume, ...mexc, ...mis, TwseMisClient: BoundMis,
+    ...validation, ...fugle, mayUseFugleAsSecondary, ...verifiedVolume, ...listed, ...mexc, ...mis, TwseMisClient: BoundMis,
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
@@ -733,5 +736,94 @@ describe('market-chart MEXC public candles endpoint (offline)', () => {
     expect(body).not.toContain('provider-secret');
     expect(h.mexcCalls).toHaveLength(1);
     expect(h.calls.every(c => c.hostname === 'api.mexc.com' || c.href === lineIdToken.LINE_VERIFY_URL)).toBe(true);
+  });
+});
+
+describe('personal listed-stock history on the actual market-chart handler', () => {
+  const env = { FINMIND_PRIVATE_FLOW_ENABLED: 'true', FINMIND_PRIVATE_FLOW_ACCOUNTS: USER + ',' + DEVICE, FINMIND_PRIVATE_FLOW_TOKEN: 'test-only' };
+  const query = 'listedFlow=2330.TW';
+  const now = Date.parse('2026-12-14T00:05:00+08:00');
+  const day = { stock_id: '2330', date: '2026-12-11' };
+  const flow = { ...day, name: 'Foreign_Investor', buy: 2501, sell: 4000 };
+  const holding = { ...day, ForeignInvestmentShares: 8000, ForeignInvestmentSharesRatio: 3.2, ForeignInvestmentRemainingShares: 9999 };
+  const stock = { 公司代號: '2330', 產業別: '24', 上市日期: '19940905' };
+  const ok = (data: unknown[]) => Response.json({ status: 200, data });
+  function fixture(flowData: () => Response = () => ok([flow]), positions: () => Response = () => ok([holding]), issuer = stock) {
+    return vi.fn((url: URL, _init?: RequestInit) => {
+      if (url.hostname === 'openapi.twse.com.tw') return Response.json([issuer]);
+      return url.searchParams.get('dataset') === 'TaiwanStockShareholding' ? positions() : flowData();
+    });
+  }
+
+  it('denies guests, forged identity, other cloud users, admin, and missing or bad opt-ins before any data source', async () => {
+    const listedResponse = fixture();
+    const h = harness({ env, listedResponse });
+    for (const token of [null, 'line-token-invalid-001', 'line-token-cloud-001', 'line-token-admin-001']) {
+      const answer = await h.request(query, token, { headers: { 'X-Account-Key': USER } });
+      expect(answer.status).toBe(token === null || token === 'line-token-invalid-001' ? 401 : 403);
+      expect(answer.headers.get('Cache-Control')).toContain('no-store');
+    }
+    for (const bad of [{}, { ...env, FINMIND_PRIVATE_FLOW_ENABLED: '' }, { ...env, FINMIND_PRIVATE_FLOW_TOKEN: '' },
+      { ...env, FINMIND_PRIVATE_FLOW_ACCOUNTS: USER + ',*' }, { ...env, FINMIND_PRIVATE_FLOW_ACCOUNTS: '' }]) {
+      expect((await harness({ env: bad, listedResponse }).request(query)).status).toBe(403);
+    }
+    expect(listedResponse).not.toHaveBeenCalled();
+  });
+
+  it('only accepts one exact listed equity, verified against the TWSE issuer directory', async () => {
+    const listedResponse = fixture();
+    const h = harness({ env, listedResponse, now });
+    for (const invalid of ['6488.TWO', '0050.TW', '9101.TW', 'AAPL', '2330.TW&account=' + USER, '2330.TW&' + query])
+      expect((await h.request('listedFlow=' + invalid)).status).toBe(400);
+    expect(listedResponse).not.toHaveBeenCalled();
+    expect((await h.request('listedFlow=6488.TW')).status).toBe(404);
+    expect(listedResponse).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a fresh identity per call and only returns net shares plus independent ownership; zero is real', async () => {
+    const listedResponse = fixture(() => ok([{ ...flow, name: 'Foreign_Dealer_Self', buy: 9000 },
+      flow, { ...flow, date: '2026-12-10', sell: flow.buy }, { ...flow, date: '2026-12-14', sell: 0 }]));
+    const h = harness({ now, env, listedResponse });
+    const response = await h.request(query);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await response.json()).toEqual({ status: 'ok', symbol: '2330.TW', flow: [
+      { date: '2026-12-10', net: 0 }, { date: day.date, net: -1499 }, { date: '2026-12-14', net: 2501 }],
+      holdings: [{ date: day.date, count: 8000, pct: 3.2 }] });
+    expect(listedResponse.mock.calls[0]![1]?.headers).toBeUndefined();
+    const calls = listedResponse.mock.calls.slice(1);
+    expect(calls.map(([url]) => url.searchParams.get('dataset'))).toEqual(['TaiwanStockInstitutionalInvestorsBuySell', 'TaiwanStockShareholding']);
+    for (const [url, init] of calls) {
+      expect(url.origin + url.pathname).toBe('https://api.finmindtrade.com/api/v4/data');
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({ data_id: '2330', start_date: '2025-12-14', end_date: '2026-12-14' });
+      expect(url.href).not.toContain(env.FINMIND_PRIVATE_FLOW_TOKEN);
+      expect(init).toMatchObject({ redirect: 'error', cache: 'no-store', headers: { Authorization: 'Bearer test-only' } });
+    }
+    await h.request(query);
+    expect(h.lineCalls).toHaveLength(2);
+    expect((await h.request(query, DEVICE_TOKEN)).status).toBe(200);
+  });
+
+  it('distinguishes quota and no data, rejects mismatches and does not forward upstream diagnostics', async () => {
+    for (const [status, provider] of [
+      ['quota', () => new Response('private-error', { status: 402 })],
+      ['quota', () => Response.json({ status: 402, msg: 'private-error' })],
+      ['empty', () => ok([])],
+      ['unavailable', () => ok([{ ...flow, stock_id: '2317' }])],
+      ['unavailable', () => ok([flow, flow])],
+      ['unavailable', () => ok([{ ...flow, buy: null }])],
+      ['unavailable', () => ok([{ ...flow, date: '2026-02-29' }])],
+      ['unavailable', () => { throw new Error('private-error'); }],
+    ] as const) {
+      const listedResponse = fixture(provider);
+      const h = harness({ env, now, listedResponse });
+      expect(await (await h.request(query)).json()).toEqual({ symbol: '2330.TW', status });
+      expect(listedResponse).toHaveBeenCalledTimes(2);
+      expect(h.warn).not.toHaveBeenCalled();
+    }
+    const listedResponse = fixture(undefined, () => new Response('', { status: 402 }), { ...stock, 上市日期: '20261210' });
+    expect(await (await harness({ env, now, listedResponse }).request(query)).json())
+      .toEqual({ symbol: '2330.TW', status: 'ok', flow: [{ date: day.date, net: -1499 }], holdings: 'quota' });
+    expect(listedResponse.mock.calls[1]![0].searchParams.get('start_date')).toBe('2026-12-10');
   });
 });

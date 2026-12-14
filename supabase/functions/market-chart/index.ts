@@ -49,6 +49,7 @@ import {
 } from "./twse-mis.ts";
 import { createFugleIntraday, REALTIME_REQUEST_BUDGET_MS } from "./fugle.ts";
 import { reconcileTwFiveMinuteVolume } from "./tw-five-minute-volume.ts";
+import { listedFlowGrant, listedFlowResponse } from "./listed-flow.ts";
 import { fetchMexcCandles, validateMexcCandleRequest } from "./mexc.ts";
 
 const allowedOrigins = parseAllowedOrigins(Deno.env.get("ALLOWED_ORIGINS"));
@@ -95,7 +96,7 @@ function createGate() {
       return data === true;
     },
   });
-  const auth = createMarketChartGate({
+  const auth = () => createMarketChartGate({
     resolveUser: async (token, bearer = false) =>
       requireAccountKey(await resolveAccount(
         database,
@@ -107,7 +108,8 @@ function createGate() {
     consumeQuota: (request) => consumeQuotaRpc(database, request),
     adminId,
   });
-  return { check: auth.check, realtime };
+  // Private flow re-verifies the credential on each request, never using the ordinary chart identity cache.
+  return { check: auth().check, freshGate: auth, realtime };
 }
 const gate = createGate();
 const GATE_UNAVAILABLE: GateFailure = {
@@ -331,12 +333,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return errorResponse(origin, 405, "method_not_allowed", "Use GET");
   }
   const credential = readAccountCredential(req.headers, req.headers.get(ATLAS_TOKEN_HEADER));
+  const params = new URL(req.url).searchParams;
+  const personal = params.has("listedFlow");
+  const grant = personal ? listedFlowGrant((name) => Deno.env.get(name)) : null;
+  if (personal && !grant) return errorResponse(origin, 403, "denied", "此資料未開放");
   const access = gate
-    ? await gate.check(credential.token, credential.bearer)
+    ? await (personal ? gate.freshGate() : gate).check(credential.token, credential.bearer)
     : GATE_UNAVAILABLE;
   if (!access.ok) return gateResponse(origin, access);
 
-  const params = new URL(req.url).searchParams;
+  if (grant) return listedFlowResponse(params, access.userId, grant, fetch, Date.now(), corsHeaders(origin, allowedOrigins));
   if (params.has("mexcMarket") || params.has("mexcPair")) {
     const request = validateMexcCandleRequest(params);
     if (!request) {
