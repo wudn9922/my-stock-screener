@@ -32,11 +32,11 @@ on:
         default: '1'
       confirm_comparison:
         type: boolean
-        description: 'Owner: existing key, same dedicated unbilled Free Tier project, no other use, limits or paid fallback. Checked all attempts and quota. Run only untested pairs; reserve quota only.'
+        description: 'Owner: confirm the existing key remains on the same dedicated Free Tier project with billing disabled and no paid fallback. Google enforces its own quota; run untested pairs only.'
         default: false
       control_observation:
         type: string
-        description: 'Comparison only: YYYY-MM-DDTHH:MMZ MODEL EFFORT used/rpd 0/rpm 0/tpm PT=n UTC=m EXTRA=k (verified unrecorded attempts).'
+        description: 'Optional comparison usage reconciliation: YYYY-MM-DDTHH:MMZ MODEL EFFORT used/rpd 0/rpm 0/tpm PT=n UTC=m EXTRA=k. Leave blank for a bounded direct run.'
         default: ''
       review_certificate:
         type: string
