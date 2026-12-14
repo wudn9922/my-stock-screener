@@ -29,6 +29,7 @@ on:
       - MA Recommendations
       - TW Margin Temperature
       - Conservative PE AI
+      - Conservative PE ember fill
       - Squash generated snapshot
     types: [completed]
     branches: [main]
