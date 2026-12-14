@@ -527,7 +527,9 @@ test('daily P/E stays one line across no-trade days and breaks only where TTM EP
       }
       if (lit) {
         const prior = runs.at(-1);
-        if (prior && prior.last === x - 1) prior.last = x;
+        // Anti-aliasing can leave a 1-2px column without an exact-colour pixel on a
+        // sloped line; a real break spans at least one candle (about 6px).
+        if (prior && (x - prior.last - 1) / scale <= 3) prior.last = x;
         else runs.push({ first: x, last: x });
       }
     }
