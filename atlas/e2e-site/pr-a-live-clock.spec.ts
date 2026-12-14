@@ -31,7 +31,7 @@ test('A1 receive time stays above the list without adding toolbar height and adv
   expect(before).toBe(await page.locator('.site-tabbar').isVisible() ? 52 : 45); // Phone shell: 44px picker/toggle with 4px padding; desktop: 45px.
   release();
   const time = toolbar.getByTestId('board-live-time');
-  await expect(time).toHaveText(/^延遲報價 · 更新於 12:20:\d{2}$/);
+  await expect(time).toHaveText(/^延遲報價 · 更新於 12:20:\d{2} 台北$/);
   const firstTime = await time.textContent();
   expect(await toolbar.evaluate(element => element.clientHeight)).toBe(before);
   expect(await page.locator('.site-data-footer').getByTestId('board-live-time').count()).toBe(0);
@@ -43,7 +43,7 @@ test('A1 receive time stays above the list without adding toolbar height and adv
   expect(layout.proportion).toBeGreaterThanOrEqual(.8);
   expect(layout.overflow).toBe(0);
   await page.clock.fastForward(61000);
-  await expect(time).toHaveText(/^延遲報價 · 更新於 12:21:\d{2}$/);
+  await expect(time).toHaveText(/^延遲報價 · 更新於 12:21:\d{2} 台北$/);
   expect(await time.textContent()).not.toBe(firstTime);
   expect(requests).toBeGreaterThanOrEqual(2);
   await page.screenshot({ path: info.outputPath('a1-live-clock.png') });

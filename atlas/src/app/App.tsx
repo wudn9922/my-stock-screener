@@ -1411,6 +1411,8 @@ export function App({
   const compactLiveShort = compactLiveStatus
     ?.replace(/^已收盤 · 延遲來源最後報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
+    // Give the zone the space of 更新於 in the compact row. The full status remains accessible.
+    .replace(/^更新於 (\d{2}:\d{2}:\d{2} 台北)$/, '$1')
     .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const compactHeader = (

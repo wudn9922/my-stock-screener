@@ -610,7 +610,7 @@ test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change b
   await page.goto('./?page=chart&symbol=2454.TW&tf=5m');
   const legend = page.getByRole('group', { name: '2454.TW 圖例' });
   const readout = legend.getByTestId('ohlc-header');
-  await expect(readout).toContainText('+15.00 (1.22%)');
+  await expect(readout).toContainText('+15.00 (+1.22%)');
   await expect(legend.locator('.indicator-chips')).toBeVisible();
   await settleLayout(page);
   // DOM text alone passes even when the signed change is behind an ellipsis.
@@ -742,7 +742,7 @@ test('[chart-resume] intraday bars do not refresh the timestamp of an unchanged 
   const candles = page.getByTestId('ohlc-header');
   await expect(header).toContainText('102.00');
   await expect(candles).toContainText('C 102.00');
-  await expect(stamp).toHaveText(/^延遲報價 · 更新於 00:00:\d{2}$/);
+  await expect(stamp).toHaveText(/^延遲報價 · 更新於 00:00:\d{2} 台北$/);
   const originalTimestamp = (await stamp.innerText()).trim();
   // Let the lazy workspace finish booting before freezing the refresh clock.
   await page.clock.pauseAt(new Date(start.getTime() + 20_000));

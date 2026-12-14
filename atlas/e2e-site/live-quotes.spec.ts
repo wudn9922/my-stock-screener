@@ -137,7 +137,7 @@ test('watchlist rows on screen show the fresh price in one batched request', asy
   await expect(rows).toHaveCount(2);
   for (const row of await rows.all()) await expect(row.locator('.wb-quote b')).toHaveText(/1,?234\.50/);
   expect(batches.flat().sort()).toEqual(['AAPL', 'NVDA']);
-  await expect(page.getByTestId('board-live-time')).toHaveText(/^延遲報價 · 更新於 \d{2}:\d{2}:\d{2}$/);
+  await expect(page.getByTestId('board-live-time')).toHaveText(/^延遲報價 · 更新於 \d{2}:\d{2}:\d{2} 台北$/);
 });
 
 test('during the session the chart price and its update time move again a minute later', async ({ page }) => {
@@ -163,12 +163,15 @@ test('during the session the chart price and its update time move again a minute
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('1,000.00');
-  await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 12:20:\d{2}$/);
+  await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 12:20:\d{2} 台北$/);
+  if (await page.getByTestId('stock-more-toggle').isVisible()) {
+    await expect(page.locator('.ws-live-short')).toHaveText(/^12:20:\d{2} 台北$/);
+  }
   price = 1010;
   await page.clock.fastForward(61_000);
   await expect(page.getByTestId('ohlc-header')).toContainText('1,010.00');
   await expect(page.getByTestId('header-quote')).toContainText('1,010.00');
-  await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 12:21:\d{2}$/);
+  await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 12:21:\d{2} 台北$/);
   await page.screenshot({ path: test.info().outputPath('live-time-header.png') });
 });
 
