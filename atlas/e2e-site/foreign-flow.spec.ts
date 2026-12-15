@@ -140,8 +140,6 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await clickDrawingUtility(page, '重設圖表視圖');
   await settleLayout(page);
   await foreignCanvas.scrollIntoViewIfNeeded();
-  const box = (await foreignCanvas.boundingBox())!;
-  const y = box.y + box.height / 2;
   const toggle = flow.getByRole('button', { name: '總持股趨勢' });
   const total = flow.getByLabel('外資及陸資總持股（張）');
   // The pane's own legend (drawn in the chart) is mirrored for assistive technology.
@@ -181,13 +179,19 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await expect(readout).toHaveText(/資料至 2026-10-07/);
   }
   if (!isMobile) {
-    const x = box.x + box.width * .4;
+    // B13 scrolls the real pane back into view after the expanded holdings
+    // control. Obtain its current bounds, not the pre-scroll coordinates.
+    await foreignCanvas.evaluate(canvas => canvas.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await settleLayout(page);
+    const area = (await foreignCanvas.boundingBox())!;
+    const x = area.x + area.width * .4, y = area.y + area.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.wheel(0, -160);
     await page.mouse.down();
     await page.mouse.move(x + 40, y, { steps: 8 });
     await page.mouse.up();
     await page.mouse.move(x + 20, y);
+    await expect.poll(async () => expected.has((await readout.innerText()).split(' · ')[0]!)).toBe(true);
     const [day, value] = (await readout.innerText()).split(' · ');
     const sample = expected.get(day!)!;
     expect(value).toBe(sample.text);
@@ -544,7 +548,10 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     .locator('td:nth-child(2) canvas').last();
   await expect(header).toContainText('O ');
   const setForeign = async (enabled: boolean) => {
-    await openPanel(page, 'indicators');
+    // Use the chart's direct indicator control instead of traversing 更多 on
+    // every toggle. The actual checkbox, layout, gestures and limits stay the same.
+    await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+    await expect(control).toBeVisible();
     if (enabled) await control.check();
     else await control.uncheck();
     await closePanel(page);
@@ -789,7 +796,7 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await openPersonalChart(page);
   const region = page.getByRole('region', { name: '外資買賣超' });
   await expect(region).toContainText('3.20%');
-  await expect(region.locator('.foreign-flow-disclosure')).toHaveAccessibleName(new RegExp(`\\+3,289 張（${dates[3]!.slice(5).replace('-', '/')}）`));
+  await expect(region.locator('.foreign-flow-disclosure')).toHaveAttribute('aria-label', new RegExp(`\\+3,289 張（${dates[3]!.slice(5).replace('-', '/')}）`));
   await openForeignDetails(region);
   await expect(region).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
   await expect(region).toContainText('資料至 ' + dates[3]);
