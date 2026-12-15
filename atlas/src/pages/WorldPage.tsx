@@ -22,6 +22,7 @@ import type { IndexStatus, Report } from '../report/schema';
 import { getWorldIndexHistory } from '../app/dataSources';
 import {
   WINDOWS,
+  actualReturnRange,
   mapWithConcurrency,
   performanceRow,
   rebase,
@@ -224,15 +225,16 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
   }, [indices, loads, sort]);
   const indexList = useMemo(() => chartList('世界指數', rows.map((row) => ({ symbol: row.index.symbol, name: row.name, maList: row.index.maList }))), [rows]);
   const windowReturns = useMemo(() => {
-    const out: Record<string, number | null> = {};
-    const ready = indices.filter((index) => loads[index.symbol]?.status === 'ready');
+    const out: Record<string, { value: number | null; range: ReturnType<typeof actualReturnRange> }> = {};
+    // Match OverlayChart's window anchor: only the series that are actually shown.
+    const ready = indices.filter((index) => visible.has(index.symbol) && loads[index.symbol]?.status === 'ready');
     const latest = Math.max(0, ...ready.map((index) => (loads[index.symbol] as { bars: Bar[] }).bars.at(-1)?.time ?? 0));
     for (const index of ready) {
       const series = rebase((loads[index.symbol] as { bars: Bar[] }).bars, windowStart(window, latest));
-      out[index.symbol] = series.at(-1)?.value ?? null;
+      out[index.symbol] = { value: series.at(-1)?.value ?? null, range: actualReturnRange(index.symbol, series) };
     }
     return out;
-  }, [indices, loads, window]);
+  }, [indices, loads, visible, window]);
   const toggle = (symbol: string) =>
     setVisible((previous) => {
       const next = new Set(previous);
@@ -285,13 +287,15 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           />
           {loadingCount > 0 && <span className="overlay-loading">載入中 {indices.length - loadingCount}/{indices.length}</span>}
         </div>
+        <p className="source-note">依日曆回溯，採起算日當天或之前最近可用收盤；各指數起點可能不同。</p>
         <ul className="series-legend" aria-label="圖例（點選顯示或隱藏）">
           {indices.map((index, position) => {
             // Collapsed: the first rows plus every series currently drawn.
             if (!legendExpanded && position >= LEGEND_COLLAPSED && !visible.has(index.symbol)) return null;
             const { color, dashed } = seriesStyle(position);
             const status = loads[index.symbol]?.status ?? 'loading';
-            const value = hover.values ? hover.values[index.symbol] : windowReturns[index.symbol];
+            const fullRange = windowReturns[index.symbol]?.range;
+            const value = hover.values ? hover.values[index.symbol] : windowReturns[index.symbol]?.value;
             const on = visible.has(index.symbol);
             const valueId = `${legendId}-${position}`;
             const valueLabel = status === 'error' ? '暫無資料'
@@ -317,6 +321,11 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                     {valueLabel}
                   </span>
                 </button>
+                {on && fullRange && (
+                  <small className="world-legend-range" data-start={fullRange.start} data-through={fullRange.through}>
+                    起點 <time dateTime={fullRange.start}>{fullRange.start}</time> · 至 <time dateTime={fullRange.through}>{fullRange.through}</time>
+                  </small>
+                )}
               </li>
             );
           })}

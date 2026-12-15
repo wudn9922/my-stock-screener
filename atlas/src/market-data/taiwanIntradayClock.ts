@@ -32,7 +32,8 @@ export function taiwanCandleCoverage(result: Sample, tf: Timeframe, profile: Mar
   const close = today && session ? session.close : marketDateTime(date, profile.sessionCloseMinutes, profile);
   const label = result.realtime ? twRealtimeLabel(result.realtime) + ' · ' : '';
   const prefix = date.slice(5).replace('-', '/') + ' ';
-  if (last === close) return label + (result.sessionCloseObservations?.includes(last) ? '收盤觀測點 ' : '來源收盤時點 ') + prefix + hhmm(last) + ' 台北';
+  if (last === close) return label + (result.realtime?.kind === 'fugle' && tf === '5m' && result.bars.at(-1)!.volume > 0
+    ? '收盤集合競價 ' : result.sessionCloseObservations?.includes(last) ? '收盤觀測點 ' : '來源收盤時點 ') + prefix + hhmm(last) + ' 台北';
   if (!isTaiwanIntervalStamp(last, tf, profile) || last > close) return label + '來源時點 ' + prefix + hhmm(last) + ' 台北（非標準分 K）';
   const end = Math.min(last + intervalSeconds[tf], close);
   let text = label + '最後 K 棒 ' + (result.realtime?.kind === 'fugle' && today ? '' : prefix) + hhmm(last) + '–' + hhmm(end) + ' 台北';

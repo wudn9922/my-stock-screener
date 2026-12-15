@@ -1,0 +1,77 @@
+import { expect, it } from 'vitest';
+import { getPeFigures } from '../src/fundamentals/peFigures';
+import { parseFinancials } from '../src/fundamentals/FinancialHistory';
+import type { Valuation } from '../src/fundamentals/ValuationProvider';
+import { marketTimeOptions } from '../src/chart/MarketTimeLabels';
+import { TickMarkType, type UTCTimestamp } from 'lightweight-charts';
+import { getMarketProfile } from '../src/market-data/MarketProfile';
+import { newestStockQuote, waitingForStockClose } from '../src/market-data/stockClosingQuote';
+import { chartVolumeScope } from '../src/market-data/chartVolumeScope';
+import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
+
+const date = '2026-12-15', day = '2026-12-14';
+const close = Date.parse(`${date}T13:30:00+08:00`) / 1000;
+const tw = getMarketProfile('2603.TW');
+const proof = (asOf: number): Quote => ({ symbol: '2603.TW', asOf, price: 247, change: -4.5, changePercent: -1.79 });
+const valuation = (symbol: string): Valuation => ({ symbol, market: symbol.endsWith('.TW') ? 'TW' : 'US',
+  epsAnnual: 31.68, epsTtm: 36.72, fiscalYear: 2025, exchangePeTtm: 6.85, asOf: day, source: 'TWSE', basis: 'basic' });
+const fixture = (market: 'TW' | 'US') => {
+  const symbol = market === 'TW' ? '2603.TW' : 'AAPL';
+  const parsed = parseFinancials({ version: 1, symbol, market, currency: market === 'TW' ? 'TWD' : 'USD',
+    checkedAt: '2026-11-21', split: { adjusted: false, events: [] }, annual: { end: ['2026-09-30'], fy: [2026], src: ['yahoo'], values: {epsDiluted: [8.98]} },
+    quarterly: market === 'TW' ? { end: ['2025-12-31', '2026-03-31', '2026-06-30', '2026-09-30'],
+      fy: [2025,2026,2026,2026], fq: [4,1,2,3], src: Array(4).fill('finmind'), values: {epsBasic: [3.94,3.84,7.41,21.53]} }
+      : { end: ['2025-12-27','2026-03-28','2026-06-27','2026-09-30'], fy: Array(4).fill(2026), fq: [1,2,3,4],
+        src: ['sec','sec','sec','yahoo'], values:{epsDiluted:[2.84,2.01,2.02,2.10]}, epsQuality: [null,null,null,
+          { epsDiluted: 'C', epsDilutedEnd: '2026-09-26', epsDilutedFiled: '2026-11-02', epsDilutedSource: 'SEC 8-K EX-99.1' }] },
+  });
+  if (parsed.status !== 'ok') throw Error(parsed.message);
+  return parsed.data;
+};
+
+it('uses 247 and four actual EPS observations, not a 6.85 yesterday snapshot', async () => {
+  const record = valuation('2603.TW');
+  const figures = await getPeFigures(record.symbol, 247, async () => record, { priceDay: date, history: fixture('TW') });
+  expect(figures.peTtm).toBe(6.73);
+  expect(figures.ttmExplanation).toContain('EPS 36.72');
+  expect(figures.ttmExplanation).toContain('股價資料日 2026-12-15');
+  expect(figures.ttmExplanation).toContain('2025-12-31、2026-03-31、2026-06-30、2026-09-30');
+  const noHistory = await getPeFigures(record.symbol, 247, async () => record, { priceDay: date, history: null });
+  expect(noHistory).toMatchObject({ peTtm: 6.85, ttmExplanation: expect.stringContaining('未用當日股價重算') });
+});
+
+it('uses the actual SEC 8.98 diluted full-year AAPL denominator after proving its four dates, never vendor 8.82', async () => {
+  const record: Valuation = { ...valuation('AAPL'), epsAnnual: 8.99, epsTtm: 8.82, annualPeriodEnd: '2026-09-30', fiscalYear: 2026, exchangePeTtm: null, source: 'Yahoo Finance', basis: 'diluted' };
+  const history = fixture('US');
+  const figures = await getPeFigures('AAPL', 332.87, async () => record, { priceDay: date, history });
+  expect(figures.pe).toBe(37.07);
+  expect(figures.peTtm).toBe(figures.pe);
+  expect(figures.annualExplanation).toContain('稀釋 EPS $8.98，基本 $9.01');
+  expect(figures.annualExplanation).toContain('$8.97');
+  expect(figures.ttmExplanation).toContain('2026-09-26');
+  const differentPeriod = await getPeFigures('AAPL', 332.87, async () => ({ ...record, annualPeriodEnd: '2026-06-27' }), { priceDay: date, history });
+  expect(differentPeriod.peTtm).not.toBe(differentPeriod.pe);
+  const earlier = await getPeFigures('AAPL', 332.87, async () => record, { priceDay: '2026-10-01', history });
+  expect(earlier.ttmExplanation).toContain('未證明四季期間');
+});
+
+it('chooses the latest trade and holds the previous close on a verified post-close session only', () => {
+  expect(newestStockQuote(proof(close - 86400), proof(close))?.asOf).toBe(close);
+  expect(waitingForStockClose(proof(close - 86400), tw, close + 100)).toBe(true);
+  expect(waitingForStockClose(proof(close), tw, close + 100)).toBe(false);
+  expect(waitingForStockClose(proof(close - 86400), tw, close + 100, null)).toBe(false);
+});
+
+it('names regular-lot scope only for verified Fugle intraday, and never calls unverified US volumes consolidated', () => {
+  const bars = { source: 'Yahoo Finance', session: 'regular', dataState: 'delayed', bars: [] } as unknown as BarResult;
+  expect(chartVolumeScope(bars, '2603.TW', close)).toContain('未驗證');
+  expect(chartVolumeScope({ ...bars, realtime: { kind: 'fugle', observedAt: close, formingAt: null, crossVerified: true, comparableShares: false } }, '2603.TW', close)).toContain('不含零股');
+  expect(chartVolumeScope(bars, 'AAPL', close)).toContain('未能驗證為主要市場或全美合併');
+  expect(chartVolumeScope(bars, '^TWII', close)).toBeNull();
+});
+
+it('uses a date instead of an isolated day-number at five-minute session boundaries', () => {
+  const f = marketTimeOptions(tw, '5m').timeScale?.tickMarkFormatter!;
+  expect(f((Date.parse('2026-12-16T09:00:00+08:00') / 1000) as UTCTimestamp, TickMarkType.DayOfMonth, 'zh-TW')).toBe('12/16');
+  expect(f(close as UTCTimestamp, TickMarkType.Time, 'zh-TW')).toBe('13:30');
+});

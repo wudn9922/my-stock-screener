@@ -196,3 +196,19 @@ test('a missing Taiwan file shows the not-generated state while the US tab still
   await page.getByRole('tablist', { name: '市場' }).getByRole('tab', { name: /美股/ }).click();
   await expect(page.locator('.theme-tile')).toHaveCount(30);
 });
+
+test('the US theme header names its own data date and the SPY return-ratio rule', async ({ page }) => {
+  await mockThemes(page);
+  const source = JSON.parse(themesBody) as { asOf: string };
+  await page.goto('./?page=themes');
+  const freshness = page.getByTestId('us-theme-data-date');
+  await expect(freshness).toBeVisible();
+  await expect(freshness).toContainText('美股題材資料日');
+  await expect(freshness.locator('time')).toHaveAttribute('datetime', source.asOf);
+  await expect(page.locator('.themes-table button[title*="同期間相對報酬"]')).toHaveAttribute('title', /同期間相對報酬.*÷/);
+  await page.getByText('這頁怎麼看？', { exact: true }).click();
+  await expect(page.getByText(/3 月相對強弱用同期間資產比值計算/)).toBeVisible();
+  const rotation = page.locator('details.theme-rotation');
+  await rotation.locator(':scope > summary').click();
+  await expect(rotation.locator('th[title*="同期間相對報酬"]')).toHaveAttribute('title', /÷.*21 個交易日/);
+});

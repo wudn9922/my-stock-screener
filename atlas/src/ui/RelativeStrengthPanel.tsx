@@ -229,7 +229,7 @@ export function RelativeStrengthPanel({ symbol, options, onChange }: {
             className="analysis-time-chart"
           />
           <p className="analysis-caption">
-            {comparison.start} → {comparison.end} · {comparison.sessions}{" "}
+            <span data-testid="research-return-range">起點 {comparison.start} · 至 {comparison.end}</span> · {comparison.sessions}{" "}
             個共同交易日 · 藍：{symbol}／金：{benchmark}
           </p>
           <HelpDisclosure label="相對強弱計算與來源">

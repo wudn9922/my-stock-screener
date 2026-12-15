@@ -41,7 +41,7 @@ export function ThemeRotationCard({ data, onOpen }: { data: ThemesData; onOpen: 
                   <th>題材</th>
                   <th>相對排名</th>
                   <th>排名變化</th>
-                  <th>近月相對報酬</th>
+                  <th title={`同期間相對報酬：（1＋題材報酬）÷（1＋${data.benchmark.label} 報酬）−1；使用對齊的 21 個交易日。`}>近月相對報酬</th>
                   <th>變化（百分點）</th>
                   <th>狀態</th>
                 </tr>

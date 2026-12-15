@@ -1,0 +1,116 @@
+import { readFileSync } from 'node:fs';
+import { test } from '../e2e-support/test';
+import { expect } from '@playwright/test';
+import { mockMarketLogin } from './account-fixture';
+import { mockSite, yahooChart } from './mocks';
+
+const symbol = '2603.TW', date = '2026-12-15', before = '2026-12-14';
+const wall = new Date(`${date}T14:00:00+08:00`);
+const stamp = (day: string, time: string) => Date.parse(`${day}T${time}:00+08:00`) / 1000;
+const calendar = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url),'utf8');
+function daily(today: boolean) {
+  const data = yahooChart(symbol, '1d');
+  const r = data.chart.result[0]!;
+  r.timestamp = today ? [stamp(before,'09:00'),stamp(date,'09:00')] : [stamp('2026-12-11','09:00'),stamp(before,'09:00')];
+  r.meta.regularMarketTime = stamp(today ? date : before,'13:30');
+  r.meta.regularMarketPrice = today ? 247 : 251.5;
+  r.meta.chartPreviousClose = 251.5;
+  const values = today ? [251.5,247] : [250,251.5];
+  r.indicators.quote = [{ open:values,high:values,low:values,close:values,volume:[100000,110000] }];
+  return data;
+}
+
+test('Batch 15: waits for the current Taiwan close, then prices both P/Es on the current day', async ({page},info) => {
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({width:600,height:900});
+  await page.clock.install({time:wall});
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json',r=>r.fulfill({status:200,contentType:'application/json',body:calendar}));
+  await page.route('**/valuation/tw.json',r=>r.fulfill({json:{version:1,market:'TW',items:{[symbol]:{
+    epsAnnual:31.68,epsTtm:36.72,exchangePeTtm:6.85,asOf:before,source:'TWSE',fiscalYear:2025,basis:'basic',
+  }}}}));
+  await page.route(`**/report/financials/${symbol}.json`,r=>r.fulfill({json:{version:1,symbol,market:'TW',currency:'TWD',
+    quarterly:{ end:['2025-12-31','2026-03-31','2026-06-30','2026-09-30'],fy:[2025,2026,2026,2026],fq:[4,1,2,3],
+      src:Array(4).fill('finmind'),values:{epsBasic:[3.94,3.84,7.41,21.53]} },
+  }}));
+  let release!:()=>void;
+  const current = new Promise<void>(resolve=> { release=resolve; });
+  await page.route('**/functions/v1/market-chart**', async route => {
+    const args=new URL(route.request().url()).searchParams;
+    if (args.get('quotes')?.split(',').includes(symbol)) {
+      await current;
+      return route.fulfill({json:{asOf:wall.getTime()/1000,results:{[symbol]:daily(true)},errors:{}}});
+    }
+    return args.get('symbol')===symbol && args.get('interval')==='1d' ? route.fulfill({json:daily(false)}) : route.fallback();
+  });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const price=page.getByTestId('header-quote');
+  try {
+    await expect(page.getByTestId('stock-close-pending')).toHaveText('收盤資料更新中…');
+    await expect(price).not.toContainText('251.50');
+    await expect(page.getByTestId('live-time')).toHaveCount(0);
+    if (info.project.name === 'desktop-chromium') await page.screenshot({path:info.outputPath('pwa-b15-04-tw-close-loading-600.png')});
+  } finally { release(); }
+  await expect(price).toContainText('247.00');
+  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveAttribute('title', /未驗證是否包含零股/);
+  await expect(page.getByTestId('stock-close-pending')).toHaveCount(0);
+  await expect(page.getByTestId('valuation')).toContainText('TTM6.7');
+  await page.getByTestId('valuation-help-toggle').click();
+  await expect(page.getByText(/EPS 36.72.*股價資料日 2026-12-15/)).toBeVisible();
+});
+
+test('Batch 15: verified five-minute closing auction has volume and prior-candle change', async ({page},info) => {
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({width:600,height:900});
+  await page.clock.install({time:wall});
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json',r=>r.fulfill({status:200,contentType:'application/json',body:calendar}));
+  await page.route('**/functions/v1/market-chart**',route=>{
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get('quotes')?.split(',').includes(symbol)) return route.fulfill({json:{asOf:wall.getTime()/1000,results:{[symbol]:daily(true)},errors:{}}});
+    if (q.get('symbol') !== symbol || q.get('interval') !== '5m') return route.fallback();
+    const data = yahooChart(symbol,'5m');
+    const row=data.chart.result[0]!;
+    row.timestamp=[stamp(date,'13:15'),stamp(date,'13:20'),stamp(date,'13:30')];
+    row.indicators.quote=[{ open:[244,245,247], high:[245,245,247], low:[244,244,247],close:[245,245,247],volume:[9000,6500,3660000]}];
+    Object.assign(row.meta,{regularMarketTime:stamp(date,'13:30'),regularMarketPrice:247,atlasRealtime:'fugle',
+      atlasRealtimeFormingAt:null,atlasRealtimeObservedAt:wall.getTime()/1000,atlasRealtimeVolumeUnit:'shares'});
+    return route.fulfill({json:data});
+  });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=5m`);
+  await expect(page.getByTestId('tw-candle-coverage')).toContainText('收盤集合競價 12/15 13:30 台北');
+  const chartReadout=page.getByTestId('ohlc-header');
+  await expect(chartReadout).toContainText('C 247.00');
+  await expect(chartReadout).toContainText('+2.00 (+0.82%)');
+  const auctionVolume=page.locator('[data-legacy-volume] [data-volume-value]');
+  await expect(auctionVolume).toHaveText('3,660 張');
+  await expect(auctionVolume).toHaveAttribute('title', /3,660,000 股.*一般整股交易，不含零股/);
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  if (info.project.name === 'desktop-chromium') await page.screenshot({path:info.outputPath('pwa-b15-11-tw-auction-600.png')});
+});
+
+test('Batch 15: AAPL same-period ratios share diluted annual EPS and disclose the quarter sum', async ({page}) => {
+  await page.clock.install({time:wall});
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('**/valuation/us.json',r=>r.fulfill({json:{version:1,market:'US',items:{AAPL:{
+    epsAnnual:8.99,epsTtm:8.82,annualPeriodEnd:'2026-09-30',asOf:before,source:'Yahoo Finance',fiscalYear:2026,
+  }}}}));
+  await page.route('**/report/financials/AAPL.json',r=>r.fulfill({json:{version:1,symbol:'AAPL',market:'US',currency:'USD',
+    quarterly:{end:['2025-12-27','2026-03-28','2026-06-27','2026-09-30'],fy:[2026,2026,2026,2026],fq:[1,2,3,4],
+      src:['sec','sec','sec','yahoo'],values:{epsDiluted:[2.84,2.01,2.02,2.10]},epsQuality:[null,null,null,
+        {epsDiluted:'C',epsDilutedEnd:'2026-09-26',epsDilutedFiled:'2026-11-02',epsDilutedSource:'SEC 8-K EX-99.1'}]},
+  }}));
+  await page.route('**/functions/v1/market-chart**',route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if (q.get('symbol')!=='AAPL' || q.get('interval')!=='1d') return route.fallback();
+    const payload=yahooChart('AAPL','1d');
+    payload.chart.result[0]!.meta.regularMarketTime=Date.parse(`${before}T16:00:00-05:00`)/1000;
+    payload.chart.result[0]!.meta.regularMarketPrice=332.87;
+    return route.fulfill({json:payload});
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('valuation').locator('dd')).toHaveText(['37.1','37.1']);
+  await page.getByTestId('valuation-help-toggle').click();
+  await expect(page.getByText(/稀釋 EPS \$8\.98，基本 \$9\.01/)).toContainText('加總 $8.97');
+});

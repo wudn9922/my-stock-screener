@@ -31,7 +31,7 @@ export function ChartPeHistory({ symbol }: { symbol: string }) {
   const error = loaded?.financials.status !== 'ok' ? loaded?.financials.message : loaded.prices.status === 'error' ? loaded.prices.message : undefined;
   const headline = result?.status === 'ok'
     ? result.model.current ? formatMultiple(result.model.current.pe) : result.model.currentReason ?? '目前本益比無法計算。'
-    : '週收盤價 ÷ 歷史 EPS';
+    : '歷史收盤價 ÷ 當時已公布 EPS';
   useEffect(() => {
     if (readout.current) readout.current.textContent = headline;
     return () => { if (hoverFrame.current !== null) cancelAnimationFrame(hoverFrame.current); };
@@ -50,7 +50,7 @@ export function ChartPeHistory({ symbol }: { symbol: string }) {
       <p className="source-note">雙指縮放或拖曳時間軸查看歷史。{loaded.prices.status === 'ok' && loaded.prices.stale ? '目前顯示快取資料。' : ''}</p>
     </> : null}
     <HelpDisclosure label="本益比計算與資料說明">
-      <p>週收盤價除以當時已公布的近四季 EPS；不足時使用年度 EPS。虧損、缺少財報或股價與 EPS 分割基準不一致的區間留白。沿用財務頁的公布日期與除權息檢查。歷史本益比僅供研究。</p>
+      <p>此處的長期走勢用每週收盤價；K 線上的本益比副圖用每根 K 棒的收盤價（日 K 為每日、週 K 為每週）。兩者都除以當時已公布的近四季 EPS；不足時使用年度 EPS。虧損、缺少財報或股價與 EPS 分割基準不一致的區間留白。沿用財務頁的公布日期與除權息檢查。歷史本益比僅供研究。</p>
       {loaded?.financials.status === 'ok' && <p>財報來源：{loaded.financials.data.source ?? '見財務頁'} · 更新：{loaded.financials.data.checkedAt ?? loaded.financials.data.generatedAt ?? '日期未提供'}</p>}
       {loaded?.prices.status === 'ok' && <p>股價資料日：{calendarDate(loaded.prices.asOfSec, getMarketProfile(symbol))}</p>}
       {(result?.status === 'ok' ? result.model.notes : result?.notes ?? []).map((note, index) => <p key={index}>{note}</p>)}

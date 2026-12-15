@@ -525,3 +525,20 @@ test("US ambush v2 preset filters by dollar turnover and shares the same result 
   await expect(page.getByRole('button', { name: '存成自選清單', exact: true })).toBeDisabled();
   await expect(page.locator('.screener-row')).toHaveCount(0);
 });
+
+test('OTC research defaults to TPEx but keeps an explicit TAIEX choice and trading-date range', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.goto('./?page=chart&symbol=6488.TWO&tf=1D&view=research');
+  const panel = page.getByRole('region', { name: '個股與大盤強弱比較' });
+  const benchmark = panel.getByLabel('比較基準', { exact: true });
+  await expect(benchmark).toHaveValue('^TWOII');
+  await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWOII');
+  await expect(panel.getByTestId('research-return-range')).toHaveText(/起點 \d{4}-\d{2}-\d{2} · 至 \d{4}-\d{2}-\d{2}/);
+  await benchmark.selectOption('^TWII');
+  await expect(benchmark).toHaveValue('^TWII');
+  await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWII');
+  await expect(page).toHaveURL(url => url.searchParams.get('benchmark') === '^TWII');
+  await page.reload();
+  await expect(benchmark).toHaveValue('^TWII');
+});

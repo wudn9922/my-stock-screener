@@ -38,3 +38,12 @@
 .world-table-card tbody tr { position: relative; isolation: isolate; }
 .world-table-card .world-chart-link { position: absolute; inset: 0; z-index: 2; }
 .world-table-card tbody tr:focus-within { background: var(--surface-2); }
+
+.world-legend-range {
+  display: block;
+  margin: .1rem .3rem .2rem 1.25rem;
+  color: var(--text-3);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}

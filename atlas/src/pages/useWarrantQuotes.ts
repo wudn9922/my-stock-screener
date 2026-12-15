@@ -1,22 +1,17 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { inRegularSession } from '../market-data/LiveQuotes';
-import { marketCalendar } from '../market-data/MarketCalendar';
-import { getMarketProfile } from '../market-data/MarketProfile';
-import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess } from '../market-data/marketProxyAccess';
-import { loadWarrantQuotes, waitForWarrantRefresh, WARRANT_BATCH, type WarrantQuoteSample, type WarrantQuotes } from '../report/warrants';
+import { getStorageContextKey } from '../auth/storage';
+import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
+import { loadWarrantQuotes, WARRANT_BATCH, WARRANT_GROUP_MAX, WARRANT_QUOTE_CACHE_MS, type WarrantQuoteSample, type WarrantQuotes } from '../report/warrants';
 
-const EMPTY_BATCH_LIMIT = 2;
-const taiwan = getMarketProfile('^TWII');
 const documentVisible = () => !document.hidden;
 const subscribeVisibility = (listener: () => void) => {
   document.addEventListener('visibilitychange', listener);
   return () => document.removeEventListener('visibilitychange', listener);
 };
 
-type Scan = {
+export type WarrantScan = {
   scopeId: string;
-  loading: boolean;
-  paused: boolean;
+  status: 'loading' | 'complete' | 'cancelled' | 'busy';
   attempted: number;
   received: number;
   firstAsOf: number | null;
@@ -25,126 +20,107 @@ type Scan = {
   samples: Record<string, WarrantQuoteSample>;
 };
 
+export async function scanWarrants(
+  scopeId: string,
+  requested: readonly string[],
+  signal: AbortSignal,
+  publish: (scan: WarrantScan) => void,
+  load = loadWarrantQuotes,
+) {
+  const symbols = [...new Set(requested)].slice(0, WARRANT_GROUP_MAX);
+  const scan: WarrantScan = {
+    scopeId, status: 'loading', attempted: 0, received: 0, firstAsOf: null, lastAsOf: null, session: null, samples: {},
+  };
+  const emit = () => {
+    if (!signal.aborted) publish({ ...scan, samples: { ...scan.samples } });
+  };
+  emit();
+  while (!signal.aborted && scan.attempted < symbols.length) {
+    const batch = symbols.slice(scan.attempted, scan.attempted + WARRANT_BATCH);
+    try {
+      const response = await load(batch, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+      if (signal.aborted) return;
+      scan.attempted += batch.length;
+      scan.firstAsOf ??= response.asOf;
+      scan.lastAsOf = response.asOf;
+      scan.session = response.session;
+      for (const symbol of batch) {
+        const book = response.results[symbol];
+        if (!book) continue;
+        scan.samples[symbol] = { book, session: response.session, asOf: response.asOf };
+        if (book.status !== 'source_unavailable') scan.received++;
+      }
+      // A real no_book/no_quote result is not an outage. The existing proxy
+      // supplies source_unavailable even for upstream 429 with an HTTP 200.
+      if (batch.some(symbol => !response.results[symbol] || response.results[symbol]?.status === 'source_unavailable')) {
+        scan.status = 'busy';
+        emit();
+        return;
+      }
+      scan.status = scan.attempted === symbols.length ? 'complete' : 'loading';
+      emit();
+    } catch (error) {
+      if (signal.aborted || isMarketLoginRequired(error)) return;
+      scan.status = 'busy';
+      emit();
+      return;
+    }
+  }
+}
+
+// Bounded, RAM-only readouts. Returning to a previously visited scope never
+// makes another upstream request until the user explicitly refreshes it.
+const savedScans = new Map<string, { until: number; scan: WarrantScan }>();
+let savedContext: string | undefined;
+
 export function useWarrantQuotes(active: boolean, key: string, scopeId: string) {
   const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
   const visible = useSyncExternalStore(subscribeVisibility, documentVisible, () => true);
-  const [scan, setScan] = useState<Scan | null>(null);
+  const [scan, setScan] = useState<WarrantScan | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const continueScan = useRef<(() => void) | null>(null);
-  const [now, setNow] = useState(Date.now);
+  const cancelRef = useRef<(() => void) | null>(null);
+  const context = getStorageContextKey();
+  const ownedScope = JSON.stringify([context, scopeId]);
   const signedIn = access.status === 'ready' || access.status === 'quota';
-  const enabled = active && visible && signedIn && !!key;
 
   useEffect(() => {
-    if (!active || !visible) return;
-    setNow(Date.now());
-    const clock = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(clock);
-  }, [active, visible]);
+    if (savedContext !== context) {
+      savedScans.clear();
+      savedContext = context;
+    }
+    setScan(null);
+  }, [context]);
 
   useEffect(() => {
-    if (!enabled) {
-      setScan(null);
+    if (!active || !visible || !signedIn || !key) return;
+    const hit = savedScans.get(ownedScope);
+    if (hit) {
+      setScan(hit.scan);
       return;
     }
-    const scope = new AbortController();
-    const { signal } = scope;
-    const symbols = key.split(',');
-    void marketCalendar.ensure(Date.now());
-
-    async function scanAll(): Promise<WarrantQuotes['session'] | null> {
-      const snapshot: Scan = {
-        scopeId, loading: true, paused: false, attempted: 0, received: 0, firstAsOf: null, lastAsOf: null, session: null, samples: {},
-      };
-      const publish = () => {
-        if (!signal.aborted) setScan({ ...snapshot, samples: { ...snapshot.samples } });
-      };
-      let emptyBatches = 0;
-      setScan(previous => previous?.scopeId === scopeId && previous.lastAsOf !== null
-        ? { ...previous, loading: true, paused: false }
-        : { ...snapshot });
-      while (snapshot.attempted < symbols.length && !signal.aborted) {
-        const batch = symbols.slice(snapshot.attempted, snapshot.attempted + WARRANT_BATCH);
-        const request = new AbortController();
-        const abort = () => request.abort();
-        signal.addEventListener('abort', abort, { once: true });
-        const timeout = setTimeout(abort, 15_000);
-        let resumeAt: number | undefined;
-        const receivedBefore = snapshot.received;
-        try {
-          const data = await loadWarrantQuotes(batch, request.signal);
-          if (signal.aborted) return null;
-          snapshot.firstAsOf ??= data.asOf;
-          snapshot.lastAsOf = data.asOf;
-          snapshot.session = data.session;
-          for (const [symbol, book] of Object.entries(data.results)) {
-            snapshot.samples[symbol] = { book, asOf: data.asOf, session: data.session };
-            if (book.status !== 'source_unavailable') snapshot.received++;
-          }
-        } catch (error) {
-          if (signal.aborted || isMarketLoginRequired(error)) return null;
-          if (isMarketQuotaError(error)) resumeAt = error.until;
-          // An ordinary batch failure advances the scan without counting it as a source result.
-        } finally {
-          clearTimeout(timeout);
-          signal.removeEventListener('abort', abort);
-        }
-        if (resumeAt !== undefined) {
-          if (!Number.isFinite(resumeAt)) {
-            snapshot.loading = false;
-            publish();
-            return null;
-          }
-          // Retry the same batch after the shared gate reopens without replaying completed requests.
-          await waitForWarrantRefresh(Math.max(0, resumeAt - Date.now()) + 50, signal);
-          continue;
-        }
-        snapshot.attempted += batch.length;
-        snapshot.loading = snapshot.attempted < symbols.length;
-        emptyBatches = snapshot.received === receivedBefore ? emptyBatches + 1 : 0;
-        // Do not consume the rest of a large scan blindly when the source is
-        // unreachable. A genuine no_book/no_quote/stale response is a result,
-        // not an outage. Quota gates above always take precedence.
-        if (snapshot.loading && emptyBatches === EMPTY_BATCH_LIMIT) {
-          snapshot.paused = true;
-          publish();
-          await new Promise<void>(resolve => {
-            const resume = () => {
-              signal.removeEventListener('abort', resume);
-              continueScan.current = null;
-              resolve();
-            };
-            continueScan.current = resume;
-            signal.addEventListener('abort', resume, { once: true });
-          });
-          if (signal.aborted) return null;
-          snapshot.paused = false;
-          emptyBatches = 0;
-        }
-        publish();
-      }
-      return snapshot.session;
-    }
-
-    async function refresh() {
-      while (!signal.aborted) {
-        const session = await scanAll();
-        if (signal.aborted || marketProxyAccess.getSnapshot().until === Infinity) return;
-        // Larger scans spend more time idle between rounds to leave room for the daily quota.
-        await waitForWarrantRefresh(Math.max(30_000, Math.ceil(symbols.length / WARRANT_BATCH) * 8_000), signal);
-        if (session === 'closed') {
-          while (!inRegularSession(taiwan, Date.now(), 0)) await waitForWarrantRefresh(60_000, signal);
-        }
-      }
-    }
-
-    void refresh().catch(() => undefined);
-    return () => scope.abort();
-  }, [enabled, key, scopeId, attempt]);
+    const controller = new AbortController();
+    let latest: WarrantScan | null = null;
+    const save = (value: WarrantScan, render: boolean) => {
+      if (savedContext !== context) return;
+      latest = value;
+      savedScans.set(ownedScope, { scan: value, until: Date.now() + WARRANT_QUOTE_CACHE_MS });
+      while (savedScans.size > 8) savedScans.delete(savedScans.keys().next().value!);
+      if (render) setScan(value);
+    };
+    const stop = (render: boolean) => {
+      controller.abort();
+      if (latest?.status === 'loading') save({ ...latest, status: 'cancelled' }, render);
+    };
+    cancelRef.current = () => stop(true);
+    void scanWarrants(ownedScope, key.split(','), controller.signal, value => save(value, true));
+    return () => { stop(false); cancelRef.current = null; };
+  }, [active, visible, signedIn, context, key, ownedScope, attempt]);
 
   return {
-    access, now, scan: enabled && scan?.scopeId === scopeId ? scan : null,
-    refresh: () => setAttempt(value => value + 1),
-    continueScan: () => continueScan.current?.(),
+    access,
+    scan: signedIn && scan?.scopeId === ownedScope ? scan : null,
+    until: signedIn ? savedScans.get(ownedScope)?.until : undefined,
+    refresh: () => { savedScans.delete(ownedScope); setAttempt(value => value + 1); },
+    cancel: () => cancelRef.current?.(),
   };
 }

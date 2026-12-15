@@ -565,7 +565,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         </section>
       </div>}
       {section === 'lists' && (
-        <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
+        <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} list={selected} lists={document.lists} parameters={stockParameters.stocks} parametersReady={stockParameters.ready} parameterError={stockParameters.error}
           onSelectList={id => navigate({ page: 'watchlist', list: id })} openChart={openChart} navigate={navigate} />
       )}
       {/* 清單 tab: below the list (in 持股 the panel renders later and must stay first on phones).

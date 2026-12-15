@@ -307,3 +307,18 @@ describe("accessible summaries", () => {
     expect(dispositionStatus(row, "2099-01-01")).toContain("待確認");
   });
 });
+
+it('renders legacy volume provenance without the internal link, unknown timestamps or English notes', () => {
+  const data = volumeSchema.parse(json("volume/2330.TW.json"));
+  const view = renderToStaticMarkup(<VolumeAnalysis data={{
+    ...data, asOf: '2026-12-15', status: 'stale', source: 'Existing daily OHLCV cache',
+    sourceUrl: 'https://github.com/wudn9922/my-stock-screener',
+    missingReason: 'cached completed daily bars; source retrieval timestamp unavailable',
+    fetchedAt: null, publishedAt: '2026-12-15T05:31:00Z',
+  }} />);
+  expect(view).toContain('日 K：既有已收盤資料');
+  expect(view).toContain('資料至 <time dateTime="2026-12-15">2026-12-15</time>');
+  expect(view).toContain('沿用最近可用資料');
+  expect(view).toContain('發布 2026/12/15 13:31 台北');
+  expect(view).not.toMatch(/github\.com|OHLCV|cached completed|擷取 原快取未提供/);
+});

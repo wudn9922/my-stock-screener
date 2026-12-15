@@ -26,9 +26,20 @@ export function formatHeaderChange(value: number, market: string): string {
   return taiwanHeaderChange.format(Math.abs(value) < .005 ? 0 : value);
 }
 
+/** Decimal shifts avoid binary rounding at values such as 6.85 and 0.05. */
+function displayRounded(value: number, digits: number): number {
+  const shift = (n: number, by: number) => {
+    const [mantissa, exponent = '0'] = n.toString().split('e');
+    return Number(`${mantissa}e${Number(exponent) + by}`);
+  };
+  const shifted = shift(Math.abs(value), digits);
+  if (!Number.isFinite(shifted)) return value;
+  return Math.sign(value) * shift(Math.round(shifted), -digits);
+}
+
 export function formatPercent(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  const rounded = Number(value.toFixed(digits));
+  const rounded = displayRounded(value, digits) || 0;
   return `${rounded > 0 ? '+' : ''}${rounded.toFixed(digits)}%`;
 }
 
@@ -39,7 +50,7 @@ export function formatCandleChange(change: number, previous: number, price: (val
 
 export function formatRatio(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  return value >= 1000 ? '>999' : value.toFixed(1);
+  return value >= 1000 ? '>999' : displayRounded(value, 1).toFixed(1);
 }
 
 /** P/E cell text: 「虧損」 when earnings are not positive, otherwise the ratio (or an em dash when unknown). */

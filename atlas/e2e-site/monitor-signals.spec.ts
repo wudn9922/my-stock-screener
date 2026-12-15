@@ -118,7 +118,7 @@ test('a missing reader is explained and retry recovers without breaking saved li
   await page.goto('./?page=watchlist'); await source(page).click();
   await expect(panel(page).getByRole('alert')).toContainText('監控訊號讀取服務尚未啟用');
   await panel(page).getByRole('button', { name: '重試', exact: true }).click();
-  await expect(panel(page).getByRole('status')).toContainText('最近沒有成功發送');
+  await expect(panel(page).getByRole('status')).toContainText('目前分組沒有股票，所以沒有監控對象');
   await openListActions(page);
   await expect(page.getByRole('button', { name: '建立手動清單', exact: true })).toBeVisible();
 });
@@ -178,4 +178,40 @@ test('returning to the tab keeps the selected direction while a background refre
     await expect(rows).toContainText('NVIDIA');
   } finally { release(); }
   await expect(rows).toHaveCount(1);
+});
+
+
+test('verified zero groups and synced lists yield the My Lists link; a failed lookup cannot imply zero', async ({ page }) => {
+  await setup(page);
+  await mockSignals(page, []);
+  let fail = true;
+  let grouped = false;
+  let writes = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    const action = route.request().postDataJSON()?.action;
+    if (action === 'watchlists.list') return fail ? route.fulfill({ status: 503, json: { ok: false } }) : route.fulfill({ json: { ok: true, data: [] } });
+    if (action === 'stocks.list') return route.fulfill({ json: { ok: true, data: [{
+      id: 1, ticker: '1101.TW', group_id: grouped ? 'tw_g1' : 'ungrouped', ma1: 20, ma2: 0, ma3: 0, ma4: 0,
+    }] } });
+    if (/\.(save|delete|create)$/.test(action ?? '')) writes++;
+    return route.fallback();
+  });
+  await page.goto('./?page=watchlist');
+  await source(page).click();
+  await expect(panel(page).getByText(/無法確認分組是否有股票/)).toBeVisible();
+  await expect(panel(page).getByText(/目前分組沒有股票/)).toHaveCount(0);
+  fail = false;
+  await panel(page).getByRole('button', { name: '重新整理' }).click();
+  await expect(panel(page).getByText(/目前分組沒有股票，所以沒有監控對象/)).toBeVisible();
+  const manage = panel(page).getByRole('link', { name: '前往我的 › 清單', exact: true });
+  await expect(manage).toHaveAttribute('href', '?page=console&view=lists');
+  await manage.click();
+  await expect(page).toHaveURL(/[?&]page=console&view=lists(?:&|$)/);
+  expect(writes).toBe(0);
+
+  grouped = true;
+  await page.goto('./?page=watchlist');
+  await source(page).click();
+  await expect(panel(page).getByText(/最近沒有成功發送/)).toBeVisible();
+  await expect(panel(page).getByText(/目前分組沒有股票/)).toHaveCount(0);
 });

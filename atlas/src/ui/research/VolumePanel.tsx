@@ -1,11 +1,11 @@
 import { useId, useState } from "react";
+import { formatDateTime } from "../format";
 import {
   volumeSchema,
   type VolumeResearch,
 } from "../../report/research";
 import {
   num,
-  Provenance,
   ResearchDisclosure,
   ResearchNote,
   Stat,
@@ -124,7 +124,37 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
           <p>異常量 RVOL20 比較當日前 20 個有效成交日均量，不含未來資料。</p>
         </ResearchNote>
       </section>
-      <Provenance data={data} />
+      <VolumeSource data={data} />
     </>
   );
+}
+
+/** Do not render internal URL/error strings from older volume snapshots as investor-facing provenance. */
+export function VolumeSource({ data }: { data: Pick<VolumeResearch, 'asOf' | 'status' | 'fetchedAt' | 'publishedAt'> }) {
+  const date = data.asOf;
+  const stamps = volumeSourceTimestamps(data);
+  return (
+    <details className="source-note research-provenance research-note" data-testid="volume-kline-source">
+      <summary>資料來源 · {date ?? '資料日未確認'}</summary>
+      <p>
+        日 K：既有已收盤資料
+        {date && <> · 資料至 <time dateTime={date}>{date}</time></>}
+        {data.status === 'stale' && '（沿用最近可用資料）'}
+        {(data.status === 'error' || data.status === 'unavailable') && '（來源目前不可用）'}
+        {stamps.length > 0 && <><br />{stamps.join(' · ')}</>}
+      </p>
+    </details>
+  );
+}
+
+export function volumeSourceTimestamps({ fetchedAt, publishedAt }: Pick<VolumeResearch, 'fetchedAt' | 'publishedAt'>): string[] {
+  // Date-only source values are labels, not midnight observations; require explicit timezone for timestamps.
+  const labels: string[] = [];
+  for (const [label, value] of [['擷取', fetchedAt], ['發布', publishedAt]] as const) {
+    if (value && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value) &&
+        Number.isFinite(Date.parse(value))) {
+      labels.push(`${label} ${formatDateTime(value)}${value.includes('T') ? ' 台北' : ''}`);
+    }
+  }
+  return labels;
 }

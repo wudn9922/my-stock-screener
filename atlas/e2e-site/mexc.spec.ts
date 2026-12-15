@@ -1031,3 +1031,23 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
 
 // Run the MEXC drawing cases on the same official browser targets as holdings.
 import './mexc-drawing-cases';
+
+test('[mexc-chart] prices stay provisional until the UTC daily candle closes', async ({ page }, info) => {
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({ width: 600, height: 900 });
+  await setup(page);
+  const open = Date.parse('2026-12-15T00:00:00Z');
+  await page.route((url) => url.pathname.endsWith('/market-chart') && url.searchParams.has('mexcMarket'), route =>
+    route.fulfill({ json: [[open, '43000', '44000', '42000', '43971.84', '123', open + 86_400_000 - 1, '456']] }));
+  await page.clock.setFixedTime(new Date('2026-12-16T07:59:59+08:00'));
+  await page.goto('./?page=mexc&market=spot&pair=BTC%2FUSDT');
+  const header = page.locator('.mexc-quote-header');
+  await expect(header.getByText('最新價 43,971.84 USDT', { exact: true })).toBeVisible();
+  await expect(header).toContainText('台北 08:00 換日');
+  await expect(header).not.toContainText('收盤 43,971.84');
+  if (info.project.name === 'desktop-chromium') {
+    await page.screenshot({ path: info.outputPath('pwa-atlas-b15-018-600.png') });
+  }
+  await page.clock.setFixedTime(new Date('2026-12-16T08:00:00+08:00'));
+  await page.reload();
+  await expect(header.getByText('收盤 43,971.84 USDT', { exact: true })).toBeVisible();
+});

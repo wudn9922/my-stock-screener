@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { loadMexcCandles, mexcCandlesUrl, mexcPairParts, parseMexcCandles } from '../src/market-data/MexcCandleProvider';
+import { loadMexcCandles, mexcCandlesUrl, mexcDailyCandleFinal, mexcPairParts, parseMexcCandles } from '../src/market-data/MexcCandleProvider';
 
 const PROXY = 'https://atlas.test/functions/v1/market-chart';
 const TIME = 1_796_169_600;
@@ -62,4 +62,13 @@ describe('MEXC read-only candles', () => {
     await expect(loadMexcCandles('spot', 'BTC/USDT', signal, { proxy: '', fetcher, access })).rejects.toThrow('尚未設定');
     expect(access.fetch).toHaveBeenCalledTimes(4);
   });
+});
+
+it('uses the exchange UTC candle boundary, not Taipei midnight or the clock after a snapshot', () => {
+  const ts = (value: string) => Date.parse(value) / 1000;
+  const start = ts('2026-12-15T00:00:00Z');
+  expect(mexcDailyCandleFinal(start, ts('2026-12-16T00:00:00+08:00'))).toBe(false);
+  expect(mexcDailyCandleFinal(start, ts('2026-12-16T07:59:59+08:00'))).toBe(false);
+  expect(mexcDailyCandleFinal(start, ts('2026-12-16T08:00:00+08:00'))).toBe(true);
+  expect(mexcDailyCandleFinal(NaN, start)).toBe(false);
 });

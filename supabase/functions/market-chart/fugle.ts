@@ -25,14 +25,17 @@ const quoteType = (meta: Dict, symbol: string) => meta.instrumentType === 'ETF' 
   : meta.instrumentType === 'EQUITY' && /^[1-9]\d{3}\.TWO?$/.test(symbol) ? 'stock' : undefined;
 type Kind = "etf" | "stock";
 const minutes: Record<string, number> = { "5m": 5, "15m": 15, "30m": 30, "60m": 60 };
-function windowFor(now: number, meta: Dict) {
+function windowFor(now: number, meta: Dict, timeframe: number) {
   const date = new Date((now + 28800) * 1000).toISOString().slice(0, 10);
   const open = Date.parse(date + "T09:00:00+08:00") / 1000, close = open + 270 * 60;
   const regular = obj(obj(meta.currentTradingPeriod)?.regular);
   // Today's actual regular period is required. A weekday alone is not proof of a session on a holiday.
-  if (regular?.start !== open || regular?.end !== close ||
-    !(now >= open && now <= close || now >= close + 21 * 60 && now < close + 30 * 60)) reject("outside-session");
-  return { date, open, close };
+  const standard = now >= open && now <= close || now >= close + 21 * 60 && now < close + 30 * 60;
+  // The existing authorized visible stock route may read today's confirmed 5m auction after close.
+  // No session/date fallback; a native positive 13:30 bucket is required outside the old window.
+  const closingAuctionOnly = timeframe === 5 && now > close && !standard;
+  if (regular?.start !== open || regular?.end !== close || !(standard || closingAuctionOnly)) reject("outside-session");
+  return { date, open, close, closingAuctionOnly };
 }
 type Window = ReturnType<typeof windowFor>;
 function validPrices(row: Dict): boolean {
@@ -226,7 +229,7 @@ export function createFugleIntraday(deps: Deps) {
           !(meta.dataGranularity === interval || interval === "60m" && meta.dataGranularity === "1h")) reject("unsupported");
       const kind = quoteType(meta, symbol);
       if (!kind) reject("unsupported");
-      const now = deps.now(), w = windowFor(Math.floor(now / 1000), meta);
+      const now = deps.now(), w = windowFor(Math.floor(now / 1000), meta, tf);
       // Use the verified server identity, not browser flags. Check every eligible
       // secondary read before key/admission/cache so a revocation also blocks a warm cache.
       if (!authorized && userId && authorize) {
@@ -257,6 +260,13 @@ export function createFugleIntraday(deps: Deps) {
       }
       const { value } = entry;
       const snapshot = await within(deadline, () => value);
+      if (w.closingAuctionOnly) {
+        // Fugle documents that the exchange’s 13:30 auction makes its own native bucket.
+        // Require actual lot volume from the feed; do not difference Yahoo/MIS totals or infer a fill.
+        const close = snapshot.bars.at(-1);
+        if (!close || close.time !== w.close || close.volume <= 0 || close.open !== close.close ||
+          close.high !== close.close || close.low !== close.close) reject("incomplete-coverage");
+      }
       return merge(raw, tf, kind, w, snapshot, access.isAdmin);
     } catch (e) { return annotate(raw, authorized && e instanceof Rejected ? e.reason : "unavailable", access.isAdmin && e instanceof Rejected ? e.check : undefined); }
   };

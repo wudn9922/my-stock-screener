@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ForeignTimeframe, ListedFlowLoading, ListedFlowNotice, listedState } from '../src/ui/ForeignFlowRegion';
+import { ListedFlowLoading, ListedFlowNotice, listedState } from '../src/ui/ForeignFlowRegion';
 import { datedFlow, lotAxisFormat } from '../src/ui/ForeignPaneLegend';
 import { sparseHoldingScale } from '../src/ui/ForeignOwnershipTrend';
 
@@ -16,10 +16,10 @@ it('does not treat an unsettled session, absent quote or transport failure as a 
   expect(renderToStaticMarkup(<ListedFlowLoading />)).toBe('<span role="status">上市外資買賣超載入中…</span>');
 });
 
-it('non-daily views never mount the private flow or its authorization notice', () => {
-  const view = (daily: boolean) => renderToStaticMarkup(<ForeignTimeframe daily={daily}><ListedFlowNotice /></ForeignTimeframe>);
-  expect(view(false)).toBe('<span>外資買賣超僅提供日線</span>');
-  expect(view(true)).toContain('授權待確認');
+it('keeps the official daily denial notice distinct from an empty position', () => {
+  const markup = renderToStaticMarkup(<ListedFlowNotice />);
+  expect(markup).toContain('授權待確認');
+  expect(markup).toContain('並非零交易');
 });
 
 it('renders both signed and zero lots with a date only when a prior observation exists', () => {

@@ -40,6 +40,9 @@ describe('formatting', () => {
     expect(formatPercent(-2.5, 1)).toBe('-2.5%');
     expect(formatPercent(Number.NaN)).toBe('—');
     expect(formatRatio(22.64)).toBe('22.6');
+    expect(formatRatio(6.85)).toBe('6.9');
+    expect(formatPercent(0.05, 1)).toBe('+0.1%');
+    expect(formatPercent(-0.05, 1)).toBe('-0.1%');
     expect(formatRatio(1500)).toBe('>999');
     expect(formatRatio(null)).toBe('—');
   });

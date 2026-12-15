@@ -1,4 +1,5 @@
 import { foreignIndexDailyDate } from '../market-data/foreignIndex';
+import { calendarDate, getMarketProfile } from '../market-data/MarketProfile';
 
 /**
  * Pure performance math for the world-index comparison page. Bars are daily, sorted by time
@@ -218,4 +219,12 @@ export async function mapWithConcurrency<T, R>(
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
   return results;
+}
+
+/** The actual first/last trading dates of the rendered return line, never the requested anchor date. */
+export function actualReturnRange(symbol: string, series: readonly { time: number; value: number }[]) {
+  const first = series[0], last = series.at(-1);
+  if (!first || !last) return null;
+  const date = (time: number) => foreignIndexDailyDate(symbol, time) ?? calendarDate(time, getMarketProfile(symbol));
+  return { start: date(first.time), through: date(last.time) };
 }

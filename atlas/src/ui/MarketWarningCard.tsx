@@ -1,7 +1,7 @@
 import { palette } from '../app/palette';
 import { useEffect, useId, useState } from 'react';
 import type { MarketWarnings } from '../report/schema';
-import { loadMarketWarnings, weeklySample, type WarningsResult } from '../report/marketWarnings';
+import { currentMarketDrawdown, loadMarketWarnings, weeklySample, type WarningsResult } from '../report/marketWarnings';
 import { TimeChart, type ChartLine, type ChartScale } from './rates/TimeChart';
 import type { TimeBand } from './rates/TimeBands';
 import { ResearchNote } from './research/Common';
@@ -66,14 +66,21 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
   ];
   const unknown = lights.filter(light => !light.na && light.value === null).length;
   const observed = lights.filter(light => !light.na).length;
+  // This score is market-wide; changing the chart's selected index must not change its interpretation.
+  const drawdown = report.update?.status === 'retained' ? null :
+    currentMarketDrawdown(report.indices[cfg.indices[0]!]?.series ?? [], report.asOf);
+  const correction = drawdown != null && drawdown >= params.correctionDrop;
   return <>
     <button type="button" className="mw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(value => !value)}>
       <span className="mw-summary-text"><b>多頭末期警示</b><small>{observed} 項觀察 · {unknown} 項資料不足</small></span>
-      <span className="mw-summary-count"><b>{latest.warning_level}</b><small> 項亮燈</small></span>
+      <span className="mw-summary-count">{correction ? <b>修正中</b> : <><b>{latest.warning_level}</b><small> 項亮燈</small></>}</span>
     </button>
     {report.update?.status === 'retained' && <p className="mw-update-note" role="status">本市場未更新，保留 {report.asOf} 的已發布資料。原因：{report.update.reason}</p>}
+    {correction && <p className="mw-update-note" role="status">
+      目前為修正中，本警示用於多頭末期，暫不適用。{cfg.indices[0]} 距近 60 個有效交易日收盤高點 −{(drawdown * 100).toFixed(1)}% · 資料日 {report.asOf}
+    </p>}
     {(!compact || open) && <div className="mw-detail" id={detailId}>
-    <div className="mw-score"><b>{latest.warning_level} <small>項亮燈</small></b><span>{unknown ? `${unknown} 項資料不足` : latest.warning_level ? '風險升高' : '目前未亮燈'}</span><time>{report.asOf}</time></div>
+    <div className="mw-score"><b>{latest.warning_level} <small>項亮燈</small></b><span>{correction ? '修正中，僅列原始燈號' : unknown ? `${unknown} 項資料不足` : latest.warning_level ? '風險升高' : '目前未亮燈'}</span><time>{report.asOf}</time></div>
     <p className="mw-purpose">不是買賣訊號；回測顯示無法預測修正時點，但亮燈後下一次修正較深的比例較高</p>
     <ul className="mw-lights">{lights.map(light => <li key={light.label} data-state={light.na || light.value === null ? 'na' : light.value ? 'warning' : 'off'}>
       <i aria-hidden="true" /><span>{light.label}</span><b>{light.na ? '不適用（無歷史驗證）' : light.value === null ? (light.reason ?? '資料不足') : light.value ? '警示' : '未亮燈'}</b>

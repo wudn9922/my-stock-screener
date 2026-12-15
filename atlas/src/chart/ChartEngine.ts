@@ -1,3 +1,4 @@
+import { chartVolumeScope } from '../market-data/chartVolumeScope';
 import { palette } from '../app/palette';
 import { usGridMinutes, usGridStart } from '../market-data/usIntradayGrid';
 import { isTaiwanNativeInterval } from '../market-data/taiwanIntradayClock';
@@ -481,6 +482,8 @@ export class ChartEngine {
       this.sourceLabel.textContent += ` · 盤中報價觀測 ${time(observation.time)} ${price(observation.price)}（不列入 K 棒）`;
     }
     if (result.sessionCloseObservations?.length) this.sourceLabel.textContent += ` · ${result.sessionCloseObservations.length} 筆收盤競價觀測點（瞬時樣本）`;
+    const volumeScope = chartVolumeScope(result, this.symbol, result.bars.at(-1)?.time);
+    if (volumeScope) this.sourceLabel.textContent += ` · ${volumeScope}`;
     this.sourceLabel.title = this.sourceLabel.textContent;
   }
   sync(
@@ -867,6 +870,8 @@ export class ChartEngine {
     if (!this.legend) return;
     const bar = this.ohlcBar;
     const taiwanLots = marketVolumeUnit(this.symbol) === '張';
+    const auctionWithoutSize = !!bar && this.loadedResult?.sessionCloseObservations?.includes(bar.time) && bar.volume === 0;
+    const volumeScope = this.loadedResult && chartVolumeScope(this.loadedResult, this.symbol, bar?.time);
     const setValue = (
       target: Element | null,
       value: number | null,
@@ -881,11 +886,13 @@ export class ChartEngine {
           : format === 'volume'
             ? formatMarketVolume(value, this.symbol, target.hasAttribute('data-volume-average') && marketVolumeUnit(this.symbol) === '股' ? 0 : 3)
             : formatPrice(value, 2);
-      if (format === 'volume' && taiwanLots && !hidden && value !== null && Math.abs(value) >= 1000) {
-        target.setAttribute('title', formatMarketVolumeDetail(value, this.symbol));
-      } else if (target.hasAttribute('title')) {
-        target.removeAttribute('title');
-      }
+      const measured = format === 'volume' && !hidden && value !== null;
+      const observation = measured && auctionWithoutSize && !target.hasAttribute('data-volume-average');
+      if (observation) target.textContent = '量未提供';
+      const title = observation ? '來源僅提供收盤價，未提供競價成交量；不代表零成交。'
+        : measured ? [taiwanLots && Math.abs(value) >= 1000 ? formatMarketVolumeDetail(value, this.symbol) : null, volumeScope].filter(Boolean).join(' · ') : '';
+      if (title) target.setAttribute('title', title);
+      else target.removeAttribute('title');
     };
     // The display-only default MA20 chip is not a configured indicator, but its readout works the same way.
     const rows = this.legend.querySelectorAll<HTMLElement>('[data-indicator-id], [data-default-indicator-id]');

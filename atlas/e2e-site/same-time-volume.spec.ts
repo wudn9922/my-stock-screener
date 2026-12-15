@@ -76,6 +76,12 @@ test('the volume legend shows today’s volume against the previous session at t
   await expect(page.getByTestId('same-time-volume')).toHaveText('量比(同時間)1.35×');
   await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /開盤至 10:30.*24,300 股.*18,000 股/);
   expect(intraday).toEqual(['2330.TW']);
+  for (const tf of ['1W','1M','5m']) {
+    await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
+    await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  }
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  await expect(page.getByTestId('same-time-volume')).toHaveText('量比(同時間)1.35×');
   await page.getByTestId('stock-tab-volume').click();
   const panel = page.getByRole('region', { name: '前一交易日同時間量比' });
   await expect(panel).toContainText('本次 24 張 · 前次 18 張');

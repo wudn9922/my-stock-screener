@@ -48,6 +48,9 @@ test('world index archive restores guest period returns without replacing the da
   const missing = legend.getByRole('button', { name: '英國富時100', exact: true });
   await expect(n225Toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(n225Toggle).toHaveAccessibleDescription('+10.0%');
+  const range = n225Toggle.locator('..').locator('.world-legend-range');
+  await expect(range).toHaveAttribute('data-start', '2025-12-30');
+  await expect(range).toHaveAttribute('data-through', '2026-12-02');
   await expect(missing).toBeDisabled();
   await expect(missing).toContainText('暫無資料');
   await expect(missing).toHaveAccessibleDescription('暫無資料');

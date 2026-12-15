@@ -1,3 +1,4 @@
+import type { FinancialHistory } from './FinancialHistory';
 /** Shared valuation math, usable by browser pages and the Node watchlist collector. */
 import { describePe, getValuation, valuationProvider, type Valuation, type ValuationProvider } from './ValuationProvider';
 import { getMarketProfile } from '../market-data/MarketProfile';
@@ -20,9 +21,12 @@ export interface PeFigures {
   asOf: string | null;
   /** Explanation of the build-time EPS calculation, for the help text. */
   epsNote?: string | null;
+  ttmExplanation?: string;
+  annualExplanation?: string;
 }
 
-export async function getPeFigures(symbol: string, price: number | null | undefined, source = getValuation): Promise<PeFigures> {
+export async function getPeFigures(symbol: string, price: number | null | undefined, source = getValuation,
+  stock?: { priceDay: string; history: FinancialHistory | null }): Promise<PeFigures> {
   const empty = (reason: string): PeFigures => ({
     pe: null,
     peTtm: null,
@@ -39,12 +43,16 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
   const valuation: Valuation | null = await source(symbol).catch(() => null);
   if (!valuation) return empty('暫無 EPS 資料');
   const taiwan = getMarketProfile(symbol).market === 'TW';
-  const annual = describePe(price, taiwan ? valuation.epsAnnualRestated ?? valuation.epsAnnual : valuation.epsAnnual);
+  const evidence = stock?.history?.symbol === symbol
+    ? (await import('./stockPeEvidence')).verifiedStockPeEps(stock.history, stock.priceDay, valuation.annualPeriodEnd)
+    : null;
+  const annualEps = evidence?.annualEps ?? (taiwan ? valuation.epsAnnualRestated ?? valuation.epsAnnual : valuation.epsAnnual);
+  const annual = describePe(price, annualEps);
   const exchangeTtm =
     taiwan && typeof valuation.exchangePeTtm === 'number' && valuation.exchangePeTtm > 0
       ? valuation.exchangePeTtm
       : null;
-  const calculated = taiwan ? valuation.epsTtmCalculated : undefined;
+  const calculated = evidence?.eps ?? (taiwan ? valuation.epsTtmCalculated : undefined);
   const ttm = calculated !== undefined ? describePe(price, calculated)
     : exchangeTtm !== null ? { pe: exchangeTtm, negativeEarnings: false } : describePe(price, valuation.epsTtm);
   const ttmMissing = taiwan && calculated === undefined && exchangeTtm === null && valuation.epsTtm == null;
@@ -58,10 +66,27 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
     peTtmMissing: ttmMissing,
     reason: ttmMissing ? '近四季 EPS 資料不足' : annual.negativeEarnings || ttm.negativeEarnings ? '虧損，本益比不適用' : reasonOf(annual) ?? reasonOf(ttm),
     ...(taiwan && valuation.epsNote ? { epsNote: valuation.epsNote } : {}),
+    ...(stock && annualEps != null ? { annualExplanation: `EPS ${annualEps.toFixed(2)} · 股價資料日 ${stock.priceDay}${evidence?.annualNote ? ` · ${evidence.annualNote}` : ''}` } : {}),
+    ...(stock ? { ttmExplanation: evidence
+      ? `EPS ${evidence.eps.toFixed(2)} · ${evidence.basis} · ${evidence.range} · 股價資料日 ${stock.priceDay}`
+      : calculated !== undefined ? `EPS ${calculated.toFixed(2)} · 股價資料日 ${stock.priceDay} · 財報區間未提供`
+      : exchangeTtm !== null ? `沿用 ${valuation.source} ${valuation.asOf ?? '資料日不明'} 公布的比值，未用當日股價重算（無可核對的四季 EPS）。`
+      : valuation.epsTtm != null ? `EPS ${valuation.epsTtm.toFixed(2)} · ${valuation.source} · 股價資料日 ${stock.priceDay} · 來源未證明四季期間或 EPS 口徑與年度相同。`
+      : undefined } : {}),
     fiscalYear: valuation.fiscalYear,
     source: valuation.source,
     asOf: valuation.asOf,
   };
+}
+
+/** The chart may use published per-symbol financials. Stock screeners keep their existing snapshot rules. */
+export async function getStockPeFigures(symbol: string, price: number | null, priceDay: string | null): Promise<PeFigures> {
+  if (!priceDay || price === null || symbol.startsWith('^')) return getPeFigures(symbol, price);
+  const valuation = await getValuation(symbol).catch(() => null);
+  if (!valuation) return getPeFigures(symbol, price, async () => null);
+  const history = await import('./FinancialHistory').then(module => module.loadFinancials(symbol)).catch(() => null);
+  const matched = history?.status === 'ok' || history?.status === 'stale' ? history.data : null;
+  return getPeFigures(symbol, price, async () => valuation, { priceDay, history: matched });
 }
 
 export type ScreenerPeFigures = Readonly<Record<string, PeFigures>>;
