@@ -12,6 +12,14 @@ test.use({ screenshot: 'off' });
 
 const candlePrice = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+// The default NO_LIVE_QUOTES fixture lacks a row, which is not an access
+// decision. Return a valid quote without a listedFlow grant for this symbol.
+async function mockPublicListedQuote(page: Page) {
+  await page.route('**/market-chart?quotes=2330.TW', route => route.fulfill({
+    json: { results: { '2330.TW': yahooChart('2330.TW', '1d') }, errors: {} },
+  }));
+}
+
 async function switchStock(page: Page, symbol: string) {
   await page.getByRole('button', { name: /^切換股票（目前/ }).click();
   const input = page.getByRole('dialog', { name: '搜尋股票' }).getByRole('combobox');
@@ -51,6 +59,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     (window as Window & { __foreignFlowOnlineListeners?: number }).__foreignFlowOnlineListeners ?? 0);
   await mockMarketLogin(page);
   await mockSite(page);
+  await mockPublicListedQuote(page);
   const symbol = '1240.TWO';
   const bars = dailyBars(symbol);
   const index = JSON.parse(researchFixtureBody('institutions.json').toString());
@@ -183,6 +192,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await expect(flow).toContainText('僅提供日線');
   await switchStock(page, '2330.TW');
   await openForeignDetails(flow);
+  await expect(flow).toContainText('授權待確認');
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
   await switchStock(page, 'NVDA');
   await expect(flow).toHaveCount(0);
@@ -260,6 +270,7 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
 test('[foreign-flow] indicator can be hidden per stock and the latest holding reports its own date', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page);
+  await mockPublicListedQuote(page);
   const index = JSON.parse(researchFixtureBody('institutions.json').toString());
   const shard = researchFixtureBody('institutions/TWO.json');
   const symbol = '1240.TWO';
@@ -290,6 +301,7 @@ test('[foreign-flow] indicator can be hidden per stock and the latest holding re
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await openForeignDetails(flow);
+  await expect(flow).toContainText('授權待確認');
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
   await expect(flow.getByRole('link', { name: '查官方外資持股' })).toBeVisible();
   await expect(flow).not.toContainText('0.00%');
@@ -649,6 +661,7 @@ test('[foreign-flow] a reconnect before the failed request settles is not lost o
 test('[foreign-flow] official total shares use the existing pane and keep dates and units independent', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page);
+  await mockPublicListedQuote(page);
   const symbol = '1240.TWO';
   const index = JSON.parse(researchFixtureBody('institutions.json').toString());
   const shard = JSON.parse(researchFixtureBody('institutions/TWO.json').toString());
@@ -721,6 +734,7 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   await expect(flow).toContainText('快照之間有缺漏，尚無連續趨勢');
   await expect(toggle).toHaveCount(0);
   await switchStock(page, '2330.TW');
+  await expect(flow).toContainText('授權待確認');
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
   await expect(flow).not.toContainText('1,040,103');
 });
