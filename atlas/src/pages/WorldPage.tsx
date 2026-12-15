@@ -347,7 +347,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         )}
       </section>
       <section className="card world-table-card" aria-label="世界指數表現">
-        <p className="source-note">亞洲市場已確認的當日收盤優先，未確認時沿用日報或日 K 並標資料日；週、月、今年報酬使用歷史日 K。</p>
+        <p className="source-note">這是收盤快照，不是即時報價。亞洲市場已確認的當日收盤優先，未確認時沿用日報或日 K 並標資料日；週、月、今年報酬使用歷史日 K。</p>
         <div className="table-scroll">
           <table className="data-table">
             <thead>

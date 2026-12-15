@@ -93,12 +93,15 @@ async function installPolicy(page: Page, initial = DEVICE_USER_ID, admin = false
       window.dispatchEvent(new Event('focus'));
     }, userId);
     await expect(page.locator('[data-storage-mode]')).toHaveAttribute('data-storage-mode', userId ? policies.get(userId)?.storageMode ?? 'none' : 'none');
-    if (userId && isCompactConsole(page)) {
+    if (userId) {
+      const compact = isCompactConsole(page);
       // The storage notice lives under 資料狀態 on phones and tablets.
-      await openConsoleSection(page, 'status');
-      await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toContainText(userId);
-      await back.click();
-    } else if (userId) await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toContainText(userId);
+      if (compact) await openConsoleSection(page, 'status');
+      const notice = page.getByRole('complementary', { name: '目前儲存權限' });
+      await expect(notice).toContainText(`••••${userId.slice(-4)}`);
+      await expect(notice).not.toContainText(userId);
+      if (compact) await back.click();
+    }
   };
   return { policies, privateRequests, adminSaves, queries, switchAccount };
 }

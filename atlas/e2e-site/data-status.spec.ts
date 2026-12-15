@@ -234,7 +234,7 @@ test("all healthy sources display 全部正常", async ({ page }) => {
   await page.goto("./?page=console");
   await openConsoleSection(page, "status");
   await expect(
-    page.getByRole("heading", { name: "全部正常", exact: true }),
+    page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^全部正常$/ }),
   ).toBeVisible();
 });
 
@@ -377,7 +377,7 @@ test("quality holds show safe reasons and change versus the last valid snapshot,
   await expect(tw).not.toContainText("private detail");
   await expect(row("美股 K 線封存調整暫停")).toContainText("0 檔");
   await expect(row("美股財報幣別變更待確認或保留")).toContainText("未提供");
-  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  await expect(page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^新鮮度全部正常$/ })).toBeVisible();
   showHolds = false;
   await page.getByRole("button", { name: "重新載入狀態" }).click();
   await expect(holds.getByText("未提供", { exact: true })).toHaveCount(3);
@@ -439,7 +439,7 @@ test("stock digest reports the outcome independently from source freshness", asy
   const outcome = page.getByRole("region", { name: "個股摘要產出結果" });
   await expect(outcome).toContainText("本次更新失敗，保留上次有效資料");
   await expect(outcome).toContainText("可用資料產出於 2026/10/28 08:00");
-  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  await expect(page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^新鮮度全部正常$/ })).toBeVisible();
   const reload = page.getByRole("button", { name: "重新載入狀態" });
 
   stockDigest = { ...stockDigest, status: "refused", artifactGeneratedAt: null };
@@ -450,12 +450,12 @@ test("stock digest reports the outcome independently from source freshness", asy
   stockDigest = { ...stockDigest, status: "unchanged", artifactGeneratedAt: "2026-10-28T00:00:00Z", reason: null };
   await reload.click();
   await expect(outcome).toContainText("驗證通過，內容未變");
-  await expect(page.getByRole("heading", { name: "全部正常", exact: true })).toBeVisible();
+  await expect(page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^全部正常$/ })).toBeVisible();
 
   stockDigest = null;
   await reload.click();
   await expect(outcome).toContainText("無法確認本次產出結果");
-  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  await expect(page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^新鮮度全部正常$/ })).toBeVisible();
 });
 
 test("quarterly calibration before its first tick is not a failed or missing run", async ({ page }) => {

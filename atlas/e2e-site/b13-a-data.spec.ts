@@ -6,6 +6,7 @@ import { DEVICE_USER_ID, mockDeviceAccount, mockMarketLogin } from './account-fi
 import { misOnlyChart, overlayMis, parseMisRow } from '../../supabase/functions/market-chart/twse-mis';
 import { misRows, misYahoo } from '../tests/fixtures/twse-mis';
 import { researchFixtureBody } from './research-fixtures';
+import { isCompactConsole } from './console-nav';
 
 test('Atlas 13 A: after-close Taiwan and OTC quotes and date-stamped report indicators coexist', async ({ page }, info) => {
   const now = Date.parse('2026-11-05T06:00:00Z');
@@ -98,7 +99,7 @@ test('Atlas 13 A: My data status identifies the previous Taiwan trading day', as
   await mockSite(page, { report });
   const calendar = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8');
   await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
-  await page.goto('./?page=console');
+  await page.goto(isCompactConsole(page) ? './?page=console' : './?page=console&view=status');
   await expect(page.getByText('報告日 12/14（上一交易日）', { exact: true }))
     .toBeVisible();
 });
