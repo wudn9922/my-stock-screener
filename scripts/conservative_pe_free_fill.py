@@ -33,7 +33,8 @@ TIMEOUT_SECONDS = 300
 REASONING_EFFORT = "max"
 MAX_CALLS = 50  # OrcaRouter free tier: 50 requests per UTC day; Zro: own cap.
 MAX_COMPARE = 6
-RATE_LIMIT_WAITS = (65, 125)  # OrcaRouter free tier: 10 requests per minute.
+RATE_LIMIT_WAITS = (65, 125)  # Fallback when the route gives no Retry-After.
+MAX_WAIT = 600  # OrcaRouter's free tier asked for about nine minutes after one long answer.
 
 
 def route_row(name, daily_limit):
@@ -47,6 +48,15 @@ def make_providers(session, env, name, daily_limit, deadline, current=pe.now, **
     secret = ROUTES[name][0]
     return pe.Providers(session, {secret: env[secret]}, state=pe.empty_budget(current()),
                         config=[route_row(name, daily_limit)], deadline=deadline, current=current, **options)
+
+
+def upstream_wait(providers, route, fallback):
+    """Seconds to wait before asking again, or None when the route's own wait is too long."""
+    hint = providers.retry_hint.get(route)
+    wait = max(fallback, int(hint) + 5) if hint is not None else fallback
+    if wait > MAX_WAIT or providers.deadline - providers.clock() < wait + pe.MIN_REMAINING:
+        return None
+    return wait
 
 
 def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep):
@@ -92,6 +102,9 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
                 if not limited or wait is None:
                     break
                 # A per-minute limit, not a refusal: wait and ask again for the same stock.
+                wait = upstream_wait(providers, route, wait)
+                if wait is None:
+                    break
                 print(f"rate_limited route={name} symbol={safe} wait={wait}", flush=True)
                 sleep(wait)
                 providers.cooling.pop(route, None)
@@ -149,7 +162,15 @@ def main(argv=None):
     providers = make_providers(session, env, name, args.max_calls, deadline)
     missing, qwen = ember.plan(selected, pe.OUTPUT, replace_qwen=args.replace_qwen, has_segments=has_segments)
     chosen = [("missing", company) for company in missing] + [("qwen", company) for company in qwen]
-    counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers)
+    route = next(iter(providers.rows))
+
+    def pause(seconds):
+        # The ember loop picks a fallback; a longer upstream Retry-After wins (at most MAX_WAIT).
+        time.sleep(upstream_wait(providers, route, seconds) or seconds)
+
+    # A free-tier 429 here is a pacing limit, not the end of the day: keep waiting while time is left.
+    counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
+                                          quota_left=lambda: (1, 1), sleep=pause)
     remaining_qwen = sum(1 for symbol in selected
                          if (report := ember.read_report(pe.OUTPUT / (symbol + ".json"))) is not None
                          and ember.is_qwen(report))
