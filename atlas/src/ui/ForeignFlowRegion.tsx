@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import type { StockView } from './StockTabs';
 import { useNarrowForeignFlow } from './mobileForeignFlow';
 
-export function showForeignFlow(view: StockView, active: boolean, supported: boolean, enabled: boolean) {
+export function showForeignFlow(view: StockView | 'financials', active: boolean, supported: boolean, enabled: boolean) {
   return view === 'chart' && active && supported && enabled;
 }
 

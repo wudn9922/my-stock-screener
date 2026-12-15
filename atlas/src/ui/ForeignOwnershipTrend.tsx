@@ -73,7 +73,7 @@ export default function ForeignOwnershipTrend(props: Props) {
 }
 
 export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
-  Props & { holding: ForeignShareChips | null; stale: boolean; missing: string; listed?: boolean }) {
+  Props & { holding: (ForeignShareChips & { pct?: number | null }) | null; stale: boolean; missing: string; listed?: boolean }) {
   const caption = listed ? '外資總持股（張）' : title;
   // Shown by default; the button hides the line.
   const [enabled, setEnabled] = useState(true);
