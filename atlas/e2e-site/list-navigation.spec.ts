@@ -259,7 +259,7 @@ test('an open watchlist survives a stock chart and returns through 自選; a rep
   expect(param(page, 'list')).toBe(listId);
   await expect(picker).toHaveValue(listId);
   await expect(quoteRows).toHaveCount(3);
-  await expect(page.locator('.site-data-footer')).toContainText('清單：導覽乙');
+  await expect(page.getByRole('region', { name: '自選行情' }).locator('.wb-caption')).toContainText('清單：導覽乙');
 
   // Browser Back from a chart lands on the same list as well.
   await quoteRows.first().click();
@@ -274,7 +274,7 @@ test('an open watchlist survives a stock chart and returns through 自選; a rep
   await expect.poll(() => param(page, 'list')).toBeNull();
   await expect(picker).not.toHaveValue(listId);
   await expect(picker.getByRole('option')).toHaveCount(2);
-  await expect(page.locator('.site-data-footer')).toContainText('清單：導覽甲');
+  await expect(page.getByRole('region', { name: '自選行情' }).locator('.wb-caption')).toContainText('清單：導覽甲');
   expect(await mainScroll(page)).toBe(0);
 });
 
