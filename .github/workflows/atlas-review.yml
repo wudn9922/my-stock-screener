@@ -327,7 +327,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_breadth.py' -v
           python -m unittest discover -s tests -p 'test_full_market_breadth.py' -v
           pip install pytest
-          python -m pytest tests/test_breadth_signals.py tests/test_web_push.py tests/test_line_recipients.py -q
+          python -m pytest tests/test_breadth_signals.py tests/test_web_push.py tests/test_line_recipients.py tests/test_apply_tw_historical_eps.py -q
           python -m unittest discover -s tests -p 'test_report_metrics.py' -v
           python -m unittest discover -s tests -p 'test_market_volume_scope.py' -v
           python -m unittest discover -s tests -p 'test_breakouts.py' -v
