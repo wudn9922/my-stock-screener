@@ -6,11 +6,12 @@ import { chooseDrawingTool, clickDrawingUtility } from '../e2e/drawing-picker-he
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { accountDatabase, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { archives } from './archive-fixture';
-import tradingCalendar from '../tests/fixtures/market-calendar.json';
+import { readFileSync } from 'node:fs';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { buildReport, mockSite, yahooChart } from './mocks';
 
 test.use({ screenshot: 'off' });
+const tradingCalendar = JSON.parse(readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8'));
 
 test('[chart-resume] guests have one main landmark even after leaving the mounted chart', async ({ page }) => {
   await mockSite(page);
