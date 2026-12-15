@@ -443,5 +443,30 @@ class MainTests(unittest.TestCase):
         self.assertNotIn(KEY, content)
 
 
+class PreviewTests(unittest.TestCase):
+    def test_preview_names_each_routes_model_without_model_requests(self):
+        from scripts import conservative_pe_aa_preview as preview
+        session = Mock()
+        session.get.return_value = response(payload={"intelligence_index_version": "4", "data": ITEMS + ORCA_ITEMS,
+                                                      "pagination": {"has_more": False}})
+        orca_rows = [{"id": "deepseek/deepseek-v4.1-flash-free", "pricing": {"prompt": "0.0", "completion": "0.0"}},
+                     {"id": "deepseek/deepseek-v4-flash-free", "pricing": {"request": "0.000000"}},
+                     {"id": "x/paid-free", "pricing": {"request": "0.1"}}]
+        openrouter_rows = [{"id": "meta/muse-ember-1.1:free", "pricing": {"prompt": "0", "completion": "0"}}]
+        env = {"ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", "ORCAROUTER_PRESENT": "1", "ZRO_PRESENT": "0"}
+        text = preview.preview(session, env, openrouter_rows, orca_rows)
+        session.post.assert_not_called()
+        self.assertIn("| orcarouter-aa candidate | deepseek/deepseek-v4.1-flash-free | 58 | set |", text)
+        self.assertIn("| orcarouter-aa candidate | deepseek/deepseek-v4-flash-free | unrated | set |", text)
+        self.assertNotIn("x/paid-free", text)
+        self.assertIn("- orcarouter-aa: deepseek/deepseek-v4.1-flash-free", text)
+        self.assertIn("- openrouter-aa: meta/muse-ember-1.1:free", text)
+        self.assertIn("| zro-aa | deepseek-v4.1-flash | 58 | not set |", text)
+        self.assertNotIn("aa-test", text)
+        self.assertIn("none (no AA-rated free model)", preview.preview(Mock(**{"get.return_value": response(
+            payload={"data": ITEMS, "pagination": {"has_more": False}})}), env, [], []))
+        self.assertIn("AA ranking: no-key", preview.preview(Mock(), {}, [], []))
+
+
 if __name__ == "__main__":
     unittest.main()
