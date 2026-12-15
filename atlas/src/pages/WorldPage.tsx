@@ -16,6 +16,7 @@ import {
   type IChartApi,
   type ISeriesApi,
   type MouseEventParams,
+  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { PageProps } from './pageProps';
@@ -101,7 +102,7 @@ function OverlayChart({
         horzLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
       },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.08 } },
-      timeScale: { borderVisible: false, rightOffset: 3, tickMarkFormatter: (time, kind) => kind <= TickMarkType.Month || time === firstDateRef.current ? chartMonthLabel(time) : '' },
+      timeScale: { borderVisible: false, rightOffset: 3, tickMarkFormatter: (time: Time, kind: TickMarkType) => kind <= TickMarkType.Month || time === firstDateRef.current ? chartMonthLabel(time) : '' },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: false },
       localization: {

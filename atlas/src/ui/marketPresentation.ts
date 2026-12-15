@@ -1,6 +1,6 @@
 import type { Time } from 'lightweight-charts';
 
-export function chartDay(time: Time): string {
+export function chartDay(time: Time | number): string {
   if (typeof time === 'string') return time.slice(0, 10);
   if (typeof time === 'number') {
     // Lightweight Charts' numeric daily bars use a UTC calendar anchor, not a quote timestamp.
@@ -9,12 +9,12 @@ export function chartDay(time: Time): string {
   return [time.year, String(time.month).padStart(2, '0'), String(time.day).padStart(2, '0')].join('-');
 }
 
-export function chartDayLabel(time: Time): string {
+export function chartDayLabel(time: Time | number): string {
   return chartDay(time).replaceAll('-', '/');
 }
 
 /** Use only year/month labels on compact relative charts; hover has the full date. */
-export function chartMonthLabel(time: Time): string {
+export function chartMonthLabel(time: Time | number): string {
   return chartDayLabel(time).slice(0, 7);
 }
 
