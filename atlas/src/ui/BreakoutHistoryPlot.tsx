@@ -1,3 +1,4 @@
+import { chartDayLabel } from './marketPresentation';
 import { palette } from '../app/palette';
 import { useEffect, useRef } from 'react';
 import { ColorType, HistogramSeries, createChart, type IChartApi, type ISeriesApi, type Time } from 'lightweight-charts';
@@ -23,7 +24,7 @@ export function BreakoutHistoryPlot({ points, method, rule, months, countingMode
       timeScale: { borderVisible: false, rightOffset: 0.5, minBarSpacing: 8 },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: false } },
-      localization: { locale: 'zh-TW' },
+      localization: { locale: 'zh-TW', timeFormatter: chartDayLabel },
     });
     const bars = instance.addSeries(HistogramSeries, { color: palette.green, priceLineVisible: false, lastValueVisible: false,
       priceFormat: { type: 'custom', formatter: (value: number) => `${value.toFixed(1)}%`, minMove: 0.1 },

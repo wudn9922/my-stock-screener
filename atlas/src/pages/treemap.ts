@@ -284,17 +284,23 @@ export function labelFit(name: string, width: number, height: number, preferred:
   return { fit: 'none', fontSize: 10 };
 }
 
-/** Prefer the complete name; a visibly abbreviated name is still useful in a narrow cell. */
+/** Keep a whole term on one line, shrinking before abbreviating at safe boundaries. */
 export function cellLabelFit(name: string, width: number, height: number, preferred: number) {
-  const full = labelFit(name, width, height, preferred);
-  if (full.fit !== 'none') return { ...full, text: name };
-  const letters = [...name];
-  for (let length = letters.length - 1; length >= 1; length--) {
-    const text = `${letters.slice(0, length).join('')}…`;
-    const fit = labelFit(text, width, height, Math.min(preferred, 11));
-    if (fit.fit !== 'none') return { ...fit, text };
+  const singleLine = (text: string, maxSize: number): { fit: LabelFit; fontSize: number; text: string } | null => {
+    for (let fontSize = Math.round(maxSize); fontSize >= 10; fontSize--) {
+      if (textWidth(text, fontSize) > width - 12 || fontSize * 1.2 + 6 > height) continue;
+      return { fit: fontSize * 2.3 + 6 <= height ? 'full' : 'name', fontSize, text };
+    }
+    return null;
+  };
+  const full = singleLine(name, preferred);
+  if (full) return full;
+  const tokens = name.match(/[(（][A-Za-z0-9 -]+[)）]|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*|./gu) ?? [];
+  for (let length = tokens.length - 1; length >= 1; length--) {
+    const abbreviated = singleLine(tokens.slice(0, length).join('').trimEnd() + '…', Math.min(preferred, 11));
+    if (abbreviated) return abbreviated;
   }
-  return { ...full, text: name };
+  return { fit: 'none' as const, fontSize: 10, text: name };
 }
 
 /** Where the tooltip for a cell goes: above it, else below it, else inside the cell, always inside the canvas horizontally. */

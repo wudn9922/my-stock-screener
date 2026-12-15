@@ -5,7 +5,7 @@ import { validateWarrantQuotesRequest } from '../../supabase/functions/market-ch
 import { TwseMisClient } from '../../supabase/functions/market-chart/twse-mis';
 import { scanWarrants, type WarrantScan } from '../src/pages/useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantExpiryText, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantMasterNeedsUpdate, warrantIssuerName, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
 const quote = (bid: number | null, ask: number | null, status: WarrantQuote['status'] = 'available'): WarrantQuote => ({ status, bid, ask, quoteTime: 1, bidSize: 1, askSize: 1 });
 const bookFor = (symbol: string, book: WarrantQuote) => ({ [symbol]: book });
@@ -57,19 +57,37 @@ describe('manual warrant scan', () => {
   });
 });
 
-describe('warrant expiry labels', () => {
-  it('uses Taipei midnight rather than the UTC calendar or elapsed hours', () => {
-    const expiry = '2027-01-01';
-    expect(warrantExpiryText(expiry, warrantDate(Date.parse('2026-12-31T15:59:59.999Z')))).toBe('剩 1 天');
-    expect(warrantExpiryText(expiry, warrantDate(Date.parse('2026-12-31T16:00:00.000Z')))).toBe('今日到期');
-    expect(warrantExpiryText(expiry, warrantDate(Date.parse('2027-01-01T15:59:59.999Z')))).toBe('今日到期');
-    expect(warrantExpiryText(expiry, warrantDate(Date.parse('2027-01-01T16:00:00.000Z')))).toBeNull();
+describe('Taipei warrant trading sessions and exchange catalogue dates', () => {
+  it('counts confirmed Taiwan trading sessions, not days to expiration', async () => {
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    const t = Date.parse('2026-12-15T13:30:00+08:00');
+    await calendar.ensure(t);
+    expect(warrantDate(Date.parse('2026-12-14T15:59:59.999Z'))).toBe('2026-12-14');
+    expect(warrantDate(Date.parse('2026-12-14T16:00:00Z'))).toBe('2026-12-15');
+    expect(warrantTradingDays('2026-12-17', '2026-12-15', calendar)).toBe(3);
+    expect(warrantTradingDays('2026-12-15', '2026-12-11', calendar)).toBe(3);
+    expect(warrantTradingDays('2026-12-14', '2026-12-12', calendar)).toBe(1);
+    expect(warrantTradingDays('2026-12-14', '2026-12-15', calendar)).toBeNull();
+    expect(warrantTradingDays('2026-12-17', '2026-12-15', new MarketCalendarStore())).toBeNull();
+    expect(warrantTradingDays('2026-02-29', '2026-02-28', calendar)).toBeNull();
+    expect(warrantTradingDays('2026-3-01', '2026-02-28', calendar)).toBeNull();
+    expect(warrantTradingDays('2026-12-17', '', calendar)).toBeNull();
+    expect(warrantDate(Date.parse('2026-12-31T15:59:59.999Z'))).toBe('2026-12-31');
+    expect(warrantDate(Date.parse('2026-12-31T16:00:00.000Z'))).toBe('2027-01-01');
+    expect(warrantDate(Date.parse('2027-01-01T15:59:59.999Z'))).toBe('2027-01-01');
+    expect(warrantDate(Date.parse('2027-01-01T16:00:00.000Z'))).toBe('2027-01-02');
   });
-  it('counts calendar dates across a leap day and ignores invalid input', () => {
-    expect(warrantExpiryText('2028-03-01', '2028-02-28')).toBe('剩 2 天');
-    expect(warrantExpiryText('2026-02-29', '2026-02-28')).toBeNull();
-    expect(warrantExpiryText('2026-3-01', '2026-02-28')).toBeNull();
-    expect(warrantExpiryText('2026-03-01', '')).toBeNull();
+  it('compares issue dates with the latest official closed session and does not invent missing releases', async () => {
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    const t = Date.parse('2026-12-15T13:30:00+08:00');
+    await calendar.ensure(t);
+    expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-13', TPEx: '2026-12-13' }, t, calendar)).toBe(true);
+    expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-15', TPEx: '2026-12-14' }, t, calendar)).toBe(true);
+    expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-14', TPEx: '2026-12-14' }, t-1, calendar)).toBe(false);
+    expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-13', TPEx: '2026-12-13' }, t, new MarketCalendarStore())).toBe(false);
+    expect(warrantIssuerName('統一綜合證券股份有限公司')).toBe('統一證券');
+    expect(warrantIssuerName('元大證券')).toBe('元大證券');
+    expect(warrantIssuerName(null)).toBe('—');
   });
 });
 
@@ -115,7 +133,7 @@ describe('warrant report and spread', () => {
     const beforeUpdate = new TwseMisClient({ now: () => friday + 10_000, fetcher: async () => Response.json({ msgArray: [row] }) });
     expect((await beforeUpdate.getWarrantQuotes([symbol])).results[symbol]?.status).toBe('no_quote');
   });
-  it('sorts two-sided midpoint spreads and puts missing or stale at the end', () => {
+  it('sorts normal midpoint spreads first, then wide or crossed spreads before missing books; excludes abnormal spreads from normal totals', () => {
     const rows = [row('000001'), row('000002'), row('000003'), row('000004')];
     expect(spreadPercent(quote(0.68, 0.69))).toBeCloseTo(1.45985);
     expect(spreadPercent(quote(1, null))).toBeNull();
@@ -124,6 +142,9 @@ describe('warrant report and spread', () => {
     expect(spreadPercent(quote(2, 1))).toBeNull();
     expect(spreadPercent(quote(1, 1.1, 'stale'))).toBeNull();
     expect(sortWarrants(rows, { '000001.TW': quote(1,null), '000002.TW': quote(0.45,0.7), '000003.TW': quote(0.68,0.69) }).map(row => row.code)).toEqual(['000003','000002','000001','000004']);
+    const books = [quote(1, 1.1), quote(0.45, 0.70), quote(1, null), quote(null, 1), quote(2, 1), quote(1, 1, 'stale')];
+    expect(warrantBookSummary([quote(0.90, 1.10)]).comparable).toBe(1);
+    expect(warrantBookSummary(books)).toEqual({ twoSided: 3, oneSided: 2, abnormal: 2, comparable: 1 });
   });
   it('keeps all filtered terms paginable while quoting no more than 300 selected globally', async () => {
     const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });

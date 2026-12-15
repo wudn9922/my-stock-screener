@@ -2138,8 +2138,10 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
             item["lastListed"] = last_listed
             if isinstance(previous.get(SEC_CHECKED_KEY), str):
                 item[SEC_CHECKED_KEY] = previous[SEC_CHECKED_KEY]
-            if isinstance(previous.get("secGapCheckedAt"), str):
-                item["secGapCheckedAt"] = previous["secGapCheckedAt"]
+            # Dates kept by refresh_sec_eps_gaps.py; without them the next run checks the same files again
+            for name in ("secGapCheckedAt", "secFillCheckedAt"):
+                if isinstance(previous.get(name), str):
+                    item[name] = previous[name]
             final[key] = item
         elif previous:
             final[key] = dict(previous, lastListed=last_listed)

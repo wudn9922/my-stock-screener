@@ -53,7 +53,7 @@ export function InstallPanel() {
           {state.status === 'error' && '瀏覽器未能開啟安裝視窗，請改用下方選單操作。'}
         </p>
         {state.platform === 'android' ? <p>也可開啟 Chrome 選單「⋮」，選「安裝應用程式」或「加入主畫面」，並依瀏覽器提示完成。</p>
-          : <p>Chrome／Edge 可使用網址列的安裝圖示，或在瀏覽器選單選「安裝 Atlas」／「安裝這個網站作為應用程式」。若瀏覽器未提供安裝功能，可保留書籤。</p>}
+          : <p>Chrome／Edge 可使用網址列的安裝圖示，或在瀏覽器選單選「安裝 Atlas」／「安裝這個網站作為應用程式」。若瀏覽器未提供安裝功能，可保留書籤。iPhone／iPad 請用 Safari，點「分享」後選「加入主畫面」。</p>}
       </>}
     </>}
     <p className="pwa-install-note">行情與帳號功能需要網路；加入主畫面不會變更帳號的儲存權限。</p>

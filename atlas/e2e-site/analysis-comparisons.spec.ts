@@ -228,6 +228,7 @@ test("historical screener uses the same condition for entries, retained and exit
   );
   await page.goto("./?page=screener&group=universe-tw&f=vr:1.5");
   const daily = page.getByRole("button", { name: /新進入 1 檔、離開 1 檔/ });
+  expect(await daily.innerText()).toMatch(/10\/28\s+新進入/);
   await expect(daily).toHaveAttribute("aria-expanded", "false");
   await expect(daily).toHaveAttribute("aria-controls", /.+/);
   if (page.viewportSize()!.width < 1100) {

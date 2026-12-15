@@ -15,6 +15,13 @@ const KIND_LABELS: Record<ReportGroup['kind'], string> = { fixed: '精選', cust
 const MARKETS: UniverseMarketKey[] = ['TW', 'US'];
 export const EMPTY_GROUP_ITEMS: GroupItem[] = [];
 
+export function screenerGroupLabel(group: Pick<ReportGroup, 'key' | 'name' | 'kind'>): string {
+  const label = group.name.replace(/^(?:🇹🇼|🇺🇸)?\s*(?:台股|美股)\s*[-－]?\s*/u, '');
+  if (group.kind === 'custom' && label === '全市場') return '我的全市場條件';
+  if (group.kind === 'fixed' && (group.key === 'us_all' || group.key === 'tw_all')) return '全市場潛伏';
+  return label;
+}
+
 function GroupChips({
   groups,
   reportDay,
@@ -43,7 +50,7 @@ function GroupChips({
         const list = groups.filter((group) => group.market === market);
         const universeKey = UNIVERSE_GROUP_KEYS[market];
         return (
-          <div key={market} className={compactMarket && compactMarket !== market ? 'chip-row is-other-market' : 'chip-row'}>
+          <div key={market} role="group" aria-label={market === 'TW' ? '台股選股群組' : '美股選股群組'} className={compactMarket && compactMarket !== market ? 'chip-row is-other-market' : 'chip-row'}>
             <span className="chip-row-label">{market === 'TW' ? '台股' : '美股'}</span>
             <button
               type="button"
@@ -54,7 +61,7 @@ function GroupChips({
               onClick={() => onChange(universeKey)}
             >
               <Globe2 size={14} aria-hidden="true" />
-              {market === 'US' ? '全市場篩選' : '全市場'}
+              全市場篩選
               {universeCounts[market] !== undefined && <span className="chip-count">{universeCounts[market]}</span>}
             </button>
             {market === 'US' && (
@@ -75,8 +82,7 @@ function GroupChips({
                 title={group.kind === 'fixed' ? `${group.name}：日報日期 ${reportDay}，符合 ${matched} 檔、未符合 ${unmatched} 檔、資料無法判定 ${failed} 檔` : undefined}
                 onClick={() => onChange(group.key)}
               >
-                {group.name.replace(/^(?:🇹🇼|🇺🇸)?\s*(?:台股|美股)\s*[-－]?\s*/u, '')}
-                {market === 'US' && group.key === 'us_all' && '（日報）'}
+                {screenerGroupLabel(group)}
                 <span className="chip-count">{matched}</span>
                 {unmatched > 0 && <span className="chip-unmatched">未符合 {unmatched}</span>}
                 {failed > 0 && <span className="chip-unavailable">資料無法判定 {failed}</span>}
@@ -186,7 +192,7 @@ export function ScreenerGroups({
               </option>)}
             </optgroup>}
           </select>
-        </label> : <span className="muted">來源：市場／策略群組</span>}
+        </label> : <span className="muted">篩選來源：市場／策略群組</span>}
         <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>管理自選清單</button>
       </div>
       {/* Phone and tablet keep these below the list, so the list still fills the screen down to the dock. */}

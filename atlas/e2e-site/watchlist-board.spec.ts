@@ -40,6 +40,7 @@ test('without lists the board opens on LINE 熱門 with quotes, and explains the
   await expect(rows(page).first().locator('.wb-change')).toHaveText(/^▲ \d+\.\d{2}%$/);
   await expect(rows(page).nth(2).locator('.wb-change')).toHaveText(/^▼ \d+\.\d{2}%$/);
   await expect(rows(page).first().locator('polyline')).toHaveAttribute('points', /^0\.0,/);
+  await expect(rows(page).first().locator('.wb-spark-cell small')).toHaveText(/^(分時走勢|近半年日線)$/);
   expect(requested).toEqual(expect.arrayContaining(['NVDA', 'AAPL']));
   await expect(board(page).getByRole('group', { name: '主要指數' })).toHaveCount(0);
 
@@ -96,7 +97,8 @@ test('a saved list shows its rows read-only; a row opens 個股 and a failed quo
   await page.getByRole('textbox', { name: '手動清單股票' }).fill('NVDA, AAPL');
   await page.getByRole('button', { name: '儲存手動清單', exact: true }).click();
   await expect(source(page, '我的清單')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.site-data-footer')).toContainText('清單：看板測試');
+  await expect(board(page).locator('.wb-caption')).toContainText('清單：看板測試');
+  await expect(page.locator('.site-data-footer')).not.toContainText('清單：看板測試');
   await expect(rows(page)).toHaveCount(2);
   // Rows load lazily near the viewport; saving the list leaves the page scrolled to the form on phones.
   await rows(page).nth(1).scrollIntoViewIfNeeded();
@@ -421,6 +423,25 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
   await expect(star).toHaveAttribute('aria-label', /^已在清單中/);
 });
 
+test('[b14-b] watchlist backup links to 我的 and desktop data health aligns to the board', async ({ page }) => {
+  await mockSite(page);
+  await trending(page, ['SPCX', 'NVDA']);
+  await page.goto('./?page=watchlist');
+  await expect(rows(page)).toHaveCount(2);
+  await expect(page.locator('.site-data-footer')).not.toContainText('LINE 熱門美股');
+  if (page.viewportSize()!.width >= 1100) {
+    const boardBox = await board(page).boundingBox();
+    const health = await page.locator('.site-data-footer .data-health').boundingBox();
+    expect(Math.abs(health!.x - boardBox!.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(health!.width - boardBox!.width)).toBeLessThanOrEqual(2);
+  }
+  await openListActions(page);
+  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: '備份與還原', exact: true }).click();
+  await expect(page).toHaveURL(/page=console&view=backup/);
+  await expect(page.getByRole('region', { name: '清單備份', exact: true })).toBeVisible();
+});
+
 test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #88,91)', async ({ page }, testInfo) => {
   await page.clock.setFixedTime(new Date('2026-10-10T06:00:00Z'));
   await mockSite(page);
@@ -474,7 +495,7 @@ test('empty saved lists leave a gap before the collapsed events card and no stra
   await page.goto('./?page=screener&group=tw_all');
   await expect(page.locator('#site-page-notes')).toContainText('設定選股條件、追蹤名單變化');
   await expect(page.getByLabel('自選清單篩選來源')).toHaveCount(0);
-  await expect(page.getByText('來源：市場／策略群組', { exact: true })).toBeVisible();
+  await expect(page.getByText('篩選來源：市場／策略群組', { exact: true })).toBeVisible();
 });
 
 test('zero cloud lists stay in their disclosure; empty holdings cannot reload (Batch 13D #94,96)', async ({ page }) => {

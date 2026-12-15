@@ -37,13 +37,14 @@ test('tiles view: periods, relative mode and parent filter', async ({ page }) =>
   const first = await page.locator('.theme-tile .tile-value').first().textContent();
   await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '3月' }).click();
   await expect(page.locator('.theme-tile .tile-value').first()).not.toHaveText(first ?? '');
-  // Regenerated US constituents: AI applications are fifth by 3-month return but tenth by momentum.
+  // AI applications are fifth by 3-month return; both views share that ordering, separately from momentum.
   await expect(page.locator('.theme-tile').nth(4)).toContainText('AI應用軟體');
   const rank = page.locator('.theme-tile').nth(4).locator('.tile-rank');
-  await expect(rank).toHaveText('動能 #10');
-  await expect(rank).toHaveAttribute('title', /依動能分數排名/);
-  await expect(page.locator('.themes-cards .card-rank').first()).toHaveText('動能 #1');
-  await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對 SPY' }).click();
+  await expect(rank).toHaveText('3月報酬 #5');
+  await expect(rank).toHaveAttribute('title', '排序：3月報酬');
+  const tileName = await page.locator('.theme-tile .tile-name').first().innerText();
+  await expect(page.locator('.themes-cards .card-title b').first()).toContainText(tileName);
+  await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對SPY' }).click();
   await expect(page.locator('.theme-tile').first()).toContainText('報酬');
   await page.getByRole('group', { name: '產業大類' }).getByRole('button', { name: /半導體/ }).click();
   await expect(page.locator('.theme-tile')).toHaveCount(5);
@@ -122,7 +123,7 @@ test('market tabs switch between the US and Taiwan themes and reset the view', a
   await expect(page.locator('.site-data-footer .page-sub')).toContainText('基準 加權指數');
   await expect(page.locator('.themes-legend')).toContainText('大盤 加權指數');
   await expect(page.getByRole('group', { name: '產業大類' }).getByRole('button', { name: /全部/ })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對 加權指數' }).click();
+  await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對加權指數' }).click();
   await expect(page.locator('.theme-tile').first()).toContainText('報酬');
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await tabs.getByRole('tab', { name: /美股/ }).click();
@@ -211,4 +212,36 @@ test('the US theme header names its own data date and the SPY return-ratio rule'
   const rotation = page.locator('details.theme-rotation');
   await rotation.locator(':scope > summary').click();
   await expect(rotation.locator('th[title*="同期間相對報酬"]')).toHaveAttribute('title', /÷.*21 個交易日/);
+});
+
+test('batch 13 themes share the selected metric order, accessible controls and one data date', async ({ page }, info) => {
+  await mockThemes(page);
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({ width: 600, height: 958 });
+  await page.goto('./?page=themes&market=tw');
+  const rankList = page.locator('.themes-grid .tile-name');
+  await expect(rankList.first()).toBeVisible();
+  const help = page.locator('.themes-help summary');
+  expect((await help.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  const parents = page.getByRole('group', { name: '產業大類' });
+  expect(await parents.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對加權指數' }).click();
+  const tile = await rankList.first().innerText();
+  await expect(page.locator('.themes-cards .card-title b').first()).toHaveText(tile);
+  await expect(page.locator('.themes-table tbody th b').first()).toHaveText(tile);
+  await expect(page.locator('.tile-rank').first()).toContainText('相對 #1');
+  await expect(page.locator('.themes-page .page-foot')).not.toContainText('資料日');
+  await expect(page.locator('.market-head-date, .site-topbar .report-date')).toBeHidden();
+  if (info.project.name === 'desktop-chromium') {
+    for (const width of [600, 1440]) {
+      await page.setViewportSize({ width, height: 958 });
+      await page.locator('.themes-bar').scrollIntoViewIfNeeded();
+      await settleLayout(page);
+      await page.screenshot({ path: info.outputPath(`pwa-atlas-b13-c-073-${width}.png`), scale: 'css' });
+    }
+  }
+  await page.locator('.theme-rotation > summary').click();
+  const rotation = page.locator('.theme-rotation');
+  await expect(rotation.getByRole('group', { name: '輪動狀態' }).getByRole('button')).toHaveText(['全部', /^領先 /, /^轉強 /, /^轉弱 /, /^落後 /]);
+  await expect(rotation.locator('thead th').nth(1)).toHaveText('狀態');
+  await expect(rotation.getByRole('columnheader', { name: '近 21 交易日相對報酬' })).toBeVisible();
 });

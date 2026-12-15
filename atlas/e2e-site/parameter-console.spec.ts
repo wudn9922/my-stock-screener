@@ -234,3 +234,23 @@ test('a missing Supabase deployment preserves a new list and offers a retry', as
   await page.getByRole('button', { name: '重試同步', exact: true }).click();
   await expect.poll(() => cloud.lists.size).toBe(1);
 });
+
+test('[b14-b] reset-only stock stays out of the parameter table; grouped defaults remain visible', async ({ page }) => {
+  const cloud = await mockConsole(page);
+  cloud.stocks.push(
+    { id: 1101, ticker: '1101.TW', group_id: 'ungrouped', ma1: 0, ma2: 0, ma3: 0, ma4: 0, timeframe_mas: { resetDaily: true } },
+    { id: 1102, ticker: '1102.TW', group_id: 'tw_g1', ma1: 0, ma2: 0, ma3: 0, ma4: 0, timeframe_mas: { resetDaily: true } }
+  );
+  await page.goto('./?page=console&view=parameters');
+  const region = page.getByRole('region', { name: '個股均線參數', exact: true });
+  const table = region.getByRole('table');
+  await expect(table.getByRole('row', { name: /1102.TW/ })).toContainText('預設');
+  await expect(table.getByRole('row', { name: /1101.TW/ })).toHaveCount(0);
+  for (const [index, align] of [[1, 'left'], [2, 'center']] as const) {
+    await expect(table.getByRole('columnheader').nth(index)).toHaveCSS('text-align', align);
+    await expect(table.getByRole('row', { name: /1102.TW/ }).getByRole('cell').nth(index - 1)).toHaveCSS('text-align', align);
+  }
+  await region.getByRole('textbox', { name: '參數股票代號' }).fill('1101.TW');
+  await expect(region.getByRole('button', { name: '新增股票參數' })).toBeVisible();
+  expect(cloud.requests.filter(body => body.action === 'stocks.delete' || body.action === 'stocks.save')).toEqual([]);
+});

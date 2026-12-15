@@ -16,7 +16,6 @@ import { displayTicker, formatDateTime, formatPercent, formatPrice, toneClass } 
 import './watchlistBoard.css';
 import { MonitorSignals } from './MonitorSignals';
 import { monitorMembership } from '../report/monitorSignals';
-import { PageFooterNote } from './PageFooterNote';
 import { loadFailureReason } from '../market-data/loadFailureReason';
 import { isMarketLoginRequired } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
@@ -336,10 +335,10 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
       </button>}
       {statusSymbol && quoteUpdatedAt > 0 && <time className="wb-live-time" data-testid="board-live-time" dateTime={new Date(quoteUpdatedAt).toISOString()}>{quoteStatus(statusSymbol, latestQuote, quoteUpdatedAt)}</time>}
       </div>
-      <PageFooterNote><p className="wb-caption">
+      <p className="wb-caption">
         <span>{tab === 'list' ? list ? `清單：${list.name}` : '我的清單' : 'LINE 熱門美股'}</span>
         <span>{listDate ? `名單日 ${formatDateTime(listDate, false)} · ` : ''}{statusSymbol ? (inRegularSession(getMarketProfile(statusSymbol), Date.now(), 0) ? '盤中每分鐘更新' : '收盤後顯示收盤價') : '依清單市場顯示行情'}</span>
-      </p></PageFooterNote>
+      </p>
       {charts && parameterError && <p role="status">{parameterError}</p>}
       {!charts && !empty && loginRequired && <div className="wb-login"><MarketLoginPrompt compact /></div>}
       {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}

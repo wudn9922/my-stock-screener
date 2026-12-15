@@ -143,3 +143,18 @@ it("keeps valid filings beside a malformed IPO without accepting untrusted URLs"
   expect((await loadIpos()).companies).toEqual([valid]);
   expect(await loadIpos()).toMatchObject({ companies: INITIAL_IPOS, reason: expect.stringContaining("格式無效") });
 });
+
+it('recent IPOs use the latest evidenced date and put Acquisition units after other names', () => {
+  const example = INITIAL_IPOS[0]!;
+  const entry = (id: string, name: string, filedDate: string, listingDate: string | null = null) =>
+    ({ ...example, id, symbol: id, name, filedDate, listingDate });
+  const records = [
+    entry('ZZZU', 'Acme Acquisition Unit', '2026-12-15'),
+    entry('EARLY', 'Earlier', '2026-11-29'),
+    entry('LATE', 'New Listing', '2026-11-30', '2026-12-12'),
+    entry('NASDAQU', 'Not a SPAC', '2026-12-03'),
+  ];
+  expect(matchIpos(records, '').map(row => row.id)).toEqual(['LATE', 'NASDAQU', 'EARLY', 'ZZZU']);
+  expect(matchIpos(records, 'Acme').map(row => row.id)).toEqual(['ZZZU']);
+  expect(matchIpos(records, '', new Set(['LATE'])).map(row => row.id)).toEqual(['NASDAQU', 'EARLY', 'ZZZU']);
+});

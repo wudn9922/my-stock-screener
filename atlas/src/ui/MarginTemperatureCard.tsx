@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { loadMarginTemperature, type MarginTemperature, type TemperatureReading, type TemperatureResult } from '../report/marginTemperature';
+import { MARGIN_COLD_RANGE } from './marketPresentation';
 import './marginTemperature.css';
 
 type RangeKey = '3y' | '10y' | 'all';
@@ -49,22 +50,21 @@ function Regions({ rows }: { rows: TemperatureReading[] }) {
 }
 function SparkPanel({ rows, kind }: { rows: TemperatureReading[]; kind: 'pct' | 'mdd' }) {
   const heat = kind === 'pct';
-  const lowest = heat ? 0 : Math.min(-60, Math.floor(Math.min(-30, ...rows.flatMap(r => r.mdd === null ? [] : [r.mdd])) / 10) * 10);
-  const highest = heat ? 100 : 0;
+  const [lowest, highest] = heat ? [0, 100] : MARGIN_COLD_RANGE;
   const y = (v: number) => 112 - (clamp(v, lowest, highest) - lowest) * 88 / (highest - lowest);
   const threshold = heat ? 90 : -30;
   const latest = rows.at(-1)!;
   const value = heat ? latest.pct : latest.mdd;
-  return <svg viewBox="0 0 900 124" preserveAspectRatio="none" role="img"
+  return <div className="mt-spark">
+    <div className="mt-spark-caption"><b>{heat ? '熱度' : '冷度'}</b><span>{heat ? '過熱門檻 90' : '過冷門檻 −30%'}</span></div>
+    <div className="mt-plot-scale"><span>{highest}{heat ? '' : '%'}</span><span>{lowest}{heat ? '' : '%'}</span></div>
+    <svg viewBox="0 0 900 124" preserveAspectRatio="none" role="img"
     aria-label={heat ? '融資熱度百分位週線，虛線為過熱門檻 90' : '融資冷度高點降幅週線，虛線為過冷門檻負 30%'}>
-    <text x="1" y="19" fill="var(--text-2)" fontSize="13">{heat ? '熱度' : '冷度'}</text>
-    <text x="1" y="45" fill="var(--text-3)" fontSize="11">{highest}</text>
-    <text x="1" y="112" fill="var(--text-3)" fontSize="11">{lowest}</text>
     <line x1={LEFT} x2={RIGHT} y1={y(threshold)} y2={y(threshold)} stroke={heat ? 'var(--warn)' : 'var(--accent)'} strokeDasharray="7 5" strokeWidth="1.4" />
-    <text x={RIGHT - 4} y={y(threshold) - 5} textAnchor="end" fill={heat ? 'var(--warn)' : 'var(--accent-text)'} fontSize="12">{heat ? '90' : '−30%'}</text>
     <path d={pathFor(rows, r => r[kind], y)} stroke={heat ? 'var(--warn)' : 'var(--accent)'} strokeWidth="2.2" vectorEffect="non-scaling-stroke" fill="none" />
     {value !== null && <circle cx={xp(rows.length - 1, rows.length)} cy={y(value)} r="4.5" fill={heat ? 'var(--warn)' : 'var(--accent)'} stroke="var(--bg)" strokeWidth="1.5" />}
-  </svg>;
+    </svg>
+  </div>;
 }
 function HistoricalChart({ rows, focusDate, onSelectDate }: {
   rows: TemperatureReading[]; focusDate: string | null; onSelectDate: (date: string) => void;
@@ -83,17 +83,17 @@ function HistoricalChart({ rows, focusDate, onSelectDate }: {
       <span><i className="mt-legend-hot" />橘色底：過熱週</span>
       <span><i className="mt-legend-cold" />藍色底：過冷週</span>
     </div>
+    <div className="mt-price-wrap">
+      <div className="mt-plot-scale" aria-hidden="true"><span>{number(Math.exp(max))}</span><span>{number(Math.exp(min))}</span></div>
     <svg className="mt-price-chart" viewBox="0 0 900 215" preserveAspectRatio="none" role="img"
       aria-label="加權指數對數刻度週線；橘色背景表示過熱提醒，藍色背景表示過冷提醒">
       <Regions rows={rows} />
       <line x1={LEFT} x2={RIGHT} y1="200" y2="200" stroke="var(--grid)" />
-      <text x="3" y="24" fill="var(--text-3)" fontSize="13">指數</text>
-      <text x="3" y="43" fill="var(--text-3)" fontSize="11">{number(Math.exp(max))}</text>
-      <text x="3" y="198" fill="var(--text-3)" fontSize="11">{number(Math.exp(min))}</text>
       <path d={pathFor(rows, r => r.close, plotY)} fill="none" stroke="var(--text-2)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
       <circle cx={xp(rows.length - 1, rows.length)} cy={plotY(latest.close)} r="4" fill="var(--text-2)" />
       {focusIndex >= 0 && <line data-testid="margin-temperature-history-marker" x1={markerX} x2={markerX} y1="12" y2="201" stroke="var(--text-2)" strokeDasharray="3 5" />}
     </svg>
+    </div>
     <div className="mt-plot-foot"><span>{rows[0]?.date}</span><span>加權指數（對數軸）</span><span>{latest.date}</span></div>
     <SparkPanel rows={rows} kind="pct" />
     <SparkPanel rows={rows} kind="mdd" />
@@ -110,7 +110,7 @@ function HistoricalChart({ rows, focusDate, onSelectDate }: {
 }
 
 function Gauge({ title, value, range, threshold, cold }: {
-  title: string; value: number | null; range: [number, number]; threshold: number; cold?: boolean;
+  title: string; value: number | null; range: readonly [number, number]; threshold: number; cold?: boolean;
 }) {
   const [lo, hi] = range;
   const pct = (n: number) => 100 * clamp((n - lo) / (hi - lo), 0, 1);
@@ -144,7 +144,7 @@ export function TemperatureBody({ data }: { data: MarginTemperature }) {
     </div>{persistence(data) && <span className="mt-persist">{persistence(data)}</span>}<time dateTime={data.asOf}>資料日期 {data.asOf}</time>{data.provisional && <span className="mt-provisional">本週暫計</span>}</div>
     <div className="mt-gauge-grid">
       <Gauge title="熱度 · 近 3 年分位" value={current.pct} range={[0, 100]} threshold={90} />
-      <Gauge title="冷度 · 自 52 週高點降幅" value={current.mdd} range={[-100, 0]} threshold={-30} cold />
+      <Gauge title="冷度 · 自 52 週高點降幅" value={current.mdd} range={MARGIN_COLD_RANGE} threshold={-30} cold />
     </div>
     {current.ratioPct !== undefined && <p className="mt-relative" data-state={current.ratioPct !== null && current.ratioPct >= 90 ? 'hot' : 'neutral'}>
       <span>相對大盤分位</span> <b>{relativeText(current.ratioPct)}</b></p>}
@@ -159,13 +159,13 @@ export function TemperatureBody({ data }: { data: MarginTemperature }) {
         {[...data.rows].reverse().map(row => <tr key={row.date}><td>{row.date}</td><td>{number(row.close)}</td><td>{percent(row.pct)}</td><td>{percent(row.mdd)}</td><td>{labelFor(row)}</td></tr>)}
       </tbody></table></div>
     </details>
-    <div className="mt-notes">
+    <details className="mt-notes"><summary>說明</summary>
       <p>歷史（2007–2026）：3 個大頭附近皆曾亮燈過熱、4 個大底附近皆曾亮燈過冷；但提醒常提早數週到數月，過熱亮燈後指數仍可能續漲（例如 2020-12 亮燈後約 55 週才見大頭、期間指數再漲約 29%）。</p>
       <p>資料僅含上市融資；融資金額為借款成本餘額，非市值。</p>
       <p>熱度：156 週視窗（至少 104 週），與視窗內前面週數相比較低者的占比；冷度：融資金額與 52 週最高額的差距（至少 26 週）。來源：證交所。歷史統計是回顧性描述，不代表未來表現。</p>
       <p>融資餘額會隨大盤規模一起成長，所以金額分位在長期多頭中常會長時間維持高檔，「過熱」可能持續很多週。{current.ratioPct !== undefined &&
         '相對大盤分位則把融資金額除以加權指數收盤價，當作市場規模的粗略代理（只是代理，不是市場總市值），用來看融資有沒有比指數成長得更快。'}</p>
-    </div>
+    </details>
   </>;
 }
 

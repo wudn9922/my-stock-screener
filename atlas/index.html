@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://static.line-scdn.net; style-src 'self' 'unsafe-inline'; connect-src 'self' https://bxhqpfeberqbtxymghyt.supabase.co https://api.line.me https://api-data.line.me https://liff.line.me https://access.line.me https://*.line-scdn.net https://raw.githubusercontent.com __ATLAS_MARKET_PROXY_ORIGIN__; img-src 'self' data: https://*.line-scdn.net; font-src 'self' data:; frame-src 'self' line: https://liff.line.me https://*.line.me; object-src 'none'; base-uri 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://static.line-scdn.net; style-src 'self' 'unsafe-inline'; connect-src 'self' https://bxhqpfeberqbtxymghyt.supabase.co https://api.line.me https://api-data.line.me https://liff.line.me https://access.line.me https://*.line-scdn.net https://raw.githubusercontent.com https://data-api.binance.vision/api/v3/ticker/24hr __ATLAS_MARKET_PROXY_ORIGIN__; img-src 'self' data: https://*.line-scdn.net; font-src 'self' data:; frame-src 'self' line: https://liff.line.me https://*.line.me; object-src 'none'; base-uri 'self'" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Atlas" />
@@ -21,17 +21,24 @@
     <title>Atlas 股市報告</title>
     <style>
       body{margin:0;background:#0B1120}
-      .atlas-welcome{box-sizing:border-box;min-height:100svh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:32px;background:#0B1120;color:#F3F7FF;font:16px system-ui,sans-serif;text-align:center}.atlas-welcome svg{width:64px;height:64px;color:#81BFFF}.atlas-welcome h1{font-size:32px;letter-spacing:3px;margin:0}.atlas-welcome p{color:#CEDAF0;max-width:30em;margin:0;line-height:1.7}.atlas-welcome button{min-height:44px;padding:8px 24px;border:1px solid #8096B9;border-radius:10px;background:#111C30;color:#F3F7FF;font:inherit}.atlas-welcome progress{width:120px;height:3px;accent-color:#81BFFF}
+      .atlas-welcome{position:fixed;inset:0;z-index:2147483647;box-sizing:border-box;min-height:100svh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:32px;background:#0B1120;color:#F3F7FF;font:16px system-ui,sans-serif;text-align:center}.atlas-welcome svg{width:64px;height:64px;color:#81BFFF}.atlas-welcome h1{font-size:32px;letter-spacing:3px;margin:0}.atlas-welcome p{color:#CEDAF0;max-width:30em;margin:0;line-height:1.7}.atlas-welcome button{min-height:44px;padding:8px 24px;border:1px solid #8096B9;border-radius:10px;background:#111C30;color:#F3F7FF;font:inherit}.atlas-welcome progress{width:120px;height:3px;accent-color:#81BFFF}
+      /* The welcome must stop blocking even if startup.js independently fails to load. */
+      #root:not(:empty) + .atlas-welcome, .atlas-welcome.is-leaving {
+        opacity:0;pointer-events:none;visibility:hidden;transition:opacity 160ms ease-out,visibility 0s linear 160ms
+      }
+      @media(prefers-reduced-motion:reduce) {
+        #root:not(:empty) + .atlas-welcome, .atlas-welcome.is-leaving {transition:none}
+      }
     </style>
   </head>
   <body>
-    <div id="root"><main id="atlas-welcome" class="atlas-welcome" aria-label="Atlas 歡迎頁面">
+    <div id="root"></div><main id="atlas-welcome" class="atlas-welcome" aria-label="Atlas 歡迎頁面">
       <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M8 46l15-21 11 12 10-23 12 32" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <h1>Atlas</h1><p>股市報告與技術圖表</p>
       <p id="atlas-boot-status" role="status">正在開啟 Atlas…</p><progress aria-label="正在載入"></progress>
       <button id="atlas-boot-retry" type="button" hidden>重新載入</button>
       <noscript><p>瀏覽器已停用 JavaScript，請啟用後重新開啟 Atlas。</p></noscript>
-    </main></div>
+    </main>
     <script src="%BASE_URL%startup.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

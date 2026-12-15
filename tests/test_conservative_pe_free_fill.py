@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import conservative_pe_free_fill as fill
+from scripts import conservative_pe_ember_fill as ember
 from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, response
 
 pe = fill.pe
@@ -118,6 +119,28 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(rows[0][3], "RSS unavailable")
             self.assertIn("compare_result route=- symbol=A status=skipped reason=RSS unavailable", log.getvalue())
             self.assertEqual(session.post.call_count, 1)
+
+    def test_three_news_outages_in_a_row_end_the_run(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = Mock()
+            session.post.return_value = completion("deepseek/deepseek-v4.1-flash-free")
+            providers = fill.make_providers(session, ENV, "orca-v41", 3, 10_000, current=lambda: NOW,
+                                            clock=lambda: 0, sleep=Mock())
+            down = {"A", "C", "D", "E", "F"}
+
+            def flaky(company, *args):
+                if company["symbol"] in down:
+                    raise pe.Invalid("RSS unavailable")
+                return evidence(company, *args)
+
+            chosen = [("qwen", company(symbol)) for symbol in "ABCDEFG"]
+            with patch.object(pe, "evidence_for", side_effect=flaky), redirect_stdout(StringIO()):
+                counts, rows, stop_reason = ember.run(chosen, root, Mock(), Mock(), providers, current=lambda: NOW,
+                                                      sleep=Mock(), rss_stop=fill.RSS_STOP)
+            self.assertEqual([r[1] for r in rows], ["A", "B", "C", "D", "E"])  # B resets the count; F and G untouched
+            self.assertEqual(stop_reason, "News feed unavailable (3 stocks in a row)")
+            self.assertEqual(counts["qwen"]["written"], 1)
 
     def test_per_minute_limit_waits_and_retries_the_same_stock(self):
         with TemporaryDirectory() as directory:

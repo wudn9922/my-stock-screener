@@ -12,6 +12,7 @@ test('deployment checks preserve the current page until the user explicitly relo
   await page.getByRole('button', { name: '顯示設定', exact: true }).click();
   const panel = page.getByRole('region', { name: '版本更新', exact: true });
   await expect(panel.getByRole('status')).toHaveText('目前是最新版本');
+  await expect(panel.getByText(`目前版本 ${version}`)).toBeVisible();
   version = version === '0123456789ab' ? 'abcdef123456' : '0123456789ab';
   await panel.getByRole('button', { name: '檢查更新', exact: true }).click();
   await expect(panel).toContainText('網站已有新版');

@@ -10,7 +10,6 @@ export const WARRANT_BATCH = 40;
 export const WARRANT_PAGE_SIZE = 20;
 export const WARRANT_GROUP_MAX = 300;
 export const WARRANT_QUOTE_CACHE_MS = 60_000;
-export const WARRANT_WIDE_SPREAD_PERCENT = 20;
 // Preserve the existing shared-client request budget and the server's queue.
 const REQUEST_GAP_MS = 4_000;
 const QUOTE_MAX_AGE = 60;
@@ -27,13 +26,30 @@ function calendarDateMs(value: string): number | null {
 
 const date = z.string().regex(isoDatePattern).refine(value => calendarDateMs(value) !== null);
 
-/** Compare calendar dates, not hours until expiration. Both dates are Taipei dates. */
-export function warrantExpiryText(expiryDate: string, today: string): string | null {
-  const expiry = calendarDateMs(expiryDate);
-  const current = calendarDateMs(today);
-  if (expiry === null || current === null || expiry < current) return null;
-  const days = (expiry - current) / 86_400_000;
-  return days === 0 ? '今日到期' : `剩 ${days} 天`;
+/** Count official sessions inclusively from the Taipei date through the last trading date. */
+export function warrantTradingDays(lastTradingDate: string, today: string, calendar = marketCalendar): number | null {
+  const last = calendarDateMs(lastTradingDate);
+  const first = calendarDateMs(today);
+  if (last === null || first === null || last < first || calendar.sessionForDate('TW', today) === undefined
+    || !calendar.sessionForDate('TW', lastTradingDate)) return null;
+  return calendar.recentSessions('TW', lastTradingDate, (last - first) / 86_400_000 + 1, new Set())
+    .filter(day => day >= today).length;
+}
+
+/** A provider's release date is not the fetch time or proof of current listing coverage. */
+export function warrantMasterNeedsUpdate(asOf: { TWSE: string; TPEx: string }, now: number, calendar = marketCalendar): boolean {
+  const today = warrantDate(now);
+  const cutoff = calendar.recentSessions('TW', today, 2, new Set()).filter(day => {
+    const session = calendar.sessionForDate('TW', day);
+    return session && now >= session.close * 1000;
+  }).at(-1);
+  return cutoff != null && (asOf.TWSE < cutoff || asOf.TPEx < cutoff);
+}
+
+export function warrantIssuerName(name: string | null): string {
+  if (!name) return '—';
+  // Leave the issuer's registered core name intact; only simplify legal and broker tails.
+  return name.replace(/(?:綜合)?證券股份有限公司$/u, '證券').replace(/股份有限公司$/u, '');
 }
 const positive = z.number().finite().positive().nullable();
 export const underlyingPattern = /^(?:[0-9]{4,6}[A-Z]?\.TWO?|\^[A-Z0-9]{1,12}|IX[0-9]{4})$/;
@@ -148,49 +164,49 @@ export function spreadPercent(value: WarrantQuote | undefined): number | null {
   const mid = (value.ask + value.bid) / 2;
   return mid > 0 ? (value.ask - value.bid) / mid * 100 : null;
 }
-export function filterWarrants(rows: Warrant[], type: '' | 'call' | 'put', from: string, to: string, today: string): Warrant[] {
-  return rows.filter(row => row.lastTradingDate >= today && (!type || row.type === type)
-    && (!from || row.expiryDate >= from) && (!to || row.expiryDate <= to));
+// A spread above 20% of the midpoint is shown, but not ranked as normally comparable.
+export const WARRANT_WIDE_SPREAD_PERCENT = 20;
+export function warrantBookKind(value: WarrantQuote | undefined): 'two-sided' | 'one-sided' | 'none' {
+  if (value?.status !== 'available') return 'none';
+  const sides = Number((value.bid ?? 0) > 0) + Number((value.ask ?? 0) > 0);
+  return sides === 2 ? 'two-sided' : sides === 1 ? 'one-sided' : 'none';
 }
-export function warrantSpreadIsAbnormal(book: WarrantQuote | undefined): boolean {
-  if (book?.status !== 'available' || book.bid === null || book.ask === null) return false;
+
+export function warrantSpreadIsAbnormal(book: WarrantQuote | undefined) {
+  if (warrantBookKind(book) !== 'two-sided') return false;
   const spread = spreadPercent(book);
+  // Quote decimals can translate to 20.000000000000007 for an exact 20% spread.
   return spread === null || spread - WARRANT_WIDE_SPREAD_PERCENT > 1e-9;
 }
 
 export function warrantBookSummary(books: readonly WarrantQuote[]) {
-  const summary = { twoSided: 0, oneSided: 0, comparable: 0, abnormal: 0 };
+  const result = { twoSided: 0, oneSided: 0, abnormal: 0, comparable: 0 };
   for (const book of books) {
-    if (book.status !== 'available') continue;
-    if (book.bid === null || book.ask === null) {
-      if (book.bid !== null || book.ask !== null) summary.oneSided++;
-    } else {
-      summary.twoSided++;
-      if (warrantSpreadIsAbnormal(book)) summary.abnormal++; else summary.comparable++;
-    }
+    const kind = warrantBookKind(book);
+    if (kind === 'one-sided') result.oneSided++;
+    if (kind !== 'two-sided') continue;
+    result.twoSided++;
+    if (warrantSpreadIsAbnormal(book)) result.abnormal++;
+    else result.comparable++;
   }
-  return summary;
+  return result;
 }
 
+export function filterWarrants(rows: Warrant[], type: '' | 'call' | 'put', from: string, to: string, today: string): Warrant[] {
+  return rows.filter(row => row.lastTradingDate >= today && (!type || row.type === type)
+    && (!from || row.expiryDate >= from) && (!to || row.expiryDate <= to));
+}
 export function sortWarrants(rows: Warrant[], quotes: Record<string, WarrantQuote>): Warrant[] {
   const quality = (book: WarrantQuote | undefined) => {
     const spread = spreadPercent(book);
     if (warrantSpreadIsAbnormal(book)) return [1, spread ?? Infinity] as const;
     if (spread !== null) return [0, spread] as const;
-    return [book?.status === 'available' && (book.bid !== null || book.ask !== null) ? 2 : 3, Infinity] as const;
+    return [warrantBookKind(book) === 'one-sided' ? 2 : 3, Infinity] as const;
   };
   return [...rows].sort((a, b) => {
     const [qa, sa] = quality(quotes[a.symbol]), [qb, sb] = quality(quotes[b.symbol]);
     return qa - qb || sa - sb || a.symbol.localeCompare(b.symbol);
   });
-}
-
-export function warrantTradingDays(lastTradingDate: string, today: string, calendar = marketCalendar): number | null {
-  const last = calendarDateMs(lastTradingDate), first = calendarDateMs(today);
-  if (last === null || first === null || last < first || calendar.sessionForDate('TW', today) === undefined
-    || !calendar.sessionForDate('TW', lastTradingDate)) return null;
-  return calendar.recentSessions('TW', lastTradingDate, (last - first) / 86_400_000 + 1, new Set())
-    .filter(day => day >= today).length;
 }
 
 export function warrantMoneyness(underlyingPrice: number | null, strike: number | null, type: Warrant['type']): number | null {

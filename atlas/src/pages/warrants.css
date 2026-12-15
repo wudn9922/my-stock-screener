@@ -19,3 +19,4 @@
 
 .warrant-spread-warning, .warrant-session-count { display: block; font-size: .79rem; }
 .warrant-spread-warning { color: var(--warning, #f5bd67); }
+.warrant-session-count { color: var(--text-3); }

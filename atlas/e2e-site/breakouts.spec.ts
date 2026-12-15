@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
+import { breadthFixture } from '../tests/fixtures/breadth-signals';
 
 const body = readFileSync(resolve(import.meta.dirname, '../tests/fixtures/breakouts/breakouts.sample.json'), 'utf8');
 async function mockBreakouts(page: Page, payload: unknown = JSON.parse(body), status = 200) {
@@ -79,7 +80,7 @@ test('three entry cards compare four outcomes with fixed cohorts on desktop and 
   const section = card(page);
   await expect(section.getByRole('heading', { name: /全市場突破條件達成率/ })).toContainText('台股');
   await expect(section).toContainText('每週更新一次（週六）');
-  await expect(section.locator('.bo-asof')).toHaveText('資料日 2026/10/09');
+  await expect(section.locator('.bo-asof')).toHaveText('週報資料日 2026/10/09');
   const order = await page.locator('.markets-side > section.card').evaluateAll(nodes => nodes.map(node => node.className));
   expect(order.slice(0, 4)).toEqual(['card market-warning-card', 'card breakout-warning-card', 'card breakout-card', 'card breadth-card']);
   await expect(section.locator('.bo-row')).toHaveCount(3);
@@ -112,8 +113,10 @@ test('three entry cards compare four outcomes with fixed cohorts on desktop and 
   await expect(section.locator('.bo-history-chart').first()).toHaveAttribute('data-visible-months', '5');
   await section.getByText('計算與資料說明', { exact: true }).click();
   const methodology = section.locator('.bo-method');
-  for (const text of ['完整 5 個市場交易日', '先後不明則保守判失敗', '前高仍保留', '隔日可再次突破', 'ATR(20)', '不設10日冷卻', '沒有訊號的股票不進分母', '存活者偏差', '門檻 14%', '全市場名單 1,000 檔', '歷史缺漏 20 檔'])
+  for (const text of ['完整 5 個市場交易日', '先後不明則保守判失敗', '前高仍保留', '隔日可再次突破', 'ATR(20)', '不設 10 日冷卻', '沒有訊號的股票不進分母', '名單是目前上市股票，含存活者偏差', '門檻 14%', '全市場名單 1,000 檔', '歷史缺漏 20 檔'])
     await expect(methodology).toContainText(text);
+  await expect(methodology).toContainText('回看 21 個交易日');
+  await expect(methodology).not.toContainText('台股寬度若需回算，採現行名單，可能有存活者偏差。');
   await section.getByText('計算與資料說明', { exact: true }).click();
   await settleLayout(page);
   for (const button of await picker(page).getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
@@ -218,9 +221,10 @@ test('saved 20-day test dates show their own original results and return to the 
   await page.goto('./?page=markets&market=tw');
   const dates = card(page).getByRole('combobox', { name: '突破條件測試日期' });
   await expect(dates.locator('option')).toHaveCount(3);
+  await expect(dates.locator('option[value=latest]')).toHaveText(/最新一次（\d{2}\/\d{2}）/);
   await expect(row(page).locator('.bo-win')).toContainText('50.0%');
   await dates.selectOption('2026-09-19');
-  await expect(card(page).locator('.bo-asof')).toHaveText('資料日 2026/09/19');
+  await expect(card(page).locator('.bo-asof')).toHaveText('週報資料日 2026/09/19');
   await expect(row(page).locator('.bo-win')).toContainText('30.0%');
   await expect(row(page).locator('.bo-ratio')).toContainText('66／220');
   await expect(card(page).locator('.bo-history')).toContainText('2026/09/19');
@@ -228,7 +232,7 @@ test('saved 20-day test dates show their own original results and return to the 
   await expect(card(page).getByRole('status')).toContainText('突破勝率資料尚未產生');
   await expect(card(page).locator('.bo-win')).toHaveCount(0);
   await dates.selectOption('latest');
-  await expect(card(page).locator('.bo-asof')).toHaveText('資料日 2026/10/09');
+  await expect(card(page).locator('.bo-asof')).toHaveText('週報資料日 2026/10/09');
   await expect(row(page).locator('.bo-win')).toContainText('50.0%');
   await noOverflow(page);
 });
@@ -250,6 +254,7 @@ test('monthly recalculations have distinct bars, current values, and a five-mont
   const chart = row(page).getByRole('img', { name: /每月成功率柱狀圖/ });
   await expect(chart).toHaveAttribute('data-point-count', '7');
   await expect(chart).toHaveAttribute('data-visible-months', '5');
+  await expect(card(page).getByRole('group', { name: '成功率圖表時間範圍' }).getByRole('button')).toHaveText(['−', '＋']);
   await expect(chart).toHaveAttribute('aria-label', /2026-04-09 20.0%.*2026-10-09 50.0%/);
   await expect(row(page).locator('.bo-win')).toHaveText('50.0%2026/10/09 測得');
   await card(page).getByRole('combobox', { name: '成功率顯示月數' }).selectOption('3');
@@ -319,9 +324,13 @@ function regimeReport(key: 'tw' | 'us') {
 test('regime breakdown follows the selected rule and never shows a percentage for a small group', async ({ page }) => {
   const {report, stats} = regimeReport('tw');
   await mockBreakouts(page, report);
+  await page.route('**/report/breadth.json', route => route.fulfill({ json: breadthFixture() }));
   await page.goto('./?page=markets&market=tw');
-  const disclosure = card(page).getByText('台股寬度若需回算，採現行名單，可能有存活者偏差。', { exact: true });
-  await expect(disclosure).toBeVisible();
+  const disclosure = '台股寬度若需回算，採現行名單，可能有存活者偏差。';
+  await expect(card(page).getByText(disclosure, { exact: true })).toHaveCount(0);
+  const breadth = page.getByRole('region', { name: '台股市場寬度', exact: true });
+  await breadth.getByText('樣本與歷史說明', { exact: true }).click();
+  await expect(breadth.getByText(disclosure, { exact: false })).toBeVisible();
   const method = row(page, 'box20');
   await expect(method).toContainText('目前市場：弱勢');
   await expect(method).toContainText('強勢：樣本不足');

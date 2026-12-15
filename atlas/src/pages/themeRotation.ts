@@ -1,6 +1,7 @@
 import type { ThemesData } from '../report/themes';
 
 export type RotationState = 'leading' | 'weakening' | 'lagging' | 'improving';
+export const ROTATION_ORDER = ['leading', 'improving', 'weakening', 'lagging'] as const;
 export const ROTATION_LABELS: Record<RotationState, string> = { leading: '領先', weakening: '轉弱', lagging: '落後', improving: '轉強' };
 /** Relative compounded 21-session return, aligned to published dates. */
 export function relativeReturn(series: readonly number[], benchmark: readonly number[], end: number, window = 21): number | null {
