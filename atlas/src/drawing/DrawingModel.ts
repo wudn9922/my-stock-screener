@@ -69,3 +69,10 @@ export type ControlPart = 0 | 1 | 2 | 3;
 export function controlAnchors(d: Drawing): Anchor[] {
   return d.type === 'rectangle' ? rectangleAnchors(d.points) : d.points;
 }
+
+/** User hints match the gesture count; no chart input behavior is changed. */
+export function placementHint(tool: ToolKind): string {
+  if (tool === 'horizontal' || tool === 'vertical') return '點一下放置，拖曳可移動';
+  if (tool === 'channel') return '設定三個定位點：按住 → 拖曳 → 放開';
+  return '每個端點：按住 → 拖曳 → 放開';
+}

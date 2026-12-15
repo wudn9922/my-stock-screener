@@ -1511,3 +1511,25 @@ test.describe('financial peer comparison', () => {
     await expect(table.getByRole('row', { name: /所選同業中位數/ })).toBeVisible();
   });
 });
+
+
+test('batch14 A7 A9 A11 A12 financial cards disclose their own period and omit off-tab sections', async ({ page }) => {
+  const fixture = JSON.parse(fixtures.AAPL!);
+  const index = fixture.quarterly.end.length - 1;
+  const latest = `FY${fixture.quarterly.fy[index]} Q${fixture.quarterly.fq[index]}`;
+  for (const key of ['operatingCashFlow', 'capex', 'freeCashFlow']) {
+    if (fixture.quarterly.values[key]) fixture.quarterly.values[key][index] = null;
+  }
+  await mockFinancials(page, {}, { AAPL: JSON.stringify(fixture) });
+  await page.route('**/report/insider-buys-us.json', route => route.fulfill({ status: 503 }));
+  await page.goto('./?page=financials&symbol=AAPL&p=q');
+  const growth = page.locator('.fin-card[data-group="growth"]');
+  await expect(growth.locator(':scope > summary')).toContainText(latest);
+  await expect(growth.locator('.fin-chips')).toContainText(/FY\d{4} Q\d – FY\d{4} Q\d/);
+  await expect(page.locator('.fin-sumfold > summary')).toContainText(/EPS CAGR.*FY\d{4}.*FY\d{4}/);
+  await expect(page.locator('.fin-card[data-group="cashFlow"] > summary')).toContainText('此欄位尚無資料，顯示');
+  await expect(page.getByText('價量分析 · 異常量與放量／縮量比例')).toHaveCount(0);
+  await expect(page.getByText('SEC 8-K 重大事件雷達')).toHaveCount(0);
+  await expect(page.getByText('美股內部人買進資料暫時無法取得。')).toHaveCount(0);
+  await expect(page.getByText('其他財報查詢', { exact: true })).toBeVisible();
+});

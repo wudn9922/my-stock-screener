@@ -253,12 +253,12 @@ export function IndicatorPanel({
           <button type="button" className="ghost-button ma-return-toggle"
             data-testid="ma-return-excursion-toggle" aria-pressed={maReturnOverlay.excursionEnabled}
             aria-describedby={maReturnHelpId} onClick={() => maReturnOverlay.onToggle('close')}>
-            突破／跌破後的區段極值
+            突破／跌破後的區段極值 <span className="ma-return-state" aria-hidden="true">{maReturnOverlay.excursionEnabled ? '開啟' : '關閉'}</span>
           </button>
           <button type="button" className="ghost-button ma-return-toggle"
             data-testid="ma-return-wick-toggle" aria-pressed={maReturnOverlay.wickEnabled}
             aria-describedby={maReturnHelpId} onClick={() => maReturnOverlay.onToggle('wick')}>
-            當根影線假突破／假跌破
+            當根影線假突破／假跌破 <span className="ma-return-state" aria-hidden="true">{maReturnOverlay.wickEnabled ? '開啟' : '關閉'}</span>
           </button>
           {(maReturnOverlay.excursionEnabled || maReturnOverlay.wickEnabled) && <label className="small">
             最小穿插幅度（%）

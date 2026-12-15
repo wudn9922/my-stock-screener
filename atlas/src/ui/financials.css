@@ -1223,3 +1223,8 @@
   border-radius: var(--radius-sm);
   background: linear-gradient(180deg, var(--surface-2), transparent);
 }
+
+/* Secondary financial controls use the same readable size and touch area. */
+.fin-head-tools .fin-quality,
+.fin-head-tools .fin-other-queries > summary { font-size: .8rem; min-height: 40px; }
+.fin-yoy-overflow { font-size: 10px; font-weight: 700; fill: currentColor; paint-order: stroke; stroke: var(--panel, #101a28); stroke-width: 2px; }

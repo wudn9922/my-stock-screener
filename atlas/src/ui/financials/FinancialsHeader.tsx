@@ -72,7 +72,7 @@ export function FinancialsHeader({
       <div className="fin-head-row">
         <div className="fin-head-tools">
             {(futuHref && symbol || homeListing && onHomeListing) && (
-              <FinancialNote label="其他查詢" className="fin-other-queries">
+              <FinancialNote label="其他財報查詢" className="fin-other-queries">
                 {futuHref && symbol && (
                   <div className="fin-outbound-row">
                     <a className="fin-futu-link" href={futuHref} target="_blank" rel="noopener noreferrer">在富途網頁查看財報</a>

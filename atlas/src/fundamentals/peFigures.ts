@@ -16,6 +16,8 @@ export interface PeFigures {
   /** Why a figure is missing, for the tooltip. */
   reason: string | null;
   fiscalYear: number | null;
+  /** EPS used for the displayed completed-year P/E, not an annualized partial year. */
+  annualEpsUsed?: number | null;
   source: string | null;
   asOf: string | null;
   /** Explanation of the build-time EPS calculation, for the help text. */
@@ -39,7 +41,8 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
   const valuation: Valuation | null = await source(symbol).catch(() => null);
   if (!valuation) return empty('暫無 EPS 資料');
   const taiwan = getMarketProfile(symbol).market === 'TW';
-  const annual = describePe(price, taiwan ? valuation.epsAnnualRestated ?? valuation.epsAnnual : valuation.epsAnnual);
+  const annualEpsUsed = taiwan ? valuation.epsAnnualRestated ?? valuation.epsAnnual : valuation.epsAnnual;
+  const annual = describePe(price, annualEpsUsed);
   const exchangeTtm =
     taiwan && typeof valuation.exchangePeTtm === 'number' && valuation.exchangePeTtm > 0
       ? valuation.exchangePeTtm
@@ -59,6 +62,7 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
     reason: ttmMissing ? '近四季 EPS 資料不足' : annual.negativeEarnings || ttm.negativeEarnings ? '虧損，本益比不適用' : reasonOf(annual) ?? reasonOf(ttm),
     ...(taiwan && valuation.epsNote ? { epsNote: valuation.epsNote } : {}),
     fiscalYear: valuation.fiscalYear,
+    annualEpsUsed,
     source: valuation.source,
     asOf: valuation.asOf,
   };

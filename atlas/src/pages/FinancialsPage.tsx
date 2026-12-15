@@ -35,10 +35,8 @@ import { PeRiverCard } from '../ui/financials/PeRiverCard';
 import { ConservativePeCard } from '../ui/financials/ConservativePeCard';
 import { SummaryChips } from '../ui/financials/SummaryChips';
 import { StockDigestBanner } from '../ui/research/StockDigestBanner';
-import { VolumePanel } from '../ui/research/VolumePanel';
 import { InstitutionPanel } from '../ui/research/InstitutionPanel';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
-import { SecRadar } from '../ui/research/SecRadar';
 import { InsiderBuysCard } from '../ui/financials/InsiderBuysCard';
 import { ChipsSection } from '../ui/financials/ChipsCard';
 import { CompanyOverview } from '../ui/financials/CompanyOverview';
@@ -427,8 +425,6 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
         {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={`insiders-${symbol}`} symbol={symbol} />}
-        {symbol && key && <VolumePanel key={`volume-${symbol}`} symbol={symbol}/>}
-        {symbol && key && !isTaiwanSymbol && <SecRadar symbol={symbol}/>}
         {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
         <footer className="page-foot fin-foot">
           <FinancialNote label="資料限制與研究說明">

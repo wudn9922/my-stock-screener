@@ -308,6 +308,22 @@ export function keyMetricsSummary(view: FinancialsView, currency: string, summar
   return `${view.labels[summary.index]?.long ?? ''}：EPS ${text('eps')}、營收 ${text('revenue')}`;
 }
 
+export function cagrPeriods(result: CagrResult | null, labels: readonly PeriodLabel[]): string | null {
+  if (result?.value == null || !result.from || !result.to) return null;
+  const period = (end: string) => labels.find((label) => label.end === end)?.long ?? end;
+  return `${period(result.from)} – ${period(result.to)}`;
+}
+
+/** The card reports its own latest metric, not the date of the newest headline card. */
+export function metricPeriodText(view: FinancialsView, id: MetricId): string | null {
+  const index = view.metrics[id].latestIndex;
+  const latest = view.labels.at(-1);
+  if (!latest) return null;
+  const shown = index === null ? null : view.labels[index];
+  if (!shown) return `${latest.long}：此欄位無資料`;
+  return shown === latest ? shown.long : `${latest.long} 此欄位尚無資料，顯示 ${shown.long}`;
+}
+
 /** Folded-card line for the summary chips: 「營收 CAGR +6.1% · EPS CAGR +7.0% · 平均 ROIC 22.4%」 (annual window). */
 export function summaryChipsLine(annual: FinancialsView): string {
   const growth = (id: MetricId) => {
@@ -315,7 +331,7 @@ export function summaryChipsLine(annual: FinancialsView): string {
     return result?.value === null || !result ? '—' : signed(result.value, 1, '%');
   };
   const roic = annual.metrics.roic.average?.value;
-  return `營收 CAGR ${growth('revenue')} · EPS CAGR ${growth('eps')} · 平均 ROIC ${roic === null || roic === undefined ? '—' : `${formatNumber(roic, 1)}%`}`;
+  return `營收 CAGR ${growth('revenue')} · EPS CAGR ${growth('eps')}${cagrPeriods(annual.metrics.eps.cagr, annual.labels) ? `（${cagrPeriods(annual.metrics.eps.cagr, annual.labels)}）` : ''} · 平均 ROIC ${roic === null || roic === undefined ? '—' : `${formatNumber(roic, 1)}%`}`;
 }
 
 /**

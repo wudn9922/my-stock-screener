@@ -18,16 +18,19 @@ for (const [symbol, monthlyState] of [['6488.TWO', 'present'], ['2330.TW', 'empt
     const taiwan = monthlyState !== 'not-requested';
     const l = selector => ({
       first() { return this; }, filter() { return this; }, locator: l,
+      async count() { assert.match(selector, /details[.]data-research/); events.push('no-duplicate'); return 0; },
       async waitFor() {
         if (selector.includes('fin-folds')) { assert.match(selector, /page-state/); events.push('statement'); await body.promise; }
         else if (selector.startsWith('.fin-chips-section')) { assert.match(selector, /aria-busy="false"/); events.push('chips'); await chips.promise; }
-        else if (selector.includes('[open]')) events.push('open');
+        else if (selector === 'volume-region') events.push('open');
         else throw Error('Unexpected readiness wait: ' + selector);
       },
-      async click() { assert.equal(selector, ':scope > summary'); events.push('click'); },
+      async click() { assert.equal(selector, 'stock-tab-volume'); events.push('click'); },
     });
     const page = {
       locator: l,
+      getByTestId: l,
+      getByRole(role, options) { assert.equal(role, 'region'); assert.deepEqual(options, { name: '價量', exact: true }); return l('volume-region'); },
       async goto(url) { assert.equal(new URL(url).searchParams.get('symbol'), symbol); events.push('navigate'); },
       async evaluate() { events.push('paint'); },
       async waitForRequest(matches) {
@@ -48,7 +51,7 @@ for (const [symbol, monthlyState] of [['6488.TWO', 'present'], ['2330.TW', 'empt
     if (taiwan) { assert.equal(events.at(-1), 'chips'); assert(!events.includes('click')); }
     chips.resolve();
     await opened;
-    assert.deepEqual(events.slice(-3), ['paint', 'click', 'open']);
+    assert.deepEqual(events.slice(-4), ['paint', 'no-duplicate', 'click', 'open']);
     assert.equal(events.includes('transport-done'), taiwan && monthlyState !== 'failed');
   });
 }

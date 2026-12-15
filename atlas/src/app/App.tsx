@@ -58,7 +58,7 @@ import {
   type Timeframe,
 } from '../market-data/MarketDataProvider';
 import { measurementValues } from '../tools/Measurement';
-import { toolNames, type ActiveTool, type Point } from '../drawing/DrawingModel';
+import { placementHint, toolNames, type ActiveTool, type Point } from '../drawing/DrawingModel';
 import { useDialogFocus } from '../ui/useDialogFocus';
 import { useChartFocus } from '../ui/useChartFocus';
 import { IconButton } from '../ui/IconButton';
@@ -1366,9 +1366,11 @@ export function App({
           )}
         </>
       ) : panel === 'backtest' ? (
-        <BacktestPanel symbol={symbol} timeframe={tf} market={market} result={currentSeries} onResult={onStrategy} />
+        <BacktestPanel symbol={symbol} timeframe={tf} market={market} result={currentSeries} onResult={onStrategy}
+          refreshDaily={market.market === 'TW' && tf === '1D' && providerId !== 'demo' && 'refreshBars' in providers[providerId]
+            ? (signal) => readWorkspaceBars(providers[providerId], symbol, '1D', signal, false, true) : undefined} />
       ) : panel === 'alerts' ? (
-        <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
+        <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} currentPrice={headerPrice} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
       ) : (
         <>
           <label className="provider-field">
@@ -1417,11 +1419,10 @@ export function App({
   const headerStar = <StockHeaderStar symbol={symbol} inList={inAnyList} open={listPickerOpen}
     ready={state.ready} onOpen={() => setListPickerOpen(true)} />;
   const fiscalYear = peFigures?.fiscalYear;
-  // Keep both periods visible in the compact quote row; the full P/E term
-  // remains available to screen readers and in the valuation explanation.
+  // This denominator is the last completed year, not a forecast or an annualized partial year.
   const annualPeLabel = fiscalYear == null ? '年度本益比'
-    : <><span className={mobile ? 'sr-only' : undefined}>本益比 </span><span>FY{fiscalYear}</span></>;
-  const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（${fiscalYear} 年度 EPS）`;
+    : <span title={`上個完整年度（FY${fiscalYear}）本益比`}><span className="ws-pe-basis-full">上個完整年度（FY{fiscalYear}）</span><span className="ws-pe-basis-short">FY{fiscalYear}</span></span>;
+  const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（上個完整年度 FY${fiscalYear}${peFigures?.annualEpsUsed == null ? '' : `，EPS ${peFigures.annualEpsUsed.toLocaleString('zh-TW', { maximumFractionDigits: 6 })} ${market.currency}`}）`;
   const peTitle = (label: string, value: number | null, ttm = false) =>
     value !== null
       ? `${label}${peFigures?.source ? ` · ${peFigures.source}` : ''}${peFigures?.asOf ? ` · ${peFigures.asOf}` : ''}`
@@ -1447,8 +1448,8 @@ export function App({
     <div className={`chart-status ${idle ? 'chart-status-idle' : 'ws-more-status'}`}>
       <span aria-hidden="true" />
       <span className="status-counts">
-        畫線 {activeDrawings.length} 條 <span className="status-divider">/</span> 指標 {activeIndicators.length} 個
-        <span className="status-divider">/</span>
+        畫線 {activeDrawings.length} 條 · 指標 {activeIndicators.length} 個
+        <span className="status-divider">{' · '}</span>
         <span
           className={`save-state ${state.storageError || cloud === 'error' ? 'danger-text' : ''}`}
           data-testid="save-state"
@@ -1480,6 +1481,7 @@ export function App({
   const dailyTime = tf === '1D' ? currentSeries?.bars.at(-1)?.time : undefined;
   const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
   const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
+  const compactIsClosed = compactLiveStatus?.startsWith('已收盤');
   const compactLiveShort = compactLiveStatus
     ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
@@ -1575,8 +1577,9 @@ export function App({
             <span className="ws-meta-item">{compactQuoteBadge}</span>
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
-                <small className="ws-live-time sr-only" data-testid="live-time">{compactLiveStatus}</small>
-                <span className="ws-live-short" title={compactLiveStatus} aria-hidden="true">{compactLiveShort}</span>
+                {compactIsClosed ? <span className="ws-live-short" data-testid="live-time" title={compactLiveStatus}>{compactLiveShort}</span>
+                  : <><small className="ws-live-time sr-only" data-testid="live-time">{compactLiveStatus}</small>
+                    <span className="ws-live-short" title={compactLiveStatus} aria-hidden="true">{compactLiveShort}</span></>}
               </span>
             )}
             {!isIndex && providerId !== 'demo' && (
@@ -1990,7 +1993,7 @@ export function App({
                 {displayTicker(symbol)}
                 <span>{companyName ?? 'ATLAS'}</span>
               </div>
-              {tool !== 'select' && <p className="drawing-gesture-hint">{`${toolNames[tool]} · 每個端點：按住 → 拖曳 → 放開`}</p>}
+              {tool !== 'select' && <p className="drawing-gesture-hint">{`${toolNames[tool]} · ${placementHint(tool)}`}</p>}
               {drawingControls && !modal && <DrawingQuickMenu point={drawingMenuPoint} bounds={drawingMenuBounds} host={hostRef}>{drawingControls}</DrawingQuickMenu>}
             </div>
           </div>
@@ -1999,7 +2002,7 @@ export function App({
         {right && !mobile && (
           <aside className="details-panel" aria-label={panelNames[rightTab]}>
             <div className="panel-heading">
-              <h2>{panelNames[rightTab]}</h2>
+              <h2>圖表面板 <span className="small muted">· {panelNames[rightTab]}</span></h2>
               <span className="panel-symbol">{displayTicker(symbol)}</span>
             </div>
             <div className="details-content">{renderPanel(rightTab)}</div>
@@ -2086,7 +2089,7 @@ export function App({
           >
             <div className="sheet-handle" />
             <div className="sheet-heading">
-              <b>{panelNames[sheet]}</b>
+              <b>圖表面板</b>
               <IconButton label="關閉面板" onClick={() => setSheet(null)}>
                 <X size={19} />
               </IconButton>
@@ -2097,6 +2100,7 @@ export function App({
                   key={id}
                   type="button"
                   role="tab"
+                  aria-label={panelNames[id]}
                   aria-selected={sheet === id}
                   className={sheet === id ? 'active' : ''}
                   onClick={() => {
@@ -2105,7 +2109,7 @@ export function App({
                   }}
                 >
                   <Icon size={16} />
-                  <span>{panelNames[id]}</span>
+                  <span>{id === 'settings' ? '設定' : panelNames[id]}</span>
                 </button>
               ))}
             </div>

@@ -57,7 +57,9 @@ export function premiumText(current: CurrentPe): string {
 }
 
 export function percentileText(current: CurrentPe): string {
-  const rank = Math.min(100, Math.max(0, Math.round(current.percentile)));
+  if (current.percentile <= 0) return '歷史最低';
+  if (current.percentile >= 100) return '歷史最高';
+  const rank = Math.min(99, Math.max(1, Math.round(current.percentile)));
   return `自身歷史第 ${rank} 百分位`;
 }
 
