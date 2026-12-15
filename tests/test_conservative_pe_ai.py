@@ -408,7 +408,7 @@ class ScenarioTests(unittest.TestCase):
         def post(*args, **kwargs):
             self.assertEqual(publish.call_count, session.post.call_count)
             self.assertEqual(provider.state["providers"][key], session.post.call_count)
-            self.assertEqual(kwargs["timeout"], 60)
+            self.assertEqual(kwargs["timeout"], 180)
             return next(outcomes)
 
         session.post.side_effect = post
@@ -483,7 +483,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_timeout_config_and_reasoning_output(self):
         config = m.load_providers()
-        for row, timeout in zip(config, (180, 60, 180, 180), strict=False):
+        for row, timeout in zip(config, (180, 180, 180, 180), strict=False):
             session = Mock()
             raw = json.dumps(ANSWER)
             if row["type"] == "gemini":
