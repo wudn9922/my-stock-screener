@@ -8,7 +8,7 @@ import {
   fetchDataStatus,
   groupDataStatus,
   statusSummary,
-  workflowLabel,
+  missedSaturday, workflowLabel,
   type DataStatus,
   type DataStatusResult,
 } from "../report/dataStatus";
@@ -207,7 +207,7 @@ export function DataStatusPanel() {
                     開始 {taipei(run.startedAt)} · 更新 {taipei(run.updatedAt)}
                   </small>
                 )}
-                {run.cadence && run.cadence.status !== "not_due" && (
+                {run.cadence && !missedSaturday(run) && run.cadence.status !== "not_due" && (
                   <small title={`UTC cron: ${run.cadence.cron.join("；")}`}>
                     <span className={`data-status-badge is-${run.cadence.status}`}>
                       {WORKFLOW_CADENCE_LABELS[run.cadence.status]}
@@ -216,7 +216,8 @@ export function DataStatusPanel() {
                     {" · "}最近成功 {taipei(run.cadence.lastSuccessAt)}
                   </small>
                 )}
-                {run.delivery && (
+                {missedSaturday(run) && <small>請檢查外部排程未觸發、GitHub cron 未跑或正式發布失敗。手動預覽不算交付。</small>}
+                {run.delivery && !missedSaturday(run) && (
                   <small className="data-status-delivery">
                     <span className={`data-status-badge is-${run.delivery.status}`}>
                       {WORKFLOW_DELIVERY_LABELS[run.delivery.status]}
@@ -232,7 +233,7 @@ export function DataStatusPanel() {
                     </>}
                   </small>
                 )}
-                {run.reason && <p>{run.reason}</p>}
+                {run.reason && <p>{run.reason.replace(/(\d{4}-\d{2}-\d{2}) 08:47 UTC/, "$1 16:47 台北時間")}</p>}
               </li>
             ))}
           </ul>

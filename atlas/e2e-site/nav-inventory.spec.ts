@@ -207,7 +207,7 @@ test('Console backup distinguishes the seven default list cards and eight chart 
   await expect(row).toContainText('清單 7・收藏 7・條件 0');
   await row.click();
   const card = page.getByRole('region', { name: '清單備份' });
-  await expect(card).toContainText('清單頁共 7 份。圖表收藏 7 檔與分組不在這份備份中。');
+  await expect(card).toContainText('清單頁共 7 份。圖表收藏 7 檔、分組與個股均線都包含在備份中。');
   await expect(card).toContainText('備份清單 0 份');
 });
 
@@ -224,7 +224,7 @@ test('Console backup uses local favourites without starting a cloud drawing pull
   const row = page.getByRole('link', { name: /^備份與還原/ });
   await expect(row).toContainText('備份清單 0・收藏 8・條件 0');
   await row.click();
-  await expect(page.getByRole('region', { name: '清單備份' })).toContainText('圖表收藏 8 檔與分組不在這份備份中。');
+  await expect(page.getByRole('region', { name: '清單備份' })).toContainText('圖表收藏 8 檔、分組與個股均線都包含在備份中。');
   expect(requests).not.toContain('chart-drawings');
   expect(requests).not.toContain('groups.list');
   await page.getByRole('button', { name: '返回我的', exact: true }).click();
@@ -247,7 +247,7 @@ test('Console backup and restore show counts for the actual watchlist file', asy
   await openConsoleSection(page, 'backup');
   const card = page.getByRole('region', { name: '清單備份' });
   const summary = card.getByRole('list', { name: '匯出備份內容' });
-  await expect(card).toContainText('清單頁共 9 份。圖表收藏 8 檔與分組不在這份備份中。');
+  await expect(card).toContainText('清單頁共 9 份。圖表收藏 8 檔、分組與個股均線都包含在備份中。');
   await expect(summary.getByRole('listitem')).toHaveText([
     '備份清單 2 份（手動 1 份、條件清單 1 份）', '篩選條件 2 個',
   ]);
@@ -255,20 +255,19 @@ test('Console backup and restore show counts for the actual watchlist file', asy
   await card.getByRole('button', { name: '匯出清單備份' }).click();
   const download = await exported;
   expect(download.suggestedFilename()).toBe('atlas-watchlists.json');
-  expect(readFileSync((await download.path())!, 'utf8')).toBe(raw);
+  const backup = JSON.parse(readFileSync((await download.path())!, 'utf8'));
+  expect(backup).toMatchObject({version:2,lists:[manual,rules],groups:[],stocks:[]});
+  expect(backup.favorites).toHaveLength(8);
 
   const replacement = { version: 1, lists: [{ ...rules, filters: 'pe::20' }] };
   const restore = { name: 'restore.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(replacement)) };
   const input = card.locator('input[type="file"]');
   for (const accepted of [false, true]) {
-    const message = page.waitForEvent('dialog').then(async dialog => {
-      const text = dialog.message();
-      if (accepted) await dialog.accept();
-      else await dialog.dismiss();
-      return text;
-    });
     await input.setInputFiles(restore);
-    expect(await message).toBe('匯入會取代目前的條件清單，建議先匯出備份。是否繼續？');
+    await expect(card.getByRole('checkbox')).toHaveCount(1);
+    const saved = accepted ? page.waitForEvent('download') : null;
+    await card.getByRole('button',{name:accepted?'確認還原':'取消',exact:true}).click();
+    if(saved) expect((await saved).suggestedFilename()).toBe('atlas-before-restore.json');
     await expect(summary.getByRole('listitem').first()).toHaveText(accepted
       ? '備份清單 1 份（手動 0 份、條件清單 1 份）' : '備份清單 2 份（手動 1 份、條件清單 1 份）');
     await expect(summary.getByRole('listitem').last()).toHaveText(`篩選條件 ${accepted ? 1 : 2} 個`);
@@ -317,8 +316,10 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   await page.getByRole('button', { name: '匯出清單備份', exact: true }).click();
   const download = await exported;
   const payload = readFileSync((await download.path())!);
-  page.once('dialog', dialog => dialog.accept());
   await page.locator('.console-page input[type="file"]').setInputFiles({ name: 'atlas-watchlists.json', mimeType: 'application/json', buffer: payload });
+  await page.getByRole('checkbox',{name:/圖表收藏/}).uncheck();
+  await page.getByRole('button',{name:'確認還原'}).click();
+  await expect(page.getByText('還原預覽')).toHaveCount(0);
   await expect(page.getByRole('group', { name: '我的自選清單' }).getByRole('option')).toHaveCount(2);
   await page.getByText('載入與管理雲端清單', { exact: true }).click();
   await page.getByRole('button', { name: '載入雲端清單', exact: true }).click();

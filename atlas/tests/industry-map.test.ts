@@ -58,7 +58,7 @@ const stock = (symbol: string, marketCap: number | null, d1: number | null, turn
   name: symbol,
   marketCap,
   turnover,
-  returns: { d1, w1: d1, m1: d1, m3: d1 },
+  returns: { d1, w1: d1, m1: d1, m3: d1, m6:d1, ytd:d1 },
 });
 
 describe('summarize', () => {
@@ -334,11 +334,11 @@ describe('theme fallback cells', () => {
 });
 
 describe('helpers', () => {
-  it('clamps the periods the universe does not have to 3 months', () => {
+  it('preserves long and short industry periods', () => {
     expect(clampIndustryPeriod('d1')).toBe('d1');
     expect(clampIndustryPeriod('m3')).toBe('m3');
-    expect(clampIndustryPeriod('m6')).toBe('m3');
-    expect(clampIndustryPeriod('ytd')).toBe('m3');
+    expect(clampIndustryPeriod('m6')).toBe('m6');
+    expect(clampIndustryPeriod('ytd')).toBe('ytd');
   });
   it('parses stored modes defensively and migrates the old 成交值 value', () => {
     expect(parseWeightMode('turnover')).toBe('size');

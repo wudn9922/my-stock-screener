@@ -75,7 +75,7 @@ export function matchIpos(
   listed: ReadonlySet<string> = new Set(),
 ): IpoCompany[] {
   const q = query.trim().toLocaleLowerCase();
-  return companies
+  const matching = companies
     .filter((item) => !item.symbol || !listed.has(item.symbol.toUpperCase()))
     .filter(
       (item) =>
@@ -83,6 +83,11 @@ export function matchIpos(
         [item.name, item.symbol, ...item.aliases].some((value) =>
           value.toLocaleLowerCase().includes(q),
         ),
-    )
-    .slice(0, 8);
+    );
+  if (q) return matching.slice(0, 8);
+  const unit = (item: IpoCompany) => /U$/i.test(item.symbol) && /\bacquisition\b/i.test(item.name);
+  const date = (item: IpoCompany) => [item.filedDate, item.listingDate]
+    .filter((day): day is string => !!day && /^\d{4}-\d{2}-\d{2}$/.test(day)).sort().at(-1) ?? '';
+  return matching.sort((a, b) => Number(unit(a)) - Number(unit(b)) || date(b).localeCompare(date(a))
+    || a.id.localeCompare(b.id)).slice(0, 8);
 }

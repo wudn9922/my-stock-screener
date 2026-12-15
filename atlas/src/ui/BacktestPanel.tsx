@@ -1,3 +1,4 @@
+import { EquityChart } from './EquityChart';
 import { BacktestPeriodRange } from './BacktestPeriodRange';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
@@ -19,6 +20,7 @@ const inputHints = {
   above: '均線上方百分比請輸入大於或等於 0 的數字。',
   below: '均線下方百分比請輸入 0 到 99.99 之間的數字。',
   capital: '初始資金至少為 0.01。',
+  tax:'證交稅請輸入 0 到 10000 個基點。',
   commission: '手續費請輸入 0 到 10000 個基點，或留空。',
   slippage: '滑價請輸入 0 到 9999.99 個基點，或留空。',
 } as const;
@@ -60,6 +62,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
   const [exitBelowPct, setExitBelowPct] = useState('0');
   const [direction, setDirection] = useState<StrategyDirection>('long');
   const [initialCapital, setInitialCapital] = useState('10000');
+  const [sellTaxBps, setSellTaxBps] = useState('');
   const [commissionBps, setCommissionBps] = useState('');
   const [slippageBps, setSlippageBps] = useState('');
   const [output, setOutput] = useState<StrategyResult | null>(null);
@@ -145,7 +148,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
           throw new Error(
             label === 'Slippage'
               ? '滑價必須介於 0 到 10000 個基點（不含 10000）。'
-              : '手續費必須介於 0 到 10000 個基點。',
+              : label === 'Tax' ? '賣出證交稅必須介於 0 到 10000 個基點。' : '手續費必須介於 0 到 10000 個基點。',
           );
         }
         return parsed;
@@ -168,9 +171,10 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
         closedBars: bars,
         initialCapital: capital,
         costs:
-          commission === undefined && slippage === undefined
+          !sellTaxBps && commission === undefined && slippage === undefined
             ? undefined
             : {
+                sellTaxBps: optionalCost(sellTaxBps, 'Tax', 10_000) ?? 0,
                 ...(commission === undefined ? {} : { commissionBps: commission }),
                 ...(slippage === undefined ? {} : { slippageBps: slippage }),
               },
@@ -314,6 +318,10 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
             />
           </label>
           <label>
+            證交稅（賣出基點，選填）
+            <input {...inputProps('tax')} type="number" min="0" max="10000" step="any" aria-label="賣出證交稅基點" value={sellTaxBps} onChange={event => setSellTaxBps(event.target.value)} placeholder="0"/>
+          </label>
+          <label>
             滑價（基點，選填）
             <input
               {...inputProps('slippage')}
@@ -415,6 +423,12 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
               </dd>
             </div>
           </dl>
+          {output.hold && <>
+            <h3>同期間買進持有</h3>
+            <p>報酬 {percentText(output.hold.totalReturn)} · 最大回撤 {percentText(output.hold.maxDrawdown)}</p>
+            <p className="small muted">首根開盤買進，末根收盤賣出，計入相同手續費、滑價與證交稅。策略未平倉部位按收盤價估值。</p>
+            <EquityChart result={output}/>
+          </>}
           <details className="research-details">
             <summary>訊號（{output.signals.length}）</summary>
             {output.signals.length ? (

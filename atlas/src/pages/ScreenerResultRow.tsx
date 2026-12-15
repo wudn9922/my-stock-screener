@@ -1,5 +1,6 @@
 import { ScreenerSparkline } from './ScreenerSparkline';
 import { ScreenerDisplayMetrics, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
+import {MetricCell} from '../ui/MarketColumns';
 import { useId, useState, type MouseEvent } from 'react';
 import { itemStatusOf, type GroupItem } from '../report/schema';
 import { type PeFigures } from '../app/dataSources';
@@ -182,7 +183,13 @@ export function Row({
   if (simple) return <a {...rowProps} {...linkProps}>{identity}{changeCell}</a>;
   const indicators = (
     <>
-      {displayMode === 'default' ? defaultMetricCell : (
+      {displayMode === 'default' ? compact ? defaultMetricCell : <>
+        <span className="row-mas column-ma">
+          <span className="sr-only">MA20 </span><MetricCell item={item} column="ma"/>
+          {shownPills.length > 0 && defaultMetricCell}
+        </span>
+        <MetricCell item={item} column="rs"/><MetricCell item={item} column="high"/><MetricCell item={item} column="ratio"/><MetricCell item={item} column="month"/>
+      </> : (
         <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} growthSourceFailed={growthSourceFailed} />
       )}
       <span className="row-pe" aria-hidden={cardLink || undefined} title={unresolvedPeText ?? peDescription ?? undefined}>

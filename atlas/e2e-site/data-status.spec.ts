@@ -493,8 +493,9 @@ test("a missed Saturday publication appears in health totals, not as an unknown 
   const panel = page.getByRole("region", { name: "資料狀態", exact: true });
   await expect(panel.getByRole("heading", { level: 2 })).toHaveText("1 項延遲・0 項過期・0 項缺少");
   await expect(panel).toContainText("正常 1／共 2 項");
-  await expect(panel.getByText("逾期／未執行", { exact: true })).toHaveClass(/\bis-late\b/);
-  await expect(panel).toContainText(run.reason);
+  await expect(panel.getByText("上週六未交付", { exact: true })).toHaveClass(/\bis-late\b/);
+  await expect(panel).toContainText("外部排程未觸發、GitHub cron 未跑");
+  await expect(panel).toContainText(run.reason.replace("08:47 UTC","16:47 台北時間"));
 });
 
 test("current SEC radar with refresh failure is not expired or healthy", async ({ page }) => {

@@ -28,6 +28,7 @@ export function metricValue(theme: Theme, data: ThemesData, period: PeriodKey, m
 }
 
 /** Percent that saturates the color scale; a day and a half-year do not move on the same scale. */
+export const REL_HEAT_CAP: Record<PeriodKey, number> = { d1:2,w1:4,m1:8,m3:14,m6:20,ytd:28 };
 export const HEAT_CAP: Record<PeriodKey, number> = { d1: 3, w1: 6, m1: 14, m3: 24, m6: 36, ytd: 50 };
 
 export interface Heat {
@@ -40,8 +41,8 @@ export interface Heat {
  * Diverging scale centered on 0, clipped at ±HEAT_CAP. Which side is red or green follows the
  * site's color convention through the `--up` / `--down` CSS variables, so only the side is decided here.
  */
-export function heat(value: number | null, period: PeriodKey): Heat {
-  return heatWithCap(value, HEAT_CAP[period]);
+export function heat(value: number | null, period: PeriodKey, mode: Mode = "return"): Heat {
+  return heatWithCap(value, (mode === 'rel' ? REL_HEAT_CAP : HEAT_CAP)[period]);
 }
 
 /** The same scale for an explicit cap (stock tiles in the heatmap use their own, wider caps). */

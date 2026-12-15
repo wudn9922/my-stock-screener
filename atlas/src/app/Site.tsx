@@ -224,6 +224,12 @@ export function Site() {
   const onStockPage = route.page === 'chart' || route.page === 'financials';
   const chartList = onStockPage ? chartListFor(historyState) : null;
   const stockSymbol = onStockPage ? route.symbol : undefined;
+  useEffect(() => {
+    if (!stockSymbol || unsupportedMainlandSymbol(stockSymbol)) return;
+    const name = localSymbols.find(item => item.symbol === stockSymbol)?.name ??
+      sitePreferences.get().recent.find(item => item.symbol === stockSymbol)?.name ?? stockSymbol;
+    sitePreferences.addRecent({symbol:stockSymbol,name});
+  }, [stockSymbol]);
   const onFinancialStock = route.page === 'financials' && !!stockSymbol;
   const position = useMemo(() => listPosition(chartList, stockSymbol), [chartList, stockSymbol]);
   /** Chart/financials navigations keep the list reference; any other destination drops it. */

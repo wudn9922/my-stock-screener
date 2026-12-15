@@ -29,6 +29,7 @@ export interface StrategyInput {
 
 export interface ExecutionCosts {
   commissionBps?: number;
+  sellTaxBps?: number;
   slippageBps?: number;
 }
 
@@ -99,6 +100,7 @@ export interface StrategyResult {
   assumptions: {
     execution: 'next-bar-open';
     commissionBps: number;
+    sellTaxBps: number;
     slippageBps: number;
     initialCapital: number;
     positionSizing: '100%-of-current-equity';
@@ -109,6 +111,7 @@ export interface StrategyResult {
   trades: ClosedTrade[];
   markers: ExecutionMarker[];
   equity: EquityPoint[];
+  hold: { equity: EquityPoint[]; totalReturn:number; maxDrawdown:number } | null;
   openPosition: OpenPosition | null;
   metrics: StrategyMetrics;
 }

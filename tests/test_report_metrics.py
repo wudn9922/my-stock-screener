@@ -25,7 +25,7 @@ UNIVERSE_FIELDS = [
     "symbol", "name", "close", "changePct", "volume", "r5", "r21", "r63",
     "ma20", "ma50", "ma200", "ema20", "ma20Slope5", "trend", "hi52", "fromHi52", "hiBars",
     "rs21", "rs63", "rsRank", "volVsPrev", "turnover20", "asOf", "volumeAvg20",
-    "rsScore", "atrPct", "range20",
+    "rsScore", "atrPct", "range20", "r126", "ytd",
 ]
 
 
@@ -69,6 +69,13 @@ def strict_json(value):
 
 
 class ComputeStockMetricsTest(unittest.TestCase):
+    def test_industry_long_returns(self):
+        frame = make_prices(range(1, 301))
+        metrics = report_metrics.compute_stock_metrics(frame)
+        self.assertAlmostEqual(metrics["r126"], round((300 / 174 - 1) * 100, 2))
+        prior = frame.loc[frame.index.year == 2025, "Close"].iloc[-1]
+        self.assertAlmostEqual(metrics["ytd"], round((300 / prior - 1) * 100, 2))
+
     def test_tw_trade_statistics_exclude_only_observed_flat_zero_and_keep_missing_unknown(self):
         df = make_prices([100] * 24, volumes=[1000] * 24, highs=[102] * 24, lows=[98] * 24)
         no_trade = df.index[[5, 16, 23]]

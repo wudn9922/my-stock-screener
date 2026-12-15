@@ -198,12 +198,26 @@ export function parseDataStatus(value: unknown): DataStatusResult {
       status: "error",
       message: "資料狀態檔格式不正確，請稍後重新載入。",
     };
+  // A previous successful publication can remain the latest run after a missed week.
+  const snapshot = new Date(parsed.data.generatedAt);
+  const slot = new Date(snapshot);
+  slot.setUTCHours(8,47,0,0); // 16:47 Asia/Taipei
+  slot.setUTCDate(slot.getUTCDate() - (slot.getUTCDay()+1)%7);
+  if (slot > snapshot) slot.setUTCDate(slot.getUTCDate()-7);
+  for (const run of parsed.data.workflows) {
+    if (run.file !== "schedule-us-saturday.yml" || run.status !== "completed" || run.conclusion !== "success") continue;
+    const published = run.delivery?.lastReceiptSlot ?? run.startedAt;
+    if (published && Date.parse(published) < slot.getTime()-180000) {
+      run.status = "late";
+      run.conclusion = null;
+    }
+  }
   return { status: "ok", data: parsed.data };
 }
 export function statusSummary(sources: readonly DataSourceStatus[], workflows: DataStatus["workflows"] = []) {
   const counts = { ok: 0, late: 0, stale: 0, missing: 0, retained: 0 };
   sources.forEach((source) => counts[source.status]++);
-  counts.late += workflows.filter(run => run.status === "late").length;
+  counts.late += workflows.filter(run => run.status === "late" || missedSaturday(run)).length;
   return counts;
 }
 export function groupDataStatus(sources: readonly DataSourceStatus[]) {
@@ -240,7 +254,13 @@ export async function fetchDataStatus(
   }
 }
 
+export function missedSaturday(run: DataStatus["workflows"][number]) {
+  return run.file === "schedule-us-saturday.yml" &&
+    (run.status === "late" || (run.status === "completed" && run.conclusion !== "success"));
+}
+
 export function workflowLabel(run: DataStatus["workflows"][number]): string {
+  if (missedSaturday(run)) return "上週六未交付";
   if (run.status === "late") return "逾期／未執行";
   if (run.status === "not_due") return "等待排程";
   if (run.status === "queued") return "排隊中";

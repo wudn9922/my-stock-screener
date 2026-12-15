@@ -32,11 +32,13 @@ function UniverseStatus({ state, market, onRetry }: { state: UniverseState; mark
   );
 }
 
-export function ScreenerResultList({
+import type {useColumns} from '../ui/MarketColumns';
+export function ScreenerResultList({columns,
   source, results, group, compact, filters, query, displayMode, universePending, charts, chartParameters,
   chartListContext, viewport, slice, pe, setExplainSymbol, setSheetOpen, navigate,
   openChart,
 }: {
+  columns:ReturnType<typeof useColumns>;
   source: ScreenerSource;
   results: ScreenerResults;
   group: ReportGroup;
@@ -86,12 +88,8 @@ export function ScreenerResultList({
           <span className="num">收盤／漲跌</span>
         </div>
       ) : (
-        <div className="screener-head" aria-hidden="true">
-          <span>代號／名稱</span>
-          <span>{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標・均線乖離' : '均線乖離・備註'}</span>
-          <span className="num">本益比</span>
-          <span className="num">收盤／漲跌</span>
-          <span />
+        <div className="screener-head market-head" role="row">
+          {columns.headers(displayMode==='default'?['symbol','ma','rs','high','ratio','month','pe','price']:['symbol',displayMode,'pe','price'])}
         </div>
       ))}
       {isTrending && !trendingData ? (

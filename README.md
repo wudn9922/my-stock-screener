@@ -43,6 +43,8 @@ gcloud scheduler jobs create http daily-stock-screener \
 - Body：`{"ref":"main","inputs":{"delivery":"true"}}`
 - 成功時 GitHub 回傳 HTTP 204
 
+週六美股報告範例：在 [cron-job.org](https://cron-job.org) 另建每週六 17:00（Asia/Taipei）的 POST，沿用上述 Headers，URL 改為 `https://api.github.com/repos/wudn9922/my-stock-screener/actions/workflows/schedule-us-saturday.yml/dispatches`，Body 為 `{"ref":"main","inputs":{"delivery":"true"}}`。請核對正式交付收據，手動預覽不算交付。
+
 ### 3. 驗證
 
 排程跑過後，到 Actions 頁面確認 `Daily Stock Screener` 的觸發事件是 `workflow_dispatch`，且開始時間約為 17:00。正式交付須見到 `Scheduled delivery receipt <slot>`；已有成功交付時則只有 guard 說明，不會再發布。
@@ -54,6 +56,7 @@ gcloud scheduler jobs create http daily-stock-screener \
 | workflow | 選擇同一交付時段 |
 |---|---|
 | `schedule.yml` | 維持週日～週五台灣 17:00 觸發，共用同日 16:47 開始的時段 |
+| `schedule-us-saturday.yml` | 每週六台灣 17:00（UTC 09:00），Body `{"ref":"main","inputs":{"delivery":"true"}}`，與 16:47（UTC 08:47）GitHub 備援共用同一時段 |
 | `fundamentals.yml` | 台灣 01:23／04:23 外部觸發各自獨立；同夜 04:23 已有成功交付收據時，延遲的 03:37 GitHub 備援會略過 |
 | `ma-recommendations.yml` | 每月 2 日與 3 日的備援共用一次月批次 |
 | `breadth-calibration.yml`、`daily-watchdog.yml`、`dependency-audit.yml`、`generated-squash.yml` | 對應各自 GitHub cron |

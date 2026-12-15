@@ -56,12 +56,12 @@ interface ViewPrefs {
 }
 
 function readPrefs(): ViewPrefs {
-  const fallback: ViewPrefs = { period: 'm1', mode: 'return' };
+  const fallback: ViewPrefs = { period: 'm1', mode: 'rel' };
   try {
     const raw = JSON.parse(userStorage.getItem(VIEW_KEY) ?? 'null') as Partial<ViewPrefs> | null;
     return {
       period: raw && (PERIODS as readonly string[]).includes(raw.period ?? '') ? (raw.period as PeriodKey) : fallback.period,
-      mode: raw?.mode === 'rel' ? 'rel' : 'return',
+      mode: raw?.mode === 'return' ? 'return' : 'rel',
     };
   } catch {
     return fallback;
@@ -103,7 +103,7 @@ function Tile({
   const thin = theme.validCount < MIN_VALID_FOR_RANK;
   const value = metricValue(theme, data, period, mode);
   const other = metricValue(theme, data, period, mode === 'return' ? 'rel' : 'return');
-  const tone = thin ? { side: 'flat' as const, mix: 0 } : heat(value, period);
+  const tone = thin ? { side: 'flat' as const, mix: 0 } : heat(value, period, mode);
   const values = useMemo(
     () => sparkValues(theme, data, sparkLength(period, data.dates), mode),
     [theme, data, period, mode],
@@ -297,7 +297,6 @@ function ThemesView({
   const close = useCallback(() => navigate(themesRoute(market, view)), [navigate, market, view]);
   const isMap = view === 'map';
   const mapSource = useMapSource(market, isMap);
-  // The industry map has 1日/1週/1月/3月 only (the universe carries no longer returns); the stored period is kept.
   const industryMap = isMap && mapSource.kind !== 'themes';
   const shownPeriods = industryMap ? PERIODS.filter((key) => (INDUSTRY_PERIODS as readonly string[]).includes(key)) : PERIODS;
   const shownPeriod = industryMap ? clampIndustryPeriod(period) : period;
@@ -339,10 +338,10 @@ function ThemesView({
               </button>
             ))}
           </div>
-          {!isMap && (
+          {!industryMap && (
             <div className="segmented compact" role="group" aria-label="指標">
               <button type="button" className={mode === 'return' ? 'active' : ''} aria-pressed={mode === 'return'} onClick={() => update({ mode: 'return' })}>
-                報酬
+                絕對報酬
               </button>
               <button type="button" className={mode === 'rel' ? 'active' : ''} aria-pressed={mode === 'rel'} onClick={() => update({ mode: 'rel' })}>
                 相對 {label}
@@ -372,7 +371,7 @@ function ThemesView({
       </div>
 
       {isMap ? (
-        <ThemesMap data={data} themes={visible} source={mapSource} period={period} onOpenTheme={open} openChart={openChart} />
+        <ThemesMap mode={mode} data={data} themes={visible} source={mapSource} period={period} onOpenTheme={open} openChart={openChart} />
       ) : (
         <>
         <div className="themes-legend" aria-hidden="true">
@@ -384,7 +383,7 @@ function ThemesView({
             <i className="swatch-mid" />
             <i className="swatch-up" />
           </span>
-          <span className="legend-note">顏色越深＝{mode === 'rel' ? '比大盤強弱' : '漲跌'}越大</span>
+          <span className="legend-note">{mode === 'rel' ? '相對大盤（同期間）' : '絕對報酬'} · 顏色越深代表幅度越大</span>
         </div>
 
         <div className="themes-grid" role="list" aria-label="題材熱力圖">

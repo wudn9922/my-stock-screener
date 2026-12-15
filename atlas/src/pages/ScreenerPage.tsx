@@ -7,7 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { PageProps } from './pageProps';
 import { ReportGate } from './ReportGate';
 import { type GroupItem, type Report } from '../report/schema';
-import { getPeFigures, type PeFigures } from '../app/dataSources';
+import {metric,orderRows,useColumns} from '../ui/MarketColumns';
+import { screenerPeValue,getScreenerPeFigures,getPeFigures, type PeFigures } from '../app/dataSources';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { usePageActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
@@ -101,10 +102,20 @@ function ScreenerView({
     growth, growthLoading, valuationStatus, valuationStatusFor, availability, countFor, coverage,
     resultsBlocked, ambushUnavailable, peFigures, peRiver, retryPe, retryPeRiver } = results;
 
+  const columns = useColumns();
   const viewport = useScreenerViewport(pageActive, items.length,
-    JSON.stringify([group?.key, query, activeSort, filterText, activeView]));
+    JSON.stringify([group?.key, query, activeSort, filterText, activeView, columns.sort]));
   const { start, end, density } = viewport;
-  const slice = items.slice(start, end);
+  const grid=!compact && density==='detail' && !charts;
+  const sortColumn=grid?columns.sort:null;
+  useEffect(()=>{
+    if(sortColumn?.key!=='pe'||peFigures)return;
+    let current=true;
+    void getScreenerPeFigures(items,market).then(data=>{if(current&&data)setPe(prev=>({...prev,...data}))});
+    return ()=>{current=false};
+  },[sortColumn,market,items,peFigures]);
+  const ordered=useMemo(()=>orderRows(items,sortColumn,(item,key)=>metric(item,key,screenerPeValue(peFigures?.[item.symbol]??pe[item.symbol]))),[items,pe,peFigures,sortColumn]);
+  const slice = ordered.slice(start, end);
   // P/E for the rows on screen only, after scrolling settles.
   const visibleKey = density === 'compact' ? '' : slice.map((item) => item.symbol).join(',');
   useEffect(() => {
@@ -134,7 +145,7 @@ function ScreenerView({
   }, [pageActive, closeSheet]);
   // Previous/next on the chart walks the whole result as displayed (filtered and sorted), not only rendered rows.
   const groupName = group?.name ?? '';
-  const chartListContext = useMemo(() => chartList(groupName, items), [groupName, items]);
+  const chartListContext = useMemo(() => chartList(groupName, ordered), [groupName, ordered]);
   const shownKey = group?.key;
   const shownMarket = group?.market;
   useEffect(() => {
@@ -195,7 +206,7 @@ function ScreenerView({
   const { tools, dock } = screenerToolbar({
     source, results, group, compact, actionsBlocked, charts, setCharts, savingList, setSavingList, listName,
     setListName, saveError, setSaveError, filters, query, setQuery, navigate, filterButtonRef, sheetOpen,
-    setSheetOpen, groupPending, headDate, scopedResults, resultCount, setSort,
+    setSheetOpen, groupPending, headDate, scopedResults, resultCount, setSort: next => { columns.reset(); setSort(next); },
   });
   const changes = (
     <ScreenerComparison
@@ -206,7 +217,7 @@ function ScreenerView({
 
   return (
     <>
-    <div className="screener-body" data-density={density} data-manual={manualList ? true : undefined}>
+    <div className="screener-body" data-grid={grid?displayMode:undefined} data-density={density} data-manual={manualList ? true : undefined}>
       <ScreenerGroups
         source={source} group={group} compact={compact} headDate={headDate} reportDay={reportDay}
         filterText={filterText} fixedDailyGroup={fixedDailyGroup} scopedResults={scopedResults}
@@ -215,12 +226,12 @@ function ScreenerView({
       {tools}
       <ScreenerResultSummary density={density}
         source={source} results={results} compact={compact} filters={filters} setFilters={setFilters}
-        setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={setDisplayMode}
+        setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={mode=>{columns.reset();setDisplayMode(mode)}}
         scopedResults={scopedResults} fixedDailyGroup={fixedDailyGroup} reportDay={reportDay}
         resultCount={resultCount} groupDateText={groupDateText} latestReportDay={latestReportDay}
         universePending={universePending} noteOpen={noteOpen} setNoteOpen={setNoteOpen} openChart={openChart}
       />
-      <ScreenerResultList
+      <ScreenerResultList columns={columns}
         source={source} results={results} group={group} compact={compact} filters={filters} query={query}
         displayMode={displayMode} universePending={universePending} charts={charts}
         chartParameters={chartParameters} chartListContext={chartListContext} viewport={viewport}
@@ -252,6 +263,7 @@ function ScreenerView({
         }}
         onPreset={(preset) => {
           setFilters(preset.filters);
+          columns.reset();
           setSort(preset.sort);
           closeSheet();
         }}
