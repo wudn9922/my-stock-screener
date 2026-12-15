@@ -20,7 +20,7 @@ export function isCompleteResearchDay(result: BarResult, symbol: string, day: st
 
 /** Use the published causal window; don't rewrite archive observations or label a quote as official turnover. */
 export function extendVolumeWithSettledDay(data: VolumeResearch, daily: BarResult, previousTradingDate: string): VolumeResearch {
-  if (data.market !== 'TW' || data.latest.date !== previousTradingDate || !data.latest.valid || !price(data.latest.close)) return data;
+  if (getMarketProfile(data.symbol).market !== data.market || data.latest.date !== previousTradingDate || !data.latest.valid || !price(data.latest.close)) return data;
   const [prior, last] = daily.bars.slice(-2);
   const profile = getMarketProfile(data.symbol);
   if (!last || !prior || !price(prior.close) || !priceMatch(prior.close, data.latest.close) ||

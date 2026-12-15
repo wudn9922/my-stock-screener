@@ -35,14 +35,14 @@ function VolumeData({ symbol }: { symbol: string }) {
   );
   const [fresh, setFresh] = useState<{ from: VolumeResearch; data: VolumeResearch }>();
   useEffect(() => {
-    if (data?.market !== 'TW') return;
+    if (!data) return;
     let active = true;
     const now = Date.now();
     void marketCalendar.ensure(now).then(async () => {
       const profile = getMarketProfile(symbol);
       const today = sessionDate(now / 1000, profile);
-      const session = marketCalendar.sessionForDate('TW', today);
-      const previous = marketCalendar.recentSessions('TW', today, 2, new Set()).filter(day => day < today).at(-1);
+      const session = marketCalendar.sessionForDate(profile.market, today);
+      const previous = marketCalendar.recentSessions(profile.market, today, 2, new Set()).filter(day => day < today).at(-1);
       if (!active || !session || now / 1000 < session.close || !previous || previous !== data.latest.date) return;
       const daily = await getCompletedResearchDailyResult(symbol, now);
       if (active) setFresh({ from: data, data: extendVolumeWithSettledDay(data, daily, previous) });
@@ -50,10 +50,11 @@ function VolumeData({ symbol }: { symbol: string }) {
     return () => { active = false; };
   }, [data, symbol]);
   if (!data) return <Status error={error} />;
-  return <VolumeAnalysis data={fresh?.from === data ? fresh.data : data} />;
+  const confirmed = fresh?.from === data && fresh.data !== data;
+  return <VolumeAnalysis data={confirmed ? fresh.data : data} confirmed={confirmed} />;
 }
 
-export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
+export function VolumeAnalysis({ data, confirmed = false }: { data: VolumeResearch; confirmed?: boolean }) {
   const [highInput, setHighInput] = useState("2");
   const [lowInput, setLowInput] = useState("0.5");
   const feedbackId = useId();
@@ -102,7 +103,7 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
             value={<>
               {num(data.latest.rvol)} · {abnormalState}<br />
               <small>日 K 資料日 <time dateTime={data.latest.date}>{data.latest.date}</time>
-                {data.latest.date !== data.asOf ? '（已確認收盤）' : data.status === "stale" && "（沿用快照）"}
+                {confirmed ? '（已確認收盤）' : data.status === "stale" && "（沿用快照）"}
                 {(data.status === "error" || data.status === "unavailable") && "（來源不可用）"}
               </small>
             </>}

@@ -74,6 +74,20 @@ describe('Atlas XIII verified observations', () => {
     expect(extendVolumeWithSettledDay(data, result, '2026-12-12')).toBe(data);
   });
 
+  it('accepts a corroborated US regular close for the same causal volume update', () => {
+    const symbol = 'AAPL';
+    const prior = { time: t('2026-12-14T09:30:00-05:00'), open: 100, high: 110, low: 99, close: 105, volume: 250 };
+    const last = { ...prior, time: t(today + 'T09:30:00-05:00'), high: 112, close: 110, volume: 400 };
+    const usClose = t(today + 'T16:00:00-05:00');
+    const result: BarResult = { source: 'fixture', session: 'regular', delayed: true, adjusted: true, bars: [prior, last], asOf: usClose + 200,
+      quote: { symbol, dataState: 'delayed', price: 110, change: 5, changePercent: 4.76, asOf: usClose,
+        regularSessionPrint: { price: 110, asOf: usClose } } };
+    const feature = { date: '2026-12-14', close: 105, valid: true, volume: 250 };
+    const data = { symbol, market: 'US', latest: feature, features: Array.from({ length: 20 }, () => feature) } as VolumeResearch;
+    expect(isCompleteResearchDay(result, symbol, today, usClose)).toBe(true);
+    expect(extendVolumeWithSettledDay(data, result, feature.date).latest.rvol).toBe(1.6);
+  });
+
   it('does not confuse refreshed workflow, previous market day, or waiting monthly data', () => {
     const job = { conclusion: 'success' as const, startedAt: today + 'T05:39:49Z' };
     const source = { dataDate: '2026-12-14', generatedAt: '2026-12-14T09:31:00Z' };

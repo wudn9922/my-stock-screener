@@ -96,10 +96,9 @@ const researchCloseReads = new Map<string, { attemptedAt: number; work: Promise<
 export async function getCompletedResearchDailyResult(symbol: string, now = Date.now()): Promise<BarResult> {
   const base = await getDailyBarResult(symbol);
   const profile = getMarketProfile(symbol);
-  if (profile.market !== 'TW') return base;
   await marketCalendar.ensure(now);
   const day = sessionDate(now / 1000, profile);
-  const session = marketCalendar.sessionForDate('TW', day);
+  const session = marketCalendar.sessionForDate(profile.market, day);
   const close = session?.close ?? marketDateTime(day, profile.sessionCloseMinutes, profile);
   const weekday = new Date(day).getUTCDay();
   const beforeToday = { ...base, bars: base.bars.filter(bar => calendarDate(bar.time, profile) < day) };
@@ -108,7 +107,7 @@ export async function getCompletedResearchDailyResult(symbol: string, now = Date
   if (isCompleteResearchDay(base, symbol, day, close)) return base;
   const last = beforeToday.bars.at(-1);
   if (!last || now / 1000 - last.time > 8 * 86400) return beforeToday;
-  const knownPrior = marketCalendar.recentSessions('TW', day, 2, new Set()).filter(candidate => candidate < day).at(-1);
+  const knownPrior = marketCalendar.recentSessions(profile.market, day, 2, new Set()).filter(candidate => candidate < day).at(-1);
   if (knownPrior && calendarDate(last.time, profile) < knownPrior) return beforeToday;
   // Do not request an unverified view of today's forming bar repeatedly.
   const key = `${getStorageContextKey()}:${symbol}:${day}`;
