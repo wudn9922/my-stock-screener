@@ -997,7 +997,13 @@ def orcarouter_model_matches(actual, requested):
     if not isinstance(actual, str):
         return False
     base = requested.removesuffix("-free")
-    return re.fullmatch(re.escape(base) + r"(?:-[0-9]{8})?(?:-free)?", actual) is not None
+    if re.fullmatch(re.escape(base) + r"(?:-[0-9]{8})?(?:-free)?", actual):
+        return True
+    # Some upstreams name only the model, without the vendor prefix or a '-preview' tag
+    # (tencent/hy4-preview-free answers as 'hy4'). The '-free' price is still checked.
+    short = base.rsplit("/", 1)[-1]
+    names = {short, short.removesuffix("-preview")}
+    return any(re.fullmatch(re.escape(name) + r"(?:-[0-9]{8})?", actual) for name in names)
 
 
 ZRO_ROUTE = "zro-aa"
@@ -1241,6 +1247,7 @@ class Providers:
         self.last_failed_symbol = {}
         self.rows = {}
         self.used = {}
+        self.retry_hint = {}  # provider id -> last Retry-After seconds from a free route, or None
         self.failures = {}
         self.repair_eligible = self.repair_posts = self.repair_recovered = 0
         self.retries = {}
@@ -1532,6 +1539,8 @@ class Providers:
                 reason = status
                 if row["secret"] in (ORCA_SECRET, ZRO_SECRET):
                     print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
+                    # Manual free fills honor the upstream wait; the daily run only cools down.
+                    self.retry_hint[provider] = retry_seconds(response.headers.get("Retry-After"), self.current())
                 retryable = 500 <= response.status_code <= 599 or (
                     response.status_code == 408 and row["secret"] == "CLOUDFLARE_API_TOKEN")
                 if retryable:

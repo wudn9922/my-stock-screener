@@ -29,6 +29,14 @@ def evidence(c, *args):
 
 
 class RouteTests(unittest.TestCase):
+    def test_bare_upstream_model_name_is_accepted_but_other_models_are_not(self):
+        requested = "tencent/hy4-preview-free"
+        for actual in ("hy4", "hy4-preview", "tencent/hy4-preview", "tencent/hy4-preview-free", "hy4-20261201"):
+            self.assertTrue(pe.orcarouter_model_matches(actual, requested), actual)
+        for actual in ("hy5", "hy4-pro", "tencent/hy4-pro", "hy3", "deepseek-v4.1-flash", "", None):
+            self.assertFalse(pe.orcarouter_model_matches(actual, requested), actual)
+        self.assertTrue(pe.orcarouter_model_matches("deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-free"))
+
     def test_every_route_uses_max_reasoning_16000_tokens_and_300_seconds(self):
         for name in fill.ROUTES:
             row = fill.route_row(name, 50)
@@ -103,7 +111,7 @@ class CompareTests(unittest.TestCase):
             with patch.object(pe, "evidence_for", side_effect=evidence), redirect_stdout(StringIO()) as log:
                 rows = fill.compare([company("A")], root, root / "out", Mock(), Mock(), factories,
                                     current=lambda: NOW, sleep=sleep)
-            self.assertEqual([c.args[0] for c in sleep.call_args_list], [fill.RATE_LIMIT_WAITS[0]])
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [fill.RATE_LIMIT_WAITS[0]])  # 30 s hint < 65 s
             self.assertEqual(rows[0][2], "written")
             self.assertIn("provider_error provider=orcarouter-aa code=rate_limit_exceeded", log.getvalue())
             self.assertNotIn(KEY, log.getvalue())
@@ -122,6 +130,24 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(sleep.call_count, len(fill.RATE_LIMIT_WAITS))
             self.assertEqual(session.post.call_count, len(fill.RATE_LIMIT_WAITS) + 1)
             self.assertEqual(rows[0][2], "failed")
+
+
+    def test_long_upstream_wait_is_honored_up_to_the_cap(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = Mock()
+            session.post.side_effect = [response(429, headers={"Retry-After": "540"}),
+                                        response(429, headers={"Retry-After": "900"}),
+                                        completion("hy4")]
+            factories = {"orca-hy4": fill.make_providers(session, ENV, "orca-hy4", 3, 10_000, current=lambda: NOW,
+                                                         clock=lambda: 0, sleep=Mock())}
+            sleep = Mock()
+            with patch.object(pe, "evidence_for", side_effect=evidence), redirect_stdout(StringIO()):
+                rows = fill.compare([company("A")], root, root / "out", Mock(), Mock(), factories,
+                                    current=lambda: NOW, sleep=sleep)
+            # 540 s is waited (+5); a 900 s wait is over the cap, so the stock fails without a third request.
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [545])
+            self.assertEqual((session.post.call_count, rows[0][2]), (2, "failed"))
 
 
 class MainTests(unittest.TestCase):
