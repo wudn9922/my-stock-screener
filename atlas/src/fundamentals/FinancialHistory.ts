@@ -382,19 +382,29 @@ function markHistoricalStatement(history: FinancialHistory, raw: unknown, kind: 
   const storedIndex = new Map(storedEnds.map((end, i) => [end, i]));
   const series = history[kind];
   const quarterly = kind === 'quarterly';
-  const method = quarterly ? '10-Q' : '10-K';
+
   series.end.forEach((end, i) => {
     const q = series.epsQuality?.[i];
     const fq = series.fq[i];
+    const note = quarterly && fq === 4;
     if (series.src[i] !== 'sec' || q?.epsBasic !== 'A' || q.epsDiluted !== 'A' ||
-        (quarterly && fq !== 1 && fq !== 2 && fq !== 3)) return;
+        (quarterly && !note && fq !== 1 && fq !== 2 && fq !== 3)) return;
     const originalIndex = storedIndex.get(end);
     if (originalIndex === undefined) return;
     const receipt = recordOf(filings[originalIndex]);
     const confirmation = recordOf(receipt.confirmedBy);
     const reported = recordOf(receipt.reported);
     const cik = receipt.cik;
-    if (receipt.scope !== 'historical-sec-statement' || receipt.method !== method || receipt.grade !== 'A' ||
+    if (note) {
+      // The reviewed quarter columns include weighted shares. Keep the original
+      // blank share cell intact and use only the reviewed Q4 filing pairs.
+      if (receipt.scope !== 'historical-sec-quarter-note' || confirmation.method !== '10-K' ||
+          (receipt.method !== '10-K' && receipt.method !== '8-K Item 2.02 EX-99.1') ||
+          series.values.dilutedShares[i] !== null || typeof reported.basicShares !== 'number' ||
+          typeof reported.dilutedShares !== 'number' || !(reported.basicShares > 0) ||
+          !(reported.dilutedShares >= reported.basicShares)) return;
+    } else if (receipt.scope !== 'historical-sec-statement' || receipt.method !== (quarterly ? '10-Q' : '10-K')) return;
+    if (receipt.grade !== 'A' ||
         receipt.market !== 'US' || receipt.currency !== 'USD' || receipt.symbol !== history.symbol || receipt.reportedEnd !== end ||
         typeof cik !== 'string' || !/^\d{10}$/.test(cik) || !Number(cik) ||
         !matchesFiling(receipt, cik) || !matchesFiling(confirmation, cik) || receipt.accession === confirmation.accession) return;
@@ -404,7 +414,8 @@ function markHistoricalStatement(history: FinancialHistory, raw: unknown, kind: 
     const duration = (Date.parse(end) - Date.parse(start)) / 86400000 + 1;
     const [min, max] = quarterly ? [80, 100] : [350, 380];
     if (duration < min || duration > max) return;
-    const fields = ['revenue', 'netIncome', 'dilutedShares', 'epsBasic', 'epsDiluted'] as const;
+    const fields = ['revenue', 'netIncome', 'epsBasic', 'epsDiluted'] as const;
+    if (!note && (typeof reported.dilutedShares !== 'number' || reported.dilutedShares !== series.values.dilutedShares[i])) return;
     if (fields.every(field => typeof reported[field] === 'number' && reported[field] === series.values[field][i])) {
       q.historicalBlankStatement = true;
       q.reviewedDateOnly = true;
