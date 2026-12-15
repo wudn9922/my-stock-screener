@@ -6,6 +6,8 @@ import { barLayout, barPath, labelPlan, labelWidth } from '../src/ui/financials/
 import {
   buildView,
   cagrText,
+  cagrPeriods,
+  metricPeriodText,
   depthText,
   digitsFor,
   formatValue,
@@ -54,7 +56,7 @@ describe('financials view model', () => {
     const loss = buildView(fixture('loss-maker.json'), 'annual');
     expect(yoyText(loss.metrics.netIncome.yoy, 'money')).toEqual({ text: '轉盈', tone: 'up' });
     expect(cagrText(loss.metrics.netIncome.cagr).text).toBe('期間有虧損，無法計算 CAGR');
-    expect(cagrText(loss.metrics.revenue.cagr).text).toMatch(/^CAGR \+\d+\.\d%（4\.0年）$/);
+    expect(cagrText(loss.metrics.revenue.cagr).text).toMatch(/^CAGR \+\d+\.\d%（4 年）$/);
     const bank = buildView(fixture('bank.json'), 'annual');
     expect(bank.metrics.grossMargin.latestIndex).toBeNull();
   });
@@ -169,4 +171,20 @@ describe('bar geometry', () => {
     const quarterly = labelPlan(['1', '5', '2', '9', '3'], 28, 'extremes', [1, 5, 2, 9, 3], 1);
     expect([...quarterly.indices].sort()).toEqual([0, 1, 3, 4]);
   });
+});
+
+
+it('identifies each card’s real fiscal period and both actual endpoints of EPS CAGR (#7, #9)', () => {
+  const synthetic = parseFinancials({
+    symbol: 'NVDA',
+    quarterly: {
+      fy: [2026, 2027, 2027], fq: [3, 2, 3], end: ['2026-09-30', '2027-06-30', '2027-09-30'],
+      values: { revenue: [10, 40, 50], epsDiluted: [1, 2, 3], operatingCashFlow: [2, 3, null] },
+    },
+  });
+  if (synthetic.status !== 'ok') throw new Error(synthetic.status);
+  const view = buildView(synthetic.data, 'quarterly');
+  expect(metricPeriodText(view, 'revenue')).toBe('FY2027 Q3');
+  expect(metricPeriodText(view, 'operatingCashFlow')).toBe('FY2027 Q3 此欄位尚無資料，顯示 FY2027 Q2');
+  expect(cagrPeriods(view.metrics.eps.cagr, view.labels)).toBe('FY2026 Q3 – FY2027 Q3');
 });

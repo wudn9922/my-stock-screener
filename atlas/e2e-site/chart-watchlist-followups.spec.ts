@@ -140,7 +140,7 @@ test('financials uses the same stock tab sizing and identity-first order as the 
   const title = page.locator('.fin-head-main');
   const period = page.locator('.fin-head').getByRole('group', { name: '期間', exact: true });
   await expect(period).toBeVisible();
-  await expect(title.getByRole('button', { name: '搜尋其他股票' })).toBeVisible();
+  await expect(title.getByRole('button', { name: '切換股票' })).toBeVisible();
   await settleLayout(page);
   const tabBounds = (await tabs.boundingBox())!;
   const titleBounds = (await title.locator('.fin-title').boundingBox())!;

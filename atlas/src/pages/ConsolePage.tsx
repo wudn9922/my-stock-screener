@@ -1,3 +1,4 @@
+import { PreviousReportDate } from '../ui/PreviousReportDate';
 import { loadInsiderBuys } from '../report/insiderBuys';
 import { loadMonthlyRevenue } from '../report/monthlyRevenue';
 import { DataFacts, DisplaySettings } from '../ui/DisplaySettings';
@@ -12,7 +13,7 @@ import { MeColorRow, MeGroup, MeRow, MeSubview, CONSOLE_VIEW_TITLES } from '../u
 import { useCompactLayout } from '../ui/useCompactLayout';
 import { serializeRoute, type ConsoleView, type Route } from '../app/routes';
 import { DataStatusPanel } from '../ui/DataStatusPanel';
-import { WatchlistBoard } from '../ui/WatchlistBoard';
+import { WatchlistBoard, type BoardTab } from '../ui/WatchlistBoard';
 import { UpcomingEventsCard } from '../ui/UpcomingEventsCard';
 import { WatchlistChanges } from '../ui/WatchlistChanges';
 import { explainWatchlistChanges, type WatchlistChangeReasons } from '../watchlists/reasons';
@@ -108,6 +109,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const sync = watchlistCloudSync(store);
   const { document, error: storageError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const selected = document.lists.find((entry) => entry.id === requested) ?? document.lists[0];
+  const [boardSource, setBoardSource] = useState<BoardTab>();
   const [listsView, setListsView] = useState<'lists' | 'holdings'>('lists');
   // Desktop and compact layouts share the existing sub-view URLs. Do not shadow
   // browser history in component state: a reload, shared link and Back must agree.
@@ -408,12 +410,14 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                       const rows = await settingsApi<CloudList[]>('watchlists.list');
                       if (context !== getStorageContextKey()) return;
                       setLoadedCloud({ context, rows });
-                      setCloudMessage(`已載入 ${rows.length} 組雲端清單；選擇匯入後才會更新本機。`);
                     })
                   }
                 >
                   載入雲端清單
                 </button>
+                {loadedCloud?.context === context && <p role="status" className="console-message">
+                  {cloudLists.length ? '已載入 ' + cloudLists.length + ' 組雲端清單；選擇匯入後才會更新本機。' : '雲端沒有清單'}
+                </p>}
                 {cloudLists.map((row) => {
                   const parsed = watchlistSchema.safeParse(row.definition);
                   return (
@@ -521,7 +525,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               <DataStatusPanel />
               <section className="console-card me-facts" aria-label="報告與行情說明">
                 <DataFacts reportDate={reportDate} generatedAt={report.status === 'ok' ? report.report.generatedAt : null} />
-                <p className="muted me-live-note">盤中每分鐘更新（Yahoo 延遲報價）</p>
+                <p className="muted me-live-note">行情：收盤後顯示收盤價，盤中每分鐘查詢；資料以各市場來源為準。</p>
               </section>
               <StorageModeNotice />
               <DataHealthPanel report={report} />
@@ -557,7 +561,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             </MeGroup>
             <MeGroup label="資料">
               <MeRow label="資料狀態" route={{ page: 'console', view: 'status' }} navigate={go}
-                value={reportDate ? <>報告日 <span className="num">{formatDateTime(reportDate, false)}</span></> : undefined} />
+                value={reportDate ? <PreviousReportDate date={reportDate} /> : undefined} />
               <MeRow label="備份與還原" route={{ page: 'console', view: 'backup' }} navigate={go}
                 value={!canPersist() ? '登入後可匯出' : storageError ? '無法讀取清單' : <BackupCounts document={document} compact />} />
               {access.isAdmin && <MeRow label="管理員儲存權限" route={{ page: 'console', view: 'admin' }} navigate={go} />}
@@ -589,7 +593,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         </section>
       </div>}
       {section === 'lists' && (
-        <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
+        <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} onSourceChange={setBoardSource} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
           onSelectList={id => navigate({ page: 'watchlist', list: id })} openChart={openChart} navigate={navigate} />
       )}
       {/* 清單 tab: below the list (in 持股 the panel renders later and must stay first on phones).
@@ -626,7 +630,12 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           資料狀態
         </button>
       </div>}
-      {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? <DataStatusPanel /> : tab === 'backup' ? backupContent : tab === 'display' ? (
+      {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? (
+        <>
+          {report.status === 'ok' && report.report.reportDate && <p className="muted"><PreviousReportDate date={report.report.reportDate} /></p>}
+          <DataStatusPanel />
+        </>
+      ) : tab === 'backup' ? backupContent : tab === 'display' ? (
         <section className="console-card" aria-label="顯示與App"><DisplaySettings
           reportDate={report.status === 'ok' ? report.report.reportDate : null}
           generatedAt={report.status === 'ok' ? report.report.generatedAt : null} /><PushPanel /></section>
@@ -901,7 +910,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               </details>
             </section>
           )}
-          {cloudManagement}
+          {(section !== "lists" || boardSource === "list") && cloudManagement}
           {syncCount > 0 && <p role="status">正在自動同步清單設定…</p>}
           {editingStock && selected && (
             <FixedStockParameters
@@ -914,11 +923,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               }}
             />
           )}
-          {cloudMessage && (
-            <p role="status" className="console-message">
-              {cloudMessage}
-            </p>
-          )}
+          {cloudMessage && (section !== 'lists' || boardSource === 'list') && <p role="status" className="console-message">{cloudMessage}</p>}
         </>
       )}
     </div>

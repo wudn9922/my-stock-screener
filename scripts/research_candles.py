@@ -197,6 +197,20 @@ def save_csv(path, rows, now=None, zone="America/New_York", source_url=None):
         temp.unlink(missing_ok=True)
 
 
+def taiwan_fx_reference(info, clock, completed_day):
+    """A dated indicative quote is not a completed USD/TWD candle."""
+    price, traded_at = info.get("regularMarketPrice"), info.get("regularMarketTime")
+    if (type(price) not in (int, float) or not math.isfinite(price) or price <= 0
+            or type(traded_at) is not int or not 0 < traded_at <= clock.timestamp()):
+        return None
+    tz = ZoneInfo("Asia/Taipei")
+    stamp = datetime.fromtimestamp(traded_at, tz)
+    observed = stamp.date()
+    if observed != clock.astimezone(tz).date() or observed.weekday() > 4 or observed.isoformat() <= completed_day:
+        return None
+    return {"price": price, "asOf": observed.isoformat(), "observedAt": stamp.isoformat()}
+
+
 def build_world_candles(out, data_dir=None, http=None, now=None):
     clock = now or datetime.now(timezone.utc)
     out = Path(out)
@@ -304,6 +318,10 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                 excludedInvalidOHLC=info["excludedInvalidOHLC"],
                 **({"repaired": {r[0]: repairs[r[0]] for r in usable if r[0] in repairs}} if repairs else {}),
             )
+            if key == "usdtwd":
+                reference = taiwan_fx_reference(info, clock, asof)
+                if reference:
+                    assets[key]["referenceQuote"] = reference
             if key == "usdkrw" and (not backfill or fresh[0][0] <= first):
                 # Only report Yahoo timestamps, never infer OTC sessions from a peer.
                 gaps = {**(old or {}).get("historyGaps", {}), **info["sourceGaps"]}

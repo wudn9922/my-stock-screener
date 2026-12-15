@@ -275,7 +275,7 @@ export default function ScreenerPage({ report, reload, navigate, openChart, grou
         <div>
           <h2 className="page-title">選股</h2>
           {report.status === 'ok' && (
-            <PageFooterNote><HelpDisclosure label="選股說明">可用手動自選清單、每日策略群組或全市場作為篩選來源。這裡只顯示篩選結果；條件自選會開啟追蹤頁，以目前的資料重新計算。新增或移除手動自選股請到清單管理。點選股票可開啟圖表。台股潛伏：LINE 日報看當日成交量，Atlas「潛伏」預設看 20 日平均成交量，因此兩邊名單可能不同。</HelpDisclosure></PageFooterNote>
+            <PageFooterNote><p>設定選股條件、追蹤名單變化；保存方式由帳號授權決定。</p><HelpDisclosure label="選股說明">可用手動自選清單、每日策略群組或全市場作為篩選來源。這裡只顯示篩選結果；條件自選會開啟追蹤頁，以目前的資料重新計算。新增或移除手動自選股請到清單管理。點選股票可開啟圖表。台股潛伏：LINE 日報看當日成交量，Atlas「潛伏」預設看 20 日平均成交量，因此兩邊名單可能不同。</HelpDisclosure></PageFooterNote>
           )}
         </div>
       </div>

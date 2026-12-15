@@ -42,7 +42,7 @@ for (const outcome of ['populated', 'no records', 'invalid payload'] as const) {
       items: populated ? { '2330.TW': { yoy3: null, rows: [{ month, revenue: 100000000, reported: true,
         priorMonthRevenue: null, priorYearRevenue: null, mom: null, yoy: null }] } } : {},
     });
-    const target = page.locator('summary').filter({ hasText: '價量分析' }).first();
+    const target = page.locator('.financials-page-body > .fin-foot');
     const getY = async () => {
       await settleLayout(page);
       // Page coordinates: WebKit scroll anchoring must not conceal a change in layout.
@@ -52,6 +52,8 @@ for (const outcome of ['populated', 'no records', 'invalid payload'] as const) {
       await page.goto('./?page=financials&symbol=2330.TW&p=a', { waitUntil: 'domcontentloaded' });
       await Promise.all([monthly.requested, chips.requested]);
       await expect(target).toBeAttached();
+      // The footer is the real trailing anchor after the duplicate volume fold was removed.
+      await expect(page.locator('.financials-page-body summary').filter({ hasText: '價量分析' })).toHaveCount(0);
       await expect(page.getByText('載入籌碼資料中…')).toBeAttached();
       await expect(page.getByText('載入月營收資料中…')).toBeAttached();
       const before = await getY();
@@ -98,7 +100,7 @@ test('0050.TW starts without company report slots or requests', async ({ page })
   const monthly = await holdJson(page, 'tw-monthly-revenue.json', {});
   try {
     await page.goto('./?page=financials&symbol=0050.TW', { waitUntil: 'load' });
-    const target = page.locator('summary').filter({ hasText: '價量分析' }).first();
+    const target = page.locator('.financials-page-body > .fin-foot');
     await expect(target).toBeAttached();
     await settleLayout(page);
     const y = () => target.evaluate(el => el.getBoundingClientRect().top + window.scrollY);

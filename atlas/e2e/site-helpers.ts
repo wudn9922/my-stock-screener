@@ -105,11 +105,11 @@ export async function expectProvider(page: Page, value: string): Promise<void> {
   await closePanel(page);
 }
 
-/** Clicks 匯出設定 (in 工作區設定) and returns the download. */
+/** Clicks 匯出圖表設定檔 (in 工作區設定) and returns the download. */
 export async function exportSettings(page: Page) {
   await openPanel(page, 'settings');
   const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: '匯出設定', exact: true }).click();
+  await page.getByRole('button', { name: '匯出圖表設定檔', exact: true }).click();
   const file = await download;
   await closePanel(page);
   return file;
@@ -119,10 +119,10 @@ export function saveState(page: Page) {
   return page.getByTestId('save-state');
 }
 
-/** Clicks 匯出設定 in 工作區設定 (start `page.waitForEvent('download')` first), then closes the sheet. */
+/** Clicks 匯出圖表設定檔 in 工作區設定 (start `page.waitForEvent('download')` first), then closes the sheet. */
 export async function clickExport(page: Page): Promise<void> {
   await openPanel(page, 'settings');
-  await page.getByRole('button', { name: '匯出設定', exact: true }).click();
+  await page.getByRole('button', { name: '匯出圖表設定檔', exact: true }).click();
   await closePanel(page);
 }
 

@@ -31,3 +31,16 @@ describe('public TPEx share observations', () => {
     expect(read({ asOf: '2026-12-09', count: 0, series: [null, null, 0] })?.count).toBe(0);
   });
 });
+
+
+it('draws the actual stock-count series through every matching trading date, including a long OTC span', () => {
+  const axis = Array.from({ length: 75 }, (_, i) => new Date(Date.UTC(2026, 8, 1 + i)))
+    .filter(day => day.getUTCDay() !== 0 && day.getUTCDay() !== 6).map(day => day.toISOString().slice(0, 10));
+  const series = axis.map((_, i) => 155000000 + 31000 * i);
+  const source = read({ count: series.at(-1), asOf: axis.at(-1), series }, axis, '6488.TWO')!;
+  const bars = axis.map(day => ({ time: Date.parse(day + 'T09:00:00+08:00') / 1000 }));
+  const [segment, ...extra] = ownershipSegments(bars, source, '6488.TWO');
+  expect(extra).toHaveLength(0);
+  expect(segment.map(point => point.date)).toEqual(axis);
+  expect(segment.map(point => point.value)).toEqual(series);
+});

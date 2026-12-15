@@ -210,6 +210,20 @@ class WaybackSnapshotTest(unittest.TestCase):
                 captures=[(50, "200", "text/html")],
             )
 
+    def test_fresh_canonical_fallback_can_replace_stale_bare_domain_snapshot(self):
+        def fetch(url, *, params, **_):
+            if url == news_screenshots.WAYBACK_CDX_API:
+                return FakeResponse(cdx_payload([(50, "200", "text/html")], now=self.now))
+            hours = 50 if params["url"] == "barrons.com" else 2
+            return FakeResponse(snapshot_payload(hours, now=self.now))
+        with mock.patch.object(news_screenshots.requests, "get", side_effect=fetch):
+            url, captured = news_screenshots.get_wayback_snapshot(
+                "barrons.com", "https://www.barrons.com/", max_age_hours=36)
+        self.assertEqual(captured, self.now - timedelta(hours=2))
+        self.assertIn("if_/https://www.barrons.com/", url)
+        self.assertEqual(news_screenshots._navigation_failure(
+            "Wayback 最近存檔已是 52.7 小時前，超過上限 36 小時"), "archive-too-old")
+
     def test_missing_or_bad_snapshot_rejected(self):
         with self.assertRaises(RuntimeError):
             self.call({"archived_snapshots": {}})

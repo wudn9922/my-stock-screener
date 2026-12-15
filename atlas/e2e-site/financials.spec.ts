@@ -175,7 +175,7 @@ test('financial stock and peer controls do not supplement the directory with Tai
     return route.continue();
   });
   await page.goto('./?page=financials&symbol=AAPL&p=a');
-  await page.getByRole('button', { name: '搜尋其他股票（目前 AAPL）', exact: true }).click();
+  await page.getByRole('button', { name: '切換股票（目前 AAPL）', exact: true }).click();
   const financialSearch = page.locator('.fin-search');
   await financialSearch.getByRole('combobox').fill('0050');
   await expect(financialSearch.getByText('找不到「0050」相關的股票')).toBeVisible();
@@ -196,7 +196,7 @@ test('a long financial history does not badge an EPS-only latest quarter as comp
   await mockFinancials(page, {}, { NVDA: JSON.stringify(file) });
   await page.goto('./?page=financials&symbol=NVDA');
   const strip = page.getByRole('region', { name: '當季財報' });
-  await expect(strip).toContainText('本季主要欄位可用 1/4；目前缺：營收、毛利率、淨利率');
+  await expect(strip).toContainText('本季缺 3 個欄位（營收、毛利率、淨利率）');
   await expect(strip.locator('.fin-quarter-value')).toHaveText(['2.70', '—', '—', '—']);
   await strip.getByText('當季資料來源', { exact: true }).click();
   await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/06/28 · 資料來源：Yahoo');
@@ -218,7 +218,7 @@ test('the strip identifies the prior full fiscal quarter when the latest contain
   await expect(key.locator('.fin-fold-summary')).toContainText('FY2025 Q2：EPS 1.76');
   await key.locator('summary').first().click();
   await expect(key.locator('.fin-key-period')).toContainText('FY2025 Q2 最近完整季度');
-  await expect(strip).toContainText('本季主要欄位可用 4/4');
+  await expect(strip).not.toContainText('本季缺');
   await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
   await strip.getByText('當季資料來源', { exact: true }).click();
   await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/03/29 · 資料來源：Yahoo');
@@ -241,7 +241,7 @@ test('when the latest fiscal quarter contains only equity the strip shows the pr
   await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
   await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
   await expect(strip).toContainText('最新期無主要欄位，顯示最近可用季度；');
-  await expect(strip).toContainText('本季主要欄位可用 4/4');
+  await expect(strip).not.toContainText('本季缺');
   await strip.getByText('當季資料來源', { exact: true }).click();
   await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/03/30 · 資料來源：SEC ＋ Yahoo 欄位回補');
 });
@@ -250,8 +250,8 @@ test('financial controls stay compact and the header scrolls away from the figur
   await mockFinancials(page);
   await page.goto('./?page=financials&symbol=AAPL&p=a');
   const head = page.locator('.fin-head');
-  await expect(head.locator('.fin-head-main .fin-quality')).toBeVisible();
-  await expect(head.locator('.fin-head-main').getByRole('button', { name: '搜尋其他股票' })).toBeVisible();
+  await expect(head.locator('.fin-head-row .fin-quality')).toBeVisible();
+  await expect(head.locator('.fin-head-main').getByRole('button', { name: '切換股票' })).toBeVisible();
   await settleLayout(page);
   const bounds = await head.boundingBox();
   // On phones the title, stock tabs and period controls occupy three rows, raising the measured maximum to 149 px.
@@ -297,7 +297,12 @@ test('annual cards: ten labelled bars, tap shows formula inputs, notes are hones
   await mockFinancials(page);
   await page.goto('./?page=financials&symbol=AAPL&p=a');
   await expect(page.locator('.fin-title')).toContainText('AAPL');
-  await expect(page.locator('.fin-title')).toContainText('USD');
+  const sourceSummary = page.locator('.fin-notes > summary');
+  await sourceSummary.click();
+  await expect(page.getByTestId('financials-currency')).toBeVisible();
+  await expect(page.getByTestId('financials-currency')).toHaveText('財報幣別：USD');
+  await sourceSummary.click();
+  await expect(page.locator('.fin-title')).toContainText('美股');
   await expect(page.locator('.fin-card')).toHaveCount(6);
   const growth = page.locator('.fin-card[data-group="growth"]');
   // EPS leads the growth card; the revenue bars (億美元) are the amounts these checks read.
@@ -587,7 +592,7 @@ test('retry is one-shot for its symbol, even if the user leaves before the respo
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...JSON.parse(fixtures.AAPL!), symbol: 'NVDA' }) });
   });
   const pick = async (symbol: string) => {
-    await page.getByRole('button', { name: '搜尋其他股票' }).click();
+    await page.getByRole('button', { name: '切換股票' }).click();
     await page.locator('.fin-search input').fill(symbol);
     await page.locator('.fin-search .search-results li').filter({ hasText: symbol }).first().click();
     await expect(page).toHaveURL(new RegExp(`symbol=${symbol}`));
@@ -620,7 +625,7 @@ test('back to the chart and switching stocks preserves the selected quarterly pe
   await mockFinancials(page);
   await page.goto('./?page=financials&symbol=AAPL&p=q');
   await expect(page).toHaveURL(/page=financials&symbol=AAPL&p=q$/);
-  await page.getByRole('button', { name: '搜尋其他股票' }).click();
+  await page.getByRole('button', { name: '切換股票' }).click();
   await page.locator('.fin-search input').fill('2330');
   await page.locator('.fin-search .search-results li').filter({ hasText: '台積電' }).first().click();
   await expect(page).toHaveURL(/symbol=2330\.TW&p=q$/);
@@ -1505,4 +1510,26 @@ test.describe('financial peer comparison', () => {
     await expect(table.getByText('這檔股票沒有可對齊的期間')).toHaveCount(0);
     await expect(table.getByRole('row', { name: /所選同業中位數/ })).toBeVisible();
   });
+});
+
+
+test('batch14 A7 A9 A11 A12 financial cards disclose their own period and omit off-tab sections', async ({ page }) => {
+  const fixture = JSON.parse(fixtures.AAPL!);
+  const index = fixture.quarterly.end.length - 1;
+  const latest = `FY${fixture.quarterly.fy[index]} Q${fixture.quarterly.fq[index]}`;
+  for (const key of ['operatingCashFlow', 'capex', 'freeCashFlow']) {
+    if (fixture.quarterly.values[key]) fixture.quarterly.values[key][index] = null;
+  }
+  await mockFinancials(page, {}, { AAPL: JSON.stringify(fixture) });
+  await page.route('**/report/insider-buys-us.json', route => route.fulfill({ status: 503 }));
+  await page.goto('./?page=financials&symbol=AAPL&p=q');
+  const growth = page.locator('.fin-card[data-group="growth"]');
+  await expect(growth.locator(':scope > summary')).toContainText(latest);
+  await expect(growth.locator('.fin-chips')).toContainText(/FY\d{4} Q\d – FY\d{4} Q\d/);
+  await expect(page.locator('.fin-sumfold > summary')).toContainText(/EPS CAGR.*FY\d{4}.*FY\d{4}/);
+  await expect(page.locator('.fin-card[data-group="cashFlow"] > summary')).toContainText('此欄位尚無資料，顯示');
+  await expect(page.getByText('價量分析 · 異常量與放量／縮量比例')).toHaveCount(0);
+  await expect(page.getByText('SEC 8-K 重大事件雷達')).toHaveCount(0);
+  await expect(page.getByText('美股內部人買進資料暫時無法取得。')).toHaveCount(0);
+  await expect(page.getByText('其他財報查詢', { exact: true })).toBeVisible();
 });

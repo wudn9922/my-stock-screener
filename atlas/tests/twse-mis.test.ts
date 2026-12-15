@@ -178,12 +178,29 @@ describe('TWSE MIS per-instance batching, caching and fallback', () => {
     const client = new TwseMisClient({ fetcher, now: () => MIS_NOW, timeoutMs: 10 });
     expect(await client.get(['^TWII'])).toEqual(new Map());
   });
-  it.each(['2026-11-05T00:59:59Z', '2026-11-05T05:30:01Z', '2026-11-07T01:47:00Z'])('never calls MIS outside regular session %s', async (date) => {
+  it.each(['2026-11-05T00:59:59Z', '2026-11-07T01:47:00Z'])('does not call MIS before opening or on weekends %s', async (date) => {
     const fetcher = vi.fn(async () => response());
     const now = Date.parse(date), client = new TwseMisClient({ fetcher, now: () => now });
     expect(inMisSession(now)).toBe(false);
     expect(await client.get(['^TWII'])).toEqual(new Map()); expect(fetcher).not.toHaveBeenCalled();
   });
+});
+
+it('keeps both validated 13:30 Taiwan index closes without serving an intraday or equity close after hours', async () => {
+  let now = Date.parse('2026-11-05T06:00:00Z');
+  const rows = misRows();
+  const fetcher = vi.fn(async (_input: Parameters<typeof fetch>[0]) => Response.json({ msgArray: rows }));
+  const client = new TwseMisClient({ fetcher, now: () => now });
+  expect(await client.get(['^TWII', '^TWOII', '2330.TW'])).toEqual(new Map());
+  expect(new URL(String(fetcher.mock.calls[0]?.[0])).searchParams.get('ex_ch')).toBe('tse_t00.tw|otc_o00.tw');
+  rows.forEach(row => { row.t = '13:30:00'; });
+  now += 20_000;
+  const closes = await client.get(['^TWII', '^TWOII', '2330.TW']);
+  expect([...closes.keys()]).toEqual(['^TWII', '^TWOII']);
+  expect(closes.get('^TWOII')?.priceTime).toBe(Date.parse('2026-11-05T05:30:00Z') / 1000);
+  now += 60 * 60 * 1000;
+  expect((await client.get(['^TWOII'])).has('^TWOII')).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
 it('serves fresh warrant books during queue contention without reviving expired prices or fetching misses out of turn', async () => {

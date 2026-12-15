@@ -59,17 +59,38 @@ def upstream_wait(providers, route, fallback):
     return wait
 
 
-def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep):
-    """factories: {route: Providers}. Returns rows of (symbol, route, status, reason)."""
+def free_left(providers, route):
+    """ember.run's quota_left: (0, 1) once the upstream asks for a wait longer than this run can give."""
+    hint = providers.retry_hint.get(route)
+    return (0 if hint is not None and upstream_wait(providers, route, 0) is None else 1, 1)
+
+
+def stop_text(stop_reason, providers, route):
+    hint = providers.retry_hint.get(route)
+    if hint is not None and stop_reason.endswith("; no free requests left today"):
+        return f"Rate limit (HTTP 429); upstream asks to wait {int(hint)}s"
+    return stop_reason
+
+
+def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None):
+    """factories: {route: Providers}. Returns rows of (symbol, route, status, reason).
+
+    limit: stop after this many stocks had evidence; a stock without evidence makes way for the next one."""
     rows = []
+    used = 0
     for company in companies:
+        if limit is not None and used >= limit:
+            break
         symbol = company["symbol"]
         stamp = current()
         try:
             public, news, segments = pe.evidence_for(company, session, sec, stamp)
-        except (pe.UnresolvedEvidence, pe.Skipped, pe.Transient, requests.RequestException, KeyError, TypeError,
-                ValueError, pe.ET.ParseError):
-            rows.append((symbol, "-", "skipped", "evidence unavailable"))
+        except (pe.Invalid, pe.Skipped, pe.Transient, requests.RequestException, KeyError, TypeError,
+                ValueError, pe.ET.ParseError) as error:
+            # RSS outages raise Invalid; skip the stock instead of ending the whole comparison.
+            reason = pe.stock_failure_reason(error) if isinstance(error, (pe.Invalid, pe.Skipped)) else "evidence unavailable"
+            rows.append((symbol, "-", "skipped", reason))
+            print(f"compare_result route=- symbol={pe.normalize(symbol) or '-'} status=skipped reason={reason}", flush=True)
             continue
         safe = pe.normalize(public["symbol"]) or "-"
         (out / "evidence").mkdir(parents=True, exist_ok=True)
@@ -79,6 +100,7 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
         except pe.Skipped as error:
             rows.append((symbol, "-", "skipped", pe.stock_failure_reason(error)))
             continue
+        used += 1
         (out / "evidence" / (safe + ".txt")).write_text(prompt, encoding="utf-8")
         old = output / (public["symbol"] + ".json")
         if old.is_file():
@@ -149,7 +171,7 @@ def main(argv=None):
         qwen.sort(key=lambda company: not has_segments(company))
         factories = {name: make_providers(session, env, name, args.count, deadline) for name in names}
         out = Path(args.out)
-        rows = compare(qwen[:args.count], pe.OUTPUT, out, pe.NewsPacer(session), sec, factories)
+        rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count)
         content = ("## Conservative PE free-model comparison (nothing published)\n"
                    f"Routes: {', '.join(f'{n} = {ROUTES[n][1]}' for n in names)} | reasoning: {REASONING_EFFORT} | "
                    f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s\n\n"
@@ -168,9 +190,10 @@ def main(argv=None):
         # The ember loop picks a fallback; a longer upstream Retry-After wins (at most MAX_WAIT).
         time.sleep(upstream_wait(providers, route, seconds) or seconds)
 
-    # A free-tier 429 here is a pacing limit, not the end of the day: keep waiting while time is left.
+    # A free-tier 429 is a pacing limit: wait while the upstream's Retry-After fits, stop when it does not.
     counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
-                                          quota_left=lambda: (1, 1), sleep=pause)
+                                          quota_left=lambda: free_left(providers, route), sleep=pause)
+    stop_reason = stop_text(stop_reason, providers, route)
     remaining_qwen = sum(1 for symbol in selected
                          if (report := ember.read_report(pe.OUTPUT / (symbol + ".json"))) is not None
                          and ember.is_qwen(report))

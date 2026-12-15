@@ -506,3 +506,15 @@ class CandleSources(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TaiwanReferenceQuoteTests(unittest.TestCase):
+    def test_current_taipei_print_separate_from_completed_candle(self):
+        now = datetime.fromisoformat("2026-12-15T13:40:00+08:00")
+        traded = int(datetime.fromisoformat("2026-12-15T13:29:00+08:00").timestamp())
+        info = {"regularMarketTime": traded, "regularMarketPrice": 31.21}
+        self.assertEqual(research_candles.taiwan_fx_reference(info, now, "2026-12-14"), {
+            "observedAt": "2026-12-15T13:29:00+08:00", "asOf": "2026-12-15", "price": 31.21})
+        self.assertIsNone(research_candles.taiwan_fx_reference(info, now, "2026-12-15"))
+        self.assertIsNone(research_candles.taiwan_fx_reference(info, now - timedelta(hours=1), "2026-12-14"))
+        self.assertIsNone(research_candles.taiwan_fx_reference(info, now + timedelta(days=1), "2026-12-14"))

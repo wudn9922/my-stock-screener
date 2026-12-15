@@ -158,10 +158,9 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await expect(costDetails.getByRole("columnheader", { name: "正向淨買超", exact: true })).toBeVisible();
   await expect(costDetails.locator("tbody tr").first().locator("td").nth(1)
     .getByTitle("原始股數：3,090,730 股")).toContainText("3,091 張");
-  const volume = page
-    .locator("details.data-research")
-    .filter({ has: page.locator(":scope > summary", { hasText: "價量分析" }) });
-  await volume.locator(":scope > summary").click();
+  await expect(page.locator('.financials-page-body details.data-research > summary').filter({ hasText: '價量分析' })).toHaveCount(0);
+  await page.getByTestId("stock-tab-volume").click();
+  const volume = page.getByRole("region", { name: "價量分析結果", exact: true });
   await expect(volume.locator(".research-stats dt")).toHaveText([
     "上漲縮量比例", "下跌放量比例", "上漲放量比例", "下跌縮量比例", "異常量 RVOL20",
   ]);
@@ -189,7 +188,9 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await expect(
     page.getByRole("heading", { name: "大戶持股比例與集保戶人數" }),
   ).toHaveCount(0);
-  const sec = page
+  await expect(page.locator('.financials-page-body details.data-research > summary').filter({ hasText: 'SEC 8-K' })).toHaveCount(0);
+  await page.getByTestId("stock-tab-research").click();
+  const sec = page.getByRole("region", { name: "研究", exact: true })
     .locator("details.data-research")
     .filter({ has: page.locator(":scope > summary", { hasText: "SEC 8-K" }) });
   await sec.locator(":scope > summary").click();
@@ -264,7 +265,13 @@ test("chart research panel leaves candles mounted and settings intact", async ({
   await expect(volume.getByText("上漲縮量比例", { exact: true })).toBeVisible();
   await expect(volume.locator(".stock-official-notices")).toHaveCount(0);
   await settleLayout(page);
-  const volumeBounds = await volume.evaluate((element) => ({
+  // The route scrolls with the page, not an inner volume card. Its last
+  // card must remain reachable above the dock, even on a short phone.
+  expect(await volume.evaluate((element) => getComputedStyle(element).overflowY)).toBe("visible");
+  const end = volume.getByText("下跌縮量比例", { exact: true });
+  await end.scrollIntoViewIfNeeded();
+  await expect(end).toBeInViewport({ ratio: 1 });
+  const volumeBounds = await end.evaluate((element) => ({
     bottom: element.getBoundingClientRect().bottom,
     navigation: document.querySelector(".site-tabbar")?.getBoundingClientRect(),
   }));
@@ -293,8 +300,9 @@ test("missing research has a separate honest state", async ({ page }) => {
     route.fulfill({ status: 503 }),
   );
   await page.goto("./?page=financials&symbol=AAPL");
-  await page.locator("summary").filter({ hasText: "價量分析" }).click();
+  await expect(page.locator('.financials-page-body details.data-research > summary').filter({ hasText: '價量分析' })).toHaveCount(0);
+  await page.getByTestId("stock-tab-volume").click();
   await expect(
-    page.getByText("資料來源暫時無法取得（HTTP 503）。"),
+    page.getByRole("region", { name: "價量分析結果", exact: true }).getByText("資料來源暫時無法取得（HTTP 503）。"),
   ).toBeVisible();
 });

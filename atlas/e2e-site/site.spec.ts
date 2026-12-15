@@ -87,14 +87,17 @@ test('2330 shows the source fiscal year next to its TTM valuation in the chart h
   await mockSite(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   const header = page.getByTestId('valuation');
-  await expect(header.locator('dt').first()).toHaveText('本益比 FY2025');
-  await expect(header.getByText('FY2025', { exact: true })).toBeVisible();
+  const annual = header.locator('dt').first();
+  await expect(annual.locator('[title]')).toHaveAttribute('title', '上個完整年度（FY2025）本益比');
+  await expect(annual.locator('.ws-pe-basis-full, .ws-pe-basis-short').filter({ visible: true })).toHaveText(
+    page.viewportSize()!.width <= 480 ? 'FY2025' : '上個完整年度（FY2025）',
+  );
   await expect(header.getByText('TTM', { exact: true })).toBeVisible();
   await expect(header.locator('dt').last()).toContainText('TTM');
   await expect(header.locator('dd').last()).toHaveText('22.6');
   await page.getByTestId('valuation-help-toggle').click();
   const help = page.getByRole('region', { name: '本益比說明', exact: true });
-  await expect(help).toContainText('本益比（2025 年度 EPS）');
+  await expect(help).toContainText('本益比（上個完整年度 FY2025，EPS 45.25 TWD）');
   await expect(help).toContainText('本益比 TTM（近四季 EPS）');
 });
 

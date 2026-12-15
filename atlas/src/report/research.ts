@@ -211,6 +211,7 @@ const asset = meta.extend({
   unit: z.string().optional(),
   instrumentType: z.string().optional(),
   latest: n.optional(),
+  referenceQuote: z.object({ price: n.positive(), asOf: day, observedAt: z.iso.datetime({ offset: true }) }).optional(),
   history: z.array(z.tuple([day, n])).optional(),
   changes: z.record(z.string(), nullable).optional(),
   baseCurrency: z.string().nullish(),

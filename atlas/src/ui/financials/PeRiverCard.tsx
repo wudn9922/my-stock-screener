@@ -129,6 +129,7 @@ export function PeRiverPanel({
               <span className="pe-river-price">{priceDate} · {current.close.toFixed(2)} {market.currency}</span>
               <span className="fin-period">{current.basis === 'ttm' ? 'TTM' : '年度'} EPS {current.eps.toFixed(2)} · 期末 {current.epsPeriodEnd}</span>
             </div>
+            <p className="pe-river-fine">河流圖口徑：{delayText(history.market)}與頂部即時 EPS 口徑可能不同。</p>
             {current.basis === 'annual' && <p className="pe-river-fine">未能以符合條件的連續四季 EPS 計算 TTM，改採年度 EPS。</p>}
             <div className="fin-chips">
               <span className="fin-chip pe-percentile">{percentileText(current)}</span>

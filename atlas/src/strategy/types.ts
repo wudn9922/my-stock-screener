@@ -29,6 +29,8 @@ export interface StrategyInput {
 
 export interface ExecutionCosts {
   commissionBps?: number;
+  /** Tax on sell orders (long exit / short entry), not on buy orders. */
+  sellTaxBps?: number;
   slippageBps?: number;
 }
 
@@ -99,6 +101,7 @@ export interface StrategyResult {
   assumptions: {
     execution: 'next-bar-open';
     commissionBps: number;
+    sellTaxBps: number;
     slippageBps: number;
     initialCapital: number;
     positionSizing: '100%-of-current-equity';

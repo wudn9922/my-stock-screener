@@ -37,7 +37,7 @@ export function DrawingPanel({
           <br />
           建立你的第一條線
           <br />
-          <span>按住 → 拖曳 → 放開，每個端點一次</span>
+          <span>水平／垂直線：點一下放置；多點工具：每個端點按住 → 拖曳 → 放開。</span>
         </div>
       )}
       {drawings.map((d, i) => (

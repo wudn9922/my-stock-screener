@@ -16,6 +16,7 @@ RESEARCH_BTC_ONLY_CRON = "23 5 * * 0,1"
 SCHEDULES = {
     "breadth-calibration.yml": ("市場寬度參數校準", ("0 8 1 1,4,7,10 *",)),
     "conservative-pe-ai.yml": ("保守本益比 AI", ("17 3 * * *", "43 15 * * *")),
+    "conservative-pe-free-fill.yml": ("保守本益比免費補值", ("37 * * * *",)),
     "daily-watchdog.yml": ("每日報告健康檢查", ("23 17 * * *",)),
     "data-status.yml": ("資料狀態", ("35 0 * * *", "35 10 * * *", "35 15 * * *")),
     "dependency-audit.yml": ("依賴項稽核", ("20 3 * * 0",)),
@@ -27,6 +28,7 @@ SCHEDULES = {
     "market-calendar.yml": ("市場行事曆", ("20 0 * * *",)),
     "market-extras.yml": ("市場補充行情", ("41 1 * * 2-6", "41 12 * * 1-5", "41 13 * * 1-5", "41 21 * * 1-5", "41 22 * * 1-5")),
     "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6", RESEARCH_BTC_ONLY_CRON)),
+    "refresh-us-rates.yml": ("美國利率", ("13 1 * * 1-5",)),
     "schedule.yml": ("每日報告", ("47 8 * * 0-5",)),
     "schedule-us-saturday.yml": ("週六美股報告", ("47 8 * * 6",)),
     "tw-chips.yml": ("台股籌碼", ("41 11 * * 1-5",)),

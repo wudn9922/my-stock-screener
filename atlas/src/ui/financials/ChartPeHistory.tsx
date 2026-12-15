@@ -46,7 +46,7 @@ export function ChartPeHistory({ symbol }: { symbol: string }) {
   return <section ref={ref} className="card chart-pe-history" aria-label={`${symbol} 本益比走勢`}>
     <div className="chart-pe-heading"><h2>本益比走勢</h2><span ref={readout}>{headline}</span></div>
     {!loaded ? <p role="status">{near ? '載入歷史本益比…' : '往下滑即可載入本益比圖表。'}</p> : error ? <div role="status"><p>{error}</p><button className="ghost-button" type="button" onClick={() => { setLoaded(undefined); setAttempt(value => value + 1); }}>重新載入本益比</button></div> : result?.status === 'unavailable' ? <p role="status">{result.message}</p> : data ? <>
-      <TimeChart className="chart-pe-canvas" lines={lines} format={value => formatMultiple(value)} zoom ariaLabel={`${symbol} 歷史本益比折線圖，可拖曳縮放`} onHover={showHover} />
+      <TimeChart className="chart-pe-canvas" lines={lines} format={value => formatMultiple(value)} zoom hideLatestLabel leftPaddingBars={24} countUnit="週" ariaLabel={`${symbol} 歷史本益比折線圖，可拖曳縮放`} onHover={showHover} />
       <p className="source-note">雙指縮放或拖曳時間軸查看歷史。{loaded.prices.status === 'ok' && loaded.prices.stale ? '目前顯示快取資料。' : ''}</p>
     </> : null}
     <HelpDisclosure label="本益比計算與資料說明">

@@ -15,7 +15,7 @@ describe('stock digest', () => {
     expect(visible).toHaveLength(1);
     expect(digestText(visible[0]!)).toBe('2026Q3 毛利率 42.1% → 38.6%（-3.5pp）');
     expect(visibleDigest(data, 'MSFT', '2026-11-28')).toEqual([]);
-    expect(digestText(visibleDigest(data, '2330.TW', '2026-11-28', ['2026-11-27'])[0]!)).toContain('投信');
+    expect(digestText(visibleDigest(data, '2330.TW', '2026-11-28', ['2026-11-27'])[0]!)).toBe('投信連買 3 日後轉為賣超');
     expect(stockDigestSchema.safeParse({ ...data, version: 2 }).success).toBe(false);
     expect(stockDigestSchema.safeParse({ ...data, stocks: { AAPL: [{ kind: 'sec-restatement', date: '2026-02-30', period: '2025-12-31' }] } }).success).toBe(false);
   });
@@ -31,6 +31,7 @@ describe('stock digest', () => {
     } });
     const rows = visibleDigest(data, '2330.TW', '2026-11-28', dates);
     expect(rows.filter(row => row.kind === 'foreign-reversal').map(row => row.date)).toEqual(dates.slice(1, 6));
+    expect(digestText(rows.find(row => row.kind === 'foreign-reversal')!)).toBe('外資連賣 3 日後轉為買超');
     expect(rows.filter(row => row.kind === 'trust-reversal').map(row => row.date)).toEqual(['2026-11-23']);
     expect(visibleDigest(data, '2330.TW', '2026-11-28').map(row => row.kind)).toEqual(['gross-margin']);
   });

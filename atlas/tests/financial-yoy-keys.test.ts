@@ -338,3 +338,13 @@ describe('YoY overlay geometry', () => {
     expect(linePath([])).toBe('');
   });
 });
+
+
+it('caps only the expressly configured YoY chart and clamps its SVG positions (#8)', () => {
+  const scale = overlayScale([120, 1270, null, -580], 20, 180, 300)!;
+  expect(scale.ticks).toEqual([300, 0, -300]);
+  expect(scale.yOf(1270)).toBe(20);
+  expect(scale.yOf(-580)).toBe(180);
+  expect(scale.yOf(120)).toBeGreaterThan(20);
+  expect(overlayScale([120, 1270], 20, 180)?.hi).toBe(1270);
+});

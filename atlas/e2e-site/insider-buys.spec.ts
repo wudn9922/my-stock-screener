@@ -57,16 +57,30 @@ test('filters US rows by current cluster status and does not show unfiltered row
   await expect(page.locator('.screener-row')).toContainText('AAPL');
 });
 
-test('failed insider report can be retried without treating it as no purchases', async ({ page }) => {
+test('failed insider report is hidden on stock financials, diagnosed in data status, and recovers', async ({ page }) => {
   await mockSite(page);
   let ready = false;
   await page.route('**/report/insider-buys-us.json', route => ready
     ? route.fulfill({ json: report }) : route.fulfill({ status: 503 }));
+  const source = {
+    id: 'us-insider-buys', name: '美股內部人買進（SEC Form 4）', market: 'US', status: 'missing',
+    dataDate: null, generatedAt: null, expectedDate: seen, lagTradingDays: null, reason: '資料尚未產生或暫時無法取得。',
+  };
+  await page.route('**/report/data-status.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: seen + 'T22:00:00Z', summary: { ok: 0, late: 0, stale: 0, missing: 1 },
+    workflows: [], sources: [source],
+  } }));
+  const failure = page.waitForResponse(response => response.url().endsWith('/insider-buys-us.json'));
   await page.goto('./?page=financials&symbol=AAPL');
+  expect((await failure).status()).toBe(503);
   const card = page.getByRole('article', { name: '美股內部人買進' });
-  await expect(card).toContainText('暫時無法取得');
-  await expect(card).not.toContainText('未查到');
+  await expect(card).toHaveCount(0);
+  await expect(page.getByText(/美股內部人買進資料暫時無法取得|未查到內部人買進/)).toHaveCount(0);
+  await page.goto('./?page=console&view=status');
+  const diagnostic = page.locator('.data-status-source').filter({ hasText: source.name });
+  await diagnostic.locator('summary').click();
+  await expect(diagnostic).toContainText(source.reason);
   ready = true;
-  await card.getByRole('button', { name: '重試' }).click();
+  await page.goto('./?page=financials&symbol=AAPL');
   await expect(card).toContainText('合計 US$1,202');
 });
