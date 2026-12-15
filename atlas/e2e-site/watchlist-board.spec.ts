@@ -1,8 +1,8 @@
 import { settleLayout } from './layout';
-import { openListActions } from './archive-fixture';
+import { archives, openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { buildReport, mockSite, yahooChart } from './mocks';
+import { buildReport, dailyBars, mockSite, yahooChart } from './mocks';
 import { accessEnvelope, accountDatabase, accountPreference, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { createWatchlist } from '../src/watchlists/model';
 
@@ -393,7 +393,14 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
   await page.keyboard.press('Escape');
   await expect(membership).toBeHidden();
   await page.locator('nav:visible').getByRole('button', { name: '自選', exact: true }).click();
-  await expect(board(page).getByTestId('board-live-time')).toContainText('已收盤');
+  const timeRow = board(page).getByTestId('board-live-time');
+  await expect(timeRow).toContainText('已收盤');
+  const originalViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 600, height: originalViewport.height });
+  await expect(timeRow).toBeVisible();
+  expect(await timeRow.evaluate(el => el.clientWidth)).toBeGreaterThan(100);
+  expect(await timeRow.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.setViewportSize(originalViewport);
   await page.getByRole('region', { name: '雲端清單還原' }).getByRole('button', { name: '稍後' }).click();
   await source(page, '我的清單').click();
   const restore = board(page).getByRole('region', { name: '雲端清單還原' });
@@ -410,35 +417,22 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
   await expect(star).toHaveAttribute('aria-label', /^已在清單中/);
 });
 
-test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #88–91)', async ({ page }, testInfo) => {
+test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #88,91)', async ({ page }, testInfo) => {
   await page.clock.setFixedTime(new Date('2026-10-10T06:00:00Z'));
-  await mockMarketLogin(page);
   await mockSite(page);
   await trending(page, ['META', 'ORCL']);
-  const snapshot = (symbol: string) => {
-    const response = yahooChart(symbol, '1d');
-    const result = response.chart.result[0]!;
-    const quote = result.indicators.quote[0]!;
-    const close = symbol === 'META' ? 96 : 104;
-    const prices = quote.close.map((_, i) => {
-      const fraction = i / (quote.close.length - 2);
-      return i === quote.close.length - 1 ? close : symbol === 'META' ? 60 + fraction * 40 : 140 - fraction * 40;
+  // Pin the public archive so the two rows must use their six-month paths, not a live print.
+  await archives(page, ['META', 'ORCL'], symbol => {
+    const history = dailyBars(symbol).slice(-125);
+    const last = history.at(-1)!;
+    const sequence = [...history, { ...last, time: Date.parse('2026-10-09T13:30:00Z') / 1000 }];
+    return sequence.map((bar, i) => {
+      const fraction = i / (sequence.length - 2);
+      const close = i === sequence.length - 1
+        ? symbol === 'META' ? 96 : 104
+        : symbol === 'META' ? 60 + fraction * 40 : 140 - fraction * 40;
+      return { ...bar, open: close, high: close + 1, low: close - 1, close };
     });
-    quote.close = prices;
-    quote.open = prices;
-    quote.high = prices.map(p => p + 1);
-    quote.low = prices.map(p => p - 1);
-    result.meta.regularMarketTime = Number.NaN; // No verified intraday print: test the daily fallback.
-    result.meta.regularMarketPrice = close;
-    result.meta.chartPreviousClose = 100;
-    return response;
-  };
-  await page.route('https://edge.test/functions/v1/market-chart**', route => {
-    const params = new URL(route.request().url()).searchParams;
-    const symbols = params.get('quotes')?.split(',');
-    if (symbols) return route.fulfill({ json: { results: Object.fromEntries(symbols.map(symbol => [symbol, snapshot(symbol)])), errors: {} } });
-    const symbol = params.get('symbol');
-    return symbol === 'META' || symbol === 'ORCL' ? route.fulfill({ json: snapshot(symbol) }) : route.fallback();
   });
   for (const width of [600, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -451,10 +445,6 @@ test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #8
     await expect(orcl.locator('.wb-spark.up polyline')).toHaveCount(1);
     await expect(meta.getByText('近半年日線')).toBeVisible();
     await expect(orcl.getByText('近半年日線')).toBeVisible();
-    const status = board(page).getByTestId('board-live-time');
-    await expect(status).toContainText('已收盤');
-    expect(await status.evaluate(el => el.clientWidth)).toBeGreaterThan(100);
-    expect(await status.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     if (testInfo.project.name.startsWith('desktop-')) {
       const screenshot = 'pwa-atlas-b13-d-088-' + width + '.png';
       await page.screenshot({ path: testInfo.outputPath(screenshot) });

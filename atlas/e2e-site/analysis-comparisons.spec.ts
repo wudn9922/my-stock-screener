@@ -440,7 +440,7 @@ test("public signal outcomes show mature horizons and suppress small-sample retu
         "daily-scan-v1": { startDate: "2026-08-01", lastSignalDate: "2026-11-25", capturedSessions: 12,
           pendingVerification: pending(6, ["2317.TW"]), windows: { '1': window, '3': window, '6': window } },
         "ambush-v1": { startDate: "2026-11-16", lastSignalDate: "2026-11-26", capturedSessions: 9,
-        windows: { '1': window, '3': window, '6': window } } } } }
+        windows: { '1': { ...window, pendingVerification: pending(0, []) }, '3': window, '6': window } } } } }
   } }));
   await page.goto("./?page=screener&group=tw_all");
   await page.getByText("訊號事後表現", { exact: true }).click();
@@ -454,7 +454,8 @@ test("public signal outcomes show mature horizons and suppress small-sample retu
   const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
   const oldScan = card.getByRole('region', { name: '每日公開掃描清單' });
   await expect(card).toContainText('台股每日掃描缺漏日期：2026-11-18');
-  await expect(active.getByRole("note", { name: "近 1 月待查證訊號" })).toHaveText("近 1 月沒有待查證訊號。");
+  await expect(card.getByText("近 1 月沒有待查證訊號的群組：潛伏 v2、潛伏 v1。", { exact: true })).toHaveCount(1);
+  await expect(active.getByRole("note", { name: "近 1 月待查證訊號" })).toHaveCount(0);
   await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號（舊版資料）" })).toContainText("舊版資料未分列近 1 月；近 6 月有 6 筆");
   await expect(legacy.getByRole("note")).toHaveCount(0);
   await expect(legacy).toContainText("自 2026-11-16 開始累積");
@@ -540,11 +541,17 @@ test('main text excludes decorative runs; native disclosure keeps keyboard behav
     version: 1, generatedAt: '2026-12-15T06:08:00Z',
     coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 }, events: [], moves: {},
   } }));
-  for (const route of ['?page=chart&symbol=2330.TW&tf=1D', '?page=financials&symbol=2330.TW',
-    '?page=world&view=commodities', '?page=themes', '?page=console&view=status', '?page=watchlist']) {
+  for (const [route, ready] of [
+    ['?page=chart&symbol=2330.TW&tf=1D', '.stock-tabs'],
+    ['?page=financials&symbol=2330.TW', '.financials-page'],
+    ['?page=world&view=commodities', '.world-page'],
+    ['?page=themes', '.themes-page'],
+    ['?page=console&view=status', '.data-status-panel'],
+    ['?page=watchlist', '.watchlist-board'],
+  ]) {
     await page.goto('./' + route);
     const main = page.locator('main');
-    await expect(main).toBeVisible();
+    await expect(main.locator(ready).filter({ visible: true }).first()).toBeVisible();
     // Browser text, not DOM textContent or a sanitised copy.
     expect(await main.innerText()).not.toMatch(/›\s*›|＋\s*＋/);
   }

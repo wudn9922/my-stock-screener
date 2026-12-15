@@ -7,7 +7,8 @@
 #root :is(.help-disclosure, .research-note, .fin-explanation, .screener-near, .screener-reason, .themes-help) > summary::before {
   content: none;
 }
-#root details:not(.fin-fold, .data-status-source) > summary::after,
+#root details:not(.fin-fold, .data-status-source) > summary:not(.holding-compact-row)::after,
+#root .holding-compact-row .holding-identity small::after,
 #root .data-status-source .data-status-name::before {
   content: "";
   display: inline-block;
@@ -21,7 +22,8 @@
   margin-inline: 8px 4px;
   transition: transform .12s ease;
 }
-#root details[open]:not(.fin-fold, .data-status-source) > summary::after,
+#root details[open]:not(.fin-fold, .data-status-source) > summary:not(.holding-compact-row)::after,
+#root details[open] > .holding-compact-row .holding-identity small::after,
 #root .data-status-source[open] .data-status-name::before {
   transform: translateY(-2px) rotate(45deg);
 }
