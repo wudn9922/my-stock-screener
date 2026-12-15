@@ -103,13 +103,16 @@ export default function ConsolePage({ report, navigate, openChart, list: request
 }) {
   const active = usePageActive();
   const compact = useCompactLayout();
-  const me = section === 'settings' && (compact || view==='backup');
+  const me = section === 'settings' && compact;
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const cloudAllowed = access.storageMode === 'cloud';
   const store = watchlistStore();
   const sync = watchlistCloudSync(store);
   const { document, error: storageError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const selected = document.lists.find((entry) => entry.id === requested) ?? document.lists[0];
+  // Lists or the user's own parameter groups make a backup worth exporting; an untouched account has neither.
+  const customGroups = useKnownCustomGroupCount();
+  const nothingToExport = document.lists.length === 0 && !customGroups;
   const [boardSource, setBoardSource] = useState<BoardTab>();
   const [listsView, setListsView] = useState<'lists' | 'holdings'>('lists');
   // Desktop and compact layouts share the existing sub-view URLs. Do not shadow
@@ -493,9 +496,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               {(error || storageError) && <p role="alert" className="console-message">{error || storageError}</p>}
               <p className="muted">匯入時可選擇要還原的類別。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
               {canPersist() && !storageError && <BackupCounts document={document} />}
-              {canPersist() && !storageError && document.lists.length === 0 && <p className="muted">目前沒有可匯出的清單。</p>}
+              {canPersist() && !storageError && nothingToExport && <p className="muted">目前沒有可匯出的清單。</p>}
               <div className="console-actions">
-                <button type="button" className="ghost-button" disabled={!canPersist() || !document.lists.length || !!storageError} onClick={download}
+                <button type="button" className="ghost-button" disabled={!canPersist() || nothingToExport || !!storageError} onClick={download}
                   title={!canPersist() ? '目前僅暫存，未獲保存授權' : undefined}>匯出清單備份</button>
                 <button type="button" className="ghost-button" onClick={() => imported.current?.click()}>匯入備份</button>
                 <input type="file" ref={imported} accept="application/json,.json" hidden
