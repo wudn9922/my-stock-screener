@@ -229,7 +229,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
     // Leave the top of the pane for its legend.
-    series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: 0.34, bottom: 0.12 } });
+    series.priceScale().applyOptions({ scaleMargins: { top: 0.34, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; });
     const host = series.getPane();
