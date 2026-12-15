@@ -159,7 +159,7 @@ export function TimeChart({
         ...(fullYearTicks ? { fixLeftEdge: true, tickMarkFormatter: (time: Time, type: TickMarkType) => {
           const day = timeKey(time);
           return day && (day === firstTickDay || type === TickMarkType.Year)
-            ? `\u2009${day.slice(0, 4)}\u2009` : null;
+            ? `\u2002${day.slice(0, 4)}\u2002` : null;
         } } : {}),
       },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },

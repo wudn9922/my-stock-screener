@@ -85,6 +85,15 @@ test('Atlas XVII: warning charts fit full year ticks at audited widths', async (
   const fixture = JSON.parse(readFileSync(new URL('../tests/fixtures/market-warnings.sample.json', import.meta.url), 'utf8'));
   await page.route('**/report/market-warnings.json', route => route.fulfill({ json: fixture }));
   await page.addInitScript(() => {
+    const overwrite = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.fillRect = function (x, y, width, height) {
+      // The base time axis is repainted with a full bitmap overwrite. Discard
+      // the prior frame's ink before measuring the labels now on screen.
+      if (this.globalCompositeOperation === 'copy' && x === 0 && y === 0 &&
+          width === this.canvas.width && height === this.canvas.height)
+        delete this.canvas.dataset.yearBounds;
+      overwrite.call(this, x, y, width, height);
+    };
     const original = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, width) {
       if (/^20\d{2}$/.test(text.trim()) && this.canvas.closest('.mw-plot')) {
@@ -95,7 +104,8 @@ test('Atlas XVII: warning charts fit full year ticks at audited widths', async (
         const left = (x - ink.actualBoundingBoxLeft) * transform.a + transform.e;
         const right = (x + ink.actualBoundingBoxRight) * transform.a + transform.e;
         const match = this.canvas.dataset.yearBounds?.split(':').map(Number);
-        if (!match || left < match[0]!) this.canvas.dataset.yearBounds = `${left}:${right}`;
+        if (!match || match[2] !== this.canvas.width || match[3] !== this.canvas.height || left < match[0]!)
+          this.canvas.dataset.yearBounds = `${left}:${right}:${this.canvas.width}:${this.canvas.height}`;
       }
       original.call(this, text, x, y, width);
     };
@@ -114,8 +124,9 @@ test('Atlas XVII: warning charts fit full year ticks at audited widths', async (
       await plot.scrollIntoViewIfNeeded();
       await expect.poll(() => plot.locator('canvas[data-year-bounds]').evaluateAll(canvases => canvases.some(canvas => {
         const bitmap = canvas as HTMLCanvasElement;
-        const [left, right] = bitmap.dataset.yearBounds?.split(':').map(Number) ?? [];
-        return left !== undefined && right !== undefined && left >= 0 && right > left && right <= bitmap.width;
+        const [left, right, paintedWidth, paintedHeight] = bitmap.dataset.yearBounds?.split(':').map(Number) ?? [];
+        return left !== undefined && right !== undefined && paintedWidth === bitmap.width && paintedHeight === bitmap.height &&
+          left >= 0 && right > left && right <= bitmap.width;
       }))).toBe(true);
     }
     if (info.project.name === 'desktop-chromium' && width === 390)
