@@ -755,3 +755,5 @@ a.rates-static {
 .yield-band-current { top: 0; height: 34px; border-left: 3px solid var(--warn); }
 .yield-band-current-value { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; font-size: 16px; }
 .yield-band-current-value small { color: var(--text-3); font-size: 12px; }
+
+.rates-direction { color:var(--text-2); }

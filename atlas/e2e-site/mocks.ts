@@ -179,6 +179,8 @@ export const screenerFixtures = {
 };
 /** Installs all site mocks on the page; returns the list of market symbols requested. */
 export async function mockSite(page: Page, options: MockOptions = {}) {
+  // Never hit the public exchange in deterministic site runs. BTC specs override this as needed.
+  await page.route('https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT', route => route.fulfill({ status: 503 }));
   // Legacy source regression fixtures explicitly have no archive. Archive suites override this route.
   await page.route('https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/**', route => route.fulfill({
     status: 404,

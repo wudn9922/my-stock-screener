@@ -1096,3 +1096,14 @@
     flex: 1;
   }
 }
+
+.themes-parents { flex-wrap:wrap; overflow:visible; }
+.themes-parents .chip { max-width:100%; white-space:normal; }
+.themes-help summary { min-height:44px; box-sizing:border-box; align-items:center; }
+.themes-page .tile-name, .themes-page .map-cell .map-code { word-break:keep-all; overflow-wrap:normal; }
+.themes-page .map-cell .map-code { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; max-width:100%; }
+.theme-unbroken { white-space:nowrap; }
+.themes-page .rotation-table-scroll { overflow:auto; }
+.themes-page .rotation-table-scroll :is(thead th:first-child, tbody th[scope=row]) { position:sticky; inset-inline-start:0; z-index:1; background:var(--surface); }
+.themes-page .rotation-table-scroll :is(th,td):nth-child(2) { white-space:nowrap; }
+.map-weight-tip { align-self:center; color:var(--text-2); font-size:12px; }

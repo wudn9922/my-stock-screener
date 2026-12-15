@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { stockParameterMap, stockParameterRows, parameterTickerKey } from '../src/cloud/stockParameters';
+import { isVisibleStockParameterRow, stockParameterMap, stockParameterRows, parameterTickerKey } from '../src/cloud/stockParameters';
 import { reconcileParameterIndicators } from '../src/app/stockParameterIndicators';
 import { miniChartStart } from '../src/ui/miniChartRange';
 import type { ParameterStock } from '../src/cloud/settingsApi';
@@ -148,4 +148,15 @@ describe('one normalized ticker, one shared MA source', () => {
     const dst = ['2026-08-28T13:30:00Z', '2026-08-31T13:30:00Z', '2027-02-28T14:30:00Z'].map(date => ({ time: Date.parse(date) / 1000 }));
     expect(miniChartStart(dst, 6)).toBe(0);
   });
+});
+
+it('hides inert standalone rows without discarding grouped defaults or actual timeframe overrides', () => {
+  const blank = { id: 1, ticker: '1101.TW', group_id: 'ungrouped', ma1: 0, ma2: 0, ma3: 0, ma4: 0 };
+  expect(isVisibleStockParameterRow(blank)).toBe(false);
+  expect(isVisibleStockParameterRow({ ...blank, timeframe_mas: { resetDaily: true } })).toBe(false);
+  expect(isVisibleStockParameterRow({ ...blank, group_id: 'tw_g1' })).toBe(true);
+  expect(isVisibleStockParameterRow({ ...blank, timeframe_mas: { '1W': [30], resetDaily: true } })).toBe(true);
+  expect(isVisibleStockParameterRow({ ...blank, timeframe_mas: { empty: ['1D'] } })).toBe(true);
+  expect(isVisibleStockParameterRow({ ...blank, ma1: 20 })).toBe(true);
+  expect(isVisibleStockParameterRow({ ...blank, group_id: 'admin_index', ma1: 20 })).toBe(false);
 });
