@@ -33,6 +33,7 @@ TIMEOUT_SECONDS = 300
 REASONING_EFFORT = "max"
 MAX_CALLS = 50  # OrcaRouter free tier: 50 requests per UTC day; Zro: own cap.
 MAX_COMPARE = 6
+RATE_LIMIT_WAITS = (65, 125)  # OrcaRouter free tier: 10 requests per minute.
 
 
 def route_row(name, daily_limit):
@@ -48,7 +49,7 @@ def make_providers(session, env, name, daily_limit, deadline, current=pe.now, **
                         config=[route_row(name, daily_limit)], deadline=deadline, current=current, **options)
 
 
-def compare(companies, output, out, session, sec, factories, current=pe.now):
+def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep):
     """factories: {route: Providers}. Returns rows of (symbol, route, status, reason)."""
     rows = []
     for company in companies:
@@ -76,14 +77,25 @@ def compare(companies, output, out, session, sec, factories, current=pe.now):
             target = out / name
             target.mkdir(parents=True, exist_ok=True)
             started = time.monotonic()
-            try:
-                answer = providers.analyze(public, news, segments)
-                pe.write_report(target / (safe + ".json"), public, answer, current())
-                status, reason = "written", "Report written"
-            except (pe.Skipped, pe.StopRun) as error:
-                status, reason = "skipped", pe.stock_failure_reason(error)
-            except (pe.Invalid, pe.Transient, requests.RequestException, KeyError, TypeError, ValueError) as error:
-                status, reason = "failed", pe.stock_failure_reason(error)
+            route = next(iter(providers.rows))
+            for wait in (*RATE_LIMIT_WAITS, None):
+                limited_before = providers.failures.get(route, {}).get("http-429", 0)
+                try:
+                    answer = providers.analyze(public, news, segments)
+                    pe.write_report(target / (safe + ".json"), public, answer, current())
+                    status, reason = "written", "Report written"
+                except (pe.Skipped, pe.StopRun) as error:
+                    status, reason = "skipped", pe.stock_failure_reason(error)
+                except (pe.Invalid, pe.Transient, requests.RequestException, KeyError, TypeError, ValueError) as error:
+                    status, reason = "failed", pe.stock_failure_reason(error)
+                limited = providers.failures.get(route, {}).get("http-429", 0) > limited_before
+                if not limited or wait is None:
+                    break
+                # A per-minute limit, not a refusal: wait and ask again for the same stock.
+                print(f"rate_limited route={name} symbol={safe} wait={wait}", flush=True)
+                sleep(wait)
+                providers.cooling.pop(route, None)
+                providers.disabled.discard(route)
             seconds = round(time.monotonic() - started)
             rows.append((symbol, name, status, f"{reason} ({seconds}s)"))
             print(f"compare_result route={name} symbol={safe} status={status} seconds={seconds} reason={reason}", flush=True)
