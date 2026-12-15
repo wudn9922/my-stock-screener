@@ -59,6 +59,19 @@ def upstream_wait(providers, route, fallback):
     return wait
 
 
+def free_left(providers, route):
+    """ember.run's quota_left: (0, 1) once the upstream asks for a wait longer than this run can give."""
+    hint = providers.retry_hint.get(route)
+    return (0 if hint is not None and upstream_wait(providers, route, 0) is None else 1, 1)
+
+
+def stop_text(stop_reason, providers, route):
+    hint = providers.retry_hint.get(route)
+    if hint is not None and stop_reason.endswith("; no free requests left today"):
+        return f"Rate limit (HTTP 429); upstream asks to wait {int(hint)}s"
+    return stop_reason
+
+
 def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None):
     """factories: {route: Providers}. Returns rows of (symbol, route, status, reason).
 
@@ -177,9 +190,10 @@ def main(argv=None):
         # The ember loop picks a fallback; a longer upstream Retry-After wins (at most MAX_WAIT).
         time.sleep(upstream_wait(providers, route, seconds) or seconds)
 
-    # A free-tier 429 here is a pacing limit, not the end of the day: keep waiting while time is left.
+    # A free-tier 429 is a pacing limit: wait while the upstream's Retry-After fits, stop when it does not.
     counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
-                                          quota_left=lambda: (1, 1), sleep=pause)
+                                          quota_left=lambda: free_left(providers, route), sleep=pause)
+    stop_reason = stop_text(stop_reason, providers, route)
     remaining_qwen = sum(1 for symbol in selected
                          if (report := ember.read_report(pe.OUTPUT / (symbol + ".json"))) is not None
                          and ember.is_qwen(report))
