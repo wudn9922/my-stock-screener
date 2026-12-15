@@ -160,6 +160,7 @@ POLICIES = {
         (("publish", RECEIPT),),
         (("publish-recollection", RECEIPT),),
     ), healthy_jobs=True),
+    "refresh-us-rates.yml": proof("refresh", PUBLISH, "Commit updated US Treasury reports"),
     "schedule.yml": DAILY_PUBLICATION,
     SATURDAY: proof("build", RECEIPT),
     # Its legacy publisher can succeed after a failed/empty chips build.
