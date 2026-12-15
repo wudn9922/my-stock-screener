@@ -35,6 +35,9 @@ for (const [name, type, settings] of [
       ? route.fulfill({ status: 503, json: { ok: false, error: 'No live index settings in Pages smoke' } })
       : route.fallback(),
   );
+  // Keep the real published candles while simulating an unavailable optional ticker.
+  await context.route('https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT',
+    route => route.fulfill({ status: 503 }));
   const reportArchive = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/index/';
   const optionalStockManifests = new Set(['tw/2330.TW.json', 'tw/6488.TWO.json', 'us/AAPL.json']);
   await context.route(

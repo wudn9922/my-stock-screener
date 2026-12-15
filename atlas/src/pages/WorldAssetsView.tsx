@@ -15,6 +15,7 @@ import { WORLD_ASSETS } from '../market-data/worldAssets';
 import { WorldAssetProvider, worldAssetFreshness } from '../market-data/WorldAssetProvider';
 import { formatDateTime, formatPrice, formatPercent, toneClass } from '../ui/format';
 import { completedCryptoDayAt, fxDirectionLabel } from '../ui/marketPresentation';
+import { fetchBtcSpotTicker } from '../market-data/binanceTicker';
 const keys = {
   commodities: ["wti", "brent", "gas", "gold", "silver", "copper"],
   fx: ["usdtwd", "usdjpy", "eurusd", "usdcny", "usdkrw"],
@@ -96,6 +97,23 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
       <Provenance data={asset} />
     </article>
   );
+}
+
+function BitcoinTicker({ active }: { active: boolean }) {
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof fetchBtcSpotTicker>> | undefined>();
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    void fetchBtcSpotTicker(controller.signal).catch(() => null).then(value => {
+      if (!controller.signal.aborted) setSnapshot(value);
+    });
+    return () => controller.abort();
+  }, [active]);
+  return <p role="status" className="source-note btc-spot-snapshot">
+    {snapshot ? <>Binance 24 小時快照 · <strong>{formatPrice(snapshot.price, 2)} USDT</strong>
+      {' · 近 24 小時 '}{formatPercent(snapshot.change)} · 截至 {formatDateTime(snapshot.stamp)}（台北）</>
+      : snapshot === null ? 'Binance 24 小時快照目前無法確認；下方為最近完成的日 K。' : '讀取 Binance 24 小時快照…'}
+  </p>;
 }
 
 function BitcoinChart({ asset, openChart }: { asset?: WorldAsset } & Pick<PageProps, 'openChart'>) {
@@ -211,7 +229,8 @@ export default function WorldAssetsView({
       </div>}
       {view === 'commodities' && <section className="world-crypto" aria-label="加密現貨">
         <h2>加密現貨 · 24 小時交易</h2>
-        <p className="source-note">BTC/USDT 為 Binance 現貨。下方是最近完成的日 K，不是盤中即時價格。</p>
+        <p className="source-note">BTC/USDT 為 Binance 現貨。24 小時快照與下方的已完成日 K 分開顯示。</p>
+        <BitcoinTicker key={attempt} active={active} />
         {!gallery && data.series.btcusdt ? <div className="card asset-list">
           <AssetRow id="btcusdt" asset={data.series.btcusdt} openChart={openChart} />
         </div> : <BitcoinChart asset={data.series.btcusdt} openChart={openChart} />}
