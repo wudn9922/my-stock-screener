@@ -48,6 +48,25 @@ export function inMisSession(nowMs: number): boolean {
     seconds >= 9 * 3600 && seconds <= 13.5 * 3600;
 }
 
+function isTaiwanIndex(symbol: string) {
+  return symbol === "^TWII" || symbol === "^TWOII";
+}
+
+function afterMisClose(nowMs: number) {
+  const day = new Date(nowMs + TAIPEI_OFFSET * 1000);
+  return day.getUTCDay() !== 0 && day.getUTCDay() !== 6 &&
+    (day.getUTCHours() * 60 + day.getUTCMinutes()) >= 810;
+}
+
+function canRequestQuote(symbol: string, nowMs: number) {
+  return inMisSession(nowMs) || (isTaiwanIndex(symbol) && afterMisClose(nowMs));
+}
+
+function isFinalIndexClose(row: MisSnapshot) {
+  const close = Date.parse(`${row.date}T13:30:00+08:00`) / 1000;
+  return row.time === close && row.priceTime === close && row.price !== null;
+}
+
 function number(value: unknown): number | null {
   if (typeof value !== "string" && typeof value !== "number") return null;
   const text = String(value).trim();
@@ -461,27 +480,30 @@ export class TwseMisClient {
   }
 
   async get(symbols: readonly string[]): Promise<Map<string, MisSnapshot>> {
-    if (!inMisSession(this.now())) return new Map();
+    const receivedAt = this.now();
     const requested = [
-      ...new Set(symbols.filter((symbol) => misChannel(symbol) !== null)),
+      ...new Set(symbols.filter((symbol) => misChannel(symbol) !== null && canRequestQuote(symbol, receivedAt))),
     ];
     if (!requested.length) return new Map();
     return await this.queued(new Map<string, MisSnapshot>(), async () => {
       const now = this.now();
-      if (!inMisSession(now)) return new Map();
+      if (!requested.some(symbol => canRequestQuote(symbol, now))) return new Map();
       const date = taipeiDate(now);
       if (this.day !== date) {
         this.cache.clear();
         this.prices.clear();
         this.day = date;
       }
-      const missing = requested.filter((s) =>
-        !this.cache.has(s) || now - this.cache.get(s)!.at >= MIS_CACHE_MS
-      );
+      const missing = requested.filter((s) => {
+        if (!canRequestQuote(s, now)) return false;
+        const entry = this.cache.get(s);
+        if (entry?.value && isTaiwanIndex(s) && afterMisClose(now) && isFinalIndexClose(entry.value)) return false;
+        return !entry || now - entry.at >= MIS_CACHE_MS;
+      });
       for (let i = 0; i < missing.length; i += MAX_SYMBOLS) {
         const chunk = missing.slice(i, i + MAX_SYMBOLS);
         const allowed = () =>
-          inMisSession(this.now()) && taipeiDate(this.now()) === date;
+          chunk.every(symbol => canRequestQuote(symbol, this.now())) && taipeiDate(this.now()) === date;
         const { rows } = await this.requestRows(chunk, allowed);
         if (!rows && !allowed()) break;
         const found = new Map<string, MisSnapshot>();
@@ -492,6 +514,8 @@ export class TwseMisClient {
           ).filter((row): row is MisSnapshot => row !== null);
           if (matches.length !== 1) continue;
           const row = matches[0]!;
+          // Only a confirmed close, never a carried intraday print, may survive the close.
+          if (!inMisSession(this.now()) && !isFinalIndexClose(row)) continue;
           const previous = this.prices.get(row.symbol);
           if (
             row.price !== null && (!previous || row.time >= previous.time)
@@ -529,8 +553,10 @@ export class TwseMisClient {
       }
       return new Map(requested.flatMap((s) => {
         const entry = this.cache.get(s);
-        return entry?.value && this.now() - entry.at < MIS_CACHE_MS &&
-            entry.value.date === taipeiDate(this.now())
+        return entry?.value && entry.value.date === taipeiDate(this.now()) &&
+            (inMisSession(this.now())
+              ? this.now() - entry.at < MIS_CACHE_MS
+              : isTaiwanIndex(s) && afterMisClose(this.now()) && isFinalIndexClose(entry.value))
           ? [[s, entry.value] as const]
           : [];
       }));

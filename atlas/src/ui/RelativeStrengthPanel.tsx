@@ -1,6 +1,6 @@
 import { palette } from '../app/palette';
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getDailyBarResult } from "../app/dataSources";
+import { getCompletedResearchDailyResult } from "../app/dataSources";
 import type { BarResult } from "../market-data/MarketDataProvider";
 import { getMarketProfile } from "../market-data/MarketProfile";
 import { researchBenchmarks, researchComparison, researchPeriods, type ResearchComparison } from '../app/stockResearchRoute';
@@ -13,8 +13,8 @@ import "./analysisComparisons.css";
 
 const percent = (value: number) => `${value.toFixed(1)}%`;
 const CUSTOM = 'custom-stock';
-export function RelativeStrengthPanel({ symbol, options, onChange }: {
-  symbol: string; options?: ResearchComparison; onChange?: (choice: ResearchComparison) => void;
+export function RelativeStrengthPanel({ symbol, name, options, onChange }: {
+  symbol: string; name?: string; options?: ResearchComparison; onChange?: (choice: ResearchComparison) => void;
 }) {
   const tw = getMarketProfile(symbol).market === "TW";
   const [local, setLocal] = useState<ResearchComparison>({});
@@ -57,7 +57,7 @@ export function RelativeStrengthPanel({ symbol, options, onChange }: {
   useEffect(() => {
     if (!benchmark || !publishedListing) return;
     let active = true;
-    void Promise.all([getDailyBarResult(symbol), getDailyBarResult(benchmark)])
+    void Promise.all([getCompletedResearchDailyResult(symbol), getCompletedResearchDailyResult(benchmark)])
       .then(([stock, benchmark]) => {
         if (active) setLoadState({ key: loadKey, result: { stock, benchmark } });
       })
@@ -230,7 +230,7 @@ export function RelativeStrengthPanel({ symbol, options, onChange }: {
           />
           <p className="analysis-caption">
             {comparison.start} → {comparison.end} · {comparison.sessions}{" "}
-            個共同交易日 · 藍：{symbol}／金：{benchmark}
+            個共同交易日 · 藍：{name || symbol}／金：{choices.find(([ticker]) => ticker === benchmark)?.[1] ?? benchmark}
           </p>
           <HelpDisclosure label="相對強弱計算與來源">
             RS 百分位沿用全市場選股報表的排名（1–99），越高越強，是 3／6／9／12 個月相對報酬加權（40/20/20/20）後的市場排名；固定使用報表的市場基準與資料日，不隨下方比較期間或基準切換。未有全市場排名時不推估。

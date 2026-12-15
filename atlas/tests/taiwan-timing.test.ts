@@ -137,3 +137,14 @@ it('round trips Taiwan monthly actual timestamps and calendar extrapolation beyo
     expect(mapper.toLogical(time)).toBeCloseTo(logical, 10);
   }
 });
+
+
+it('uses Taiwan daily retrieval rather than a stale native forming flag after close', () => {
+  const time = unix('2026-12-15T01:00:00Z');
+  const closed = unix('2026-12-15T06:00:00Z');
+  const bar = { time, open: 2, high: 3, low: 1, close: 2, volume: 10 };
+  const data = { bars: [bar], market: taiwan, realtime: { kind: 'fugle' as const, formingAt: time,
+    crossVerified: false, comparableShares: false } };
+  expect(closedBars({ ...data, asOf: closed }, '1D', closed)).toEqual([bar]);
+  expect(closedBars({ ...data, asOf: unix('2026-12-15T05:25:00Z') }, '1D', closed)).toEqual([]);
+});

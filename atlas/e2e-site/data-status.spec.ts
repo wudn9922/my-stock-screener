@@ -130,7 +130,7 @@ test("status tab groups all states, Taiwan time, explanations and Actions links 
   if (!isCompactConsole(page)) await expect(page.getByRole("group", { name: "控制台分頁" })).toBeVisible();
   await openConsoleSection(page, "status");
   const panel = page.getByRole("region", { name: "資料狀態", exact: true });
-  await expect(panel.getByRole("heading", { level: 2 })).toHaveText(
+  await expect(panel.getByRole("status")).toContainText(
     "1 項延遲・1 項過期・1 項缺少",
   );
   for (const label of ["台股", "美股", "全球", "其他"])
@@ -150,7 +150,10 @@ test("status tab groups all states, Taiwan time, explanations and Actions links 
     panel.locator(".data-status-badge").filter({ hasText: /^缺少$/ }),
   ).toHaveCount(1);
   await expect(panel).toContainText("2026/10/28 09:23");
-  await expect(panel).toContainText("2026-10-27（僅日期）");
+  await expect(panel).toContainText("更新 2026-10-27");
+  await expect(panel).not.toContainText("（僅日期）");
+  await expect(panel).not.toContainText("更新 未提供");
+  await expect(panel.getByRole("heading", { level: 2 })).toHaveCount(0);
   await expect(panel.getByText("來源判定原因 0", { exact: true })).toBeHidden();
   await panel.locator("summary").filter({ hasText: "全市場台股" }).click();
   await expect(
@@ -231,7 +234,7 @@ test("all healthy sources display 全部正常", async ({ page }) => {
   await page.goto("./?page=console");
   await openConsoleSection(page, "status");
   await expect(
-    page.getByRole("heading", { name: "全部正常", exact: true }),
+    page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^全部正常$/ }),
   ).toBeVisible();
 });
 
@@ -310,9 +313,12 @@ test("chip status rows show independent dates, retained data and weekly age; old
     const row = item(name!);
     await expect(row.locator(".data-status-badge")).toHaveText(status!);
     await expect(row.locator(".data-status-dates")).toContainText("資料日 " + day);
-    await expect(row.locator(".data-status-dates")).toContainText("更新 未提供");
+    await expect(row.locator(".data-status-dates")).not.toContainText("更新");
   }
-  await expect(panel.getByRole("heading", { level: 2 })).toHaveText("0 項延遲・1 項過期・0 項缺少");
+  await expect(panel.getByRole("status")).toContainText("0 項延遲・1 項過期・0 項缺少");
+  const twse = item(chips[0]!.name);
+  await twse.locator("summary").click();
+  await expect(twse).toContainText("個股圖表的授權 FinMind 來源另計");
   const tpex = item(chips[1]!.name);
   await tpex.locator("summary").click();
   await expect(tpex).toContainText("沿用舊資料");
@@ -324,7 +330,7 @@ test("chip status rows show independent dates, retained data and weekly age; old
 
   legacy = true;
   await panel.getByRole("button", { name: "重新載入狀態" }).click();
-  await expect(panel.getByRole("heading", { level: 2 })).toHaveText("0 項延遲・0 項過期・3 項缺少");
+  await expect(panel.getByRole("status")).toContainText("0 項延遲・0 項過期・3 項缺少");
   await expect(tw.locator(".data-status-badge").filter({ hasText: /^缺少$/ })).toHaveCount(3);
   for (const chip of chips) {
     const row = item(chip.name);
@@ -371,7 +377,7 @@ test("quality holds show safe reasons and change versus the last valid snapshot,
   await expect(tw).not.toContainText("private detail");
   await expect(row("美股 K 線封存調整暫停")).toContainText("0 檔");
   await expect(row("美股財報幣別變更待確認或保留")).toContainText("未提供");
-  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  await expect(page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^新鮮度全部正常$/ })).toBeVisible();
   showHolds = false;
   await page.getByRole("button", { name: "重新載入狀態" }).click();
   await expect(holds.getByText("未提供", { exact: true })).toHaveCount(3);
@@ -433,7 +439,7 @@ test("stock digest reports the outcome independently from source freshness", asy
   const outcome = page.getByRole("region", { name: "個股摘要產出結果" });
   await expect(outcome).toContainText("本次更新失敗，保留上次有效資料");
   await expect(outcome).toContainText("可用資料產出於 2026/10/28 08:00");
-  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  await expect(page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^新鮮度全部正常$/ })).toBeVisible();
   const reload = page.getByRole("button", { name: "重新載入狀態" });
 
   stockDigest = { ...stockDigest, status: "refused", artifactGeneratedAt: null };
@@ -444,12 +450,12 @@ test("stock digest reports the outcome independently from source freshness", asy
   stockDigest = { ...stockDigest, status: "unchanged", artifactGeneratedAt: "2026-10-28T00:00:00Z", reason: null };
   await reload.click();
   await expect(outcome).toContainText("驗證通過，內容未變");
-  await expect(page.getByRole("heading", { name: "全部正常", exact: true })).toBeVisible();
+  await expect(page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^全部正常$/ })).toBeVisible();
 
   stockDigest = null;
   await reload.click();
   await expect(outcome).toContainText("無法確認本次產出結果");
-  await expect(page.getByRole("heading", { name: "新鮮度全部正常", exact: true })).toBeVisible();
+  await expect(page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^新鮮度全部正常$/ })).toBeVisible();
 });
 
 test("quarterly calibration before its first tick is not a failed or missing run", async ({ page }) => {
@@ -491,7 +497,7 @@ test("a missed Saturday publication appears in health totals, not as an unknown 
   await page.goto("./?page=console");
   await openConsoleSection(page, "status");
   const panel = page.getByRole("region", { name: "資料狀態", exact: true });
-  await expect(panel.getByRole("heading", { level: 2 })).toHaveText("1 項延遲・0 項過期・0 項缺少");
+  await expect(panel.getByRole("status")).toContainText("1 項延遲・0 項過期・0 項缺少");
   await expect(panel).toContainText("正常 1／共 2 項");
   await expect(panel.getByText("逾期／未執行", { exact: true })).toHaveClass(/\bis-late\b/);
   await expect(panel).toContainText(run.reason);
@@ -506,4 +512,20 @@ test("current SEC radar with refresh failure is not expired or healthy", async (
   await page.goto("./?page=console&view=status");
   await expect(page.locator(".data-status-source .data-status-badge")).toHaveText("更新失敗、資料仍有效");
   await expect(page.locator(".data-status-summary")).toContainText("1 項更新失敗但仍有效・0 項延遲・0 項過期");
+});
+
+test("status distinguishes exact report publication, quarterly capture and US quote agreement", async ({ page }) => {
+  await mockSite(page);
+  const run = { ...payload.workflows[0]!, conclusion: "success" };
+  const report = { ...sources[0]!, id: "report", name: "每日報告", generatedAt: "2026-10-27T09:30:00Z" };
+  const finmind = { ...sources[0]!, id: "tw-finmind", name: "台股財報（FinMind）" };
+  const us = { ...sources[0]!, id: "universe-us", name: "全市場美股（收盤差異警示 13/37）", market: "US" };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, sources: [report, finmind, us], workflows: [run] } }));
+  await page.goto("./?page=console&view=status");
+  const panel = page.getByRole("region", { name: "資料狀態", exact: true });
+  await expect(panel.getByText(/最近執行成功，但未見新版每日報告/)).toBeVisible();
+  await expect(panel.getByText("資料日期正常 · 比對注意")).toBeVisible();
+  const quarter = panel.locator(".data-status-source").filter({ hasText: "台股財報（FinMind）" });
+  await quarter.locator("summary").click();
+  await expect(quarter).toContainText("季度資料；此處為擷取覆蓋狀態，不是最新財報季度。");
 });

@@ -70,7 +70,7 @@ test('我的 sub-views are routes: a 52px header, browser back and the list scro
   await expect(page.locator('.site-topbar')).toBeHidden();
   await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toBeVisible();
   await expect(page.getByText('資料健康總覽')).toBeVisible();
-  await expect(page.getByText('盤中每分鐘更新（Yahoo 延遲報價）')).toBeVisible();
+  await expect(page.getByText('行情：收盤後顯示收盤價，盤中每分鐘查詢；資料以各市場來源為準。', { exact: true })).toBeVisible();
   expect(await overflow(page)).toBe(0);
   await back.click();
   await expect(page).toHaveURL(/page=console$/);

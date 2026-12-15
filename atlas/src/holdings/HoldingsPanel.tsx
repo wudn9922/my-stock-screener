@@ -147,6 +147,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
     };
   }, [directoryAttempt]);
   const { document } = snapshot;
+  // A connected exchange can have an empty local holdings array before its snapshot imports.
+  // Reload still checks its account revision while the user is editing a linked cost.
+  const canReloadPositions = !!snapshot.error || document.accounts.some(entry =>
+    entry.holdings.length > 0 || mexcSnapshot.state.connections.some(connection => connection.accountId === entry.account.id),
+  );
   const view = resolveView(
     document.accounts.map((entry) => entry.account.id),
     viewPreference.view,
@@ -510,7 +515,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           <button
             type="button"
             className="ghost-button"
-            disabled={snapshot.loading || busy || editing || creating || connecting || mexcSnapshot.busy}
+            disabled={snapshot.loading || busy || editing || creating || connecting || mexcSnapshot.busy || !canReloadPositions}
             onClick={() => void store.reload()}
           >
             重新載入持股

@@ -220,7 +220,13 @@ test('new email account keeps its storage when LINE is added and removed after a
   expect(await page.evaluate(() => (window as unknown as { atlasStorageWrites: string[] }).atlasStorageWrites)).toEqual([]);
   await enterEmail(page);
   await page.getByRole('button', { name: '建立新帳號' }).click();
-  await expect(page.getByText('LINE 尚未連結', { exact: true })).toBeVisible();
+  const lineStatus = page.getByText('LINE 尚未連結', { exact: true });
+  await expect(lineStatus).toBeVisible();
+  if ((page.viewportSize()?.width ?? 1440) <= 1099) {
+    const email = await page.locator('.email-account-address').boundingBox();
+    const line = await lineStatus.boundingBox();
+    expect(line!.y - (email!.y + email!.height)).toBeLessThanOrEqual(8);
+  }
   await page.getByRole('button', { name: '連結 LINE', exact: true }).click();
   await expect(page.getByText('LINE 已連結', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '解除 LINE 連結' }).click();

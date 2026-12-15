@@ -27,7 +27,7 @@ export function quoteStatus(symbol: string, quote: QuoteStatusInput, receivedAt?
     : '—';
   if (time !== '—' && trade && quote?.dataState === 'delayed' && getMarketProfile(symbol).market === 'TW') {
     const profile = getMarketProfile(symbol), date = sessionDate(trade, profile);
-    if (trade < marketDateTime(date, profile.sessionCloseMinutes, profile)) return `已收盤 · 延遲來源最後報價 ${time} 台北`;
+    if (trade < marketDateTime(date, profile.sessionCloseMinutes, profile)) return `已收盤 · 尚待收盤價（最近報價 ${time} 台北）`;
   }
   return time === '—' ? MISSING_TRADE : `已收盤 · 最後成交 ${time} 台北`;
 }

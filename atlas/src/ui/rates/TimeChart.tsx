@@ -57,6 +57,14 @@ export function timeKey(time: Time | undefined): string | null {
   return `${time.year}-${pad(time.month)}-${pad(time.day)}`;
 }
 
+function fitTimeRange(chart: IChartApi, leftPaddingBars: number) {
+  const time = chart.timeScale();
+  time.fitContent();
+  if (!leftPaddingBars) return;
+  const range = time.getVisibleLogicalRange();
+  if (range) time.setVisibleLogicalRange({ ...range, from: range.from - leftPaddingBars });
+}
+
 /** A small lightweight-charts time-series chart in the site's dark style. */
 export function TimeChart({
   lines,
@@ -71,6 +79,9 @@ export function TimeChart({
   rightScale,
   showLastValues = true,
   zoomTitle,
+  hideLatestLabel = false,
+  leftPaddingBars = 0,
+  countUnit = '點',
 }: {
   lines: readonly ChartLine[];
   format: (value: number) => string;
@@ -84,6 +95,9 @@ export function TimeChart({
   rightScale?: ChartScale;
   showLastValues?: boolean;
   zoomTitle?: string;
+  hideLatestLabel?: boolean;
+  leftPaddingBars?: number;
+  countUnit?: string;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -176,7 +190,7 @@ export function TimeChart({
         lineWidth: line.width ?? 2,
         lineStyle: line.dashed ? LineStyle.Dashed : LineStyle.Solid,
         priceLineVisible: false,
-        lastValueVisible: showLastValues,
+        lastValueVisible: showLastValues && !hideLatestLabel,
         crosshairMarkerRadius: 4,
         title: '',
         ...(line.scale ? { priceScaleId: line.scale } : {}),
@@ -204,9 +218,9 @@ export function TimeChart({
       const first = series.values().next().value;
       first?.createPriceLine({ price: 0, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
     }
-    chart.timeScale().fitContent();
+    fitTimeRange(chart, leftPaddingBars);
     if (countRef.current) countRef.current.textContent = String(pointsRef.current);
-  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues]);
+  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !bands.length) return;
@@ -232,8 +246,8 @@ export function TimeChart({
   const controls = <div className="time-chart-controls" role="group" aria-label={ariaLabel + ' 縮放'}>
       <button type="button" aria-label="縮小圖表" onClick={() => changeZoom(1.5)}>−</button>
       <button type="button" aria-label="放大圖表" onClick={() => changeZoom(2 / 3)}>＋</button>
-      <button type="button" onClick={() => { chartRef.current?.timeScale().fitContent(); if (countRef.current) countRef.current.textContent = String(pointsRef.current); }}>重設</button>
-      <span ref={countRef} aria-label="顯示資料點數">—</span><span>點</span>
+      <button type="button" onClick={() => { if (chartRef.current) fitTimeRange(chartRef.current, leftPaddingBars); if (countRef.current) countRef.current.textContent = String(pointsRef.current); }}>重設</button>
+      <span ref={countRef} aria-label="顯示資料點數">—</span><span>{countUnit}</span>
     </div>;
   return <div className="time-chart-interactive">
     {zoomTitle ? <div className="time-chart-heading"><h3>{zoomTitle}</h3>{controls}</div> : controls}

@@ -226,7 +226,8 @@ test('篩選 uses the same manually editable 自選清單, without overwriting m
   await mockSite(page, { fundamentals: true });
   await page.goto('./?page=screener&group=tw_g1');
   const source = page.getByRole('combobox', { name: '自選清單篩選來源' });
-  await expect(source).toHaveValue('');
+  await expect(source).toHaveCount(0);
+  await expect(page.getByText('來源：市場／策略群組', { exact: true })).toBeVisible();
   await expect(page.locator('.screener-row').first()).toBeVisible();
   await page.getByRole('button', { name: '管理自選清單' }).click();
   const manager = page.getByRole('region', { name: '清單管理' });

@@ -4,7 +4,7 @@ import { dailyBars, yahooChart } from './mocks';
 
 const root = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
 export const clock = new Date('2026-10-09T16:00:00Z');
-export async function archives(page: Page, symbols: string[]) {
+export async function archives(page: Page, symbols: string[], barsFor = dailyBars) {
   const requests: string[]=[];
   await page.route(root+'**',route=>{
     const path=route.request().url().slice(root.length); requests.push(path);
@@ -12,7 +12,7 @@ export async function archives(page: Page, symbols: string[]) {
       const symbol=decodeURIComponent(decodeURIComponent(path.split('/').at(-1)!.slice(0,-5)));
       if(!symbols.includes(symbol))return route.fulfill({status:404});
       const files:Record<number,string>={};
-      for(const row of dailyBars(symbol)) {
+      for(const row of barsFor(symbol)) {
         const year=new Date(row.time*1000).getUTCFullYear();
         files[year]??='Date,Open,High,Low,Close,Volume\n';
         files[year]+=[new Date(row.time*1000).toISOString().slice(0,10),row.open,row.high,row.low,row.close,row.volume].join(',')+'\n';
@@ -20,7 +20,7 @@ export async function archives(page: Page, symbols: string[]) {
       return route.fulfill({json:archiveIndexFixture(symbol,files)});
     }
     const parts=path.split('/'),symbol=decodeURIComponent(parts[1]??''),year=Number(parts[2]?.slice(0,4));
-    const rows=dailyBars(symbol).filter(bar=>new Date(bar.time*1000).getUTCFullYear()===year);
+    const rows=barsFor(symbol).filter(bar=>new Date(bar.time*1000).getUTCFullYear()===year);
     return route.fulfill({contentType:'text/csv',body:'Date,Open,High,Low,Close,Volume\n'+rows.map(b=>[new Date(b.time*1000).toISOString().slice(0,10),b.open,b.high,b.low,b.close,b.volume].join(',')).join('\n')+'\n'});
   });
   return requests;

@@ -98,6 +98,27 @@ class CompareTests(unittest.TestCase):
             self.assertEqual((output / "QW.json").read_text(), original)
 
 
+    def test_a_news_outage_skips_the_stock_and_the_next_one_takes_its_place(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = Mock()
+            session.post.return_value = completion("tencent/hy4-preview-free")
+            factories = {"orca-hy4": fill.make_providers(session, ENV, "orca-hy4", 3, 10_000, current=lambda: NOW,
+                                                         clock=lambda: 0, sleep=Mock())}
+
+            def flaky(company, *args):
+                if company["symbol"] == "A":
+                    raise pe.Invalid("RSS unavailable")
+                return evidence(company, *args)
+
+            with patch.object(pe, "evidence_for", side_effect=flaky), redirect_stdout(StringIO()) as log:
+                rows = fill.compare([company("A"), company("B"), company("C")], root, root / "out", Mock(), Mock(),
+                                    factories, current=lambda: NOW, sleep=Mock(), limit=1)
+            self.assertEqual([(r[0], r[2]) for r in rows], [("A", "skipped"), ("B", "written")])
+            self.assertEqual(rows[0][3], "RSS unavailable")
+            self.assertIn("compare_result route=- symbol=A status=skipped reason=RSS unavailable", log.getvalue())
+            self.assertEqual(session.post.call_count, 1)
+
     def test_per_minute_limit_waits_and_retries_the_same_stock(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -148,6 +169,21 @@ class CompareTests(unittest.TestCase):
             # 540 s is waited (+5); a 900 s wait is over the cap, so the stock fails without a third request.
             self.assertEqual([c.args[0] for c in sleep.call_args_list], [545])
             self.assertEqual((session.post.call_count, rows[0][2]), (2, "failed"))
+
+
+class LongWaitTests(unittest.TestCase):
+    def test_a_retry_after_longer_than_the_run_ends_the_fill_with_that_wait(self):
+        providers = fill.make_providers(Mock(), ENV, "orca-v41", 50, 10_000, current=lambda: NOW,
+                                        clock=lambda: 0, sleep=Mock())
+        route = next(iter(providers.rows))
+        self.assertEqual(fill.free_left(providers, route), (1, 1))  # no hint yet
+        providers.retry_hint[route] = 300
+        self.assertEqual(fill.free_left(providers, route), (1, 1))  # fits within MAX_WAIT
+        providers.retry_hint[route] = 3023
+        self.assertEqual(fill.free_left(providers, route), (0, 1))
+        self.assertEqual(fill.stop_text("Rate limit (HTTP 429); no free requests left today", providers, route),
+                         "Rate limit (HTTP 429); upstream asks to wait 3023s")
+        self.assertEqual(fill.stop_text("list finished", providers, route), "list finished")
 
 
 class MainTests(unittest.TestCase):

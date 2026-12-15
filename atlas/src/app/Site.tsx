@@ -385,7 +385,7 @@ export function Site() {
           {mobile && <button type="button" className="icon-button site-mobile-search" aria-label="搜尋股票" title="搜尋股票" onClick={() => setSearchOpen(true)}>
             <Search size={21} aria-hidden="true" />
           </button>}
-          {reportDate && (
+          {reportDate && (route.page !== 'world' || route.view === 'indices') && (
             <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
               報告日 {formatDateTime(reportDate, false)}
             </span>
@@ -443,6 +443,7 @@ export function Site() {
             <Suspense fallback={pageFallback}>
               <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement}
                 onExit={chartBack}
+                onManageLists={manageLists}
                 onStockView={changeStockView} />
             </Suspense>
           </RouteBoundary>

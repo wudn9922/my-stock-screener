@@ -107,13 +107,13 @@ export interface OverlayScale {
   ticks: number[];
 }
 
-export function overlayScale(values: readonly (number | null)[], top: number, bottom: number): OverlayScale | null {
+export function overlayScale(values: readonly (number | null)[], top: number, bottom: number, cap?: number): OverlayScale | null {
   const present = values.filter((value): value is number => value !== null && Number.isFinite(value));
   if (!present.length) return null;
-  const lo = Math.min(0, ...present);
-  const hi = Math.max(0, ...present);
+  const lo = Math.max(cap === undefined ? -Infinity : -cap, Math.min(0, ...present));
+  const hi = Math.min(cap ?? Infinity, Math.max(0, ...present));
   const span = hi - lo || 1;
-  const yOf = (value: number) => top + ((hi - value) / span) * (bottom - top);
+  const yOf = (value: number) => top + ((hi - Math.min(hi, Math.max(value, lo))) / span) * (bottom - top);
   // Zero always labels; a top or bottom tick that would sit on top of it is dropped.
   const ticks = [hi, 0, lo].filter((tick) => tick === 0 || Math.abs(tick) >= 0.15 * span);
   return { lo, hi, yOf, ticks: [...new Set(ticks)] };

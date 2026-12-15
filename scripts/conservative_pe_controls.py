@@ -234,8 +234,10 @@ def main():
         raise pe.Invalid("Unexpected evidence for offline plan")
     print(json.dumps(results, allow_nan=False))
     pe.summary(env, bench.summary(results, bench.FIXED_COMPARISON, durable=True))
-    if live and not all(row["status"] == "validated" for row in results):
-        print("::warning::Incomplete comparison. Only pairs with two sealed validated answers can be compared.")
+    if live and not all(row.get("sealed") for row in results):
+        print("::warning::Incomplete capture. Compare only pairs with two sealed final answers.")
+    if live and any(row.get("sealed") and row["status"] != "validated" for row in results):
+        print("::warning::Some sealed final answers failed validation. Include these errors in blind review.")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ import {
   CHART_PERIODS,
   averageText,
   cagrText,
+  cagrPeriods,
+  metricPeriodText,
   digitsFor,
   displayValues,
   epsUnitText,
@@ -66,11 +68,12 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
   const digits = digitsFor(shown, data.unit);
   const texts = useMemo(() => shown.map((value) => (value === null ? null : formatNumber(value, digits))), [shown, digits]);
   // Money and EPS get a YoY line over the bars (ratios do not: a percentage of a percentage says little).
+  const epsOverlay = metric === 'eps';
   const growthMetric = data.unit === 'money' || data.unit === 'eps';
   const yoyValues = useMemo(() => data.changes.map((change) => change.value ?? null), [data]);
   const overlay = useMemo(
-    () => (growthMetric && yoyValues.some((value) => value !== null) ? { values: yoyValues, label: `${data.label}年增率` } : undefined),
-    [growthMetric, yoyValues, data.label],
+    () => (growthMetric && yoyValues.some((value) => value !== null) ? { values: yoyValues, label: `${data.label}年增率`, ...(epsOverlay ? { cap: 300 } : {}) } : undefined),
+    [growthMetric, yoyValues, data.label, epsOverlay],
   );
   const [selectedState, setSelected] = useState<{ key: string; index: number } | null>(null);
   // The window is part of the key: a new range re-selects the latest bar instead of a shifted position.
@@ -82,7 +85,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
   const unitAt = (index: number) => data.unit === 'eps' ? epsUnitText(history, view.kind, index) : unit;
   const latest = data.latestIndex === null ? null : data.results[data.latestIndex];
   const chip = yoyText(data.yoy, data.unit);
-  const second = data.cagr ? cagrText(data.cagr) : averageText(data.average, data.unit, history.currency);
+  const second = data.cagr ? cagrText(data.cagr) : averageText(data.average, data.unit, history.currency, view.kind);
   const empty = data.values.every((value) => value === null);
   const quarterly = view.kind === 'quarterly';
   const missingEps = metric === 'eps' && history.market === 'US' ? data.values.filter((v) => v === null).length : 0;
@@ -103,10 +106,12 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
   const oiText = oiFieldText(latest ?? undefined);
   // Same scale and decimals as the chart labels, so the headline matches its bar.
   const headline = (value: number) => formatNumber(data.unit === 'money' ? value / scale.divisor : value, digits);
+  const period = view.kind === 'quarterly' ? metricPeriodText(view, metric) : null;
   const latestLabel = data.latestIndex === null ? null : view.labels[data.latestIndex];
+  const epsCagrPeriod = metric === 'eps' ? cagrPeriods(data.cagr, view.labels) : null;
 
   return (
-    <FoldCard className="fin-card" title={group.title} summary={summary} defaultOpen={defaultOpen} dataAttributes={{ 'data-group': group.id }}>
+    <FoldCard className="fin-card" title={group.title} summary={[summary, period].filter(Boolean).join(' · ') || undefined} defaultOpen={defaultOpen} dataAttributes={{ 'data-group': group.id }}>
       <div className="fin-tabs" role="group" aria-label={`${group.title}指標`}>
         {group.metrics.map((id) => (
           <button key={id} type="button" className={id === metric ? 'active' : ''} aria-pressed={id === metric} onClick={() => onMetric(id)}>
@@ -124,7 +129,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
             </div>
             <div className="fin-chips">
               <span className={`fin-chip ${chip.tone}`}>{chip.text}</span>
-              <span className={`fin-chip ${second.tone}`}>{second.text}</span>
+              <span className={`fin-chip ${second.tone}`}>{second.text}{epsCagrPeriod && ` · ${epsCagrPeriod}`}</span>
               {latest.abnormal && <span className="fin-chip warn">異常</span>}
               {latest.basis !== 'reported' && <span className="fin-chip basis">{BASIS_TEXT[latest.basis]}</span>}
             </div>
@@ -141,7 +146,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
                 <span className="fin-legend-bar" aria-hidden="true" />
                 {data.label}
                 <span className="fin-legend-line" aria-hidden="true" />
-                年增率（右軸，%）· 同期比較
+                年增率（右軸，%）· 同期比較{epsOverlay && '；超過 ±300% 以箭頭標示實值'}
               </>
             ) : (
               '年增率：此區間沒有可計算的點（去年同期缺值或 ≤ 0）'

@@ -80,12 +80,21 @@ interface ComparisonSide {
   context: FilterContext;
   // undefined = full universe; null = report snapshot did not include this group.
   group?: ReportGroup | null;
+  // A valid universe row reveals a filter change, not the scan's internal decision.
+  referenceItems?: readonly GroupItem[];
 }
 
 export function groupObservationDate(group: ReportGroup | null) {
   return group?.asOf ?? group?.items.reduce<string | null>(
     (last, item) => item.asOf && (!last || item.asOf > last) ? item.asOf : last, null,
   ) ?? null;
+}
+
+export function snapshotDateQualifier(date: string, group: string, asOf: string | null | undefined, known: boolean) {
+  if (universeMarketOf(group) || asOf === date || !known) return '';
+  return asOf
+    ? '（所選群組仍為 ' + asOf.slice(5).replace('-', '/') + '；有當日行情快照）'
+    : '（有所選日期行情，未收錄所選群組名單）';
 }
 
 export function compareScreenerResults(
@@ -137,6 +146,9 @@ export function compareScreenerResults(
           (item) => item.symbol,
         ),
       ),
+      referenced: new Map(side.referenceItems?.filter(item => item.status !== 'failed' && item.asOf === side.context.asOf)
+        .map(item => [item.symbol, item])),
+      context: side.context,
       conditions: chips.map((chip) => ({
         label: chip.label,
         symbols: new Set(
@@ -171,6 +183,17 @@ export function compareScreenerResults(
     const failedAfter = after.conditions
       .filter((test) => !test.symbols.has(symbol))
       .map((test) => test.label);
+    const referenceFailures = (oldSide: typeof before, passesNow: typeof after) => {
+      const row = oldSide.referenced.get(symbol);
+      if (!row) return [];
+      const available = filterAvailability([row], oldSide.context);
+      if (filters.fq || filters.fqeps) Object.assign(available, growthQualityAvailability([row], oldSide.context));
+      const observed = new Set(activeChips(filters, available, oldSide.context.market).filter(chip => !chip.unavailable).map(chip => chip.id));
+      return chips.filter((chip, i) => observed.has(chip.id) && passesNow.conditions[i]?.symbols.has(symbol)
+        && !applyFilters([row], { ...onlyCondition(filters, chip), keepMissing: false }, oldSide.context).length).map(chip => chip.label);
+    };
+    const changedBefore = missingBefore ? referenceFailures(before, after) : [];
+    const changedAfter = missingAfter ? referenceFailures(after, before) : [];
     return {
       symbol,
       name: (after.items.get(symbol) ?? before.items.get(symbol))!.name,
@@ -180,8 +203,8 @@ export function compareScreenerResults(
         : kind === "retained"
           ? "兩日皆符合相同條件。"
           : kind === "entered"
-            ? `原先未通過：${missingBefore ? "未入選當日掃描名單" : failedBefore.join("、")}；比較日已通過。`
-            : `比較日未通過：${missingAfter ? "未入選當日掃描名單" : failedAfter.join("、")}。`,
+            ? `原先未通過：${missingBefore ? "未入選當日掃描名單" + (changedBefore.length ? "；全市場快照確認本次篩選變為通過：" + changedBefore.join("、") : "（來源未提供落選條件）") : failedBefore.join("、")}；比較日已通過。`
+            : `比較日未通過：${missingAfter ? "未入選當日掃描名單" + (changedAfter.length ? "；全市場快照確認本次篩選變為未通過：" + changedAfter.join("、") : "（來源未提供落選條件）") : failedAfter.join("、")}。`,
     };
   });
   // The union of hits omits stocks that fell short on both days. Only judge

@@ -231,10 +231,28 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
     if snapshot_time > now:
         raise RuntimeError("Wayback 存檔時間晚於現在")
     if age_hours > max_age_hours:
-        raise RuntimeError(
-            f"Wayback 最近存檔已是 {age_hours:.1f} 小時前，"
-            f"超過上限 {max_age_hours} 小時"
-        )
+        # The availability index can choose a stale bare-domain capture while
+        # the canonical www HTTPS homepage has a separate, newer capture.
+        # One exact-URL read may recover it without extending freshness or
+        # contacting the publisher. A remapped host is never accepted at replay.
+        exact = None
+        try:
+            response = requests.get(WAYBACK_AVAILABLE_API, params={**params, "url": page_url}, timeout=15)
+            response.raise_for_status()
+            exact = (response.json().get("archived_snapshots") or {}).get("closest")
+            alternate = str(exact.get("timestamp", ""))
+            alternate_time = datetime.strptime(alternate, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+            if (exact.get("available") is True and str(exact.get("status")) == "200"
+                    and timedelta(0) <= now - alternate_time <= timedelta(hours=max_age_hours)):
+                timestamp, snapshot_time = alternate, alternate_time
+                age_hours = (now - snapshot_time).total_seconds() / 3600
+        except (AttributeError, ValueError, OverflowError, requests.RequestException):
+            pass
+        if age_hours > max_age_hours:
+            raise RuntimeError(
+                f"Wayback 最近存檔已是 {age_hours:.1f} 小時前，"
+                f"超過上限 {max_age_hours} 小時"
+            )
 
     if cdx_rows is None:
         skipped_info = "CDX 查詢失敗，無法確認較新存檔略過數"
@@ -253,6 +271,12 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
 
 
 def _navigation_failure(reason):
+    if ("超過上限" in reason or "回放時間超出範圍" in reason) and "Wayback" in reason:
+        return "archive-too-old"
+    if "Wayback 沒有" in reason or "Wayback 最近存檔不可用" in reason:
+        return "archive-unavailable"
+    if "防機器人驗證頁" in reason:
+        return "access-denied"
     if "Wayback 回放網址不符" in reason:
         return "replay-url"
     if "NS_ERROR_NET_RESET" in reason:

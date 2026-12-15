@@ -246,3 +246,5 @@
 .holdings-principal-summary p, .holdings-principal-group p { margin: 4px 0; }
 .holdings-principal-group { overflow-wrap: anywhere; font-size: 12px; }
 .holdings-principal-settings { display: grid; gap: 8px; margin-bottom: 12px; }
+
+.watchlist-page .holdings-toolbar { margin-block-start: 12px; }

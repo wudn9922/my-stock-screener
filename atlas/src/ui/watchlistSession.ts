@@ -1,6 +1,6 @@
-import type { Bar, Quote } from '../market-data/MarketDataProvider';
+import type { Bar, BarResult, Quote } from '../market-data/MarketDataProvider';
 import { getMarketProfile, marketDateTime, sessionDate } from '../market-data/MarketProfile';
-import { marketCalendar } from '../market-data/MarketCalendar';
+import { marketCalendar, type MarketCalendarStore } from '../market-data/MarketCalendar';
 import { yahooOrigin } from '../market-data/YahooSource';
 import { TWSE_MIS_SOURCE } from '../market-data/YahooNormalizer';
 
@@ -53,6 +53,48 @@ export function watchlistPrint(symbol: string, quote: Quote | undefined, now: nu
   const close = session?.close ?? marketDateTime(day, profile.sessionCloseMinutes, profile);
   if (trade.asOf < open || trade.asOf > close) return null;
   return { day, open, close, time: trade.asOf, price: trade.price };
+}
+
+type SessionClock = Pick<MarketCalendarStore, 'sessionForDate'>;
+const LATE_CLOSE_WINDOW = 5 * 60;
+const USD_CLOSE_TOLERANCE = 0.005;
+
+/** A regular close timestamp just after the bell identifies the session, but is not a timed trade. */
+export function watchlistClosePublication(symbol: string, quote: Quote | undefined, now: number,
+  dailyBar: Pick<Bar, 'time' | 'close'> | undefined, calendar: SessionClock = marketCalendar) {
+  const profile = getMarketProfile(symbol);
+  const regular = quote?.regularSessionPrint;
+  if (profile.market !== 'US' || !quote || quote.symbol !== symbol || !regular || !dailyBar
+    || quote.market?.market !== 'US' || quote.market.currency !== 'USD'
+    || quote.market.timezone !== profile.timezone || quote.dataState !== 'delayed'
+    || quote.cacheStatus === 'stale' || !yahooOrigin(quote.source ?? '')
+    || !Number.isSafeInteger(regular.asOf) || regular.asOf !== quote.asOf
+    || regular.asOf > now || now - regular.asOf > 7 * 86400
+    || !Number.isFinite(regular.price) || regular.price <= 0
+    || !Number.isSafeInteger(dailyBar.time) || !Number.isFinite(dailyBar.close) || Math.abs(dailyBar.close - regular.price) >= USD_CLOSE_TOLERANCE
+    || Object.values(quote.extended ?? {}).some(print => print?.asOf === regular.asOf)) return null;
+  const day = sessionDate(regular.asOf, profile);
+  if (sessionDate(dailyBar.time, profile) !== day) return null;
+  const session = calendar.sessionForDate('US', day);
+  // Late publication requires the actual exchange calendar, including early closes.
+  if (!session || regular.asOf <= session.close || regular.asOf - session.close > LATE_CLOSE_WINDOW
+    || dailyBar.time < session.open || dailyBar.time > session.close) return null;
+  const today = sessionDate(now, profile);
+  const todaySession = calendar.sessionForDate('US', today);
+  if (day !== today && (todaySession === undefined || todaySession && now >= todaySession.open)) return null;
+  return { day, open: session.open, close: session.close, reportedAt: regular.asOf };
+}
+
+/** Draw only genuine native trading buckets; the late metadata never furnishes a chart point. */
+export function confirmedRegularSessionPoints(symbol: string, result: BarResult, bounds: Bounds, now: number): Sample[] {
+  const identity = result.yahooRegular5mIdentity;
+  if (identity?.symbol !== symbol || identity.currency !== 'USD' || identity.timezone !== 'America/New_York'
+    || result.market?.market !== 'US' || result.market.currency !== 'USD'
+    || result.session !== 'regular' || result.dataState !== 'delayed'
+    || (result.asOf !== undefined && (!Number.isFinite(result.asOf) || result.asOf > now))
+    || !yahooOrigin(result.source) || result.cacheStatus === 'stale' || result.sourceStale) return [];
+  const points = sessionSeed(result.bars, bounds, now);
+  return points.length > 1 && points.at(-1)?.time === bounds.close ? points : [];
 }
 
 /** Five-minute bar times are starts; place the witnessed close at the bucket end, not five minutes early. */

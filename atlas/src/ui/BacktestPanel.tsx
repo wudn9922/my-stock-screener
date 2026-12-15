@@ -1,9 +1,10 @@
 import { BacktestPeriodRange } from './BacktestPeriodRange';
 import { HelpDisclosure } from './HelpDisclosure';
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { barDateText } from './barDateText';
 import { closedBars, type BarResult, type Timeframe } from '../market-data/MarketDataProvider';
-import { getMarketProfile, US_SYMBOL_REGEX, type MarketProfile } from '../market-data/MarketProfile';
+import { getMarketProfile, marketDateTime, sessionDate, US_SYMBOL_REGEX, type MarketProfile } from '../market-data/MarketProfile';
+import { barEndTime } from '../market-data/MarketTiming';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { runBacktest } from '../strategy/BacktestEngine';
@@ -20,6 +21,7 @@ const inputHints = {
   below: '均線下方百分比請輸入 0 到 99.99 之間的數字。',
   capital: '初始資金至少為 0.01。',
   commission: '手續費請輸入 0 到 10000 個基點，或留空。',
+  sellTax: '賣出證交稅請輸入 0 到 10000 個基點，或留空。',
   slippage: '滑價請輸入 0 到 9999.99 個基點，或留空。',
 } as const;
 type InputKey = keyof typeof inputHints;
@@ -29,6 +31,7 @@ interface BacktestPanelProps {
   timeframe: Timeframe;
   result: BarResult | null;
   market?: MarketProfile;
+  refreshDaily?: (signal: AbortSignal) => Promise<BarResult>;
   onResult: (result: StrategyResult | null) => void;
 }
 
@@ -49,7 +52,22 @@ function percentText(value: number) {
   return `${(value * 100).toFixed(2)}%`;
 }
 
-export function BacktestPanel({ symbol, timeframe, result, market, onResult }: BacktestPanelProps) {
+/** A late fetch alone can't certify today's daily OHLC; require final same-session price evidence. */
+export function verifiedBacktestDaily(result: BarResult, market: MarketProfile, day: string): boolean {
+  const last = result.bars.at(-1);
+  const weekday = new Date(day + 'T00:00:00Z').getUTCDay();
+  if (!last || !(weekday >= 1 && weekday <= 5) || result.closedSessions?.includes(day)
+    || sessionDate(last.time, market) !== day) return false;
+  const end = barEndTime(last.time, '1D', market);
+  if (result.archive?.lastDate === day) return Number.isFinite(end);
+  const asOf = result.asOf ?? 0;
+  if (asOf < end) return false;
+  const print = result.quote?.regularSessionPrint ?? result.quote;
+  return !!print && print.asOf >= end && print.asOf <= asOf && sessionDate(print.asOf, market) === day
+    && Math.abs(print.price - last.close) < 0.005;
+}
+
+export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily, onResult }: BacktestPanelProps) {
   const dateText = (value: number | null | undefined) =>
     value == null ? '—' : barDateText(value, symbol, timeframe, market ?? result?.market);
   const currency =
@@ -59,8 +77,13 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
   const [entryAbovePct, setEntryAbovePct] = useState('0');
   const [exitBelowPct, setExitBelowPct] = useState('0');
   const [direction, setDirection] = useState<StrategyDirection>('long');
-  const [initialCapital, setInitialCapital] = useState('10000');
-  const [commissionBps, setCommissionBps] = useState('');
+  const isTaiwan = (market ?? result?.market ?? getMarketProfile(symbol)).market === 'TW';
+  const [initialCapital, setInitialCapital] = useState(isTaiwan ? '1000000' : '10000');
+  const [commissionBps, setCommissionBps] = useState(isTaiwan ? '14.25' : '');
+  const [sellTaxBps, setSellTaxBps] = useState(isTaiwan ? '30' : '');
+  const [refreshing, setRefreshing] = useState(false);
+  const activeRun = useRef<AbortController | null>(null);
+  useEffect(() => () => activeRun.current?.abort(), [symbol, timeframe]);
   const [slippageBps, setSlippageBps] = useState('');
   const [output, setOutput] = useState<StrategyResult | null>(null);
   const [closedBarCount, setClosedBarCount] = useState<number | null>(null);
@@ -98,6 +121,9 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
   }, [useUsCalendar, symbol]);
 
   const clearRun = useCallback(() => {
+    activeRun.current?.abort();
+    activeRun.current = null;
+    setRefreshing(false);
     setOutput(null);
     setClosedBarCount(null);
     setIncludedSessionCloseObservations(0);
@@ -107,18 +133,42 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
 
   useEffect(clearRun, [symbol, timeframe, result, clearRun]);
 
-  const run = (event: FormEvent<HTMLFormElement>) => {
+  const run = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (useUsCalendar && calendarPending) return;
+    if (activeRun.current || (useUsCalendar && calendarPending)) return;
     if (!inspect(event.currentTarget)) return;
     setError('');
     setIncludedSessionCloseObservations(0);
+    const runController = new AbortController();
+    activeRun.current = runController;
     try {
       if (!result) throw new Error('請等圖表 K 棒載入後再執行回測。');
-      const asOf = result.asOf ?? Date.now() / 1000;
+      const now = Date.now() / 1000;
       const profile = market ?? result.market ?? getMarketProfile(symbol);
-      const bars = closedBars({ ...result, market: profile }, timeframe, asOf,
-        useUsCalendar ? marketCalendar : undefined);
+      let snapshot = result;
+      const today = sessionDate(now, profile);
+      const sessionClose = marketDateTime(today, profile.sessionCloseMinutes, profile);
+      const weekday = new Date(today + 'T00:00:00Z').getUTCDay();
+      if (profile.market === 'TW' && timeframe === '1D' && result.dataState !== 'simulated' &&
+          refreshDaily && weekday >= 1 && weekday <= 5 && !result.closedSessions?.includes(today) && now >= sessionClose &&
+          !verifiedBacktestDaily(result, profile, today)) {
+        setRefreshing(true);
+        // Verify fresh OHLC, not a late wall clock or a 13:25 quote attached to old bars.
+        try {
+          const fresh = await refreshDaily(runController.signal);
+          if (verifiedBacktestDaily(fresh, profile, today)) {
+            // The archive provider can initially return a short overlap: retain only the days preceding it.
+            const prior = result.bars.filter((bar) => sessionDate(bar.time, profile) < sessionDate(fresh.bars[0].time, profile));
+            snapshot = { ...fresh, bars: [...prior, ...fresh.bars] };
+          }
+        } catch { /* Keep the last verified candle and report the actual ending date. */ }
+      }
+      if (runController.signal.aborted) return;
+      const asOf = snapshot.asOf ?? now;
+      const bars = closedBars({ ...snapshot, market: profile }, timeframe, asOf,
+        useUsCalendar ? marketCalendar : undefined).filter((bar) =>
+        profile.market !== 'TW' || timeframe !== '1D' || snapshot.dataState === 'simulated' ||
+        sessionDate(bar.time, profile) !== today || verifiedBacktestDaily(snapshot, profile, today));
       setClosedBarCount(bars.length);
       if (!bars.length) throw new Error('此週期沒有已收盤的 K 棒可用。');
       const slow = Number(slowPeriod),
@@ -145,12 +195,13 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
           throw new Error(
             label === 'Slippage'
               ? '滑價必須介於 0 到 10000 個基點（不含 10000）。'
-              : '手續費必須介於 0 到 10000 個基點。',
+              : label === 'Tax' ? '賣出證交稅必須介於 0 到 10000 個基點。' : '手續費必須介於 0 到 10000 個基點。',
           );
         }
         return parsed;
       };
       const commission = optionalCost(commissionBps, 'Commission', 10_000);
+      const sellTax = optionalCost(sellTaxBps, 'Tax', 10_000);
       const slippage = optionalCost(slippageBps, 'Slippage', 10_000);
       const next = runBacktest({
         config: {
@@ -168,15 +219,16 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
         closedBars: bars,
         initialCapital: capital,
         costs:
-          commission === undefined && slippage === undefined
+          commission === undefined && sellTax === undefined && slippage === undefined
             ? undefined
             : {
                 ...(commission === undefined ? {} : { commissionBps: commission }),
+                ...(sellTax === undefined ? {} : { sellTaxBps: sellTax }),
                 ...(slippage === undefined ? {} : { slippageBps: slippage }),
               },
       });
       setOutput(next);
-      const observationTimes = new Set(result.sessionCloseObservations ?? []);
+      const observationTimes = new Set(snapshot.sessionCloseObservations ?? []);
       setIncludedSessionCloseObservations(
         bars.filter((bar) => observationTimes.has(bar.time)).length,
       );
@@ -186,6 +238,11 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
       setOutput(null);
       setClosedBarCount(0);
       onResult(null);
+    } finally {
+      if (activeRun.current === runController) {
+        activeRun.current = null;
+        if (!runController.signal.aborted) setRefreshing(false);
+      }
     }
   };
 
@@ -202,7 +259,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
         </span>
       </div>
       <p className="small muted">
-        {result ? `來源：${result.source}${result.dataState === 'simulated' ? ' · 模擬資料' : ''}` : '等待圖表資料來源。'}
+        {result ? `來源：${timeframe === '1D' && result.archive ? '歷史日 K（每日更新）' : result.source}${result.dataState === 'simulated' ? ' · 模擬資料' : ''}` : '等待圖表資料來源。'}
       </p>
       <HelpDisclosure label="回測執行與價格說明">
         研究用途：只使用已收盤 K 棒，以下一根 K 棒開盤價模擬成交；訊號不會下單。{adjustedText}
@@ -300,7 +357,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
         </label>
         <div className="research-field-row">
           <label>
-            手續費（基點，選填）
+            單邊手續費（買、賣各收，基點，選填）
             <input
               {...inputProps('commission')}
               aria-label="手續費基點"
@@ -328,6 +385,11 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
             />
           </label>
         </div>
+        {isTaiwan && <label>
+          賣出證交稅（基點，選填）
+          <input {...inputProps('sellTax')} aria-label="賣出證交稅基點" type="number" min="0" max="10000"
+            step="any" value={sellTaxBps} onChange={(event) => setSellTaxBps(event.target.value)} placeholder="0" />
+        </label>}
         <p className="small muted">
           {closedBarCount === null
             ? '只會使用已過收盤時間的 K 棒。'
@@ -336,8 +398,8 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
         {invalid.length > 0 && <div role="alert">
           {invalid.map(key => <p className="research-error" id={`${formId}-${key}-error`} key={key}>{inputHints[key]}</p>)}
         </div>}
-        <button className="primary-button" type="submit" disabled={!result || invalid.length > 0 || (useUsCalendar && calendarPending)} style={{ minHeight: 44 }}>
-          執行回測
+        <button className="primary-button" type="submit" disabled={!result || refreshing || invalid.length > 0 || (useUsCalendar && calendarPending)} style={{ minHeight: 44 }}>
+          {refreshing ? '確認收盤 K 棒…' : '執行回測'}
         </button>
       </form>
       {error && (
@@ -352,6 +414,8 @@ export function BacktestPanel({ symbol, timeframe, result, market, onResult }: B
             {output.status === 'insolvent' ? '已停止：資金不足' : '完成'} · 僅用已收盤 K 棒 ·
             以下一根 K 棒開盤價成交 · 不會自動交易。
           </p>
+          <p className="small muted">成本設定：手續費 {output.assumptions.commissionBps} bp／每次買賣；
+            賣出證交稅 {output.assumptions.sellTaxBps} bp；滑價 {output.assumptions.slippageBps} bp。</p>
           {includedSessionCloseObservations > 0 && (
             <p className="research-disclaimer" role="status">
               包含 {includedSessionCloseObservations} 筆資料來源回報的 13:30 收盤觀測點，視為瞬時樣本而非一般 K 棒。

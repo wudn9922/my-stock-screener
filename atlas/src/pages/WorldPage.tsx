@@ -23,11 +23,18 @@ import type { PageProps } from './pageProps';
 import { ChartAttribution, ReportGate, TrendBadge } from './ReportGate';
 import type { IndexStatus, Report } from '../report/schema';
 import { getWorldIndexHistory } from '../app/dataSources';
+import { liveQuotes, type LiveDaily } from '../market-data/LiveQuotes';
+import { usePageActive } from '../app/pageActivity';
 import {
   WINDOWS,
   mapWithConcurrency,
   performanceRow,
   rebase,
+  repeatedDailyCandle,
+  usesAsiaClose,
+  worldClosedIndexQuote,
+  worldCloseDayFloor,
+  latestConfirmedWorldIndexPrint,
   sortRows,
   windowStart,
   worldIndexClose,
@@ -190,6 +197,17 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
   const [loads, setLoads] = useState<Record<string, Load>>(() =>
     Object.fromEntries(indices.map((index) => [index.symbol, { status: 'loading' } as Load])),
   );
+  const active = usePageActive();
+  const [prints, setPrints] = useState<Record<string, LiveDaily>>({});
+  useEffect(() => {
+    if (!active) return;
+    const unsubscribe = indices.filter(index => usesAsiaClose(index.symbol)).map(index =>
+      liveQuotes().subscribe(index.symbol, print => setPrints(previous => {
+        const next = latestConfirmedWorldIndexPrint(index.symbol, previous[index.symbol], print);
+        return next && next !== previous[index.symbol] ? { ...previous, [index.symbol]: next } : previous;
+      })));
+    return () => unsubscribe.forEach(stop => stop());
+  }, [active, indices]);
   const [window, setWindow] = useState<PerformanceWindow>('3M');
   const [visible, setVisible] = useState<Set<string>>(
     () => new Set(indices.slice(0, DEFAULT_VISIBLE).map((index) => index.symbol)),
@@ -218,6 +236,10 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
       const load = loads[index.symbol];
       const perf: PerformanceRow | null = load?.status === 'ready' ? performanceRow(load.bars) : null;
       const archiveDate = load?.status === 'ready' ? load.archiveDate : undefined;
+      const final = worldClosedIndexQuote(index.symbol, worldCloseDayFloor(index, perf, archiveDate), prints[index.symbol]);
+      const bars = load?.status === 'ready' ? load.bars : [];
+      const repeated = !final && ['^STOXX50E','^BSESN'].includes(index.symbol) &&
+        repeatedDailyCandle(bars.at(-2), bars.at(-1));
       return {
         index,
         position,
@@ -226,13 +248,16 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         status: load?.status ?? 'loading',
         ...worldIndexClose(index, perf, archiveDate),
         ...worldIndexDayReturn(index, perf, archiveDate),
+        ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null } : {}),
+        closeTitle: final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
+        repeated,
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
         ytd: perf?.ytd ?? null,
       };
     });
     return sortRows(base, sort.key, sort.direction);
-  }, [indices, loads, sort]);
+  }, [indices, loads, prints, sort]);
   const indexList = useMemo(() => chartList('世界指數', rows.map((row) => ({ symbol: row.index.symbol, name: row.name, maList: row.index.maList }))), [rows]);
   const windowReturns = useMemo(() => {
     const out: Record<string, number | null> = {};
@@ -339,7 +364,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         )}
       </section>
       <section className="card world-table-card" aria-label="世界指數表現">
-        <p className="source-note">各列是日報或日 K 快照，不是即時報價。收盤與 1 日漲跌日期相同時只標一次；週、月、今年報酬使用歷史日 K。</p>
+        <p className="source-note">這是收盤快照，不是即時報價。亞洲市場已確認的當日收盤優先，未確認時沿用日報或日 K 並標資料日；收盤與 1 日漲跌日期相同時只標一次；週、月、今年報酬使用歷史日 K。</p>
         <p className="world-order" role="status">目前依 {COLUMNS.find(column => column.key === sort.key)?.label}排序（{sort.direction === 'asc' ? '升序' : '降序'}） · 預設今年報酬由高到低</p>
         <p className="world-scroll-hint">可左右滑動查看全部欄位，指數名稱固定在左側。</p>
         <div className="table-scroll" role="region" tabIndex={0} aria-label="世界指數比較表，可左右捲動">
@@ -379,7 +404,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                     </span>
                   </th>
                   <td className="num">{formatPrice(row.last)}
-                    {row.stamp && <small className="index-price-stamp">{row.stamp}</small>}
+                    {row.stamp && <small className="index-price-stamp" title={row.closeTitle}>{row.stamp}</small>}
                   </td>
                   {row.status === 'error' ? (
                     <>
@@ -393,7 +418,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   ) : (
                     (['r1d', 'r1w', 'r1m', 'ytd'] as const).map((key) => (
                       <td key={key} className={`num ${toneClass(row[key])}`}>
-                        {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : formatPercent(row[key])}
+                        {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : key === 'r1d' && row.repeated ? '資料缺漏' : formatPercent(row[key])}
                         {key === 'r1d' && row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
                       </td>
                     ))
