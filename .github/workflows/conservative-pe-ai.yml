@@ -55,6 +55,7 @@ on:
       - 'atlas/scripts/seed_financials_sec.py'
       - 'atlas/scripts/sec_client.py'
       - 'config/conservative-pe-providers.json'
+      - 'config/conservative-pe-aa-models.json'
       - 'atlas/src/ui/financials/ConservativePeAiPanel.tsx'
       - 'atlas/src/ui/financials/ConservativePeCard.tsx'
       - 'atlas/e2e-site/financials.spec.ts'
@@ -228,6 +229,9 @@ jobs:
           CONSERVATIVE_PE_PROJECT_REVIEW: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_PROJECT_REVIEW || '' }}
           CONSERVATIVE_PE_FREE_REVIEW: ${{ !inputs.confirm_project && vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_FREE_REVIEW || '' }}
           OPENROUTER_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && secrets.OPENROUTER_API_KEY || '' }}
+          # Daily model ranking (free AA key). With it, the best AA-rated zero-price OpenRouter model is also used.
+          ARTIFICIAL_ANALYSIS_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY || '' }}
+          CONSERVATIVE_PE_AA_OPENROUTER_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.OPENROUTER_API_KEY || '' }}
           GROQ_API_KEY: ${{ !inputs.confirm_project && secrets.GROQ_API_KEY || '' }}
           CLOUDFLARE_API_TOKEN: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_API_TOKEN || '' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}

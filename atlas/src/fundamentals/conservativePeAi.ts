@@ -87,8 +87,8 @@ export const scenarioSchema = z.object({
 export type Scenario = z.infer<typeof scenarioSchema>;
 export function scenarioIsCurrent(scenario: Scenario, now = Date.now()): boolean {
   const age = now - Date.parse(scenario.generatedAt);
-  // Backend REFRESH_DAYS = 14, plus 7 days of scheduling grace.
-  return age >= 0 && age < 21 * 86400000;
+  // Backend REFRESH_DAYS = 30, plus 7 days of scheduling grace.
+  return age >= 0 && age < 37 * 86400000;
 }
 export function sameScenarioBaseline(a: ScenarioBaseline, b: ScenarioBaseline): boolean {
   return a.eps === b.eps && a.basis === b.basis && a.end === b.end && a.annualEnd === b.annualEnd && a.currency === b.currency

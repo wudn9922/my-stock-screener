@@ -1,0 +1,259 @@
+"""Daily model ranking from Artificial Analysis (https://artificialanalysis.ai/).
+
+Reads the free language-model list (one key, a few GETs per run) and maps the
+Intelligence Index onto the configured providers, onto the model recorded in
+an existing report, and onto zero-price ":free" models listed by OpenRouter.
+Without ARTIFICIAL_ANALYSIS_API_KEY nothing is fetched and nothing is ranked.
+
+Matching never guesses upward: a model id is compared by its normalized name
+(``qwen/qwen3.8-27b`` -> ``qwen3-8-27b``); when AA lists several effort
+variants and none matches the configured effort, the LOWEST score is used.
+config/conservative-pe-aa-models.json can pin a model id to an exact AA slug.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import math
+from pathlib import Path
+import re
+
+import requests
+
+ROOT = Path(__file__).resolve().parents[1]
+AA_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
+OVERRIDES = ROOT / "config/conservative-pe-aa-models.json"
+MAX_PAGES = 8
+MIN_GAIN = 3.0  # Index points a new model must add before an existing report is replaced.
+ATTRIBUTION = "Model scores: Artificial Analysis Intelligence Index (https://artificialanalysis.ai/)"
+EFFORT_WORDS = {"minimal", "low", "medium", "high", "xhigh", "max", "reasoning", "non-reasoning",
+                "thinking", "non-thinking", "adaptive", "persistent"}
+DATE_SUFFIX = re.compile(r"-(?:20[0-9]{6}|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
+
+
+class Unavailable(Exception):
+    """Fixed labels only; never echo a response body or the key."""
+
+
+def normalize(value):
+    text = str(value or "").strip().lower()
+    text = text.removesuffix(":free")
+    text = text.rsplit("/", 1)[-1]
+    text = re.sub(r"[._\s]+", "-", text)
+    text = DATE_SUFFIX.sub("", text)
+    return re.sub(r"-+", "-", text).strip("-")
+
+
+def split_name(name):
+    """'GLM-5.3 (Max)' -> ('glm-5-3', 'max')."""
+    match = re.match(r"^(.*?)\s*\(([^()]*)\)\s*$", str(name or ""))
+    if not match:
+        return normalize(name), None
+    return normalize(match.group(1)), normalize(match.group(2)) or None
+
+
+@dataclass(frozen=True)
+class Entry:
+    slug: str
+    name: str
+    base: str
+    effort: str | None
+    score: float
+
+
+@dataclass
+class Ranking:
+    version: str = ""
+    entries: tuple = ()
+    overrides: dict = field(default_factory=dict)
+    status: str = "no-key"
+
+    def __bool__(self):
+        return bool(self.entries)
+
+    def lookup(self, model, effort=None):
+        """Return the matching Entry or None. Never the higher of two guesses."""
+        if not self.entries or not model:
+            return None
+        pinned = self.overrides.get(str(model)) or self.overrides.get(normalize(model))
+        if pinned:
+            return next((e for e in self.entries if e.slug == pinned), None)
+        key = normalize(model)
+        if not key:
+            return None
+        matches = []
+        for entry in self.entries:
+            slug = normalize(entry.slug)
+            if entry.base == key or slug == key:
+                matches.append(entry)
+            elif slug.startswith(key + "-") and slug[len(key) + 1:] in EFFORT_WORDS:
+                matches.append(entry)
+        if not matches:
+            return None
+        wanted = normalize(effort) if effort else None
+        if wanted:
+            exact = [e for e in matches if e.effort == wanted or normalize(e.slug) == key + "-" + wanted]
+            if exact:
+                return min(exact, key=lambda e: e.score)
+        plain = [e for e in matches if e.effort is None and normalize(e.slug) == key]
+        if len(plain) == 1:
+            return plain[0]
+        return min(matches, key=lambda e: e.score)
+
+    def score(self, model, effort=None):
+        entry = self.lookup(model, effort)
+        return entry.score if entry else None
+
+
+def provider_effort(row):
+    return row.get("reasoning_effort") or (row.get("thinking_level") or "").lower() or None
+
+
+def load_overrides(path=OVERRIDES):
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw.items()):
+        raise ValueError("Invalid AA model overrides")
+    return {k: v for k, v in raw.items() if not k.startswith("_")}
+
+
+def parse_entries(items):
+    entries = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        evaluations = item.get("evaluations") if isinstance(item.get("evaluations"), dict) else {}
+        score = evaluations.get("artificial_analysis_intelligence_index")
+        slug, name = item.get("slug"), item.get("name")
+        if (type(score) not in (int, float) or not math.isfinite(score) or not 0 <= score <= 100
+                or not isinstance(slug, str) or not slug or not isinstance(name, str)):
+            continue
+        base, effort = split_name(name)
+        entries.append(Entry(slug, name[:120], base, effort, float(score)))
+    return tuple(entries)
+
+
+def fetch(session, key, *, url=AA_URL, overrides=None):
+    """One GET per page, at most MAX_PAGES. Free tier: 100 requests per 24 hours."""
+    key = (key or "").strip()
+    if not key:
+        return Ranking(status="no-key")
+    items, version = [], ""
+    try:
+        for page in range(1, MAX_PAGES + 1):
+            response = session.get(url, params={"page": page}, headers={"x-api-key": key, "Accept": "application/json"},
+                                   timeout=20, allow_redirects=False)
+            if response.status_code != 200:
+                raise Unavailable("rate-limited" if response.status_code == 429 else f"http-{response.status_code}")
+            payload = response.json()
+            data = payload.get("data")
+            if not isinstance(data, list):
+                raise Unavailable("invalid-format")
+            version = str(payload.get("intelligence_index_version") or version)[:40]
+            items.extend(data)
+            pagination = payload.get("pagination") if isinstance(payload.get("pagination"), dict) else {}
+            if pagination.get("has_more") is not True:
+                break
+    except Unavailable as error:
+        return Ranking(status=str(error))
+    except (requests.RequestException, ValueError, AttributeError, TypeError):
+        return Ranking(status="unavailable")
+    entries = parse_entries(items)
+    try:
+        pins = load_overrides() if overrides is None else overrides
+    except (OSError, ValueError):
+        pins = {}
+    return Ranking(version, entries, pins, "ok" if entries else "empty")
+
+
+def provider_scores(ranking, rows):
+    """provider id -> AA index for configured rows (unrated rows are omitted)."""
+    scores = {}
+    for key, row in rows.items():
+        value = ranking.score(row["model"], provider_effort(row))
+        if value is not None:
+            scores[key] = value
+    return scores
+
+
+def report_score(ranking, report, rows):
+    """Score of the model that wrote an existing report, or None when unknown."""
+    if not isinstance(report, dict):
+        return None
+    row = rows.get(report.get("provider")) if isinstance(report.get("provider"), str) else None
+    effort = report.get("modelEffort") or (provider_effort(row) if row else None)
+    for model in (report.get("model"), row["model"] if row else None):
+        value = ranking.score(model, effort)
+        if value is not None:
+            return value
+    return None
+
+
+def free_openrouter_models(ranking, catalog_rows):
+    """Zero-price ':free' OpenRouter models that AA rates, best first: [(score, id)]."""
+    picks = []
+    for row in catalog_rows:
+        if not isinstance(row, dict):
+            continue
+        model = row.get("id")
+        pricing = row.get("pricing")
+        if (not isinstance(model, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}:free", model)
+                or not isinstance(pricing, dict)
+                or any(str(pricing.get(k, "x")) not in ("0", "0.0") for k in ("prompt", "completion"))
+                or any(str(v) not in ("0", "0.0") for k, v in pricing.items() if k not in ("discount",))):
+            continue
+        score = ranking.score(model)
+        if score is not None:
+            picks.append((score, model))
+    return sorted(picks, key=lambda item: (-item[0], item[1]))
+
+
+def summary_table(ranking, scores, rows, extra=()):
+    if not ranking:
+        return f"AA ranking: {ranking.status} (no model scores; age-based refresh only)\n"
+    lines = [f"AA ranking: {len(ranking.entries)} models, index {ranking.version or '-'}; "
+             f"replace when the new model scores at least {MIN_GAIN:g} higher\n",
+             "| Provider | Model | AA index |", "|---|---|---:|"]
+    for key, row in rows.items():
+        value = scores.get(key)
+        lines.append(f"| {key} | {row['model']} | {'unrated' if value is None else f'{value:g}'} |")
+    for score, model in extra:
+        lines.append(f"| openrouter free | {model} | {score:g} |")
+    return "\n".join(lines) + f"\n\n{ATTRIBUTION}\n"
+
+
+def openrouter_free_left(session, key):
+    """OpenRouter GET /key free-model counter as (remaining, limit), or None."""
+    try:
+        response = session.get("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + key},
+                               timeout=10, allow_redirects=False)
+        if response.status_code != 200:
+            return None
+        quota = response.json()["data"]["free_model_daily_requests"]
+        remaining, limit = quota["remaining"], quota["limit"]
+        if type(remaining) is int and type(limit) is int and 0 <= remaining <= limit:
+            return remaining, limit
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+class Upgrades:
+    """Callable for plan_reports: minimum AA score to replace an existing report, or None."""
+
+    def __init__(self, ranking, rows, scores):
+        self.ranking, self.rows = ranking, rows
+        self.best = max(scores.values(), default=None)
+        self.thresholds = {}
+        self.unrated = {}
+
+    def __call__(self, old):
+        value = report_score(self.ranking, old, self.rows)
+        if value is None:
+            model = str(old.get("model") or old.get("provider") or "-")[:80]
+            self.unrated[model] = self.unrated.get(model, 0) + 1
+            return None
+        need = value + MIN_GAIN
+        return need if self.best is not None and self.best >= need else None

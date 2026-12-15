@@ -1,0 +1,3 @@
+{
+  "_comment": "Optional: pin a provider model id to an exact Artificial Analysis slug when automatic name matching fails. Example: \"qwen/qwen3.8-27b\": \"qwen3-8-27b\""
+}
