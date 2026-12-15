@@ -164,15 +164,15 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(json.loads(message.split("Input:\n", 1)[1])["company"]["baseline"]["eps"], 10)
         self.assertLessEqual(len(message.encode()), m.MAX_PROMPT_BYTES)
 
-    def test_fourteen_day_cache_and_calculated_eps(self):
+    def test_thirty_day_cache_and_calculated_eps(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "TEST.json"
             answer = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS)
             m.write_report(path, PUBLIC, dict(answer, provider="gemini-hydrogen", model="gemini-4-hydrogen"), NOW)
             self.assertEqual(json.loads(path.read_text())["scenarioEps"], 7)
-            self.assertTrue(m.recent(path, NOW + dt.timedelta(days=13), BASELINE))
-            self.assertFalse(m.recent(path, NOW + dt.timedelta(days=13), dict(BASELINE, eps=11)))
-            self.assertFalse(m.recent(path, NOW + dt.timedelta(days=14), BASELINE))
+            self.assertTrue(m.recent(path, NOW + dt.timedelta(days=29), BASELINE))
+            self.assertFalse(m.recent(path, NOW + dt.timedelta(days=29), dict(BASELINE, eps=11)))
+            self.assertFalse(m.recent(path, NOW + dt.timedelta(days=30), BASELINE))
             self.assertFalse(m.recent(path, NOW - dt.timedelta(days=1), BASELINE))
 
     def test_budget_reset_migration_and_pacific_window(self):
@@ -204,7 +204,7 @@ class ScenarioTests(unittest.TestCase):
             output = Path(directory)
             selected = {symbol: dict(PUBLIC, symbol=symbol) for symbol in ("NEW", "CHANGE", "OLD", "LESSOLD", "FRESH")}
             answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider="gemini", model="gemini-3.8-flash")
-            for symbol, age in (("CHANGE", 1), ("OLD", 25), ("LESSOLD", 18), ("FRESH", 13)):
+            for symbol, age in (("CHANGE", 1), ("OLD", 45), ("LESSOLD", 33), ("FRESH", 25)):
                 public = selected[symbol]
                 if symbol == "CHANGE":
                     public = dict(public, baseline=dict(BASELINE, eps=12))

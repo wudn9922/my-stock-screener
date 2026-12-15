@@ -75,9 +75,9 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...sample, provider: 'gemini-hydrogen', model: 'gemini-4-hydrogen' }).success).toBe(true);
     const generated = Date.parse(sample.generatedAt);
     expect(scenarioIsCurrent(data, generated - 1)).toBe(false);
-    expect(scenarioIsCurrent(data, generated + 21 * 86400000)).toBe(false);
-    expect(scenarioIsCurrent(data, generated + 21 * 86400000 - 1)).toBe(true);
-    expect(scenarioPe(price, data, data.baseline, generated + 21 * 86400000)).toBeNull();
+    expect(scenarioIsCurrent(data, generated + 37 * 86400000)).toBe(false);
+    expect(scenarioIsCurrent(data, generated + 37 * 86400000 - 1)).toBe(true);
+    expect(scenarioPe(price, data, data.baseline, generated + 37 * 86400000)).toBeNull();
     for (const patch of [{ eps: 11 }, { end: '2026-01-01' }, { shareBasis: 'adr' as const, adrRatio: 3 }]) {
       expect(scenarioPe(price, data, { ...data.baseline, ...patch }, current)).toBeNull();
     }

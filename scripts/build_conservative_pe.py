@@ -49,7 +49,7 @@ BASELINE_FIELDS = ("eps", "basis", "end", "annualEnd", "currency", "shareBasis",
 DAILY_LIMIT = 45
 VALIDATION_SKIP_PERCENT = 20
 SLOW_FLASH_SECONDS = 100
-REFRESH_DAYS = 14  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
+REFRESH_DAYS = 30  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
 MAX_ELIGIBLE = 600
 LEGACY_WEEKLY_LIMIT = 20
 MAX_PROMPT_BYTES = 6200
@@ -926,9 +926,40 @@ def openrouter_provider():
                 min_interval_seconds=4, counts_failed_requests=True)
 
 
+AA_ROUTE = "openrouter-aa"
+AA_ROUTE_FIELDS = {"id", "type", "secret", "base_url", "model", "max_output_tokens", "timeout_seconds",
+                   "daily_limit", "min_interval_seconds", "counts_failed_requests", "free_fallbacks"}
+FREE_MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}:free")
+
+
+def aa_openrouter_provider(model, daily_limit):
+    """Daily route on the best AA-rated zero-price OpenRouter model (e.g. a time-limited offer)."""
+    return dict(id=AA_ROUTE, type="openai-compatible", secret="OPENROUTER_API_KEY",
+                base_url="https://openrouter.ai/api/v1", model=model, max_output_tokens=8192,
+                timeout_seconds=180, daily_limit=daily_limit, min_interval_seconds=4,
+                counts_failed_requests=True, free_fallbacks=True)
+
+
+def check_aa_openrouter(row):
+    # Only a ':free' id, zero max_price routing (set in call) and the
+    # usage.cost == 0 receipt check; never a paid model or fallback.
+    if (row.keys() != AA_ROUTE_FIELDS or row["type"] != "openai-compatible" or row["secret"] != "OPENROUTER_API_KEY"
+            or row["base_url"] != "https://openrouter.ai/api/v1" or not isinstance(row["model"], str)
+            or not FREE_MODEL.fullmatch(row["model"]) or ".." in row["model"]
+            or row["counts_failed_requests"] is not True or row["free_fallbacks"] is not True):
+        raise Invalid("Invalid AA free route")
+    for name, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 180),
+                            ("daily_limit", 1, 50), ("min_interval_seconds", 4, 120)):
+        if type(row[name]) is not int or not low <= row[name] <= high:
+            raise Invalid("Invalid AA free route")
+
+
 def check_openrouter(row):
     # Explicit benchmark configs bypass load_providers(). Pin routing and
     # accounting without permitting arbitrary :suffixes in the daily config.
+    if row.get("id") == AA_ROUTE:
+        check_aa_openrouter(row)
+        return
     expected = openrouter_provider()
     if not any(row.get(field) == expected[field] for field in ("secret", "base_url", "model", "id")):
         return
@@ -1132,6 +1163,8 @@ class Providers:
             self.rows[row["id"]] = row
         self.pool, self.extra_only = pool, False
         self.upgrading = None
+        self.aa_scores = {}  # provider id -> Artificial Analysis index, best first
+        self.min_aa = None  # Score an answering provider must reach (AA upgrade of an existing report)
         self.verified_routes = set()
         self.project_id = None
         self.project_only = project_only
@@ -1161,6 +1194,11 @@ class Providers:
         candidates = [key for key, row in self.rows.items()
                       if key not in self.disabled and self.fits_groq_bucket(key, prompt)
                       and provider_available(self.state, row, current, prompt)]
+        if self.aa_scores:
+            # Highest Artificial Analysis index first; unrated providers keep config order after them.
+            candidates.sort(key=lambda key: -self.aa_scores.get(key, -1.0))
+        if self.min_aa is not None:
+            candidates = [key for key in candidates if self.aa_scores.get(key, -1.0) >= self.min_aa]
         if self.slow_flash:
             # Stable across the rest of this run, even with a different config order.
             candidates.sort(key=lambda key: (key == "openrouter-free", key == "gemini-flash"))
@@ -1198,6 +1236,12 @@ class Providers:
             self.sleep(interval)
             delay -= interval
         return [key for key in self.candidates(prompt) if self.cooling.get(key, 0) <= self.clock()]
+
+    def add_route(self, row):
+        check_openrouter(row)
+        if row["id"] in self.rows or not self.env.get(row["secret"], "").strip():
+            raise Invalid("Duplicate or unusable free route")
+        self.rows[row["id"]] = row
 
     def fits_groq_bucket(self, provider, prompt):
         window = self.groq_windows.get(provider)
@@ -1765,15 +1809,35 @@ def followup_has_budget(path, current, env):
             or (cap == DAILY_LIMIT and (hint or env.get("PROJECT_REVIEW_PRESENT") == "1")))
 
 
-def plan_reports(selected, state, limit, output, current, *, sec=None):
+def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=None):
+    """Missing, policy/baseline changes and REFRESH_DAYS-old reports first.
+
+    upgrade(old_report) -> minimum AA score or None. A current report is only
+    re-analyzed after all of those, and only by a provider reaching that score;
+    the thresholds are returned in upgrade.thresholds when upgrade is given.
+    """
     remaining = max(0, min(limit, DAILY_LIMIT) - state["used"])
     candidates = []
+    thresholds = {}
     for symbol, company in selected.items():
         last_attempt = state["attempted"].get(symbol, "")
         if last_attempt == state["day"]:
             continue
         path = output / (symbol + ".json")
         if recent(path, current, company["baseline"]):
+            if upgrade is None:
+                continue
+            try:
+                old = json.loads(path.read_text(encoding="utf-8"))
+                need = upgrade(old)
+            except (OSError, ValueError, KeyError, TypeError):
+                need = None
+            if need is None:
+                continue
+            thresholds[symbol] = need
+            # Biggest available gain first, then the oldest report.
+            candidates.append((3, need, last_attempt, dt.datetime.fromisoformat(old["generatedAt"]).timestamp(),
+                               symbol, company))
             continue
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
@@ -1800,7 +1864,10 @@ def plan_reports(selected, state, limit, output, current, *, sec=None):
             tier = 0 if sec is not None and sec.segments(company, current.date()) else 1
         candidates.append((priority, tier, last_attempt, age, symbol, company))
     candidates.sort(key=lambda row: row[:5])
-    return [row[5] for row in candidates[:remaining]]
+    chosen = [row[5] for row in candidates[:remaining]]
+    if upgrade is not None:
+        upgrade.thresholds = {c["symbol"]: thresholds[c["symbol"]] for c in chosen if c["symbol"] in thresholds}
+    return chosen
 
 
 def publish_budget(state):
@@ -1903,8 +1970,10 @@ def reserve_upgrade(public, news, segments, providers, state, publish):
     publish(state)
 
 
-def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now, *, upgrade=None):
+def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now, *, upgrade=None,
+                    aa_thresholds=None):
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
+    aa_thresholds = aa_thresholds or {}
     no_evidence = set()
 
     def batches():
@@ -1923,7 +1992,13 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             if not providers.verified_routes:
                 break
             providers.extra_only = True
+        need = aa_thresholds.get(company["symbol"]) if old is None else None
+        providers.min_aa = need
         try:
+            if need is not None and not providers.available():
+                # No better-rated provider left today: keep the report, spend nothing.
+                providers.min_aa = None
+                continue
             if not providers.available(wait=True):
                 break
         except StopRun:
@@ -1947,6 +2022,8 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                 reserve_upgrade(public, news, segments, providers, state, publish)
             answer = providers.analyze(public, news, segments)
             completed = current()
+            if need is not None and providers.aa_scores.get(answer.get("provider"), -1.0) < need:
+                raise Skipped("Prior analysis retained")
             if old is not None:
                 target = providers.upgrading
                 best = providers.pool.score(target, int(completed.timestamp()))
@@ -1961,6 +2038,8 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             write_report(path, public, answer, completed)
             if old is not None:
                 counts["upgraded"] = counts.get("upgraded", 0) + 1
+            if need is not None:
+                counts["aa_upgraded"] = counts.get("aa_upgraded", 0) + 1
             status, reason = "written", "Report written"
         except UnresolvedEvidence as error:
             status, reason = "validation-skip", stock_failure_reason(error)
@@ -1978,8 +2057,10 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                 stop = error.exhausted
             else:
                 stop = isinstance(error, Exhausted)
+        providers.min_aa = None
         counts["skipped" if status == "validation-skip" else status] += 1
-        print(f"stock_result symbol={normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
+        print(f"stock_result symbol={normalize(symbol) or '-'} status={status} reason={reason}"
+              + (" kind=aa-upgrade" if need is not None else ""), flush=True)
         if stop:
             break
     return counts
@@ -2114,7 +2195,7 @@ def main():
     parser.add_argument("--selector", required=True)
     parser.add_argument("--mode", choices=("normal", "probe"), default="normal")
     args = parser.parse_args()
-    env = os.environ
+    env = dict(os.environ)
     if env.get("CONSERVATIVE_PE_AI_ENABLED") != "1" or env.get("CONSERVATIVE_PE_AI_FREE_TIER") != "1":
         raise Invalid("Explicit free-tier analysis opt-in required")
     # Also account for time consumed by checkout/npm before the analysis step.
@@ -2157,6 +2238,26 @@ def main():
             pool.include_project(grant(private or env, primary, state, now()))
     providers = Providers(session, private or env, state=state, publish=publish_budget if args.mode != "probe" else None,
                           deadline=deadline, current=now, pool=pool, project_only=bool(private))
+    from scripts import conservative_pe_aa as aa
+    ranking, free_picks, upgrader = aa.Ranking(status="not-used"), [], None
+    if args.mode == "normal" and not private and cap:
+        ranking = aa.fetch(session, env.get("ARTIFICIAL_ANALYSIS_API_KEY"))
+        free_key = env.get("CONSERVATIVE_PE_AA_OPENROUTER_KEY", "").strip()
+        if ranking and free_key and AA_ROUTE not in providers.rows:
+            from scripts import conservative_pe_catalog as catalog
+            try:
+                free_picks = aa.free_openrouter_models(ranking, catalog.read_catalog()[1])
+            except catalog.Unavailable:
+                free_picks = []
+            left = aa.openrouter_free_left(session, free_key) if free_picks else None
+            if left is not None and left[0] > 0 and env.get("OPENROUTER_API_KEY", free_key).strip() == free_key:
+                env["OPENROUTER_API_KEY"] = free_key
+                limit = min(50, state["providers"].get(AA_ROUTE, 0) + left[0])
+                providers.add_route(aa_openrouter_provider(free_picks[0][1], limit))
+        providers.aa_scores = aa.provider_scores(ranking, providers.rows)
+        if ranking:
+            upgrader = aa.Upgrades(ranking, {**{r["id"]: r for r in load_providers()}, **providers.rows},
+                                   providers.aa_scores)
     news_session = NewsPacer(session)
     if args.mode == "probe":
         summary(env, probe(selected, news_session, sec, providers) + "\n" +
@@ -2170,7 +2271,7 @@ def main():
     # complete selection for the independent mechanical stress publisher.
     eligible = ({s: r for s, r in selected.items() if not (OUTPUT / (s + ".json")).exists()}
                 if private else selected)
-    chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec)
+    chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec, upgrade=upgrader)
     extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
         # Keep initial evidence ordering, but put all unpublished reports
@@ -2185,7 +2286,8 @@ def main():
         chosen = missing_first + pending
         chosen.extend(rest[:max(0, cap - state["used"] - len(chosen))])
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
-                             upgrade=selected if extra and not private else None)
+                             upgrade=selected if extra and not private else None,
+                             aa_thresholds=upgrader.thresholds if upgrader else None)
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '
@@ -2193,8 +2295,11 @@ def main():
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
                f'actionable {counts["failed"] - counts["capacity_failed"]}\n\n'
                f'Free route: {pool.status} | project: {"verified" if pool.project else "not admitted"} | upgraded: {counts.get("upgraded", 0)} | '
-               f'AA unrated: {", ".join(k for k in providers.rows if not pool.score(k, int(now().timestamp()))) or "-"}\n\n'
+               f'Reviewed-pool unrated: {", ".join(k for k in providers.rows if not pool.score(k, int(now().timestamp()))) or "-"}\n\n'
                f'UTC slots reserved: {state["used"]}/{cap} | reviewed route requests: {state["providers"].get("openrouter-free", 0)}/50\n\n'
+               f'AA upgrades: planned {len(upgrader.thresholds) if upgrader else 0} | replaced {counts.get("aa_upgraded", 0)} | '
+               f'reports by unrated models: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.unrated.items())) if upgrader and upgrader.unrated else "-"}\n\n'
+               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, free_picks[:5])}\n'
                f'{validation_skip_summary(counts)}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:
