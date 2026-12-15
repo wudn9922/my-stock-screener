@@ -24,7 +24,7 @@ ITEMS = [
     item("gemini-3-8-flash", "Gemini 3.8 Flash", 40),
     item("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)", 44),
     item("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)", 50),
-    item("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)", 55),
+    item("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)", 51),
     item("muse-ember-1-1", "Muse Ember 1.1", 52),
     item("other-model", "Other Model", 70),
     {"slug": "broken", "name": "Broken", "evaluations": {"artificial_analysis_intelligence_index": None}},
@@ -70,7 +70,7 @@ class MatchTests(unittest.TestCase):
     def test_provider_and_report_scores(self):
         rows = {row["id"]: row for row in m.load_providers()}
         scores = aa.provider_scores(ranking(), rows)
-        self.assertEqual(scores, {"groq-qwen": 30, "gemini-hydrogen": 50, "cloudflare-qwen": 30, "gemini-flash": 40})
+        self.assertEqual(scores, {"groq-qwen": 30, "gemini-hydrogen": 51, "cloudflare-qwen": 30, "gemini-flash": 40})
         self.assertEqual(aa.report_score(ranking(), {"provider": "openrouter-free",
                                                      "model": "meta/muse-ember-1.1-20261208:free"}, rows), 52)
         self.assertEqual(aa.report_score(ranking(), {"provider": "groq-qwen", "model": None}, rows), 30)
@@ -391,7 +391,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(session.post.call_args.kwargs["json"]["model"], "meta/muse-ember-1.1:free")
         self.assertIn("AA upgrades: planned 1 | replaced 1", content)
         self.assertIn("| openrouter-aa | meta/muse-ember-1.1:free | 52 |", content)
-        self.assertIn("| gemini-hydrogen | gemini-4-hydrogen | 50 |", content)
+        self.assertIn("| gemini-hydrogen | gemini-4-hydrogen | 51 |", content)
         self.assertIn("artificialanalysis.ai", content)
         self.assertNotIn(KEY, content)
         self.assertNotIn("aa-test", content)

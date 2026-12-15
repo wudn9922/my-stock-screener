@@ -222,7 +222,7 @@ class Benchmark(unittest.TestCase):
         args = ("--live", "--effort", "high", "--profile", "configured", "--output-cap", "12000")
         self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
         row = self.run_cli(*args, "--provider", "gemini-hydrogen", "--rerun-reason", "MAX_TOKENS")[0]
-        self.assertEqual((row["cap"], row["timeout"], row["capSignal"]), (12000, 60, "MAX_TOKENS"))
+        self.assertEqual((row["cap"], row["timeout"], row["capSignal"]), (12000, 180, "MAX_TOKENS"))
         self.assertEqual(self.http.post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 12000)
         self.http.get.side_effect = [auth(0), catalog("high")]
         row = self.run_cli(*args, "--provider", bench.ROUTER, "--rerun-reason", "length")[-1]
