@@ -229,10 +229,11 @@ jobs:
           CONSERVATIVE_PE_PROJECT_REVIEW: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_PROJECT_REVIEW || '' }}
           CONSERVATIVE_PE_FREE_REVIEW: ${{ !inputs.confirm_project && vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && inputs.mode != 'probe' && secrets.CONSERVATIVE_PE_FREE_REVIEW || '' }}
           OPENROUTER_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && vars.CONSERVATIVE_PE_OPENROUTER_ENABLED == '1' && secrets.OPENROUTER_API_KEY || '' }}
-          # Daily model ranking (free AA key). With it, the best AA-rated zero-price OpenRouter and OrcaRouter models are also used.
+          # Daily model ranking (free AA key). With it, the best AA-rated zero-price OpenRouter and OrcaRouter models and Zro's free DeepSeek V4.1 Flash are also used.
           ARTIFICIAL_ANALYSIS_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY || '' }}
           CONSERVATIVE_PE_AA_OPENROUTER_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.OPENROUTER_API_KEY || '' }}
           ORCAROUTER_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.ORCAROUTER_API_KEY || '' }}
+          ZRO_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.ZRO_API_KEY || '' }}
           GROQ_API_KEY: ${{ !inputs.confirm_project && secrets.GROQ_API_KEY || '' }}
           CLOUDFLARE_API_TOKEN: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_API_TOKEN || '' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
