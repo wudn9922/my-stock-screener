@@ -464,18 +464,19 @@ export class ChartEngine {
     const cacheText = { fresh: twInterval || foreignDay ? '本次取得' : '最新', cached: '快取', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
     const basisText = { 'split-adjusted': '分割已調整', unadjusted: '未調整', unknown: '調整方式未知' }[result.priceBasis ?? 'unknown'];
     const intraday = !['1D', '1W', '1M'].includes(this.timeframe);
-    const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false, ...(intraday ? { timeZone: 'Asia/Taipei' } : {}) }) + (twInterval ? ' 台北' : '');
+    const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false, timeZone: 'Asia/Taipei' }) + (twInterval ? ' 台北' : '');
     const asset = worldAssetFor(this.symbol);
     const lastTime = result.bars.at(-1)!.time;
     const lastCandle = asset ? new Date(lastTime * 1000).toISOString().slice(0, 10) : foreignDay ?? time(lastTime);
     const unit = indexUnit(this.symbol, result.quote?.indexObservation ?? result.indexObservation);
     const sessionText = indexZone(this.symbol) ? '指數行情' : asset ? asset.calendar === 'continuous-utc' ? '全天交易 UTC 日線' : '來源日 K（日曆標籤）' : result.session === 'regular' ? '一般交易時段' : '含盤前盤後';
     const status = asset ? stateText : chartQuoteStatus(this.symbol, result.quote ?? { asOf: 0, dataState: state, indexObservation: result.indexObservation }, result.asOf ? result.asOf * 1000 : undefined);
+    const provenance = status.startsWith('已收盤') ? result.source.replaceAll('Yahoo 延遲報價', 'Yahoo 報價').replaceAll('Yahoo 延遲行情', 'Yahoo 行情') : result.source;
     const minutes = usGridMinutes(this.timeframe);
     const uncertainUsTail = !asset && state !== 'simulated' && market.market === 'US'
       && minutes !== undefined && usGridStart(lastTime, this.timeframe) !== lastTime;
     const lastLabel = uncertainUsTail ? `最後一筆（非 ${minutes} 分鐘格點，未確認為 K 棒）` : '最後 K 棒';
-    this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${result.source} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText}${intraday && !twInterval ? '（台北時間）' : ''} · ${stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
+    this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${provenance} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText}${intraday && !twInterval ? '（台北時間）' : ''} · ${status.startsWith('已收盤') ? (status.includes('尚待收盤價') ? '最近報價' : '收盤價') : stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
     const observation = result.intradayQuoteObservation;
     if (observation && usGridStart(observation.time, this.timeframe) === lastTime) {
       const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));

@@ -108,7 +108,7 @@ function ListedFlow(props: Props) {
   return <FlowPane {...props} shares={shares} ratio={ratio} market="上市"
     details={<>
       <a href={listedSource} target="_blank" rel="noreferrer">{attribution}</a>
-      <span>每日淨買賣張數（不含外資自營商）· 資料至 {data.flow.at(-1)!.date}（台北）</span>
+      <span>資料至 {data.flow.at(-1)!.date}（台北）· 每日淨買賣張數（不含外資自營商）</span>
       {holding?.pct != null && <span>持股比例 {ratio}（{holding.asOf}）</span>}
     </>}
     trend={(selection, histogram, legend) => <OwnershipPlot {...props} listed holding={holding} stale={stale} missing={missing}
@@ -157,11 +157,12 @@ function OtcFlow(props: Props) {
   const ratio = position ? `${position.pct.toFixed(2)}%${old ? '（較舊）' : ''}`
     : !report ? '讀取中' : report.status === 'ok' ? '未收錄' : '暫無資料';
   const shares = useMemo(() => data ? otcShares(data.rows) : null, [data]);
+  const sourceDate = data?.rows.at(-1)?.date;
   return <FlowPane {...props} market="櫃買" shares={shares} ratio={ratio} error={error}
     stale={data?.status !== 'ok'} retry={() => setAttempt(n => n + 1)}
     details={<>
       <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
-      <span>每日淨買賣張數（不含外資自營商）</span>
+      <span>{sourceDate && <>資料至 {sourceDate}（台北） · </>}每日淨買賣張數（不含外資自營商）</span>
       <ForeignOwnership {...ownership} />
     </>}
     trend={(selection, histogram, legend) => <ForeignOwnershipTrend key={`shares:${symbol}`} {...props}
@@ -204,7 +205,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     // The in-pane legend follows the crosshair (press and hold on a phone) like the price legend.
     const { up, down } = upDownColors(colors);
     legend.current?.setFlow(point ? {
-      text: `外資 ${datedFlow(fallback) ?? amount}`,
+      text: `外資 ${fallback ? formatSignedLots(fallback.value) : amount}`, date: (fallback ?? point).date,
       color: !value ? palette.secondary : value > 0 ? up : down,
     } : { text: '外資 無對應交易日', color: palette.secondary });
     if (label.current) label.current.textContent = fallback ? `資料至 ${fallback.date} · ${formatSignedLots(fallback.value)}` : point ? `${point.date} · ${amount}` : '無對應交易日';
@@ -225,13 +226,13 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     }
     const pane = chart.addPane();
     const series = chart.addSeries(HistogramSeries, {
-      base: 0, priceLineVisible: false, lastValueVisible: false,
+      priceScaleId: 'left', base: 0, priceLineVisible: false, lastValueVisible: false,
       priceFormat: lotAxisFormat,
     }, pane.paneIndex());
     placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
     // Leave the top of the pane for its legend.
-    series.priceScale().applyOptions({ scaleMargins: { top: 0.26, bottom: 0.1 } });
+    series.priceScale().applyOptions({ scaleMargins: { top: 0.34, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; });
     const host = series.getPane();
@@ -267,19 +268,20 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     <button type="button" className="foreign-flow-disclosure" aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
       aria-expanded={expanded} aria-controls={detailsId}
       onClick={() => setExpanded(value => !value)}>
-      <strong>{market === '上市' ? 'FinMind ' : ''}{market}外資</strong><span>持股 {ratio}</span>{flowStatus && <span>{flowStatus}</span>}
+      <strong>{market === '上市' ? 'FinMind ' : ''}{market}外資</strong><span>{hasValues ? '左：買賣超 · 右：持股（張）' : flowStatus}</span>
       <span className="foreign-flow-action">明細 {expanded ? '▴' : '▾'}</span>
     </button>
     {market === '櫃買' && recorded[0] && <span className="sr-only" data-testid="foreign-flow-history-start">資料自 {recorded[0]}</span>}
     <div id={detailsId} className="foreign-flow-details" data-expanded={expanded}>
       {details}
-      {trend(selection, hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null,
-        hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.legend : null)}
       {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={retry}>重試</button></>
         : !shares ? <span>載入中…</span> : available.length ? <>
-          <span ref={label} className="foreign-flow-value" />
+          <span ref={label} className="foreign-flow-value sr-only" />
           <small>{market === '櫃買' && recorded[0] ? `資料自 ${recorded[0]} · ` : ''}資料至 {recorded.at(-1) ?? newest!.date} · {available.length} 日{stale && ' · 沿用快照'}</small>
+          <small className="foreign-scale-key">左軸：買賣超（張） · 右軸：持股（張）</small>
         </> : <span>目前 K 線區間無資料</span>}
+      {trend(selection, hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null,
+        hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.legend : null)}
     </div>
   </>;
 }

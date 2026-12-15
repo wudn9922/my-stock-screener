@@ -51,7 +51,7 @@ test('expired AAPL financials show the original time across HTTP and transport f
   });
   await page.route('**/report/financials/NVDA.json', route => route.fulfill({ status: 503 }));
   const pick = async (symbol: string) => {
-    await page.getByRole('button', { name: '搜尋其他股票' }).click();
+    await page.getByRole('button', { name: '切換股票' }).click();
     await page.locator('.fin-search input').fill(symbol);
     await page.locator('.fin-search .search-results li').filter({ hasText: symbol }).first().click();
     await expect(page.locator('.fin-title')).toContainText(symbol);

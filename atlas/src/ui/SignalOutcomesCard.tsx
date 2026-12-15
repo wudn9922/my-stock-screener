@@ -3,12 +3,13 @@ import { fetchSignalOutcomes, type SignalOutcomes } from '../report/signalOutcom
 import type { UniverseMarketKey } from '../report/universe';
 import './breakouts.css';
 import './signal-outcomes.css';
+import { signalSampleSufficient, formatSignalPercent, sharedZeroPending } from './signalOutcomesDisplay';
 
 const TYPES = ['ambush-v2', 'ambush-v1', 'daily-scan-v1'] as const;
 const NAMES = { 'ambush-v2': '全市場潛伏 v2（流動性門檻）', 'ambush-v1': '全市場潛伏 v1（歷史條件）', 'daily-scan-v1': '每日公開掃描清單' };
+const COMPARISON_NAMES = { 'ambush-v2': '潛伏 v2', 'ambush-v1': '潛伏 v1', 'daily-scan-v1': '每日掃描' };
 const HORIZONS = ['1', '5', '20'] as const;
 const MONTHS = ['1', '3', '6'] as const;
-const pct = (value: number | null) => value === null ? '—' : `${value.toFixed(2)}%`;
 
 const PENDING_REASONS: Readonly<Record<string, string>> = {
   archiveAdjustmentBlocked: '封存調整待確認',
@@ -43,6 +44,7 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
     return () => abort.abort();
   }, [open]);
   const entry = data?.markets[market];
+  const zeroPendingShared = sharedZeroPending(TYPES.map(kind => entry?.signals[kind]?.windows[months].pendingVerification?.count));
   return <details className="card breakout-card signal-outcomes" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>訊號事後表現</summary>
     <div className="bo-body">
@@ -62,18 +64,20 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
             <th scope="col">訊號</th><th scope="col">同期大盤</th>
           </tr></thead>
           <tbody>
-            {HORIZONS.flatMap(n => (['ambush-v2', 'daily-scan-v1'] as const).map(kind => {
+            {HORIZONS.flatMap(n => TYPES.map(kind => {
               // Each group has its own benchmark, paired by signal date and horizon.
               const h = entry.signals[kind]?.windows[months].horizons[n];
+              const sufficient = signalSampleSufficient(h, data.minSample);
               return <tr key={kind + n}>
-                <th scope="row">{kind === 'ambush-v2' ? '潛伏 v2' : '每日掃描'}</th>
-                <td>T+{n}</td><td>{h?.mature.toLocaleString() ?? '—'}</td>
-                <td>{h?.mature ? pct(h.mean) : '—'}</td>
-                <td>{h?.mature ? pct(h.benchmarkMean) : '—'}</td>
+                <th scope="row">{COMPARISON_NAMES[kind]}</th>
+                <td>T+{n}</td><td>{h?.mature.toLocaleString('zh-TW') ?? '—'}{h && !sufficient && <small className="signal-sample-status">樣本不足</small>}</td>
+                <td>{formatSignalPercent(sufficient ? h?.mean : null)}</td>
+                <td>{formatSignalPercent(sufficient ? h?.benchmarkMean : null)}</td>
               </tr>;
             }))}
           </tbody>
         </table>
+        {zeroPendingShared && <p className="bo-note" role="note">近 {months} 月沒有待查證訊號的群組：{TYPES.filter(kind => entry.signals[kind]?.windows[months].pendingVerification?.count === 0).map(kind => COMPARISON_NAMES[kind]).join('、')}。</p>}
         {TYPES.map(kind => {
           const signal = entry.signals[kind];
           if (!signal) return <p key={kind} className="bo-note">{NAMES[kind]}：尚無可確認的訊號日期。</p>;
@@ -82,9 +86,10 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
           const legacyScope = !result.pendingVerification && months !== '6';
           return <section key={kind} className="signal-cohort" aria-label={NAMES[kind]}>
             <h3>{NAMES[kind]}</h3>
-            <p className="bo-note">自 {signal.startDate} 開始累積 · 最近紀錄 {signal.lastSignalDate} · {signal.capturedSessions} 個已記錄交易日</p>
+            <p className="bo-note">自 {signal.startDate} 開始累積 · 最近訊號日 {signal.lastSignalDate} · {signal.capturedSessions} 個已記錄交易日</p>
+            {kind === 'ambush-v1' && <p className="bo-note">來自同日全市場行情快照，不是每日公開掃描的入選名單。</p>}
             <p className="bo-ratio"><strong>{result.samples.toLocaleString()}</strong> 筆訊號</p>
-            {pending && <p className="bo-note" role="note" aria-label={legacyScope ? '近 6 月待查證訊號（舊版資料）' : `近 ${months} 月待查證訊號`}>
+            {pending && !(zeroPendingShared && !pending.count && !legacyScope && result.pendingVerification) && <p className="bo-note" role="note" aria-label={legacyScope ? '近 6 月待查證訊號（舊版資料）' : `近 ${months} 月待查證訊號`}>
               {legacyScope ? `舊版資料未分列近 ${months} 月；近 6 月` : `近 ${months} 月`}
               {pending.count ? `有 ${pending.count.toLocaleString()} 筆訊號待查證，暫不計入${pendingDetails(pending)}` : '沒有待查證訊號'}。
             </p>}
@@ -95,24 +100,24 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
             {!!result.unavailable && <p className="bo-note">另有 {result.unavailable.toLocaleString()} 筆因停牌、零成交或缺少 K 線而未計入。</p>}
             {HORIZONS.map(n => {
               const h = result.horizons[n];
-              const insufficient = h.insufficient || h.mature < data.minSample;
+              const insufficient = !signalSampleSufficient(h, data.minSample);
               return <div key={n} className="bo-row signal-horizon" aria-label={`T+${n}`}>
-                <div className="bo-row-head"><b>T+{n}</b><b className="bo-win">{insufficient ? '—' : pct(h.winRate)}<small>{insufficient ? '樣本不足' : '勝率'}</small></b></div>
+                <div className="bo-row-head"><b>T+{n}</b><b className="bo-win">{insufficient ? '—' : formatSignalPercent(h.winRate)}<small>{insufficient ? '樣本不足' : '勝率'}</small></b></div>
                 <p className="bo-note">成熟 {h.mature.toLocaleString()} · 尚未成熟 {h.pending.toLocaleString()}</p>
                 <dl className="bo-metrics">
-                  <div><dt>平均報酬</dt><dd>{pct(h.mean)}</dd></div>
-                  <div><dt>中位數報酬</dt><dd>{pct(h.median)}</dd></div>
-                  <div><dt>同期大盤平均</dt><dd>{pct(h.benchmarkMean)}</dd></div>
+                  <div><dt>平均報酬</dt><dd>{formatSignalPercent(insufficient ? null : h.mean)}</dd></div>
+                  <div><dt>中位數報酬</dt><dd>{formatSignalPercent(insufficient ? null : h.median)}</dd></div>
+                  <div><dt>同期大盤平均</dt><dd>{formatSignalPercent(insufficient ? null : h.benchmarkMean)}</dd></div>
                 </dl>
               </div>;
             })}
             <dl className="bo-metrics">
-              <div><dt>20 日平均最大順風</dt><dd>{pct(result.mfe)}</dd></div>
-              <div><dt>20 日平均最大逆風</dt><dd>{pct(result.mae)}</dd></div>
+              <div><dt>20 日內平均最大漲幅</dt><dd>{formatSignalPercent(signalSampleSufficient(result.horizons['20'], data.minSample) ? result.mfe : null)}</dd></div>
+              <div><dt>20 日內平均最大跌幅</dt><dd>{formatSignalPercent(signalSampleSufficient(result.horizons['20'], data.minSample) ? result.mae : null)}</dd></div>
             </dl>
           </section>;
         })}
-        <p className="bo-note">各天期獨立成熟；未到指定交易日不計勝率。大盤按相同訊號日期與天期配對平均。成熟不足 20 筆不顯示勝率；未記錄日期不視為零訊號。</p>
+        <p className="bo-note">各天期獨立成熟；未到指定交易日不計勝率。大盤按相同訊號日期與天期配對平均。成熟不足 {data.minSample} 筆不顯示勝率與報酬；未記錄日期不視為零訊號。</p>
       </>}
     </div>
   </details>;

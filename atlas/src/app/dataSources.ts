@@ -9,6 +9,9 @@ import { DEFAULT_YAHOO_TTL_MS } from '../market-data/CachedMarketDataProvider';
 import type { Bar, BarResult, MarketDataProvider } from '../market-data/MarketDataProvider';
 import { isGlobalArchivedIndex, klineArchive } from '../market-data/KlineArchive';
 import { worldAssetFor } from '../market-data/worldAssets';
+import { marketCalendar } from '../market-data/MarketCalendar';
+import { calendarDate, getMarketProfile, marketDateTime, sessionDate } from '../market-data/MarketProfile';
+import { isCompleteResearchDay } from '../pages/researchClosingData';
 
 export interface StockSearchEntry {
   symbol: string;
@@ -85,6 +88,37 @@ export function getDailyBarResult(symbol: string): Promise<BarResult> {
 /** Daily bars for overviews, sharing the same in-flight request as analysis. */
 export function getDailyBars(symbol: string): Promise<Bar[]> {
   return getDailyBarResult(symbol).then((result) => result.bars);
+}
+
+const researchCloseReads = new Map<string, { attemptedAt: number; work: Promise<BarResult> }>();
+
+/** Refresh a missing settled session only for a caller that needs closing research, sharing concurrent readers. */
+export async function getCompletedResearchDailyResult(symbol: string, now = Date.now()): Promise<BarResult> {
+  const base = await getDailyBarResult(symbol);
+  const profile = getMarketProfile(symbol);
+  await marketCalendar.ensure(now);
+  const day = sessionDate(now / 1000, profile);
+  const session = marketCalendar.sessionForDate(profile.market, day);
+  const close = session?.close ?? marketDateTime(day, profile.sessionCloseMinutes, profile);
+  const weekday = new Date(day).getUTCDay();
+  const beforeToday = { ...base, bars: base.bars.filter(bar => calendarDate(bar.time, profile) < day) };
+  if (session === null || weekday === 0 || weekday === 6 || now / 1000 < close)
+    return beforeToday;
+  if (isCompleteResearchDay(base, symbol, day, close)) return base;
+  const last = beforeToday.bars.at(-1);
+  if (!last || now / 1000 - last.time > 8 * 86400) return beforeToday;
+  const knownPrior = marketCalendar.recentSessions(profile.market, day, 2, new Set()).filter(candidate => candidate < day).at(-1);
+  if (knownPrior && calendarDate(last.time, profile) < knownPrior) return beforeToday;
+  // Do not request an unverified view of today's forming bar repeatedly.
+  const key = `${getStorageContextKey()}:${symbol}:${day}`;
+  const pending = researchCloseReads.get(key);
+  if (pending && now - pending.attemptedAt < DEFAULT_YAHOO_TTL_MS) return pending.work;
+  const refresh = marketProvider().refreshBars?.(symbol, '1D');
+  if (!refresh) return beforeToday;
+  const work = refresh.then(result => isCompleteResearchDay(result, symbol, day, close) ? result : beforeToday, () => beforeToday);
+  researchCloseReads.set(key, { attemptedAt: now, work });
+  while (researchCloseReads.size > 160) researchCloseReads.delete(researchCloseReads.keys().next().value!);
+  return work;
 }
 
 /** Public date-keyed history for the overseas index comparator, separate from workspace chart candles. */

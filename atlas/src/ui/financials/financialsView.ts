@@ -308,6 +308,22 @@ export function keyMetricsSummary(view: FinancialsView, currency: string, summar
   return `${view.labels[summary.index]?.long ?? ''}：EPS ${text('eps')}、營收 ${text('revenue')}`;
 }
 
+export function cagrPeriods(result: CagrResult | null, labels: readonly PeriodLabel[]): string | null {
+  if (result?.value == null || !result.from || !result.to) return null;
+  const period = (end: string) => labels.find((label) => label.end === end)?.long ?? end;
+  return `${period(result.from)} – ${period(result.to)}`;
+}
+
+/** The card reports its own latest metric, not the date of the newest headline card. */
+export function metricPeriodText(view: FinancialsView, id: MetricId): string | null {
+  const index = view.metrics[id].latestIndex;
+  const latest = view.labels.at(-1);
+  if (!latest) return null;
+  const shown = index === null ? null : view.labels[index];
+  if (!shown) return `${latest.long}：此欄位無資料`;
+  return shown === latest ? shown.long : `${latest.long} 此欄位尚無資料，顯示 ${shown.long}`;
+}
+
 /** Folded-card line for the summary chips: 「營收 CAGR +6.1% · EPS CAGR +7.0% · 平均 ROIC 22.4%」 (annual window). */
 export function summaryChipsLine(annual: FinancialsView): string {
   const growth = (id: MetricId) => {
@@ -315,7 +331,7 @@ export function summaryChipsLine(annual: FinancialsView): string {
     return result?.value === null || !result ? '—' : signed(result.value, 1, '%');
   };
   const roic = annual.metrics.roic.average?.value;
-  return `營收 CAGR ${growth('revenue')} · EPS CAGR ${growth('eps')} · 平均 ROIC ${roic === null || roic === undefined ? '—' : `${formatNumber(roic, 1)}%`}`;
+  return `營收 CAGR ${growth('revenue')} · EPS CAGR ${growth('eps')}${cagrPeriods(annual.metrics.eps.cagr, annual.labels) ? `（${cagrPeriods(annual.metrics.eps.cagr, annual.labels)}）` : ''} · 平均 ROIC ${roic === null || roic === undefined ? '—' : `${formatNumber(roic, 1)}%`}`;
 }
 
 /**
@@ -444,20 +460,21 @@ export function yoyText(change: ChangeResult | null, unit: MetricUnit): ChipText
   return { text: change.label === '轉虧' ? `轉虧 ${text.slice(4)}` : text, tone: toneOf(change.value) };
 }
 
-/** 「CAGR +6.1%（9.0年）」 or the reason it is not computed. */
+/** 「CAGR +6.1%（9 年）」 or the reason it is not computed. */
 export function cagrText(result: CagrResult | null): ChipText {
   if (!result) return { text: 'CAGR —', tone: 'flat' };
   if (result.value === null) return { text: result.reason?.endsWith('無法計算') ? result.reason + ' CAGR' : 'CAGR —', tone: 'flat' };
-  return { text: `CAGR ${signed(result.value, 1, '%')}（${formatNumber(result.years ?? 0, 1)}年）`, tone: toneOf(result.value) };
+  return { text: `CAGR ${signed(result.value, 1, '%')}（${formatNumber(result.years ?? 0, 0)} 年）`, tone: toneOf(result.value) };
 }
 
-export function averageText(average: { value: number | null; count: number } | null, unit: MetricUnit, currency = 'USD'): ChipText {
+export function averageText(average: { value: number | null; count: number } | null, unit: MetricUnit, currency = 'USD', kind: PeriodKind = 'quarterly'): ChipText {
   if (!average || average.value === null) return { text: '平均 —', tone: 'flat' };
+  const window = `${average.count} ${kind === 'annual' ? '年' : '季'}平均`;
   if (unit === 'money' || unit === 'eps') {
     const scale = moneyScale([average.value]);
-    return { text: `${average.count}期平均 ${formatValue(average.value, unit, scale)}${unitText(unit, currency, scale)}`, tone: 'flat' };
+    return { text: `${window} ${formatValue(average.value, unit, scale)}${unitText(unit, currency, scale)}`, tone: 'flat' };
   }
-  return { text: `${average.count}期平均 ${formatNumber(average.value, unit === 'times' ? 2 : 1)}${unit === 'pct' ? '%' : '倍'}`, tone: 'flat' };
+  return { text: `${window} ${formatNumber(average.value, unit === 'times' ? 2 : 1)}${unit === 'pct' ? '%' : '倍'}`, tone: 'flat' };
 }
 
 // ------------------------------------------------------------------ notes

@@ -1,4 +1,8 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { getCompletedResearchDailyResult } from "../../app/dataSources";
+import { marketCalendar } from "../../market-data/MarketCalendar";
+import { getMarketProfile, sessionDate } from "../../market-data/MarketProfile";
+import { extendVolumeWithSettledDay } from "../../pages/researchClosingData";
 import { formatDateTime } from "../format";
 import {
   volumeSchema,
@@ -29,11 +33,28 @@ function VolumeData({ symbol }: { symbol: string }) {
     volumeSchema,
     symbol,
   );
+  const [fresh, setFresh] = useState<{ from: VolumeResearch; data: VolumeResearch }>();
+  useEffect(() => {
+    if (!data) return;
+    let active = true;
+    const now = Date.now();
+    void marketCalendar.ensure(now).then(async () => {
+      const profile = getMarketProfile(symbol);
+      const today = sessionDate(now / 1000, profile);
+      const session = marketCalendar.sessionForDate(profile.market, today);
+      const previous = marketCalendar.recentSessions(profile.market, today, 2, new Set()).filter(day => day < today).at(-1);
+      if (!active || !session || now / 1000 < session.close || !previous || previous !== data.latest.date) return;
+      const daily = await getCompletedResearchDailyResult(symbol, now);
+      if (active) setFresh({ from: data, data: extendVolumeWithSettledDay(data, daily, previous) });
+    }).catch(() => { /* Keep the published snapshot if today's close cannot be verified. */ });
+    return () => { active = false; };
+  }, [data, symbol]);
   if (!data) return <Status error={error} />;
-  return <VolumeAnalysis data={data} />;
+  const confirmed = fresh?.from === data && fresh.data !== data;
+  return <VolumeAnalysis data={confirmed ? fresh.data : data} confirmed={confirmed} />;
 }
 
-export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
+export function VolumeAnalysis({ data, confirmed = false }: { data: VolumeResearch; confirmed?: boolean }) {
   const [highInput, setHighInput] = useState("2");
   const [lowInput, setLowInput] = useState("0.5");
   const feedbackId = useId();
@@ -82,7 +103,7 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
             value={<>
               {num(data.latest.rvol)} · {abnormalState}<br />
               <small>日 K 資料日 <time dateTime={data.latest.date}>{data.latest.date}</time>
-                {data.status === "stale" && "（沿用快照）"}
+                {confirmed ? '（已確認收盤）' : data.status === "stale" && "（沿用快照）"}
                 {(data.status === "error" || data.status === "unavailable") && "（來源不可用）"}
               </small>
             </>}
@@ -124,18 +145,21 @@ export function VolumeAnalysis({ data }: { data: VolumeResearch }) {
           <p>異常量 RVOL20 比較當日前 20 個有效成交日均量，不含未來資料。</p>
         </ResearchNote>
       </section>
-      <VolumeSource data={data} />
+      <VolumeSource data={data} confirmedDay={confirmed ? data.latest.date : undefined} />
     </>
   );
 }
 
 /** Do not render internal URL/error strings from older volume snapshots as investor-facing provenance. */
-export function VolumeSource({ data }: { data: Pick<VolumeResearch, 'asOf' | 'status' | 'fetchedAt' | 'publishedAt'> }) {
+export function VolumeSource({ data, confirmedDay }: {
+  data: Pick<VolumeResearch, 'asOf' | 'status' | 'fetchedAt' | 'publishedAt'>;
+  confirmedDay?: string;
+}) {
   const date = data.asOf;
   const stamps = volumeSourceTimestamps(data);
   return (
     <details className="source-note research-provenance research-note" data-testid="volume-kline-source">
-      <summary>資料來源 · {date ?? '資料日未確認'}</summary>
+      <summary>資料來源 · {confirmedDay ?? date ?? '資料日未確認'}</summary>
       <p>
         日 K：既有已收盤資料
         {date && <> · 資料至 <time dateTime={date}>{date}</time></>}
@@ -143,6 +167,9 @@ export function VolumeSource({ data }: { data: Pick<VolumeResearch, 'asOf' | 'st
         {(data.status === 'error' || data.status === 'unavailable') && '（來源目前不可用）'}
         {stamps.length > 0 && <><br />{stamps.join(' · ')}</>}
       </p>
+      {confirmedDay && confirmedDay !== date && (
+        <p>另含已確認收盤：<time dateTime={confirmedDay}>{confirmedDay}</time></p>
+      )}
     </details>
   );
 }

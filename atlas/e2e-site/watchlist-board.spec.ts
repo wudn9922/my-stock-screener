@@ -1,8 +1,8 @@
 import { settleLayout } from './layout';
-import { openListActions } from './archive-fixture';
+import { archives, openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { buildReport, mockSite, yahooChart } from './mocks';
+import { buildReport, dailyBars, mockSite, yahooChart } from './mocks';
 import { accessEnvelope, accountDatabase, accountPreference, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { createWatchlist } from '../src/watchlists/model';
 
@@ -69,9 +69,11 @@ test('each daily quote shows its own trading date separately from the newer afte
   await page.goto('./?page=watchlist');
   const row = rows(page).first();
   await expect(row.getByText('日線 10/08', { exact: true })).toBeVisible();
-  await expect(row.locator('time')).toHaveAttribute('datetime', '2026-10-08');
+  await expect(row.locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-10-08');
   await expect(row).toHaveAccessibleDescription('日線 10/08');
   await expect(row.getByText('盤後 102.00', { exact: true })).toBeVisible();
+  await expect(row.locator('.wb-extended-time')).toHaveText('10/10 05:45 台北');
+  expect(await row.getByTestId('board-extended-quote').evaluate(el => Number.parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(12);
 });
 
 test('a missing LINE 熱門 file offers a retry instead of rows', async ({ page }) => {
@@ -395,7 +397,14 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
   await page.keyboard.press('Escape');
   await expect(membership).toBeHidden();
   await page.locator('nav:visible').getByRole('button', { name: '自選', exact: true }).click();
-  await expect(board(page).getByTestId('board-live-time')).toContainText('已收盤');
+  const timeRow = board(page).getByTestId('board-live-time');
+  await expect(timeRow).toContainText('已收盤');
+  const originalViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 600, height: originalViewport.height });
+  await expect(timeRow).toBeVisible();
+  expect(await timeRow.evaluate(el => el.clientWidth)).toBeGreaterThan(100);
+  expect(await timeRow.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.setViewportSize(originalViewport);
   await page.getByRole('region', { name: '雲端清單還原' }).getByRole('button', { name: '稍後' }).click();
   await source(page, '我的清單').click();
   const restore = board(page).getByRole('region', { name: '雲端清單還原' });
@@ -410,4 +419,176 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
   await expect(board(page).getByTestId('board-live-time')).toHaveText(/延遲報價 · 更新於 09:53:\d{2} 台北/);
   await rows(page).first().click();
   await expect(star).toHaveAttribute('aria-label', /^已在清單中/);
+});
+
+test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #88,91)', async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-10-10T06:00:00Z'));
+  await mockSite(page);
+  await trending(page, ['META', 'ORCL']);
+  // Pin the public archive so the two rows must use their six-month paths, not a live print.
+  await archives(page, ['META', 'ORCL'], symbol => {
+    const history = dailyBars(symbol).slice(-125);
+    const last = history.at(-1)!;
+    const sequence = [...history, { ...last, time: Date.parse('2026-10-09T13:30:00Z') / 1000 }];
+    return sequence.map((bar, i) => {
+      const fraction = i / (sequence.length - 2);
+      const close = i === sequence.length - 1
+        ? symbol === 'META' ? 96 : 104
+        : symbol === 'META' ? 60 + fraction * 40 : 140 - fraction * 40;
+      return { ...bar, open: close, high: close + 1, low: close - 1, close };
+    });
+  });
+  for (const width of [600, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('./?page=watchlist');
+    const meta = rows(page).filter({ hasText: 'META' });
+    const orcl = rows(page).filter({ hasText: 'ORCL' });
+    await expect(meta.locator('.wb-change')).toHaveText('▼ 4.00%');
+    await expect(orcl.locator('.wb-change')).toHaveText('▲ 4.00%');
+    await expect(meta.locator('.wb-spark.down polyline')).toHaveCount(1);
+    await expect(orcl.locator('.wb-spark.up polyline')).toHaveCount(1);
+    await expect(meta.getByText('近半年日線')).toBeVisible();
+    await expect(orcl.getByText('近半年日線')).toBeVisible();
+    if (testInfo.project.name.startsWith('desktop-')) {
+      const screenshot = 'pwa-atlas-b13-d-088-' + width + '.png';
+      await page.screenshot({ path: testInfo.outputPath(screenshot) });
+    }
+  }
+});
+
+test('empty saved lists leave a gap before the collapsed events card and no stray screener footer', async ({ page }) => {
+  await mockSite(page);
+  await trending(page, []);
+  await page.setViewportSize({ width: 600, height: 900 });
+  await page.goto('./?page=watchlist');
+  await source(page, '我的清單').click();
+  const empty = board(page).locator('.wb-empty');
+  await expect(empty).toBeVisible();
+  const events = page.locator('.watchlist-page > .upcoming-events');
+  await expect(events).toBeVisible();
+  expect((await events.boundingBox())!.y - ((await empty.boundingBox())!.y + (await empty.boundingBox())!.height)).toBeGreaterThanOrEqual(8);
+  expect((await events.boundingBox())!.height).toBeLessThanOrEqual(58);
+  await expect(page.locator('#site-page-notes')).not.toContainText('設定選股條件、追蹤名單變化');
+  await page.goto('./?page=console');
+  await expect(page.locator('#site-page-notes')).not.toContainText('設定選股條件、追蹤名單變化');
+  await page.goto('./?page=screener&group=tw_all');
+  await expect(page.locator('#site-page-notes')).toContainText('設定選股條件、追蹤名單變化');
+  await expect(page.getByLabel('自選清單篩選來源')).toHaveCount(0);
+  await expect(page.getByText('來源：市場／策略群組', { exact: true })).toBeVisible();
+});
+
+test('zero cloud lists stay in their disclosure; empty holdings cannot reload (Batch 13D #94,96)', async ({ page }) => {
+  await mockSite(page);
+  await trending(page, ['AAPL']);
+  await cloudOwner(page);
+  await page.route('**/functions/v1/monitor-signals', r => r.fulfill({ json: {
+    ok: true, data: { version: 1, generatedAt: '2026-12-15T06:08:00Z', windowStart: '2026-12-13T06:08:00Z', signals: [], truncated: false },
+  } }));
+  await page.route('**/functions/v1/user-settings', r => r.request().postDataJSON().action === 'holdings.list'
+    ? r.fulfill({ json: { ok: true, data: { version: 1, accounts: [] } } })
+    : r.fallback());
+  await page.goto('./?page=watchlist');
+  await source(page, '我的清單').click();
+  const summary = page.getByText('載入與管理雲端清單', { exact: true }).filter({ visible: true });
+  await summary.click();
+  const disclosure = summary.locator('..');
+  await disclosure.getByRole('button', { name: '載入雲端清單', exact: true }).click();
+  await expect(disclosure.getByText('雲端沒有清單', { exact: true })).toBeVisible();
+  await source(page, '突破訊號').click();
+  await expect(page.getByText('雲端沒有清單', { exact: true })).toBeHidden();
+  await page.getByRole('button', { name: '持股', exact: true }).click();
+  await expect(page.getByText('雲端沒有清單', { exact: true })).toBeHidden();
+  await expect(page.getByRole('button', { name: '重新載入持股', exact: true })).toBeDisabled();
+});
+
+for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regular close timestamps without adding a trade (${missingFinalBar ? 'last candle missing' : 'all five source shapes'})`, async ({ page }) => {
+  const stamp = (value: string) => Date.parse(value) / 1000;
+  const open = stamp('2026-12-14T14:30:00Z'), close = stamp('2026-12-14T21:00:00Z');
+  const rowsAtClose = {
+    META: { seconds: 1, close: 659.14, candle: 659.06 },
+    ORCL: { seconds: 286, close: 98.60, candle: 98.625 },
+    MU: { seconds: 1, close: 739.65, candle: 738.38 },
+    SPCX: { seconds: 0, close: 146.95, candle: 146.86 },
+    AVGO: { seconds: 1, close: 348.12, candle: 348.11 },
+  };
+  type Symbol = keyof typeof rowsAtClose;
+  const symbols = Object.keys(rowsAtClose) as Symbol[];
+  await page.clock.setFixedTime(new Date('2026-12-15T08:38:00Z'));
+  await page.setViewportSize({ width: 600, height: 900 });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await trending(page, symbols);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-12-14T00:00:00Z', validFrom: '2026-12-14', validTo: '2026-12-15',
+    markets: {
+      US: { timezone: 'America/New_York', sessions: {
+        '2026-12-14': { open, close, earlyClose: false },
+        '2026-12-15': { open: open + 86400, close: close + 86400, earlyClose: false },
+      } },
+      TW: { timezone: 'Asia/Taipei', sessions: {
+        '2026-12-14': { open: stamp('2026-12-14T01:00:00Z'), close: stamp('2026-12-14T05:30:00Z'), earlyClose: false },
+      } },
+    },
+  } }));
+  function packet(symbol: Symbol, interval: '1d' | '5m') {
+    const shape = rowsAtClose[symbol], raw = yahooChart(symbol, interval);
+    const result = raw.chart.result[0]!;
+    Object.assign(result.meta, {
+      regularMarketTime: close + shape.seconds, regularMarketPrice: shape.close, chartPreviousClose: shape.close + 1,
+      gmtoffset: -18000, timezone: 'EST', exchangeName: symbol === 'ORCL' ? 'NYQ' : 'NMS',
+    });
+    const ticks = interval === '1d'
+      ? [{ time: open - 3 * 86400, price: shape.close + 1, volume: 1000 }, { time: open, price: shape.close, volume: 1000 }]
+      : [
+        { time: close - 900, price: shape.candle + 0.05, volume: 100 },
+        { time: close - 600, price: shape.candle + 0.02, volume: 150 },
+        ...(missingFinalBar && symbol === 'ORCL' ? [] : [{ time: close - 300, price: shape.candle, volume: 200 }]),
+        // Mirrors Yahoo's real quote-shaped tail, not a traded interval.
+        { time: close, price: shape.close, volume: 0 },
+      ];
+    result.timestamp = ticks.map(tick => tick.time);
+    result.indicators.quote = [{
+      open: ticks.map(tick => tick.price), high: ticks.map(tick => tick.price),
+      low: ticks.map(tick => tick.price), close: ticks.map(tick => tick.price), volume: ticks.map(tick => tick.volume),
+    }];
+    return raw;
+  }
+  const seedReads = new Set<Symbol>();
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    const batch = query.get('quotes');
+    if (batch) return route.fulfill({ json: { results: Object.fromEntries(batch.split(',').filter(name => symbols.includes(name as Symbol))
+      .map(name => [name, packet(name as Symbol, '1d')])), errors: {} } });
+    const symbol = query.get('symbol') as Symbol;
+    if (!symbols.includes(symbol)) return route.fallback();
+    if (query.get('interval') === '5m') {
+      seedReads.add(symbol);
+      return route.fulfill({ json: packet(symbol, '5m') });
+    }
+    return route.fulfill({ json: packet(symbol, '1d') });
+  });
+  await page.goto('./?page=watchlist');
+  await expect.poll(() => seedReads.size).toBe(5);
+  for (const symbol of symbols) {
+    const row = rows(page).filter({ hasText: symbol });
+    await expect(row.locator('.wb-quote b')).toHaveText(rowsAtClose[symbol].close.toFixed(2));
+    const spark = row.locator('svg.wb-spark');
+    if (missingFinalBar && symbol === 'ORCL') {
+      await expect(spark).toHaveAccessibleName(/沒有可驗證的分時成交；近半年日線/);
+      await expect(row.locator('.wb-spark-time')).toHaveCount(0);
+    } else {
+      await expect(row.getByText('分時走勢', { exact: true })).toBeVisible();
+      await expect(spark.locator('polyline')).toBeAttached();
+      if (symbol === 'SPCX') {
+        await expect(spark).toHaveAccessibleName(/最後成交/);
+      } else {
+        const rawTime = symbol === 'ORCL' ? '05:04:46' : '05:00:01';
+        await expect(spark).toHaveAccessibleName(new RegExp(`末根分 K 截至 .*05:00 台北 · 來源收盤時間戳 .* ${rawTime} 台北（非成交時刻）`));
+        await expect(row.locator('.wb-spark-time')).toHaveText('分 K 至 12/15 05:00 台北');
+        // The observed native bars have three different prices. The quote-shaped tail
+        // or daily auction price must not supply an additional chart point.
+        await expect(spark.locator('polyline')).toHaveAttribute('points', /^\S+ \S+ \S+$/);
+      }
+    }
+  }
 });

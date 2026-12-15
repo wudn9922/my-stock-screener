@@ -33,7 +33,7 @@ export function digestText(row: DigestRow): string {
   switch (row.kind) {
     case 'sec-restatement': return `SEC 財報重編：${row.period} 期間`;
     case 'foreign-reversal': case 'trust-reversal':
-      return `${row.kind === 'foreign-reversal' ? '外資' : '投信'} 連續 3 日同向後轉為淨${row.direction === 'buy' ? '買' : '賣'}`;
+      return `${row.kind === 'foreign-reversal' ? '外資' : '投信'}連${row.direction === 'buy' ? '賣' : '買'} 3 日後轉為${row.direction === 'buy' ? '買超' : '賣超'}`;
     default: {
       const delta = row.after - row.before;
       return `${row.period} ${row.kind === 'gross-margin' ? '毛利率' : '營益率'} ${row.before.toFixed(1)}% → ${row.after.toFixed(1)}%（${delta >= 0 ? '+' : ''}${delta.toFixed(1)}pp）`;

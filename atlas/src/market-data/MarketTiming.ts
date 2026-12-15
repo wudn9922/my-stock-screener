@@ -188,9 +188,11 @@ export function closedBars(
 ): Bar[] {
   const market = result.market ?? getMarketProfile();
   // An earlier retrieval may contain a still-forming bar even when the display clock has advanced.
-  const cutoff = calendar && result.asOf !== undefined ? Math.min(asOf, result.asOf) : asOf;
+  const taiwanDaily = market.market === 'TW' && timeframe === '1D';
+  const cutoff = (calendar || taiwanDaily) && result.asOf !== undefined ? Math.min(asOf, result.asOf) : asOf;
   return result.bars.filter(
-    (bar) => !(result.realtime?.kind === 'fugle' && result.realtime.formingAt === bar.time) && (
+    // Fugle's forming marker describes intraday buckets, never a daily candle.
+    (bar) => !(!taiwanDaily && result.realtime?.kind === 'fugle' && result.realtime.formingAt === bar.time) && (
       (result.sessionCloseObservations?.includes(bar.time) &&
         isSessionCloseObservation(bar, market) &&
         cutoff >= bar.time) ||

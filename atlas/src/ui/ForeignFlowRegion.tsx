@@ -2,7 +2,12 @@ import { Fragment, useCallback, useLayoutEffect, useRef, useState, useSyncExtern
 import { accessState, type AccessSnapshot } from '../auth/access';
 import type { MarketAccessStatus } from '../market-data/marketProxyAccess';
 import { createPortal } from 'react-dom';
+import type { StockView } from './StockTabs';
 import { useNarrowForeignFlow } from './mobileForeignFlow';
+
+export function showForeignFlow(view: StockView | 'financials', active: boolean, supported: boolean, enabled: boolean) {
+  return view === 'chart' && active && supported && enabled;
+}
 
 /** Keep every foreign-flow state, including the initial fallback and unavailable
  * licensed data, in the same place without putting text over candles. */

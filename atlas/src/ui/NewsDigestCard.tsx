@@ -91,7 +91,7 @@ export function NewsDigestCard() {
     <h2><button type="button" className="news-digest-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(value => !value)}>
       <span>華爾街新聞</span>
       {latestLabel && <small>{latestLabel}</small>}
-      <span className="news-digest-chevron" aria-hidden="true">⌄</span>
+      <span className="news-digest-chevron" aria-hidden="true" />
       <span className="sr-only">{open ? '收合' : '展開'}</span>
     </button></h2>
     <div id={bodyId} className="news-digest-body" hidden={!open}>

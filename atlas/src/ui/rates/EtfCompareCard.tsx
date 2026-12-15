@@ -92,7 +92,7 @@ export function EtfCompareCard({ etfs, openChart }: { etfs: readonly RatesEtf[] 
         <details className="rates-disclosure">
           <summary>ETF 資料說明</summary>
           <div className="rates-disclosure-body">
-            <p className="rates-note">費用率只顯示核對過的發行商資料。指數與存續期間等其他欄位仍為人工整理，請以發行商網站為準。TMF 另有交換合約融資成本，不包含在費用率內。</p>
+            <p className="rates-note">費用率只顯示核對過的發行商資料。指數與存續期間等欄位為人工核對的發行商資料。EDV 的績效月份與存續期間的觀測日不同，績效更新不表示存續期間已更新。TMF 另有交換合約融資成本，不包含在費用率內。</p>
           </div>
         </details>
       </div>

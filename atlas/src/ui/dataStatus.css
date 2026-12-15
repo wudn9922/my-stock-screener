@@ -139,3 +139,5 @@
 .data-status-hold p {
   margin: 0 0 4px;
 }
+
+.data-status-summary-label { font-size: 1.15rem; font-weight: 650; margin-block: 0 0.5rem; }

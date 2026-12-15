@@ -336,14 +336,28 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
   });
   it.each([
     '2026-11-05T00:59:59Z', // before market open
-    '2026-11-05T05:30:01Z', // no fake final close after the MIS window
     '2026-11-07T01:47:00Z', // weekend
-  ])('has no upstream request or synthetic OTC quote outside the MIS session: %s', async (date) => {
+  ])('has no upstream request or synthetic OTC quote before opening or on weekends: %s', async (date) => {
     const h = harness({ now: Date.parse(date) });
     expect(await (await h.request('quotes=%5ETWOII')).json()).toMatchObject({ results: {}, errors: {} });
     expect(h.misCalls()).toEqual([]);
     expect(h.yahooSymbols()).toEqual([]);
     expect(h.warn).not.toHaveBeenCalled();
+  });
+  it('after hours rejects intraday prints and admits only an exact OTC closing print', async () => {
+    const now = Date.parse('2026-11-05T05:30:01Z');
+    const out = harness({ now });
+    expect(await (await out.request('quotes=%5ETWOII')).json()).toMatchObject({ results: {}, errors: {} });
+    expect(out.misCalls()[0]!.searchParams.get('ex_ch')).toBe('otc_o00.tw');
+    expect(out.yahooSymbols()).toEqual([]);
+    expect(out.warn).not.toHaveBeenCalled();
+    const close = harness({ now, warrants: misRows().map(row => ({ ...row, t: '13:30:00' })) });
+    const { results } = await (await close.request('quotes=%5ETWOII,2330.TW')).json();
+    expect(results['^TWOII'].chart.result[0].meta).toMatchObject({
+      atlasLiveSource: 'twse-mis', regularMarketTime: Math.floor(now / 1000) - 1, regularMarketPrice: 329.65,
+    });
+    expect(close.misCalls()[0]!.searchParams.get('ex_ch')).toBe('otc_o00.tw');
+    expect(close.yahooSymbols()).toEqual(['2330.TW']);
   });
   it.each([false, true])('does not classify OTC as Yahoo rate-limited in a mixed batch (MIS fails: %s)', async (misFails) => {
     // ^TWOII is beyond the initial six workers, where a prior Yahoo 429 otherwise

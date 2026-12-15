@@ -17,6 +17,8 @@ export interface PeFigures {
   /** Why a figure is missing, for the tooltip. */
   reason: string | null;
   fiscalYear: number | null;
+  /** EPS used for the displayed completed-year P/E, not an annualized partial year. */
+  annualEpsUsed?: number | null;
   source: string | null;
   asOf: string | null;
   /** Explanation of the build-time EPS calculation, for the help text. */
@@ -75,6 +77,7 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
       : valuation.epsTtm != null ? `EPS ${valuation.epsTtm.toFixed(2)} · ${valuation.source} · 股價資料日 ${stock.priceDay} · 來源未證明四季期間或 EPS 口徑與年度相同。`
       : undefined } : {}),
     fiscalYear: valuation.fiscalYear,
+    annualEpsUsed: annualEps,
     source: valuation.source,
     asOf: valuation.asOf,
   };

@@ -102,7 +102,7 @@ SOURCES = (
     Source("sec-radar", "SEC 雷達", "US", research.RADAR_PATH, "asOf",
            research.RADAR_LAG, 4, calendar="XNYS", publish_minutes=0, generated_field="",
            source_status_field="status"),
-    Source("chips-twse", "台股籌碼 TWSE（上市外資）", "TW", "tw-chips.json", "sources.twse.asOf",
+    Source("chips-twse", "公開台股籌碼 TWSE（上市外資）", "TW", "tw-chips.json", "sources.twse.asOf",
            publish_minutes=CHIPS_PIPELINE_MINUTES, generated_field="", source_status_field="sources.twse.status"),
     Source("chips-tpex", "台股籌碼 TPEx（上櫃外資）", "TW", "tw-chips.json", "sources.tpex.asOf",
            publish_minutes=CHIPS_PIPELINE_MINUTES, generated_field="", source_status_field="sources.tpex.status"),
@@ -347,7 +347,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                     series = document["series"][source.id.removeprefix("world-")]
                     fetched = series.get("fetchedAt")
                     if fetched and series.get("checkedAt") and parsed_time(fetched) <= now:
-                        result["reason"] += f"最後成功擷取日 {parsed_time(fetched).astimezone(timezone.utc):%Y-%m-%d}（UTC）。"
+                        result["reason"] += f"最後成功擷取日 {parsed_time(fetched).astimezone(data_status_history.TAIPEI):%Y-%m-%d}（台北）。"
             if upstream == "stale":
                 history_reason = "upstream-retained"
                 if source.id == "sec-radar" and result["status"] == "ok":
@@ -371,6 +371,8 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                 history_reason = "invalid-input"
                 result["reason"] = ("上次發布的訊號績效缺少有效價格（非正數或非有限值），仍待查證："
                                     + affected + "。資料日為績效觀察截止日。")
+        if source.id == "chips-twse":
+            result["reason"] += "此列只監測公開 TWSE 籌碼快照；個股圖表的授權 FinMind 來源獨立，不可由此日期推定。"
         if source.id == "jp-band":
             fit = document["monthlyFit"]
             if fit.get("reason") == "waiting":
@@ -423,7 +425,9 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                         off, samples = check.get("closeOff"), check.get("samples")
                         if (type(off) is int and type(samples) is int and 0 < off <= samples
                                 and off * 5 > samples):
-                            result["reason"] += f"同日收盤比對警示：{off}/{samples} 檔收盤差逾 0.5%，超過樣本的 20%。"
+                            result["reason"] += (f"同日收盤比對警示：抽查 {samples} 檔中有 {off} 檔收盤差逾 0.5%，"
+                                                 "超過樣本的 20%。日期是否新鮮與價格是否相符是兩件事；"
+                                                 "這是抽樣警示，不代表全市場有同比例錯價。若差異影響交易判斷，先核對個股收盤。")
                             # Quote agreement is separate from publication lag.
                             result["name"] += f"（收盤差異警示 {off}/{samples}）"
             else:
@@ -455,7 +459,9 @@ def evaluate_screenshot(source, document, now, root, history=None):
         if document["version"] != 1 or type(streak) is not int or streak < 0:
             raise ValueError
         if streak:
-            detail = {"connection-reset": "連線重設", "timeout": "連線逾時", "replay-url": "回放網址不符"}.get(entry.get("failureCode"), "擷取失敗")
+            detail = {"connection-reset": "連線重設", "timeout": "連線逾時", "replay-url": "回放網址不符",
+                      "archive-too-old": "沒有 36 小時內合格的公開存檔", "archive-unavailable": "沒有可用的公開存檔",
+                      "access-denied": "來源未開放擷取"}.get(entry.get("failureCode"), "擷取失敗")
             result["reason"] = f"連續 {streak} 次截圖失敗（{detail}）；尚無可驗證的截圖。"
         filename = entry["file"]
         prefix = source.id.removeprefix("news-shot-")
@@ -693,6 +699,12 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
             continue
         sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error, history=history))
     by_id = {row["id"]: row for row in sources}
+    insider = by_id.get("us-insider-buys")
+    if insider and insider["status"] == "missing":
+        workflow = next((row for row in workflows if row["file"] == "insider-buys-us.yml"), None)
+        if workflow and workflow.get("conclusion") in ("failure", "timed_out"):
+            insider["reason"] += ("最近 SEC Form 4 收集未成功，尚無可驗證的正常輸出。"
+                                  "請查看下方工作流程的失敗步驟；失敗不代表本期沒有申報。")
     warning = by_id.get("breakout-warning-us")
     archive_us = by_id.get("archive-us")
     if warning and warning["status"] in ("late", "stale") and archive_us and archive_us["status"] != "missing":

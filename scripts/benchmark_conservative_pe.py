@@ -212,6 +212,11 @@ class Meter:
             payload = response.json()
             if response.status_code == 200:
                 self.result.update(receipt(payload, self.row))
+                if self.result.get("profile") == FIXED_COMPARISON:
+                    self.result["completeFinal"] = complete_final(response, payload, self.row)
+                    effort = payload.get("thinkingLevel" if self.row["type"] == "gemini" else "reasoning_effort")
+                    if effort is not None and self.result["reportedEffort"] is None:
+                        self.result["effortMismatch"] = True
             elif response.status_code in (400, 422):
                 error = payload.get("error", {})
                 if re.search("reasoning|thinking", str(error.get("param", "")) + str(error.get("message", "")), re.I):
@@ -219,6 +224,21 @@ class Meter:
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass  # Native parser owns validation, including malformed responses.
         return response
+
+
+def complete_final(response, payload, row):
+    # Require one final response, never join partial messages or consume
+    # event streams. The native parser separately verifies the STOP receipt.
+    if "text/event-stream" in str(response.headers.get("Content-Type", "")).lower():
+        return False
+    if row["type"] == "gemini":
+        candidates = payload["candidates"]
+        parts = candidates[0]["content"]["parts"]
+        visible = [p for p in parts if p.get("thought") is not True]
+        return (len(candidates) == 1 and len(visible) == 1 and isinstance(visible[0].get("text"), str)
+                and visible[0].get("thought", False) is False)
+    choices = payload["choices"]
+    return len(choices) == 1 and "delta" not in choices[0] and isinstance(choices[0]["message"]["content"], str)
 
 
 def openssl(data, *args):
@@ -270,13 +290,21 @@ def review_recipient(args):
         yield cert
 
 
+def unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate answer field")
+    return obj
+
+
 def encrypted_answer(cert, raw, result, seconds, credential):
     # Only STOP final content from the native parser; never the HTTP body,
     # thought parts, request headers, extra answer keys or nested metadata.
     if len(raw) > 32768 or result.get("modelMatch") is False:
         return None
+    guarded = result.get("profile") == FIXED_COMPARISON
     try:
-        answer = json.loads(raw)
+        answer = json.loads(raw, object_pairs_hook=unique_fields if guarded else None)
     except (ValueError, RecursionError):
         return None
     if not isinstance(answer, dict):
@@ -293,6 +321,12 @@ def encrypted_answer(cert, raw, result, seconds, credential):
     if isinstance(refs, list) and len(refs) <= 20:
         final["news"] = [{k: ref[k] for k in ("url", "date")} for ref in refs if isinstance(ref, dict)
                          and all(isinstance(ref.get(k), str) and len(ref[k]) <= 512 for k in ("url", "date"))]
+    if guarded:
+        # Preserve wrong evidence verbatim within the existing allowlist.
+        # Never grade a fragment or an answer silently changed by sanitizing.
+        if (set(final) != {*fields, "news", "affectedEarningsRatio"} or final != answer
+                or not all(isinstance(final[k], str) for k in ("concern", "evidence", "confidence"))):
+            return None
     data = {k: result[k] for k in ("case", "model", "requested", "cap", "timeout")}
     text = json.dumps(dict(data, seconds=round(seconds, 3), answer=final), ensure_ascii=False, allow_nan=False)
     if len(text) > 16384 or credential in text or re.search(r"</?(think|thought|reasoning)\b", text, re.I):
@@ -330,15 +364,18 @@ def attempt(providers, row, effort, result, cert=None):
         if cert is not None and not guarded:
             result["encryptedAnswer"] = encrypted_answer(cert, raw, result, providers.latency[key],
                                                           providers.env[row["secret"]])
-        result["quality"] = checks(raw, sources, segments, symbol)
-        if result.get("modelMatch") is False:
+        if not guarded:
+            result["quality"] = checks(raw, sources, segments, symbol)
+        if result.get("modelMatch") is False or (guarded and result.get("modelMatch") is not True):
             return "different-model-version"
-        if result.get("reportedEffort") and effort != "default" and effort != result["reportedEffort"]:
+        if result.get("effortMismatch") or (result.get("reportedEffort") and effort != "default"
+                                             and effort != result["reportedEffort"]):
             return "different-effort"
         if guarded:
-            # Seal only a validated final answer with an exact model receipt.
-            if result.get("modelMatch") is not True:
-                return "different-model-version"
+            if not result.get("completeFinal") or result.get("finish") not in ("STOP", "stop"):
+                return "capture-failed"
+            # Capture before checking evidence so blind review includes errors.
+            # Validation remains independent: a sealed answer may still be invalid.
             try:
                 packet = encrypted_answer(cert, raw, result, providers.latency[key], providers.env[row["secret"]])
             except pe.Invalid:
@@ -346,6 +383,8 @@ def attempt(providers, row, effort, result, cert=None):
             if not packet:
                 return "capture-failed"
             result["encryptedAnswer"] = packet
+            result["sealed"] = True
+            result["quality"] = checks(raw, sources, segments, symbol)
         return "validated"
     except pe.RouteDeferred:
         return "free-recheck-blocked"
@@ -596,7 +635,7 @@ def summary(rows, profile, *, durable=False):
              "| Route | Case | Requested / reported | Cap / timeout s | Status | Finish | Seconds | Reasoning / visible tokens | Check | Cap signal |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     if profile == FIXED_COMPARISON:
-        lines.insert(1, "Validated means an encrypted final answer was captured. No sealed packet = not comparable.")
+        lines.insert(1, "A sealed final answer may fail validation. Include those errors in blind review; never score missing packets.")
     elif any(r["provider"] == "gemini-flash" for r in rows):
         lines.insert(1, "Legacy aggregate only: this run does not retain final answers for content comparison.")
     for row in rows:

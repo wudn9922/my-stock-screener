@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { mockSite, buildReport } from './mocks';
 import { accessEnvelope, DEVICE_USER_ID } from './account-fixture';
 import { installRealSdk, sdkLogin, sdkTestUrl } from './line-sdk-fixture';
+
+const calendar = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8');
 
 test('real SDK exchanges a code in its original partition but cannot exchange it in a fresh partition', async ({
   page,
@@ -11,6 +14,7 @@ test('real SDK exchanges a code in its original partition but cannot exchange it
 }) => {
   const sdk = await installRealSdk(page.context(), networkGuard);
   await mockSite(page, { report: buildReport(20) });
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
   await page.route('**/functions/v1/user-settings', (r) =>
     r.fulfill({ json: accessEnvelope(DEVICE_USER_ID) }),
   );
@@ -30,6 +34,7 @@ test('real SDK exchanges a code in its original partition but cannot exchange it
     const isolated = await installRealSdk(separate, networkGuard, sdk.identity);
     const other = await separate.newPage();
     await mockSite(other, { report: buildReport(20) });
+    await other.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
     await other.goto(callback);
     await expect(other.locator('[data-storage-mode]')).toHaveAttribute(
       'data-storage-mode',
@@ -50,6 +55,7 @@ test('primary root handles the real SDK callback before SDK secondary navigation
 }) => {
   const sdk = await installRealSdk(page.context(), networkGuard);
   await mockSite(page, { report: buildReport(20) });
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
   const actions: string[] = [];
   await page.route('**/functions/v1/user-settings', (r) => {
     actions.push(r.request().postDataJSON().action);

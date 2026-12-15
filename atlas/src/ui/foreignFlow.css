@@ -17,7 +17,31 @@
 .foreign-flow small { font-size: inherit; }
 
 .foreign-flow-disclosure { display: none; }
-.foreign-flow-details { display: contents; }
+.foreign-flow-details {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px;
+}
+.foreign-flow .foreign-holding-toggle { min-height: 31px; padding: 3px 9px; touch-action: manipulation; }
+.foreign-flow .visually-quiet:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* Revealing a keyboard readout may not move the neighboring trend toggle
+ * between pointerdown and click. The focused readout floats above the row. */
+.foreign-position { position: relative; }
+.foreign-flow .visually-quiet:focus-within {
+  position: absolute;
+  inset: auto auto calc(100% + 4px) 0;
+  z-index: 1;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* Keep the native linked credit in the empty bottom-right corner of the
+ * axes, not inside the last plot where a touch is meant to select a bar. */
+.app-shell:has(.foreign-pane-readout) .chart-host #tv-attr-logo {
+  left: auto !important;
+  right: -58px;
+  bottom: -20px;
+}
+
 
 /* On short, compact phones retain a scrollable, full-size price pane. On
  * wider or taller screens the native panes share the measured site-main height:
@@ -52,10 +76,9 @@
   .foreign-flow-action { margin-inline-start: auto; color: var(--accent-text); }
   .foreign-flow-details { display: none; }
   .foreign-flow-details[data-expanded="true"] {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 3px 10px;
-    align-items: baseline;
+    display: grid;
+    gap: 2px;
+    align-items: start;
     padding: 2px 8px 6px;
   }
 }

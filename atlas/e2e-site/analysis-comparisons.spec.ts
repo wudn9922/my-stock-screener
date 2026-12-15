@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from "./mocks";
+import { researchFixtureBody } from "./research-fixtures";
 import { accountPreference, mockDeviceAccount, mockMarketLogin } from "./account-fixture";
 
 function snapshot(date: string, values: number[]) {
@@ -199,7 +200,7 @@ test("stale US scan days are labelled instead of presenting four zero counts", a
   const changes = page.locator(".screener-changes");
   await changes.locator("summary").first().click();
   await expect(changes).toContainText("比較日的美股名單仍是 2026-12-10 的資料，無法比較");
-  await expect(changes.getByLabel("名單比較日").locator("option")).toHaveText(days.map(d => d + "（無當日美股名單）"));
+  await expect(changes.getByLabel("名單比較日").locator("option")).toHaveText(["2026-12-09（所選群組仍為 12/08；有當日行情快照）", "2026-12-10（所選群組仍為 12/09；有當日行情快照）", "2026-12-11（所選群組仍為 12/10；有當日行情快照）"]);
   await expect(changes.getByRole("group", { name: "名單變化類別" })).toHaveCount(0);
 });
 
@@ -228,6 +229,17 @@ test("historical screener uses the same condition for entries, retained and exit
   await page.goto("./?page=screener&group=universe-tw&f=vr:1.5");
   const daily = page.getByRole("button", { name: /新進入 1 檔、離開 1 檔/ });
   await expect(daily).toHaveAttribute("aria-expanded", "false");
+  await expect(daily).toHaveAttribute("aria-controls", /.+/);
+  if (page.viewportSize()!.width < 1100) {
+    const list = page.locator('.screener-list');
+    await expect.poll(async () => {
+      const [results, button] = await Promise.all([list.boundingBox(), daily.boundingBox()]);
+      return results && button ? button.y - results.y - results.height : Infinity;
+    }).toBeLessThanOrEqual(45);
+  }
+  await expect(daily).not.toContainText(/\d新進入/);
+  await expect(daily.locator('.up, .down')).toHaveCount(0);
+  expect(await daily.evaluate(el => Number.parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0);
   await page.getByRole("button", { name: "查看 2330 名單原因" }).click();
   const why = page.getByRole("dialog", { name: /2330.*名單原因/ });
   await expect(why).toContainText("原先未通過：量比");
@@ -416,7 +428,7 @@ test("industry comparison switches shared windows and metrics; missing volume st
   ).toBeLessThanOrEqual(0);
 });
 
-test("public signal outcomes show mature horizons and suppress small-sample wins", async ({ page }, testInfo) => {
+test("public signal outcomes show mature horizons and suppress small-sample returns", async ({ page }, testInfo) => {
   await mockSite(page, { report: buildReport(20) });
   const h = (mature: number, winRate: number | null) => ({
     mature, pending: 30 - mature, mean: mature ? 2 : null, median: mature ? 1 : null,
@@ -436,27 +448,32 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
         "daily-scan-v1": { startDate: "2026-08-01", lastSignalDate: "2026-11-25", capturedSessions: 12,
           pendingVerification: pending(6, ["2317.TW"]), windows: { '1': window, '3': window, '6': window } },
         "ambush-v1": { startDate: "2026-11-16", lastSignalDate: "2026-11-26", capturedSessions: 9,
-        windows: { '1': window, '3': window, '6': window } } } } }
+        windows: { '1': { ...window, pendingVerification: pending(0, []) }, '3': window, '6': window } } } } }
   } }));
   await page.goto("./?page=screener&group=tw_all");
   await page.getByText("訊號事後表現", { exact: true }).click();
   const card = page.locator(".signal-outcomes");
   const comparison = card.getByRole("table", { name: /訊號與同期大盤/ });
-  await expect(comparison.locator("tbody tr")).toHaveCount(6);
-  await expect(comparison.locator("tbody tr").first().locator("th,td")).toHaveText(["潛伏 v2", "T+1", "25", "2.00%", "0.50%"]);
-  await expect(comparison.locator("tbody tr").last().locator("th,td")).toHaveText(["每日掃描", "T+20", "0", "—", "—"]);
+  await expect(comparison.locator("tbody tr")).toHaveCount(9);
+  await expect(comparison.locator("tbody tr").first().locator("th,td")).toHaveText(["潛伏 v2", "T+1", "25", "2.0%", "0.5%"]);
+  await expect(comparison.locator("tbody tr").last().locator("th,td")).toHaveText(["每日掃描", "T+20", /0\s*樣本不足/, "—", "—"]);
+  await expect(comparison.getByRole('rowheader', { name: '潛伏 v1' })).toHaveCount(3);
   const legacy = card.getByRole('region', { name: '全市場潛伏 v1（歷史條件）' });
   const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
   const oldScan = card.getByRole('region', { name: '每日公開掃描清單' });
   await expect(card).toContainText('台股每日掃描缺漏日期：2026-11-18');
-  await expect(active.getByRole("note", { name: "近 1 月待查證訊號" })).toHaveText("近 1 月沒有待查證訊號。");
+  await expect(card.getByText("近 1 月沒有待查證訊號的群組：潛伏 v2、潛伏 v1。", { exact: true })).toHaveCount(1);
+  await expect(active.getByRole("note", { name: "近 1 月待查證訊號" })).toHaveCount(0);
   await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號（舊版資料）" })).toContainText("舊版資料未分列近 1 月；近 6 月有 6 筆");
   await expect(legacy.getByRole("note")).toHaveCount(0);
   await expect(legacy).toContainText("自 2026-11-16 開始累積");
   await expect(active).toContainText("自 2026-11-27 開始累積");
-  await expect(active.getByLabel("T+1", { exact: true })).toContainText("60.00%");
+  await expect(active.getByLabel("T+1", { exact: true })).toContainText("60.0%");
+  await expect(active.getByLabel("T+5", { exact: true }).locator("dd")).toHaveText(["—", "—", "—"]);
+  await expect(active).toContainText("20 日內平均最大漲幅");
+  await expect(active).toContainText("20 日內平均最大跌幅");
   await expect(active.getByLabel("T+5", { exact: true })).toContainText("樣本不足");
-  await expect(card).not.toContainText("99.00%");
+  await expect(card).not.toContainText("99.0%");
   await expect(active.getByLabel("T+20", { exact: true })).toContainText("尚未成熟 30");
   await card.getByRole("button", { name: "近 3 月" }).click();
   await expect(card.getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
@@ -541,4 +558,59 @@ test('OTC research defaults to TPEx but keeps an explicit TAIEX choice and tradi
   await expect(page).toHaveURL(url => url.searchParams.get('benchmark') === '^TWII');
   await page.reload();
   await expect(benchmark).toHaveValue('^TWII');
+});
+
+for (const [name, route, ready] of [
+  ['個股', '?page=chart&symbol=2330.TW&tf=1D', '.stock-tabs'],
+  ['財務', '?page=financials&symbol=2330.TW', '.financials-page'],
+  ['原物料', '?page=world&view=commodities', '.asset-list-row'],
+  ['題材', '?page=themes', '.themes-grid'],
+  ['資料狀態', '?page=console&view=status', '.data-status-source'],
+  ['自選', '?page=watchlist', '.watchlist-board'],
+]) {
+  test(`main text excludes decorative runs: ${name} (Batch 13D #111)`, async ({ page }) => {
+    await mockSite(page, { fundamentals: true });
+    if (name === '題材') await page.route('**/report/themes.json', route => route.fulfill({
+      json: JSON.parse(readFileSync(new URL('../src/report/fixtures/themes.sample.json', import.meta.url), 'utf8')),
+    }));
+    if (name === '原物料') await page.route('**/report/research/**', route => {
+      const path = new URL(route.request().url()).pathname.split('/research/')[1]!;
+      return route.fulfill({ contentType: 'application/json', body: researchFixtureBody(path) });
+    });
+    if (name === '資料狀態') await page.route('**/report/data-status.json', route => route.fulfill({ json: {
+      version: 1, generatedAt: '2026-12-15T06:08:00Z', workflows: [],
+      sources: [{ id: 'tw', name: '全市場台股', market: 'TW', dataDate: '2026-12-15',
+        generatedAt: '2026-12-15T06:08:00Z', expectedDate: '2026-12-15', lagTradingDays: 0, status: 'ok',
+        reason: '收盤快照已更新' }],
+    } }));
+    await page.goto('./' + route);
+    const main = page.locator('main');
+    await expect(main.locator(ready).filter({ visible: true }).first()).toBeVisible();
+    // Browser text, not DOM textContent or a sanitised copy.
+    expect(await main.innerText()).not.toMatch(/›\s*›|＋\s*＋/);
+  });
+}
+
+test('native disclosure keeps its accessible name and keyboard behavior (Batch 13D #111–112)', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/report/upcoming-events.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-12-15T06:08:00Z',
+    coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 }, events: [], moves: {},
+  } }));
+  await page.goto('./?page=watchlist');
+  const events = page.locator('details.upcoming-events');
+  const summary = events.locator('summary');
+  await expect(summary).toBeVisible();
+  await expect(summary).toHaveAccessibleName('未來 14 天事件');
+  const icon = await summary.evaluate(el => {
+    const pseudo = getComputedStyle(el, '::after');
+    return [pseudo.content, pseudo.transform];
+  });
+  expect(icon[0]).toBe('""');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(events).toHaveJSProperty('open', true);
+  await expect.poll(() => summary.evaluate(el => getComputedStyle(el, '::after').transform)).not.toBe(icon[1]);
+  await page.keyboard.press('Enter');
+  await expect(events).toHaveJSProperty('open', false);
 });

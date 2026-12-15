@@ -45,7 +45,7 @@ describe('getPeFigures (chart header / screener P/E)', () => {
         return Object.hasOwn(files, path) ? new Response(JSON.stringify(files[path])) : new Response('', { status: 404 });
       }),
     );
-    expect(await getPeFigures('AAPL', 223.8)).toMatchObject({ pe: 30, peTtm: 25.67, reason: null });
+    expect(await getPeFigures('AAPL', 223.8)).toMatchObject({ pe: 30, peTtm: 25.67, annualEpsUsed: 7.46, reason: null });
     expect(await getPeFigures('TSM', 301.1)).toMatchObject({ pe: 29.39, peTtm: 21.88, reason: null, fiscalYear: 2025 });
     // Exchange P/E (TTM) needs no price; annual P/E needs annual EPS.
     expect(await getPeFigures('2330.TW', 2550)).toMatchObject({ pe: null, peTtm: 29.56, reason: '暫無 EPS 資料' });

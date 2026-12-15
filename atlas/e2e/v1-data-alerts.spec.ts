@@ -217,7 +217,10 @@ test('Yahoo exposes its seven direct intervals and caches normalized delayed bar
   await expect(page.getByLabel('週期 4H', { exact: true })).toHaveCount(0);
   await expect(page.locator('.timeframe-buttons button')).toHaveCount(7);
   await expect(page.locator('.data-source')).toContainText('Yahoo normalized browser fixture');
-  await expect(page.locator('.data-source')).toContainText('延遲');
+  // 20:05 UTC is after the New York regular close, even though cached
+  // provider metadata still records the feed as delayed.
+  await expect(page.locator('.data-source')).toContainText('收盤價');
+  await expect(page.locator('.data-source')).not.toContainText('延遲');
   await expect(page.locator('.data-source')).toContainText('最新');
 
   const initialDaily = await readMarketCache(page);
@@ -259,6 +262,13 @@ test('Yahoo exposes its seven direct intervals and caches normalized delayed bar
         entry.timeframe === '15m',
     ),
   ).toBe(true);
+
+  // Preserve the delayed label during the actual regular session, using
+  // the same cached provider data and a separately controlled clock.
+  await page.clock.setFixedTime(new Date((AS_OF - 35 * 60) * 1000));
+  await page.getByLabel('週期 1D', { exact: true }).click();
+  await loaded(page);
+  await expect(page.locator('.data-source')).toContainText('延遲');
 });
 
 test('expired Yahoo bars remain visible with a stale label when refresh fails', async ({

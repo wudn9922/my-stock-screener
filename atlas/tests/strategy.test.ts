@@ -162,6 +162,19 @@ describe('strategy execution and accounting', () => {
     expect(result.metrics.exposure).toBeCloseTo(2 / 6);
   });
 
+  it('taxes only the sell order in a long or short round trip (#5)', () => {
+    const costs = { sellTaxBps: 30, commissionBps: 14.25 };
+    const long = runBacktest({ config: config(), closedBars: bars([10, 9, 10, 12, 8, 7]), initialCapital: 1000, costs });
+    expect(long.markers.map(row => row.action)).toEqual(['BUY', 'EXIT']);
+    expect(long.markers[0].costs).toBeCloseTo(long.trades[0].quantity * long.markers[0].price * .001425);
+    expect(long.markers[1].costs).toBeCloseTo(long.trades[0].quantity * long.markers[1].price * .004425);
+    const short = runBacktest({ config: config({ direction: 'short' }), closedBars: bars([10, 11, 9, 8, 12, 13]), initialCapital: 1000, costs });
+    expect(short.markers.map(row => row.action)).toEqual(['SELL', 'COVER']);
+    expect(short.markers[0].costs).toBeCloseTo(short.trades[0].quantity * short.markers[0].price * .004425);
+    expect(short.markers[1].costs).toBeCloseTo(short.trades[0].quantity * short.markers[1].price * .001425);
+    expect(short.assumptions.sellTaxBps).toBe(30);
+  });
+
   it('charges commission and adverse slippage on each executed notional', () => {
     const result = runBacktest({
       config: config(),

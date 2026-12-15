@@ -136,7 +136,9 @@ test('only the latest session per market is shown; an older day is replaced', as
   await mockSignals(page, [signal(), signal({ ticker: 'MSFT', name: 'Microsoft', sentAt: '2026-10-26T15:00:00.000Z' }),
     signal({ groupId: 'us_g3', groupName: '美股超級績效', ticker: 'TSLA', name: 'Tesla', sentAt: '2026-10-24T15:00:00.000Z' })]);
   await page.goto('./?page=watchlist'); await source(page).click();
-  await expect(panel(page)).toContainText('最新一天 · 美股 2026/10/27');
+  await expect(panel(page)).toContainText('訊號日 美股 10/27 · 更新');
+  await expect(panel(page)).toContainText('目前讀取範圍內沒有台股成功發送');
+  expect((await panel(page).getByRole('button', { name: '重新整理' }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expect(panel(page).locator('.monitor-group')).toHaveCount(1);
   await expect(panel(page).getByRole('button', { name: '美股超級績效 詳細', exact: true })).toHaveCount(0);
   await panel(page).getByRole('button', { name: '美股權值精選 詳細', exact: true }).click();

@@ -1,6 +1,6 @@
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { FoldCard } from './FoldCard';
-import { formatNumber, formatValue, moneyScale, summaryChipsLine, unitText, type FinancialsView } from './financialsView';
+import { cagrPeriods, formatNumber, formatValue, moneyScale, summaryChipsLine, unitText, type FinancialsView } from './financialsView';
 
 interface Tile {
   key: string;
@@ -29,7 +29,7 @@ export function SummaryChips({ history, annual, current }: { history: FinancialH
       value: result?.value === null || !result ? '—' : `${result.value > 0 ? '+' : ''}${formatNumber(result.value, 1)}%`,
       sub:
         result?.value !== null && result?.years
-          ? `年度 · ${formatNumber(result.years, 1)} 年`
+          ? `年度 · ${cagrPeriods(result, annual.labels) ?? '期間不明'}`
           : result?.reason?.endsWith('，無法計算')
             ? result.reason.replace('，無法計算', '')
             : '年度資料不足',
