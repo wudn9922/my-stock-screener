@@ -358,6 +358,8 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
           {lists.map(entry => <option key={entry.id} value={entry.id}>{entry.name}（{entry.market === 'TW' ? '台股' : '美股'}）</option>)}
         </select></label>
       </div>}
+      {!compact && !charts && !details && rows.length > 0 && <label className="wb-columns">欄位 <select aria-label="自選欄位" value={mode} onChange={e=>{setMode(e.target.value);columns.reset()}}>
+              <option value="default">預設</option><option value="technical">技術</option><option value="fundamental">基本面</option></select></label>}
       {rows.length > 0 && <button type="button" className="ghost-button wb-detail-toggle" aria-label={details ? '返回簡易行情' : '開啟行情明細'} aria-pressed={details} onClick={() => {setCharts(false); setDetails(v=>!v);}}>{details ? '簡易' : '明細'}</button>}
       {rows.length > 0 && <button type="button" className="ghost-button wb-chart-toggle" aria-label={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} title={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} aria-pressed={charts} onClick={() => {setDetails(false); setCharts(value => !value);}}>
         {charts ? '清單' : '圖表'}
@@ -374,8 +376,6 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
         parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <div className={compact?undefined:'wb-grid '+mode}>
           {!compact && <>
-            <label>欄位 <select aria-label="自選欄位" value={mode} onChange={e=>{setMode(e.target.value);columns.reset()}}>
-              <option value="default">預設</option><option value="technical">技術</option><option value="fundamental">基本面</option></select></label>
             <div className="market-head" role="row">{columns.headers(mode==='default'?['symbol','trend','price','volume','ratio','ma','pe']:mode==='technical'?['symbol','trend','price','volume','ratio','ma']:['symbol','trend','price','volume','pe'],shares)}</div>
           </>}
         <ul className="wb-rows" aria-label="自選行情列表">

@@ -110,7 +110,7 @@ export function Row({
   const rowProps = {
     className: status === 'matched' ? 'screener-row' : `screener-row is-${status}`,
     style: { transform: `translateY(${top}px)` },
-    title: compactTitle || undefined,
+    title: compactTitle || note || undefined,
   };
   const linkProps = {
     href: serializeRoute({ page: 'chart', symbol: item.symbol, tf: '1D' }),
@@ -142,7 +142,7 @@ export function Row({
     </span>
   );
   const defaultMetricCell = displayMode === 'default' && (
-      <span className={shownPills.length ? 'row-mas has-metrics' : 'row-mas'}>
+      <span className={compact ? (shownPills.length ? 'row-mas has-metrics' : 'row-mas') : 'has-metrics'}>
         {shownPills.map(({ key, pill }) => pill.growth ? (
           <button
             key={key}
@@ -165,7 +165,7 @@ export function Row({
           </span>
         ))}
         {compact && !shownPills.length && <MaBar distance={distances[0]?.distance ?? null} scale={barScale} period={cards ? distances[0]?.period : undefined} />}
-        {distances.map(({ period, distance }) => (
+        {compact && distances.map(({ period, distance }) => (
           <span key={period} aria-hidden={cardLink || undefined} className={`ma-pill ${toneClass(distance)}`} title={`收盤相對 MA${period} 的乖離`}>
             MA{period} {distance === null ? '—' : formatPercent(distance, 1)}
           </span>
@@ -186,7 +186,7 @@ export function Row({
       {displayMode === 'default' ? compact ? defaultMetricCell : <>
         <span className="row-mas column-ma">
           <span className="sr-only">MA20 </span><MetricCell item={item} column="ma"/>
-          {shownPills.length > 0 && defaultMetricCell}
+          {(shownPills.length > 0 || note) && defaultMetricCell}
         </span>
         <MetricCell item={item} column="rs"/><MetricCell item={item} column="high"/><MetricCell item={item} column="ratio"/><MetricCell item={item} column="month"/>
       </> : (
