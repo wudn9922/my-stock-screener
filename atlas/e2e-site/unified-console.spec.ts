@@ -260,3 +260,34 @@ test('US quarterly statements retain five-year controls and allow annual round t
   await peers.locator('summary').click();
   await expect(page.getByRole('table', { name: '同業財報比較' })).toBeVisible();
 });
+
+test('[b14-b] a non-admin link replaces its URL with 我的 without exposing tools', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page);
+  await page.goto('./?page=console&view=admin');
+  await expect(page).toHaveURL(/\?page=console$/);
+  await expect(page.getByText('此帳號沒有管理員權限，已返回我的。', { exact: true })).toBeVisible();
+  await expect(page.getByText('管理員儲存權限', { exact: true })).toHaveCount(0);
+});
+
+test('[b14-b] empty backup does not export and the backup disclosure has no native marker', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page, false, 'cloud');
+  await page.goto('./?page=console&view=backup');
+  const backup = page.getByRole('region', { name: '清單備份', exact: true });
+  await expect(backup.getByText('目前沒有可匯出的清單。')).toBeVisible();
+  await expect(backup.getByRole('button', { name: '匯出清單備份', exact: true })).toBeDisabled();
+  await expect(backup.getByRole('button', { name: '匯入備份', exact: true })).toBeEnabled();
+  const disclosure = page.locator('.console-cloud-disclosure');
+  await expect(disclosure.locator('summary')).toHaveCSS('list-style-type', 'none');
+  await disclosure.locator('summary').click();
+  await expect(disclosure).toHaveAttribute('open', '');
+});
+
+test('[b14-b] 我的 notifications heading names the setting only once', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page, false, 'cloud');
+  await page.goto('./?page=console&view=notifications');
+  await expect(page.getByRole('heading', { name: '通知設定', exact: false })).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: '手機通知', exact: true })).toHaveCount(isCompactConsole(page) ? 1 : 0);
+});

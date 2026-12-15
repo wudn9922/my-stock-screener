@@ -188,7 +188,7 @@ export function Row({
           <span className="sr-only">MA20 </span><MetricCell item={item} column="ma"/>
           {(shownPills.length > 0 || note) && defaultMetricCell}
         </span>
-        <MetricCell item={item} column="rs"/><MetricCell item={item} column="high"/><MetricCell item={item} column="ratio"/><MetricCell item={item} column="month"/>
+        <MetricCell item={item} column="rs" className="row-rs"/><MetricCell item={item} column="high"/><MetricCell item={item} column="ratio"/><MetricCell item={item} column="month"/>
       </> : (
         <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} growthSourceFailed={growthSourceFailed} />
       )}

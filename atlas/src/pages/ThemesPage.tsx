@@ -25,6 +25,7 @@ import {
 import {
   MIN_VALID_FOR_RANK,
   MOMENTUM_RANK_HINT,
+  rankedThemeMetric,
   breadthLabel,
   dataAgeDays,
   defaultDirection,
@@ -92,12 +93,14 @@ function Tile({
   data,
   period,
   mode,
+  rank,
   onOpen,
 }: {
   theme: Theme;
   data: ThemesData;
   period: PeriodKey;
   mode: Mode;
+  rank: number | undefined;
   onOpen: (key: string) => void;
 }) {
   const thin = theme.validCount < MIN_VALID_FOR_RANK;
@@ -108,8 +111,8 @@ function Tile({
     () => sparkValues(theme, data, sparkLength(period, data.dates), mode),
     [theme, data, period, mode],
   );
-  const label = `${theme.name}，${PERIOD_LABELS[period]}${mode === 'rel' ? `相對 ${data.benchmark.label}` : '報酬'} ${formatPercent(value, 1)}${
-    isRanked(theme) ? `，動能排名第 ${theme.rank}` : ''
+  const label = `${theme.name}，${PERIOD_LABELS[period]}${mode === 'rel' ? `相對${data.benchmark.label}` : '報酬'} ${formatPercent(value, 1)}${
+    rank !== undefined ? `，所選指標第 ${rank} 名` : ''
   }`;
   return (
     <button
@@ -120,8 +123,9 @@ function Tile({
       onClick={() => onOpen(theme.key)}
     >
       <span className="tile-top">
-        <b className="tile-name">{theme.name}</b>
-        {isRanked(theme) && <span className="tile-rank" title={MOMENTUM_RANK_HINT}>動能 #{theme.rank}</span>}
+        <b className="tile-name" title={theme.name}>{theme.name.split(/([(（][A-Za-z0-9 -]+[)）])/u).map((part, i) =>
+          i % 2 === 1 ? <span key={i} className="theme-unbroken">{part}</span> : part)}</b>
+        {rank !== undefined && <span className="tile-rank" title={`排序：${PERIOD_LABELS[period]}${mode === 'return' ? '報酬' : '相對報酬'}`}>{PERIOD_LABELS[period]}{mode === 'return' ? '報酬' : '相對'} #{rank}</span>}
       </span>
       <span className="tile-value">{formatPercent(value, 1)}</span>
       <Sparkline values={values} tone={tone.side} />
@@ -130,7 +134,7 @@ function Tile({
           `資料不足（${theme.validCount}/${theme.count} 檔）`
         ) : (
           <>
-            {mode === 'return' ? `相對 ${data.benchmark.label} ` : '報酬 '}
+            {mode === 'return' ? `相對${data.benchmark.label} ` : '報酬 '}
             <b>{formatPercent(mode === 'return' ? relativeTo(theme.returns[period], data.benchmark.returns[period]) : other, 1)}</b>
           </>
         )}
@@ -148,7 +152,7 @@ function columnsFor(label: string): { key: ListSortKey; label: string; hint?: st
     { key: 'm6', label: PERIOD_LABELS.m6 },
     { key: 'ytd', label: PERIOD_LABELS.ytd },
     { key: 'rs3m', label: `3月相對${label}`, hint: `近 3 個月報酬比${label}多（少）賺多少` },
-    { key: 'breadth', label: '站上50日線', hint: '題材內有幾成的股票股價在 50 日均線之上，越高代表漲勢越普遍' },
+    { key: 'breadth', label: '站上 50 日線', hint: '題材內有幾成的股票股價在 50 日均線之上，越高代表漲勢越普遍' },
     { key: 'momentum', label: '動能', hint: `綜合 1 週、1 月、3 月報酬與相對${label}的分數，用來排名` },
   ];
 }
@@ -179,18 +183,18 @@ function ThemeTable({
 }: {
   themes: Theme[];
   data: ThemesData;
-  sort: { key: ListSortKey; direction: Direction };
+  sort: { key: ListSortKey; direction: Direction } | null;
   onSort: (key: ListSortKey) => void;
   onOpen: (key: string) => void;
   columns: ReturnType<typeof columnsFor>;
 }) {
   const header = (key: ListSortKey, label: string, className = '', hint?: string) => {
-    const active = sort.key === key;
+    const active = sort?.key === key;
     return (
-      <th scope="col" className={className} aria-sort={active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <th scope="col" className={className} aria-sort={active ? (sort?.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
         <button type="button" className={active ? 'active' : ''} onClick={() => onSort(key)} title={hint}>
           {label}
-          {active && (sort.direction === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+          {active && (sort?.direction === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
         </button>
       </th>
     );
@@ -256,10 +260,10 @@ function ThemeCards({ themes, label, onOpen }: { themes: Theme[]; label: string;
             </span>
             <span className="card-foot">
               <span>
-                3月相對 {label} <Value value={theme.rs.m3} />
+                3 月相對{label} <Value value={theme.rs.m3} />
               </span>
               <span>
-                站上50日線 <b className="num">{theme.breadth50 === null ? '—' : `${Math.round(theme.breadth50)}%`}</b>
+                站上 50 日線 <b className="num">{theme.breadth50 === null ? '—' : `${Math.round(theme.breadth50)}%`}</b>
               </span>
             </span>
           </button>
@@ -281,11 +285,12 @@ function ThemesView({
   const columns = useMemo(() => columnsFor(label), [label]);
   const [prefs, setPrefs] = useState<ViewPrefs>(readPrefs);
   const [parent, setParent] = useState<string | null>(null);
-  const [sort, setSort] = useState<{ key: ListSortKey; direction: Direction }>({ key: 'rank', direction: 'asc' });
+  const [sort, setSort] = useState<{ key: ListSortKey; direction: Direction } | null>(null);
   const { period, mode } = prefs;
   const update = (patch: Partial<ViewPrefs>) => {
     const next = { ...prefs, ...patch };
     setPrefs(next);
+    setSort(null);
     writePrefs(next);
   };
   const selected = themeByKey(data, theme);
@@ -302,13 +307,13 @@ function ThemesView({
   const shownPeriod = industryMap ? clampIndustryPeriod(period) : period;
   const visible = useMemo(() => filterByParent(data.themes, parent), [data, parent]);
   const tiles = useMemo(() => tileOrder(visible, data, period, mode), [visible, data, period, mode]);
-  const rows = useMemo(() => sortThemes(visible, data, sort.key, sort.direction), [visible, data, sort]);
+  const rows = useMemo(() => sort ? sortThemes(visible, data, sort.key, sort.direction) : tiles, [tiles, visible, data, sort]);
+  const tileRanks = useMemo(() => rankedThemeMetric(tiles, data, period, mode), [tiles, data, period, mode]);
   const parentsWithThemes = data.parents.filter((p) => data.themes.some((t) => t.parent === p.key));
   const benchValue = data.benchmark.returns[period];
-  const age = dataAgeDays(data.asOf, new Date());
   const onSort = (key: ListSortKey) =>
     setSort((current) =>
-      current.key === key
+      current?.key === key
         ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
         : { key, direction: defaultDirection(key) },
     );
@@ -344,7 +349,7 @@ function ThemesView({
                 絕對報酬
               </button>
               <button type="button" className={mode === 'rel' ? 'active' : ''} aria-pressed={mode === 'rel'} onClick={() => update({ mode: 'rel' })}>
-                相對 {label}
+                相對{label}
               </button>
             </div>
           )}
@@ -389,7 +394,7 @@ function ThemesView({
         <div className="themes-grid" role="list" aria-label="題材熱力圖">
           {tiles.map((item) => (
             <div role="listitem" key={item.key}>
-              <Tile theme={item} data={data} period={period} mode={mode} onOpen={open} />
+              <Tile theme={item} data={data} period={period} mode={mode} rank={tileRanks.get(item.key)} onOpen={open} />
             </div>
           ))}
         </div>
@@ -400,12 +405,14 @@ function ThemesView({
             <label className="list-sort">
               <span className="sr-only">排序</span>
               <select
-                value={sort.key}
+                value={sort?.key ?? 'current'}
                 onChange={(event) => {
+                  if (event.target.value === 'current') { setSort(null); return; }
                   const key = event.target.value as ListSortKey;
                   setSort({ key, direction: defaultDirection(key) });
                 }}
               >
+                <option value="current">同磚格：{PERIOD_LABELS[period]}{mode === 'rel' ? '相對報酬' : '報酬'}</option>
                 <option value="rank">動能排名</option>
                 {columns.map((column) => (
                   <option key={column.key} value={column.key}>
@@ -426,7 +433,6 @@ function ThemesView({
       <ThemeRotationCard data={data} onOpen={open} />
       <IndustryRotationPanel market={market === 'tw' ? 'TW' : 'US'} />
       <footer className="page-foot">
-        <span>資料日 {formatDateTime(data.asOf, false)}{age !== null && age > 6 ? `（已 ${age} 天未更新）` : ''}</span>
         <HelpDisclosure label="資料與報酬備註">
           {industryMap ? (
             <p>產業熱力圖依全市場名單計算，口徑見熱力圖計算說明；每個交易日更新一次。僅供研究參考，非投資建議。</p>
@@ -465,14 +471,14 @@ const HELP: Record<ThemesMarket, ReactElement> = {
   us: (
     <p>
       「題材」是把同一個故事的美股放成一籃子，例如「AI晶片」、「核能」。數字是這籃子股票的
-      <b>等權平均</b>漲跌幅（每檔占一樣重）。顏色越深代表漲跌越多；切到「相對 SPY」可以看誰跑贏大盤（SPY
+      <b>等權平均</b>漲跌幅（每檔占一樣重）。顏色越深代表漲跌越多；切到「相對SPY」可以看誰跑贏大盤（SPY
       是追蹤標普 500 的 ETF，可當作美股大盤）。點任一方塊會看到白話說明、走勢圖與成分股。
     </p>
   ),
   tw: (
     <p>
       「題材」是把同一個故事的台股放成一籃子，例如「晶圓代工」、「散熱」。數字是這籃子股票的
-      <b>等權平均</b>漲跌幅（每檔占一樣重）。顏色越深代表漲跌越多；切到「相對 加權指數」可以看誰跑贏大盤（加權指數是台灣上市股票的整體走勢）。
+      <b>等權平均</b>漲跌幅（每檔占一樣重）。顏色越深代表漲跌越多；切到「相對加權指數」可以看誰跑贏大盤（加權指數是台灣上市股票的整體走勢）。
       點任一方塊會看到白話說明、走勢圖與成分股。
     </p>
   ),
@@ -494,6 +500,7 @@ export default function ThemesPage({
 }: PageProps & { theme?: string; market?: ThemesMarket; view?: ThemesViewKey }) {
   const { state, reload } = useThemes(market);
   const meta = THEMES_MARKET_META[market];
+  const age = state.status === 'ok' ? dataAgeDays(state.data.asOf, new Date()) : null;
   const tabRefs = useRef<Partial<Record<ThemesMarket, HTMLButtonElement | null>>>({});
   function selectMarket(next: ThemesMarket) {
     if (next !== market) navigate(themesRoute(next, view));
@@ -523,7 +530,7 @@ export default function ThemesPage({
             {view === 'map'
               ? `${meta.name}產業分類 · 資料範圍與日期見熱力圖計算說明`
               : state.status === 'ok'
-              ? `${meta.name} ${state.data.themes.length} 個題材 · 資料日 ${formatDateTime(state.data.asOf, false)} · 基準 ${state.data.benchmark.label}`
+              ? `${meta.name} ${state.data.themes.length} 個題材 · 資料日 ${formatDateTime(state.data.asOf, false)}${age !== null && age > 6 ? `（已 ${age} 天未更新）` : ''} · 基準 ${state.data.benchmark.label}`
               : `${meta.name}產業題材 · 看資金現在流向哪裡`}
           </p></PageFooterNote>
         </div>

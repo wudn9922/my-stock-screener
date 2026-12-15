@@ -59,7 +59,7 @@ async function createManual(page: Page, name: string, symbol: string) {
   await page.getByRole('combobox', { name: '手動清單市場' }).selectOption('US');
   await page.getByRole('textbox', { name: '手動清單股票' }).fill(symbol);
   await page.getByRole('button', { name: '儲存手動清單', exact: true }).click();
-  await expect(page.locator('.site-data-footer .wb-caption')).toContainText(name);
+  await expect(board(page).locator('.wb-caption')).toContainText(name);
 }
 
 test('my lists opens the default list and selects other groups directly above the stock rows', async ({ page }) => {

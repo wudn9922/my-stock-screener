@@ -77,7 +77,8 @@ async function render() {
       new Promise((resolve) => setTimeout(resolve, LIFF_START_TIMEOUT_MS)),
     ]);
     accessState.allowGuestWhileLoading();
-    await retireScreenerWorker(new URL(import.meta.env.BASE_URL, location.origin).href);
+    // Cleanup of the obsolete shell is maintenance, not a first-render gate.
+    void retireScreenerWorker(new URL(import.meta.env.BASE_URL, location.origin).href).catch(console.error);
   }
   // Notification taps route an already open Atlas window to the alert's chart (push-only worker, no caching).
   finishPushNavigation();

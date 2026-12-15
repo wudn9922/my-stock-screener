@@ -287,9 +287,14 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   await expect(page.getByRole('button', { name: '重新檢查舊版資料', exact: true })).toHaveCount(0);
   await openListActions(page);
   await expect(page.getByRole('button', { name: '以篩選條件建立清單', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '匯入備份', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: '備份與還原', exact: true }).click();
+  await expect(page).toHaveURL(/page=console&view=backup/);
   await expect(page.getByRole('button', { name: '匯入備份', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toBeEnabled();
-  if (await page.getByRole('dialog', { name: '清單操作' }).isVisible()) await page.getByRole('button', { name: '關閉清單操作' }).click();
+  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toBeDisabled();
+  await page.goBack();
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
   for (const [name, symbol] of [['導覽 NVDA', 'NVDA'], ['導覽 AAPL', 'AAPL']]) {
     await openListActions(page);
     await page.getByRole('button', { name: '建立手動清單', exact: true }).click();
@@ -312,22 +317,33 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   await page.getByRole('button', { name: '取消編輯', exact: true }).click();
   await expect(page.getByText('SEC 8-K 重大事件雷達', { exact: false }).first()).toBeVisible();
   await openListActions(page);
+  await page.getByRole('link', { name: '備份與還原', exact: true }).click();
+  const backup = page.getByRole('region', { name: '清單備份' });
+  await expect(backup.getByRole('button', { name: '匯出清單備份', exact: true })).toBeEnabled();
   const exported = page.waitForEvent('download');
-  await page.getByRole('button', { name: '匯出清單備份', exact: true }).click();
+  await backup.getByRole('button', { name: '匯出清單備份', exact: true }).click();
   const download = await exported;
   const payload = readFileSync((await download.path())!);
-  await page.locator('.console-page input[type="file"]').setInputFiles({ name: 'atlas-watchlists.json', mimeType: 'application/json', buffer: payload });
+  await backup.locator('input[type="file"]').setInputFiles({ name: 'atlas-watchlists.json', mimeType: 'application/json', buffer: payload });
   await page.getByRole('checkbox',{name:/圖表收藏/}).uncheck();
   await page.getByRole('button',{name:'確認還原'}).click();
   await expect(page.getByText('還原預覽')).toHaveCount(0);
+  await expect(backup).toContainText('備份清單 2 份');
+  await page.goBack();
   await expect(page.getByRole('group', { name: '我的自選清單' }).getByRole('option')).toHaveCount(2);
   await page.getByText('載入與管理雲端清單', { exact: true }).click();
   await page.getByRole('button', { name: '載入雲端清單', exact: true }).click();
   await expect(page.getByRole('button', { name: '匯入本機', exact: true })).toHaveCount(2);
   await expect(page.getByRole('button', { name: '刪除雲端清單', exact: true })).toHaveCount(2);
   await primary(page).getByRole('button', { name: '我的', exact: true }).click();
-  await expect(page.locator('.page-title')).toHaveText('我的');
   const compact = isCompactConsole(page);
+  await expect(page).toHaveURL(/page=console&view=backup/);
+  if (compact) {
+    // The tab restores the backup sub-view visited above. Use its visible Back control.
+    await page.getByRole('button', { name: '返回我的', exact: true }).click();
+    await expect(page).toHaveURL(/\?page=console$/);
+  }
+  await expect(page.locator('.page-title')).toHaveText('我的');
   // Phones and tablets: the 清單 row (自選清單, 分組 and 圖表收藏 together) replaces the link, and the storage notice lives under 資料狀態.
   const watchlistLink = compact ? page.getByRole('link', { name: /^清單/ }) : page.getByRole('link', { name: '自選清單 →', exact: true });
   await expect(watchlistLink).toBeVisible();
@@ -342,7 +358,7 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
     await expect(page.getByRole('button', { name: '重新檢查舊版資料', exact: true })).toBeVisible();
   }
   await openConsoleSection(page, 'parameters');
-  const parameters = page.getByRole('region', { name: '原有均線參數控制台' });
+  const parameters = page.getByRole('region', { name: '個股均線參數' });
   await expect(parameters).toBeVisible();
   await expect(parameters.getByRole('textbox', { name: '參數股票代號' })).toBeVisible();
   await expect(parameters.locator('a[href*="liff.line.me"]').first()).toHaveAttribute('href', /page=console$/);

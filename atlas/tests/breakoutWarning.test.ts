@@ -154,8 +154,8 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
 
   it.each([
     { active: true, low: true, status: '風險升高', count: 1 },
-    { active: false, low: true, status: '未在提醒期 · 仍偏低', count: 0 },
-    { active: false, low: false, status: '未在提醒期', count: 0 },
+    { active: false, low: true, status: '提醒期已結束，目前達成率仍偏低', count: 0 },
+    { active: false, low: false, status: '目前沒有進行中的提醒', count: 0 },
   ])('separates the reminder window from the current percentile: $status', ({ active, low, status, count }) => {
     const last = { ...rows[2]!, low, pct: low ? 3.2 : 25 };
     const latest = { ...v2Method.latest, ...last, active, episodeDay: active ? 20 : 23, lowDays: low ? 2 : 0 };
@@ -163,23 +163,25 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
     const html = renderWarning({ ...v2, markets: { tw: { ...v2Market, methods: { ema20 } } } });
     const summary = html.split('</button>')[0]!;
     const score = html.split('class="bw-score">')[1]!.split('</div>')[0]!;
-    expect(summary).toContain(`<b>${count}</b><small>／1 項提醒中`);
+    expect(summary.includes(`<b>${count}</b><small>／1 項提醒中`)).toBe(active);
     expect(summary.includes('仍偏低')).toBe(!active && low);
-    expect(score).toContain(`<b>${status}</b><span>${count}／1 項提醒中</span>`);
+    expect(score).toContain(`<b>${status}</b>`);
+    expect(score.includes(`${count}／1 項提醒中`)).toBe(active);
+    expect(summary).toContain('日頻資料日');
   });
 
   it('explicit false overrides low=true, while missing active retains the legacy snapshot', () => {
     const make = (latest: object) => ({ ...v2, markets: { tw: { ...v2Market, methods: { ema20: { ...v2Method, latest } } } } });
     const expired = renderWarning(make({ ...v2Method.latest, active: false, episodeDay: 23 }));
-    expect(expired).toContain('提醒期已過 · 上次 <time dateTime="2026-10-23">2026-10-23</time> 起，至資料日第 23 天');
-    expect(expired).toContain('未在提醒期');
-    expect(expired).toContain('0／1 項提醒中');
+    expect(expired).toContain('上次提醒 <time dateTime="2026-10-23" title="2026-10-23">10/23</time> 開始，至資料日已過 23 個交易日');
+    expect(expired).toContain('提醒期已結束');
+    expect(expired).not.toContain('0／1 項提醒中');
     expect(expired).not.toContain('風險升高');
     expect(expired).not.toContain('今天');
     expect(expired).not.toContain('≤ P10 提醒');
     expect(expired).toContain('偏低門檻：≤ P10');
     expect(expired).toContain('提醒期另依最近一次提醒起算的交易日數判定。');
-    expect(expired).toContain('分位 P0.6（仍偏低）');
+    expect(expired).toContain('目前達成率仍偏低（P0.6）');
     expect(expired).toContain('<dt>資料日 <time dateTime="2026-11-19">2026-11-19</time></dt>');
     const legacy = renderWarning(payload);
     expect(legacy).toContain('1／1 項偏低');
@@ -218,7 +220,7 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
         bearSwingDay40Rate: null, bearTrendRate: null } } };
     const html = renderWarning({ ...v2, markets: { tw: { ...v2Market, methods: { ema20: method }, context: null, longHistory: null } } });
     expect(html).toContain('● 未偏低');
-    expect(html).toContain('未在提醒期');
+    expect(html).toContain('目前沒有進行中的提醒');
     expect(html).not.toContain('data-current=');
     expect(html).toContain('<th scope="row">任一天</th><td>無樣本</td>');
     expect(html).toContain('融資：資料不足');

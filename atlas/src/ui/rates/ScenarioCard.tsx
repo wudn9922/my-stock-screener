@@ -9,6 +9,7 @@ import {
   withBorrowedDuration,
   type DurationBasis,
 } from '../../rates/bondMath';
+import { durationSourceLabel } from '../marketPresentation';
 import { formatPercent, toneClass } from '../format';
 import { LeverageBadge, Segmented, fmtNum } from './shared';
 
@@ -50,7 +51,7 @@ export function ScenarioCard({ etfs }: { etfs: readonly RatesEtf[] }) {
       <div className="rates-card-body">
         <label className="rates-slider">
           <span>
-            長天期殖利率變動 <b className={toneClass(bp)}>{signedShock(bp)}</b>
+            長天期殖利率變動 <b className="rates-direction">{bp === 0 ? '0.00%' : `${bp < 0 ? '▼' : '▲'} ${(Math.abs(bp) / 100).toFixed(2)}%`}</b>
           </span>
           <input
             type="range"
@@ -79,8 +80,7 @@ export function ScenarioCard({ etfs }: { etfs: readonly RatesEtf[] }) {
                   <b>{row.symbol}</b>
                   <LeverageBadge leverage={row.leverage} />
                   <small>
-                    D {fmtNum(row.duration)} 年（{row.durationBasis === 'published' ? '公布' : row.durationBasis === 'model' ? '模型' : '—'}
-                    {borrowed.borrowedFrom[row.symbol] ? `，同 ${borrowed.borrowedFrom[row.symbol]}` : ''}）
+                    {durationSourceLabel(fmtNum(row.duration), row.durationBasis, borrowed.borrowedFrom[row.symbol])}
                   </small>
                 </span>
                 <span className="rates-bar-track centered" aria-hidden="true">
@@ -108,7 +108,7 @@ export function ScenarioCard({ etfs }: { etfs: readonly RatesEtf[] }) {
                     {signedShock(shock)}
                   </th>
                 ))}
-                <th scope="col" className="num">D 公布</th>
+                <th scope="col" className="num">D 公布／參考</th>
                 <th scope="col" className="num">D 模型</th>
                 <th scope="col" className="num">凸性 C（年²）</th>
               </tr>
@@ -147,7 +147,7 @@ export function ScenarioCard({ etfs }: { etfs: readonly RatesEtf[] }) {
           {Object.entries(borrowed.borrowedFrom).map(([symbol, donor]) => (
             <span key={symbol}>
               {' '}
-              ＊{symbol} 追蹤與 {donor} 相同的指數，公布值沿用 {donor} 的數字（再乘上槓桿倍數）。
+              ＊{symbol} 沒有本身的公布值；參考 {donor} 追蹤同一指數的存續期間，價格情境另計入槓桿。
             </span>
           ))}
         </p>

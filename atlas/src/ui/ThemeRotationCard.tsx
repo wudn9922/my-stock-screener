@@ -1,7 +1,7 @@
 import { HelpDisclosure } from './HelpDisclosure';
 import { useMemo, useState } from 'react';
 import type { ThemesData } from '../report/themes';
-import { ROTATION_LABELS, themeRotation, type RotationState } from '../pages/themeRotation';
+import { ROTATION_LABELS, ROTATION_ORDER, themeRotation, type RotationState } from '../pages/themeRotation';
 import { formatPercent } from './format';
 import './research.css';
 
@@ -14,12 +14,13 @@ export function ThemeRotationCard({ data, onOpen }: { data: ThemesData; onOpen: 
         題材輪動追蹤 <span>領先・轉強・轉弱・落後</span>
       </summary>
       <div className="research-disclosure-body">
+        <p className="source-note">本表以固定 21 個交易日計算相對報酬，和磚格的「1 月」期間不一定相同。</p>
         <HelpDisclosure label="輪動計算說明">用各題材相對 {data.benchmark.label} 的近 21 個交易日報酬，以及相對前一個 21 日區間的變化，觀察強弱輪動。</HelpDisclosure>
         <div className="console-actions" role="group" aria-label="輪動狀態">
           <button type="button" className="chip" aria-pressed={state === 'all'} onClick={() => setState('all')}>
             全部
           </button>
-          {(Object.keys(ROTATION_LABELS) as RotationState[]).map((key) => (
+          {ROTATION_ORDER.map((key) => (
             <button
               key={key}
               type="button"
@@ -34,16 +35,16 @@ export function ThemeRotationCard({ data, onOpen }: { data: ThemesData; onOpen: 
         {!entries.length ? (
           <p>需要至少 43 個對齊的交易日資料才能比較兩段相對報酬；目前歷史不足，暫不推算輪動狀態。</p>
         ) : (
-          <div className="research-table-scroll">
+          <div className="research-table-scroll rotation-table-scroll" role="region" aria-label="題材輪動比較，可左右捲動" tabIndex={0}>
             <table className="research-table" aria-label="題材輪動比較">
               <thead>
                 <tr>
-                  <th>題材</th>
+                  <th scope="col">題材</th>
+                  <th scope="col">狀態</th>
                   <th>相對排名</th>
                   <th>排名變化</th>
-                  <th>近月相對報酬</th>
+                  <th title="對齊基準的固定 21 個交易日，不是磚格的 1 月報酬">近 21 交易日相對報酬</th>
                   <th>變化（百分點）</th>
-                  <th>狀態</th>
                 </tr>
               </thead>
               <tbody>
@@ -51,20 +52,20 @@ export function ThemeRotationCard({ data, onOpen }: { data: ThemesData; onOpen: 
                   .filter((entry) => state === 'all' || entry.state === state)
                   .map((entry) => (
                     <tr key={entry.key}>
-                      <th>
+                      <th scope="row">
                         <button type="button" className="text-button" onClick={() => onOpen(entry.key)}>
                           {entry.name}
                         </button>
                       </th>
+                      <td>
+                        <span className={`rotation-state ${entry.state}`}>{ROTATION_LABELS[entry.state]}</span>
+                      </td>
                       <td>{entry.rank}</td>
                       <td>{entry.rankChange > 0 ? `↑${entry.rankChange}` : entry.rankChange < 0 ? `↓${-entry.rankChange}` : '—'}</td>
                       <td>{formatPercent(entry.strength)}</td>
                       <td>
                         {entry.change > 0 ? '+' : ''}
                         {entry.change.toFixed(2)}
-                      </td>
-                      <td>
-                        <span className={`rotation-state ${entry.state}`}>{ROTATION_LABELS[entry.state]}</span>
                       </td>
                     </tr>
                   ))}

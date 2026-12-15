@@ -11,6 +11,8 @@ import {
   wrapLines,
   type GroupInput,
   type Rect,
+  cellLabelFit,
+  textWidth,
 } from '../src/pages/treemap';
 
 const area = (r: Rect) => r.w * r.h;
@@ -233,4 +235,14 @@ describe('tipPosition', () => {
     expect(tipPosition({ x: 0, y: 300, w: 20, h: 20 }, canvas, tip).left).toBe(4);
     expect(tipPosition({ x: 380, y: 300, w: 20, h: 20 }, canvas, tip).left).toBe(156);
   });
+});
+
+
+it('fits a readable cell label on one line without splitting an identifier such as GLP-1', () => {
+  expect(cellLabelFit('減重藥（GLP-1）', 160, 48, 14).text).toBe('減重藥（GLP-1）');
+  for (const name of ['減重藥（GLP-1）', '玻璃陶瓷', '農業科技業']) {
+    const fitted = cellLabelFit(name, 46, 29, 14);
+    expect(fitted.text).not.toMatch(/GLP-(?:…|$)/);
+    if (fitted.fit !== 'none') expect(textWidth(fitted.text, fitted.fontSize)).toBeLessThanOrEqual(34);
+  }
 });

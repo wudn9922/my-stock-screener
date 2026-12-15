@@ -69,6 +69,12 @@ export function tileOrder(themes: readonly Theme[], data: ThemesData, period: Pe
   });
 }
 
+/** Positions within the visible tiles, excluding insufficient constituents or missing returns. */
+export function rankedThemeMetric(ordered: readonly Theme[], data: ThemesData, period: PeriodKey, mode: Mode) {
+  return new Map(ordered.filter(theme => theme.validCount >= MIN_VALID_FOR_RANK && metricValue(theme, data, period, mode) !== null)
+    .map((theme, index) => [theme.key, index + 1] as const));
+}
+
 function listValue(theme: Theme, data: ThemesData, key: ListSortKey): number | string | null {
   switch (key) {
     case 'rank':

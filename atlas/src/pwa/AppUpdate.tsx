@@ -24,22 +24,23 @@ export function AppUpdate() {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const [status, setStatus] = useState<VersionState>('checking');
   const [requested, setRequested] = useState(0);
+  const build = typeof document === 'undefined' ? '' : document.querySelector<HTMLMetaElement>('meta[name="atlas-build"]')?.content ?? '';
   useEffect(() => {
     let active = true;
     let request = 0;
-    const current = document.querySelector<HTMLMetaElement>('meta[name="atlas-build"]')?.content ?? '';
     const check = () => {
       if (document.visibilityState === 'hidden') return;
       const id = ++request;
-      void checkAppVersion(current, new URL(PUBLIC_BASE, location.origin)).then(next => { if (active && request === id) setStatus(next); });
+      void checkAppVersion(build, new URL(PUBLIC_BASE, location.origin)).then(next => { if (active && request === id) setStatus(next); });
     };
     check();
     window.addEventListener('online', check);
     document.addEventListener('visibilitychange', check);
     return () => { active = false; window.removeEventListener('online', check); document.removeEventListener('visibilitychange', check); };
-  }, [requested]);
+  }, [build, requested]);
   return <section className="pwa-update" aria-label="版本更新">
     <h3>版本更新</h3>
+    {/^[a-f0-9]{12}$/.test(build) && <p className="pwa-update-detail">目前版本 <code>{build}</code></p>}
     <p role="status">{status === 'checking' ? '正在檢查版本…' : status === 'current' ? '目前是最新版本' : status === 'available' ? '網站已有新版，可更新主畫面 App' : '暫時無法確認版本，連線恢復後可再檢查'}</p>
     {status === 'available' ? <>
       <p className="pwa-update-detail">{access.storageMode === 'none' ? '重新開啟會清除目前暫存操作。' : '請確認畫線與設定已儲存，再重新開啟。'}</p>

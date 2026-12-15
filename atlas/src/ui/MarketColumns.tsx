@@ -80,10 +80,10 @@ export function useColumns() {
     ));
   return { sort, headers, reset: () => set(null) };
 }
-export function MetricCell({ item, column, shares = false }: { item?: GroupItem; column: Key; shares?: boolean }) {
+export function MetricCell({ item, column, shares = false, className }: { item?: GroupItem; column: Key; shares?: boolean; className?: string }) {
   const value = metric(item, column);
   return (
-    <span className="market-number">
+    <span className={className ? `market-number ${className}` : 'market-number'}>
       {value == null
         ? '—'
         : column === 'volume'

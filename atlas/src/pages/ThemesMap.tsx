@@ -120,6 +120,7 @@ function Toolbar({
           </button>
         ))}
       </div>
+      {sizeUsed === 'balanced' && <small className="map-weight-tip">均衡：縮小面積差距，保留小產業的最小方塊。</small>}
       {agg && (
         <div className="segmented compact" role="group" aria-label="報酬統計方式">
           <button
@@ -173,8 +174,8 @@ function IndustryTip({ label, groupLabel, summary, model, period, agg, fellBack,
       <span className="map-tip-theme">{groupLabel ? `${groupLabel} · ` : ''}{summary.count} 檔</span>
       <span>
         {PERIOD_LABELS[period]}報酬 {model.basis === 'none' ? null : `${weightName} `}
-        {model.basis !== 'none' && <b className={`num ${toneClass(summary.weighted)}`}>{formatPercent(summary.weighted, 2)}</b>}
-        {model.basis !== 'none' && ' · '}成分股報酬中位數 <b className={`num ${toneClass(summary.median)}`}>{formatPercent(summary.median, 2)}</b>
+        {model.basis !== 'none' && <b className={`num ${toneClass(summary.weighted)}`}>{formatPercent(summary.weighted, 1)}</b>}
+        {model.basis !== 'none' && ' · '}<span className="theme-unbroken">成分股報酬中位數</span> <b className={`num ${toneClass(summary.median)}`}>{formatPercent(summary.median, 1)}</b>
       </span>
       {fellBack && agg === 'weighted' && <span className="muted">無權重資料，顏色改用中位數</span>}
       <span>
@@ -184,8 +185,8 @@ function IndustryTip({ label, groupLabel, summary, model, period, agg, fellBack,
         市值合計 <b className="num">{formatMoney(summary.marketCap, model.market)}</b>
         {summary.capCount < summary.count ? `（${summary.capCount} 檔有市值）` : ''}
       </span>
-      {summary.best.length > 0 && <span className="map-tip-row">強：{list(summary.best)}</span>}
-      {summary.worst.length > 0 && <span className="map-tip-row">弱：{list(summary.worst)}</span>}
+      {summary.best.length > 0 && <span className="map-tip-row">相對強：{list(summary.best)}</span>}
+      {summary.worst.length > 0 && <span className="map-tip-row">相對弱：{list(summary.worst)}</span>}
       {merged.length > 0 && <span className="muted">含：{merged.slice(0, 5).join('、')}{merged.length > 5 ? ` 等 ${merged.length} 個` : ''}</span>}
       <span className="muted">點一下查看成分股</span>
     </>
@@ -370,7 +371,7 @@ function ThemeMap({
                 <span className="map-tip-theme">{parentName(data, theme) || '題材'} · {theme.constituents.length} 檔</span>
                 <span>
                   {PERIOD_LABELS[period]}{caption}{' '}
-                  <b className={`num ${toneClass(value)}`}>{formatPercent(value, 2)}</b>
+                  <b className={`num ${toneClass(value)}`}>{formatPercent(value, 1)}</b>
                 </span>
                 <span>
                   成分股近20日成交值合計 <b className="num">{formatMoney(turnover.total, mkey)}</b>

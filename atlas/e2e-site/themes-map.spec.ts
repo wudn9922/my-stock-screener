@@ -219,8 +219,8 @@ test('hovering a cell shows both averages, the up share, the market cap and the 
   await expect(tip).toContainText('上漲');
   await expect(tip).toContainText('檔');
   await expect(tip).toContainText('市值合計');
-  await expect(tip).toContainText('強：');
-  await expect(tip).toContainText('弱：');
+  await expect(tip).toContainText('相對強：');
+  await expect(tip).toContainText('相對弱：');
   await page.mouse.move(0, 0);
   await expect(tip).toHaveCount(0);
 });

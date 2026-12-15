@@ -614,3 +614,19 @@ test('missing public index is distinct from a valid empty digest; broken index i
   await expect(card.getByRole('status')).toHaveText('文字摘要尚未發布，目前沒有可用的公開截圖。');
   await expect(card.locator('img')).toHaveCount(0);
 });
+
+test('[b14-b] blank search shows recent IPO rather than a popularity rank', async ({ page }) => {
+  await mockSite(page);
+  await page.goto('./');
+  const top = page.locator('.site-topbar');
+  const mobile = top.getByRole('button', { name: '搜尋股票', exact: true });
+  let input = top.getByRole('combobox', { name: '搜尋股票', exact: true });
+  await expect(mobile.or(input)).toBeVisible();
+  if (await mobile.isVisible()) {
+    await mobile.click();
+    input = page.getByRole('dialog', { name: '搜尋股票', exact: true }).getByRole('combobox');
+  }
+  await input.click();
+  await expect(page.getByText('近期 IPO', { exact: true })).toBeVisible();
+  await expect(page.getByText(/熱門 IPO/)).toHaveCount(0);
+});

@@ -3,7 +3,7 @@ import { resultScroller, settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { isCompactConsole } from './console-nav';
-import { mockSite } from './mocks';
+import { buildReport, mockSite } from './mocks';
 
 for (const short of [false, true]) test(`screener data health follows the virtual list without overlap${short ? ' on a short 390px phone' : ''}`, async ({ page }) => {
   await mockSite(page);
@@ -41,4 +41,30 @@ for (const short of [false, true]) test(`screener data health follows the virtua
   expect(lastBox!.y + lastBox!.height).toBeLessThanOrEqual(main!.y + main!.height + 1);
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: `test-results/site/screener-health-${short ? 'short' : 'normal'}.png` });
+});
+
+test('[b14-b] detailed desktop rows add RS, compact remains simpler', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'mobile-chromium') await page.setViewportSize({ width: 600, height: 900 });
+  const report = buildReport(20) as ReturnType<typeof buildReport> & {
+    groups: { key: string; items: { metrics: { rsRank?: number } }[] }[];
+  };
+  const group = report.groups.find(candidate => candidate.key === 'tw_all')!;
+  for (const item of group.items) item.metrics.rsRank = 73;
+  await mockSite(page, { report });
+  await page.goto('./?page=screener&group=tw_all');
+  const row = page.locator('.screener-row').first();
+  await expect(row).toBeVisible();
+  await expect(page.getByText('篩選來源：市場／策略群組')).toBeVisible();
+  await expect(page.getByRole('combobox', { name: '自選清單篩選來源' })).toHaveCount(0);
+  const width = page.viewportSize()!.width;
+  if (width >= 1100) {
+    await expect(page.locator('.screener-head')).toContainText('RS 百分位');
+    await expect(page.locator('.screener-head')).toContainText('MA20 乖離');
+    await expect(page.locator('.screener-head')).not.toContainText('備註');
+    await expect(row.locator('.row-rs')).toHaveText('73');
+  }
+  if (width === 600 || width === 1440)
+    await page.screenshot({ scale: "css", path: testInfo.outputPath(`pwa-atlas-b14-b-040-${width}.png`) });
+  await page.getByRole('button', { name: '精簡', exact: true }).click();
+  await expect(row.locator('.row-rs')).toHaveCount(0);
 });

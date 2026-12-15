@@ -392,7 +392,7 @@ export function Site() {
             <Search size={21} aria-hidden="true" />
           </button>}
           {reportDate && (route.page !== 'world' || route.view === 'indices') && (
-            <span className="report-date" title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
+            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
@@ -420,7 +420,7 @@ export function Site() {
         <div className="site-account-flow">{SCREENER_HOSTING && <StorageNotice variant={route.page === 'console' && !(mobile && route.view) ? 'full' : 'alerts'} />}<MarketQuotaNotice /></div>
         {(route.page === 'markets' || route.page === 'world' || route.page === 'themes' || route.page === 'warrants') &&
           <div className="market-head">
-            {reportDate && <span className="market-head-date">資料日 {formatDateTime(reportDate, false)}</span>}
+            {route.page === 'markets' && reportDate && <span className="market-head-date">資料日 {formatDateTime(reportDate, false)}</span>}
             <MarketSectionNav active={marketSection!} routes={routeMemory.current.sections} navigate={navigate} />
           </div>}
         {KEPT_PAGES.filter((page) => visited.current.has(page)).map((page) => {

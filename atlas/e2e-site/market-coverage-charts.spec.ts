@@ -33,15 +33,15 @@ test('world index archive restores guest period returns without replacing the da
   });
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('封存至 2026-12-02');
+  await expect(n225).toContainText('資料至 2026-12-02');
   await expect(n225.locator('.world-chart-link')).toHaveAttribute('title', /日報 2026-12-03.*道氏波段.*30、5 根日 K.*756 根/);
   await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
   await expect(table.getByRole('columnheader', { name: '收盤快照' })).toBeVisible();
   await expect(table.getByRole('columnheader', { name: '1日快照' })).toBeVisible();
   await expect(table.getByText(/不是即時報價/)).toBeVisible();
-  await expect(n225.locator('td').nth(1).getByText('日報 2026-12-03')).toBeVisible();
-  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, /\+2\.65%\s*日報 2026-12-03$/, '0.00%', '+5.77%', '+10.00%', /./]);
+  await expect(n225.locator('td').nth(1).getByText('日報 2026-12-03')).toHaveCount(0);
+  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, '+2.65%', '0.00%', '+5.77%', '+10.00%', /./]);
   await expect(page.getByRole('row', { name: /英國富時100/ })).toContainText('暫無資料');
   const legend = page.getByRole('list', { name: '圖例（點選顯示或隱藏）' });
   const n225Toggle = legend.getByRole('button', { name: '日經225', exact: true });
@@ -91,9 +91,9 @@ test('world index uses a newer archived close and one-day return with the actual
     await expect(page.getByRole('row', { name: /日經225/ })).toHaveCount(0);
   } finally { release(); }
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('封存至 2026-12-11');
+  await expect(n225).toContainText('資料至 2026-12-11');
   await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026-12-11$/);
-  await expect(n225.locator('td').nth(1)).toHaveText(/\+5\.00%\s*日 K 2026-12-11$/);
+  await expect(n225.locator('td').nth(1)).toHaveText('+5.00%');
   await expect(n225.locator('td').nth(2)).toHaveText('+5.00%');
   expect(requested).not.toContain('^N225');
 });
@@ -308,4 +308,29 @@ test('single-MA market cards and report summaries show the actual side of MA24',
     await expect(page.locator('.line-card')).toContainText(direction);
     await expect(page.locator('.line-card')).not.toContainText('多空不明');
   }
+});
+
+test('batch 13 global indices preserve the section title, sticky name and announced ordering on a 600px viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 900 });
+  await mockSite(page, { report: buildReport(1) });
+  await page.goto('./?page=world&view=indices');
+  await expect(page.getByRole('heading', { name: '市場 · 全球', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '世界指數', level: 2 })).toBeVisible();
+  const table = page.getByRole('region', { name: '世界指數表現' });
+  await expect(table.getByRole('status').filter({ hasText: '預設今年報酬由高到低' })).toBeVisible();
+  await expect(table.getByText('可左右滑動查看全部欄位，指數名稱固定在左側。')).toBeVisible();
+  const scroller = table.getByRole('region', { name: '世界指數比較表，可左右捲動' });
+  const cell = scroller.locator('tbody th[scope=row]').first();
+  await expect(cell).toBeVisible();
+  expect(await cell.evaluate(node => getComputedStyle(node).position)).toBe("sticky");
+  await table.getByRole('button', { name: '指數', exact: true }).click();
+  await expect(table.getByRole('status').filter({ hasText: '目前依 指數排序（升序）' })).toBeVisible();
+  await expect(table.getByRole('columnheader', { name: '指數' })).toHaveAttribute('aria-sort', 'ascending');
+  expect(await scroller.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+  const before = await cell.evaluate(node => node.getBoundingClientRect().x);
+  await scroller.evaluate(node => { node.scrollLeft = node.scrollWidth; });
+  expect(Math.abs(await cell.evaluate(node => node.getBoundingClientRect().x) - before)).toBeLessThan(2);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole('heading', { name: '市場 · 全球', level: 1 })).toBeVisible();
+  await expect(page.locator('h1')).toHaveCount(1);
 });
