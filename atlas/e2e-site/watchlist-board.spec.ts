@@ -496,3 +496,95 @@ test('zero cloud lists stay in their disclosure; empty holdings cannot reload (B
   await expect(page.getByText('雲端沒有清單', { exact: true })).toBeHidden();
   await expect(page.getByRole('button', { name: '重新載入持股', exact: true })).toBeDisabled();
 });
+
+for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regular close timestamps without adding a trade (${missingFinalBar ? 'last candle missing' : 'all five source shapes'})`, async ({ page }) => {
+  const stamp = (value: string) => Date.parse(value) / 1000;
+  const open = stamp('2026-12-14T14:30:00Z'), close = stamp('2026-12-14T21:00:00Z');
+  const rowsAtClose = {
+    META: { seconds: 1, close: 659.14, candle: 659.06 },
+    ORCL: { seconds: 286, close: 98.60, candle: 98.625 },
+    MU: { seconds: 1, close: 739.65, candle: 738.38 },
+    SPCX: { seconds: 0, close: 146.95, candle: 146.86 },
+    AVGO: { seconds: 1, close: 348.12, candle: 348.11 },
+  };
+  type Symbol = keyof typeof rowsAtClose;
+  const symbols = Object.keys(rowsAtClose) as Symbol[];
+  await page.clock.setFixedTime(new Date('2026-12-15T08:38:00Z'));
+  await page.setViewportSize({ width: 600, height: 900 });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await trending(page, symbols);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-12-14T00:00:00Z', validFrom: '2026-12-14', validTo: '2026-12-15',
+    markets: {
+      US: { timezone: 'America/New_York', sessions: {
+        '2026-12-14': { open, close, earlyClose: false },
+        '2026-12-15': { open: open + 86400, close: close + 86400, earlyClose: false },
+      } },
+      TW: { timezone: 'Asia/Taipei', sessions: {
+        '2026-12-14': { open: stamp('2026-12-14T01:00:00Z'), close: stamp('2026-12-14T05:30:00Z'), earlyClose: false },
+      } },
+    },
+  } }));
+  function packet(symbol: Symbol, interval: '1d' | '5m') {
+    const shape = rowsAtClose[symbol], raw = yahooChart(symbol, interval);
+    const result = raw.chart.result[0]!;
+    Object.assign(result.meta, {
+      regularMarketTime: close + shape.seconds, regularMarketPrice: shape.close, chartPreviousClose: shape.close + 1,
+      gmtoffset: -18000, timezone: 'EST', exchangeName: symbol === 'ORCL' ? 'NYQ' : 'NMS',
+    });
+    const ticks = interval === '1d'
+      ? [{ time: open - 3 * 86400, price: shape.close + 1, volume: 1000 }, { time: open, price: shape.close, volume: 1000 }]
+      : [
+        { time: close - 900, price: shape.candle + 0.05, volume: 100 },
+        { time: close - 600, price: shape.candle + 0.02, volume: 150 },
+        ...(missingFinalBar && symbol === 'ORCL' ? [] : [{ time: close - 300, price: shape.candle, volume: 200 }]),
+        // Mirrors Yahoo's real quote-shaped tail, not a traded interval.
+        { time: close, price: shape.close, volume: 0 },
+      ];
+    result.timestamp = ticks.map(tick => tick.time);
+    result.indicators.quote = [{
+      open: ticks.map(tick => tick.price), high: ticks.map(tick => tick.price),
+      low: ticks.map(tick => tick.price), close: ticks.map(tick => tick.price), volume: ticks.map(tick => tick.volume),
+    }];
+    return raw;
+  }
+  const seedReads = new Set<Symbol>();
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    const batch = query.get('quotes');
+    if (batch) return route.fulfill({ json: { results: Object.fromEntries(batch.split(',').filter(name => symbols.includes(name as Symbol))
+      .map(name => [name, packet(name as Symbol, '1d')])), errors: {} } });
+    const symbol = query.get('symbol') as Symbol;
+    if (!symbols.includes(symbol)) return route.fallback();
+    if (query.get('interval') === '5m') {
+      seedReads.add(symbol);
+      return route.fulfill({ json: packet(symbol, '5m') });
+    }
+    return route.fulfill({ json: packet(symbol, '1d') });
+  });
+  await page.goto('./?page=watchlist');
+  await expect.poll(() => seedReads.size).toBe(5);
+  for (const symbol of symbols) {
+    const row = rows(page).filter({ hasText: symbol });
+    await expect(row.locator('.wb-quote b')).toHaveText(rowsAtClose[symbol].close.toFixed(2));
+    const spark = row.locator('svg.wb-spark');
+    if (missingFinalBar && symbol === 'ORCL') {
+      await expect(spark).toHaveAccessibleName(/沒有可驗證的分時成交；近半年日線/);
+      await expect(row.locator('.wb-spark-time')).toHaveCount(0);
+    } else {
+      await expect(row.getByText('分時走勢', { exact: true })).toBeVisible();
+      await expect(spark.locator('polyline')).toBeAttached();
+      if (symbol === 'SPCX') {
+        await expect(spark).toHaveAccessibleName(/最後成交/);
+      } else {
+        const rawTime = symbol === 'ORCL' ? '05:04:46' : '05:00:01';
+        await expect(spark).toHaveAccessibleName(new RegExp(`末根分 K 截至 .*05:00 台北 · 來源收盤時間戳 .* ${rawTime} 台北（非成交時刻）`));
+        await expect(row.locator('.wb-spark-time')).toHaveText('分 K 至 12/15 05:00 台北');
+        // The observed native bars have three different prices. The quote-shaped tail
+        // or daily auction price must not supply an additional chart point.
+        await expect(spark.locator('polyline')).toHaveAttribute('points', /^\S+ \S+ \S+$/);
+      }
+    }
+  }
+});

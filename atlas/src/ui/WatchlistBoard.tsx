@@ -118,7 +118,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   const [regularQuote, setRegularQuote] = useState<Quote>();
   // Until the first live price arrives, the row shows the report's last close faded, not as current.
   const [liveSettled, setLiveSettled] = useState(false);
-  const [dailyBarTime, setDailyBarTime] = useState<number>();
+  const [dailyBar, setDailyBar] = useState<Pick<Bar, 'time' | 'close'>>();
   const [historyQuote, setHistoryQuote] = useState<Quote>();
   const [resolvedName, setResolvedName] = useState<{ symbol: string; name: string }>();
   useEffect(() => {
@@ -163,7 +163,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   useEffect(() => {
     if (!live) return;
     return liveQuotes().subscribe(row.symbol, (value) =>
-      { setFailure(null); setLiveSettled(true); setRegularQuote(value.quote); setDailyBarTime(value.bars.at(-1)?.time);
+      { setFailure(null); setLiveSettled(true); setRegularQuote(value.quote); setDailyBar(value.bars.at(-1));
         const current = barsRef.current;
         const merged = current && fromArchive.current ? mergeArchiveDaily(current, value.bars, row.symbol, archivedThrough.current) : null;
         const next = (merged?.bars ?? (current ? mergeDailyBars(current, value.bars) : value.bars)).slice(-126);
@@ -203,7 +203,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBarTime={dailyBarTime} descriptionId={sparkId} change={quote?.changePct}/>
+        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} descriptionId={sparkId} change={quote?.changePct}/>
         <span className={awaitingLive ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={awaitingLive || undefined}
           title={awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
           <b>{formatPrice(quote?.close)}</b>
