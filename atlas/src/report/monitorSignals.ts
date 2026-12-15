@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { accessState, currentIdentity, initializeAccess, requireCloudAccess } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
 import { searchStocks } from '../app/dataSources';
+import { FIXED_STOCK_GROUP } from '../cloud/stockParameters';
+import { watchlistSchema } from '../watchlists/model';
 import type { MonitorSignal } from '../../../supabase/functions/monitor-signals/contract';
 
 const date = z.string().datetime({ offset: true });
@@ -23,6 +25,38 @@ export type MonitorGroup = { key: string; name: string; market: 'TW' | 'US'; sto
 /** The exchange-local session date shown for each market (YYYY-MM-DD). */
 export type MonitorSessions = Partial<Record<'TW' | 'US', string>>;
 export type MonitorResult = { status: 'ok'; data: MonitorSnapshot; groups: MonitorGroup[]; sessions: MonitorSessions } | { status: 'error'; message: string };
+export type MonitorMembership = 'loading' | 'unknown' | 'empty' | 'present';
+/** No successful, account-scoped stock list means unknown, not an empty group. */
+export function monitorMembership(rows: unknown, ready: boolean, error: unknown = null): MonitorMembership {
+  if (error) return 'unknown';
+  if (!ready) return 'loading';
+  if (!Array.isArray(rows)) return 'unknown';
+  let unknown = false;
+  for (const row of rows) {
+    if (!row || typeof row.ticker !== 'string' || !row.ticker.trim() || typeof row.group_id !== 'string' || !row.group_id.trim()) {
+      unknown = true;
+      continue;
+    }
+    const group = row.group_id.trim();
+    if (group !== FIXED_STOCK_GROUP && group !== 'admin_index' && !group.startsWith('atlas_')) return 'present';
+  }
+  return unknown ? 'unknown' : 'empty';
+}
+
+/** Synced lists use separate scheduled membership; don't infer empty from stocks.list alone. */
+export function monitorSyncedMembership(rows: unknown): Exclude<MonitorMembership, 'loading'> {
+  if (!Array.isArray(rows)) return 'unknown';
+  let unknown = false;
+  for (const row of rows) {
+    const parsed = watchlistSchema.safeParse(row?.definition);
+    if (!parsed.success || parsed.data.id !== row.id) { unknown = true; continue; }
+    const list = parsed.data;
+    // An account-level notification override can enable a list with its own toggle off.
+    if (list.kind === 'manual' ? list.symbols.length > 0 : (list.history.at(-1)?.members.length ?? 0) > 0) return 'present';
+    if (list.kind === 'rules' && !list.history.length) unknown = true;
+  }
+  return unknown ? 'unknown' : 'empty';
+}
 export const MONITOR_API_URL = 'https://bxhqpfeberqbtxymghyt.supabase.co/functions/v1/monitor-signals';
 
 /** A Taiwan bare code must resolve in the real directory; never guess .TW vs .TWO. */

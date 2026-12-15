@@ -45,10 +45,6 @@ export function ListedFlowNotice() {
   </>;
 }
 
-export function ForeignTimeframe({ daily, children }: { daily: boolean; children: ReactNode }) {
-  return daily ? children : <span>外資買賣超僅提供日線</span>;
-}
-
 export function ListedFlowLoading() {
   return <span role="status">上市外資買賣超載入中…</span>;
 }

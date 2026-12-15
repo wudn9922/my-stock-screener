@@ -384,11 +384,11 @@ def volume(args):
                 symbol,
                 dict(
                     meta(
-                        "Existing daily OHLCV cache",
+                        "既有已收盤日 K",
                         "https://github.com/wudn9922/my-stock-screener",
                         asof,
                         "stale" if stale else "ok",
-                        "cached completed daily bars; source retrieval timestamp unavailable",
+                        "資料較舊，沿用最近可用的已收盤日 K" if stale else None,
                         None,
                     ),
                     symbol=symbol,

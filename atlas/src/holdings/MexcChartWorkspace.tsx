@@ -10,8 +10,8 @@ import '../ui/workspace.css';
 import './mexcMarketChart.css';
 
 /** Shared stock-workspace controls, but never a stock quote, ticker, chart preference or trading session. */
-export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDate, parts, children }: {
-  pair: string; marketLabel: string; onBack: () => void; price?: string; candleDate?: string;
+export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDate, candleFinal, parts, children }: {
+  pair: string; marketLabel: string; onBack: () => void; price?: string; candleDate?: string; candleFinal?: boolean;
   parts?: CandleWorkspaceParts; children?: ReactNode;
 }) {
   const compact = useCompactLayout(), focus = useChartFocus<HTMLDivElement>(true);
@@ -35,7 +35,8 @@ export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDat
       <IconButton label="返回" onClick={onBack}><ChevronLeft size={20} /></IconButton>
       <div className="ws-symbol-text"><h2>{pair}</h2><small>MEXC {marketLabel}</small></div>
       {price && <div className="ws-price-block"><div className="ws-quote"><b>{price}</b></div></div>}
-      <small className="mexc-market-source">MEXC {marketLabel}公開 API · 日 K（UTC） · {candleDate && <><time dateTime={candleDate}>{candleDate}</time> · </>}最新日 K 可能尚未收盤</small>
+      <small className="mexc-market-source">MEXC {marketLabel}公開 API · 日 K（UTC；台北 08:00 換日）
+        {candleDate && <> · <time dateTime={candleDate}>{candleDate}</time> · {candleFinal ? '已收盤' : '擷取時尚未收盤'}</>}</small>
     </header>
     {parts ? <>
       <div className="chart-toolbar" inert={picker}>

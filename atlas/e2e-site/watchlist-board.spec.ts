@@ -262,7 +262,11 @@ test('upcoming events retain the last successful report on 503 after reopening a
   const toggle = card.locator('summary');
   const timestamp = (value: string) => card.locator(`time[datetime="${value}"]`);
   const failure = card.getByRole('status').filter({ hasText: '事件更新失敗' });
+  // The guest trending board inserts its login prompt above this card as the
+  // quote resolves. Wait for that visible state so WebKit cannot tap old coordinates.
+  await expect(page.getByRole('region', { name: '自選行情' }).getByRole('group', { name: '登入 LINE 後可查看' })).toBeVisible();
   await toggle.click();
+  await expect(card).toHaveJSProperty('open', true);
   await expect(card).toContainText('上次有效測試事件');
   await expect(timestamp(oldTime)).toBeVisible();
   await expect(card.getByText('櫃買處置歷史暫時無法更新，')).toContainText('已沿用截至 2026/12/07 的已驗證資料');

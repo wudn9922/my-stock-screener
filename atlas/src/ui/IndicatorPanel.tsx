@@ -36,7 +36,7 @@ export function IndicatorPanel({
   timeframe: Timeframe;
   indicators: IndicatorInstance[];
   peHistory?: { enabled: boolean; supportedTimeframe: boolean; onToggle: () => void };
-  foreignFlow?: { enabled: boolean; onToggle: () => void };
+  foreignFlow?: { enabled: boolean; supportedTimeframe: boolean; onToggle: () => void };
   maReturnOverlay?: { excursionEnabled: boolean; wickEnabled: boolean; onToggle: (kind: 'close' | 'wick') => void; min: number; onMin: (value: number) => void };
 }) {
   const periodId = useId();
@@ -235,8 +235,8 @@ export function IndicatorPanel({
       </form>
       {foreignFlow && (
         <label className="foreign-flow-control">
-          <input type="checkbox" checked={foreignFlow.enabled} onChange={foreignFlow.onToggle} />
-          外資買賣超（日線副圖）
+          <input type="checkbox" checked={foreignFlow.enabled} disabled={!foreignFlow.supportedTimeframe} onChange={foreignFlow.onToggle} />
+          外資買賣超（{foreignFlow.supportedTimeframe ? '日線副圖' : '僅日線'}）
         </label>
       )}
       {peHistory && (

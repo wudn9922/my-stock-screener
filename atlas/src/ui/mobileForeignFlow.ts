@@ -24,9 +24,15 @@ export function reserveForeignFlowSpace(chart: IChartApi, series: ISeriesApi<'Hi
     const otherWeight = others.reduce((n, p) => n + p.getStretchFactor(), 0);
     // Lightweight Charts draws a one-CSS-pixel separator between native panes.
     // Full screen has no surrounding scroll area; keep its ordinary auto-fit.
-    const baseHeight = host.clientHeight - paneExtra - chart.timeScale().height() - Math.max(0, others.length - 1);
+    const unreservedHost = host.getBoundingClientRect().height - paneExtra;
+    // The native widget floors its chart height to an even number of CSS px.
+    // Reserve to the nearest attainable outer height, not the nearest reserve;
+    // otherwise the original price pane drifts on odd-height compact viewports.
+    const unreservedChart = Math.max(0, 2 * Math.floor(unreservedHost / 2));
+    const baseHeight = Math.max(0, unreservedChart - chart.timeScale().height() - Math.max(0, others.length - 1));
+    const desiredHeight = otherWeight > 0 ? unreservedChart + 1 + baseHeight * pane.getStretchFactor() / otherWeight : 0;
     const next = !host.closest('.chart-focus') && otherWeight > 0
-      ? 1 + Math.round(Math.max(0, baseHeight) * pane.getStretchFactor() / otherWeight) : 0;
+      ? Math.max(0, Math.ceil(2 * Math.round(desiredHeight / 2) - unreservedHost)) : 0;
     if (next !== paneExtra) {
       paneExtra = next;
       viewport.style.setProperty('--foreign-pane-space', next + 'px');

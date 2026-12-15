@@ -6,6 +6,13 @@ import { mexcPairParts, type MexcMarket } from '../holdings/mexcPair';
 export { mexcPairParts, type MexcMarket } from '../holdings/mexcPair';
 
 const DAYS = 180;
+const UTC_DAY_SECONDS = 86_400;
+
+/** Keep an intraday snapshot provisional even if the user leaves this page open past the boundary. */
+export function mexcDailyCandleFinal(openTime: number, observedAt: number): boolean {
+  if (!Number.isFinite(openTime) || openTime <= 0 || !Number.isFinite(observedAt)) return false;
+  return observedAt >= (Math.floor(openTime / UTC_DAY_SECONDS) + 1) * UTC_DAY_SECONDS;
+}
 
 export function mexcCandlesUrl(market: MexcMarket, pair: string, proxy = defaultMarketProxyUrl()) {
   if (!mexcPairParts(market, pair)) throw new Error('無法辨識 MEXC 交易對。');

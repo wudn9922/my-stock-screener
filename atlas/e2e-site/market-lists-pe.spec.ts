@@ -302,6 +302,8 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   const main = (await page.locator('#main').boundingBox())!;
   expect(shell.height).toBeGreaterThanOrEqual(main.height - 2);
   const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });
+  await history.getByText('本益比計算與資料說明', {exact:true}).click();
+  await expect(history.getByText(/此處的長期走勢用每週收盤價.*日 K 為每日/)).toBeVisible();
   await page.getByTestId('valuation-help-toggle').click();
   await page.getByRole('button', { name: '查看下方本益比圖表' }).click();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeHidden();

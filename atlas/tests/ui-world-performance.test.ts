@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  actualReturnRange,
   closeAtOrBefore,
   mapWithConcurrency,
   minusMonths,
@@ -204,4 +205,12 @@ describe('world one-day snapshot source follows the value, separately from the l
     expect(worldIndexDayReturn({ ...report, asOf: null }, null)).toEqual({ r1d: 0.13, dayStamp: '日報 日期不詳' });
     expect(worldIndexDayReturn({ ...report, changePct: null }, null)).toEqual({ r1d: null, dayStamp: null });
   });
+});
+
+it('discloses the exchange dates of the actual rebased points, not the intended calendar anchor', () => {
+  const rebased = rebase(bars([['2026-09-14', 45862.52], ['2026-12-15', 36102.06]]), day('2026-09-15'));
+  expect(actualReturnRange('^TWII', rebased)).toEqual({ start: '2026-09-14', through: '2026-12-15' });
+  const sydney = [{ time: Date.parse('2026-10-04T23:00:00Z') / 1000, value: 0 }];
+  expect(actualReturnRange('^AXJO', sydney)).toEqual({ start: '2026-10-05', through: '2026-10-05' });
+  expect(actualReturnRange('^TWII', [])).toBeNull();
 });

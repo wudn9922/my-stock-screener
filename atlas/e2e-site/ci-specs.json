@@ -3,6 +3,7 @@
     "approved.spec.ts",
     "entry-risk.spec.ts",
     "foreign-flow.spec.ts",
+    "b15-stock-chart.spec.ts",
     "rut-volume.spec.ts",
     "chart-resume.spec.ts",
     "chart-mobile-recovery.spec.ts",

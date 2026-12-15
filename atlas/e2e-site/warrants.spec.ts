@@ -2,7 +2,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
-import { mockSite } from './mocks';
+import { mockSite, yahooChart } from './mocks';
 
 const DAY = '2026-11-27';
 const REGULAR = Date.parse(DAY + 'T11:20:00+08:00');
@@ -10,7 +10,7 @@ const CLOSE = Date.parse(DAY + 'T13:30:00+08:00') / 1000;
 const file = (underlying: string, warrants: ReturnType<typeof warrant>[]) => ({
   version: 1, underlying, asOf: { TWSE: '2026-11-26', TPEx: '2026-11-26' }, warrants,
 });
-const warrant = (code: string, type = 'call', expiryDate = '2027-01-08', market = 'TWSE') => ({
+const warrant = (code: string, type = 'call', expiryDate = '2027-01-12', market = 'TWSE') => ({
   code, symbol: code + (market === 'TPEx' ? '.TWO' : '.TW'), name: '測試權證 ' + code, type,
   strikePrice: 1285.7, exerciseRatio: 0.01, expiryDate, lastTradingDate: expiryDate, issuer: '測試券商', market,
 });
@@ -21,10 +21,16 @@ const reply = (asOf: number, session: 'regular' | 'closed', results: Record<stri
   asOf, source: 'twse-mis', session, results,
 });
 
+const calendarFixture = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8');
+async function mockWarrantCalendar(page: Page) {
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendarFixture }));
+}
+const anyRemaining = (page: Page) => page.getByLabel('剩餘可交易天數').selectOption('0');
 async function site(page: Page, instant: number) {
   await page.clock.install({ time: instant });
   await mockMarketLogin(page);
   await mockSite(page);
+  await mockWarrantCalendar(page);
   await page.setViewportSize({ width: 390, height: 844 });
 }
 
@@ -52,6 +58,7 @@ test('the MIS session and each failed book show distinct, safe reasons with an o
   await page.goto('./?page=warrants&symbol=2330.TW');
   await expect(page.getByText(/證交所 MIS · 交易時段即時掛價/)).toBeVisible();
   await expect(page.getByText(/0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
   await expect(list(page).locator('p.muted')).toHaveText([
     '證交所回應逾時', '報價請求排隊逾時', '證交所回傳錯誤', '無法解析證交所報價', '無法連線至證交所', '來源暫不可用', '來源暫不可用',
   ]);
@@ -75,6 +82,7 @@ test('the warrant underlying search resolves the official bare Taiwan ETF code',
 test('guest lists public warrant terms in symbol order without querying or claiming missing quotes', async ({ page }) => {
   await page.clock.install({ time: REGULAR });
   await mockSite(page);
+  await mockWarrantCalendar(page);
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
     json: file('2330.TW', [warrant('066208'), warrant('066186')]),
   }));
@@ -83,7 +91,7 @@ test('guest lists public warrant terms in symbol order without querying or claim
     if (new URL(request.url()).searchParams.has('warrantQuotes')) requests.push(request.url());
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
-  await expect(page.getByText('符合 2 檔。目前依權證代號排序。')).toBeVisible();
+  await expect(page.getByText('符合 2 檔。')).toBeVisible();
   await expect(list(page)).toHaveCount(2);
   await expect(list(page).first()).toHaveAttribute('aria-label', '066186.TW');
   await expect(list(page).last()).toHaveAttribute('aria-label', '066208.TW');
@@ -92,15 +100,16 @@ test('guest lists public warrant terms in symbol order without querying or claim
   await expect(list(page).getByText('最佳買價')).toHaveCount(0);
   await expect(list(page).getByText('最佳賣價')).toHaveCount(0);
   await expect(list(page).getByText('買量／賣量')).toHaveCount(0);
-  await expect(list(page).locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toHaveCount(2);
+  await expect(list(page).getByText('可交易 31 天（含今日交易日）', { exact: true })).toHaveCount(2);
+  await expect(list(page).locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-12', { exact: true })).toHaveCount(2);
   await expect(list(page).getByText('履約價')).toHaveCount(2);
   expect(requests).toEqual([]);
 });
 
 test('ranks every matching warrant across sequential quote batches before paging', async ({ page }, info) => {
   await site(page, CLOSE * 1_000 + 30 * 60_000);
-  const rows = Array.from({ length: 24 }, (_, i) => warrant(
-    String(66186 + i).padStart(6, '0'), i === 20 ? 'put' : 'call', i === 20 ? '2027-02-12' : '2027-01-08',
+  const rows = Array.from({ length: 44 }, (_, i) => warrant(
+    String(66186 + i).padStart(6, '0'), i === 20 ? 'put' : 'call', i === 20 ? '2027-02-12' : '2027-01-12',
   ));
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
     json: file('2330.TW', [...rows, warrant('066300', 'call', '2026-11-26')]),
@@ -112,27 +121,28 @@ test('ranks every matching warrant across sequential quote batches before paging
     const symbols = query.split(',');
     requests.push(symbols);
     return route.fulfill({ json: reply(CLOSE + 1800, 'closed', Object.fromEntries(symbols.map(symbol => [
-      symbol, symbol === '066209.TW' ? book(0.68, 0.69, CLOSE)
+      symbol, symbol === '066229.TW' ? book(0.68, 0.69, CLOSE)
         : symbol === '066206.TW' ? book(1, null, CLOSE)
         : symbol === '066207.TW' ? book(0, 0.80, CLOSE)
         : symbol === '066208.TW' ? book(null, null, CLOSE - 300, 'stale')
-        : book(0.65, 0.70, CLOSE),
+        : book(0.60, 0.70, CLOSE),
     ]))) });
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
   await expect(section(page, '權證')).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByText(/已查詢 20／24 檔/)).toBeVisible();
-  await expect(page.getByText('分批載入中，排序尚未完成')).toBeVisible();
-  expect(requests.map(request => request.length)).toEqual([20]);
+  await expect(page.getByText(/已查 40／44/)).toBeVisible();
+  await expect(page.getByText('分批查詢中，排序涵蓋已取得的報價。')).toBeVisible();
+  expect(requests.map(request => request.length)).toEqual([40]);
 
   await page.clock.fastForward(4_100);
-  await expect(page.getByText('全部結果已查詢，依目前可比較價差率排序')).toBeVisible();
-  await expect(list(page).first()).toHaveAttribute('aria-label', '066209.TW');
+  await expect(page.getByText('依所有已查可比較權證的價差率跨頁排序。')).toBeVisible();
+  await expect(list(page).first()).toHaveAttribute('aria-label', '066229.TW');
   await expect(list(page).first()).toContainText('1.46%');
   await expect(list(page).first().getByText('1,285.70', { exact: true })).toBeVisible();
-  await expect(list(page).first().locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toBeVisible();
-  await expect(page.getByText(/已查詢 24／24 檔 · 24 檔有來源結果 · 21 檔可比較/)).toBeVisible();
-  expect(requests.map(request => request.length)).toEqual([20, 4]);
+  await expect(list(page).first().getByText('可交易 31 天（含今日交易日）', { exact: true })).toBeVisible();
+  await expect(page.getByText(/已查 44／44 · 44 檔有來源結果 · 41 檔可比較/)).toBeVisible();
+  expect(requests.map(request => request.length)).toEqual([40, 4]);
+  await expect(list(page).first().locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-12', { exact: true })).toBeVisible();
   expect(requests.flat()).not.toContain('066300.TW');
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   if (info.project.name === 'iphone-webkit' && process.env.ATLAS_WARRANT_SCREENSHOT === '1') {
@@ -140,6 +150,7 @@ test('ranks every matching warrant across sequential quote batches before paging
     await page.screenshot({ path: info.outputPath('warrants-390.png'), scale: 'css' });
   }
 
+  await page.getByRole('button', { name: '下一頁' }).click();
   await page.getByRole('button', { name: '下一頁' }).click();
   await expect(list(page)).toHaveCount(4);
   const single = row(page, '066206.TW');
@@ -182,12 +193,14 @@ test('on Saturday only the last official close contributes to the spread and car
   await expect(row(page, '066186.TW')).not.toContainText('收盤快照');
   await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.68', '0.69', '1.46%']);
   await expect(row(page, '066187.TW')).toContainText('過期報價');
+  await expect(row(page, '066186.TW')).toContainText('可交易 30 天');
+  await expect(row(page, '066186.TW')).not.toContainText('含今日交易日');
 });
 
-test('closed large scan keeps static rows and resumes at open; regular no-book is not closure', async ({ page }) => {
+test('closed scan stays manual across market open; genuine no-book is not a source outage', async ({ page }) => {
   const beforeOpen = Date.parse(DAY + 'T08:58:30+08:00');
   await site(page, beforeOpen);
-  const rows = Array.from({ length: 220 }, (_, i) => warrant(String(66000 + i).padStart(6, '0')));
+  const rows = Array.from({ length: 45 }, (_, i) => warrant(String(66000 + i).padStart(6, '0')));
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', rows) }));
   const requests: string[][] = [];
   await page.route('https://edge.test/functions/v1/market-chart**', async route => {
@@ -199,90 +212,103 @@ test('closed large scan keeps static rows and resumes at open; regular no-book i
       Object.fromEntries(symbols.map(s => [s, book(null, null, null, 'no_book')]))) });
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
-  await expect(page.getByText(/本頁已查詢 20／20 檔 · 20 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 40／45/)).toBeVisible();
+  await page.clock.fastForward(4_100);
+  await expect(page.getByText(/已查 45／45 · 45 檔有來源結果 · 0 檔可比較/)).toBeVisible();
   await expect(page.getByText(/非交易時段／收盤快照/)).toBeVisible();
-  await page.clock.fastForward(65_000);
-  expect(requests).toHaveLength(1);
-  await expect(page.getByText(/符合 220 檔。清單依代號分頁/)).toBeVisible();
+  await page.clock.fastForward(100_000);
   await page.getByRole('button', { name: '下一頁' }).click();
   await expect(list(page).first()).toHaveAttribute('aria-label', '066020.TW');
-  await expect.poll(() => requests.length).toBe(2);
-  await expect(page.getByText(/非交易時段／收盤快照/)).toBeVisible();
-  await page.clock.fastForward(61_000);
+  expect(requests.map(ids => ids.length)).toEqual([40, 5]);
+  await page.getByRole('button', { name: '重新整理報價' }).click();
   await expect(page.getByText(/交易時段即時掛價/)).toBeVisible();
-  expect(requests).toEqual([rows.slice(0, 20).map(w => w.symbol), ...Array.from({ length: 2 }, () => rows.slice(20, 40).map(w => w.symbol))]);
+  await page.clock.fastForward(4_100);
+  await expect(page.getByText(/已查 45／45/)).toBeVisible();
+  expect(requests.map(ids => ids.length)).toEqual([40, 5, 40, 5]);
 });
 
-test('large scopes rank only stable code pages, preserve fresh prices while refreshing and narrow without scanning the universe', async ({ page }) => {
+test('large warrant scan caps at 300 and retains global rank when paging or manually refreshing', async ({ page }, info) => {
   await site(page, REGULAR);
-  const rows = Array.from({ length: 1_365 }, (_, i) => warrant(String(66000 + i).padStart(6, '0'), i < 1_362 ? 'call' : 'put'));
-  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', [...rows].reverse()) }));
-  const requests: string[][] = [];
-  const refreshing = deferred();
+  const rows = Array.from({ length: 365 }, (_, i) => warrant(String(66000 + i).padStart(6, '0'), i < 362 ? 'call' : 'put'));
+  const best = rows[79]!.symbol;
+  const start = Date.parse(DAY + 'T09:00:00+08:00') / 1000;
+  const underlying = yahooChart('2330.TW', '1d') as { chart: { result: { meta: Record<string, unknown>; timestamp: number[]; indicators: { quote: Record<string, number[]>[] } }[] } };
+  const feed = underlying.chart.result[0]!;
+  Object.assign(feed.meta, { regularMarketPrice: 1285.7, regularMarketTime: Math.floor(REGULAR / 1000), chartPreviousClose: 1280 });
+  feed.timestamp = [start - 86_400, start];
+  feed.indicators.quote = [{
+    open: [1280, 1285.7], high: [1282, 1288], low: [1275, 1281], close: [1280, 1285.7], volume: [1_200_000, 1_200_000],
+  }];
+  const matching = [...rows, { ...warrant('068888'), strikePrice: 400 }, warrant('068889', 'call', '2026-12-04')];
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', [...matching].reverse()) }));
+  const requests: { symbols: string[]; at: number }[] = [];
   await page.route('**/functions/v1/market-chart**', async route => {
-    const symbols = new URL(route.request().url()).searchParams.get('warrantQuotes')?.split(',');
-    if (!symbols) return route.fallback();
-    requests.push(symbols);
-    if (requests.length === 2) await refreshing.promise;
-    const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
-    return route.fulfill({ json: reply(now, 'regular', Object.fromEntries(symbols.map((symbol, i) => [
-      symbol, i === 0 ? book(1, 2, now - 61) : i === 1 ? book(null, null, null, 'no_book') : book(1, 1.2 - i * 0.01, requests.length === 1 ? now - 27 : now),
+    const params = new URL(route.request().url()).searchParams;
+    const symbols = params.get('warrantQuotes')?.split(',');
+    if (!symbols) return params.get('symbol') === '2330.TW' || params.get('quotes') === '2330.TW'
+      ? route.fulfill({ json: underlying }) : route.fallback();
+    const now = await page.evaluate(() => Date.now());
+    requests.push({ symbols, at: now });
+    return route.fulfill({ json: reply(Math.floor(now / 1_000), 'regular', Object.fromEntries(symbols.map(symbol => [
+      symbol, symbol === best ? book(1, 1.01, Math.floor(now / 1_000)) : book(0.6, 0.66, Math.floor(now / 1_000)),
     ]))) });
   });
-  const coverage = page.locator('.warrant-coverage');
-  const codes = (start: number, end: number) => rows.slice(start, end).map(w => w.symbol);
-  const visible = () => list(page).evaluateAll(items => items.map(el => el.getAttribute('aria-label')).sort());
-  try {
-    await page.goto('./?page=warrants&symbol=2330.TW');
-    await expect(page.getByText(/只比較本頁價差，不是全部權證排名/)).toBeVisible();
-    await expect(coverage).toContainText('本頁已查詢 20／20 檔 · 20 檔有來源結果 · 18 檔可比較');
-    await expect(coverage).toContainText('雙邊掛價 18 · 單邊 0');
-    await expect(coverage).toContainText('更新時間（台北）');
-    await expect(row(page, rows[0]!.symbol)).toContainText('過期報價');
-    await expect(row(page, rows[1]!.symbol)).toContainText('無掛單');
-    await expect(list(page).first()).toHaveAttribute('aria-label', rows[19]!.symbol);
-    expect(await visible()).toEqual(codes(0, 20));
-    await page.clock.fastForward(30_100);
-    await expect.poll(() => requests.length).toBe(2);
-    await expect(row(page, rows[19]!.symbol)).toContainText('有掛單');
-    await page.clock.fastForward(7_000);
-    await expect(coverage).toContainText('0 檔可比較');
-    await expect(row(page, rows[19]!.symbol)).toContainText('過期報價');
-    expect(requests).toEqual([codes(0, 20), codes(0, 20)]);
-    refreshing.resolve();
-    await expect(coverage).toContainText('18 檔可比較');
-    await page.getByRole('button', { name: '下一頁' }).click();
-    await expect(coverage).toContainText('本頁已查詢 20／20 檔');
-    expect(await visible()).toEqual(codes(20, 40));
-    await page.getByLabel('認購／認售').selectOption('put');
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByLabel('剩餘可交易天數')).toHaveValue('30');
+  await expect(page.getByLabel('價內外程度')).toBeEnabled();
+  await expect(page.getByLabel('價內外程度')).toHaveValue('20');
+  await expect(page.getByText('符合 365 檔，最多查前 300 檔。')).toBeVisible();
+  for (const done of [40, 80, 120, 160, 200, 240, 280]) {
+    await expect(page.getByText(new RegExp(`已查 ${done}／300`))).toBeVisible();
     await page.clock.fastForward(4_100);
-    await expect(coverage).toContainText('已查詢 3／3 檔');
-    expect(await visible()).toEqual(codes(1_362, 1_365));
-    // Small groups keep the official file's existing request order.
-    expect(requests).toEqual([codes(0, 20), codes(0, 20), codes(20, 40), codes(1_362, 1_365).reverse()]);
-  } finally { refreshing.resolve(); }
+  }
+  await expect(page.getByText('符合 365 檔，已查前 300 檔。')).toBeVisible();
+  await expect(list(page).first()).toHaveAttribute('aria-label', best);
+  await expect(list(page).first()).toContainText('1.00%');
+  expect(requests.map(x => x.symbols.length)).toEqual([40,40,40,40,40,40,40,20]);
+  expect(requests.flatMap(x => x.symbols)).toEqual(rows.slice(0,300).map(w => w.symbol));
+  expect(requests.slice(1).every((batch,i) => batch.at - requests[i]!.at >= 1_000)).toBe(true);
+  if (info.project.name === 'desktop-chromium') {
+    await page.setViewportSize({ width: 600, height: 958 });
+    await list(page).first().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('pwa-atlas-b15-019-600.png'), scale: 'css' });
+  }
+  await page.getByRole('button', { name: '下一頁' }).click();
+  await page.getByRole('button', { name: '上一頁' }).click();
+  await expect(list(page).first()).toHaveAttribute('aria-label', best);
+  expect(requests).toHaveLength(8);
+  await page.clock.fastForward(85_000);
+  expect(requests).toHaveLength(8);
+  await expect(page.locator('.warrant-coverage')).toContainText('0 檔可比較');
+  await page.getByLabel('認購／認售').selectOption('put');
+  await expect(page.getByText(/已查 3／3/)).toBeVisible();
+  expect(requests.at(-1)?.symbols).toEqual(rows.slice(-3).map(w => w.symbol));
 });
 
-test('shows calendar days until expiry and updates at Taipei midnight', async ({ page }) => {
+test('remaining sessions use the official last trading date and update at Taipei midnight', async ({ page }) => {
   const midnight = Date.parse('2027-01-08T00:00:00+08:00');
-  // Let the lazy route mount before pausing its timers for the midnight transition.
   await page.clock.install({ time: midnight - 60_000 });
   await mockSite(page);
+  await mockWarrantCalendar(page);
   await page.setViewportSize({ width: 375, height: 812 });
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
     json: file('2330.TW', [
       warrant('066186', 'call', '2027-01-08'),
-      warrant('066187', 'put', '2027-01-10'),
+      { ...warrant('066187', 'put', '2027-01-10'), lastTradingDate: '2027-01-08' },
       warrant('066188', 'call', '2027-01-06'),
     ]),
   }));
   await page.goto('./?page=warrants&symbol=2330.TW');
-
+  await anyRemaining(page);
   await expect(row(page, '066186.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toBeVisible();
   await expect(row(page, '066187.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-10', { exact: true })).toBeVisible();
+  await expect(row(page, '066186.TW')).toContainText('可交易 2 天');
+  await expect(row(page, '066187.TW')).toContainText('可交易 2 天');
   await expect(row(page, '066188.TW')).toHaveCount(0);
   await page.clock.pauseAt(midnight - 1_000);
   await page.clock.runFor(2_000);
+  await expect(row(page, '066186.TW')).toContainText('可交易 1 天');
+  await expect(row(page, '066187.TW')).toContainText('可交易 1 天');
   await expect(row(page, '066186.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toBeVisible();
   await expect(row(page, '066187.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-10', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
@@ -295,7 +321,7 @@ test('invalid expiry dates suspend quote scans; correction, clearing and valid z
   const master = deferred();
   await page.route('**/report/warrants/2330.TW.json', async route => {
     await master.promise;
-    await route.fulfill({ json: file('2330.TW', [warrant('066186')]) });
+    await route.fulfill({ json: file('2330.TW', [warrant('066186', 'call', '2027-01-08')]) });
   });
   const requests: string[] = [];
   await page.route('https://edge.test/functions/v1/market-chart**', async route => {
@@ -327,6 +353,7 @@ test('invalid expiry dates suspend quote scans; correction, clearing and valid z
   try {
     await page.goto('./?page=warrants&symbol=2330.TW');
     await expect(page.getByText('載入官方權證清單…')).toBeVisible();
+    await anyRemaining(page);
     // Invalid input must block the first quote scan, even when the master arrives.
     await from.fill('2027-01-08');
     await to.fill('2027-01-07');
@@ -376,10 +403,10 @@ test('invalid expiry dates suspend quote scans; correction, clearing and valid z
   }
 });
 
-test('expires intraday prices, stops off-page and hidden requests, and starts afresh on return or symbol change', async ({ page }) => {
+test('expires intraday prices, stops off-page and hidden requests, and refreshes explicitly on return and aborts the old symbol', async ({ page }) => {
   await site(page, REGULAR);
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', [warrant('066186')]) }));
-  await page.route('**/report/warrants/6488.TWO.json', route => route.fulfill({ json: file('6488.TWO', [warrant('714060', 'put', '2027-01-08', 'TPEx')]) }));
+  await page.route('**/report/warrants/6488.TWO.json', route => route.fulfill({ json: file('6488.TWO', [warrant('714060', 'put', '2027-01-12', 'TPEx')]) }));
   const requests: string[] = [];
   const returning = deferred();
   const previousSymbol = deferred();
@@ -416,6 +443,7 @@ test('expires intraday prices, stops off-page and hidden requests, and starts af
   expect(requests).toEqual(['066186.TW']);
   await section(page, '權證').click();
   try {
+    await page.getByRole('button', { name: '重新整理報價' }).click();
     await expect.poll(() => requests.length).toBe(2);
     await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['—', '—', '—']);
   } finally {
@@ -431,6 +459,8 @@ test('expires intraday prices, stops off-page and hidden requests, and starts af
   await page.clock.fastForward(90_000);
   expect(requests).toHaveLength(2);
   await setHidden(false);
+  expect(requests).toHaveLength(2);
+  await page.getByRole('button', { name: '重新整理報價' }).click();
   await expect.poll(() => requests.length).toBe(3);
   const search = page.getByRole('region', { name: '權證篩選' }).getByRole('combobox', { name: '權證標的搜尋' });
   try {
@@ -449,9 +479,9 @@ test('expires intraday prices, stops off-page and hidden requests, and starts af
   expect(requests.at(-1)).toBe('714060.TWO');
 });
 
-test('resumes the outstanding batch after Retry-After and discloses incomplete coverage', async ({ page }) => {
+test('stops on 429 despite Retry-After and preserves partial results until manual refresh', async ({ page }) => {
   await site(page, REGULAR);
-  const rows = Array.from({ length: 21 }, (_, i) => warrant(String(66186 + i).padStart(6, '0')));
+  const rows = Array.from({ length: 41 }, (_, i) => warrant(String(66186 + i).padStart(6, '0')));
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', rows) }));
   const requests: string[][] = [];
   await page.route('https://edge.test/functions/v1/market-chart**', async route => {
@@ -471,19 +501,19 @@ test('resumes the outstanding batch after Retry-After and discloses incomplete c
     ]))) });
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
-  await expect(page.getByText(/已查詢 20／21 檔/)).toBeVisible();
+  await expect(page.getByText(/已查 40／41/)).toBeVisible();
   await page.clock.fastForward(4_100);
-  await expect(page.getByText('已達查詢上限')).toBeVisible();
-  await page.clock.fastForward(4_100);
-  expect(requests).toHaveLength(2);
-  await page.clock.fastForward(4_100);
-  await expect(page.getByText('部分報價暫不可用，排序涵蓋已取得的結果')).toBeVisible();
-  await expect(page.getByText(/已查詢 21／21 檔 · 20 檔有來源結果 · 20 檔可比較/)).toBeVisible();
-  expect(requests.map(values => values.length)).toEqual([20, 1, 1]);
-  expect(requests[2]).toEqual(requests[1]);
-  await page.getByRole('button', { name: '下一頁' }).click();
-  await expect(list(page).first()).toContainText('來源暫不可用');
-  await expect(list(page).first()).not.toContainText('買賣報價需登入');
+  await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
+  await expect(page.getByText(/已查 40／41 · 40 檔有來源結果 · 40 檔可比較/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '重新整理報價' })).toBeDisabled();
+  await page.clock.fastForward(8_100);
+  await expect(page.getByRole('button', { name: '重新整理報價' })).toBeEnabled();
+  expect(requests.map(values => values.length)).toEqual([40, 1]);
+  await expect(list(page).first().locator('.warrant-book dd')).toHaveText(['0.50','0.55','9.52%']);
+  await page.getByRole('button', { name: '重新整理報價' }).click();
+  await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
+  expect(requests.map(values => values.length)).toEqual([40,1,40]);
+
 });
 
 test('warrant list retry immediately replaces 503 with loading, coalesces clicks and accepts a valid empty file', async ({ page }) => {
@@ -575,7 +605,7 @@ test('failed warrant retry can be retried again, and switching underlying cancel
   });
   await page.route('**/report/warrants/6488.TWO.json', route => {
     requests.push('6488.TWO');
-    return route.fulfill({ json: file('6488.TWO', [warrant('714060', 'put', '2027-01-08', 'TPEx')]) });
+    return route.fulfill({ json: file('6488.TWO', [warrant('714060', 'put', '2027-01-12', 'TPEx')]) });
   });
   await page.route('https://edge.test/functions/v1/market-chart**', async route => {
     const query = new URL(route.request().url()).searchParams.get('warrantQuotes');
@@ -647,18 +677,21 @@ test('a warrant source outage pauses the scan in place without treating absent p
     ]))) });
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
-  await expect(page.getByText(/已查詢 20／61 檔/)).toBeVisible();
-  await page.clock.fastForward(4_100);
-  await expect(page.getByText(/連續兩批都未取得來源結果，已暫停/)).toBeVisible();
-  await expect(page.getByText(/已查詢 40／61 檔 · 0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
-  await expect(page.getByRole('button', { name: '重新整理報價' })).toBeEnabled();
+  await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
+  await expect(page.getByText(/已查 0／61 · 0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(list(page).first().locator('.warrant-book dd')).toHaveText(['—', '—', '—']);
   await page.clock.fastForward(90_000);
-  expect(requests.map(symbols => symbols.length)).toEqual([20, 20]);
-  await page.getByRole('button', { name: '從下一批繼續查詢' }).click();
-  await expect(page.getByText(/已查詢 60／61 檔 · 20 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  expect(requests.map(symbols => symbols.length)).toEqual([40]);
+  await page.getByRole('button', { name: '重新整理報價' }).click();
+  await expect(page.getByText(/已查 40／61 · 0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
+  await page.clock.fastForward(90_000);
+  expect(requests.map(symbols => symbols.length)).toEqual([40, 40]);
+  await page.getByRole('button', { name: '重新整理報價' }).click();
+  await expect(page.getByText(/已查 40／61 · 40 檔有來源結果 · 0 檔可比較/)).toBeVisible();
   await page.clock.fastForward(4_100);
-  await expect(page.getByText(/已查詢 61／61 檔 · 21 檔有來源結果 · 1 檔可比較/)).toBeVisible();
-  expect(requests.flat()).toEqual(warrants.map(w => w.symbol));
+  await expect(page.getByText(/已查 61／61 · 61 檔有來源結果 · 21 檔可比較/)).toBeVisible();
+  expect(requests.map(symbols => symbols.length)).toEqual([40, 40, 40, 21]);
 });
 
 test('a committed expiry bound survives quote clock ticks, leaving the field and paging', async ({ page }) => {
@@ -672,6 +705,7 @@ test('a committed expiry bound survives quote clock ticks, leaving the field and
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
   const to = page.getByLabel('到期日至', { exact: true });
+  await anyRemaining(page);
   await expect(page.getByText(/符合 43 檔/)).toBeVisible();
   await to.fill('2026-12-07');
   await to.press('Tab');
@@ -691,6 +725,50 @@ test('a committed expiry bound survives quote clock ticks, leaving the field and
   await page.getByRole('button', { name: '下一頁' }).click();
   await expect(list(page)).toHaveCount(2);
   await expect(to).toHaveValue('2027-01-31');
+});
+
+
+test('explicit cancel and filter changes abort in-flight warrant batches and prevent late repopulation', async ({ page }) => {
+  await site(page, REGULAR);
+  const rows = Array.from({ length: 41 }, (_, i) => warrant(String(66_000+i).padStart(6, '0')));
+  const release = deferred();
+  const started = deferred();
+  let count = 0;
+  const aborted: string[] = [];
+  page.on('requestfailed', req => {
+    const value = new URL(req.url()).searchParams.get('warrantQuotes');
+    if (value) aborted.push(value);
+  });
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', rows) }));
+  await page.route('**/functions/v1/market-chart**', async route => {
+    const query = new URL(route.request().url()).searchParams.get('warrantQuotes');
+    if (!query) return route.fallback();
+    const ids = query.split(',');
+    const now = Math.floor(await page.evaluate(() => Date.now()) / 1000);
+    if (++count === 2 || count === 3) {
+      started.resolve();
+      await release.promise;
+    }
+    await route.fulfill({ json: reply(now, 'regular', Object.fromEntries(ids.map(id => [id, book(1, 1.01, now)]))) }).catch(() => undefined);
+  });
+  try {
+    await page.goto('./?page=warrants&symbol=2330.TW');
+    await expect(page.getByText(/已查 40／41/)).toBeVisible();
+    await page.clock.fastForward(4_100);
+    await started.promise;
+    await page.getByRole('button', { name: '取消查詢' }).click();
+    await expect(page.getByText('已取消查詢，保留本次已取得的報價。')).toBeVisible();
+    await expect(list(page).first()).toContainText('1.00%');
+    await expect.poll(() => aborted).toContain(rows.at(-1)!.symbol);
+    await page.clock.fastForward(4_100);
+    await page.getByRole('button', { name: '重新整理報價' }).click();
+    await expect.poll(() => count).toBe(3);
+    await page.getByLabel('認購／認售').selectOption('put');
+    await expect(page.getByText('沒有符合條件的權證。')).toBeVisible();
+    await expect.poll(() => aborted).toContain(rows.slice(0,40).map(w => w.symbol).join(','));
+    release.resolve();
+    await expect(list(page)).toHaveCount(0);
+  } finally { release.resolve(); }
 });
 
 test('batch 13 shows 18 two-sided but only 14 comparable books; separates master issue time and true trading days', async ({ page }, info) => {
@@ -716,6 +794,7 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
   await expect(page.locator('.market-head-date, .site-topbar .report-date')).toBeHidden();
   await expect(page.getByPlaceholder('輸入台股代號或名稱')).toBeVisible();
   await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('台積電 2330');
+  await anyRemaining(page); // Deliberately inspect near-expiry books below the new 30-session default.
   await expect(page.getByText(/14 檔可比較 · 雙邊掛價 18 · 單邊 2 · 價差異常 4/)).toBeVisible();
   await expect(page.getByText(/主檔出表日 上市 2026-12-13 · 上櫃 2026-12-13.*最新掛牌可能尚未納入/)).toBeVisible();
   await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00 · 更新時間（台北）.*14:00:00/)).toBeVisible();
@@ -723,8 +802,11 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
   await expect(list(page).first()).toContainText('0.010');
   await expect(list(page).first()).toContainText('統一證券');
   await expect(list(page).first()).toContainText('1,234／10');
-  await expect(list(page).last()).toContainText('價差異常');
-  await expect(list(page).nth(15)).not.toContainText('價差異常');
+  await expect(list(page).nth(13)).not.toContainText('價差異常');
+  await expect(list(page).nth(14)).toContainText('價差異常');
+  await expect(list(page).nth(17)).toContainText('價差異常');
+  await expect(list(page).nth(18).locator('.warrant-book dd')).toHaveText(['0.45', '—', '—']);
+  await expect(list(page).last().locator('.warrant-book dd')).toHaveText(['—', '0.47', '—']);
   await expect(list(page).getByText('收盤快照')).toHaveCount(0);
   if (info.project.name === 'desktop-chromium') {
     for (const width of [600, 1440]) {

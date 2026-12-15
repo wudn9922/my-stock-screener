@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
-import { taiwanCandleCoverage, taiwanClosingReadKey } from '../src/market-data/taiwanIntradayClock';
+import { isVerifiedTaiwanAuction, taiwanCandleCoverage, taiwanClosingReadKey } from '../src/market-data/taiwanIntradayClock';
 import { quoteStatus } from '../src/market-data/quoteStatus';
 import { marketTimeOptions } from '../src/chart/MarketTimeLabels';
 import type { TimeFormatterFn, Time, UTCTimestamp } from 'lightweight-charts';
@@ -43,6 +43,12 @@ describe('Taiwan native intraday bars and delayed coverage', () => {
     expect(receipt.sessionCloseObservations).toEqual([unix('13:30:00')]);
     expect(taiwanCandleCoverage(receipt,'1H',tw,unix('13:51:00'))).toBe('收盤觀測點 12/07 13:30 台北');
     expect(taiwanClosingReadKey(receipt,'1H',symbol,unix('13:52:00'))).toBeNull();
+  });
+  it('keeps Yahoo zero-volume price-only observations separate from a measured 5m auction', () => {
+    const receipt = normalizeYahooResponse(raw(['13:20:00','13:30:00']),unix('13:51:00'),'5m',symbol);
+    expect(receipt.sessionCloseObservations).toEqual([unix('13:30:00')]);
+    expect(isVerifiedTaiwanAuction(receipt.bars.at(-1)!, receipt, '5m', tw)).toBe(false);
+    expect(taiwanCandleCoverage(receipt,'5m',tw,unix('13:51:00'))).toBe('收盤觀測點 12/07 13:30 台北');
   });
   it('keeps one narrow final-read window only for a delayed, incomplete chart of the current TW session', () => {
     expect(taiwanClosingReadKey(result,'5m',symbol,unix('13:45:00'))).toBeNull();

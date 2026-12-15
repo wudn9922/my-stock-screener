@@ -161,7 +161,8 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   await expect(volume).toContainText('日 K 資料日 2026-11-05（已確認收盤）');
   await expect(volume).toContainText('6.17');
   await page.getByTestId('stock-tab-research').click();
-  await expect(page.locator('.analysis-caption')).toContainText('→ 2026-11-05');
+  await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026-11-03 · 至 2026-11-05');
+  await expect(page.locator('.analysis-caption')).toContainText('2 個共同交易日 · 藍：台積電／金：加權指數');
 });
 
 test('Atlas 13 A: Japan separates observation, policy effective day and waiting monthly fit', async ({ page }) => {

@@ -306,3 +306,20 @@ test("missing research has a separate honest state", async ({ page }) => {
     page.getByRole("region", { name: "價量分析結果", exact: true }).getByText("資料來源暫時無法取得（HTTP 503）。"),
   ).toBeVisible();
 });
+
+test('price-volume provenance exposes the actual K-line date but not the cached publisher internals', async ({ page }, info) => {
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({ width: 600, height: 900 });
+  await setup(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=volume');
+  const volume = page.getByRole('region', { name: '價量', exact: true });
+  const source = volume.getByTestId('volume-kline-source');
+  await source.locator('summary').click();
+  await expect(source.getByText('日 K：既有已收盤資料', { exact: false })).toBeVisible();
+  await expect(source.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/);
+  await expect(source.getByRole('link')).toHaveCount(0);
+  await expect(source).not.toContainText(/OHLCV|cached completed|原快取未提供|來源未提供/);
+  if (info.project.name === 'desktop-chromium') {
+    await source.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('pwa-atlas-b15-013-600.png') });
+  }
+});

@@ -86,11 +86,9 @@ test('guest paste previews errors, supports correction/skip, shows P&L and leaks
   expect(requests.join('\n')).not.toMatch(/PRIVATE-LOCAL-ONLY|123\.4567890123|815\.252525252525/);
   expect(logs.join('\n')).not.toMatch(/PRIVATE-LOCAL-ONLY|123\.4567890123|815\.252525252525/);
   expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain('holdings:v1');
-  if (await page.getByRole('button', { name: '新增清單' }).isVisible()) {
-    await page.getByRole('group', { name: '行情來源' }).getByRole('button', { name: '我的清單' }).click();
-  } else {
-    await page.getByRole('button', { name: '清單', exact: true }).click();
-  }
+  await expect(page.getByRole('group', { name: '行情來源' })).toHaveCount(0);
+  await page.locator('.watchlist-board .wb-toolbar').getByRole('button', { name: '清單', exact: true }).click();
+  await expect(page.getByRole('group', { name: '行情來源' }).getByRole('button', { name: '我的清單' })).toBeVisible();
   await openListActions(page);
   await expect(page.getByRole('button', { name: '建立手動清單', exact: true })).toBeVisible();
   await selectHoldings(page);
@@ -871,4 +869,21 @@ test('private position history: date tracks week buttons; confirmed clear surviv
   await region.getByText('其他成交（含待核對） · 1 筆').click();
   await expect(region.getByText('EXIT', { exact: true })).toBeVisible();
   await expect(region).toContainText('不判定平倉');
+});
+
+
+test('holdings hides inert quote tabs on a phone and returns to the previous Watchlist source', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 958 });
+  await open(page);
+  const bar = page.locator('.watchlist-board .wb-toolbar');
+  const sources = bar.getByRole('group', { name: '行情來源' });
+  await expect(sources).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: '清單', exact: true })).toBeVisible();
+  await bar.getByRole('button', { name: '清單', exact: true }).click();
+  await sources.getByRole('button', { name: '突破訊號', exact: true }).click();
+  await expect(sources.getByRole('button', { name: '突破訊號' })).toHaveAttribute('aria-pressed', 'true');
+  await selectHoldings(page);
+  await expect(sources).toHaveCount(0);
+  await bar.getByRole('button', { name: '清單', exact: true }).click();
+  await expect(sources.getByRole('button', { name: '突破訊號' })).toHaveAttribute('aria-pressed', 'true');
 });

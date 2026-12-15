@@ -43,7 +43,7 @@ export function ThemeRotationCard({ data, onOpen }: { data: ThemesData; onOpen: 
                   <th scope="col">狀態</th>
                   <th>相對排名</th>
                   <th>排名變化</th>
-                  <th title="對齊基準的固定 21 個交易日，不是磚格的 1 月報酬">近 21 交易日相對報酬</th>
+                  <th title={`同期間相對報酬：（1＋題材報酬）÷（1＋${data.benchmark.label} 報酬）−1；對齊基準的固定 21 個交易日，不是磚格的 1 月報酬。`}>近 21 交易日相對報酬</th>
                   <th>變化（百分點）</th>
                 </tr>
               </thead>

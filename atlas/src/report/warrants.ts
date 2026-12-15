@@ -5,12 +5,12 @@ import { defaultMarketProxyUrl } from '../market-data/EdgeYahooProvider';
 import { marketProxyAccess } from '../market-data/marketProxyAccess';
 import { getMarketProfile, marketDateTime, sessionDate } from '../market-data/MarketProfile';
 
-export const WARRANT_BATCH = 20;
-// Use the existing ten-batch refresh budget for a complete ranking. A larger
-// list stays navigable, but only one stable code-ordered page is ever quoted.
-export const WARRANT_GROUP_MAX = WARRANT_BATCH * 10;
-// W4 serializes upstream batches with a 1 s gap. A 4 s client gap leaves room under
-// the ordinary user's shared 200 requests per ten minutes, including after a filter change.
+// Stay within the existing Edge limit (40), below MIS's 50-symbol ceiling.
+export const WARRANT_BATCH = 40;
+export const WARRANT_PAGE_SIZE = 20;
+export const WARRANT_GROUP_MAX = 300;
+export const WARRANT_QUOTE_CACHE_MS = 60_000;
+// Preserve the existing shared-client request budget and the server's queue.
 const REQUEST_GAP_MS = 4_000;
 const QUOTE_MAX_AGE = 60;
 const taiwanProfile = getMarketProfile('^TWII');
@@ -31,7 +31,7 @@ export function warrantTradingDays(lastTradingDate: string, today: string, calen
   const last = calendarDateMs(lastTradingDate);
   const first = calendarDateMs(today);
   if (last === null || first === null || last < first || calendar.sessionForDate('TW', today) === undefined
-    || calendar.sessionForDate('TW', lastTradingDate) === undefined) return null;
+    || !calendar.sessionForDate('TW', lastTradingDate)) return null;
   return calendar.recentSessions('TW', lastTradingDate, (last - first) / 86_400_000 + 1, new Set())
     .filter(day => day >= today).length;
 }
@@ -117,6 +117,7 @@ export async function loadWarrantQuotes(symbols: string[], signal: AbortSignal):
   nextRequestAt = Date.now() + REQUEST_GAP_MS;
   const url = new URL(proxy, location.href);
   url.searchParams.set('warrantQuotes', symbols.join(','));
+  url.searchParams.set('limit', String(WARRANT_BATCH));
   const response = await marketProxyAccess.fetch(fetch, url.href, { signal, cache: 'no-store', headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`報價載入失敗（HTTP ${response.status}）`);
   const result = warrantQuotesSchema.parse(await response.json());
@@ -196,27 +197,50 @@ export function filterWarrants(rows: Warrant[], type: '' | 'call' | 'put', from:
     && (!from || row.expiryDate >= from) && (!to || row.expiryDate <= to));
 }
 export function sortWarrants(rows: Warrant[], quotes: Record<string, WarrantQuote>): Warrant[] {
-  const quality = (book: WarrantQuote | undefined): [number, number] => {
+  const quality = (book: WarrantQuote | undefined) => {
     const spread = spreadPercent(book);
-    if (warrantSpreadIsAbnormal(book)) return [2, spread ?? Infinity];
-    if (spread !== null) return [0, spread];
-    return [1, 0];
+    if (warrantSpreadIsAbnormal(book)) return [1, spread ?? Infinity] as const;
+    if (spread !== null) return [0, spread] as const;
+    return [warrantBookKind(book) === 'one-sided' ? 2 : 3, Infinity] as const;
   };
-  return [...rows].sort((a,b) => {
-    const [qualityA, spreadA] = quality(quotes[a.symbol]);
-    const [qualityB, spreadB] = quality(quotes[b.symbol]);
-    return qualityA - qualityB || spreadA - spreadB || a.symbol.localeCompare(b.symbol);
+  return [...rows].sort((a, b) => {
+    const [qa, sa] = quality(quotes[a.symbol]), [qb, sb] = quality(quotes[b.symbol]);
+    return qa - qb || sa - sb || a.symbol.localeCompare(b.symbol);
   });
 }
 
+export function warrantMoneyness(underlyingPrice: number | null, strike: number | null, type: Warrant['type']): number | null {
+  if (underlyingPrice === null || strike === null || !Number.isFinite(underlyingPrice) || !Number.isFinite(strike)
+    || underlyingPrice <= 0 || strike <= 0) return null;
+  return (type === 'call' ? 1 : -1) * (underlyingPrice - strike) / strike * 100;
+}
+
+export function warrantCandidates(rows: readonly Warrant[], options: {
+  price: number | null; maxDistance: number | null; minimum: number | null; today: string;
+}, calendar = marketCalendar) {
+  const days = new Map<string, number | null>();
+  const included: Warrant[] = [];
+  let unknownDays = 0, unknownStrike = 0;
+  for (const row of rows) {
+    if (!days.has(row.lastTradingDate)) days.set(row.lastTradingDate, warrantTradingDays(row.lastTradingDate, options.today, calendar));
+    const remaining = days.get(row.lastTradingDate) ?? null;
+    if (options.minimum && remaining === null) { unknownDays++; continue; }
+    if (options.minimum && remaining !== null && remaining < options.minimum) continue;
+    const distance = warrantMoneyness(options.price, row.strikePrice, row.type);
+    if (options.price !== null && options.maxDistance !== null) {
+      if (distance === null) { unknownStrike++; continue; }
+      if (Math.abs(distance) - options.maxDistance > 1e-9) continue;
+    }
+    included.push(row);
+  }
+  const nearest = (row: Warrant) => Math.abs(warrantMoneyness(options.price, row.strikePrice, row.type) ?? Infinity);
+  const targets = [...included].sort((a, b) => nearest(a) - nearest(b)
+    || (days.get(b.lastTradingDate) ?? -1) - (days.get(a.lastTradingDate) ?? -1) || a.symbol.localeCompare(b.symbol)).slice(0, WARRANT_GROUP_MAX);
+  return { included, targets, days, unknownDays, unknownStrike };
+}
+
 export function warrantQuoteScope(filtered: Warrant[], offset: number) {
-  const pages = Math.ceil(filtered.length / WARRANT_BATCH);
+  const pages = Math.ceil(filtered.length / WARRANT_PAGE_SIZE);
   const page = Math.max(0, Math.min(offset, pages - 1));
-  const pageOnly = filtered.length > WARRANT_GROUP_MAX;
-  // Membership is decided without quotes: quote arrival, expiry or reordering
-  // within a large page can never pull in another page or trigger more requests.
-  const targets = pageOnly
-    ? [...filtered].sort((a, b) => a.symbol.localeCompare(b.symbol)).slice(page * WARRANT_BATCH, (page + 1) * WARRANT_BATCH)
-    : filtered;
-  return { page, pages, pageOnly, targets };
+  return { page, pages };
 }

@@ -151,7 +151,7 @@ function columnsFor(label: string): { key: ListSortKey; label: string; hint?: st
     { key: 'm3', label: PERIOD_LABELS.m3 },
     { key: 'm6', label: PERIOD_LABELS.m6 },
     { key: 'ytd', label: PERIOD_LABELS.ytd },
-    { key: 'rs3m', label: `3月相對${label}`, hint: `近 3 個月報酬比${label}多（少）賺多少` },
+    { key: 'rs3m', label: `3月相對${label}`, hint: `同期間相對報酬：（1＋題材報酬）÷（1＋${label} 報酬）−1。` },
     { key: 'breadth', label: '站上 50 日線', hint: '題材內有幾成的股票股價在 50 日均線之上，越高代表漲勢越普遍' },
     { key: 'momentum', label: '動能', hint: `綜合 1 週、1 月、3 月報酬與相對${label}的分數，用來排名` },
   ];
@@ -526,11 +526,19 @@ export default function ThemesPage({
       <div className="page-head">
         <div>
           <h2 className="page-title">{view === 'map' ? '產業熱力圖' : '題材輪動'}</h2>
+          {view !== 'map' && market === 'us' && state.status === 'ok' && (
+            <p className="page-sub" data-testid="us-theme-data-date">
+              美股題材資料日 <time dateTime={state.data.asOf ?? undefined}>{formatDateTime(state.data.asOf, false)}</time>
+              {age !== null && age > 6 ? `（已 ${age} 天未更新）` : ''} · 基準 {state.data.benchmark.label}
+            </p>
+          )}
           <PageFooterNote><p className="page-sub">
             {view === 'map'
               ? `${meta.name}產業分類 · 資料範圍與日期見熱力圖計算說明`
               : state.status === 'ok'
-              ? `${meta.name} ${state.data.themes.length} 個題材 · 資料日 ${formatDateTime(state.data.asOf, false)}${age !== null && age > 6 ? `（已 ${age} 天未更新）` : ''} · 基準 ${state.data.benchmark.label}`
+              ? market === 'us'
+                ? `${meta.name} ${state.data.themes.length} 個題材`
+                : `${meta.name} ${state.data.themes.length} 個題材 · 資料日 ${formatDateTime(state.data.asOf, false)}${age !== null && age > 6 ? `（已 ${age} 天未更新）` : ''} · 基準 ${state.data.benchmark.label}`
               : `${meta.name}產業題材 · 看資金現在流向哪裡`}
           </p></PageFooterNote>
         </div>
@@ -561,7 +569,7 @@ export default function ThemesPage({
         <details className="themes-help">
           <summary>這頁怎麼看？</summary>
           {HELP[market]}
-          <p>3 月相對強弱表示題材近 3 個月報酬比基準多（少）多少；「站上 50 日線」表示成分股中股價高於 50 日均線的比例。動能綜合 1 週、1 月、3 月報酬與相對基準的分數，用於題材排名。</p>
+          <p>3 月相對強弱用同期間資產比值計算：（1＋題材報酬）÷（1＋基準報酬）−1。題材與全球指數使用不同快照，請先比對資料日。「站上 50 日線」表示成分股中股價高於 50 日均線的比例。動能綜合 1 週、1 月、3 月報酬與相對基準的分數，用於題材排名。</p>
           {MAP_HELP}
         </details>
         {state.status === 'loading' ? (

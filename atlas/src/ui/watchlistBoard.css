@@ -214,7 +214,7 @@
   .watchlist-board .wb-list-toolbar:has(.wb-live-time) .wb-chart-toggle { margin-left: 0; }
 }
 @media (max-width: 1099px) {
-  .watchlist-page:has(.watchlist-board) .wb-view-switch button:first-child { display: none; }
+  .watchlist-page:has(.watchlist-board:not([data-holdings-active])) .wb-view-switch button:first-child { display: none; }
   .watchlist-page > .page-footer-note { display: none; }
 }
 

@@ -20,6 +20,7 @@ import type { SavedWatchlist } from '../watchlists/model';
 import { displayTicker, formatDateTime, formatPercent, formatPrice, toneClass } from './format';
 import './watchlistBoard.css';
 import { MonitorSignals } from './MonitorSignals';
+import { monitorMembership } from '../report/monitorSignals';
 import { loadFailureReason } from '../market-data/loadFailureReason';
 import { isMarketLoginRequired } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
@@ -261,14 +262,15 @@ function useTrending(wanted: boolean) {
  * 自選 home: a quote board (saved list / LINE 熱門 / monitor signals with daily change and a
  * short path) above list management. Quotes never write to storage; cloud restore is an explicit action.
  */
-export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActive = false, onShowLists, onSourceChange, list, lists, parameters, parameterError, onSelectList, openChart, navigate }: {
-  actionsOpen?:boolean;
+export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActive = false, onShowLists, onSourceChange, list, lists, parameters, parametersReady, parameterError, onSelectList, openChart, navigate }: {
+  actionsOpen?: boolean;
   holdingsActive?: boolean;
   onShowLists?: () => void;
   onCreate: () => void;
   onSourceChange?: (source: BoardTab) => void;
   viewSwitch?: ReactNode;
   parameters: readonly ParameterStock[];
+  parametersReady: boolean;
   parameterError?: string | null;
   list: SavedWatchlist | undefined;
   lists: readonly SavedWatchlist[];
@@ -285,7 +287,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   // A row without static data needs a LINE login; one prompt for the board (rows are links).
   const [loginRequired, setLoginRequired] = useState(false);
   const chooseTab = (key: BoardTab) => { onShowLists?.(); setTab(key); };
-  const { state: trending, retry } = useTrending(tab === 'trending');
+  const { state: trending, retry } = useTrending(!holdingsActive && tab === 'trending');
   const liveAt = useLiveUpdatedAt();
   useEffect(() => { setExpanded(false); setCharts(false); setDetails(false); setLoginRequired(false); }, [tab, list?.id]);
   // The first saved list becomes the default source.
@@ -341,18 +343,18 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
           : <p>載入 LINE 熱門美股…</p>;
 
   return (<>
-    {!holdingsActive && tab !== "signals" && !inlineRestore && <CloudRestoreNotice />}
-    <section inert={actionsOpen} aria-hidden={actionsOpen || undefined} className="watchlist-board" aria-label="自選行情">
-      <div className="wb-toolbar"><div className="wb-tabs" role="group" aria-label="行情來源">
+    {!holdingsActive && tab !== 'signals' && !inlineRestore && <CloudRestoreNotice />}
+    <section inert={actionsOpen} aria-hidden={actionsOpen || undefined} className="watchlist-board" data-holdings-active={holdingsActive || undefined} aria-label="自選行情">
+      <div className="wb-toolbar">{!holdingsActive && <div className="wb-tabs" role="group" aria-label="行情來源">
         {([['list', '我的清單'], ['trending', 'LINE 熱門'], ['signals', '突破訊號']] as const).map(([key, label]) => (
           <button key={key} type="button" aria-pressed={!holdingsActive && tab === key} className={!holdingsActive && tab === key ? 'active' : ''} onClick={() => {
             chooseTab(key);
             if (key === 'list' && lists[0] && list?.id !== lists[0].id) onSelectList(lists[0].id);
           }}>{label}</button>
         ))}
-      </div>{viewSwitch}
+      </div>}{viewSwitch}
       </div>
-      {!holdingsActive && (tab === 'signals' ? <MonitorSignals openChart={openChart} /> : <>
+      {!holdingsActive && (tab === 'signals' ? <MonitorSignals openChart={openChart} navigate={navigate} membership={monitorMembership(parameters, parametersReady, parameterError)} /> : <>
       <div className="wb-list-toolbar">
       {tab === 'list' && hasLists && <div className="wb-list-picker" role="group" aria-label="我的自選清單">
         <label><span className="sr-only">自選清單</span><select aria-label="選擇自選清單" value={list?.id ?? lists[0]!.id} onChange={event => onSelectList(event.target.value)}>

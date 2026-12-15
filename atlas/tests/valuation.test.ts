@@ -351,6 +351,7 @@ describe('ValuationProvider', () => {
     expect(summarizeValuation(aapl!, 237).peTtm.pe).toBe(30);
     expect(await p.getValuation('2330.TW')).toMatchObject({ market: 'TW', exchangePeTtm: 25.1, epsTtm: 50 });
     expect(await p.getValuation('MSFT')).toEqual({
+      annualPeriodEnd: '2026-06-30',
       symbol: 'MSFT', market: 'US', epsTtm: 17.95, epsAnnual: 17.95, fiscalYear: 2026, exchangePeTtm: null,
       asOf: '2026-10-09', source: 'Yahoo Finance', basis: 'diluted',
     });

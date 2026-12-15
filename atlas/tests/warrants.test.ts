@@ -1,11 +1,62 @@
 import { describe, expect, it, vi } from 'vitest';
 import calendarFixture from './fixtures/market-calendar.json';
 import { MarketCalendarStore } from '../src/market-data/MarketCalendar';
+import { validateWarrantQuotesRequest } from '../../supabase/functions/market-chart/validate';
 import { TwseMisClient } from '../../supabase/functions/market-chart/twse-mis';
+import { scanWarrants, type WarrantScan } from '../src/pages/useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, warrantQuoteScope, spreadPercent, warrantDate, warrantTradingDays, warrantMasterNeedsUpdate, warrantIssuerName, warrantBookSummary, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantMasterNeedsUpdate, warrantIssuerName, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
 const quote = (bid: number | null, ask: number | null, status: WarrantQuote['status'] = 'available'): WarrantQuote => ({ status, bid, ask, quoteTime: 1, bidSize: 1, askSize: 1 });
+const bookFor = (symbol: string, book: WarrantQuote) => ({ [symbol]: book });
+
+describe('manual warrant scan', () => {
+  const symbols = Array.from({ length: 502 }, (_, n) => row(String(n).padStart(6, '0')).symbol);
+  const makeReply = (ids: readonly string[], unavailable = false) => ({
+    asOf: 1795751062, source: 'twse-mis' as const, session: 'regular' as const,
+    results: Object.fromEntries(ids.map((id, n) => [id, unavailable && n === 0 ? quote(null,null,'source_unavailable') : quote(null,null,'no_book')])),
+  });
+  it('uses the existing explicit Edge warrant limit without changing shared ceilings', () => {
+    const params = (size: number, limit?: number) => new URLSearchParams({
+      warrantQuotes: symbols.slice(0, size).join(','), ...(limit == null ? {} : { limit: String(limit) }),
+    });
+    expect(validateWarrantQuotesRequest(params(WARRANT_BATCH, WARRANT_BATCH))).toEqual({ ok: true, symbols: symbols.slice(0, WARRANT_BATCH) });
+    expect(validateWarrantQuotesRequest(params(WARRANT_BATCH + 1, WARRANT_BATCH))).toMatchObject({ ok: false, code: 'too_many_symbols' });
+    expect(validateWarrantQuotesRequest(params(WARRANT_BATCH))).toMatchObject({ ok: false, code: 'too_many_symbols' });
+  });
+  it('checks at most 300 distinct symbols in batches <= 50 and accepts genuine no-book results', async () => {
+    const load = vi.fn(async (ids: readonly string[]) => makeReply(ids));
+    const seen: WarrantScan[] = [];
+    await scanWarrants('a', [symbols[0]!, ...symbols], new AbortController().signal, scan => seen.push(scan), load);
+    expect(load.mock.calls.flatMap(([ids]) => ids)).toEqual(symbols.slice(0, 300));
+    expect(load.mock.calls.map(([ids]) => ids.length)).toEqual([40, 40, 40, 40, 40, 40, 40, 20]);
+    expect(Math.max(...load.mock.calls.map(([ids]) => ids.length))).toBe(WARRANT_BATCH);
+    expect(seen.at(-1)).toMatchObject({ status: 'complete', attempted: 300, received: 300 });
+  });
+  it.each(['source row','HTTP 429','HTTP 503'] as const)('stops on %s, keeps the previous batch and never retries', async kind => {
+    const load = vi.fn(async (ids: readonly string[]) => makeReply(ids));
+    load.mockImplementationOnce(async ids => makeReply(ids))
+      .mockImplementationOnce(async ids => {
+        if (kind !== 'source row') throw new Error(kind);
+        return makeReply(ids, true);
+      });
+    const seen: WarrantScan[] = [];
+    await scanWarrants('a', symbols, new AbortController().signal, scan => seen.push(scan), load);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(seen.at(-1)?.status).toBe('busy');
+    expect(seen.at(-1)?.samples[symbols[0]!]?.book.status).toBe('no_book');
+  });
+  it('cannot publish a late batch after cancellation', async () => {
+    const cancel = new AbortController();
+    const publish = vi.fn();
+    const load = vi.fn(async (ids: readonly string[]) => { cancel.abort(); return makeReply(ids); });
+    await scanWarrants('x', symbols, cancel.signal, publish, load);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish.mock.calls[0]?.[0]).toMatchObject({ scopeId: 'x', attempted: 0 });
+  });
+});
+
 describe('Taipei warrant trading sessions and exchange catalogue dates', () => {
   it('counts confirmed Taiwan trading sessions, not days to expiration', async () => {
     const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
@@ -21,6 +72,10 @@ describe('Taipei warrant trading sessions and exchange catalogue dates', () => {
     expect(warrantTradingDays('2026-02-29', '2026-02-28', calendar)).toBeNull();
     expect(warrantTradingDays('2026-3-01', '2026-02-28', calendar)).toBeNull();
     expect(warrantTradingDays('2026-12-17', '', calendar)).toBeNull();
+    expect(warrantDate(Date.parse('2026-12-31T15:59:59.999Z'))).toBe('2026-12-31');
+    expect(warrantDate(Date.parse('2026-12-31T16:00:00.000Z'))).toBe('2027-01-01');
+    expect(warrantDate(Date.parse('2027-01-01T15:59:59.999Z'))).toBe('2027-01-01');
+    expect(warrantDate(Date.parse('2027-01-01T16:00:00.000Z'))).toBe('2027-01-02');
   });
   it('compares issue dates with the latest official closed session and does not invent missing releases', async () => {
     const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
@@ -78,7 +133,7 @@ describe('warrant report and spread', () => {
     const beforeUpdate = new TwseMisClient({ now: () => friday + 10_000, fetcher: async () => Response.json({ msgArray: [row] }) });
     expect((await beforeUpdate.getWarrantQuotes([symbol])).results[symbol]?.status).toBe('no_quote');
   });
-  it('sorts normal midpoint spreads first, then missing quotes, and excludes wide or crossed spreads from normal comparisons', () => {
+  it('sorts normal midpoint spreads first, then wide or crossed spreads before missing books; excludes abnormal spreads from normal totals', () => {
     const rows = [row('000001'), row('000002'), row('000003'), row('000004')];
     expect(spreadPercent(quote(0.68, 0.69))).toBeCloseTo(1.45985);
     expect(spreadPercent(quote(1, null))).toBeNull();
@@ -86,21 +141,55 @@ describe('warrant report and spread', () => {
     expect(spreadPercent(quote(0, 1))).toBeNull();
     expect(spreadPercent(quote(2, 1))).toBeNull();
     expect(spreadPercent(quote(1, 1.1, 'stale'))).toBeNull();
-    expect(sortWarrants(rows, { '000001.TW': quote(1,null), '000002.TW': quote(0.45,0.7), '000003.TW': quote(0.68,0.69) }).map(row => row.code)).toEqual(['000003','000001','000004','000002']);
+    expect(sortWarrants(rows, { '000001.TW': quote(1,null), '000002.TW': quote(0.45,0.7), '000003.TW': quote(0.68,0.69) }).map(row => row.code)).toEqual(['000003','000002','000001','000004']);
     const books = [quote(1, 1.1), quote(0.45, 0.70), quote(1, null), quote(null, 1), quote(2, 1), quote(1, 1, 'stale')];
     expect(warrantBookSummary([quote(0.90, 1.10)]).comparable).toBe(1);
     expect(warrantBookSummary(books)).toEqual({ twoSided: 3, oneSided: 2, abnormal: 2, comparable: 1 });
   });
-  it('keeps every type and date discoverable across 69 fixed pages, without changing smaller rankings', () => {
-    const all = Array.from({ length: 1_365 }, (_, i) => row(String(10_000 + i).padStart(6, '0'), i % 2 ? 'put' : 'call'));
-    const shuffled = [...all].reverse();
-    const ids = (rows: Warrant[]) => rows.map(item => item.symbol);
-    const seen = Array.from({ length: 69 }, (_, n) => warrantQuoteScope(shuffled, n).targets).flat();
-    expect(ids(seen)).toEqual(ids(all));
-    expect(warrantQuoteScope(shuffled, 69)).toMatchObject({ pageOnly: true, page: 68, pages: 69 });
-    expect(warrantQuoteScope(shuffled, 68).targets).toHaveLength(5);
-    expect(warrantQuoteScope(shuffled.slice(0, 200), 1).targets).toHaveLength(200);
-    expect(warrantQuoteScope(shuffled.slice(0, 201), 1).targets).toHaveLength(20);
+  it('keeps all filtered terms paginable while quoting no more than 300 selected globally', async () => {
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    const today = '2026-12-14';
+    await calendar.ensure(Date.parse(today));
+    const all = Array.from({ length: 1_365 }, (_, i) => ({ ...row(String(1e4 + i).padStart(6, '0'), i % 2 ? 'put' : 'call'),
+      strikePrice: i === 1_364 ? 100 : 110, lastTradingDate: '2027-02-12', expiryDate: '2027-02-12' }));
+    const plan = warrantCandidates([...all].reverse(), { price: 100, maxDistance: 20, minimum: 30, today }, calendar);
+    expect(plan.included).toHaveLength(1_365);
+    expect(plan.targets).toHaveLength(WARRANT_GROUP_MAX);
+    expect(plan.targets[0]).toBe(all[1_364]);
+    expect(plan.targets[1]).toBe(all[0]);
+    expect(warrantQuoteScope(plan.included, 69)).toEqual({ page: 68, pages: 69 });
+    const narrow = bookFor(plan.targets[35]!.symbol, quote(0.7, 0.71));
+    const ranking = sortWarrants(plan.included, { ...bookFor(plan.targets[1]!.symbol, quote(0.65, 0.7)), ...narrow });
+    expect(ranking[0]).toBe(plan.targets[35]);
+    expect(ranking.slice(68 * 20)).toHaveLength(5);
+  });
+  it('uses signed strike-relative moneyness and Taiwan sessions, excluding unverified boundaries', async () => {
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    const today = '2026-12-14';
+    await calendar.ensure(Date.parse(today));
+    expect(warrantMoneyness(120, 100, 'call')).toBe(20);
+    expect(warrantMoneyness(120, 100, 'put')).toBe(-20);
+    expect(warrantMoneyness(80, 100, 'put')).toBe(20);
+    expect(warrantMoneyness(null, 100, 'put')).toBeNull();
+    expect(warrantMoneyness(100, 0, 'put')).toBeNull();
+    expect(warrantTradingDays('2026-12-17', '2026-12-15', calendar)).toBe(3);
+    expect(warrantTradingDays('2026-12-18', '2026-12-13', calendar)).toBe(5);
+    expect(warrantTradingDays('2026-12-19', today, calendar)).toBeNull();
+    const base = { ...row('000001'), lastTradingDate: '2027-02-12', expiryDate: '2027-02-12' };
+    const rows = [base, { ...base, strikePrice: 79 }, { ...base, strikePrice: null }, { ...base, lastTradingDate: '2027-01-08' }];
+    const strict = warrantCandidates(rows, { price: 100, maxDistance: 20, minimum: 30, today }, calendar);
+    expect(strict.included).toEqual([base]);
+    expect(strict.unknownStrike).toBe(1);
+    expect(warrantCandidates(rows, { price: null, maxDistance: 20, minimum: 30, today }, calendar).included).toHaveLength(3);
+  });
+  it('keeps the 20% boundary normal and places wide/crossed books behind normal, ahead of one-sided/absent', () => {
+    const rows = ['000001','000002','000003','000004','000005'].map(code => row(code));
+    const books = [quote(null,1.1),quote(2,1),quote(0.9,1.1),quote(null,null,'no_book'),quote(1,1.5)];
+    const quotes = Object.fromEntries(rows.map((value,i) => [value.symbol, books[i]!]));
+    expect(warrantSpreadIsAbnormal(books[2])).toBe(false);
+    expect(warrantSpreadIsAbnormal(books[1])).toBe(true);
+    expect(warrantBookSummary(books)).toEqual({ twoSided: 3, oneSided: 1, comparable: 1, abnormal: 2 });
+    expect(sortWarrants(rows, quotes).map(value => value.code)).toEqual(['000003','000005','000002','000001','000004']);
   });
   it('filters by expiry, type and last trading date', () => {
     const rows = [row('000001'), row('000002','put'), { ...row('000003'), lastTradingDate: '2026-11-26' }];
