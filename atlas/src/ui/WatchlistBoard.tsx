@@ -26,7 +26,7 @@ import type { ParameterStock } from '../cloud/settingsApi';
 import { usePageActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
 
-type BoardTab = 'list' | 'trending' | 'signals';
+export type BoardTab = 'list' | 'trending' | 'signals';
 interface BoardRow {
   symbol: string;
   name: string;
@@ -118,7 +118,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   const [regularQuote, setRegularQuote] = useState<Quote>();
   // Until the first live price arrives, the row shows the report's last close faded, not as current.
   const [liveSettled, setLiveSettled] = useState(false);
-  const [dailyBarTime, setDailyBarTime] = useState<number>();
+  const [dailyBar, setDailyBar] = useState<Pick<Bar, 'time' | 'close'>>();
   const [historyQuote, setHistoryQuote] = useState<Quote>();
   const [resolvedName, setResolvedName] = useState<{ symbol: string; name: string }>();
   useEffect(() => {
@@ -163,7 +163,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   useEffect(() => {
     if (!live) return;
     return liveQuotes().subscribe(row.symbol, (value) =>
-      { setFailure(null); setLiveSettled(true); setRegularQuote(value.quote); setDailyBarTime(value.bars.at(-1)?.time);
+      { setFailure(null); setLiveSettled(true); setRegularQuote(value.quote); setDailyBar(value.bars.at(-1));
         const current = barsRef.current;
         const merged = current && fromArchive.current ? mergeArchiveDaily(current, value.bars, row.symbol, archivedThrough.current) : null;
         const next = (merged?.bars ?? (current ? mergeDailyBars(current, value.bars) : value.bars)).slice(-126);
@@ -203,7 +203,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBarTime={dailyBarTime} descriptionId={sparkId} change={quote?.changePct}/>
+        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} descriptionId={sparkId} change={quote?.changePct}/>
         <span className={awaitingLive ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={awaitingLive || undefined}
           title={awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
           <b>{formatPrice(quote?.close)}</b>
@@ -251,9 +251,10 @@ function useTrending(wanted: boolean) {
  * 自選 home: a quote board (saved list / LINE 熱門 / monitor signals with daily change and a
  * short path) above list management. Quotes never write to storage; cloud restore is an explicit action.
  */
-export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists, list, lists, parameters, parameterError, onSelectList, openChart, navigate }: {
+export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists, onSourceChange, list, lists, parameters, parameterError, onSelectList, openChart, navigate }: {
   holdingsActive?: boolean;
   onShowLists?: () => void;
+  onSourceChange?: (source: BoardTab) => void;
   viewSwitch?: ReactNode;
   parameters: readonly ParameterStock[];
   parameterError?: string | null;
@@ -265,6 +266,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
 }) {
   const hasLists = lists.length > 0;
   const [tab, setTab] = useState<BoardTab>(hasLists ? 'list' : 'trending');
+  useEffect(() => { onSourceChange?.(tab); }, [tab, onSourceChange]);
   const [expanded, setExpanded] = useState(false);
   const [charts, setCharts] = useState(false);
   const [details, setDetails] = useState(false);
@@ -308,7 +310,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
           : <p>載入 LINE 熱門美股…</p>;
 
   return (<>
-    {!holdingsActive && !inlineRestore && <CloudRestoreNotice />}
+    {!holdingsActive && tab !== "signals" && !inlineRestore && <CloudRestoreNotice />}
     <section className="watchlist-board" aria-label="自選行情">
       <div className="wb-toolbar"><div className="wb-tabs" role="group" aria-label="行情來源">
         {([['list', '我的清單'], ['trending', 'LINE 熱門'], ['signals', '突破訊號']] as const).map(([key, label]) => (

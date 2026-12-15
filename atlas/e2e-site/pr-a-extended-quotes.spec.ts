@@ -191,7 +191,8 @@ for (const closeSource of ['missing', 'direct', 'history'] as const) test(`NVDA 
   const row = page.locator('.wb-row');
   await expect(row.locator('.wb-quote b')).toHaveText(closeSource === 'missing' ? '150.57' : '138.81');
   const extended = row.getByTestId('board-extended-quote');
-  await expect(extended).toHaveText(`盤後 133.63${percent}`);
+  await expect(extended.locator(".wb-extended-value")).toHaveText(`盤後 133.63${percent}`);
+  await expect(extended.locator("time")).toHaveText("12/05 08:59 台北");
   await expect(extended).toHaveAttribute('title', /19:59紐約/);
 });
 

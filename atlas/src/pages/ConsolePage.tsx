@@ -13,7 +13,7 @@ import { MeColorRow, MeGroup, MeRow, MeSubview, CONSOLE_VIEW_TITLES } from '../u
 import { useCompactLayout } from '../ui/useCompactLayout';
 import type { ConsoleView, Route } from '../app/routes';
 import { DataStatusPanel } from '../ui/DataStatusPanel';
-import { WatchlistBoard } from '../ui/WatchlistBoard';
+import { WatchlistBoard, type BoardTab } from '../ui/WatchlistBoard';
 import { UpcomingEventsCard } from '../ui/UpcomingEventsCard';
 import { WatchlistChanges } from '../ui/WatchlistChanges';
 import { explainWatchlistChanges, type WatchlistChangeReasons } from '../watchlists/reasons';
@@ -48,7 +48,6 @@ import '../ui/research.css';
 import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
 import { StorageAdminPanel } from '../ui/StorageAdminPanel';
-import { PageFooterNote } from '../ui/PageFooterNote';
 import { getDailyBars, getScreenerPeFigures } from '../app/dataSources';
 import { loadScreenerFixedMAs } from './screenerFixedMAs';
 import { HoldingsPanel } from '../holdings/HoldingsPanel';
@@ -109,6 +108,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const sync = watchlistCloudSync(store);
   const { document, error: storageError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const selected = document.lists.find((entry) => entry.id === requested) ?? document.lists[0];
+  const [boardSource, setBoardSource] = useState<BoardTab>();
   const [listsView, setListsView] = useState<'lists' | 'holdings'>('lists');
   // Desktop and compact layouts share the existing sub-view URLs. Do not shadow
   // browser history in component state: a reload, shared link and Back must agree.
@@ -398,12 +398,14 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                       const rows = await settingsApi<CloudList[]>('watchlists.list');
                       if (context !== getStorageContextKey()) return;
                       setLoadedCloud({ context, rows });
-                      setCloudMessage(`已載入 ${rows.length} 組雲端清單；選擇匯入後才會更新本機。`);
                     })
                   }
                 >
                   載入雲端清單
                 </button>
+                {loadedCloud?.context === context && <p role="status" className="console-message">
+                  {cloudLists.length ? '已載入 ' + cloudLists.length + ' 組雲端清單；選擇匯入後才會更新本機。' : '雲端沒有清單'}
+                </p>}
                 {cloudLists.map((row) => {
                   const parsed = watchlistSchema.safeParse(row.definition);
                   return (
@@ -517,7 +519,6 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           <>
             {/* The top bar already names the page; the heading stays in the document for assistive technology and tests. */}
             <div className="page-head"><div><h2 className="page-title">我的</h2></div></div>
-            <PageFooterNote><p>設定選股條件、追蹤名單變化；保存方式由帳號授權決定。</p></PageFooterNote>
             <UpcomingEventsCard lists={document.lists} />
             <MeGroup label="個人化">
               {/* One place for 自選清單, 分組 and 圖表收藏 (the old 自訂分組 row and ?view=groups open it). */}
@@ -555,7 +556,6 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           <h2 className="page-title">{section === 'lists' ? '自選' : '我的'}</h2>
         </div>
       </div>
-      <PageFooterNote><p>設定選股條件、追蹤名單變化；保存方式由帳號授權決定。</p></PageFooterNote>
       {section === 'lists' && actionsOpen && <div className="wb-action-backdrop" onClick={() => setActionsOpen(false)}>
         <section className="wb-action-sheet" role="dialog" aria-modal="true" aria-label="清單操作" data-dialog-focus="watchlist-actions" onClick={event => event.stopPropagation()}>
           <div className="wb-action-sheet-title"><b>清單操作</b><button type="button" aria-label="關閉清單操作" onClick={() => setActionsOpen(false)}>關閉</button></div>
@@ -566,7 +566,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         </section>
       </div>}
       {section === 'lists' && (
-        <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
+        <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} onSourceChange={setBoardSource} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
           onSelectList={id => navigate({ page: 'watchlist', list: id })} openChart={openChart} navigate={navigate} />
       )}
       {/* 清單 tab: below the list (in 持股 the panel renders later and must stay first on phones).
@@ -901,7 +901,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               </details>
             </section>
           )}
-          {cloudManagement}
+          {(section !== "lists" || boardSource === "list") && cloudManagement}
           {syncCount > 0 && <p role="status">正在自動同步清單設定…</p>}
           {editingStock && selected && (
             <FixedStockParameters
@@ -914,11 +914,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               }}
             />
           )}
-          {cloudMessage && (
-            <p role="status" className="console-message">
-              {cloudMessage}
-            </p>
-          )}
+          {cloudMessage && (section !== 'lists' || boardSource === 'list') && <p role="status" className="console-message">{cloudMessage}</p>}
         </>
       )}
     </div>

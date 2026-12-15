@@ -31,7 +31,10 @@ test('147 US results: sticky headings, viewport-only archive cards and device di
   const phone = page.viewportSize()!.width <= 600;
   if (phone) {
     await expect(first.locator('.screener-sparkline svg')).toHaveAccessibleName('封存近 60 個交易日收盤走勢');
-    await expect(first.locator('.card-rs')).toHaveText('RS 99');
+    await expect(first.locator('.card-rs')).toHaveText('RS 百分位 99');
+    await expect(first.locator('.ma-pill').first()).toContainText('距 MA20');
+    await expect(first.locator('.card-pe-label')).toHaveText('本益比');
+    await expect(first.locator('.card-pe-label')).toBeVisible();
     // QAA is absent from the valuation fixture. Wait for its resolved label;
     // otherwise the title can change between reading it and taking the AX snapshot.
     const pe = '暫無 EPS 資料';

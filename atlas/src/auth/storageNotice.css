@@ -113,3 +113,8 @@ a.line-launch-link { margin: 6px 0; text-decoration: none; }
 .email-code-form button, .email-account-details button { min-height: 44px; }
 .email-account-address { overflow-wrap: anywhere; }
 .email-account-details h2 { margin: 0; font-size: 1.15rem; }
+
+@media (max-width: 1099px) {
+  .storage-policy-account .email-account-details { gap: 6px; }
+  .storage-policy-account .email-account-details > p { margin: 0; }
+}

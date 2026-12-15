@@ -25,3 +25,5 @@
   .signal-comparison { font-size: 12px; }
   .signal-comparison :is(th, td) { padding-inline: 2px; }
 }
+
+.signal-sample-status { display: block; color: var(--text-3); white-space: nowrap; }

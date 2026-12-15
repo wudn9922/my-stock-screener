@@ -419,6 +419,13 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   } : undefined;
   sessionCloseObservations.sort((a, b) => a - b);
   const hasSessionCloseObservations = sessionCloseObservations.length > 0;
+  // Currency on MarketProfile is inferred when Yahoo omits it. Carry proof
+  // separately without changing any existing provider acceptance rules.
+  const yahooRegular5mIdentity = timeframe === '5m' && market.market === 'US' && expectedSymbol
+    && canonicalSymbol && meta?.symbol === canonicalSymbol && meta.currency === 'USD'
+    && meta.exchangeTimezoneName === 'America/New_York'
+    && (meta.instrumentType === 'EQUITY' || meta.instrumentType === 'ETF')
+    ? { symbol: canonicalSymbol, currency: meta.currency, timezone: meta.exchangeTimezoneName } as const : undefined;
   const historySource = meta?.atlasHistoryUnavailable && market.market === 'TW' ? '歷史行情暫時無法取得' : YAHOO_SOURCE;
   const source = mis ? `${historySource}${TODAY_SOURCE}${TWSE_MIS_SOURCE}`
     : meta?.atlasOhlcSource === 'twse-mis' && market.market === 'TW' ? `${historySource}${PARTIAL_SOURCE}${TWSE_MIS_SOURCE}；成交價沿用 Yahoo` : historySource;
@@ -448,6 +455,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     market,
     ...(hasSessionCloseObservations ? { sessionCloseObservations } : {}),
     ...(intradayQuoteObservation ? { intradayQuoteObservation } : {}),
+    ...(yahooRegular5mIdentity ? { yahooRegular5mIdentity } : {}),
   };
 }
 

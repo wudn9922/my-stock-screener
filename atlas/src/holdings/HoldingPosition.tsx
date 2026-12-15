@@ -57,7 +57,7 @@ export function HoldingPosition({
             >
               {holding.symbol}
             </button>
-            <small>{name ?? '持股明細 ▾'}</small>
+            <small>{name ?? '持股明細'}</small>
           </span>
           <span className="holding-number">
             <small>數量</small>
