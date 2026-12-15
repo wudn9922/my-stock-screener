@@ -101,10 +101,10 @@ const breadthFormat = (value: number) => value.toFixed(0) + '%';
 const breadthScale: ChartScale = { range: { min: 0, max: 100 }, format: breadthFormat };
 
 function BreadthChart({
-  history,
+  history, onPick,
   signals,
 }: {
-  history: BreadthHistory;
+  history: BreadthHistory; onPick: (day:string)=>void;
   signals?: UsBreadthSignals;
 }) {
   const [symbol, setSymbol] = useState('');
@@ -150,7 +150,7 @@ function BreadthChart({
           </select>
         </label>
       ) : null}
-      <TimeChart lines={lines} format={breadthFormat} rightScale={breadthScale} zoom className="breadth-chart-canvas"
+      <TimeChart onPick={onPick} lines={lines} format={breadthFormat} rightScale={breadthScale} zoom className="breadth-chart-canvas"
         ariaLabel={`近 ${history.dates.length} 個交易日站上 MA20 與 MA60 的比例走勢，最新 MA20 ${latest20 === null ? '—' : `${latest20}%`}、MA60 ${latest60 === null ? '—' : `${latest60}%`}`} />
       {signals && <details className="breadth-chart-data"><summary>門檻與訊號日期</summary>
         <ul>{thresholds.map(row => <li key={row.id} data-threshold={row.id}>{row.id}：{row.value}%</li>)}
@@ -245,18 +245,18 @@ function IndexSignal({ index }: { index: BreadthSignalIndex }) {
     </article>
   );
 }
-function BreadthHistorySamples({ history }: { history: BreadthHistory }) {
-  const [selectedDay, setSelectedDay] = useState('');
+function BreadthHistorySamples({ history, selectedDay, setSelectedDay }: { history: BreadthHistory; selectedDay:string; setSelectedDay:(day:string)=>void }) {
   const day = history.dates.includes(selectedDay) ? selectedDay : history.dates.at(-1);
   const dayIndex = history.dates.indexOf(day ?? '');
   const hasCounts = !!(history.ma20Above && history.ma20Total) || !!(history.ma60Above && history.ma60Total);
   return (
 hasCounts ? <div className="breadth-foot">
-        <label className="breadth-marker-select">全市場歷史樣本日期
-          <select aria-label="歷史寬度樣本日期" value={day} onChange={event => setSelectedDay(event.target.value)}>
-            {history.dates.map(date => <option key={date} value={date}>{date}</option>)}
-          </select>
+        <div className="breadth-sample-slider"><label className="breadth-marker-select">全市場歷史樣本日期
+          <input type="range" min={0} max={history.dates.length - 1} value={dayIndex} aria-label="歷史寬度樣本日期" aria-valuetext={day}
+            onChange={event => setSelectedDay(history.dates[event.target.valueAsNumber]!)} />
+          <output>{day}</output>
         </label>
+        <button className="text-button" type="button" onClick={() => setSelectedDay('')}>最新</button></div>
         <p aria-live="polite">{(['ma20', 'ma60'] as const).map((ma, index) => {
           const above = history[`${ma}Above`]?.[dayIndex];
           const total = history[`${ma}Total`]?.[dayIndex];
@@ -296,6 +296,7 @@ export function BreadthBody({
   signals?: UsBreadthSignals;
   twSignals?: TwBreadthSignals;
 }) {
+  const [selectedDay, setSelectedDay] = useState('');
   const { all, twse, tpex } = data.segments;
   return (
     <>
@@ -342,7 +343,7 @@ export function BreadthBody({
           </tbody>
         </table>
       ) : null}
-      <BreadthChart
+      <BreadthChart onPick={setSelectedDay}
         history={
           signals?.history && signals.history.dates.length >= 2
             ? signals.history
@@ -350,7 +351,7 @@ export function BreadthBody({
         }
         signals={signals}
       />
-      <BreadthHistorySamples history={data.history} />
+      <BreadthHistorySamples selectedDay={selectedDay} setSelectedDay={setSelectedDay} history={data.history} />
       {twSignals ? (
         <HelpDisclosure label="超買超賣訊號不適用">
           {twSignals.reason}
@@ -368,12 +369,13 @@ export function BreadthBody({
       ) : null}
       <HelpDisclosure label="樣本與歷史說明">
         {data.universe}，當日有成交 {all.count.toLocaleString('zh-TW')}{' '}
-        檔。{market === 'tw' || (market == null && twse && tpex) ? '台股寬度若需回算，採現行名單，可能有存活者偏差。' : '歷史走勢以目前名單回推，含存活者偏差。'}
+        檔。此處只計這個資料日有收盤價且成交量大於零的股票，不與不同資料日的突破覆蓋檔數直接比較。
+        {market === 'tw' || (market == null && twse && tpex) ? '台股寬度若需回算，採現行名單，可能有存活者偏差。' : '歷史走勢以目前名單回推，含存活者偏差。'}
         {data.scope === 'full' && data.coverage ? (
           <>
             完整名單 {data.universeCount?.toLocaleString('zh-TW')} 檔；快取缺漏{' '}
-            {data.coverage.missing} 檔，當日未成交／停更{' '}
-            {data.coverage.notTraded}{' '}
+            {data.coverage.missing.toLocaleString('zh-TW')} 檔，當日未成交／停更{' '}
+            {data.coverage.notTraded.toLocaleString('zh-TW')}{' '}
             檔。每條均線只以有足夠歷史且當日成交的股票為分母，缺資料不當成跌破。
           </>
         ) : null}

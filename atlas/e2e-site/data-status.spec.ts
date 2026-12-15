@@ -499,8 +499,9 @@ test("a missed Saturday publication appears in health totals, not as an unknown 
   const panel = page.getByRole("region", { name: "資料狀態", exact: true });
   await expect(panel.getByRole("status")).toContainText("1 項延遲・0 項過期・0 項缺少");
   await expect(panel).toContainText("正常 1／共 2 項");
-  await expect(panel.getByText("逾期／未執行", { exact: true })).toHaveClass(/\bis-late\b/);
-  await expect(panel).toContainText(run.reason);
+  await expect(panel.getByText("上週六未交付", { exact: true })).toHaveClass(/\bis-late\b/);
+  await expect(panel).toContainText("外部排程未觸發、GitHub cron 未跑");
+  await expect(panel).toContainText(run.reason.replace("08:47 UTC","16:47 台北時間"));
 });
 
 test("current SEC radar with refresh failure is not expired or healthy", async ({ page }) => {
@@ -528,4 +529,53 @@ test("status distinguishes exact report publication, quarterly capture and US qu
   const quarter = panel.locator(".data-status-source").filter({ hasText: "台股財報（FinMind）" });
   await quarter.locator("summary").click();
   await expect(quarter).toContainText("季度資料；此處為擷取覆蓋狀態，不是最新財報季度。");
+});
+
+test("reports its own check and gives the Taipei cutoff and run link for older running snapshots", async ({ page }) => {
+  await mockSite(page);
+  await page.clock.setFixedTime(new Date("2026-12-15T10:20:00Z"));
+  const checkedAt = "2026-12-15T09:36:00Z";
+  const ref = (id: number) => `https://github.com/wudn9922/my-stock-screener/actions/runs/${id}`;
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: {
+    ...payload, generatedAt: checkedAt,
+    workflows: [
+      { file: "data-status.yml", name: "資料狀態", status: "self_check", conclusion: null, startedAt: checkedAt, updatedAt: checkedAt, url: ref(200) },
+      { file: "universe-full.yml", name: "全市場資料", status: "in_progress", conclusion: null, startedAt: checkedAt, updatedAt: checkedAt, url: ref(201) },
+      { file: "insider-buys-us.yml", name: "美股內部人買進", status: "completed", conclusion: "success", startedAt: checkedAt, updatedAt: checkedAt, url: ref(202),
+        delivery: { status: "not_configured", lastDispatchAt: null, lastReceiptSlot: null, missingSlots: [] } },
+    ],
+  } }));
+  await page.goto("./?page=console&view=status");
+  const checks = page.getByRole("region", { name: "工作流程執行結果" });
+  const self = checks.locator("li").filter({ hasText: "資料狀態" });
+  await expect(self).toContainText("本次檢查");
+  await expect(self).not.toContainText("執行中");
+  const universe = checks.locator("li").filter({ hasText: "全市場資料" });
+  await expect(universe).toContainText("執行中（狀態截至 17:36，可能已完成）");
+  await expect(universe.getByRole("link")).toHaveAttribute("href", ref(201));
+  await expect(checks.locator("li").filter({ hasText: "美股內部人買進" })).toContainText("未設定外部觸發，或尚未收到首次觸發");
+});
+
+test("insider dispatch arrival does not claim a successful publication receipt", async ({ page }) => {
+  await mockSite(page);
+  const dispatch = "2026-12-16T08:13:02Z";
+  let receipt: string | null = null;
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: {
+    ...payload,
+    workflows: [{
+      file: "insider-buys-us.yml", name: "美股內部人買進", status: "completed", conclusion: "failure",
+      startedAt: dispatch, updatedAt: dispatch,
+      url: "https://github.com/wudn9922/my-stock-screener/actions/runs/222",
+      delivery: { status: "ok", lastDispatchAt: dispatch, lastReceiptSlot: receipt, missingSlots: [] },
+    }],
+  } }));
+  await page.goto("./?page=console&view=status");
+  const delivery = page.locator(".data-status-run").filter({ hasText: "美股內部人買進" }).locator(".data-status-delivery");
+  await expect(delivery).toContainText("已收到外部觸發");
+  await expect(delivery).toContainText("尚未收到成功收據");
+  await expect(delivery).not.toContainText("最近收據時段");
+  receipt = "2026-12-16T08:13:00Z";
+  await page.getByRole("button", { name: "重新載入狀態", exact: true }).click();
+  await expect(delivery).toContainText("最近收據時段 2026/12/16");
+  await expect(delivery).not.toContainText("尚未收到成功收據");
 });

@@ -8,6 +8,7 @@ import {
   parseDataStatus,
   statusSummary,
   workflowLabel,
+  workflowDeliveryEvidence,
 } from "../src/report/dataStatus";
 
 const source = (id: string, market: string, status: string) => ({
@@ -55,9 +56,9 @@ describe("data status contract", () => {
       missingSlots: ["2026-10-27T08:47:00Z"],
     };
     for (const [status, label] of [
-      ["missing", "外部觸發未抵達"], ["unknown", "無法判定"], ["not_expected", "未設定外部觸發"],
+      ["missing", "外部觸發未抵達"], ["unknown", "無法判定"], ["not_expected", "未設定外部觸發"], ["not_configured", "未設定外部觸發，或尚未收到首次觸發"],
     ] as const) {
-      const value = status === "not_expected"
+      const value = status === "not_expected" || status === "not_configured"
         ? { status, lastDispatchAt: null, lastReceiptSlot: null, missingSlots: [] }
         : { ...delivery, status, missingSlots: status === "missing" ? delivery.missingSlots : [] };
       const parsed = parseDataStatus({
@@ -69,6 +70,37 @@ describe("data status contract", () => {
         expect(WORKFLOW_DELIVERY_LABELS[parsed.data.workflows[0].delivery!.status]).toBe(label);
       }
     }
+  });
+
+  it("distinguishes no observed insider dispatch, an observed dispatch, and a successful receipt", () => {
+    const file = "insider-buys-us.yml";
+    const empty = { status: "not_configured", lastDispatchAt: null, lastReceiptSlot: null, missingSlots: [] } as const;
+    expect(workflowDeliveryEvidence({ file, delivery: { ...empty, missingSlots: [] } })).toEqual({
+      badge: "未設定外部觸發，或尚未收到首次觸發", receiptPending: null,
+    });
+    const observed = { status: "ok", lastDispatchAt: "2026-12-16T08:13:02Z", lastReceiptSlot: null, missingSlots: [] } as const;
+    expect(workflowDeliveryEvidence({ file, delivery: { ...observed, missingSlots: [] } })).toEqual({
+      badge: "已收到外部觸發", receiptPending: "尚未收到成功收據",
+    });
+    expect(workflowDeliveryEvidence({ file, delivery: { ...observed, status: "missing", missingSlots: [] } })).toEqual({
+      badge: "外部觸發未抵達", receiptPending: "尚未收到成功收據",
+    });
+    expect(workflowDeliveryEvidence({ file, delivery: { ...observed, lastReceiptSlot: "2026-12-16T08:13:00Z", missingSlots: [] } })).toEqual({
+      badge: "外部觸發或排程已抵達", receiptPending: null,
+    });
+    expect(workflowDeliveryEvidence({ file: "schedule.yml", delivery: { ...observed, missingSlots: [] } })).toEqual({
+      badge: "外部觸發或排程已抵達", receiptPending: null,
+    });
+  });
+
+  it("labels old in-progress snapshots at their Taipei cutoff instead of claiming live status", () => {
+    const base = statusFixture.workflows[0];
+    const inProgress = { ...base, status: "in_progress", conclusion: null };
+    const cutoff = "2026-12-15T09:36:00Z";
+    expect(workflowLabel(inProgress, cutoff, Date.parse("2026-12-15T10:06:00Z"))).toBe("執行中");
+    expect(workflowLabel(inProgress, cutoff, Date.parse("2026-12-15T10:20:00Z")))
+      .toBe("執行中（狀態截至 17:36，可能已完成）");
+    expect(workflowLabel({ ...inProgress, status: "self_check" }, cutoff, Date.parse("2026-12-15T10:20:00Z"))).toBe("本次檢查");
   });
 
   it("distinguishes the last successful schedule from the latest run", () => {
@@ -255,4 +287,14 @@ it("only reports recognized current artifact outcomes without weakening the snap
   }
   const missing = parseDataStatus(statusFixture);
   expect(missing.status === "ok" && missing.data.artifactOutcomes).toBeUndefined();
+});
+
+it("labels a missed Saturday publication separately from a manual preview",()=>{
+ const parsed=parseDataStatus({...statusFixture,workflows:[{...statusFixture.workflows[0],file:"schedule-us-saturday.yml",status:"late",conclusion:null}]});
+ expect(parsed.status==="ok"&&workflowLabel(parsed.data.workflows[0])).toBe("上週六未交付");
+});
+
+it('does not count last week’s success as the current Saturday slot',()=>{
+ const parsed=parseDataStatus({...statusFixture,generatedAt:'2026-12-15T04:00:00Z',workflows:[{...statusFixture.workflows[0],file:'schedule-us-saturday.yml',startedAt:'2026-12-05T09:00:00Z',conclusion:'success'}]});
+ expect(parsed.status==='ok'&&workflowLabel(parsed.data.workflows[0])).toBe('上週六未交付');
 });

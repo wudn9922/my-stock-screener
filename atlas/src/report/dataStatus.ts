@@ -84,7 +84,7 @@ const workflowCadence = z.union([knownCadence, knownCadence.extend({
 })]).optional().catch(undefined);
 
 const workflowDelivery = z.object({
-  status: z.enum(["ok", "missing", "unknown", "not_expected"]),
+  status: z.enum(["ok", "missing", "unknown", "not_expected", "not_configured"]),
   lastDispatchAt: timestamp.nullable(),
   lastReceiptSlot: timestamp.nullable(),
   missingSlots: z.array(timestamp).max(12),
@@ -95,6 +95,7 @@ export const WORKFLOW_DELIVERY_LABELS = {
   missing: "外部觸發未抵達",
   unknown: "無法判定",
   not_expected: "未設定外部觸發",
+  not_configured: "未設定外部觸發，或尚未收到首次觸發",
 } as const;
 
 export const WORKFLOW_CADENCE_LABELS = {
@@ -184,6 +185,19 @@ const schema = z.object({
 });
 export type DataStatus = z.infer<typeof schema>;
 export type DataSourceStatus = DataStatus["sources"][number];
+/** A dispatch was observed independently of a successful publication receipt. */
+export function workflowDeliveryEvidence(run: Pick<DataStatus["workflows"][number], "file" | "delivery">) {
+  if (!run.delivery) return null;
+  const { status, lastDispatchAt, lastReceiptSlot } = run.delivery;
+  const insider = run.file === "insider-buys-us.yml";
+  return {
+    badge: insider && status === "ok" && !lastReceiptSlot
+      ? (lastDispatchAt ? "已收到外部觸發" : "無法判定")
+      : WORKFLOW_DELIVERY_LABELS[status],
+    receiptPending: insider && lastDispatchAt && !lastReceiptSlot ? "尚未收到成功收據" : null,
+  };
+}
+
 export type DataStatusResult =
   { status: "ok"; data: DataStatus } | { status: "error"; message: string };
 
@@ -198,12 +212,26 @@ export function parseDataStatus(value: unknown): DataStatusResult {
       status: "error",
       message: "資料狀態檔格式不正確，請稍後重新載入。",
     };
+  // A previous successful publication can remain the latest run after a missed week.
+  const snapshot = new Date(parsed.data.generatedAt);
+  const slot = new Date(snapshot);
+  slot.setUTCHours(8,47,0,0); // 16:47 Asia/Taipei
+  slot.setUTCDate(slot.getUTCDate() - (slot.getUTCDay()+1)%7);
+  if (slot > snapshot) slot.setUTCDate(slot.getUTCDate()-7);
+  for (const run of parsed.data.workflows) {
+    if (run.file !== "schedule-us-saturday.yml" || run.status !== "completed" || run.conclusion !== "success") continue;
+    const published = run.delivery?.lastReceiptSlot ?? run.startedAt;
+    if (published && Date.parse(published) < slot.getTime()-180000) {
+      run.status = "late";
+      run.conclusion = null;
+    }
+  }
   return { status: "ok", data: parsed.data };
 }
 export function statusSummary(sources: readonly DataSourceStatus[], workflows: DataStatus["workflows"] = []) {
   const counts = { ok: 0, late: 0, stale: 0, missing: 0, retained: 0 };
   sources.forEach((source) => counts[source.status]++);
-  counts.late += workflows.filter(run => run.status === "late").length;
+  counts.late += workflows.filter(run => run.status === "late" || missedSaturday(run)).length;
   return counts;
 }
 export function groupDataStatus(sources: readonly DataSourceStatus[]) {
@@ -240,11 +268,26 @@ export async function fetchDataStatus(
   }
 }
 
-export function workflowLabel(run: DataStatus["workflows"][number]): string {
+export function missedSaturday(run: DataStatus["workflows"][number]) {
+  return run.file === "schedule-us-saturday.yml" &&
+    (run.status === "late" || (run.status === "completed" && run.conclusion !== "success"));
+}
+
+export function workflowLabel(run: DataStatus["workflows"][number], snapshotAt?: string, now = Date.now()): string {
+  if (missedSaturday(run)) return "上週六未交付";
+  if (run.status === "self_check") return "本次檢查";
   if (run.status === "late") return "逾期／未執行";
   if (run.status === "not_due") return "等待排程";
   if (run.status === "queued") return "排隊中";
-  if (run.status === "in_progress") return "執行中";
+  if (run.status === "in_progress") {
+    const cutoff = Date.parse(snapshotAt ?? "");
+    if (!(now - cutoff > 30 * 60_000)) return "執行中";
+    const time = new Intl.DateTimeFormat("zh-TW", {
+      timeZone: "Asia/Taipei", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).format(cutoff);
+    const day = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric" });
+    return `執行中（狀態截至 ${day.format(now) === day.format(cutoff) ? time : `${day.format(cutoff)} ${time}`}，可能已完成）`;
+  }
   return (
     (
       {

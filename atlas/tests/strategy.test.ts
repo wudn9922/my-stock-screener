@@ -332,3 +332,10 @@ describe('strategy validation', () => {
     })).toThrow(/non-finite gross wins/);
   });
 });
+
+it('marks the same bars and charges hold both fills and the sale tax',()=>{
+ const result=runBacktest({config:config(),initialCapital:1000,closedBars:bars([10,12,9]),costs:{commissionBps:100,sellTaxBps:30}});
+ expect(result.hold?.equity.map(p=>p.time)).toEqual(result.equity.map(p=>p.time));
+ expect(result.hold?.totalReturn).toBeCloseTo(0.9*0.987/1.01-1);
+ expect(result.hold?.maxDrawdown).toBeCloseTo(1-9*0.987/12);
+});

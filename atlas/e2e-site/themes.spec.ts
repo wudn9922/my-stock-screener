@@ -40,6 +40,9 @@ test('tiles view: periods, relative mode and parent filter', async ({ page }) =>
   // AI applications are fifth by 3-month return; both views share that ordering, separately from momentum.
   await expect(page.locator('.theme-tile').nth(4)).toContainText('AI應用軟體');
   const rank = page.locator('.theme-tile').nth(4).locator('.tile-rank');
+  await expect(rank).toHaveText('3月相對 #5');
+  await expect(rank).toHaveAttribute('title', '排序：3月相對報酬');
+  await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '絕對報酬' }).click();
   await expect(rank).toHaveText('3月報酬 #5');
   await expect(rank).toHaveAttribute('title', '排序：3月報酬');
   const tileName = await page.locator('.theme-tile .tile-name').first().innerText();
