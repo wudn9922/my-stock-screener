@@ -25,7 +25,7 @@ for (const savedOnly of [false, true]) {
     const card = page.locator('.world-candle-card').filter({ has: page.getByRole('heading', { name: 'BTC/USDT', exact: true }) });
     await expect(card).toContainText('USDT/BTC');
     await expect(card).toContainText('成交量 BTC');
-    await expect(card).toContainText('2026-10-24');
+    await expect(card).toContainText('最近日 K 收盤 2026/10/25 08:00');
     if (savedOnly) await expect(card).toContainText('保存資料');
     await expect(async () => { await card.scrollIntoViewIfNeeded(); }).toPass({ timeout: 10000 });
     await expect(card.locator('.candle-ohlc')).toContainText('O ');
@@ -52,7 +52,7 @@ test('BTC list and gallery disclose an unpublished completed UTC session, not an
   await expect(row).toContainText('已落後 1 根 UTC 日 K，非即時報價');
   await page.getByRole('button', { name: /連續看全部圖表/ }).click();
   const card = page.locator('.world-candle-card').filter({ has: page.getByRole('heading', { name: 'BTC/USDT', exact: true }) });
-  await expect(card).toContainText('資料日 2026-10-24');
+  await expect(card).toContainText('最近日 K 收盤 2026/10/25 08:00');
   await expect(card).toContainText('已落後 1 根 UTC 日 K，非即時報價');
 });
 
@@ -95,7 +95,7 @@ test('retained currency on its full chart is not presented as a fresh quote', as
     return route.fulfill({ json: body });
   });
   await page.goto('./?page=world&view=fx');
-  const yen = page.getByRole('button', { name: /^USD\/JPY .*沿用有效報價/ });
+  const yen = page.getByRole('button', { name: /1 美元兌日圓.*沿用有效報價/ });
   await expect(yen).toBeVisible();
   await yen.click();
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
@@ -157,7 +157,7 @@ test('world lists keep verified prices through tab changes and round each curren
   await expect(silver).toContainText('USD/金衡盎司');
   const original = await silver.textContent();
   await page.getByRole('button', { name: '匯率', exact: true }).click();
-  for (const [pair, value] of [['USD/KRW', '1,325.59'], ['USD/JPY', '158.13'], ['EUR/USD', '1.1235']]) {
+  for (const [pair, value] of [['1 美元兌韓元', '1,325.59'], ['1 美元兌日圓', '158.13'], ['1 歐元兌美元', '1.1235']]) {
     await expect(page.locator('.asset-list-row').filter({ hasText: pair })).toContainText(value);
   }
   try {

@@ -1,3 +1,4 @@
+import { chartDayLabel } from '../marketPresentation';
 import { palette } from '../../app/palette';
 import { useEffect, useRef } from 'react';
 import './timeChart.css';
@@ -68,6 +69,8 @@ export function TimeChart({
   bands = [],
   leftScale,
   rightScale,
+  showLastValues = true,
+  zoomTitle,
 }: {
   lines: readonly ChartLine[];
   format: (value: number) => string;
@@ -79,6 +82,8 @@ export function TimeChart({
   bands?: readonly TimeBand[];
   leftScale?: ChartScale;
   rightScale?: ChartScale;
+  showLastValues?: boolean;
+  zoomTitle?: string;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -116,7 +121,7 @@ export function TimeChart({
       timeScale: { borderVisible: false, rightOffset: 2, minBarSpacing: 0.05 },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: zoom, pinch: true, axisPressedMouseMove: zoom },
-      localization: { locale: 'zh-TW', ...(!scaleRef.current.leftScale && !scaleRef.current.rightScale ? { priceFormatter: (value: number) => formatRef.current(value) } : {}) },
+      localization: { locale: 'zh-TW', timeFormatter: chartDayLabel, ...(!scaleRef.current.leftScale && !scaleRef.current.rightScale ? { priceFormatter: (value: number) => formatRef.current(value) } : {}) },
     });
     chartRef.current = chart;
     const series = seriesRef.current;
@@ -171,7 +176,7 @@ export function TimeChart({
         lineWidth: line.width ?? 2,
         lineStyle: line.dashed ? LineStyle.Dashed : LineStyle.Solid,
         priceLineVisible: false,
-        lastValueVisible: true,
+        lastValueVisible: showLastValues,
         crosshairMarkerRadius: 4,
         title: '',
         ...(line.scale ? { priceScaleId: line.scale } : {}),
@@ -201,7 +206,7 @@ export function TimeChart({
     }
     chart.timeScale().fitContent();
     if (countRef.current) countRef.current.textContent = String(pointsRef.current);
-  }, [lines, zeroLine, leftScale, rightScale, zoom]);
+  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !bands.length) return;
@@ -224,13 +229,14 @@ export function TimeChart({
     data-chart-series={lines.map(line => line.id + ':' + (line.scale ?? 'right')).join('|')}
     data-chart-bands={bands.length} />;
   if (!zoom) return plot;
-  return <div className="time-chart-interactive">
-    <div className="time-chart-controls" role="group" aria-label={ariaLabel + ' 縮放'}>
+  const controls = <div className="time-chart-controls" role="group" aria-label={ariaLabel + ' 縮放'}>
       <button type="button" aria-label="縮小圖表" onClick={() => changeZoom(1.5)}>−</button>
       <button type="button" aria-label="放大圖表" onClick={() => changeZoom(2 / 3)}>＋</button>
       <button type="button" onClick={() => { chartRef.current?.timeScale().fitContent(); if (countRef.current) countRef.current.textContent = String(pointsRef.current); }}>重設</button>
       <span ref={countRef} aria-label="顯示資料點數">—</span><span>點</span>
-    </div>
+    </div>;
+  return <div className="time-chart-interactive">
+    {zoomTitle ? <div className="time-chart-heading"><h3>{zoomTitle}</h3>{controls}</div> : controls}
     {plot}
     {!onHover && <span ref={hoverOutput} className="time-chart-hover" aria-label="十字線數值" />}
   </div>;

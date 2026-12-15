@@ -266,10 +266,11 @@ describe('policyRange', () => {
 });
 
 describe('bond yield and spread change labels', () => {
-  it.each([[13, '+13 bp'], [-4.18, '-4 bp'], [0, '0 bp'], [null, '—'], [Infinity, '—']])('renders %s basis points as %s', (bp, expected) => {
+  it.each([[13, '▲ 13 bp'], [-4.18, '▼ 4 bp'], [0, '0 bp'], [null, '—'], [Infinity, '—']])('renders %s basis points as %s', (bp, expected) => {
     const text = renderToStaticMarkup(createElement(ChangeBp, { bp }));
-    expect(text).toContain(`近1月 ${expected}</span>`);
+    expect(text).toContain(`近 1 月 ${expected}</span>`);
     expect(text).toContain('1 個百分點');
+    expect(text).not.toMatch(/rates-chg (?:up|down)/);
     expect(text).not.toMatch(/%<\/span>/);
   });
 });

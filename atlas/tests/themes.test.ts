@@ -10,6 +10,7 @@ import {
   heat,
   metricValue,
   relativeTo,
+  rankedThemeMetric,
   sortThemes,
   sparkGeometry,
   sparkLength,
@@ -298,4 +299,17 @@ describe('themes view helpers', () => {
     expect(dataAgeDays(null, new Date())).toBeNull();
     expect(dataAgeDays('nope', new Date())).toBeNull();
   });
+});
+
+
+it('ranks selected-period tiles independently from momentum and never ranks thin themes', () => {
+  const data = load();
+  const ordered = tileOrder(data.themes, data, 'm3', 'return');
+  const ranks = rankedThemeMetric(ordered, data, 'm3', 'return');
+  expect(ordered[4]?.name).toBe('AI應用軟體');
+  expect(ordered[4]?.rank).toBe(10);
+  expect(ranks.get(ordered[4]!.key)).toBe(5);
+  expect(ranks.get('critical-minerals')).toBeUndefined();
+  const onlyThree = ordered.slice(1, 4);
+  expect([...rankedThemeMetric(onlyThree, data, 'm3', 'return').values()]).toEqual([1, 2, 3]);
 });

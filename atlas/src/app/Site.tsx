@@ -414,7 +414,7 @@ export function Site() {
         <div className="site-account-flow">{SCREENER_HOSTING && <StorageNotice variant={route.page === 'console' && !(mobile && route.view) ? 'full' : 'alerts'} />}<MarketQuotaNotice /></div>
         {(route.page === 'markets' || route.page === 'world' || route.page === 'themes' || route.page === 'warrants') &&
           <div className="market-head">
-            {reportDate && <span className="market-head-date">資料日 {formatDateTime(reportDate, false)}</span>}
+            {route.page === 'markets' && reportDate && <span className="market-head-date">資料日 {formatDateTime(reportDate, false)}</span>}
             <MarketSectionNav active={marketSection!} routes={routeMemory.current.sections} navigate={navigate} />
           </div>}
         {KEPT_PAGES.filter((page) => visited.current.has(page)).map((page) => {

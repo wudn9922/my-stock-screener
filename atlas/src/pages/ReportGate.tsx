@@ -1,3 +1,4 @@
+import { trendPresentation } from '../ui/marketPresentation';
 import type { ReactNode } from 'react';
 import { PageState } from '../ui/PageState';
 import type { Report } from '../report/schema';
@@ -33,10 +34,10 @@ export const TREND_TEXT: Record<string, string> = {
 };
 
 export function TrendBadge({ trend, label }: { trend: string; label?: string }) {
-  const text = label?.trim() || TREND_TEXT[trend] || '未判定';
+  const { text, direction } = trendPresentation(trend, label, TREND_TEXT[trend] ?? '未判定');
   return (
     <span className={`trend-badge trend-${TREND_TEXT[trend] ? trend : 'unknown'}`} title={text}>
-      {text}
+      <span aria-hidden="true">{direction} </span>{text}
     </span>
   );
 }

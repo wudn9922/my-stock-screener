@@ -1,3 +1,4 @@
+import { chartDayLabel, chartMonthLabel, indexSeriesHue } from '../ui/marketPresentation';
 import { palette } from '../app/palette';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { chartList } from '../app/listContext';
@@ -10,6 +11,7 @@ import {
   CrosshairMode,
   LineSeries,
   LineStyle,
+  TickMarkType,
   createChart,
   type IChartApi,
   type ISeriesApi,
@@ -53,9 +55,9 @@ const trendBasis = '道氏波段：大趨勢、小走勢分別以前後各 30、
 
 type Load = { status: 'loading' } | { status: 'ready'; bars: Bar[]; archiveDate?: string } | { status: 'error' };
 
-function seriesStyle(index: number) {
+function seriesStyle(index: number, symbol?: string) {
   return {
-    color: SERIES_COLORS[index % SERIES_COLORS.length]!,
+    color: indexSeriesHue(symbol, SERIES_COLORS[index % SERIES_COLORS.length]!),
     // Past eight indices the hue repeats with a dashed line as the second encoding.
     dashed: index >= SERIES_COLORS.length,
   };
@@ -77,6 +79,7 @@ function OverlayChart({
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef(new Map<string, ISeriesApi<'Line'>>());
+  const firstDateRef = useRef(0);
   const hoverRef = useRef(onHover);
   hoverRef.current = onHover;
   useEffect(() => {
@@ -98,11 +101,12 @@ function OverlayChart({
         horzLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
       },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.08 } },
-      timeScale: { borderVisible: false, rightOffset: 3 },
+      timeScale: { borderVisible: false, rightOffset: 3, tickMarkFormatter: (time, kind) => kind <= TickMarkType.Month || time === firstDateRef.current ? chartMonthLabel(time) : '' },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: false },
       localization: {
         locale: 'zh-TW',
+        timeFormatter: chartDayLabel,
         priceFormatter: (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)}%`,
       },
     });
@@ -141,26 +145,32 @@ function OverlayChart({
     );
     if (!latest) return;
     const start = windowStart(window, latest);
-    // Zero line.
+    const times = new Set<number>();
     indices.forEach((index, position) => {
       const load = loads[index.symbol];
       if (!visible.has(index.symbol) || load?.status !== 'ready') return;
-      const { color, dashed } = seriesStyle(position);
+      const { color, dashed } = seriesStyle(position, index.symbol);
       const line = chart.addSeries(LineSeries, {
         color,
         lineWidth: 2,
         lineStyle: dashed ? LineStyle.Dashed : LineStyle.Solid,
         priceLineVisible: false,
-        lastValueVisible: true,
+        lastValueVisible: false,
         crosshairMarkerRadius: 4,
         title: '',
       });
-      line.setData(rebase(load.bars, start).map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
+      const points = rebase(load.bars, start);
+      points.forEach(point => times.add(point.time));
+      line.setData(points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       series.set(index.symbol, line);
     });
     const first = series.values().next().value;
     first?.createPriceLine({ price: 0, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
-    chart.timeScale().fitContent();
+    // Room for the full first month label and the right crosshair; no synthetic bars.
+    if (times.size) {
+      firstDateRef.current = Math.min(...times);
+      chart.timeScale().setVisibleLogicalRange({ from: -Math.ceil(times.size * .16), to: times.size - 1 + Math.ceil(times.size * .06) });
+    }
   }, [indices, loads, visible, window]);
   return <div ref={hostRef} className="overlay-chart" role="img" aria-label="世界指數相對表現走勢圖（起點為 0%）" />;
 }
@@ -289,7 +299,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           {indices.map((index, position) => {
             // Collapsed: the first rows plus every series currently drawn.
             if (!legendExpanded && position >= LEGEND_COLLAPSED && !visible.has(index.symbol)) return null;
-            const { color, dashed } = seriesStyle(position);
+            const { color, dashed } = seriesStyle(position, index.symbol);
             const status = loads[index.symbol]?.status ?? 'loading';
             const value = hover.values ? hover.values[index.symbol] : windowReturns[index.symbol];
             const on = visible.has(index.symbol);
@@ -328,8 +338,10 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         )}
       </section>
       <section className="card world-table-card" aria-label="世界指數表現">
-        <p className="source-note">各列是日報或日 K 快照，不是即時報價。收盤與 1 日漲跌各標資料日；週、月、今年報酬使用歷史日 K。</p>
-        <div className="table-scroll">
+        <p className="source-note">各列是日報或日 K 快照，不是即時報價。收盤與 1 日漲跌日期相同時只標一次；週、月、今年報酬使用歷史日 K。</p>
+        <p className="world-order" role="status">目前依 {COLUMNS.find(column => column.key === sort.key)?.label}排序（{sort.direction === 'asc' ? '升序' : '降序'}） · 預設今年報酬由高到低</p>
+        <p className="world-scroll-hint">可左右滑動查看全部欄位，指數名稱固定在左側。</p>
+        <div className="table-scroll" role="region" tabIndex={0} aria-label="世界指數比較表，可左右捲動">
           <table className="data-table">
             <thead>
               <tr>
@@ -337,7 +349,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   <th
                     key={column.key}
                     scope="col"
-                    className={column.numeric ? 'num' : ''}
+                    className={`${column.numeric ? 'num' : ''} ${sort.key === column.key ? 'world-sort-selected' : ''}`}
                     aria-sort={sort.key === column.key ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
                   >
                     <button type="button" onClick={() => sortBy(column.key)}>
@@ -358,10 +370,10 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                 <tr key={row.index.symbol}>
                   <th scope="row">
                     <span className="row-name">
-                      <i style={{ background: seriesStyle(row.position).color }} aria-hidden="true" />
+                      <i style={{ background: seriesStyle(row.position, row.index.symbol).color }} aria-hidden="true" />
                       <span>
                         <b>{row.name}</b>
-                        <small>{row.index.symbol}{row.archiveDate ? ' · 封存至 ' + row.archiveDate : ''}</small>
+                        <small>{row.index.symbol}{row.archiveDate ? ' · 資料至 ' + row.archiveDate : ''}</small>
                       </span>
                     </span>
                   </th>
@@ -371,7 +383,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   {row.status === 'error' ? (
                     <>
                       <td className={`num ${toneClass(row.r1d)}`}>{formatPercent(row.r1d)}
-                        {row.dayStamp && <small className="index-price-stamp">{row.dayStamp}</small>}
+                        {row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
                       </td>
                       <td className="num no-data" colSpan={3}>
                         暫無資料
@@ -381,7 +393,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                     (['r1d', 'r1w', 'r1m', 'ytd'] as const).map((key) => (
                       <td key={key} className={`num ${toneClass(row[key])}`}>
                         {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : formatPercent(row[key])}
-                        {key === 'r1d' && row.dayStamp && <small className="index-price-stamp">{row.dayStamp}</small>}
+                        {key === 'r1d' && row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
                       </td>
                     ))
                   )}
@@ -404,7 +416,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           </table>
         </div>
         <HelpDisclosure label="報酬計算說明">
-          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。標有「封存至」的列，1週／1月／今年報酬取自歷史封存。封存日期比日報新時，收盤與 1 日漲跌優先採用封存日 K，缺值的欄位沿用日報。趨勢標籤來自每日報告。{trendBasis}
+          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。標有「資料至」的列，1週／1月／今年報酬取自歷史封存。封存日期比日報新時，收盤與 1 日漲跌優先採用封存日 K，缺值的欄位沿用日報。趨勢標籤來自每日報告。{trendBasis}
         </HelpDisclosure>
       </section>
     </>
@@ -419,7 +431,7 @@ export default function WorldPage({ report, reload, navigate, openChart, view }:
     <div className="page world-page">
       <div className="page-head world-page-head">
         <div>
-          <h2 className="page-title">{rates ? '美債與利率' : view === 'jp-bonds' ? '日本國債利差' : view === 'commodities' ? '原物料' : view === 'fx' ? '匯率' : '世界指數'}</h2>
+          <h2 className="page-title world-view-title">{rates ? '美債與利率' : view === 'jp-bonds' ? '日本國債利差' : view === 'commodities' ? '原物料' : view === 'fx' ? '匯率' : '世界指數'}</h2>
           {view === 'indices' && report.status === 'ok' && (
             <PageFooterNote><p className="page-sub">
               報告日 {formatDateTime(report.report.reportDate, false)} · 延遲行情

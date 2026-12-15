@@ -14,8 +14,9 @@ import type { PageProps } from './pageProps';
 import { WORLD_ASSETS } from '../market-data/worldAssets';
 import { WorldAssetProvider, worldAssetFreshness } from '../market-data/WorldAssetProvider';
 import { formatDateTime, formatPrice, formatPercent, toneClass } from '../ui/format';
+import { completedCryptoDayAt, fxDirectionLabel } from '../ui/marketPresentation';
 const keys = {
-  commodities: ["wti", "brent", "gas", "gold", "silver", "copper", "btcusdt"],
+  commodities: ["wti", "brent", "gas", "gold", "silver", "copper"],
   fx: ["usdtwd", "usdjpy", "eurusd", "usdcny", "usdkrw"],
 };
 const assetProvider = new WorldAssetProvider();
@@ -50,6 +51,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
   const { loaded, error } = useWorldCandles(definition.symbol, snapshot, near && !retainedBars && !!snapshot.candlePath);
   const verified = snapshot.candlePath ? loaded : undefined;
   const asset = verified?.asset ?? snapshot;
+  const cryptoClose = id === 'btcusdt' ? completedCryptoDayAt(asset.asOf) : null;
   const bitcoinFreshness = id === 'btcusdt' && worldAssetFreshness(asset);
   return (
     <article ref={ref} className="card world-candle-card">
@@ -61,7 +63,9 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
           : asset.instrumentType === "crypto-spot"
             ? `現貨 · ${asset.providerSymbol ?? ""} · ${asset.quoteDirection} · 成交量 ${asset.volumeUnit ?? asset.baseCurrency}`
             : (asset.quoteDirection ?? "尚未取得OHLC報價")}{" "}
-        · {asset.unit ?? ""} · 資料日 {asset.asOf ?? "尚未確認"}{retainedBars ? " · 保存資料" : ""}{bitcoinFreshness && ` · ${bitcoinFreshness}`}{error && verified ? " · 更新失敗，沿用上次日線" : ""}
+        · {fxDirectionLabel(id) ?? asset.unit ?? ""}
+        {id === 'btcusdt' ? (cryptoClose !== null ? ` · 最近日 K 收盤 ${formatDateTime(cryptoClose)}（台北）` : ' · 日 K 時間尚未確認')
+          : ` · 資料日 ${asset.asOf ?? '尚未確認'}`}{retainedBars ? " · 保存資料" : ""}{bitcoinFreshness && ` · ${bitcoinFreshness}`}{error && verified ? " · 更新失敗，沿用上次日線" : ""}
       </p>
       {near ? (
         <DrawableCandleChart
@@ -70,7 +74,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
           bars={retainedBars ?? verified?.bars ?? []}
           source={asset.name ?? id}
           unit={asset.unit ?? ""}
-          precision={asset.pricePrecision ?? (asset.baseCurrency ? 4 : 2)}
+          precision={definition.precision}
           calendar={asset.instrumentType === 'crypto-spot' ? 'continuous-utc' : 'regular'}
           showIndicators
           onTimeframeChange={setTimeframe}
@@ -127,14 +131,15 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
   const cached = asset?.candlePath && asset.symbol === definition.sourceSymbol && !error ? prior : undefined;
   const quote = loaded?.asset ?? cached?.asset;
   const freshness = quote && worldAssetFreshness(quote);
+  const cryptoClose = id === 'btcusdt' ? completedCryptoDayAt(quote?.asOf) : null;
   const previous = loaded ? loaded.bars.at(-2)?.close : cached?.previous;
   const latest = loaded ? loaded.bars.at(-1)?.close : cached?.latest;
-  const precision = id === 'usdkrw' || id === 'usdjpy' ? 2 : id === 'eurusd' ? 4 : quote?.pricePrecision ?? definition.precision;
+  const precision = definition.precision;
   const change = previous !== undefined && latest !== undefined ? (latest / previous - 1) * 100 : null;
-  return <button type="button" className="asset-list-row" onClick={() => openChart({ symbol: definition.symbol, name: quote?.name ?? asset?.name ?? definition.name, tf: '1D' })}>
-    <span><b>{quote?.name ?? asset?.name ?? definition.name}</b><small>{definition.ticker} · {definition.unit.replace('／', '/')}</small></span>
+  return <button type="button" className="asset-list-row world-asset-row" onClick={() => openChart({ symbol: definition.symbol, name: quote?.name ?? asset?.name ?? definition.name, tf: '1D' })}>
+    <span><b className="world-asset-name">{quote?.name ?? asset?.name ?? definition.name}</b><small>{fxDirectionLabel(id) ?? `${definition.ticker} · ${definition.unit.replace('／', '/')}`}</small></span>
     <span className={toneClass(change)}><b>{formatPrice(latest, precision)}</b><small>{formatPercent(change)}</small></span>
-    <small>{quote?.asOf ? `資料日 ${quote.asOf}` : (error ? '暫無有效報價' : '載入中…')}
+    <small>{cryptoClose !== null ? `最近完成日 K ${formatDateTime(cryptoClose)}（台北）` : quote?.asOf ? `資料日 ${quote.asOf}` : (error ? '暫無有效報價' : '載入中…')}
       {error ? ` · K 線無法核對${quote ? '，沿用上次報價' : ''}` : freshness && ` · ${freshness}`}</small>
   </button>;
 }
@@ -178,7 +183,7 @@ export default function WorldAssetsView({
   if (!data) return <><Status error={error} />{error && refreshButton}</>;
   return (
     <>
-      <div className="asset-view-controls" role="group" aria-label="商品顯示方式">
+      <div className="asset-view-controls" role="group" aria-label={view === 'fx' ? '匯率顯示方式' : '商品顯示方式'}>
         <button type="button" className="ghost-button" aria-pressed={!gallery} onClick={() => setGallery(false)}>清單</button>
         <button type="button" className="ghost-button" aria-pressed={gallery} onClick={() => setGallery(true)}>連續看全部圖表（{keys[view].length}）</button>
         {refreshButton}
@@ -187,7 +192,7 @@ export default function WorldAssetsView({
       {error && <Status error={`${error}，沿用上次讀取的快照。`} />}
       <HelpDisclosure label="報價與商品說明">
         {view === "commodities"
-          ? "原物料期貨日K；來源按近月合約銜接，展期日期與價差調整規則未完整揭露，非現貨價格。BTC/USDT 為 Binance 現貨，全天交易、以 UTC 日線統計，報價幣為 USDT。"
+          ? "原物料期貨日 K；來源按近月合約銜接，展期日期與價差調整規則未完整揭露，非現貨價格。"
           : "匯率日K為延遲參考報價；非銀行牌告或 Fed 統計匯率，報價方向逐組標示。"}
       </HelpDisclosure>
       {!gallery ? <section className="card asset-list" aria-label={view === 'fx' ? '匯率清單' : '原物料清單'}>
@@ -195,15 +200,22 @@ export default function WorldAssetsView({
           list: chartList(view === 'fx' ? '匯率' : '原物料', keys[view].map(key => WORLD_ASSETS.find(item => item.id === key)!)) })} />)}
       </section> : <div>
         {keys[view].map((id) =>
-          id === "btcusdt" ? <BitcoinChart key={id} asset={data.series[id]} openChart={openChart} /> : data.series[id] ? (
+          data.series[id] ? (
             <AssetChart key={id} id={id} asset={data.series[id]} openChart={openChart} />
           ) : (
             <p key={id} role="status">
-              {id === "btcusdt" ? "BTC/USDT" : id} 暫無K線資料
+              {id} 暫無 K 線資料
             </p>
           ),
         )}
       </div>}
+      {view === 'commodities' && <section className="world-crypto" aria-label="加密現貨">
+        <h2>加密現貨 · 24 小時交易</h2>
+        <p className="source-note">BTC/USDT 為 Binance 現貨。下方是最近完成的日 K，不是盤中即時價格。</p>
+        {!gallery && data.series.btcusdt ? <div className="card asset-list">
+          <AssetRow id="btcusdt" asset={data.series.btcusdt} openChart={openChart} />
+        </div> : <BitcoinChart asset={data.series.btcusdt} openChart={openChart} />}
+      </section>}
     </>
   );
 }

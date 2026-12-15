@@ -79,7 +79,7 @@ test('three entry cards compare four outcomes with fixed cohorts on desktop and 
   const section = card(page);
   await expect(section.getByRole('heading', { name: /全市場突破條件達成率/ })).toContainText('台股');
   await expect(section).toContainText('每週更新一次（週六）');
-  await expect(section.locator('.bo-asof')).toHaveText('資料日 2026/10/09');
+  await expect(section.locator('.bo-asof')).toHaveText('週報資料日 2026/10/09');
   const order = await page.locator('.markets-side > section.card').evaluateAll(nodes => nodes.map(node => node.className));
   expect(order.slice(0, 4)).toEqual(['card market-warning-card', 'card breakout-warning-card', 'card breakout-card', 'card breadth-card']);
   await expect(section.locator('.bo-row')).toHaveCount(3);
@@ -218,9 +218,10 @@ test('saved 20-day test dates show their own original results and return to the 
   await page.goto('./?page=markets&market=tw');
   const dates = card(page).getByRole('combobox', { name: '突破條件測試日期' });
   await expect(dates.locator('option')).toHaveCount(3);
+  await expect(dates.locator('option[value=latest]')).toHaveText(/最新一次（\d{2}\/\d{2}）/);
   await expect(row(page).locator('.bo-win')).toContainText('50.0%');
   await dates.selectOption('2026-09-19');
-  await expect(card(page).locator('.bo-asof')).toHaveText('資料日 2026/09/19');
+  await expect(card(page).locator('.bo-asof')).toHaveText('週報資料日 2026/09/19');
   await expect(row(page).locator('.bo-win')).toContainText('30.0%');
   await expect(row(page).locator('.bo-ratio')).toContainText('66／220');
   await expect(card(page).locator('.bo-history')).toContainText('2026/09/19');
@@ -228,7 +229,7 @@ test('saved 20-day test dates show their own original results and return to the 
   await expect(card(page).getByRole('status')).toContainText('突破勝率資料尚未產生');
   await expect(card(page).locator('.bo-win')).toHaveCount(0);
   await dates.selectOption('latest');
-  await expect(card(page).locator('.bo-asof')).toHaveText('資料日 2026/10/09');
+  await expect(card(page).locator('.bo-asof')).toHaveText('週報資料日 2026/10/09');
   await expect(row(page).locator('.bo-win')).toContainText('50.0%');
   await noOverflow(page);
 });
@@ -250,6 +251,7 @@ test('monthly recalculations have distinct bars, current values, and a five-mont
   const chart = row(page).getByRole('img', { name: /每月成功率柱狀圖/ });
   await expect(chart).toHaveAttribute('data-point-count', '7');
   await expect(chart).toHaveAttribute('data-visible-months', '5');
+  await expect(card(page).getByRole('group', { name: '成功率圖表時間範圍' }).getByRole('button')).toHaveText(['−', '＋']);
   await expect(chart).toHaveAttribute('aria-label', /2026-04-09 20.0%.*2026-10-09 50.0%/);
   await expect(row(page).locator('.bo-win')).toHaveText('50.0%2026/10/09 測得');
   await card(page).getByRole('combobox', { name: '成功率顯示月數' }).selectOption('3');

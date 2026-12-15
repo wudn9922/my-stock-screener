@@ -38,6 +38,7 @@ export function useWarrantQuotes(active: boolean, key: string, scopeId: string) 
   useEffect(() => {
     if (!active || !visible) return;
     setNow(Date.now());
+    void marketCalendar.ensure(Date.now()).then(() => setNow(Date.now()));
     const clock = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(clock);
   }, [active, visible]);
@@ -50,7 +51,6 @@ export function useWarrantQuotes(active: boolean, key: string, scopeId: string) 
     const scope = new AbortController();
     const { signal } = scope;
     const symbols = key.split(',');
-    void marketCalendar.ensure(Date.now());
 
     async function scanAll(): Promise<WarrantQuotes['session'] | null> {
       const snapshot: Scan = {

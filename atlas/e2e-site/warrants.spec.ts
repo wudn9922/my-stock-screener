@@ -69,7 +69,7 @@ test('the warrant underlying search resolves the official bare Taiwan ETF code',
   await expect(controls.getByRole('option').filter({ hasText: '元大台灣50' })).toHaveAttribute('aria-selected', 'true');
   await search.press('Enter');
   await expect(page).toHaveURL(/page=warrants&symbol=0050\.TW(?:&|$)/);
-  await expect(controls).toContainText('0050.TW');
+  await expect(controls).toContainText('元大台灣50 0050');
 });
 
 test('guest lists public warrant terms in symbol order without querying or claiming missing quotes', async ({ page }) => {
@@ -92,7 +92,7 @@ test('guest lists public warrant terms in symbol order without querying or claim
   await expect(list(page).getByText('最佳買價')).toHaveCount(0);
   await expect(list(page).getByText('最佳賣價')).toHaveCount(0);
   await expect(list(page).getByText('買量／賣量')).toHaveCount(0);
-  await expect(list(page).getByText('2027-01-08 · 剩 42 天', { exact: true })).toHaveCount(2);
+  await expect(list(page).locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toHaveCount(2);
   await expect(list(page).getByText('履約價')).toHaveCount(2);
   expect(requests).toEqual([]);
 });
@@ -116,7 +116,7 @@ test('ranks every matching warrant across sequential quote batches before paging
         : symbol === '066206.TW' ? book(1, null, CLOSE)
         : symbol === '066207.TW' ? book(0, 0.80, CLOSE)
         : symbol === '066208.TW' ? book(null, null, CLOSE - 300, 'stale')
-        : book(0.45, 0.70, CLOSE),
+        : book(0.65, 0.70, CLOSE),
     ]))) });
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
@@ -126,11 +126,11 @@ test('ranks every matching warrant across sequential quote batches before paging
   expect(requests.map(request => request.length)).toEqual([20]);
 
   await page.clock.fastForward(4_100);
-  await expect(page.getByText('全部結果已查詢，依目前可用價差率排序')).toBeVisible();
+  await expect(page.getByText('全部結果已查詢，依目前可比較價差率排序')).toBeVisible();
   await expect(list(page).first()).toHaveAttribute('aria-label', '066209.TW');
   await expect(list(page).first()).toContainText('1.46%');
   await expect(list(page).first().getByText('1,285.70', { exact: true })).toBeVisible();
-  await expect(list(page).first().getByText('2027-01-08 · 剩 42 天', { exact: true })).toBeVisible();
+  await expect(list(page).first().locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toBeVisible();
   await expect(page.getByText(/已查詢 24／24 檔 · 24 檔有來源結果 · 21 檔可比較/)).toBeVisible();
   expect(requests.map(request => request.length)).toEqual([20, 4]);
   expect(requests.flat()).not.toContain('066300.TW');
@@ -177,8 +177,9 @@ test('on Saturday only the last official close contributes to the spread and car
       '066186.TW': prior(CLOSE), '066187.TW': prior(CLOSE - 86400),
     }) }) : route.fallback());
   await page.goto('./?page=warrants&symbol=2330.TW');
-  await expect(page.getByText(/1 檔可比較 · 1 檔有有效掛價/)).toBeVisible();
-  await expect(row(page, '066186.TW')).toContainText(/收盤快照 · .*13:30:00/);
+  await expect(page.getByText(/1 檔可比較 · 雙邊掛價 1 · 單邊 0/)).toBeVisible();
+  await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00/)).toBeVisible();
+  await expect(row(page, '066186.TW')).not.toContainText('收盤快照');
   await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.68', '0.69', '1.46%']);
   await expect(row(page, '066187.TW')).toContainText('過期報價');
 });
@@ -225,7 +226,7 @@ test('large scopes rank only stable code pages, preserve fresh prices while refr
     if (requests.length === 2) await refreshing.promise;
     const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
     return route.fulfill({ json: reply(now, 'regular', Object.fromEntries(symbols.map((symbol, i) => [
-      symbol, i === 0 ? book(1, 2, now - 61) : i === 1 ? book(null, null, null, 'no_book') : book(1, 2 - i * 0.01, requests.length === 1 ? now - 27 : now),
+      symbol, i === 0 ? book(1, 2, now - 61) : i === 1 ? book(null, null, null, 'no_book') : book(1, 1.2 - i * 0.01, requests.length === 1 ? now - 27 : now),
     ]))) });
   });
   const coverage = page.locator('.warrant-coverage');
@@ -235,8 +236,8 @@ test('large scopes rank only stable code pages, preserve fresh prices while refr
     await page.goto('./?page=warrants&symbol=2330.TW');
     await expect(page.getByText(/只比較本頁價差，不是全部權證排名/)).toBeVisible();
     await expect(coverage).toContainText('本頁已查詢 20／20 檔 · 20 檔有來源結果 · 18 檔可比較');
-    await expect(coverage).toContainText('18 檔有有效掛價');
-    await expect(coverage).toContainText('取得時間（台北）');
+    await expect(coverage).toContainText('雙邊掛價 18 · 單邊 0');
+    await expect(coverage).toContainText('更新時間（台北）');
     await expect(row(page, rows[0]!.symbol)).toContainText('過期報價');
     await expect(row(page, rows[1]!.symbol)).toContainText('無掛單');
     await expect(list(page).first()).toHaveAttribute('aria-label', rows[19]!.symbol);
@@ -277,13 +278,13 @@ test('shows calendar days until expiry and updates at Taipei midnight', async ({
   }));
   await page.goto('./?page=warrants&symbol=2330.TW');
 
-  await expect(row(page, '066186.TW').getByText('2027-01-08 · 剩 1 天', { exact: true })).toBeVisible();
-  await expect(row(page, '066187.TW').getByText('2027-01-10 · 剩 3 天', { exact: true })).toBeVisible();
+  await expect(row(page, '066186.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toBeVisible();
+  await expect(row(page, '066187.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-10', { exact: true })).toBeVisible();
   await expect(row(page, '066188.TW')).toHaveCount(0);
   await page.clock.pauseAt(midnight - 1_000);
   await page.clock.runFor(2_000);
-  await expect(row(page, '066186.TW').getByText('2027-01-08 · 今日到期', { exact: true })).toBeVisible();
-  await expect(row(page, '066187.TW').getByText('2027-01-10 · 剩 2 天', { exact: true })).toBeVisible();
+  await expect(row(page, '066186.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toBeVisible();
+  await expect(row(page, '066187.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-10', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
@@ -689,4 +690,45 @@ test('a committed expiry bound survives quote clock ticks, leaving the field and
   await page.getByRole('button', { name: '下一頁' }).click();
   await expect(list(page)).toHaveCount(2);
   await expect(to).toHaveValue('2027-01-31');
+});
+
+test('batch 13 shows 18 two-sided but only 14 comparable books; separates master issue time and true trading days', async ({ page }, info) => {
+  const close = Date.parse('2026-12-15T13:30:00+08:00') / 1000;
+  await site(page, close * 1000 + 1800_000);
+  const calendar = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8');
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    ...warrant(String(30460 + i).padStart(6, '0'), 'call', '2026-12-21'),
+    lastTradingDate: '2026-12-17', issuer: '統一綜合證券股份有限公司',
+  }));
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
+    json: { ...file('2330.TW', rows), asOf: { TWSE: '2026-12-13', TPEx: '2026-12-13' } },
+  }));
+  await page.route('https://edge.test/functions/v1/market-chart**', route =>
+    new URL(route.request().url()).searchParams.has('warrantQuotes')
+      ? route.fulfill({ json: reply(close + 1800, 'closed', Object.fromEntries(rows.map((entry, i) => [
+        entry.symbol, { ...book(i === 15 ? null : 0.45, i === 14 ? null : i >= 16 ? 1.20 : 0.47, close), bidSize: i === 15 ? null : 1234.9 },
+      ]))) }) : route.fallback());
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.locator('h1')).toHaveCount(1);
+  await expect(page.getByRole('heading', { level: 1, name: '權證查詢' })).toBeVisible();
+  await expect(page.getByPlaceholder('輸入台股代號或名稱')).toBeVisible();
+  await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('台積電 2330');
+  await expect(page.getByText(/14 檔可比較 · 雙邊掛價 18 · 單邊 2 · 價差異常 4/)).toBeVisible();
+  await expect(page.getByText(/主檔出表日 上市 2026-12-13 · 上櫃 2026-12-13.*最新掛牌可能尚未納入/)).toBeVisible();
+  await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00 · 更新時間（台北）.*14:00:00/)).toBeVisible();
+  await expect(list(page).first()).toContainText('可交易 3 天（含今日交易日）');
+  await expect(list(page).first()).toContainText('0.010');
+  await expect(list(page).first()).toContainText('統一證券');
+  await expect(list(page).first()).toContainText('1,234／10');
+  await expect(list(page).last()).toContainText('價差異常');
+  await expect(list(page).nth(15)).not.toContainText('價差異常');
+  await expect(list(page).getByText('收盤快照')).toHaveCount(0);
+  if (info.project.name === 'desktop-chromium') {
+    for (const width of [600, 1440]) {
+      await page.setViewportSize({ width, height: 958 });
+      await list(page).first().scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`pwa-atlas-b13-c-086-${width}.png`), scale: 'css' });
+    }
+  }
 });
