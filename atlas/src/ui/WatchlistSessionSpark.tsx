@@ -1,10 +1,15 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { marketProvider } from '../app/dataSources';
 import { marketProxyAccess } from '../market-data/marketProxyAccess';
-import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
+import { isIndexSymbol } from '../market-data/MarketProfile';
 import type { Quote } from '../market-data/MarketDataProvider';
 import { queueSessionSeed, sessionPath, sessionSeed, watchlistPrint, type Sample } from './watchlistSession';
-import { toneClass } from './format';
+import { formatDateTime, toneClass } from './format';
+
+/** Row change wins for both daily and intraday charts; use the path only when no row change exists. */
+export function watchlistSparkTone(change: number | null | undefined, trend: number | null | undefined) {
+  return toneClass(typeof change === 'number' && Number.isFinite(change) ? change : trend);
+}
 
 const serverAccess = { status: 'pending' } as const;
 const subscribeVisibility = (notify: () => void) => {
@@ -22,7 +27,7 @@ export function WatchlistSessionSpark({
   change,
 }: {
   symbol: string;
-  /** The row's change against the previous close; the session line takes the same colour. */
+  /** The row’s change against the previous close; either sparkline takes the same colour. */
   change?: number | null;
   active: boolean;
   descriptionId: string;
@@ -70,28 +75,16 @@ export function WatchlistSessionSpark({
       [...(seen?.day === day ? (seen?.points ?? []) : []), print],
       print,
     );
-  const stamp = print
-    ? new Intl.DateTimeFormat('zh-TW', {
-        timeZone: getMarketProfile(symbol).timezone,
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      }).format(print.time * 1000)
-    : '';
-  const caption = print
-    ? print.day.slice(5).replace('-', '/') + ' ' + stamp
-    : history?.points
-      ? '近半年日線'
-      : '暫無走勢';
+  const caption = path ? '分時走勢' : history?.points ? '近半年日線' : '暫無走勢';
+  const capturedAt = print ? formatDateTime(print.time) + ' 台北' : '';
   const note = print
     ? (quote?.dataState === 'live' ? '最新點：證交所 MIS；歷史線：Yahoo' : 'Yahoo 成交（可能延遲）') +
-      ' · 交易所時間 ' +
-      caption
+      ' · ' + caption + ' · 最後成交 ' + capturedAt
     : '沒有可驗證的分時成交；' + caption;
   return (
     <span className="wb-spark-cell" title={note}>
       <svg
-        className={'wb-spark ' + toneClass(path ? (change ?? path.trend) : history?.trend)}
+        className={'wb-spark ' + watchlistSparkTone(change, path?.trend ?? history?.trend)}
         viewBox="0 0 72 24"
         role="img"
         aria-label={note}

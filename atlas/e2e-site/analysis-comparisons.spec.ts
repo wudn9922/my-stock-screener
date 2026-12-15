@@ -199,7 +199,7 @@ test("stale US scan days are labelled instead of presenting four zero counts", a
   const changes = page.locator(".screener-changes");
   await changes.locator("summary").first().click();
   await expect(changes).toContainText("比較日的美股名單仍是 2026-12-10 的資料，無法比較");
-  await expect(changes.getByLabel("名單比較日").locator("option")).toHaveText(days.map(d => d + "（無當日美股名單）"));
+  await expect(changes.getByLabel("名單比較日").locator("option")).toHaveText(["2026-12-09（所選群組仍為 12/08；有當日行情快照）", "2026-12-10（所選群組仍為 12/09；有當日行情快照）", "2026-12-11（所選群組仍為 12/10；有當日行情快照）"]);
   await expect(changes.getByRole("group", { name: "名單變化類別" })).toHaveCount(0);
 });
 
@@ -228,6 +228,10 @@ test("historical screener uses the same condition for entries, retained and exit
   await page.goto("./?page=screener&group=universe-tw&f=vr:1.5");
   const daily = page.getByRole("button", { name: /新進入 1 檔、離開 1 檔/ });
   await expect(daily).toHaveAttribute("aria-expanded", "false");
+  await expect(daily).toHaveAttribute("aria-controls", /.+/);
+  await expect(daily).not.toContainText(/\d新進入/);
+  await expect(daily.locator('.up, .down')).toHaveCount(0);
+  expect(await daily.evaluate(el => Number.parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0);
   await page.getByRole("button", { name: "查看 2330 名單原因" }).click();
   const why = page.getByRole("dialog", { name: /2330.*名單原因/ });
   await expect(why).toContainText("原先未通過：量比");
@@ -416,7 +420,7 @@ test("industry comparison switches shared windows and metrics; missing volume st
   ).toBeLessThanOrEqual(0);
 });
 
-test("public signal outcomes show mature horizons and suppress small-sample wins", async ({ page }, testInfo) => {
+test("public signal outcomes show mature horizons and suppress small-sample returns", async ({ page }, testInfo) => {
   await mockSite(page, { report: buildReport(20) });
   const h = (mature: number, winRate: number | null) => ({
     mature, pending: 30 - mature, mean: mature ? 2 : null, median: mature ? 1 : null,
@@ -442,9 +446,10 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await page.getByText("訊號事後表現", { exact: true }).click();
   const card = page.locator(".signal-outcomes");
   const comparison = card.getByRole("table", { name: /訊號與同期大盤/ });
-  await expect(comparison.locator("tbody tr")).toHaveCount(6);
-  await expect(comparison.locator("tbody tr").first().locator("th,td")).toHaveText(["潛伏 v2", "T+1", "25", "2.00%", "0.50%"]);
-  await expect(comparison.locator("tbody tr").last().locator("th,td")).toHaveText(["每日掃描", "T+20", "0", "—", "—"]);
+  await expect(comparison.locator("tbody tr")).toHaveCount(9);
+  await expect(comparison.locator("tbody tr").first().locator("th,td")).toHaveText(["潛伏 v2", "T+1", "25", "2.0%", "0.5%"]);
+  await expect(comparison.locator("tbody tr").last().locator("th,td")).toHaveText(["每日掃描", "T+20", /0\s*樣本不足/, "—", "—"]);
+  await expect(comparison.getByRole('rowheader', { name: '潛伏 v1' })).toHaveCount(3);
   const legacy = card.getByRole('region', { name: '全市場潛伏 v1（歷史條件）' });
   const active = card.getByRole('region', { name: '全市場潛伏 v2（流動性門檻）' });
   const oldScan = card.getByRole('region', { name: '每日公開掃描清單' });
@@ -454,9 +459,12 @@ test("public signal outcomes show mature horizons and suppress small-sample wins
   await expect(legacy.getByRole("note")).toHaveCount(0);
   await expect(legacy).toContainText("自 2026-11-16 開始累積");
   await expect(active).toContainText("自 2026-11-27 開始累積");
-  await expect(active.getByLabel("T+1", { exact: true })).toContainText("60.00%");
+  await expect(active.getByLabel("T+1", { exact: true })).toContainText("60.0%");
+  await expect(active.getByLabel("T+5", { exact: true }).locator("dd")).toHaveText(["—", "—", "—"]);
+  await expect(active).toContainText("20 日內平均最大漲幅");
+  await expect(active).toContainText("20 日內平均最大跌幅");
   await expect(active.getByLabel("T+5", { exact: true })).toContainText("樣本不足");
-  await expect(card).not.toContainText("99.00%");
+  await expect(card).not.toContainText("99.0%");
   await expect(active.getByLabel("T+20", { exact: true })).toContainText("尚未成熟 30");
   await card.getByRole("button", { name: "近 3 月" }).click();
   await expect(card.getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
@@ -524,4 +532,31 @@ test("US ambush v2 preset filters by dollar turnover and shares the same result 
   await expect(page.locator('.result-count')).toContainText('沒有完整 20 日平均成交金額資料');
   await expect(page.getByRole('button', { name: '存成自選清單', exact: true })).toBeDisabled();
   await expect(page.locator('.screener-row')).toHaveCount(0);
+});
+
+test('main text excludes decorative runs; native disclosure keeps keyboard behavior (Batch 13D #111–112)', async ({ page }) => {
+  await mockSite(page, { fundamentals: true });
+  for (const route of ['?page=chart&symbol=2330.TW&tf=1D', '?page=financials&symbol=2330.TW',
+    '?page=world&view=commodities', '?page=themes', '?page=console&view=status', '?page=watchlist']) {
+    await page.goto('./' + route);
+    const main = page.locator('main');
+    await expect(main).toBeVisible();
+    // Browser text, not DOM textContent or a sanitised copy.
+    expect(await main.innerText()).not.toMatch(/›\s*›|＋\s*＋/);
+  }
+  const events = page.locator('details.upcoming-events');
+  const summary = events.locator('summary');
+  await expect(summary).toBeVisible();
+  await expect(summary).toHaveAccessibleName('未來 14 天事件');
+  const icon = await summary.evaluate(el => {
+    const pseudo = getComputedStyle(el, '::after');
+    return [pseudo.content, pseudo.transform];
+  });
+  expect(icon[0]).toBe('""');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(events).toHaveJSProperty('open', true);
+  await expect.poll(() => summary.evaluate(el => getComputedStyle(el, '::after').transform)).not.toBe(icon[1]);
+  await page.keyboard.press('Enter');
+  await expect(events).toHaveJSProperty('open', false);
 });

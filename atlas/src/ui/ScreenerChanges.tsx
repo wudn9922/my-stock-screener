@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { chartList } from '../app/listContext';
 import {
   fetchHistoryIndex,
@@ -12,6 +12,7 @@ import {
   groupObservationDate,
   snapshotItems,
   snapshotReferenceBars,
+  snapshotDateQualifier,
   CHANGE_LABELS,
   type ChangeKind,
 } from "../pages/screenerChanges";
@@ -61,6 +62,7 @@ function Comparison({
   const [nearLimit, setNearLimit] = useState(50);
   const [open, setOpen] = useState(false);
   const disclosure = useRef<HTMLDetailsElement>(null);
+  const disclosureId = useId();
   useEffect(() => {
     const abort = new AbortController();
     setError("");
@@ -132,10 +134,7 @@ function Comparison({
     const asOf = loaded
       ? groupObservationDate(loaded.groups.find((entry) => entry.key === group) ?? null)
       : groupDates[date]?.[group];
-    const missing = !universeMarketOf(group) && (loaded || groupDates[date]) && asOf !== date;
-    return <option key={date} value={date}>
-      {date}{missing ? `（無當日${market === "US" ? "美股" : "台股"}名單）` : ""}
-    </option>;
+    return <option key={date} value={date}>{date}{snapshotDateQualifier(date, group, asOf, !!(loaded || groupDates[date]))}</option>;
   });
   const result = useMemo(
     () =>
@@ -143,6 +142,7 @@ function Comparison({
         ? compareScreenerResults(
             {
               items: previousItems,
+              referenceItems: snapshots[0].market.items,
               group: universeMarketOf(group) ? undefined
                 : snapshots[0].groups.find((entry) => entry.key === group) ?? null,
               context: {
@@ -155,6 +155,7 @@ function Comparison({
             },
             {
               items: nextItems,
+              referenceItems: snapshots[1].market.items,
               group: universeMarketOf(group) ? undefined
                 : snapshots[1].groups.find((entry) => entry.key === group) ?? null,
               context: {
@@ -194,14 +195,14 @@ function Comparison({
       ? `此列資料日與比較日 ${to} 不同，不套用歷史進出原因。`
       : row ? `${from} → ${to} · ${CHANGE_LABELS[row.kind]}。${row.reason}`
         : "兩日快照無法確認此列的變化。"))}
-    <button type="button" className="screener-delta" aria-expanded={open} onClick={() => {
+    <button type="button" className="screener-delta" aria-expanded={open} aria-controls={disclosureId} onClick={() => {
       if (disclosure.current) disclosure.current.open = !disclosure.current.open;
     }}>
       {issue ? "名單變化暫無法比較" : !result ? "載入名單變化…" :
-        <>{period}<span className="up">新進入 {result.rows.filter(r => r.kind === "entered").length} 檔</span>、
-          <span className="down">離開 {result.rows.filter(r => r.kind === "left").length} 檔</span></>}
+        <>{period} <span className="delta-entered">新進入 {result.rows.filter(r => r.kind === "entered").length} 檔</span>、
+          <span className="delta-left">離開 {result.rows.filter(r => r.kind === "left").length} 檔</span></>}
     </button>
-    <details ref={disclosure} className="research-disclosure screener-changes"
+    <details id={disclosureId} ref={disclosure} className="research-disclosure screener-changes"
       onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>選股結果變化</summary>
       {open && <div className="research-disclosure-body analysis-comparison">
@@ -268,7 +269,7 @@ function Comparison({
                     onClick={() => setKind(key)}
                   >
                     {CHANGE_LABELS[key]}{" "}
-                    <span className={key === "entered" ? "up" : key === "left" ? "down" : undefined}>{result.rows.filter((row) => row.kind === key).length}</span>
+                    <span className={key === "entered" ? "delta-entered" : key === "left" ? "delta-left" : undefined}>{result.rows.filter((row) => row.kind === key).length}</span>
                   </button>
                 ))}
               </div>
@@ -328,7 +329,7 @@ function Comparison({
         </>
       )}
       <HelpDisclosure label="歷史名單比較說明">
-        兩日套用目前相同群組、搜尋與篩選條件，使用各日實際保存的行情及財務快照。僅提供開始保存後的日期；不是還原當日收盤時已知的所有資訊。固定均線沿用目前設定並對齊各日行情，不使用新的股價代替歷史參考。同日掃描名單中沒有出現的股票視為未入選；其他缺少觀測另列，不推定已離開。
+        行情快照與每日公開掃描群組各自保存；所選群組未發佈，不代表當日行情缺漏。兩日套用目前相同群組、搜尋與篩選條件，使用各日實際保存的行情及財務快照。僅提供開始保存後的日期；不是還原當日收盤時已知的所有資訊。固定均線沿用目前設定並對齊各日行情，不使用新的股價代替歷史參考。同日掃描名單中沒有出現的股票視為未入選；其他缺少觀測另列，不推定已離開。
       </HelpDisclosure>
       </div>}
     </details>

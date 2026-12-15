@@ -510,7 +510,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           <button
             type="button"
             className="ghost-button"
-            disabled={snapshot.loading || busy || editing || creating || connecting || mexcSnapshot.busy}
+            disabled={snapshot.loading || busy || editing || creating || connecting || mexcSnapshot.busy || (!snapshot.error && !document.accounts.some(entry => entry.holdings.length > 0))}
             onClick={() => void store.reload()}
           >
             重新載入持股

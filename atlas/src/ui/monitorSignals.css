@@ -31,3 +31,5 @@
   .monitor-stock { padding: 12px 4px; }
   .monitor-stock > header, .monitor-triggers { margin-inline: 8px; }
 }
+
+.monitor-signals .monitor-refresh { min-width: 44px; min-height: 44px; }

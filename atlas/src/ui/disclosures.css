@@ -1,0 +1,32 @@
+/* Draw direction (right → down) without injecting a character into visual,
+   copyable or screen-reader text. Native <details> keeps its open/keyboard state. */
+#root details > summary { list-style: none; cursor: pointer; }
+#root details > summary::marker { content: ""; }
+#root details > summary::-webkit-details-marker { display: none; }
+/* These variants used decorative arrows or punctuation in generated text. */
+#root :is(.help-disclosure, .research-note, .fin-explanation, .screener-near, .screener-reason, .themes-help) > summary::before {
+  content: none;
+}
+#root details:not(.fin-fold, .data-status-source) > summary::after,
+#root .data-status-source .data-status-name::before {
+  content: "";
+  display: inline-block;
+  inline-size: 7px;
+  block-size: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  transform: translateY(-1px) rotate(-45deg);
+  flex: none;
+  margin-inline: 8px 4px;
+  transition: transform .12s ease;
+}
+#root details[open]:not(.fin-fold, .data-status-source) > summary::after,
+#root .data-status-source[open] .data-status-name::before {
+  transform: translateY(-2px) rotate(45deg);
+}
+#root .data-status-source .data-status-name::before { margin-inline: 0 9px; }
+#root details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  #root details > summary::after, #root .data-status-name::before { transition: none; }
+}

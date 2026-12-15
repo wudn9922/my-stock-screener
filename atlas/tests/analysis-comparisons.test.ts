@@ -3,6 +3,7 @@ import { customComparisonSymbol, hasComparableMarkets, hasPublishedComparisonLis
 import {
   compareScreenerResults,
   snapshotReferenceBars,
+  snapshotDateQualifier,
 } from "../src/pages/screenerChanges";
 import { parseFilters } from "../src/pages/screenerFilters";
 import { parseReportGrowth } from "../src/fundamentals/GrowthProvider";
@@ -383,4 +384,26 @@ describe("industry comparison method fields", () => {
       "排名依中位數；僅計入 20 日均成交值 ≥ NT$2,000萬、股價 ≥ NT$10 的股票；少於 3 檔不排名。",
     );
   });
+});
+
+it('separates 12/02 market observations from the older fixed-group scan', () => {
+  expect(snapshotDateQualifier('2026-12-02', 'tw_all', '2026-12-01', true)).toContain('有當日行情快照');
+  expect(snapshotDateQualifier('2026-12-02', 'tw_all', '2026-12-01', true)).toContain('12/01');
+  expect(snapshotDateQualifier('2026-12-02', 'universe-tw', undefined, true)).toBe('');
+  expect(snapshotDateQualifier('2026-12-02', 'tw_all', undefined, false)).toBe('');
+  expect(snapshotDateQualifier('2026-12-02', 'tw_all', '2026-12-02', true)).toBe('');
+});
+
+it('uses a same-day whole-market observation to explain a filter change without inventing the scan reason', () => {
+  const before = '2026-12-01', after = '2026-12-02';
+  const daily = (d: string, items: ReturnType<typeof item>[]) => ({ context: { market: 'TW' as const, asOf: d },
+    group: { key: 'tw_all', name: '掃描', market: 'TW' as const, kind: 'scan' as const, asOf: d, maList: [], items }, items });
+  const earlier = daily(before, []);
+  const later = daily(after, [item('2330.TW', after, 2)]);
+  const unresolved = compareScreenerResults(earlier, later, parseFilters('vr:1.5'));
+  expect(unresolved.rows[0]?.reason).toContain('來源未提供落選條件');
+  const resolved = compareScreenerResults({ ...earlier, referenceItems: [item('2330.TW', before, 1)] }, later, parseFilters('vr:1.5'));
+  expect(resolved.rows[0]?.reason).toContain('全市場快照確認本次篩選變為通過：量比');
+  const stale = compareScreenerResults({ ...earlier, referenceItems: [item('2330.TW', '2026-11-30', 1)] }, later, parseFilters('vr:1.5'));
+  expect(stale.rows[0]?.reason).not.toContain('全市場快照確認');
 });

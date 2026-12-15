@@ -164,7 +164,7 @@ export function ScreenerGroups({
       )}
       <div className="screener-context">
       <div className="screener-watchlist-source">
-        <label>
+        {manualLists.length + ruleLists.length > 0 ? <label>
           <span>篩選來源</span>
           <select aria-label="自選清單篩選來源" value={manualList ? group.key : ''} onChange={event => {
             const key = event.target.value;
@@ -186,7 +186,7 @@ export function ScreenerGroups({
               </option>)}
             </optgroup>}
           </select>
-        </label>
+        </label> : <span className="muted">來源：市場／策略群組</span>}
         <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>管理自選清單</button>
       </div>
       {/* Phone and tablet keep these below the list, so the list still fills the screen down to the dock. */}

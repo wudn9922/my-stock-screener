@@ -90,3 +90,21 @@
     grid-template-columns: minmax(0, 1fr) 72px 46px 76px;
   }
 }
+
+.screener-delta, .screener-context .screener-delta {
+  align-self: start; min-height: 44px; padding: 6px 12px; margin-block: 4px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--surface-2); color: var(--text); text-align: start;
+}
+.screener-delta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.screener-delta:hover { background: var(--surface-3); }
+:is(.delta-entered, .delta-left)::before, .delta-entered::after {
+  content: ''; display: inline-block; width: .65em; height: 1px;
+  background: currentColor; vertical-align: middle; margin-inline: 0 .3em;
+}
+.delta-entered { position: relative; }
+.delta-entered::after { position: absolute; inset-inline-start: 0; top: 50%; transform: rotate(90deg); }
+@media (max-width: 1099px) {
+  .screener-page .screener-body:has(+ .screener-delta) { min-height: 0; }
+  .screener-page > .screener-delta + .screener-changes { margin-top: 6px; }
+}

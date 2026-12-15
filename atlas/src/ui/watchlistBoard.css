@@ -251,3 +251,17 @@
   .watchlist-page .wb-extended { white-space:normal; text-align:right; overflow-wrap:anywhere; }
   .watchlist-page .wb-spark-cell .wb-spark,.watchlist-page .wb-row:has(.wb-extended) .wb-spark-cell .wb-spark {width:100%;min-width:0;max-width:100%;height:28px;}
 }
+
+/* The status remains visible when the picker and actions occupy the first row. */
+@media (max-width: 1099px) {
+  .watchlist-page .wb-list-toolbar:has(.wb-live-time) { flex-wrap: wrap; height: auto; }
+  .watchlist-page .wb-list-toolbar .wb-live-time {
+    order: 3; flex: 1 0 100%; white-space: normal; overflow: visible; text-overflow: clip; font-size: 12px;
+  }
+}
+.wb-extended, .watchlist-page .wb-extended { font-size: 12px; line-height: 1.3; }
+.wb-extended-time { display: block; color: var(--text-3); font-size: 11px; white-space: nowrap; }
+.wb-row:has(.wb-extended) { min-height: 76px; height: auto; padding-block: 5px; }
+.watchlist-page .wb-row:has(.wb-extended) { min-height: 88px; height: auto; }
+.watchlist-page > .watchlist-board + .upcoming-events { margin-block-start: 12px; }
+.watchlist-page > .watchlist-board:has(.wb-list-toolbar:empty) .wb-list-toolbar { display: none; }

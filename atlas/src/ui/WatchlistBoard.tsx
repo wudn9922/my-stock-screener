@@ -26,7 +26,7 @@ import type { ParameterStock } from '../cloud/settingsApi';
 import { usePageActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
 
-type BoardTab = 'list' | 'trending' | 'signals';
+export type BoardTab = 'list' | 'trending' | 'signals';
 interface BoardRow {
   symbol: string;
   name: string;
@@ -251,9 +251,10 @@ function useTrending(wanted: boolean) {
  * 自選 home: a quote board (saved list / LINE 熱門 / monitor signals with daily change and a
  * short path) above list management. Quotes never write to storage; cloud restore is an explicit action.
  */
-export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists, list, lists, parameters, parameterError, onSelectList, openChart, navigate }: {
+export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists, onSourceChange, list, lists, parameters, parameterError, onSelectList, openChart, navigate }: {
   holdingsActive?: boolean;
   onShowLists?: () => void;
+  onSourceChange?: (source: BoardTab) => void;
   viewSwitch?: ReactNode;
   parameters: readonly ParameterStock[];
   parameterError?: string | null;
@@ -265,6 +266,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
 }) {
   const hasLists = lists.length > 0;
   const [tab, setTab] = useState<BoardTab>(hasLists ? 'list' : 'trending');
+  useEffect(() => { onSourceChange?.(tab); }, [tab, onSourceChange]);
   const [expanded, setExpanded] = useState(false);
   const [charts, setCharts] = useState(false);
   const [details, setDetails] = useState(false);
@@ -308,7 +310,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
           : <p>載入 LINE 熱門美股…</p>;
 
   return (<>
-    {!holdingsActive && !inlineRestore && <CloudRestoreNotice />}
+    {!holdingsActive && tab !== "signals" && !inlineRestore && <CloudRestoreNotice />}
     <section className="watchlist-board" aria-label="自選行情">
       <div className="wb-toolbar"><div className="wb-tabs" role="group" aria-label="行情來源">
         {([['list', '我的清單'], ['trending', 'LINE 熱門'], ['signals', '突破訊號']] as const).map(([key, label]) => (

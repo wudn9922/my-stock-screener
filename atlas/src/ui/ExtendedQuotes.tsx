@@ -11,7 +11,7 @@ import {
 import type { Quote } from "../market-data/MarketDataProvider";
 import { extendedHeadlineUntil } from '../market-data/extendedHeadline';
 import { postAxisUntil } from '../chart/PostMarketAxis';
-import { formatPercent, formatPrice } from "./format";
+import { formatDateTime, formatPercent, formatPrice } from "./format";
 function useSnapshot(symbol: string, active: boolean, attempt = 0) {
   const [state, setState] = useState<{ symbol: string; data?: ExtendedSnapshot; error?: string }>();
   useEffect(() => {
@@ -85,7 +85,10 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
   if (!compact && headlineUntil === null) return <button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"
     aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>查看歷史延長時段報價</button>;
   const text = extendedLineText(value, compact);
-  if (compact) return <span className="wb-extended" data-testid="board-extended-quote" title={`${text} · ${value.source}`}>{value.mode === 'pre' ? '盤前' : '盤後'} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>;
+  if (compact) return <span className="wb-extended" data-testid="board-extended-quote" title={value.source}>
+    <span>{value.mode === 'pre' ? '盤前' : '盤後'} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>
+    <time className="wb-extended-time" dateTime={new Date(value.asOf * 1000).toISOString()}>{formatDateTime(value.asOf).slice(5)} 台北</time>
+  </span>;
   return <button type="button" className={`ws-extended-line${postPrice !== null ? ' with-post-axis' : ''}`} data-testid="extended-quotes-toggle" aria-label={`盤前盤後報價：${text}`} aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{text}</button>;
 }
 export function ExtendedQuotes({
