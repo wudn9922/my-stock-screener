@@ -190,6 +190,8 @@ test('on Saturday only the last official close contributes to the spread and car
   await expect(row(page, '066186.TW')).toContainText(/收盤快照 · .*13:30:00/);
   await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.68', '0.69', '1.46%']);
   await expect(row(page, '066187.TW')).toContainText('過期報價');
+  await expect(row(page, '066186.TW')).toContainText('可交易 30 天');
+  await expect(row(page, '066186.TW')).not.toContainText('含今日交易日');
 });
 
 test('closed scan stays manual across market open; genuine no-book is not a source outage', async ({ page }) => {

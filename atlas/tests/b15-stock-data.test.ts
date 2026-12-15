@@ -34,6 +34,7 @@ it('uses 247 and four actual EPS observations, not a 6.85 yesterday snapshot', a
   const figures = await getPeFigures(record.symbol, 247, async () => record, { priceDay: date, history: fixture('TW') });
   expect(figures.peTtm).toBe(6.73);
   expect(figures.ttmExplanation).toContain('EPS 36.72');
+  expect(figures.ttmExplanation).toContain('基本 EPS');
   expect(figures.ttmExplanation).toContain('股價資料日 2026-12-15');
   expect(figures.ttmExplanation).toContain('2025-12-31、2026-03-31、2026-06-30、2026-09-30');
   const noHistory = await getPeFigures(record.symbol, 247, async () => record, { priceDay: date, history: null });
@@ -47,8 +48,27 @@ it('uses the actual SEC 8.98 diluted full-year AAPL denominator after proving it
   expect(figures.pe).toBe(37.07);
   expect(figures.peTtm).toBe(figures.pe);
   expect(figures.annualExplanation).toContain('稀釋 EPS $8.98，基本 $9.01');
+  expect(figures.annualExplanation).toContain('年度期末 2026-09-26');
+  expect(figures.annualExplanation).not.toContain('年度期末 2026-09-30');
   expect(figures.annualExplanation).toContain('$8.97');
   expect(figures.ttmExplanation).toContain('2026-09-26');
+  for (const priceDay of ['2026-12-24', '2026-12-28', '2027-02-01']) {
+    const same = await getPeFigures('AAPL', 332.87, async () => record, { priceDay, history });
+    expect(same.peTtm).toBe(same.pe);
+    expect(same.ttmExplanation).toContain('EPS 8.98');
+  }
+  const next = structuredClone(history);
+  const q = next.quarterly;
+  q.end.push('2026-12-26'); q.fy.push(2027); q.fq.push(1); q.src.push('sec');
+  q.values.epsDiluted.push(2.9); q.epsQuality!.push(null);
+  const undated = await getPeFigures('AAPL', 332.87, async () => record, { priceDay: '2027-01-27', history: next });
+  expect(undated.ttmExplanation).toContain('EPS 8.98');
+  q.epsQuality![4] = { epsDilutedFiled: '2027-01-28' };
+  const notPublic = await getPeFigures('AAPL', 332.87, async () => record, { priceDay: '2027-01-27', history: next });
+  const published = await getPeFigures('AAPL', 332.87, async () => record, { priceDay: '2027-01-28', history: next });
+  expect(notPublic.ttmExplanation).toContain('EPS 8.98');
+  expect(published.ttmExplanation).toContain('EPS 9.03');
+  expect(published.peTtm).not.toBe(published.pe);
   const differentPeriod = await getPeFigures('AAPL', 332.87, async () => ({ ...record, annualPeriodEnd: '2026-06-27' }), { priceDay: date, history });
   expect(differentPeriod.peTtm).not.toBe(differentPeriod.pe);
   const earlier = await getPeFigures('AAPL', 332.87, async () => record, { priceDay: '2026-10-01', history });
@@ -71,7 +91,8 @@ it('names regular-lot scope only for verified Fugle intraday, and never calls un
 });
 
 it('uses a date instead of an isolated day-number at five-minute session boundaries', () => {
-  const f = marketTimeOptions(tw, '5m').timeScale?.tickMarkFormatter!;
+  const f = marketTimeOptions(tw, '5m').timeScale?.tickMarkFormatter;
+  if (!f) throw new Error('missing five-minute time-axis formatter');
   expect(f((Date.parse('2026-12-16T09:00:00+08:00') / 1000) as UTCTimestamp, TickMarkType.DayOfMonth, 'zh-TW')).toBe('12/16');
   expect(f(close as UTCTimestamp, TickMarkType.Time, 'zh-TW')).toBe('13:30');
 });

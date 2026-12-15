@@ -149,7 +149,9 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   await spot('BTC/USDT').click();
   await expect(page).toHaveURL(/page=mexc&market=spot&pair=BTC%2FUSDT/);
   await expect(details).toBeVisible();
-  await expect(page.getByText(/收盤 63,600 USDT/)).toBeVisible();
+  const quote = page.locator('.mexc-quote-header');
+  await expect(quote.getByText('最新價 63,600 USDT', { exact: true })).toBeVisible();
+  await expect(quote.locator('.mexc-market-source')).toContainText('2026-10-28 · 擷取時尚未收盤');
   await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.goBack();
@@ -158,7 +160,8 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   await contract('BTC_USDT').click();
   await expect(page).toHaveURL(/page=mexc&market=futures&pair=BTC_USDT/);
   await expect(page.getByRole('img', { name: 'BTC_USDT MEXC 合約日 K 線圖' })).toBeVisible();
-  await expect(page.getByText(/收盤 63,400 USDT/)).toBeVisible();
+  await expect(quote.getByText('最新價 63,400 USDT', { exact: true })).toBeVisible();
+  await expect(quote.locator('.mexc-market-source')).toContainText('2026-10-28 · 擷取時尚未收盤');
   await expect(details).toHaveCount(0);
   await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);

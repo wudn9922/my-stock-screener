@@ -91,7 +91,8 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
   const file = current?.file ?? null;
   const invalidDateRange = !!from && !!to && from > to;
   const calendarPending = calendarDay !== today;
-  const calendarKnown = marketCalendar.sessionForDate('TW', today) !== undefined;
+  const todaySession = marketCalendar.sessionForDate('TW', today);
+  const calendarKnown = todaySession !== undefined;
   const priceLoaded = underlying?.symbol === symbol && underlying.context === context;
   const observed = priceLoaded ? underlying.quote : null;
   const mostRecentSession = marketCalendar.recentSessions('TW', today, 3, new Set()).filter(day => {
@@ -200,7 +201,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
             </dl>}
             <dl className="warrant-details">
               <div><dt>履約價</dt><dd>{formatPrice(row.strikePrice, 2)}</dd></div><div><dt>行使比例</dt><dd>{row.exerciseRatio == null ? '—' : row.exerciseRatio.toFixed(3)}</dd></div>
-              <div><dt>到期日</dt><dd>{row.expiryDate}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}{sessions != null && <small className="warrant-session-count">可交易 {sessions} 天（含今日交易日）</small>}</dd></div>
+              <div><dt>到期日</dt><dd>{row.expiryDate}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}{sessions != null && <small className="warrant-session-count">可交易 {sessions} 天{todaySession && '（含今日交易日）'}</small>}</dd></div>
               <div><dt>價內外程度</dt><dd>{formatPercent(moneyness, 1)}</dd></div><div><dt>發行商</dt><dd>{row.issuer ?? '—'}</dd></div>{!guest && <div><dt>買量／賣量</dt><dd>{quantity(book?.bidSize)}／{quantity(book?.askSize)}</dd></div>}
             </dl>
             <p className="muted">{guest ? '買賣報價需登入' : q ? <>{q.snapshot ? '收盤快照' : q.status === 'source_unavailable' && q.reason ? failureText[q.reason] : statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : capped && !targetSymbols.has(row.symbol) ? '超出本輪查詢上限，未查報價' : '尚未取得報價'}</p>

@@ -46,6 +46,7 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
   const evidence = stock?.history?.symbol === symbol
     ? (await import('./stockPeEvidence')).verifiedStockPeEps(stock.history, stock.priceDay, valuation.annualPeriodEnd)
     : null;
+  const annualPeriodEnd = evidence?.annualPeriodEnd ?? valuation.annualPeriodEnd;
   const annualEps = evidence?.annualEps ?? (taiwan ? valuation.epsAnnualRestated ?? valuation.epsAnnual : valuation.epsAnnual);
   const annual = describePe(price, annualEps);
   const exchangeTtm =
@@ -66,7 +67,7 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
     peTtmMissing: ttmMissing,
     reason: ttmMissing ? '近四季 EPS 資料不足' : annual.negativeEarnings || ttm.negativeEarnings ? '虧損，本益比不適用' : reasonOf(annual) ?? reasonOf(ttm),
     ...(taiwan && valuation.epsNote ? { epsNote: valuation.epsNote } : {}),
-    ...(stock && annualEps != null ? { annualExplanation: `EPS ${annualEps.toFixed(2)} · 股價資料日 ${stock.priceDay}${evidence?.annualNote ? ` · ${evidence.annualNote}` : ''}` } : {}),
+    ...(stock && annualEps != null ? { annualExplanation: `EPS ${annualEps.toFixed(2)} · ${evidence?.annualEps != null ? 'SEC 年報' : valuation.source}${annualPeriodEnd ? ` · 年度期末 ${annualPeriodEnd}` : ''} · 股價資料日 ${stock.priceDay}${evidence?.annualNote ? ` · ${evidence.annualNote}` : ''}` } : {}),
     ...(stock ? { ttmExplanation: evidence
       ? `EPS ${evidence.eps.toFixed(2)} · ${evidence.basis} · ${evidence.range} · 股價資料日 ${stock.priceDay}`
       : calculated !== undefined ? `EPS ${calculated.toFixed(2)} · 股價資料日 ${stock.priceDay} · 財報區間未提供`

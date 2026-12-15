@@ -1476,7 +1476,7 @@ export function App({
   const dailyTime = tf === '1D' ? currentSeries?.bars.at(-1)?.time : undefined;
   const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
   const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
-  const compactLiveShort = compactLiveStatus
+  const compactLiveShort = staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
     ?.replace(/^已收盤 · 延遲來源最後報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
     // Give the zone the space of 更新於 in the compact row. The full status remains accessible.

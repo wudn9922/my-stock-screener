@@ -1,3 +1,4 @@
+import { isVerifiedTaiwanAuction } from './taiwanIntradayClock';
 import type { Bar, BarResult, Timeframe } from './MarketDataProvider';
 import { intervalSeconds } from './Timeframes';
 import type { MarketCalendarStore } from './MarketCalendar';
@@ -193,6 +194,8 @@ export function closedBars(
       (result.sessionCloseObservations?.includes(bar.time) &&
         isSessionCloseObservation(bar, market) &&
         cutoff >= bar.time) ||
+      (cutoff >= bar.time && result.realtime?.kind === 'fugle' &&
+        isVerifiedTaiwanAuction(bar, result, timeframe, market, calendar?.sessionForDate(market.market, sessionDate(bar.time, market)))) ||
       barEndTime(bar.time, timeframe, market, calendar) <= cutoff),
   );
 }

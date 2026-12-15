@@ -189,9 +189,11 @@ test('stock volume reads as whole Taiwan lots or shares, with exact data in the 
     const volume = legend.locator('[data-volume-value]');
     await expect(volume).toHaveText(display);
     if (symbol.endsWith('.TW')) {
-      await expect(volume).toHaveAttribute('title', `${shares.toLocaleString('zh-TW')} 股`);
+      await expect(volume).toHaveAttribute('title', new RegExp(`^${shares.toLocaleString('zh-TW')} 股 · .*未驗證是否包含零股`));
+    } else if (symbol.endsWith('.TWO')) {
+      await expect(volume).toHaveAttribute('title', /未驗證是否包含零股/);
     } else {
-      await expect(volume).not.toHaveAttribute('title', /./);
+      await expect(volume).toHaveAttribute('title', /未能驗證為主要市場或全美合併/);
     }
     if (symbol === '6488.TWO') {
       await expect(legend.locator('[data-volume-average]')).toHaveText('2 張');

@@ -1,3 +1,4 @@
+import { createFugleIntraday } from '../../supabase/functions/market-chart/fugle';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
@@ -65,17 +66,25 @@ test('Batch 15: verified five-minute closing auction has volume and prior-candle
   await mockMarketLogin(page);
   await mockSite(page);
   await page.route('**/report/market-calendar.json',r=>r.fulfill({status:200,contentType:'application/json',body:calendar}));
-  await page.route('**/functions/v1/market-chart**',route=>{
+  const feed = {date,symbol:'2603',type:'EQUITY',exchange:'TWSE',market:'TSE'};
+  const bars = [[stamp(date,'13:15'),245,9],[stamp(date,'13:20'),245,6],[stamp(date,'13:30'),247,3660]];
+  const auction = createFugleIntraday({ claim: async () => true, key: () => 'chart-unit-fixture', now: () => wall.getTime(),
+    fetcher: async url => new URL(String(url)).pathname.includes('/ticker/') ? Response.json({ ...feed,
+      tradingCurrency:'TWD',securityStatus:'NORMAL',securityType:'01',boardLot:1000 }) : Response.json({ ...feed,timeframe:'5',data:bars.map(([time,price,volume])=>({
+        date:new Date(time! * 1000).toISOString(),open:price,high:price,low:price,close:price,volume,
+      })) }) });
+  await page.route('**/functions/v1/market-chart**',async route=>{
     const q = new URL(route.request().url()).searchParams;
     if (q.get('quotes')?.split(',').includes(symbol)) return route.fulfill({json:{asOf:wall.getTime()/1000,results:{[symbol]:daily(true)},errors:{}}});
     if (q.get('symbol') !== symbol || q.get('interval') !== '5m') return route.fallback();
     const data = yahooChart(symbol,'5m');
     const row=data.chart.result[0]!;
     row.timestamp=[stamp(date,'13:15'),stamp(date,'13:20'),stamp(date,'13:30')];
-    row.indicators.quote=[{ open:[244,245,247], high:[245,245,247], low:[244,244,247],close:[245,245,247],volume:[9000,6500,3660000]}];
-    Object.assign(row.meta,{regularMarketTime:stamp(date,'13:30'),regularMarketPrice:247,atlasRealtime:'fugle',
-      atlasRealtimeFormingAt:null,atlasRealtimeObservedAt:wall.getTime()/1000,atlasRealtimeVolumeUnit:'shares'});
-    return route.fulfill({json:data});
+    row.indicators.quote=[{ open:[245,245,247], high:[245,245,247], low:[245,245,247],close:[245,245,247],volume:[9000,6000,0]}];
+    Object.assign(row.meta,{regularMarketTime:stamp(date,'13:30'),regularMarketPrice:247, currentTradingPeriod:{regular:{start:stamp(date,'09:00'),end:stamp(date,'13:30')}}});
+    const witnessed = await auction(data,symbol,'5m',{isAdmin:true});
+    expect(witnessed.live).toBe(true);
+    return route.fulfill({json:witnessed.payload});
   });
   await page.goto(`./?page=chart&symbol=${symbol}&tf=5m`);
   await expect(page.getByTestId('tw-candle-coverage')).toContainText('收盤集合競價 12/15 13:30 台北');

@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { annotateRealtime } from '../src/market-data/twRealtime';
+import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
+import { closedBars } from '../src/market-data/MarketTiming';
 import { createFugleIntraday, type FugleRealtimeCheck } from '../../supabase/functions/market-chart/fugle';
 
 const open = Date.parse('2026-12-08T09:00:00+08:00') / 1000, close = open + 270 * 60;
@@ -181,6 +184,10 @@ describe('opt-in Fugle board-lot intraday overlay, all providers injected and of
     expect(reason(response)).toBe('fugle');
     expect(result(response).timestamp.at(-1)).toBe(close);
     expect(result(response).indicators.quote[0]!.volume.at(-1)).toBe(3_660_000);
+    const normalized = annotateRealtime(normalizeYahooResponse(response.payload, close+3600, '5m', '2330.TW'), response.payload, '2330.TW', '5m');
+    expect(normalized.sessionCloseObservations ?? []).not.toContain(close);
+    expect(closedBars(normalized, '5m', close - 1).some(bar => bar.time === close)).toBe(false);
+    expect(closedBars(normalized, '5m', close + 3600).at(-1)).toMatchObject({time:close,close:247,volume:3_660_000});
   });
   it.each([5,15,30,60])('uses 09:00 grid for %i minutes in the #650 closing-read window, with no made-up closing bucket', async tf => {
     const h = harness('2330.TW',tf), raw = yahoo('2330.TW',tf+'m'); h.now(close+1260);
