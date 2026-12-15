@@ -13,6 +13,7 @@ from hashlib import sha256
 import json
 import os
 import re
+import time
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -31,13 +32,22 @@ ALL_CONTROLS = "all-gemini"
 CONTROL_ORDER = ("flash-low", "direct-high", "hydrogen-high", "flash-medium", "flash-high")
 CAPS = (8000, 16000)
 TIMEOUT = 180
+LONG_TIMEOUT = 300
+LONG_RUN_SECONDS = 70 * 60
 URL = "https://generativelanguage.googleapis.com/v1beta"
 SECRET = "GEMINI_API_KEY"
-# A durable reservation may take 90s. Require headroom for BOTH cells.
-CELL_SECONDS = TIMEOUT + 60 + 90 + pe.REQUEST_CLEANUP_SECONDS
+def comparison_timeout(env):
+    value = env.get("CONTROL_TIMEOUT", "") or str(TIMEOUT)
+    if value not in (str(TIMEOUT), str(LONG_TIMEOUT)):
+        raise pe.Invalid("Unsupported comparison timeout")
+    if value == str(LONG_TIMEOUT) and (env.get("CONTROL") == ALL_CONTROLS or env.get("PROJECT_OBSERVATION")):
+        raise pe.Invalid("Use the longer timeout with one preset and no usage observation")
+    return int(value)
 
 
-def plan(control, selected):
+def plan(control, selected, timeout=TIMEOUT):
+    if timeout not in (TIMEOUT, LONG_TIMEOUT):
+        raise pe.Invalid("Unsupported comparison timeout")
     if control not in PRESETS or not re.fullmatch(r"[1-4](?:,[1-4]){0,3}", selected):
         raise pe.Invalid("Select a fixed profile and case list")
     indices = [int(x) - 1 for x in selected.split(",")]
@@ -46,8 +56,8 @@ def plan(control, selected):
     provider, model, effort, _ = PRESETS[control]
     # Counterbalance without changing the order on a partial resumption.
     return [dict(provider=provider, model=model, requested=effort, case=bench.CASES[i],
-                 cap=cap, timeout=TIMEOUT, profile=bench.FIXED_COMPARISON, status="planned",
-                 cell=f"{model}:{effort}:{cap}:{TIMEOUT}:{bench.CASES[i]}")
+                 cap=cap, timeout=timeout, profile=bench.FIXED_COMPARISON, status="planned",
+                 cell=f"{model}:{effort}:{cap}:{timeout}:{bench.CASES[i]}")
             for i in indices for cap in (CAPS[::-1] if i % 2 else CAPS)]
 
 
@@ -88,9 +98,10 @@ def owner_grant(env, state, stamp, cells):
                 or configured.get("base_url") != URL or configured.get("counts_failed_requests") is not True):
             raise pe.Invalid("Configuration changed")
         ceiling = min(ceiling, configured["daily_limit"])
+    timeout = comparison_timeout(env)
     row = dict(id=provider, type="gemini", model=model, base_url=URL, secret=SECRET,
                daily_limit=ceiling, counts_failed_requests=True, min_interval_seconds=60,
-               timeout_seconds=TIMEOUT, thinking_level=effort.upper(), max_output_tokens=max(CAPS))
+               timeout_seconds=timeout, thinking_level=effort.upper(), max_output_tokens=max(CAPS))
     usage = pe.provider_usage(state, row, stamp)
     observation = env.get("PROJECT_OBSERVATION", "")
     if not observation:
@@ -125,7 +136,8 @@ def owner_grant(env, state, stamp, cells):
     def midnight(tz):
         return (seen.astimezone(tz) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
 
-    expires = min(seen + timedelta(hours=1), *(midnight(tz) for tz in (pe.PACIFIC, pe.UTC, ZoneInfo("Asia/Taipei"))))
+    lifetime = timedelta(minutes=75 if timeout == LONG_TIMEOUT else 60)
+    expires = min(seen + lifetime, *(midnight(tz) for tz in (pe.PACIFIC, pe.UTC, ZoneInfo("Asia/Taipei"))))
     return Window(row, seen, expires, sha256(env[SECRET].encode()).digest(), used, utc + delta)
 
 
@@ -137,7 +149,8 @@ class ReservedMeter(bench.Meter):
 
     def reserve(self, state):
         if (state is not self.state or self.reserved != self.calls
-                or not self.grant.valid(state, pe.now(), self.calls + 1, TIMEOUT + pe.REQUEST_CLEANUP_SECONDS)):
+                or not self.grant.valid(state, pe.now(), self.calls + 1,
+                                        self.grant.row["timeout_seconds"] + pe.REQUEST_CLEANUP_SECONDS)):
             raise pe.StopRun()
         pe.publish_budget(state)
         self.reserved += 1
@@ -147,24 +160,29 @@ class ReservedMeter(bench.Meter):
         token = kwargs["headers"]["x-goog-api-key"]
         if (self.reserved != self.calls + 1 or self.row != dict(row, max_output_tokens=self.result["cap"])
                 or url != URL + "/models/" + row["model"] + ":generateContent"
-                or sha256(token.encode()).digest() != self.grant.binding or kwargs["timeout"] != TIMEOUT
+                or sha256(token.encode()).digest() != self.grant.binding or kwargs["timeout"] != row["timeout_seconds"]
                 or kwargs["allow_redirects"] is not False or self.result["cap"] not in CAPS
                 or kwargs["json"]["generationConfig"] != dict(
                     responseMimeType="application/json", maxOutputTokens=self.result["cap"],
                     thinkingConfig=dict(thinkingLevel=row["thinking_level"], includeThoughts=False))
-                or not self.grant.valid(self.state, pe.now(), self.reserved, TIMEOUT + pe.REQUEST_CLEANUP_SECONDS)):
+                or not self.grant.valid(self.state, pe.now(), self.reserved, row["timeout_seconds"] + pe.REQUEST_CLEANUP_SECONDS)):
             raise pe.StopRun()
         return super().post(url, **kwargs)
 
 
 def run(env, results, cert, session):
-    if not cert or not pe.BUDGET.is_file() or results != plan(env["CONTROL"], env["CASES"]):
+    timeout = comparison_timeout(env)
+    if not cert or not pe.BUDGET.is_file() or results != plan(env["CONTROL"], env["CASES"], timeout):
         raise pe.Invalid("Missing certificate or restored budget")
     stamp = pe.now()
     state = pe.budget_state(pe.BUDGET, stamp)
     grant = owner_grant(env, state, stamp, len(results))
     meter = ReservedMeter(session, grant, state)
-    p = pe.Providers(meter, {SECRET: env[SECRET]}, config=[grant.row], state=state, current=pe.now, publish=meter.reserve)
+    timing = {"deadline": time.monotonic() + LONG_RUN_SECONDS} if timeout == LONG_TIMEOUT else {}
+    p = pe.Providers(meter, {SECRET: env[SECRET]}, config=[grant.row], state=state, current=pe.now,
+                     publish=meter.reserve, **timing)
+    # Include per-request pacing, a durable reservation, and cleanup for BOTH cells.
+    pair_seconds = 2 * (timeout + 60 + 90 + pe.REQUEST_CLEANUP_SECONDS)
     key = grant.row["id"]
     p.next[key] = p.clock() + 60
     stopped = None
@@ -172,8 +190,8 @@ def run(env, results, cert, session):
         if not stopped and index % 2 == 0:
             if max(grant.pacific, grant.utc) + meter.calls + 2 > grant.row["daily_limit"]:
                 stopped = "insufficient-pair-quota"
-            elif (p.deadline - p.clock() <= CELL_SECONDS * 2
-                  or not grant.valid(state, pe.now(), meter.calls, CELL_SECONDS * 2)):
+            elif (p.deadline - p.clock() <= pair_seconds
+                  or not grant.valid(state, pe.now(), meter.calls, pair_seconds)):
                 stopped = "insufficient-pair-time"
         if stopped:
             result.update(status=stopped, attempted=False)
@@ -223,7 +241,9 @@ def main():
     control, cases = env.get("CONTROL"), env.get("CASES", "")
     if control == ALL_CONTROLS and env.get("PROJECT_OBSERVATION"):
         raise pe.Invalid("Use the dedicated unbilled project confirmation without a single-model observation")
-    groups = [(name, plan(name, cases)) for name in (CONTROL_ORDER if control == ALL_CONTROLS else (control,))]
+    timeout = comparison_timeout(env)
+    groups = [(name, plan(name, cases, timeout))
+              for name in (CONTROL_ORDER if control == ALL_CONTROLS else (control,))]
     results = [row for _, rows in groups for row in rows]
     live = env.get("PROJECT_CONFIRMED") == "1"
     args = SimpleNamespace(live=live, profile=bench.FIXED_COMPARISON, provider=results[0]["provider"])

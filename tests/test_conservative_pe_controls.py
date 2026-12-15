@@ -120,6 +120,42 @@ class PairedControls(unittest.TestCase):
             self.saved.clear()
             self.http.post.reset_mock()
 
+    def test_long_comparison_reserves_and_seals_exact_timeout(self):
+        env = self.env("hydrogen-high", cases="1,2,3,4") | {
+            "CONTROL_TIMEOUT": "300", "PROJECT_OBSERVATION": ""}
+        packets, rows = self.execute(env)
+        self.assertEqual([call.kwargs["timeout"] for call in self.http.post.call_args_list], [300] * 8)
+        self.assertEqual([row["timeout"] for row in rows], [300] * 8)
+        self.assertEqual(len(self.saved), 8)
+        self.assertEqual([row["status"] for row in rows], ["validated"] * 8)
+        self.assertTrue(all(":300:" in row["cell"] for row in rows))
+        decoded = subprocess.run(["/usr/bin/openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                  "-inkey", self.key], input=base64.b64decode(packets[0]["encryptedAnswer"]),
+                                 capture_output=True, env={"LC_ALL": "C"}, check=True)
+        self.assertEqual(json.loads(decoded.stdout)["timeout"], 300)
+
+    def test_long_comparison_cannot_cross_quota_day_boundary(self):
+        stamp = NOW.replace(hour=23, minute=50)
+        self.now.return_value = stamp
+        self.state.clear()
+        self.state.update(pe.empty_budget(stamp))
+        env = self.env("direct-high") | {"CONTROL_TIMEOUT": "300", "PROJECT_OBSERVATION": ""}
+        packets, rows = self.execute(env)
+        self.assertEqual(packets, [])
+        self.assertEqual([r["status"] for r in rows], ["insufficient-pair-time"] * 2)
+        self.http.post.assert_not_called()
+        self.publish.assert_not_called()
+
+    def test_unsupported_extended_timeout_combinations_do_not_send(self):
+        env = self.env() | {"PROJECT_OBSERVATION": ""}
+        for changes in ({"CONTROL_TIMEOUT": "301"}, {"CONTROL_TIMEOUT": "nan"},
+                        {"CONTROL_TIMEOUT": "300", "CONTROL": "all-gemini"},
+                        {"CONTROL_TIMEOUT": "300", "PROJECT_OBSERVATION": "unexpected"}):
+            with self.assertRaises(pe.Invalid):
+                self.execute(env | changes)
+        self.session.assert_not_called()
+        self.publish.assert_not_called()
+
     def test_no_partial_pair_and_no_replay_after_failed_attempt(self):
         self.state["providers"]["gemini-flash"] = 12
         packets, rows = self.execute(self.env("flash-low", cases="1,2", utc=12, extra=4))

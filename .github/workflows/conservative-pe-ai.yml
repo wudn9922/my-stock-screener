@@ -24,12 +24,17 @@ on:
       controls:
         type: choice
         options: [none, all-gemini, flash-low, flash-medium, flash-high, hydrogen-high, direct-high]
-        description: 'Comparison only: 8000 + 16000 / 180s per public case. all-gemini covers all five presets sequentially; leave confirmation off for an offline plan.'
+        description: 'Comparison only: 8000 + 16000 per public case. all-gemini covers all five presets at 180s; leave confirmation off for an offline plan.'
         default: none
       control_cases:
         type: string
         description: 'Comparison only: unique 1–4 comma-separated, e.g. 1,2 (NHC, CBAN, AME, ORCL). Skip previously run pairs.'
         default: '1'
+      control_timeout:
+        type: choice
+        options: ['180', '300']
+        description: 'Comparison only: seconds per request. 300 requires one preset and no usage observation.'
+        default: '180'
       confirm_comparison:
         type: boolean
         description: 'Owner: confirm the existing key remains on the same dedicated Free Tier project with billing disabled and no paid fallback. Google enforces its own quota; run untested pairs only.'
@@ -81,7 +86,7 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: conservative-pe-ai.yml
-      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.confirm_project && !inputs.project_observation && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') }}
+      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.confirm_project && !inputs.project_observation && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') && (!inputs.control_timeout || inputs.control_timeout == '180') }}
   verify:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -131,9 +136,8 @@ jobs:
       group: conservative-pe-benchmark
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    # Five sequential presets, each retaining the existing 45-minute process
-    # and 180-second request limits. Dispatch outside normal publication windows.
-    timeout-minutes: ${{ inputs.controls == 'all-gemini' && 245 || 55 }}
+    # Longer individual requests are single-preset only, outside publication windows.
+    timeout-minutes: ${{ inputs.controls == 'all-gemini' && 245 || inputs.control_timeout == '300' && 85 || 55 }}
     permissions:
       contents: write
     steps:
@@ -150,6 +154,7 @@ jobs:
         env:
           CONTROL: ${{ inputs.controls }}
           CASES: ${{ inputs.control_cases }}
+          CONTROL_TIMEOUT: ${{ inputs.control_timeout }}
           REVIEW_CERTIFICATE: ${{ inputs.review_certificate }}
           PROJECT_CONFIRMED: ${{ inputs.confirm_comparison && '1' || '0' }}
           PROJECT_OBSERVATION: ${{ inputs.control_observation }}
@@ -166,6 +171,7 @@ jobs:
       (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) &&
       github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
       inputs.mode != 'comparison' && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') &&
+      (!inputs.control_timeout || inputs.control_timeout == '180') &&
       vars.GENERATED_BRANCH_MODE == '1' && vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1' &&
       ((!inputs.confirm_project && !inputs.project_observation) ||
        (github.event_name == 'workflow_dispatch' && inputs.confirm_project && inputs.project_observation &&
