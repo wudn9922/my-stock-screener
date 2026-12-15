@@ -1,0 +1,106 @@
+"""Manual OrcaRouter / Zro free fill and blind comparison: offline HTTP only."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from scripts import conservative_pe_free_fill as fill
+from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, response
+
+pe = fill.pe
+KEY = "not-a-real-credential"
+ENV = {pe.ORCA_SECRET: KEY, pe.ZRO_SECRET: KEY}
+
+
+def company(symbol, market="US"):
+    return dict(PUBLIC, symbol=symbol, market=market)
+
+
+def completion(model, **changes):
+    payload = dict(model=model, choices=[{"finish_reason": "stop", "message": {"content": json.dumps(ANSWER)}}])
+    return response(payload={**payload, **changes})
+
+
+def evidence(c, *args):
+    return dict(c, companyName="Test Inc."), NEWS, SEGMENTS
+
+
+class RouteTests(unittest.TestCase):
+    def test_every_route_uses_max_reasoning_16000_tokens_and_300_seconds(self):
+        for name in fill.ROUTES:
+            row = fill.route_row(name, 50)
+            pe.check_openrouter(row)
+            self.assertEqual((row["reasoning_effort"], row["max_output_tokens"], row["timeout_seconds"]),
+                             ("max", 16000, 300))
+            self.assertEqual(row["model"], fill.ROUTES[name][1])
+
+    def test_validator_still_rejects_out_of_range_limits(self):
+        row = fill.route_row("orca-hy4", 50)
+        for bad in (dict(timeout_seconds=301), dict(reasoning_effort="ultra"), dict(daily_limit=51),
+                    dict(max_output_tokens=16385), dict(model="tencent/hy4-preview")):
+            with self.assertRaises(pe.Invalid):
+                pe.check_openrouter(dict(row, **bad))
+        with self.assertRaises(pe.Invalid):
+            pe.check_openrouter(dict(fill.route_row("zro-v41", 50), model="auto"))
+        # The daily routes are unchanged: no reasoning effort and a 180 s wait.
+        daily = pe.aa_orcarouter_provider("tencent/hy4-preview-free")
+        self.assertNotIn("reasoning_effort", daily)
+        self.assertEqual(daily["timeout_seconds"], 180)
+
+    def test_request_body_asks_for_max_effort_and_16000_tokens(self):
+        session = Mock()
+        session.post.return_value = completion("tencent/hy4-preview-free")
+        providers = fill.make_providers(session, ENV, "orca-hy4", 5, 10_000, current=lambda: NOW,
+                                        clock=lambda: 0, sleep=Mock())
+        with redirect_stdout(StringIO()):
+            providers.analyze(*evidence(company("A")))
+        call = session.post.call_args
+        self.assertEqual(call.args[0], pe.ORCA_BASE + "/chat/completions")
+        self.assertEqual((call.kwargs["json"]["reasoning_effort"], call.kwargs["json"]["max_tokens"]), ("max", 16000))
+        self.assertEqual(call.kwargs["json"]["model"], "tencent/hy4-preview-free")
+
+
+class CompareTests(unittest.TestCase):
+    def test_saves_each_route_answer_and_the_qwen_report_without_touching_output(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, out = root / "reports", root / "compare"
+            output.mkdir()
+            original = json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b"))
+            (output / "QW.json").write_text(original)
+            sessions = {name: Mock() for name in ("orca-hy4", "orca-v41")}
+            sessions["orca-hy4"].post.return_value = completion("tencent/hy4-preview-free")
+            sessions["orca-v41"].post.return_value = completion("deepseek/deepseek-v4.1-flash-free", usage={"cost": 0.002})
+            factories = {name: fill.make_providers(sessions[name], ENV, name, 3, 10_000, current=lambda: NOW,
+                                                   clock=lambda: 0, sleep=Mock()) for name in sessions}
+            with patch.object(pe, "evidence_for", side_effect=evidence), redirect_stdout(StringIO()) as log:
+                rows = fill.compare([company("QW")], output, out, Mock(), Mock(), factories, current=lambda: NOW)
+            self.assertNotIn(KEY, log.getvalue())
+            self.assertEqual([(r[1], r[2]) for r in rows], [("orca-hy4", "written"), ("orca-v41", "failed")])
+            self.assertEqual(json.loads((out / "orca-hy4" / "QW.json").read_text())["model"], "tencent/hy4-preview-free")
+            self.assertFalse((out / "orca-v41" / "QW.json").exists())  # a reported charge is never kept
+            self.assertEqual((out / "qwen" / "QW.json").read_text(), original)
+            self.assertTrue((out / "evidence" / "QW.txt").read_text().strip())
+            self.assertEqual((output / "QW.json").read_text(), original)
+
+
+class MainTests(unittest.TestCase):
+    def test_requires_confirmation_known_routes_and_keys(self):
+        cases = (({}, ["--mode", "compare"]),
+                 (dict(ENV), ["--mode", "compare"]),
+                 ({"FREE_FILL_CONFIRMED": "1"}, ["--mode", "compare"]),
+                 (dict(ENV, FREE_FILL_CONFIRMED="1"), ["--mode", "compare", "--routes", "orca-hy4,openrouter"]),
+                 (dict(ENV, FREE_FILL_CONFIRMED="1"), ["--mode", "compare", "--routes", "orca-hy4,orca-hy4"]),
+                 (dict(ENV, FREE_FILL_CONFIRMED="1"), ["--mode", "fill", "--routes", "orca-hy4,orca-v41"]),
+                 (dict(ENV, FREE_FILL_CONFIRMED="1"), ["--mode", "fill", "--routes", "orca-hy4", "--max-calls", "51"]),
+                 (dict(ENV, FREE_FILL_CONFIRMED="1"), ["--mode", "compare", "--count", "7"]))
+        for env, argv in cases:
+            with patch.dict(fill.os.environ, env, clear=True), self.assertRaises(pe.Invalid):
+                fill.main(["--selector", "x", *argv])
+
+
+if __name__ == "__main__":
+    unittest.main()

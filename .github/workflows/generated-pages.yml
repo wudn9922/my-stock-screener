@@ -30,6 +30,7 @@ on:
       - TW Margin Temperature
       - Conservative PE AI
       - Conservative PE ember fill
+      - Conservative PE free fill
       - Squash generated snapshot
     types: [completed]
     branches: [main]

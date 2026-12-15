@@ -973,15 +973,23 @@ def aa_orcarouter_provider(model, daily_limit=ORCA_DAILY):
 def check_aa_orcarouter(row):
     # Only a '-free' id (priced at zero, never billed to the wallet) on the
     # OrcaRouter endpoint, within the free daily and per-minute limits.
-    if (row.keys() != ORCA_ROUTE_FIELDS or row["id"] != ORCA_ROUTE or row["type"] != "openai-compatible"
+    if (not ORCA_ROUTE_FIELDS <= row.keys() <= ORCA_ROUTE_FIELDS | {"reasoning_effort"} or row["id"] != ORCA_ROUTE
+            or row["type"] != "openai-compatible"
             or row["secret"] != ORCA_SECRET or row["base_url"] != ORCA_BASE or not isinstance(row["model"], str)
             or not ORCA_FREE_MODEL.fullmatch(row["model"]) or ".." in row["model"]
             or row["counts_failed_requests"] is not True):
         raise Invalid("Invalid AA free route")
-    for name, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 180),
-                            ("daily_limit", 1, ORCA_DAILY), ("min_interval_seconds", 7, 120)):
+    check_free_route_limits(row, ORCA_DAILY)
+
+
+def check_free_route_limits(row, daily):
+    # Owner-run manual fills may wait up to 300 s and ask for a reasoning effort.
+    for name, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 300),
+                            ("daily_limit", 1, daily), ("min_interval_seconds", 7, 120)):
         if type(row[name]) is not int or not low <= row[name] <= high:
             raise Invalid("Invalid AA free route")
+    if row.get("reasoning_effort", "none") not in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+        raise Invalid("Invalid AA free route")
 
 
 def orcarouter_model_matches(actual, requested):
@@ -1008,14 +1016,12 @@ def aa_zro_provider(daily_limit=ZRO_DAILY):
 
 def check_aa_zro(row):
     # Only the free-allowance model on the Zro endpoint, never 'auto' or a paid model.
-    if (row.keys() != ORCA_ROUTE_FIELDS or row["id"] != ZRO_ROUTE or row["type"] != "openai-compatible"
+    if (not ORCA_ROUTE_FIELDS <= row.keys() <= ORCA_ROUTE_FIELDS | {"reasoning_effort"} or row["id"] != ZRO_ROUTE
+            or row["type"] != "openai-compatible"
             or row["secret"] != ZRO_SECRET or row["base_url"] != ZRO_BASE or row["model"] != ZRO_MODEL
             or row["counts_failed_requests"] is not True):
         raise Invalid("Invalid AA free route")
-    for name, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 180),
-                            ("daily_limit", 1, ZRO_DAILY), ("min_interval_seconds", 7, 120)):
-        if type(row[name]) is not int or not low <= row[name] <= high:
-            raise Invalid("Invalid AA free route")
+    check_free_route_limits(row, ZRO_DAILY)
 
 
 def zro_model_matches(actual):
