@@ -1,3 +1,4 @@
+import {categories,downloadBackup,parseBackup,restoreBackup,type Category} from '../watchlists/backup';
 import { PreviousReportDate } from '../ui/PreviousReportDate';
 import { loadInsiderBuys } from '../report/insiderBuys';
 import { loadMonthlyRevenue } from '../report/monthlyRevenue';
@@ -86,7 +87,7 @@ function BackupCounts({ document: { lists }, compact = false }: { document: Watc
   const conditions = lists.reduce((sum, list) => sum + countFilters(parseFilters(list.filters)), 0);
   if (compact) return <>{total === undefined ? `備份清單 ${lists.length}` : `清單 ${total}`}・收藏 {favorites ?? '—'}・條件 {conditions}</>;
   return <>
-    <p>{total !== undefined && `清單頁共 ${total} 份。`}圖表收藏 {favorites ?? '—'} 檔與分組不在這份備份中。</p>
+    <p>{total !== undefined && `清單頁共 ${total} 份。`}圖表收藏 {favorites ?? '—'} 檔、分組與個股均線都包含在備份中。</p>
     <ul aria-label="匯出備份內容">
       <li>備份清單 {lists.length} 份（手動 {manual} 份、條件清單 {lists.length - manual} 份）</li>
       <li>篩選條件 {conditions} 個</li>
@@ -109,6 +110,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const sync = watchlistCloudSync(store);
   const { document, error: storageError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const selected = document.lists.find((entry) => entry.id === requested) ?? document.lists[0];
+  // Lists or the user's own parameter groups make a backup worth exporting; an untouched account has neither.
+  const customGroups = useKnownCustomGroupCount();
+  const nothingToExport = document.lists.length === 0 && !customGroups;
   const [boardSource, setBoardSource] = useState<BoardTab>();
   const [listsView, setListsView] = useState<'lists' | 'holdings'>('lists');
   // Desktop and compact layouts share the existing sub-view URLs. Do not shadow
@@ -332,33 +336,46 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       setAttempt((value) => value + 1);
       setCloudMessage('雲端清單已匯入；之後開啟會先讀取每日紀錄，再比較上次開啟時的名單。');
     });
-  const download = () => {
-    if (!canPersist()) {
-      setError('目前僅允許暫存，不能匯出個人清單備份。');
-      return;
-    }
-    if (!store.getSnapshot().document.lists.length) {
-      setError('目前沒有可匯出的清單。');
-      return;
-    }
-    const url = URL.createObjectURL(new Blob([store.exportRaw()], { type: 'application/json' }));
-    const anchor = globalThis.document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'atlas-watchlists.json';
-    anchor.click();
-    URL.revokeObjectURL(url);
+  const manualName = useRef<HTMLInputElement>(null);
+  const startManual = () => {
+    setActionsOpen(false);
+    setListsView('lists');
+    setCreating(true);
+    requestAnimationFrame(() => manualName.current?.focus());
   };
-  const importFile = (file: File | undefined) => {
-    if (file)
-      void file.text().then((raw) =>
-        action(() => {
-          if (confirm('匯入會取代目前的條件清單，建議先匯出備份。是否繼續？')) {
-            store.importJson(raw);
-            setAttempt((value) => value + 1);
-          }
-        }),
-      );
+  const [preview,setPreview]=useState<ReturnType<typeof parseBackup>>();
+  const [selectedCategories,setCategories]=useState<Category[]>([]);
+  const [busy,setBusy]=useState(false);
+  const perform=async(fn:()=>Promise<unknown>)=>{
+    setError(null); setBusy(true);
+    try{await fn()}catch(e){setError(e instanceof Error? e.message:'無法讀取備份')}finally{setBusy(false)}
   };
+  const download=()=>void perform(()=>downloadBackup(context));
+  const importFile=(file?:File)=>{
+    if(file) void perform(async()=>{
+      setPreview(undefined);
+      const data=parseBackup(await file.text());
+      if(context!==getStorageContextKey())return;
+      setCategories(data.version===1?['lists']:Object.keys(categories) as Category[]);
+      setPreview(data);
+    });
+  };
+  const restore=preview && <fieldset className="console-card restore-preview" disabled={busy}>
+    <legend>還原預覽</legend>
+    {(Object.keys(categories) as Category[]).map(key=>{
+      if(preview.version===1 && key!=='lists')return null;
+      const count=preview.version===1?preview.lists.length:preview[key].length;
+      return <label key={key}><input type="checkbox" checked={selectedCategories.includes(key)}
+        onChange={e=>setCategories(e.target.checked?[...selectedCategories,key]:selectedCategories.filter(k=>k!==key))}/>
+        {categories[key]}（{count}）</label>;
+    })}
+    <p>還原前會先下載目前備份。勾選的清單與收藏會被取代，分組與均線依組名和代號合併。</p>
+    <button className="primary-button" disabled={!selectedCategories.length} onClick={()=>void perform(async()=>{
+      await restoreBackup(context,preview,selectedCategories);
+      setAttempt(value=>value+1);setPreview(undefined);
+    })}>確認還原</button>
+    <button className="ghost-button" onClick={()=>setPreview(undefined)}>取消</button>
+  </fieldset>;
   const create = (event: FormEvent) => {
     event.preventDefault();
     action(() => {
@@ -477,16 +494,17 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             <>
             <section className="console-card me-backup" aria-label="清單備份">
               {(error || storageError) && <p role="alert" className="console-message">{error || storageError}</p>}
-              <p className="muted">匯入會取代目前的手動與條件清單，建議先匯出備份。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
+              <p className="muted">匯入時可選擇要還原的類別。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
               {canPersist() && !storageError && <BackupCounts document={document} />}
-              {canPersist() && !storageError && document.lists.length === 0 && <p className="muted">目前沒有可匯出的清單。</p>}
+              {canPersist() && !storageError && nothingToExport && <p className="muted">目前沒有可匯出的清單。</p>}
               <div className="console-actions">
-                <button type="button" className="ghost-button" disabled={!canPersist() || !document.lists.length || !!storageError} onClick={download}
+                <button type="button" className="ghost-button" disabled={!canPersist() || nothingToExport || !!storageError} onClick={download}
                   title={!canPersist() ? '目前僅暫存，未獲保存授權' : undefined}>匯出清單備份</button>
                 <button type="button" className="ghost-button" onClick={() => imported.current?.click()}>匯入備份</button>
                 <input type="file" ref={imported} accept="application/json,.json" hidden
                   onChange={(event) => { importFile(event.target.files?.[0]); event.target.value = ''; }} />
               </div>
+            {restore}
             </section>
             {cloudManagement}
             {cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}
@@ -588,12 +606,12 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         <section className="wb-action-sheet" role="dialog" aria-modal="true" aria-label="清單操作" data-dialog-focus="watchlist-actions" onClick={event => event.stopPropagation()}>
           <div className="wb-action-sheet-title"><b>清單操作</b><button type="button" aria-label="關閉清單操作" onClick={() => setActionsOpen(false)}>關閉</button></div>
           <button type="button" onClick={() => { setActionsOpen(false); navigate({ page: 'screener', group: 'universe-tw' }); }}>以篩選條件建立清單</button>
-          <button type="button" onClick={() => { setActionsOpen(false); setListsView('lists'); setCreating(true); }}>建立手動清單</button>
+          <button type="button" onClick={startManual}>建立手動清單</button>
           {backupLink(true)}
         </section>
       </div>}
       {section === 'lists' && (
-        <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} onSourceChange={setBoardSource} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
+        <WatchlistBoard actionsOpen={actionsOpen} onCreate={startManual} viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} onSourceChange={setBoardSource} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
           onSelectList={id => navigate({ page: 'watchlist', list: id })} openChart={openChart} navigate={navigate} />
       )}
       {/* 清單 tab: below the list (in 持股 the panel renders later and must stay first on phones).
@@ -659,7 +677,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             <button type="button" className="primary-button" onClick={() => navigate({ page: 'screener', group: 'universe-tw' })}>
               以篩選條件建立清單
             </button>
-            <button type="button" className="ghost-button" onClick={() => setCreating((value) => !value)}>
+            <button type="button" className="ghost-button manual-action" onClick={startManual}>
               建立手動清單
             </button>
             {backupLink()}
@@ -668,7 +686,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             <form className="console-form console-card" onSubmit={create}>
               <label>
                 清單名稱
-                <input aria-label="手動清單名稱" value={name} onChange={(event) => setName(event.target.value)} maxLength={40} required />
+                <input ref={manualName} aria-label="手動清單名稱" value={name} onChange={(event) => setName(event.target.value)} maxLength={40} required />
               </label>
               <label>
                 市場

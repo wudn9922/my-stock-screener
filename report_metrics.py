@@ -55,6 +55,8 @@ UNIVERSE_FIELDS = [
     "rsScore",
     "atrPct",
     "range20",
+    "r126",
+    "ytd",
 ]
 
 MARKET_BENCHMARKS = {
@@ -75,7 +77,7 @@ UNIVERSE_QUALITY_FIELD = "dataAnomaly"
 # 既有檔案中 scope=full 的市場，asOf 不早於 main.py 同市場 asOf 這麼多天就保留（不被每日掃描名單覆蓋）
 FULL_FRESH_DAYS = 5
 
-RETURN_PERIODS = (5, 21, 63)
+RETURN_PERIODS = (5, 21, 63, 126)
 MA_WINDOWS = (20, 50, 200)
 EMA_SPAN = 20
 SLOPE_BARS = 5
@@ -456,8 +458,11 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
         round_or_none(trade_volume[-VOLUME_AVERAGE_BARS:].mean()) if complete_volume_window else None
     )
 
+    prior_year = close[dates.year < dates[-1].year]
     return {
         "bars": int(bars),
+        "r126": round_or_none(returns[126]),
+        "ytd": round_or_none((last / prior_year[-1] - 1) * 100) if len(prior_year) and prior_year[-1] > 0 else None,
         "r5": round_or_none(returns[5]),
         "r21": round_or_none(returns[21]),
         "r63": round_or_none(returns[63]),

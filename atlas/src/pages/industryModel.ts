@@ -21,10 +21,9 @@ export const MIN_CLASSIFIED_SHARE = 0.5;
 /** Market cap is the size basis only when at least this share of the stocks carries one. */
 export const CAP_COVERAGE = 0.6;
 
-export const INDUSTRY_PERIODS = ['d1', 'w1', 'm1', 'm3'] as const;
+export const INDUSTRY_PERIODS = ['d1', 'w1', 'm1', 'm3', 'm6', 'ytd'] as const;
 export type IndustryPeriod = (typeof INDUSTRY_PERIODS)[number] & PeriodKey;
 export const isIndustryPeriod = (period: string): period is IndustryPeriod => (INDUSTRY_PERIODS as readonly string[]).includes(period);
-/** The universe has no 6-month / YTD return, so those fall back to 3 months on the industry map. */
 export const clampIndustryPeriod = (period: PeriodKey): IndustryPeriod => (isIndustryPeriod(period) ? period : 'm3');
 
 /** What the cells are sized by (and what 「加權」 weights with). */
@@ -91,7 +90,7 @@ export function stockOf(item: GroupItem): IndustryStock {
     name: item.name,
     marketCap: posOrNull(item.profile?.marketCap),
     turnover: posOrNull(item.metrics?.turnover20),
-    returns: { d1: item.changePct, w1: item.metrics?.r5 ?? null, m1: item.metrics?.r21 ?? null, m3: item.metrics?.r63 ?? null },
+    returns: { d1: item.changePct, w1: item.metrics?.r5 ?? null, m1: item.metrics?.r21 ?? null, m3: item.metrics?.r63 ?? null, m6:item.metrics?.r126 ?? null, ytd:item.metrics?.ytd ?? null },
   };
 }
 

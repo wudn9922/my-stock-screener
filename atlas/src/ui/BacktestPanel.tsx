@@ -1,3 +1,4 @@
+import { EquityChart } from './EquityChart';
 import { BacktestPeriodRange } from './BacktestPeriodRange';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
@@ -479,6 +480,12 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
               </dd>
             </div>
           </dl>
+          {output.hold && <>
+            <h3>同期間買進持有</h3>
+            <p>報酬 {percentText(output.hold.totalReturn)} · 最大回撤 {percentText(output.hold.maxDrawdown)}</p>
+            <p className="small muted">首根開盤買進，末根收盤賣出，計入相同手續費、滑價與證交稅。策略未平倉部位按收盤價估值。</p>
+            <EquityChart result={output}/>
+          </>}
           <details className="research-details">
             <summary>訊號（{output.signals.length}）</summary>
             {output.signals.length ? (

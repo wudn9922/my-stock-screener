@@ -124,7 +124,7 @@ export function mergeLegacySettings(
   const compatibleAlerts = legacy.app.alerts.filter(alert => {
     if (alert.kind !== 'drawing' || !alert.enabled) return true;
     const drawing = symbols.find(symbol => symbol.symbol === alert.symbol)?.drawings.find(item => item.id === alert.drawingId);
-    const compatible = !!drawing && (drawing.type === 'horizontal' || drawing.type === 'ray') && drawing.scope.timeframes.includes(alert.timeframe);
+    const compatible = !!drawing && (drawing.type === 'horizontal' || drawing.type === 'ray') && drawing.scope.timeframes.includes(alert.timeframe!);
     if (!compatible) conflicts++;
     return compatible;
   });

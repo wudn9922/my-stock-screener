@@ -179,7 +179,7 @@ const legacySymbolStateSchema = z.object({
 export const alertSchema = z.object({
   id: z.string().min(1).max(100),
   symbol,
-  timeframe: tf,
+  timeframe: tf.optional(),
   kind: z.enum(['level', 'ma', 'drawing']),
   direction: z.enum(['above', 'below', 'cross']),
   level: finite.optional(),
@@ -192,7 +192,7 @@ export const alertSchema = z.object({
   lastEvaluated: finite.nullable().default(null),
   baseline: finite.nullable().default(null),
   referencePrice: finite.nullable().default(null),
-}).refine(a => a.kind === 'level' ? a.level !== undefined : a.kind === 'ma' ? !!a.maType && !!a.period : !!a.drawingId, 'Missing alert condition');
+}).refine(a => a.kind === 'level' || !!a.timeframe, 'Missing alert timeframe').refine(a => a.kind === 'level' ? a.level !== undefined : a.kind === 'ma' ? !!a.maType && !!a.period : !!a.drawingId, 'Missing alert condition');
 export type AlertDefinition = z.infer<typeof alertSchema>;
 const presetFields = {
   id: z.string().min(1).max(100),
@@ -222,7 +222,23 @@ const appFields = {
   provider: z.enum(['demo', 'yahoo', 'snapshot', 'market']),
   recentSymbols: z.array(symbol).max(20).default([]),
   drawingDefaults: z.partialRecord(tool, drawingStyleSchema).default({}),
-  alerts: z.array(alertSchema).max(1000).default([]),
+  alerts: z.array(alertSchema).max(1000).default([]).transform(alerts => {
+    const prices = new Map<string, AlertDefinition>();
+    return alerts.filter(alert => {
+      if (alert.kind !== 'level') return true;
+      delete alert.timeframe;
+      const key = JSON.stringify([alert.symbol,alert.direction,alert.level]);
+      const previous = prices.get(key);
+      if (!previous) { prices.set(key,alert); return true; }
+      previous.enabled ||= alert.enabled;
+      if ((alert.lastTriggered ?? -1) > (previous.lastTriggered ?? -1)) previous.lastTriggered = alert.lastTriggered;
+      if ((alert.lastEvaluated ?? -1) > (previous.lastEvaluated ?? -1)) {
+        previous.lastEvaluated = alert.lastEvaluated;
+        previous.baseline = alert.baseline;
+      }
+      return false;
+    });
+  }),
   workspace: workspaceSchema.default({ rightOpen: true, rightTab: 'indicators', debug: false }),
 };
 const v3AppFields = {
@@ -267,7 +283,7 @@ function checkExportRelations(d: { app: AppSettings; symbols: SymbolState[] }, c
   for (const alert of d.app.alerts) {
     if (alert.kind !== 'drawing' || !alert.enabled) continue;
     const drawing = d.symbols.find(s => s.symbol === alert.symbol)?.drawings.find(x => x.id === alert.drawingId);
-    if (!validDrawingAlert(drawing, alert.timeframe)) c.addIssue({ code: 'custom', message: 'Orphan or out-of-scope drawing alert' });
+    if (!validDrawingAlert(drawing, alert.timeframe!)) c.addIssue({ code: 'custom', message: 'Orphan or out-of-scope drawing alert' });
   }
 }
 const v3ExportEnvelope = z.object({ version: z.literal(3), ...v3Envelope });
@@ -333,7 +349,7 @@ function migrateLegacyAlerts(app: AppSettings, symbols: SymbolState[]): AppSetti
     if (!referenced || (referenced.type !== 'horizontal' && referenced.type !== 'ray')) {
       return { ...alert, enabled: false, invalidReason: 'Referenced drawing was deleted', baseline: null };
     }
-    if (!legacyDrawingInTimeframe(referenced, alert.timeframe)) {
+    if (!legacyDrawingInTimeframe(referenced, alert.timeframe!)) {
       return { ...alert, enabled: false, invalidReason: 'Referenced drawing is scoped to another timeframe', baseline: null };
     }
     return alert;

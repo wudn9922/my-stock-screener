@@ -1,7 +1,9 @@
+import { watchlistStore } from '../watchlists/store';
+import { taiwanAdrs } from '../market-data/taiwanAdrs';
 import { INITIAL_IPOS } from '../ipo/initial';
 import { loadIpos, matchIpos, type IpoCompany } from '../ipo/ipoWatch';
 import { IpoDetails } from './IpoDetails';
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { ArrowUpRight, Clock, Search, X } from 'lucide-react';
 import { sitePreferences, type RecentSearch } from '../app/sitePreferences';
 import { isCanonicalSymbol, isIndexSymbol, MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
@@ -130,10 +132,21 @@ export function SymbolSearch({
       clearTimeout(timer);
     };
   }, [includeTaiwanFunds, trimmed]);
+  const store = watchlistStore();
+  const lists = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot).document.lists;
   const results = useMemo<SearchResult[]>(() => {
     const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed, listedUs).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: ipo.status === '已上市' ? 'IPO 已上市' : 'IPO 申報', kind: 'ipo', ipo }));
     if (unsupportedMainlandSymbol(trimmed)) return [];
-    if (!trimmed) return [...recent.filter(item => !unsupportedMainlandSymbol(item.symbol)).map((item) => ({ ...item, badge: '最近', kind: 'recent' as const })), ...ipoResults];
+    if (!trimmed) {
+      const symbols = [...new Set(lists.flatMap(list=>list.symbols))].filter(symbol=>!unsupportedMainlandSymbol(symbol));
+      const previous = recent.filter(item=>!unsupportedMainlandSymbol(item.symbol));
+      const first = previous.length ? previous : symbols.map(symbol=>({symbol,name:localSymbols.find(item=>item.symbol===symbol)?.name ?? symbol}));
+      return [...first.slice(0,5).map(item=>({...item,badge:previous.length?'最近':'自選',kind:'recent' as const})), ...ipoResults];
+    }
+    const aliases = taiwanAdrs.filter(a=>a.name.includes(trimmed)||a.symbol===trimmed.toUpperCase()).flatMap(a=>[
+      ...(a.name.includes(trimmed)?[{symbol:a.ticker+'.TW',name:a.name,kind:'stock' as const,badge:'台股'}]:[]),
+      {symbol:a.symbol,name:a.name,badge:'ADR · '+a.ticker,kind:'stock' as const}
+    ]);
     const local = matchLocalSymbols(trimmed, localSymbols).map((item) => ({
       symbol: item.symbol,
       name: item.name,
@@ -144,7 +157,7 @@ export function SymbolSearch({
     const merged: SearchResult[] = [...ipoResults];
     const remoteResults = remote?.query === trimmed ? remote.results : [];
     // Indices from the report first, then the full stock directory.
-    for (const item of [...local.filter((r) => r.kind === 'index'), ...remoteResults, ...local])
+    for (const item of [...local.filter((r) => r.kind === 'index'), ...aliases, ...remoteResults, ...local])
       if (!unsupportedMainlandSymbol(item.symbol) && !seen.has(item.symbol)) {
         seen.add(item.symbol);
         merged.push(item);
@@ -153,7 +166,7 @@ export function SymbolSearch({
     if (!ipoResults.some(item => item.symbol.toUpperCase() === upper) && !seen.has(upper) && isCanonicalSymbol(upper) && !/^\d+$/.test(upper))
       merged.push({ symbol: upper, name: '直接開啟代號', badge: isIndexSymbol(upper) ? '指數' : '代號', kind: 'direct' });
     return merged.slice(0, 20);
-  }, [trimmed, recent, localSymbols, remote, ipos, listedUs]);
+  }, [trimmed, recent, lists, localSymbols, remote, ipos, listedUs]);
   const currentRemote = remote?.query === trimmed ? remote : null;
   const pending = !!trimmed && !unsupportedMainlandSymbol(trimmed) && !currentRemote?.complete;
   const mayAutoSelect = (result: SearchResult) => !pending || !unverifiedBareTicker(result);
@@ -294,7 +307,7 @@ export function SymbolSearch({
           {selectedIpo ? <IpoDetails company={selectedIpo} onBack={() => { setSelectedIpo(null); inputRef.current?.focus(); }} /> : <>
           {!trimmed && (
             <div className="search-section-title">
-              <span>{recent.length ? '最近搜尋' : '近期 IPO'}</span>
+              <span>{recent.length ? '最近開過' : lists.some(list=>list.symbols.length) ? '自選' : '近期 IPO'}</span>
               {!!recent.length && (
                 <button type="button" onClick={() => sitePreferences.clearRecent()}>
                   清除
