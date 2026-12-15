@@ -230,6 +230,13 @@ test("historical screener uses the same condition for entries, retained and exit
   const daily = page.getByRole("button", { name: /新進入 1 檔、離開 1 檔/ });
   await expect(daily).toHaveAttribute("aria-expanded", "false");
   await expect(daily).toHaveAttribute("aria-controls", /.+/);
+  if (page.viewportSize()!.width < 1100) {
+    const list = page.locator('.screener-list');
+    await expect.poll(async () => {
+      const [results, button] = await Promise.all([list.boundingBox(), daily.boundingBox()]);
+      return results && button ? button.y - results.y - results.height : Infinity;
+    }).toBeLessThanOrEqual(45);
+  }
   await expect(daily).not.toContainText(/\d新進入/);
   await expect(daily.locator('.up, .down')).toHaveCount(0);
   expect(await daily.evaluate(el => Number.parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0);
