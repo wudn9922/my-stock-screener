@@ -324,7 +324,9 @@ test('ordinary historical P/E identifies the same weekly close and denominator a
   await setup(page);
   await archives(page, ['AAPL'], symbol => {
     const bars = dailyBars(symbol, 730);
-    return [...bars, { ...bars.at(-1)!, time: Date.parse('2026-10-09T13:30:00Z') / 1000 }];
+    const last = bars.at(-1)!;
+    return [...bars, { time: Date.parse('2026-10-09T13:30:00Z') / 1000,
+      open: last.close, high: last.close * 1.01, low: last.close * .99, close: last.close * 1.005, volume: last.volume + 10_000 }];
   });
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });

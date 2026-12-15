@@ -72,7 +72,8 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   await expect(row.getByTestId('board-extended-quote')).toContainText(inline ? '盤後 105.00 +5.00%' : '盤後 102.00 +2.00%');
   await expect(row.locator('.wb-quote b')).toHaveText('100.00');
   await settleLayout(page);
-  const rowHeight = (await row.boundingBox())!.height;
+  // Check layout height directly, not a subtraction of rounded protocol quad coordinates.
+  const rowHeight = await row.evaluate(el => el.getBoundingClientRect().height);
   if (await page.locator('.site-tabbar').isVisible()) {
     expect(rowHeight).toBeGreaterThanOrEqual(87);
     expect(rowHeight).toBeLessThanOrEqual(89);

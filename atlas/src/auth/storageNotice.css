@@ -134,7 +134,7 @@ a.line-launch-link { margin: 6px 0; text-decoration: none; }
 }
 .site-account-flow > .storage-policy-account[data-signed-in='true'] .email-account-details {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, max-content));
+  grid-template-columns: max-content max-content minmax(0, 1fr);
   justify-content: start;
   gap: 6px 10px;
 }

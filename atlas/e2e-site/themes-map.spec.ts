@@ -119,6 +119,10 @@ test('period, weighting and size controls change the map; the industry map offer
   expect(medianLabels).not.toEqual(weightedLabels);
   const notes = page.locator('.themes-map > .help-disclosure');
   await expect(notes.locator('.help-disclosure-body')).toBeHidden();
+  const industryDate = page.locator('.themes-map > .map-data-date');
+  await expect(industryDate).toBeVisible();
+  await expect(industryDate).toHaveText('產業資料日 2026/10/13');
+  await expect(industryDate.locator('time')).toHaveAttribute('datetime', '2026-10-13');
   await notes.locator('summary').click();
   await expect(notes.locator('.help-disclosure-body')).toBeVisible();
   await expect(notes.locator('.help-disclosure-body')).toContainText('成分股報酬中位數');
@@ -127,7 +131,7 @@ test('period, weighting and size controls change the map; the industry map offer
   await expect(sizes.getByRole('button', { name: '均衡' })).toHaveAttribute('aria-pressed', 'true');
   await expect(sizes.getByRole('button')).toHaveText(['均衡', '等大小', '市值']);
   await expect(page.locator('.themes-map > .help-disclosure .help-disclosure-body')).toContainText('產業市值合計');
-  await expect(page.locator('.themes-map > .help-disclosure .help-disclosure-body')).toContainText('資料日 2026/10/13');
+  await expect(notes.locator('.help-disclosure-body')).not.toContainText('資料日 2026/10/13');
   await expect(page.locator('.themes-map > .help-disclosure .help-disclosure-body')).toContainText('涵蓋 300 檔');
   await sizes.getByRole('button', { name: '等大小' }).click();
   await expect(page.locator('.themes-map > .help-disclosure .help-disclosure-body')).toContainText('每個方塊一樣大');

@@ -117,9 +117,15 @@
 }
 
 .screener-date-label { position: relative; }
+/* Clip only the trigger text: the relative wrapper must not clip its tooltip. */
+.screener-head-date.screener-date-label { overflow: visible; }
 .screener-date-label > button {
   appearance: none; padding: 0; border: 0; background: none; font: inherit;
   color: inherit; line-height: inherit; text-align: start; cursor: pointer;
+  display: block; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+@media (max-width: 1099px) {
+  .screener-date-label > button { min-inline-size: 44px; min-block-size: 44px; }
 }
 .screener-generated-date {
   position: absolute; inset-inline-start: 0; inset-block-start: calc(100% + 4px);

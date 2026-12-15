@@ -7,8 +7,10 @@ export function useLiveQuote(symbol: string, enabled = true): LiveDaily | undefi
   return useQuoteLoad(symbol, enabled).data;
 }
 
-export function useQuoteLoad(symbol: string, enabled = true, freshOnSubscribe = false) {
-  const [value, setValue] = useState<{ symbol: string; data?: LiveDaily; failed?: boolean }>();
+interface QuoteLoadState { data?: LiveDaily; failed?: boolean }
+
+export function useQuoteLoad(symbol: string, enabled = true, freshOnSubscribe = false): QuoteLoadState {
+  const [value, setValue] = useState<QuoteLoadState & { symbol: string }>();
   // A hidden kept page leaves the shared poll loop; returning subscribes again (the feed decides what is stale).
   const active = usePageActive();
   useEffect(() => {

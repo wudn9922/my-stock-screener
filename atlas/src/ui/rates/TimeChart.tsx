@@ -13,6 +13,7 @@ import {
   TickMarkType,
   createChart,
   createSeriesMarkers,
+  type IRange,
   type LogicalRange,
   type SeriesMarker,
   type IChartApi,
@@ -59,7 +60,7 @@ export function timeKey(time: Time | undefined): string | null {
 }
 
 /** Leave space for the first full year even when thousands of dates fit the chart. */
-export function timeChartPaddedRange(range: LogicalRange, width: number, leftPaddingBars: number, leftPaddingPixels: number): LogicalRange {
+export function timeChartPaddedRange(range: IRange<number>, width: number, leftPaddingBars: number, leftPaddingPixels: number): IRange<number> {
   const pad = Math.max(0, Math.min(leftPaddingPixels, width / 3));
   const pixelsAsBars = width > pad ? Math.max(0, range.to - range.from) * pad / (width - pad) : 0;
   return { ...range, from: range.from - Math.max(leftPaddingBars, pixelsAsBars) };
@@ -148,8 +149,9 @@ export function TimeChart({
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       // A low minimum spacing lets fitContent show 20+ years of weekly points on a phone.
       timeScale: { borderVisible: false, rightOffset: 2, minBarSpacing: 0.05,
-        ...(fullYearTicks ? { tickMarkFormatter: (time: Time, type: TickMarkType) =>
-          type === TickMarkType.Year ? timeKey(time)?.slice(0, 4) ?? null : null } : {}),
+        // Let the chart align the first label on the canvas, not pad its bar window.
+        ...(fullYearTicks ? { fixLeftEdge: true, tickMarkFormatter: (time: Time, type: TickMarkType) =>
+          type === TickMarkType.Year ? `\u2009${timeKey(time)?.slice(0, 4) ?? ''}\u2009` : null } : {}),
       },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: zoom, pinch: true, axisPressedMouseMove: zoom },

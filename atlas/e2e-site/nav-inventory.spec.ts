@@ -274,9 +274,11 @@ test('Console backup and restore show counts for the actual watchlist file', asy
     const saved = accepted ? page.waitForEvent('download') : null;
     await card.getByRole('button',{name:accepted?'確認還原':'取消',exact:true}).click();
     if(saved) expect((await saved).suggestedFilename()).toBe('atlas-before-restore.json');
-    await expect(summary.getByRole('listitem').first()).toHaveText(accepted
-      ? '備份清單 1 份（手動 0 份、條件清單 1 份）' : '備份清單 2 份（手動 1 份、條件清單 1 份）');
-    await expect(summary.getByRole('listitem').last()).toHaveText(`篩選條件 ${accepted ? 1 : 2} 個`);
+    await expect(summary.getByRole('listitem')).toHaveText([
+      accepted ? '備份清單 1 份（手動 0 份、條件清單 1 份）' : '備份清單 2 份（手動 1 份、條件清單 1 份）',
+      `篩選條件 ${accepted ? 1 : 2} 個`,
+      '圖表收藏 8 檔', '自訂分組 0 組', '個股均線記錄 0 筆',
+    ]);
     await expect(card).toContainText(`清單頁共 ${accepted ? 8 : 9} 份。圖表收藏 8 檔`);
   }
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toEqual(replacement);
@@ -619,6 +621,7 @@ test('[B17 SR1 ME2] search equities share market labels and fixed groups are not
   const fixed = page.locator('.list-card').filter({ has: page.getByText('均線參數組別', { exact: true }) });
   await expect(fixed).toHaveCount(6);
   await expect(fixed.getByText('尚未設定個股參數', { exact: true })).toHaveCount(6);
+  await page.goto('./?page=markets&market=tw');
   const sheetMode = await page.locator('.site-tabbar').isVisible();
   if (sheetMode) await page.locator('.site-topbar').getByRole('button', { name: '搜尋股票', exact: true }).click();
   const input = (sheetMode ? page.getByRole('dialog', { name: '搜尋股票' }) : page.locator('.site-topbar'))

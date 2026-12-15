@@ -90,20 +90,20 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
         <label>窗口<select aria-label="警示價量窗口" value={window} onChange={event => setWindow(Number(event.target.value) as typeof window)}>{params.windows.map(value => <option key={value} value={value}>{value} 日</option>)}</select></label></div>
       <p className="source-note">{index.validated ? '僅台股有歷史參考價值' : '此指數無歷史驗證'}{index.proxy ? ` · 成交量代理 ${index.proxy}` : ''} · {sourceLabel(index.meta?.price.source)}{index.proxy && index.meta?.volume ? ` · 量來源：${sourceLabel(index.meta.volume.source)}` : ''}</p>
       <dl className="mw-values"><div><dt>上漲日量增</dt><dd>{ratio(index.latest[`up_vol_up_ratio_${window}`])}</dd></div><div><dt>下跌日量縮</dt><dd>{ratio(index.latest[`down_vol_down_ratio_${window}`])}</dd></div><div><dt>avg60／過去中位數</dt><dd>{ratio(index.latest.avg60)}／{ratio(index.latest.median756)}</dd></div></dl>
-      <TimeChart lines={withIndex(volumeLines)} format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle={`指數價量比例 · ${window} 日${window <= 10 ? '（每週取一次）' : ''}`} showLastValues={false} className="mw-plot" leftPaddingPixels={34} fullYearTicks ariaLabel={`${selected} 指數價量比例圖`}
+      <TimeChart lines={withIndex(volumeLines)} format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle={`指數價量比例 · ${window} 日${window <= 10 ? '（每週取一次）' : ''}`} showLastValues={false} className="mw-plot" fullYearTicks ariaLabel={`${selected} 指數價量比例圖`}
         bands={[...grey(selected), ...stateBands(index.series, i => index.series[i]!.vol60_weak === true, palette.red + '28')]} />
       <p className="mw-legend">{scaleLegend} 藍：上漲日量增 · 綠：下跌日量縮 · 黃：60日平均 · 紫虛線：前 {params.medianWindow} 日中位數；紅底：平均低於中位數 {params.volumeGap * 100} 點</p>
     </div>
     <div className="mw-chart-block">
       <dl className="mw-values"><div><dt>領頭羊</dt><dd>{ratio(latest.leader_success)}</dd></div><div><dt>全市場</dt><dd>{ratio(latest.market_success)}</dd></div></dl>
       <TimeChart lines={withIndex([marketLine('leader_success', '領頭羊', COLORS[0]!), marketLine('market_success', '全市場', COLORS[1]!)])}
-        format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle="領頭羊 vs 全市場突破成功率" showLastValues={false} className="mw-plot" leftPaddingPixels={34} fullYearTicks ariaLabel="領頭羊與全市場突破成功率圖"
+        format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle="領頭羊 vs 全市場突破成功率" showLastValues={false} className="mw-plot" fullYearTicks ariaLabel="領頭羊與全市場突破成功率圖"
         bands={[...grey(cfg.indices[0]!), ...stateBands(report.series, i => report.series[i]!.leader_lag === true, palette.red + '28')]} />
       <p className="mw-legend">{scaleLegend} 藍：領頭羊 · 綠：全市場；上漲走勢且領頭羊落後 {params.leaderGap * 100} 點以上塗色。{cfg.successWindow} 日成熟窗口、{params.smoothDays} 日平均；少於 {params.minBreakouts} 次留空。</p>
     </div>
     <div className="mw-chart-block"><p className="mw-latest">{latest.breakout_count_per_1000 === null ? '資料不足' : number(latest.breakout_count_per_1000)}<small>／近 {params.countWindow} 日</small></p>
       <TimeChart lines={withIndex([marketLine('breakout_count_per_1000', '突破家數', COLORS[0]!), marketLine('count_p30', '歷史分位', COLORS[3]!, true)])}
-        format={number} leftScale={priceScale} rightScale={countScale} zoom zoomTitle="突破家數 · 每千檔" showLastValues={false} className="mw-plot" leftPaddingPixels={34} fullYearTicks ariaLabel="每千檔突破家數圖" bands={grey(cfg.indices[0]!)} />
+        format={number} leftScale={priceScale} rightScale={countScale} zoom zoomTitle="突破家數 · 每千檔" showLastValues={false} className="mw-plot" fullYearTicks ariaLabel="每千檔突破家數圖" bands={grey(cfg.indices[0]!)} />
       <p className="mw-legend">{scaleLegend} 藍：突破家數 · 紫虛線：過去 {params.quantileWindow} 日的 {params.countQuantile * 100}% 分位（至少 {params.quantileMinValid} 個有效值）</p>
     </div>
     <p className="mw-legend">所有圖表灰底：收盤高點至低點跌幅 ≥{percent(params.correctionDrop)} 的修正段（zigzag 事後標註，未完成段會變動）；僅供回顧，不參與燈號。後兩圖的灰底仍以市場基準指數 {cfg.indices[0]} 為準。</p>

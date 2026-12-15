@@ -24,7 +24,7 @@ export function chartTimeZone(market: MarketProfile, timeframe: Timeframe) {
   return ['1D', '1W', '1M'].includes(timeframe) && market.market !== 'TW' ? 'UTC' : 'Asia/Taipei';
 }
 
-export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): DeepPartial<ChartOptions> {
+export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe) {
   const timeZone = chartTimeZone(market, timeframe);
   const intraday = !['1D', '1W', '1M'].includes(timeframe);
   const full = new Intl.DateTimeFormat('zh-TW', {
@@ -54,5 +54,5 @@ export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): 
         return label;
       },
     },
-  };
+  } satisfies DeepPartial<ChartOptions>;
 }

@@ -96,7 +96,7 @@ export function completedAsiaIndexDay(symbol: string, observation: IndexObservat
   }).formatToParts(stamp * 1000);
   const clock = (type: 'hour' | 'minute' | 'second') => Number(parts.find(part => part.type === type)?.value);
   const elapsed = clock('hour') * 3600 + clock('minute') * 60 + clock('second');
-  const regular = observation.regular;
+  const regular = observation?.regular;
   const venueClose = asiaCloseMinutes[zone]! * 60;
   if (regular && timestamp(regular.start) && timestamp(regular.end) && regular.start < regular.end &&
       foreignIndexPrintDate(symbol, { asOf: regular.end }) === asOf &&

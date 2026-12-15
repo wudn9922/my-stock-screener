@@ -82,7 +82,7 @@ test('switching result columns keeps screening, sort order and CSV while loading
   expect(growthRequests).toBe(2);
 });
 
-test('US full-market ambush loads visible fundamentals in report order and distinguishes missing values', async ({ page }) => {
+test('US S&P 500 ambush loads visible fundamentals in report order and distinguishes missing values', async ({ page }) => {
   const report = buildReport(5);
   const group = (report.groups as { key: string; items: unknown[] }[]).find(row => row.key === 'us_all')!;
   const symbols = ['NVDA', 'AAPL', ...Array.from({ length: 20 }, (_, i) => `FIX${i}`)];
@@ -100,7 +100,11 @@ test('US full-market ambush loads visible fundamentals in report order and disti
   }
 
   await page.goto('./?page=screener&group=us_all');
-  await expect(page.getByRole('button', { name: /^全市場潛伏/, pressed: true })).toBeVisible();
+  const usGroups = page.getByRole('group', { name: '美股選股群組', exact: true });
+  const ambush = usGroups.getByRole('button', { name: /^標普 500 成分股潛伏/, pressed: true });
+  await expect(ambush).toBeVisible();
+  await expect(ambush.locator('.chip-count')).toHaveText(String(symbols.length));
+  await expect(usGroups.getByRole('button', { name: /^全市場潛伏/ })).toHaveCount(0);
   const rows = page.locator('.screener-row');
   const firstSymbols = rows.locator('.row-id b');
   await expect(firstSymbols.nth(0)).toHaveText('NVDA');

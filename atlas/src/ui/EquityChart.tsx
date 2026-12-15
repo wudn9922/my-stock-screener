@@ -42,7 +42,7 @@ export function EquityChart({ result, market, timeframe }: { result: StrategyRes
         b = points[1][index];
       if (legend.current && a && b)
         legend.current.textContent =
-          (index ? timing.localization?.timeFormatter?.(a.time) ?? String(a.time) : '期初') +
+          (index ? timing.localization.timeFormatter(a.time) : '期初') +
           ' · 策略 ' +
           money.format(a.value) +
           ' · 持有 ' +

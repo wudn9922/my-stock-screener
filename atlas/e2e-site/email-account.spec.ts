@@ -17,8 +17,8 @@ const DEVICE = 'atlasdev.' + 'a'.repeat(43);
 const SESSION_STORAGE_KEY = 'sb-bxhqpfeberqbtxymghyt-auth-token';
 const OTP = '453291';
 
-async function setup(page: Page, { legacy = false, conflict = false } = {}) {
-  let accountKey: string | null = null;
+async function setup(page: Page, { legacy = false, conflict = false, precreated = false } = {}) {
+  let accountKey: string | null = precreated ? E_KEY : null;
   let lineUserId: string | null = null;
   let attempts = 0;
   const actions: string[] = [];
@@ -30,7 +30,10 @@ async function setup(page: Page, { legacy = false, conflict = false } = {}) {
   });
   await mockSite(page);
   await archives(page, ['2330.TW']);
-  await page.addInitScript(({ legacy, line, lineToken, device }) => {
+  await page.addInitScript(({ legacy, line, lineToken, device, emailSession, emailSessionKey }) => {
+    if (emailSession && !localStorage.getItem(emailSessionKey)) {
+      localStorage.setItem(emailSessionKey, JSON.stringify({ ...emailSession, expires_at: Math.floor(Date.now() / 1000) + 3600 }));
+    }
     // Use the external-browser OAuth path at both sizes. LINE's mobile handoff
     // has its own E2E suite and feeds the same verified token to the link action.
     Object.defineProperty(navigator, 'userAgent', { get: () => 'Atlas Test Browser' });
@@ -68,7 +71,8 @@ async function setup(page: Page, { legacy = false, conflict = false } = {}) {
       (window as unknown as { atlasOpenedDatabases: string[] }).atlasOpenedDatabases.push(args[0]);
       return open.apply(this, args);
     };
-  }, { legacy, line: LINE, lineToken: LINE_TOKEN, device: DEVICE });
+  }, { legacy, line: LINE, lineToken: LINE_TOKEN, device: DEVICE,
+    emailSession: precreated ? session() : null, emailSessionKey: SESSION_STORAGE_KEY });
   await page.route('**/auth/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204 });
@@ -242,28 +246,28 @@ test('new email account keeps its storage when LINE is added and removed after a
 });
 
 test('[B17 ME1 ME3] an unlinked account card follows its content at desktop, iPad and phone sizes', async ({ page }) => {
-  await setup(page);
+  await setup(page, { precreated: true });
   await page.goto('./?page=console');
-  await enterEmail(page, OTP);
-  await page.getByRole('button', { name: '建立新帳號', exact: true }).click();
   const card = page.locator('.site-account-flow > .storage-policy-account');
   await expect(card.getByText('LINE 尚未連結', { exact: true })).toBeVisible();
   for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]]) {
     await page.setViewportSize({ width, height });
-    await expect(card).toBeVisible();
+    // Read one browser layout per size so all geometry is from the same frame.
     await expect.poll(() => card.evaluate(el => {
-      const controls = el.querySelector('.email-account-details')!;
-      const status = el.querySelector('[data-storage-mode]')!;
-      return Math.max(controls.getBoundingClientRect().top - status.getBoundingClientRect().bottom,
-        el.getBoundingClientRect().bottom - controls.getBoundingClientRect().bottom);
-    })).toBeLessThanOrEqual(24);
-    const link = card.getByRole('button', { name: '連結 LINE', exact: true });
-    const logout = card.getByRole('button', { name: '登出', exact: true });
-    const [a, b] = await Promise.all([link.boundingBox(), logout.boundingBox()]);
-    expect(a!.height).toBeGreaterThanOrEqual(44);
-    expect(b!.height).toBeGreaterThanOrEqual(44);
-    expect(Math.abs(a!.y - b!.y)).toBeLessThanOrEqual(1);
-    expect(await card.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      const controls = el.querySelector('.email-account-details');
+      const status = el.querySelector('[data-storage-mode]');
+      const buttons = [...el.querySelectorAll('button')];
+      const link = buttons.find(button => button.textContent?.trim() === '連結 LINE')?.getBoundingClientRect();
+      const logout = buttons.find(button => button.textContent?.trim() === '登出')?.getBoundingClientRect();
+      if (!controls || !status || !link || !logout) return null;
+      const group = controls.getBoundingClientRect();
+      return {
+        gap: Math.max(group.top - status.getBoundingClientRect().bottom, el.getBoundingClientRect().bottom - group.bottom) <= 24,
+        targets: link.height >= 44 && logout.height >= 44,
+        row: Math.abs(link.y - logout.y) <= 1,
+        overflow: el.scrollWidth - el.clientWidth <= 1,
+      };
+    }), { message: `帳號卡 ${width}×${height}` }).toEqual({ gap: true, targets: true, row: true, overflow: true });
   }
   await openConsoleSection(page, 'parameters');
   await expect(page.getByRole('link', { name: '在 LINE 開啟 Atlas', exact: true })).toHaveCount(0);

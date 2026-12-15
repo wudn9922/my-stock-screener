@@ -87,10 +87,15 @@ test('Atlas XVII: warning charts fit full year ticks at audited widths', async (
   await page.addInitScript(() => {
     const original = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, width) {
-      if (/^20\d{2}$/.test(text) && this.canvas.closest('.mw-plot')) {
-        const left = x - (this.textAlign === 'center' ? this.measureText(text).width / 2 : 0);
+      if (/^20\d{2}$/.test(text.trim()) && this.canvas.closest('.mw-plot')) {
+        // Canvas metrics already account for textAlign; map actual ink to bitmap pixels
+        // (the chart draws axis text in media coordinates even at mobile device scale).
+        const ink = this.measureText(text);
+        const transform = this.getTransform();
+        const left = (x - ink.actualBoundingBoxLeft) * transform.a + transform.e;
+        const right = (x + ink.actualBoundingBoxRight) * transform.a + transform.e;
         const match = this.canvas.dataset.yearBounds?.split(':').map(Number);
-        if (!match || left < match[0]!) this.canvas.dataset.yearBounds = `${left}:${this.measureText(text).width}`;
+        if (!match || left < match[0]!) this.canvas.dataset.yearBounds = `${left}:${right}`;
       }
       original.call(this, text, x, y, width);
     };
@@ -108,8 +113,9 @@ test('Atlas XVII: warning charts fit full year ticks at audited widths', async (
     for (const plot of await card.locator('.mw-plot').all()) {
       await plot.scrollIntoViewIfNeeded();
       await expect.poll(() => plot.locator('canvas[data-year-bounds]').evaluateAll(canvases => canvases.some(canvas => {
-        const left = Number((canvas as HTMLCanvasElement).dataset.yearBounds?.split(':')[0]);
-        return left >= 0;
+        const bitmap = canvas as HTMLCanvasElement;
+        const [left, right] = bitmap.dataset.yearBounds?.split(':').map(Number) ?? [];
+        return left !== undefined && right !== undefined && left >= 0 && right > left && right <= bitmap.width;
       }))).toBe(true);
     }
     if (info.project.name === 'desktop-chromium')

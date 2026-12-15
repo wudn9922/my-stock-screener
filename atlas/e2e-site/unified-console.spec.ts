@@ -290,7 +290,7 @@ test('[b14-b] 我的 notifications heading names the setting only once', async (
   await page.goto('./?page=console&view=notifications');
   await expect(page.getByRole('heading', { name: '通知設定', exact: true })).toHaveCount(1);
   await expect(page.getByRole('heading', { name: /通知設定.*免費/ })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '手機通知', exact: true })).toHaveCount(isCompactConsole(page) ? 1 : 0);
   await page.goto('./?page=console&view=app');
   await expect(page.getByRole('heading', { name: '加入主畫面', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: '手機通知', exact: true })).toHaveCount(isCompactConsole(page) ? 1 : 0);
 });

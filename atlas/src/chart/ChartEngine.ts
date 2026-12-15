@@ -883,7 +883,7 @@ export class ChartEngine {
     this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${formatCandleChange(change, previous, price)}`;
     const latestBarShown = this.followingLatestReadout && b.time !== this.bars.at(-1)?.time;
     if (latestBarShown) {
-      const label = marketTimeOptions(getMarketProfile(this.symbol), this.timeframe).localization?.timeFormatter?.(b.time as UTCTimestamp);
+      const label = marketTimeOptions(getMarketProfile(this.symbol), this.timeframe).localization.timeFormatter(b.time as UTCTimestamp);
       this.header.textContent = `最近成交 K 棒 ${label} · ${this.header.textContent}`;
     }
     if (this.followingLatestReadout && this.regularQuote) {

@@ -135,6 +135,10 @@ test("Batch 17 status distinguishes market dates, partial prices, schedule scope
   await expect(panel.getByText(warrant.reason)).toBeVisible();
   for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]] as const) {
     await page.setViewportSize({ width, height });
+    // Enter the same status route at each size; desktop tabs and the phone sub-view mount separately.
+    await page.goto("./?page=console&view=status");
+    await expect(dates).toBeVisible();
+    await expect(dates).toHaveText("台股 12/15（今日）／美股 12/14（上一交易日）");
     await settleLayout(page);
     const box = await dates.boundingBox();
     expect(box).not.toBeNull();
