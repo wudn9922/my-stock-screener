@@ -14,7 +14,7 @@ const MARKET_NAMES: Record<BreakoutMarketKey, string> = { tw: '台股', us: '美
 const METHODS = [
   { key: 'swingHigh', label: '突破波段前高進場法', short: '波段前高', hint: '確認波段後，盤中越過前高' },
   { key: 'box20', label: '箱型突破進場法', short: '箱型突破', hint: '整理區間收斂後，收盤突破箱頂' },
-  { key: 'ema20', label: '突破20EMA進場法', short: '20EMA', hint: '收盤由下向上穿越20EMA' },
+  { key: 'ema20', label: '突破 20EMA 進場法', short: '20EMA', hint: '收盤由下向上穿越 20EMA' },
 ];
 const RULE_ICONS = [ShieldCheck, ArrowUpRight, GitBranch, Target];
 const count = (value: number) => value.toLocaleString('zh-TW');
@@ -42,7 +42,7 @@ function StrategyRow({ method, stats, rule, params, index, points, months, asOf,
   const outcome = comparison?.rules[rule];
   const low = outcome && outcome.evaluatedN > 0 && outcome.evaluatedN < params.minSample;
   const note = !stats ? '報表尚未提供此方法' : !comparison || !outcome ? '此口徑資料尚未提供' :
-    !comparison.n ? swing ? '窗口內沒有合格首次突破' : '窗口內沒有新突破' : !comparison.completeN ? comparison.pendingN ? '等待5日觀察' : '後續日線不足' : null;
+    !comparison.n ? swing ? '窗口內沒有合格首次突破' : '窗口內沒有新突破' : !comparison.completeN ? comparison.pendingN ? '等待 5 日觀察' : '後續日線不足' : null;
   return <li className={`bo-row${low ? ' low' : ''}`} data-method={method.key}>
     <div className="bo-row-head">
       <div className="bo-method-name"><span className="bo-method-index">0{index + 1}</span><div>
@@ -98,7 +98,7 @@ function Methodology({ data, current, params }: { data: BreakoutMarket; current:
     <li><b>同批樣本比較</b>訊號日期落在所選窗口內，並有突破後完整 {params.observationDays} 個市場交易日（不含突破日）的日線，才進入四組的分母。
       未成熟與缺日分開列出，不當成失敗。沒有訊號的股票不進分母；成功率＝成功筆數／完整訊號樣本。
       {current.observedThrough ? ` 本次可完整觀察的訊號日期截至 ${formatDateTime(current.observedThrough, false)}。` : ''}
-      各柱狀值以該參考日前21個市場交易日的訊號重新計算，不使用參考日之後的K線。</li>
+      各柱狀值以該參考日往前回看 21 個交易日的訊號重新計算，不使用參考日之後的K線。</li>
     {params.swingCountingModel ? <li><b>波段新口徑</b>每個高點只算第一次、只算更高的高點。收盤未達關鍵點＋{params.closeBufferAtr} × ATR({params.successAtrPeriod})、同高點重試與較低高點均另列，不進成功率分母。沒有上一個高點可比較時排除。合格收盤後仍須完整 {params.observationDays} 日且最低價皆大於關鍵點的 {100 - params.barrierPct}%，波段成功率固定使用五日守住；箱型、20EMA 與四種原判定保留。</li> : null}
     <li><b>共通失敗優先（箱型、20EMA；舊波段）</b>突破日收盤低於關鍵點＋{params.closeBufferAtr} × Wilder ATR({params.successAtrPeriod})，四組皆失敗，仍保留在分母；等於門檻可通過。
       ATR只使用突破日收盤及之前的資料。關鍵點固定在訊號當日，後續的±{params.barrierPct}%不隨價格移動。</li>
@@ -106,17 +106,17 @@ function Methodology({ data, current, params }: { data: BreakoutMarket; current:
       開盤已越過條件線時，可確認該條件先成立；其餘同根日K若同時達成成功與失敗條件，先後不明則保守判失敗。已判定的結果不被後續走勢改寫。</li>
     <li><b>目標＋續強</b>五日內碰＋5%且隔日創高，兩項皆成立才成功；只共用突破日收盤失敗條件，不另加−5%否決。這些是條件成功率，未設定實際停利出場價。</li>
     <li><b>三種突破與重試</b>波段高點先有 {params.swingReversalAtr ?? 2} 倍 ATR({params.swingAtrPeriod ?? 20}) 的上升，再有同幅度收盤回落才確認；確認收盤後的下一根可使用，橫盤小轉折不取代前高。
-      {params.swingCountingModel ? '每個高點只算第一次、只算更高的高點；收盤沒站上另列，不進成功率。後續重試不重複計入，新高點才可再入選。' : '波段盤中最高價嚴格超過前高即記一次嘗試。收盤未過共通門檻，前高仍保留，隔日可再次突破；通過後，同一高點不重複，新波段可再次入選，不設10日冷卻。'}
-      箱型維持20日整理區間（門檻 {data.boxMaxWidthPct == null ? '—' : `${data.boxMaxWidthPct}%`}）與收盤突破；20EMA維持收盤上穿。箱型與20EMA保留 {params.cooldownDays ?? 10} 日冷卻及每檔／窗口第一次新訊號。</li>
+      {params.swingCountingModel ? '每個高點只算第一次、只算更高的高點；收盤沒站上另列，不進成功率。後續重試不重複計入，新高點才可再入選。' : '波段盤中最高價嚴格超過前高即記一次嘗試。收盤未過共通門檻，前高仍保留，隔日可再次突破；通過後，同一高點不重複，新波段可再次入選，不設 10 日冷卻。'}
+      箱型維持 20 日整理區間（門檻 {data.boxMaxWidthPct == null ? '—' : `${data.boxMaxWidthPct}%`}）與收盤突破；20EMA 維持收盤上穿。箱型與 20EMA保留 {params.cooldownDays ?? 10} 日冷卻及每檔／窗口第一次新訊號。</li>
     <li><b>資料涵蓋</b>{data.universe}；全市場名單 {count(data.universeCount)} 檔，資料日有效日線 {count(data.evaluated)} 檔，歷史缺漏 {count(data.coverage?.missing ?? 0)} 檔，未成交／停更 {count(data.stale)} 檔。
       {data.listingAsOf ? ` 名單日期 ${formatDateTime(data.listingAsOf, false)}。` : ''}{data.listingSource ? ` 來源 ${data.listingSource}。` : ''}</li>
-    <li><b>價格與限制</b>波段理論進場為 max(開盤價, 關鍵點)，箱型與20EMA為訊號日收盤。日線無法證明實際成交，未模擬最小跳動、滑價與交易成本。
+    <li><b>價格與限制</b>波段理論進場為 max(開盤價, 關鍵點)，箱型與 20EMA為訊號日收盤。日線無法證明實際成交，未模擬最小跳動、滑價與交易成本。
       無成交與缺日不補價，週末K線不採用（本次 {count(data.weekendBars)} 根）；收盤跳價超過 {params.jumpLimitPct ?? 30}% 時只用最後異常日之後的資料。
-      名單是目前上市股票，含存活者偏差；歷史也使用這份現有名單，並非當時上市成分。快取最多320根日線，股利未還原，結果僅供研究。歷史有效日線覆蓋未達90%或沒有完整樣本時不畫百分比。</li>
+      名單是目前上市股票，含存活者偏差；歷史也使用這份現有名單，並非當時上市成分。快取最多 320 根日線，股利未還原，結果僅供研究。歷史有效日線覆蓋未達 90% 或沒有完整樣本時不畫百分比。</li>
   </ul></details>;
 }
 
-function BreakoutBody({ data, params, market }: { data: BreakoutMarket; params: BreakoutParams; market: BreakoutMarketKey }) {
+function BreakoutBody({ data, params }: { data: BreakoutMarket; params: BreakoutParams }) {
   const [months, setMonths] = useState(5);
   const [selectedRule, setRule] = useState<OutcomeKey>('hold5');
   const current = data.windows['1m'];
@@ -128,13 +128,13 @@ function BreakoutBody({ data, params, market }: { data: BreakoutMarket; params: 
     evaluated: data.evaluated, universeCount: data.universeCount, status: 'ok', strategies: current.strategies }] : []);
   const historicalCount = points.filter(point => point.asOf && point.asOf !== data.asOf && point.status === 'ok').length;
   return <>
-    <div className="bo-toolbar"><span className="bo-overline">3 種進場法 · 每次回看21個交易日</span>
+    <div className="bo-toolbar"><span className="bo-overline">3 種進場法 · 回看 21 個交易日</span>
       <div className="bo-zoom" role="group" aria-label="成功率圖表時間範圍">
-        <button type="button" aria-label="成功率時間放大" disabled={months === 1} onClick={() => setMonths(value => value === 0 ? 5 : Math.max(1, value - 1))}>＋</button>
+        <button type="button" aria-label="成功率時間縮小" disabled={months === 0} onClick={() => setMonths(value => value >= 6 ? 0 : value + 1)}>−</button>
         <label><span className="sr-only">顯示範圍</span><select aria-label="成功率顯示月數" value={months} onChange={event => setMonths(Number(event.target.value))}>
           {[1, 2, 3, 4, 5, 6].map(value => <option key={value} value={value}>{value}個月</option>)}<option value={0}>全部</option>
         </select></label>
-        <button type="button" aria-label="成功率時間縮小" disabled={months === 0} onClick={() => setMonths(value => value >= 6 ? 0 : value + 1)}>−</button>
+        <button type="button" aria-label="成功率時間放大" disabled={months === 1} onClick={() => setMonths(value => value === 0 ? 5 : Math.max(1, value - 1))}>＋</button>
       </div>
     </div>
     {!params.swingCountingModel ? <p className="bo-note">舊口徑報表：波段數值不與新版直接比較。</p> : null}
@@ -145,7 +145,6 @@ function BreakoutBody({ data, params, market }: { data: BreakoutMarket; params: 
       <div className="bo-common"><ShieldCheck size={15} aria-hidden="true" /><p><b>{params.swingCountingModel ? '箱型、20EMA 保留原收盤門檻' : '突破日收盤門檻，四組共用'}</b><span>{params.swingCountingModel ? '波段收盤沒站上另列，不進成功率分母' : '關鍵點 ＋ 0.1 ATR(14)；未達即失敗'}</span></p></div>
     </details>
     {!complete ? <p className="bo-pending-note"><Timer size={14} aria-hidden="true" />這段訊號仍在觀察或缺少後續日線，尚無完整比較結果。</p> : null}
-    {market === 'tw' && Object.values(current.strategies).some(stats => stats.byRegime) && <p className="muted-text">台股寬度若需回算，採現行名單，可能有存活者偏差。</p>}
     <ul className="bo-list">{METHODS.map((method, index) => <StrategyRow key={method.key} method={method} index={index}
       currentRegime={data.currentRegime} stats={current.strategies[method.key]} rule={selectedRule} params={params} points={points} months={months} asOf={data.asOf} />)}</ul>
     <details className="bo-details"><summary>每月測試數值與涵蓋</summary><div className="bo-table-wrap"><table className="bo-history-table">
@@ -181,23 +180,25 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
   }, [activeDate, latest?.url]);
   const result = activeDate === 'latest' ? latest : archived?.asOf === activeDate ? archived.result : null;
   const data = result?.status === 'ok' ? result.data.markets[market] : undefined;
+  const newest = latest?.status === 'ok' ? latest.data.generatedAt : null;
+  const latestLabel = newest ? formatDateTime(newest, false).slice(-5) : null;
   const params = result?.status === 'ok' ? result.data.params : DEFAULT_BREAKOUT_PARAMS;
   return <section className="card breakout-card" aria-label={`${MARKET_NAMES[market]}全市場突破條件達成率`} aria-busy={result === null}>
     <header className="card-head"><h2><Rocket size={16} aria-hidden="true" />全市場突破條件達成率<small>{MARKET_NAMES[market]}</small></h2>
-      {data?.scope === 'full' && data.asOf ? <span className="bo-asof">資料日 {formatDateTime(data.asOf, false)}</span> : null}
+      {data?.scope === 'full' && data.asOf ? <span className="bo-asof">週報資料日 {formatDateTime(data.asOf, false)}</span> : null}
     </header>
     <div className="bo-body">
       <p className="bo-note">每週更新一次（週六）；平日顯示上次完成的計算結果。</p>
       <div className="bo-history">
         <label>測試紀錄<select aria-label="突破條件測試日期" value={activeDate} onChange={event => setSelectedDate(event.target.value)}>
-          <option value="latest">今天／最新一次</option>
+          <option value="latest">最新一次{latestLabel ? `（${latestLabel}）` : ''}</option>
           {snapshots.map(entry => <option key={entry.asOf} value={entry.asOf}>{formatDateTime(entry.asOf, false)} 保存結果</option>)}
         </select></label>
         {result?.status === 'ok' && result.data.generatedAt ? <small>測試時間 {formatDateTime(result.data.generatedAt)}</small> : null}
-        <details className="bo-inline-help"><summary>參考日與保存說明</summary><p>以選取報表的最新有效資料日為基準，往前每個日曆月重算一次，共6個月；非交易日退到當時最近的有資料交易日。各次只使用該日以前的K線與完整5日觀察。月度歷史依真實日K事後回算，沿用計算時的上市名單。原始報表則至少相隔 {history?.status === 'ok' ? history.data.intervalDays : 20} 個日曆天才保存一次，取滿期後第一份成功產出的新資料日，休市或缺報會拉長間隔；不是圖上的每月回算日。最新一次的實際測試時間與行情資料日分開標示。{data?.monthly?.calculatedAt ? ` 歷史回算時間 ${formatDateTime(data.monthly.calculatedAt)}。` : ''}</p></details>
+        <details className="bo-inline-help"><summary>參考日與保存說明</summary><p>以選取報表的最新有效資料日為基準，往前每個日曆月重算一次，共 6 個月；非交易日退到當時最近的有資料交易日。各次只使用該日以前的 K 線與完整 5 日觀察。月度歷史依真實日K事後回算，沿用計算時的上市名單。原始報表則至少相隔 {history?.status === 'ok' ? history.data.intervalDays : 20} 個日曆天才保存一次，取滿期後第一份成功產出的新資料日，休市或缺報會拉長間隔；不是圖上的每月回算日。最新一次的實際測試時間與行情資料日分開標示。{data?.monthly?.calculatedAt ? ` 歷史回算時間 ${formatDateTime(data.monthly.calculatedAt)}。` : ''}</p></details>
         {history && !snapshots.length ? <small>{history.status === 'ok' ? '尚無已保存的歷史結果。' : history.message}</small> : null}
       </div>
-      {result === null ? <p className="muted-text" role="status">載入中…</p> : data?.scope === 'full' ? <BreakoutBody key={`${market}:${activeDate}`} data={data} params={params} market={market} /> :
+      {result === null ? <p className="muted-text" role="status">載入中…</p> : data?.scope === 'full' ? <BreakoutBody key={`${market}:${activeDate}`} data={data} params={params} /> :
       data ? <p className="muted-text" role="status">舊口徑：全市場突破條件達成率尚未產生；舊的部分市場樣本不列入。</p> :
         <p className="muted-text" role="status">{result.status === 'ok' ? `${MARKET_NAMES[market]}的突破勝率尚未產生。` : result.message}</p>}
     </div>

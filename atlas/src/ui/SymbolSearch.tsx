@@ -60,6 +60,8 @@ export function SymbolSearch({
   autoFocus = false,
   inputLabel = '搜尋股票',
   includeTaiwanFunds = false,
+  inputPlaceholder = '股票／IPO：2330、NVDA、ANT',
+  showShortcut = true,
 }: {
   mode: 'dropdown' | 'sheet';
   localSymbols: readonly LocalSymbol[];
@@ -68,6 +70,8 @@ export function SymbolSearch({
   autoFocus?: boolean;
   inputLabel?: string;
   includeTaiwanFunds?: boolean;
+  inputPlaceholder?: string;
+  showShortcut?: boolean;
 }) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -260,7 +264,7 @@ export function SymbolSearch({
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={showList && !selectedIpo && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
-          placeholder="股票／IPO：2330、NVDA、ANT"
+          placeholder={inputPlaceholder}
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="characters"
@@ -283,7 +287,7 @@ export function SymbolSearch({
             <X size={16} />
           </button>
         )}
-        {mode === 'dropdown' && !query && <kbd aria-hidden="true">/</kbd>}
+        {mode === 'dropdown' && showShortcut && !query && <kbd aria-hidden="true">/</kbd>}
       </div>
       {showList && (
         <div className="search-results" role="presentation">

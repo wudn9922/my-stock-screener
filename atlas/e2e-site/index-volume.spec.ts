@@ -224,3 +224,29 @@ test('all three warning plots overlay the selected index, keep legacy data usabl
   await expect(card.getByRole('status')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('batch 13 puts accessible zoom beside each warning chart title', async ({ page }, info) => {
+  await fixtures(page);
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({ width: 600, height: 940 });
+  await page.goto('./?page=markets&market=tw');
+  await openWarnings(page);
+  const groups = panel(page).locator('.time-chart-heading');
+  await expect(groups).toHaveCount(3);
+  await expect(groups.nth(1).getByRole('heading', { name: '領頭羊 vs 全市場突破成功率' })).toBeVisible();
+  await expect(groups.nth(1).getByRole('group', { name: '領頭羊與全市場突破成功率圖 縮放' })).toBeVisible();
+  const scale = groups.nth(1).getByLabel('顯示資料點數');
+  const initial = Number(await scale.innerText());
+  await groups.nth(1).getByRole('button', { name: '放大圖表' }).click();
+  await expect.poll(async () => Number(await scale.innerText())).toBeLessThan(initial);
+  await groups.nth(1).getByRole('button', { name: '重設' }).click();
+  await expect(scale).toHaveText(String(initial));
+  if (info.project.name === 'desktop-chromium') {
+    for (const width of [600, 1440]) {
+      await page.setViewportSize({ width, height: 958 });
+      await openWarnings(page);
+      await panel(page).locator('.mw-chart-block').nth(1).evaluate(node => node.scrollIntoView({ block: 'center' }));
+      await settleLayout(page);
+      await page.screenshot({ path: info.outputPath(`pwa-atlas-b13-c-057-${width}.png`), scale: 'css' });
+    }
+  }
+});
