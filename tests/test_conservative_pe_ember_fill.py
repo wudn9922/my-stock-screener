@@ -64,7 +64,7 @@ class RunTests(unittest.TestCase):
         self.directory.cleanup()
 
     def providers(self, limit=50):
-        row = dict(pe.openrouter_provider(), daily_limit=limit, free_fallbacks=True)
+        row = fill.fill_row(limit)
         return pe.Providers(self.session, {"OPENROUTER_API_KEY": KEY}, config=[row],
                             current=lambda: NOW, clock=lambda: 0, sleep=Mock())
 
@@ -87,6 +87,15 @@ class RunTests(unittest.TestCase):
         self.assertEqual(body["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
         self.assertTrue(body["provider"]["allow_fallbacks"])
         self.assertTrue(body["provider"]["require_parameters"])
+        self.assertEqual(body["max_tokens"], 16384)
+
+    def test_fill_route_uses_the_highest_accepted_output_cap(self):
+        row = fill.fill_row(50)
+        pe.check_openrouter(row)
+        self.assertEqual(row["max_output_tokens"], 16384)
+        self.assertEqual(pe.openrouter_provider()["max_output_tokens"], 8192)
+        with self.assertRaises(pe.Invalid):
+            pe.check_openrouter(dict(row, max_output_tokens=16385))
 
     def test_fallback_flag_is_opt_in_and_strictly_boolean(self):
         self.assertNotIn("free_fallbacks", pe.openrouter_provider())

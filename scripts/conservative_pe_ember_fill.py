@@ -23,6 +23,8 @@ MAX_CALLS = 50  # OpenRouter :free daily ceiling for accounts under 10 credits; 
 # An instant HTTP 429 while the account still has free requests left is shared
 # upstream capacity, not our daily quota: wait and retry the same stock.
 RATE_LIMIT_WAITS = (60, 120, 240, 300, 300)
+# Highest cap the pinned route accepts; 8192 cut off about one in five ember answers.
+MAX_OUTPUT_TOKENS = 16384
 
 
 def is_qwen(report):
@@ -51,6 +53,13 @@ def plan(selected, output, *, replace_qwen, has_segments=lambda company: False):
     missing.sort(key=lambda company: (not has_segments(company), company["symbol"]))
     qwen.sort(key=lambda row: row[:2])
     return missing, [row[2] for row in qwen]
+
+
+def fill_row(max_calls):
+    # Let OpenRouter try the model's other free endpoint when one is rate-limited upstream,
+    # and leave room for longer answers (the cap covers reasoning and visible output).
+    return dict(pe.openrouter_provider(), daily_limit=max_calls, free_fallbacks=True,
+                max_output_tokens=MAX_OUTPUT_TOKENS)
 
 
 def free_requests_left(session, key):
@@ -184,8 +193,7 @@ def main(argv=None):
     sec = pe.SecSegments()
     session = requests.Session()
     before = free_requests_left(session, key)
-    # Let OpenRouter try the model's other free endpoint when one is rate-limited upstream.
-    row = dict(pe.openrouter_provider(), daily_limit=args.max_calls, free_fallbacks=True)
+    row = fill_row(args.max_calls)
     # Private in-memory accounting: the shared daily ledger is not read or written.
     providers = pe.Providers(session, {"OPENROUTER_API_KEY": key}, state=pe.empty_budget(current),
                              config=[row], deadline=deadline, current=pe.now)
