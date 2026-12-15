@@ -16,10 +16,11 @@
 | [`schedule-us-saturday.yml`](../.github/workflows/schedule-us-saturday.yml) | Saturday US Screener | 核心每日管線 | cron `47 8 * * 6`（週六 16:47）；手動預設不發布 | generated 模式只更新美股選股和題材，不觸發台股後續工作。 | 是 |
 | [`atlas.yml`](../.github/workflows/atlas.yml) | Atlas Research Terminal | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；push `main` 的 `atlas/**`、`.github/workflows/atlas.yml`；手動 | 更新 Atlas 研究資料並建置 Atlas 與 LIFF 頁面。 | 是 |
 | [`universe-full.yml`](../.github/workflows/universe-full.yml) | Full-Market Universe | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；cron `17 3 * * 1-6`（週一～週六 11:17）；手動 | 更新台美股全市場掃描與市場寬度，並追加已收盤日 K 至永久封存。 | 是 |
+| [`nightly-market-slices.yml`](../.github/workflows/nightly-market-slices.yml) | Refresh nightly market indicators | 核心每日管線 | `workflow_run`：晚間 Full-Market Universe 成功，且同批台股輸入已發布 | 依同一次全市場執行的資料更新台股寬度、突破警示和 RS 百分位，不重做日報、不重送推播。結果列於資料狀態。 | 否 |
 | [`financials.yml`](../.github/workflows/financials.yml) | Financial Statement History | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；手動 | 更新財報歷史與選股用 EPS、營收年增率。 | 是 |
 | [`fundamentals.yml`](../.github/workflows/fundamentals.yml) | Official Fundamentals (TW / US) | 核心每日管線 | `workflow_run`：Financial Statement History 完成；cron `37 19 * * *`（每日 03:37，UTC 隔日）；手動；外部 `workflow_dispatch`（台灣 01:23、04:23） | 補齊台美股官方基本面資料並更新選股成長指標；同夜 04:23 外部觸發已成功交付時，延遲的 03:37 備援會略過，01:23／04:23 各自獨立。MOPS 歷史損益回補僅台灣 00:00–07:59，官方有 POST 才先冷卻 120–180 秒、後續 POST 間隔 15–20 秒，被拒等待 90 秒重試一次（600 秒／20 次 POST 上限）。 | 是 |
 | [`themes-tw.yml`](../.github/workflows/themes-tw.yml) | Taiwan Theme Rotation | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；手動 | 更新台股題材輪動資料。 | 是 |
-| [`data-status.yml`](../.github/workflows/data-status.yml) | Data status | 核心每日管線 | `workflow_run`：`main` 的 Daily Stock Screener、Full-Market Universe 完成；cron `35 0 * * *`、`35 10 * * *`、`35 15 * * *`（每日 08:35、18:35、23:35）；手動 | 發布資料健康清單（含 GitHub 排程間隔與最近成功時間）、產業輪動比較與選股歷史快照。 | 是 |
+| [`data-status.yml`](../.github/workflows/data-status.yml) | Data status | 核心每日管線 | `workflow_run`：`main` 的 Daily Stock Screener、Full-Market Universe、Taiwan Theme Rotation、Taiwan Chips、Research public data、US SEC insider purchases、Refresh nightly market indicators 完成；cron `35 0 * * *`、`35 10 * * *`、`35 15 * * *`（每日 08:35、18:35、23:35）；手動 | 發布資料健康清單；同一分鐘完成的上游工作合併檢查。既有定期產業輪動比較與選股歷史快照保留。 | 是 |
 | [`generated-pages.yml`](../.github/workflows/generated-pages.yml) | Deploy assembled Pages | 核心每日管線 | push `main` 或 `generated`（無路徑篩選）；手動；`workflow_call`；`workflow_run`：[下列上游完成](#pages-組裝的上游) | 組裝 `main` 與 `generated` 的內容並部署 GitHub Pages。 | 是 |
 | [`daily-watchdog.yml`](../.github/workflows/daily-watchdog.yml) | Daily Report Watchdog | 核心每日管線 | cron `23 17 * * *`（每日 01:23，UTC 隔日）；手動 | 檢查上一期每日報告與已收盤市場資料的日期，發送未更新或恢復通知。 | 是 |
 
@@ -35,7 +36,7 @@
 
 ### Pages 組裝的上游
 
-Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Data status、Taiwan warrant data、Recalibrate US breadth signals、Research public data、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Conservative PE ember fill、Conservative PE free fill、Squash generated snapshot。
+Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Refresh nightly market indicators、Data status、Taiwan warrant data、Recalibrate US breadth signals、Research public data、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Conservative PE ember fill、Conservative PE free fill、Squash generated snapshot。
 
 ## 定期資料更新
 

@@ -16,6 +16,7 @@ on:
       - Official Fundamentals (TW / US)
       - Taiwan stock dividends backfill
       - Full-Market Universe
+      - Refresh nightly market indicators
       - Data status
       - Taiwan warrant data
       - Recalibrate US breadth signals

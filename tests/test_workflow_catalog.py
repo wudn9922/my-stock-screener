@@ -76,12 +76,12 @@ class WorkflowCatalogTest(unittest.TestCase):
     def test_pages_upstreams(self):
         self.assert_upstream_matches("Pages 組裝的上游", "generated-pages.yml")
 
-    def test_generated_pages_observes_status_warrants_and_breadth_by_actual_name(self):
+    def test_generated_pages_observes_status_warrants_breadth_and_nightly_slices_by_actual_name(self):
         pages = yaml.load((WORKFLOWS / "generated-pages.yml").read_text(), Loader=yaml.BaseLoader)
         trigger = pages["on"]["workflow_run"]
         self.assertEqual(trigger["types"], ["completed"])
         self.assertEqual(trigger["branches"], ["main"])
-        for filename in ("data-status.yml", "warrant-data.yml", "breadth-calibration.yml"):
+        for filename in ("data-status.yml", "warrant-data.yml", "breadth-calibration.yml", "nightly-market-slices.yml"):
             with self.subTest(filename=filename):
                 producer = yaml.load((WORKFLOWS / filename).read_text(), Loader=yaml.BaseLoader)
                 self.assertEqual(trigger["workflows"].count(producer["name"]), 1)
