@@ -45,7 +45,7 @@ export function reserveForeignFlowSpace(chart: IChartApi, series: ISeriesApi<'Hi
   };
 }
 
-const resizeLocks = new WeakMap<IChartApi, { previous: boolean; owners: number; stop: () => void }>();
+const resizeLocks = new WeakMap<IChartApi, { previous: boolean; owners: number }>();
 
 /** Adding histogram axis labels can change usable plot width after the native
  * pane has painted. Scale the bar spacing, not the dates visible to the user.
@@ -54,21 +54,7 @@ export function retainForeignTimeWindow(chart: IChartApi) {
   const scale = chart.timeScale(), element = chart.chartElement();
   let lock = resizeLocks.get(chart);
   if (!lock) {
-    let lastWidth = scale.width();
-    const resized = (width: number) => {
-      const oldWidth = lastWidth;
-      lastWidth = width;
-      const range = scale.getVisibleLogicalRange();
-      if (!range || !oldWidth || !width || oldWidth === width) return;
-      // Lightweight Charts maps x to the plot's last pixel (width - 1),
-      // while its resize lock scales bar spacing by the full width. Match
-      // that single-pixel origin without replaying any pre-toggle pan/zoom.
-      const bars = range.to - range.from + 1;
-      scale.scrollToPosition(scale.scrollPosition() + bars * (1 / oldWidth - 1 / width), false);
-    };
-    scale.subscribeSizeChange(resized);
-    lock = { previous: scale.options().lockVisibleTimeRangeOnResize, owners: 0,
-      stop: () => scale.unsubscribeSizeChange(resized) };
+    lock = { previous: scale.options().lockVisibleTimeRangeOnResize, owners: 0 };
     resizeLocks.set(chart, lock);
     if (!lock.previous) scale.applyOptions({ lockVisibleTimeRangeOnResize: true });
   }
@@ -80,7 +66,6 @@ export function retainForeignTimeWindow(chart: IChartApi) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (owner.owners || resizeLocks.get(chart) !== owner) return;
       resizeLocks.delete(chart);
-      if (element.isConnected) owner.stop();
       if (element.isConnected && !owner.previous) scale.applyOptions({ lockVisibleTimeRangeOnResize: false });
     }));
   };

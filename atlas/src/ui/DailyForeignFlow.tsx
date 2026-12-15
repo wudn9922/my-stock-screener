@@ -221,12 +221,6 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       setOwnershipHistogram(null);
       return;
     }
-    const leftScale = { ...chart.options().leftPriceScale };
-    const previousRightWidth = chart.options().rightPriceScale.minimumWidth;
-    // LWC aligns all pane columns with pane zero. Enable a shared left column;
-    // only this pane has net-flow series on that axis, other panes keep theirs on the right.
-    chart.applyOptions({ leftPriceScale: { visible: true, borderVisible: false },
-      rightPriceScale: { minimumWidth: Math.max(previousRightWidth, 82) } });
     const pane = chart.addPane();
     const series = chart.addSeries(HistogramSeries, {
       priceScaleId: 'left', base: 0, priceLineVisible: false, lastValueVisible: false,
@@ -235,7 +229,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
     // Leave the top of the pane for its legend.
-    series.priceScale().applyOptions({ scaleMargins: { top: 0.34, bottom: 0.12 } });
+    series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: 0.34, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; });
     const host = series.getPane();
@@ -248,8 +242,6 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       legend.current = null;
       host.detachPrimitive(paneLegend);
       chart.removeSeries(series);
-      chart.applyOptions({ leftPriceScale: { visible: leftScale.visible, borderVisible: leftScale.borderVisible },
-        rightPriceScale: { minimumWidth: previousRightWidth } });
       histogram.current = null;
       if (mirror.current) mirror.current.textContent = '';
     };

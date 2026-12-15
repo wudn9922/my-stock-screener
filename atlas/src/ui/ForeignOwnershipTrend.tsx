@@ -94,7 +94,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
         ...(segment.length <= 3 ? { autoscaleInfoProvider: sparseHoldingScale } : {}),
         priceFormat: holdingAxisFormat,
       }, pane.paneIndex());
-      series.priceScale().applyOptions({ scaleMargins: { top: 0.34, bottom: 0.12 }, borderVisible: false });
+      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: 0.34, bottom: 0.12 }, borderVisible: false });
       series.setData(segment.map(({ time, value }) => ({ time, value: toLots(value) })));
       return series;
     });

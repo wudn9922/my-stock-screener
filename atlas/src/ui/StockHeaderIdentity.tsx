@@ -12,7 +12,7 @@ export function StockHeaderSymbol({ ticker, suffix, name, market, compact, open,
   ticker?: string; suffix?: string; name?: string | null; market?: string; compact?: boolean; open?: boolean;
   controls?: string; onSearch?: () => void; chart?: boolean; className?: string;
 }) {
-  const meta: ReactNode = <><span className="ws-symbol-name" title={name ?? undefined}>{name ?? market}</span>
+  const meta: ReactNode = <>{name && <span className="ws-symbol-name" title={name}>{name}</span>}
     {market && <span className="ws-market-tag">{market}</span>}</>;
   const Glyph = open ? X : onSearch ? Search : ChevronDown;
   return <button type="button" className={`ws-symbol ${className ?? ''}`} aria-label={open ? '關閉搜尋' : stockSearchLabel(ticker && ticker + (suffix ?? ''))}
