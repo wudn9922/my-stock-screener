@@ -72,6 +72,22 @@ class TestNightlyMarketSlices(TestCase):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 nightly.resolve_day(event(**overrides), REPO)
 
+    def test_explicit_published_taiwan_holiday_is_not_a_collection_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory)
+            target = report / "nothing"
+            market = {"calendar": "XTAI", "holidays": [DAY], "sessions": {}}
+            calendar = {"version": 1, "validFrom": "2026-12-01", "validTo": "2026-12-31", "markets": {"TW": market}}
+            nightly.write_json(report / "market-calendar.json", calendar)
+            parent = event(name="Daily Stock Screener", path=".github/workflows/schedule.yml", event="schedule")
+            self.assertFalse(nightly.stage(parent, REPO, 41, 2, report, target))
+            self.assertFalse(nightly.deliver(target, report / "nightly-market-slices.json", event(), REPO,
+                                             timestamp("2026-12-15T10:01:00Z"), report))
+            self.assertFalse(target.exists())
+            market["sessions"][DAY] = {"open": 0, "close": 1}
+            nightly.write_json(report / "market-calendar.json", calendar)
+            self.assertFalse(nightly.known_taiwan_holiday(report, DAY))
+
     def test_refreshes_only_three_sources_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

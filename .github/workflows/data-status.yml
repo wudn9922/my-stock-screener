@@ -111,7 +111,7 @@ jobs:
         id: status
         # An archive checkout failure is reported as unavailable, not a reason
         # to skip the independent inventory or the preceding capture steps.
-        if: always() && !cancelled() && steps.refresh.outputs.refresh == 'true'
+        if: always() && !cancelled() && steps.inputs.outcome == 'success' && steps.refresh.outputs.refresh == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REFRESH_ANCILLARY: ${{ steps.refresh.outputs.ancillary }}

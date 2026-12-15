@@ -32,6 +32,20 @@ def read_json(path):
     return data
 
 
+
+def known_taiwan_holiday(report, day):
+    """Use the published calendar only when it explicitly covers the session."""
+    try:
+        calendar = read_json(report / "market-calendar.json")
+        market = calendar["markets"]["TW"]
+        return (calendar["version"] == 1 and market["calendar"] == "XTAI"
+                and calendar["validFrom"] <= day <= calendar["validTo"]
+                and day in market["holidays"] and day not in market["sessions"])
+    except (FileNotFoundError, KeyError, TypeError, ValueError):
+        # An unavailable calendar cannot silently waive a production refresh.
+        return False
+
+
 def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,7 +78,7 @@ def resolve_day(event, repository):
 def stage(event, repository, run_id, attempt, report, target):
     upstream = bounded_run(event, repository, name="Daily Stock Screener", path=".github/workflows/schedule.yml")
     day = nightly_day(upstream.get("created_at"))
-    if not day:
+    if not day or known_taiwan_holiday(report, day):
         return False
     docs = {name: read_json(report / name) for name in INPUT_NAMES}
     # Artifact contains public source files only, with the exact originating
@@ -132,7 +146,7 @@ def snapshot(source, day, run_id, attempt, now):
 
 def deliver(source, output, event, repository, now, report):
     day = resolve_day(event, repository)
-    if not day:
+    if not day or known_taiwan_holiday(report, day):
         return False
     run = event["workflow_run"]
     # Skip historical reruns and published replacements. Newer normal
@@ -168,7 +182,7 @@ def main():
     import os
 
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["eligible", "stage", "publish"])
+    parser.add_argument("mode", choices=["eligible", "session", "stage", "publish"])
     parser.add_argument("--source", type=Path, default=Path(BASENAME))
     parser.add_argument("--report-dir", type=Path, default=Path("docs/report"))
     args = parser.parse_args()
@@ -176,6 +190,11 @@ def main():
     repository = os.environ["GITHUB_REPOSITORY"]
     if args.mode == "eligible":
         key, ready = "eligible", bool(resolve_day(event, repository))
+    elif args.mode == "session":
+        day = resolve_day(event, repository)
+        key, ready = "open", bool(day and not known_taiwan_holiday(args.report_dir, day))
+        if day and not ready:
+            print(f"Taiwan market calendar lists {day} as a holiday. No publication due.")
     elif args.mode == "stage":
         key = "staged"
         ready = stage(event, repository, int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]),

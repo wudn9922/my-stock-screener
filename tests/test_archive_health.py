@@ -208,5 +208,7 @@ class ArchiveHealthWorkflowTests(TestCase):
         self.assertEqual(sequence, sorted(sequence))
         archive, inventory, outcomes = (steps[i] for i in sequence[-3:])
         self.assertIn(f"--archive-dir {archive['with']['path']}", inventory["run"])
-        self.assertEqual(inventory["if"], "always() && !cancelled() && steps.inputs.outcome == 'success'")
+        self.assertEqual(inventory["if"], "always() && !cancelled() && steps.inputs.outcome == 'success' "
+                         "&& steps.refresh.outputs.refresh == 'true'")
+        self.assertNotIn("steps.signal_archive", inventory["if"])
         self.assertIn("steps.signal_archive.outcome == 'success'", outcomes["if"])

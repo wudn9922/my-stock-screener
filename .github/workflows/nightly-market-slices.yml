@@ -32,19 +32,23 @@ jobs:
       - name: Verify the upstream production window
         id: window
         run: python -m scripts.nightly_market_slices eligible
-      - name: Get the public dataset from the exact successful upstream attempt
+      - name: Restore generated inputs without modifying any other owner
         if: steps.window.outputs.eligible == 'true'
+        run: python scripts/generated_branch.py restore
+      - name: Ignore confirmed Taiwan market holidays
+        if: steps.window.outputs.eligible == 'true'
+        id: session
+        run: python -m scripts.nightly_market_slices session
+      - name: Get the public dataset from the exact successful upstream attempt
+        if: steps.session.outputs.open == 'true'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: nightly-market-inputs-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
           path: ${{ runner.temp }}/nightly-market-inputs
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
-      - name: Restore generated inputs without modifying any other owner
-        if: steps.window.outputs.eligible == 'true'
-        run: python scripts/generated_branch.py restore
       - name: Rebuild the published Taiwan indicators and RS percentile
-        if: steps.window.outputs.eligible == 'true'
+        if: steps.session.outputs.open == 'true'
         id: slices
         run: |
           pip install 'pandas>=2.2,<4'
