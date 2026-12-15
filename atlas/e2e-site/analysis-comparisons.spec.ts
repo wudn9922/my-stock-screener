@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from "./mocks";
+import { researchFixtureBody } from "./research-fixtures";
 import { accountPreference, mockDeviceAccount, mockMarketLogin } from "./account-fixture";
 
 function snapshot(date: string, values: number[]) {
@@ -535,26 +536,44 @@ test("US ambush v2 preset filters by dollar turnover and shares the same result 
   await expect(page.locator('.screener-row')).toHaveCount(0);
 });
 
-test('main text excludes decorative runs; native disclosure keeps keyboard behavior (Batch 13D #111–112)', async ({ page }) => {
-  await mockSite(page, { fundamentals: true });
-  await page.route('**/report/upcoming-events.json', route => route.fulfill({ json: {
-    version: 1, generatedAt: '2026-12-15T06:08:00Z',
-    coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 }, events: [], moves: {},
-  } }));
-  for (const [route, ready] of [
-    ['?page=chart&symbol=2330.TW&tf=1D', '.stock-tabs'],
-    ['?page=financials&symbol=2330.TW', '.financials-page'],
-    ['?page=world&view=commodities', '.world-page'],
-    ['?page=themes', '.themes-page'],
-    ['?page=console&view=status', '.data-status-panel'],
-    ['?page=watchlist', '.watchlist-board'],
-  ]) {
+for (const [name, route, ready] of [
+  ['個股', '?page=chart&symbol=2330.TW&tf=1D', '.stock-tabs'],
+  ['財務', '?page=financials&symbol=2330.TW', '.financials-page'],
+  ['原物料', '?page=world&view=commodities', '.asset-list-row'],
+  ['題材', '?page=themes', '.themes-grid'],
+  ['資料狀態', '?page=console&view=status', '.data-status-source'],
+  ['自選', '?page=watchlist', '.watchlist-board'],
+]) {
+  test(`main text excludes decorative runs: ${name} (Batch 13D #111)`, async ({ page }) => {
+    await mockSite(page, { fundamentals: true });
+    if (name === '題材') await page.route('**/report/themes.json', route => route.fulfill({
+      json: JSON.parse(readFileSync(new URL('../src/report/fixtures/themes.sample.json', import.meta.url), 'utf8')),
+    }));
+    if (name === '原物料') await page.route('**/report/research/**', route => {
+      const path = new URL(route.request().url()).pathname.split('/research/')[1]!;
+      return route.fulfill({ contentType: 'application/json', body: researchFixtureBody(path) });
+    });
+    if (name === '資料狀態') await page.route('**/report/data-status.json', route => route.fulfill({ json: {
+      version: 1, generatedAt: '2026-12-15T06:08:00Z', workflows: [],
+      sources: [{ id: 'tw', name: '全市場台股', market: 'TW', dataDate: '2026-12-15',
+        generatedAt: '2026-12-15T06:08:00Z', expectedDate: '2026-12-15', lagTradingDays: 0, status: 'ok',
+        reason: '收盤快照已更新' }],
+    } }));
     await page.goto('./' + route);
     const main = page.locator('main');
     await expect(main.locator(ready).filter({ visible: true }).first()).toBeVisible();
     // Browser text, not DOM textContent or a sanitised copy.
     expect(await main.innerText()).not.toMatch(/›\s*›|＋\s*＋/);
-  }
+  });
+}
+
+test('native disclosure keeps its accessible name and keyboard behavior (Batch 13D #111–112)', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/report/upcoming-events.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-12-15T06:08:00Z',
+    coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 }, events: [], moves: {},
+  } }));
+  await page.goto('./?page=watchlist');
   const events = page.locator('details.upcoming-events');
   const summary = events.locator('summary');
   await expect(summary).toBeVisible();
