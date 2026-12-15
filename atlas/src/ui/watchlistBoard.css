@@ -262,7 +262,7 @@
 .wb-extended-time { display: block; color: var(--text-3); font-size: 11px; white-space: nowrap; }
 @media (min-width: 1100px) {
   .wb-row:has(.wb-spark-time) { grid-template-columns: minmax(0, 1fr) minmax(0, 104px) minmax(0, max-content); }
-  .wb-row:has(.wb-extended) .wb-quote { width: 224px; }
+  .wb-row:has(.wb-extended) .wb-quote { width: max-content; min-width: 224px; }
   .wb-extended { display: flex; align-items: baseline; justify-content: flex-end; gap: 6px; line-height: 15px; }
   .wb-extended-time { display: inline; }
 }
