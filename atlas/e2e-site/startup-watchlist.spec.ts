@@ -202,3 +202,13 @@ test('[b14-b] welcome no longer overlays a ready page', async ({ page }, testInf
   if (width === 600 || width === 1440)
     await page.screenshot({ scale: "css", path: testInfo.outputPath(`pwa-atlas-b14-b-036-${width}.png`) });
 });
+
+test('[b14-b] a missing startup helper cannot cover a successfully loaded app', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/atlas/startup.js', route => route.abort('failed'));
+  await page.goto('./');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  await expect(page.locator('#atlas-welcome')).not.toBeVisible();
+  await page.getByRole('button', { name: '我的清單', exact: true }).click();
+  await expect(page.getByRole('button', { name: '我的清單', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});

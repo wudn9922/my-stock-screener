@@ -336,8 +336,14 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   await expect(page.getByRole('button', { name: '匯入本機', exact: true })).toHaveCount(2);
   await expect(page.getByRole('button', { name: '刪除雲端清單', exact: true })).toHaveCount(2);
   await primary(page).getByRole('button', { name: '我的', exact: true }).click();
-  await expect(page.locator('.page-title')).toHaveText('我的');
   const compact = isCompactConsole(page);
+  await expect(page).toHaveURL(/page=console&view=backup/);
+  if (compact) {
+    // The tab restores the backup sub-view visited above. Use its visible Back control.
+    await page.getByRole('button', { name: '返回我的', exact: true }).click();
+    await expect(page).toHaveURL(/\?page=console$/);
+  }
+  await expect(page.locator('.page-title')).toHaveText('我的');
   // Phones and tablets: the 清單 row (自選清單, 分組 and 圖表收藏 together) replaces the link, and the storage notice lives under 資料狀態.
   const watchlistLink = compact ? page.getByRole('link', { name: /^清單/ }) : page.getByRole('link', { name: '自選清單 →', exact: true });
   await expect(watchlistLink).toBeVisible();
