@@ -639,6 +639,10 @@ def update_index(out_dir, documents, today_iso, checks=None):
             item[SEC_CHECKED_KEY] = checks[key]
         elif SEC_CHECKED_KEY in known:
             item[SEC_CHECKED_KEY] = known[SEC_CHECKED_KEY]
+        # Dates kept by refresh_sec_eps_gaps.py; without them the next run checks the same files again
+        for name in ("secGapCheckedAt", "secFillCheckedAt"):
+            if isinstance(known.get(name), str):
+                item[name] = known[name]
         items[key] = item
     index["items"] = dict(sorted(items.items()))
     return "updated", len(touched), write_atomic(os.path.join(out_dir, "index.json"), index)
