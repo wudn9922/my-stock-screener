@@ -9,6 +9,7 @@ describe('市場 sections', () => {
     expect(marketSectionOf({ page: 'world', view: 'fx' })).toBe('world');
     expect(marketSectionOf({ page: 'themes', market: 'tw', v: 'map' })).toBe('themes');
     expect(marketSectionOf({ page: 'warrants', symbol: '2330.TW' })).toBe('warrants');
+    expect(marketSectionOf({ page: 'sentiment' })).toBe('sentiment');
     expect(marketSectionOf({ page: 'screener' })).toBeNull();
     expect(marketSectionOf({ page: 'watchlist' })).toBeNull();
   });
@@ -24,6 +25,7 @@ describe('市場 sections', () => {
       world: { page: 'world', view: 'commodities' },
       themes: { page: 'themes', market: 'tw', v: 'map' },
       warrants: { page: 'warrants', symbol: '6488.TWO' },
+      sentiment: { page: 'sentiment' },
     });
     expect(INITIAL_MARKET_SECTIONS.markets).toEqual({ page: 'markets', market: 'tw' });
   });

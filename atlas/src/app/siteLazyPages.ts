@@ -3,6 +3,7 @@ import { lazy } from 'react';
 export const MarketsPage = lazy(() => import('../pages/MarketsPage'));
 export const WorldPage = lazy(() => import('../pages/WorldPage'));
 export const ThemesPage = lazy(() => import('../pages/ThemesPage'));
+export const SentimentPage = lazy(() => import('../pages/SentimentPage'));
 export const WarrantsPage = lazy(() => import('../pages/WarrantsPage'));
 export const ScreenerPage = lazy(() => import('../pages/ScreenerPage'));
 // Not in the bottom bar; opened from the chart header (financials of the chart's symbol).

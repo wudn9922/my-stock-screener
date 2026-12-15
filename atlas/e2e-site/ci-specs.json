@@ -74,6 +74,7 @@
     "pe-river.spec.ts",
     "screener-pe-river.spec.ts",
     "themes.spec.ts",
+    "sentiment.spec.ts",
     "themes-map.spec.ts",
     "breakouts.spec.ts",
     "breakout-warning.spec.ts",
