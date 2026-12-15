@@ -95,11 +95,12 @@ describe('one list view over groups, watchlists and chart favourites', () => {
     expect(buildUnifiedLists({ groups: [custom], stocks, watchlists: [], favorites: null, cloud: false }).some((list) => list.feedsAlerts)).toBe(false);
   });
 
-  it('fills the star for a favourite, a manual list member or a grouped row only', () => {
+  it('fills the star only for local favourites and saved-list members, even with a cloud group row', () => {
     const sources = { favorites: ['AMD'], watchlists: [manual], stocks };
     expect(symbolInAnyList('AMD', sources)).toBe(true);
-    expect(symbolInAnyList('2330.TW', { ...sources, stocks: [] })).toBe(true);
-    expect(symbolInAnyList('NVDA', sources)).toBe(true);
+    expect(symbolInAnyList('2330.TW', sources)).toBe(true);
+    expect(symbolInAnyList('2330.TW', { ...sources, watchlists: [] })).toBe(false);
+    expect(symbolInAnyList('NVDA', sources)).toBe(false);
     expect(symbolInAnyList('AAPL', sources)).toBe(false);
     expect(symbolInAnyList('TSLA', sources)).toBe(false);
   });

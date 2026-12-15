@@ -16,3 +16,13 @@ it('A1 renders the live receive time inside the existing toolbar, with its stabl
     expect(html.match(/data-testid="board-live-time"/g)).toHaveLength(1);
   } finally { feed.lastUpdatedAt = before; }
 });
+
+it('an empty board does not borrow a previously updated batch timestamp', () => {
+  const feed = liveQuotes(), before = feed.lastUpdatedAt;
+  feed.lastUpdatedAt = Date.parse('2026-12-15T01:53:00Z');
+  try {
+    const html = renderToStaticMarkup(<WatchlistBoard list={undefined} lists={[]} parameters={[]} onSelectList={() => undefined} openChart={() => undefined} navigate={() => undefined} />);
+    expect(html).not.toContain('data-testid="board-live-time"');
+    expect(html).not.toContain('已收盤 · 最後成交 —');
+  } finally { feed.lastUpdatedAt = before; }
+});

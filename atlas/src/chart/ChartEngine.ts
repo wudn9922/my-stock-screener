@@ -157,9 +157,10 @@ export class ChartEngine {
         vertTouchDrag: true,
       },
       handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
-      localization: { locale: 'en-US', priceFormatter: compactAxisPrice },
+      localization: { locale: 'en-US' },
     });
     this.candles = this.chart.addSeries(CandlestickSeries, {
+      priceFormat: { type: 'custom', minMove: 0.01, formatter: compactAxisPrice },
       upColor: this.upDown.up,
       downColor: this.upDown.down,
       borderVisible: false,
@@ -219,11 +220,14 @@ export class ChartEngine {
   setPricePrecision(digits: number, formatter?: (price: number) => string) {
     this.priceFormatter = formatter;
     this.pricePrecision = Math.max(0, Math.min(formatter ? 18 : 8, Math.trunc(digits)));
-    // A custom integer base preserves precision below 1e-8 without an imprecise reciprocal tick.
-    this.candles.applyOptions({ priceFormat: formatter
-      ? { type: 'custom', base: 10 ** this.pricePrecision, formatter }
-      : { type: 'price', precision: this.pricePrecision, minMove: 10 ** -this.pricePrecision } });
-    this.chart.applyOptions({ localization: { priceFormatter: formatter ?? ((v: number) => v.toLocaleString('en-US', { minimumFractionDigits: this.pricePrecision, maximumFractionDigits: this.pricePrecision })) } });
+    // A global localization.priceFormatter also overrides every unrelated pane's tick labels.
+    // Keep exact integer bases for sub-1e-8 quotes, but scope the format to the candle scale.
+    const price = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: this.pricePrecision, maximumFractionDigits: this.pricePrecision,
+    });
+    this.candles.applyOptions({ priceFormat: {
+      type: 'custom', base: 10 ** this.pricePrecision, formatter: formatter ?? price.format,
+    } });
     this.renderHeader();
   }
   private setLatestCandleLine(bar?: Bar) {

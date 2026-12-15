@@ -399,7 +399,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   }
   // Do not treat the fallback daily bucket timestamp or a close healed from
   // this same metadata as independent proof of the regular-session price.
-  const regularSessionPrint = useMeta && market.market === 'US' && meta?.currency === 'USD'
+  const regularSessionPrint = useMeta && (market.market === 'US' && meta?.currency === 'USD'
+    || market.market === 'TW' && meta?.currency === 'TWD')
     && meta.exchangeTimezoneName === market.timezone && metaTime <= asOf && !healedDailyClose
     && sessionDate(metaTime, market) === sessionDate(latest.time, market)
     && Math.abs(latest.close - metaPrice) < 0.005 ? { price: metaPrice, asOf: metaTime } : undefined;

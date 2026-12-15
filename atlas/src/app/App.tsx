@@ -1,4 +1,5 @@
 import { readWorkspaceBars } from '../market-data/twRealtime';
+import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
 import { isStorageScopeChange } from '../market-data/CachedMarketDataProvider';
 import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
@@ -10,7 +11,7 @@ import { quoteStatus } from '../market-data/quoteStatus';
 import { isUsIndexDailyHeadline, newestIndexQuote, usIndexHeadlineStatus } from '../market-data/usIndexHeadline';
 import { pePaneTimeframe } from '../chart/PePaneData';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
   BellRing,
@@ -121,7 +122,7 @@ import {
 } from '../market-data/SymbolCatalog';
 import { getPeFigures, type PeFigures } from './dataSources';
 import { sitePreferences, upDownColors } from './sitePreferences';
-import { displayTicker, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
+import { displayTicker, formatHeaderChange, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
 import type { ChartRequest } from './chartRequest';
 import { marketVolumeUnit } from '../ui/format';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -129,7 +130,7 @@ import { worldQuoteStamp } from '../market-data/WorldAssetProvider';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
-import { ForeignFlowRegion, ListedFlowNotice } from '../ui/ForeignFlowRegion';
+import { ForeignFlowRegion, ForeignTimeframe, ListedFlowLoading, ListedSession } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
@@ -625,13 +626,18 @@ export function App({
   const quoteAccess = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
   const useTaiwanQuoteFeed = active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
     && getMarketProfile(symbol).market === 'TW' && isLiveSymbol(symbol);
-  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote; listedFlow?: true } | null>(null);
+  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote; intradayPrint?: Quote; listedFlow?: true; failed?: true } | null>(null);
   useEffect(() => {
     if (!useTaiwanQuoteFeed || quoteAccess.status !== 'ready') return;
     setTaiwanQuote(null);
-    return liveQuotes().subscribe(symbol, ({ quote, listedFlow }) => setTaiwanQuote({ symbol, quote, listedFlow }), {
+    return liveQuotes().subscribe(symbol, ({ quote, listedFlow }) => setTaiwanQuote(previous => ({
+      symbol, quote, listedFlow,
+      intradayPrint: retainTaiwanPrint(previous?.symbol === symbol ? previous.intradayPrint : undefined, quote),
+    })), {
       freshOnSubscribe: true,
-      onError: () => setTaiwanQuote({ symbol }),
+      onError: () => setTaiwanQuote(previous => ({
+        symbol, failed: true, intradayPrint: previous?.symbol === symbol ? previous.intradayPrint : undefined,
+      })),
     });
   }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
   // Intraday charts refresh their own candles once a minute but carry no daily quote, so the header price
@@ -796,7 +802,29 @@ export function App({
   const entryQuote = useTaiwanQuoteFeed && quoteAccess.status === 'ready' && taiwanQuote?.symbol === symbol ? taiwanQuote : null;
   const loadingTaiwanQuote = useTaiwanQuoteFeed && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
-  const headerQuote = loadingTaiwanQuote ? null : entryQuote?.quote ?? fallbackQuote;
+  const taiwanHeadline = useMemo(() => active && stockView === 'chart' && currentSeries
+    ? taiwanIntradayHeadline(symbol, tf, result, [entryQuote?.intradayPrint, entryQuote?.quote, dedicatedQuote, barQuote]) : null,
+  [active, stockView, currentSeries, symbol, tf, result, entryQuote?.intradayPrint, entryQuote?.quote, dedicatedQuote, barQuote]);
+  // The quote and the visible candle commit together, without changing provider
+  // data or creating a bar for a later bucket whose OHLCV has not arrived.
+  const projectedCandle = useRef<{ context: string; raw: BarResult } | null>(null);
+  useLayoutEffect(() => {
+    const chart = engine.current;
+    if (!chart || !result || !currentSeries) {
+      projectedCandle.current = null;
+      return;
+    }
+    if (taiwanHeadline && taiwanHeadline.chart !== result) {
+      if (chart.patchBars(taiwanHeadline.chart)) projectedCandle.current = { context: chartContext, raw: result };
+    } else if (projectedCandle.current) {
+      if (projectedCandle.current.context === chartContext && projectedCandle.current.raw === result) chart.patchBars(result);
+      projectedCandle.current = null;
+    }
+  }, [taiwanHeadline, chartContext, result, currentSeries]);
+  const showTaiwanQuoteLoading = loadingTaiwanQuote && !taiwanHeadline;
+  const headerQuote = showTaiwanQuoteLoading ? null : entryQuote?.quote ?? fallbackQuote;
+  const headerChange = taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
+  const headerChangePercent = taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
   // Live US pre/post-market price of the open stock chart: Yahoo delayed data, polled once a minute only
   // in New York's extended windows while the tab is visible (signed in, Edge proxy; never TW/index/world/Demo).
   const liveExtended = useLiveExtendedQuote(symbol, active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
@@ -809,7 +837,7 @@ export function App({
   const worldSnapshot = asset && headerQuote && providerId !== 'demo' ? (
     <small className="ws-world-snapshot" data-testid="world-quote-stamp">{worldQuoteStamp(asset.sourceSymbol, headerQuote.researchSession)}</small>
   ) : null;
-  const headerPrice = headerQuote?.price ?? null;
+  const headerPrice = taiwanHeadline?.price ?? headerQuote?.price ?? null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
   useEffect(() => {
@@ -1351,9 +1379,9 @@ export function App({
   );
   const showLegacyVolume =
     !unverifiedChartVolume && legacyVolumeFor(symbol, s.preferences, tf) && !activeIndicators.some((i) => i.type === 'Volume');
-  const changeTone = toneClass(headerQuote?.change);
-  // The star opens 加入清單 and is filled when this symbol is in any list (favourites, watchlists or a group).
-  const inAnyList = symbolInAnyList(symbol, { favorites: state.app.watchlist, watchlists: savedLists.lists, stocks: parameters.stocks });
+  const changeTone = toneClass(headerChange);
+  // Cloud MA groups are still editable in 加入清單, but only favorites and saved watchlists fill the star.
+  const inAnyList = symbolInAnyList(symbol, { favorites: state.app.watchlist, watchlists: savedLists.lists });
   const starProps = {
     'aria-label': inAnyList ? `已在清單中，管理 ${symbol} 的清單` : `加入清單：${symbol}`,
     title: inAnyList ? '已在清單中（點選管理）' : '加入清單',
@@ -1382,8 +1410,9 @@ export function App({
   const showMarketLogin = loginRequired && !dataError;
   const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
-  const compactQuoteState = headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
-  const compactQuoteBadge = loadingTaiwanQuote ? '報價載入中…'
+  const compactQuoteState = taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
+    : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
+  const compactQuoteBadge = showTaiwanQuoteLoading ? '報價載入中…'
     : <><span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{compactQuoteState}</span>報價</>;
   const chartStatus = (idle: boolean) => (
     <div className={`chart-status ${idle ? 'chart-status-idle' : 'ws-more-status'}`}>
@@ -1425,9 +1454,9 @@ export function App({
   };
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
-  const compactLiveStatus = !asset && headerQuote
+  const compactLiveStatus = taiwanHeadline?.status ?? (!asset && headerQuote
     ? usIndexHeadline ? usIndexHeadlineStatus(headerQuote) : quoteStatus(symbol, headerQuote)
-    : null;
+    : null);
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
@@ -1535,9 +1564,9 @@ export function App({
       <section className="ws-price-row" aria-label="報價">
         <div className="ws-price-block">
           <div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote">
-            <b>{headerQuote ? formatPrice(headerQuote.price, asset?.precision) : '—'}</b>
+            <b>{formatPrice(headerPrice, asset?.precision)}</b>
             <span>
-              {headerQuote ? `${headerQuote.change > 0 ? '▲ ' : headerQuote.change < 0 ? '▼ ' : ''}${formatPrice(Math.abs(headerQuote.change))} (${formatPercent(headerQuote.changePercent)})` : ''}
+              {headerChange !== null ? `${headerChange > 0 ? '▲ ' : headerChange < 0 ? '▼ ' : ''}${formatHeaderChange(Math.abs(headerChange), market.market)} (${formatPercent(headerChangePercent)})` : ''}
             </span>
             <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{unit}</small>
           </div>
@@ -1608,14 +1637,14 @@ export function App({
           {onOpenSearch ? <Search size={16} className="ws-symbol-icon" /> : <ChevronDown size={16} className="ws-symbol-icon" />}
         </button>
         <div className="ws-price-block"><div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote">
-          <b>{headerQuote ? formatPrice(headerQuote.price, asset?.precision) : '—'}</b>
+          <b>{formatPrice(headerPrice, asset?.precision)}</b>
           <span>
-            {headerQuote ? `${headerQuote.change > 0 ? '+' : ''}${formatPrice(headerQuote.change)}` : ''}
-            {headerQuote ? ` (${formatPercent(headerQuote.changePercent)})` : ''}
+            {headerChange !== null ? `${headerChange > 0 ? '+' : ''}${formatHeaderChange(headerChange, market.market)}` : ''}
+            {headerChangePercent !== null ? ` (${formatPercent(headerChangePercent)})` : ''}
           </span>
           <small>{unit}</small>
-          {loadingTaiwanQuote && <small className="ws-live-time">報價載入中…</small>}
-          {!asset && headerQuote && <small className="ws-live-time" data-testid="live-time">{compactLiveStatus}</small>}
+          {showTaiwanQuoteLoading && <small className="ws-live-time">報價載入中…</small>}
+          {compactLiveStatus && <small className="ws-live-time" data-testid="live-time">{compactLiveStatus}</small>}
         </div>
         {worldSnapshot}
         {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} dailyDate={dailyDate} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
@@ -1911,21 +1940,25 @@ export function App({
               )}
               {active && foreignFlowSupported && foreignFlowEnabled && (
                 <ForeignFlowRegion>
-                  {symbol.endsWith('.TW') ? (
-                    tf === '1D' && stockView === 'chart' && entryQuote?.listedFlow &&
-                      currentSeries && engine.current && catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
-                      ? <Suspense fallback={<ListedFlowNotice />}>
-                          <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars}
-                            chart={engine.current.chart} colors={colorConvention} />
-                        </Suspense>
-                      : <ListedFlowNotice />
-                  ) : tf !== '1D' ? <span>外資買賣超僅提供日線</span>
+                  <ForeignTimeframe daily={tf === '1D'}>
+                    {symbol.endsWith('.TW') ? (
+                      <ListedSession quote={entryQuote} status={quoteAccess.status}>
+                        {stockView === 'chart' && currentSeries && engine.current &&
+                          catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
+                          ? <Suspense fallback={<ListedFlowLoading />}>
+                              <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars}
+                                chart={engine.current.chart} colors={colorConvention} />
+                            </Suspense>
+                          : <ListedFlowLoading />}
+                      </ListedSession>
+                    )
                     : currentSeries && result && engine.current
                       ? <Suspense fallback={<span>載入外資買賣超…</span>}>
                           <DailyForeignFlow key={symbol} symbol={symbol} bars={result.bars}
                             chart={engine.current.chart} colors={colorConvention} />
                         </Suspense>
                       : <span>外資買賣超 · 等待日 K 線</span>}
+                  </ForeignTimeframe>
                 </ForeignFlowRegion>
               )}
               {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}

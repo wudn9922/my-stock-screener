@@ -10,6 +10,7 @@ import { ExtendedQuoteLine } from './ExtendedQuotes';
 import { calendarDate, getMarketProfile, isIndexSymbol, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { quoteStatus } from '../market-data/quoteStatus';
 import { fetchTrendingStocks, type TrendingStocksResult } from '../report/trendingStocks';
+import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import type { SavedWatchlist } from '../watchlists/model';
 import { displayTicker, formatDateTime, formatPercent, formatPrice, toneClass } from './format';
 import './watchlistBoard.css';
@@ -220,6 +221,12 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
   );
 }
 
+/** Choose a print only from the visible board source; an empty board cannot borrow another market's status. */
+export function latestBoardQuote(quotes: readonly (Quote | undefined)[]): Quote | undefined {
+  return quotes.reduce<Quote | undefined>((latest, quote) =>
+    quote && (!latest || quote.asOf > latest.asOf) ? quote : latest, undefined);
+}
+
 /** Receive time of the latest live batch, while this board is mounted. */
 function useLiveUpdatedAt(): number {
   const [at, setAt] = useState(() => liveQuotes().lastUpdatedAt);
@@ -242,7 +249,7 @@ function useTrending(wanted: boolean) {
 
 /**
  * 自選 home: a quote board (saved list / LINE 熱門 / monitor signals with daily change and a
- * 30-day path) above the unchanged list management. Display only: it writes nothing to storage.
+ * short path) above list management. Quotes never write to storage; cloud restore is an explicit action.
  */
 export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists, list, lists, parameters, parameterError, onSelectList, openChart, navigate }: {
   holdingsActive?: boolean;
@@ -278,8 +285,10 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
         ? trending.data.symbols.map((symbol) => ({ symbol, name: symbol }))
         : [];
   const shown = expanded ? rows : rows.slice(0, FIRST_ROWS);
-  const latestQuote = shown.map(row => liveQuotes().latest(row.symbol)?.quote).filter(value => !!value).sort((a, b) => b.asOf - a.asOf)[0];
-  const statusSymbol = tab === 'list' && list?.market === 'TW' ? '2330.TW' : 'AAPL';
+  const latestQuote = latestBoardQuote(shown.map(row => liveQuotes().latest(row.symbol)?.quote));
+  const statusSymbol = latestQuote?.symbol ?? shown[0]?.symbol;
+  const quoteUpdatedAt = latestQuote?.retrievedAt ? latestQuote.retrievedAt * 1000 : liveAt;
+  const inlineRestore = tab === 'list' && !hasLists;
   const listDate = list && tab === 'list' ? listSnapshot(list)?.date : undefined;
   // The chart's previous/next walks every row of this source (not only the first 20 shown).
   const sourceName = tab === 'list' ? list?.name ?? '我的清單' : 'LINE 熱門美股';
@@ -292,13 +301,14 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
     empty = tab === 'list'
       ? hasLists
         ? <p>這份清單還沒有入選股票；下方「清單追蹤結果」載入後會自動更新。</p>
-        : <><p>還沒有自選清單。可以到選股頁用篩選條件建立，或建立手動清單。</p>
+        : <><p>這台裝置還沒有自選清單。可以到選股頁用篩選條件建立，或建立手動清單。</p>
           <button type="button" className="ghost-button" onClick={() => navigate({ page: 'screener' })}>到選股建立清單</button></>
       : trending?.status === 'error'
           ? <><p>{trending.message}</p><button type="button" className="ghost-button" onClick={retry}>重試</button></>
           : <p>載入 LINE 熱門美股…</p>;
 
-  return (
+  return (<>
+    {!holdingsActive && !inlineRestore && <CloudRestoreNotice />}
     <section className="watchlist-board" aria-label="自選行情">
       <div className="wb-toolbar"><div className="wb-tabs" role="group" aria-label="行情來源">
         {([['list', '我的清單'], ['trending', 'LINE 熱門'], ['signals', '突破訊號']] as const).map(([key, label]) => (
@@ -320,7 +330,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
       {rows.length > 0 && <button type="button" className="ghost-button wb-chart-toggle" aria-label={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} title={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} aria-pressed={charts} onClick={() => {setDetails(false); setCharts(value => !value);}}>
         {charts ? '清單' : '圖表'}
       </button>}
-      {liveAt > 0 && <time className="wb-live-time" data-testid="board-live-time" dateTime={new Date(liveAt).toISOString()}>{quoteStatus(statusSymbol, latestQuote, liveAt)}</time>}
+      {statusSymbol && quoteUpdatedAt > 0 && <time className="wb-live-time" data-testid="board-live-time" dateTime={new Date(quoteUpdatedAt).toISOString()}>{quoteStatus(statusSymbol, latestQuote, quoteUpdatedAt)}</time>}
       </div>
       <PageFooterNote><p className="wb-caption">
         <span>{tab === 'list' ? list ? `清單：${list.name}` : '我的清單' : 'LINE 熱門美股'}</span>
@@ -328,7 +338,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
       </p></PageFooterNote>
       {charts && parameterError && <p role="status">{parameterError}</p>}
       {!charts && !empty && loginRequired && <div className="wb-login"><MarketLoginPrompt compact /></div>}
-      {empty ? <div className="wb-empty" role="status">{empty}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
+      {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
         parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <ul className="wb-rows" aria-label="自選行情列表">
           {shown.map((row) => <QuoteRow key={row.symbol} row={row} onOpen={open} onLoginRequired={() => setLoginRequired(true)} />)}
@@ -339,5 +349,5 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
       )}
       </>)}
     </section>
-  );
+  </>);
 }

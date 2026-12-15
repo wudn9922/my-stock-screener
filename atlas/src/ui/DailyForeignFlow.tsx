@@ -1,5 +1,5 @@
 import { palette } from '../app/palette';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { reserveForeignFlowSpace, retainForeignTimeWindow, useNarrowForeignFlow } from './mobileForeignFlow';
 import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
@@ -9,10 +9,9 @@ import { institutionsSchema, researchUrl, type Institutions } from '../report/re
 import { fetchMarketRecord } from '../report/researchStore';
 import { followForeignSession, foreignSessionSelection } from './foreignSessionSelection';
 import ForeignOwnershipTrend, { OwnershipPlot } from './ForeignOwnershipTrend';
-import { ForeignPaneLegend, formatSignedLots, lotAxisFormat, toLots } from './ForeignPaneLegend';
-import { accessState } from '../auth/access';
+import { ForeignPaneLegend, datedFlow, formatSignedLots, lotAxisFormat, toLots } from './ForeignPaneLegend';
 import { loadListedFlow, type ListedHistory } from '../market-data/listedForeignFlow';
-import { ListedFlowNotice } from './ForeignFlowRegion';
+import { ListedFlowLoading, ListedFlowNotice } from './ForeignFlowRegion';
 import { chipsForSymbol, isForeignStale, loadTwChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention };
@@ -62,14 +61,7 @@ function ForeignOwnership({ position, old, report, retry }: ReturnType<typeof us
 }
 
 export default function DailyForeignFlow(props: Props) {
-  return props.symbol.endsWith('.TW') ? <ListedSession {...props} /> : <OtcFlow {...props} />;
-}
-
-function ListedSession(props: Props) {
-  const account = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
-  // Tear down series and in-flight responses synchronously on account changes.
-  return account.settled && account.userId && account.revision !== 'unverified' && !account.error
-    ? <ListedFlow key={account.epoch} {...props} /> : <ListedFlowNotice />;
+  return props.symbol.endsWith('.TW') ? <ListedFlow {...props} /> : <OtcFlow {...props} />;
 }
 
 const listedSource = 'https://finmind.github.io/tutor/TaiwanMarket/Chip/';
@@ -98,7 +90,7 @@ function ListedFlow(props: Props) {
       dates: positions.map(row => row.date), series: positions.map(row => row.count) } : null;
   }, [positions]);
   const retry = () => { setData(undefined); setAttempt(n => n + 1); };
-  if (data === undefined) return <span role="status">上市外資買賣超載入中…</span>;
+  if (data === undefined) return <ListedFlowLoading />;
   if (data === 'denied') return <ListedFlowNotice />;
   if (data === null) return <>
     <a href={listedSource} target="_blank" rel="noreferrer">{attribution}</a>
@@ -197,24 +189,27 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   const available = useMemo(() => points.filter((p): p is typeof p & { value: number } => p.value !== undefined), [points]);
   const hasValues = available.length > 0;
   const byTime = useMemo(() => new Map(points.map(p => [Number(p.time), p])), [points]);
-  const model = useRef({ byTime, latest: points.at(-1), colors });
+  const recent = points.at(-1)?.value === undefined ? available.at(-1) : undefined;
+  const model = useRef({ byTime, latest: points.at(-1), recent, colors });
   const paint = useCallback(() => {
-    const { byTime, latest, colors } = model.current;
+    const { byTime, latest, recent, colors } = model.current;
     const selected = selection.get();
     const point = selected === undefined ? latest : byTime.get(selected);
+    const fallback = selected === undefined ? recent : undefined;
+    const value = fallback?.value ?? point?.value;
     const amount = point?.value === undefined ? '無資料' : formatSignedLots(point.value);
     // The in-pane legend follows the crosshair (press and hold on a phone) like the price legend.
     const { up, down } = upDownColors(colors);
     legend.current?.setFlow(point ? {
-      text: `外資 ${amount}`,
-      color: !point.value ? palette.secondary : point.value > 0 ? up : down,
+      text: `外資 ${datedFlow(fallback) ?? amount}`,
+      color: !value ? palette.secondary : value > 0 ? up : down,
     } : { text: '外資 無對應交易日', color: palette.secondary });
     if (label.current) label.current.textContent = point ? `${point.date} · ${amount}` : '無對應交易日';
   }, [selection]);
   useLayoutEffect(() => {
-    model.current = { byTime, latest: points.at(-1), colors };
+    model.current = { byTime, latest: points.at(-1), recent, colors };
     paint();
-  }, [byTime, points, colors, paint]);
+  }, [byTime, points, recent, colors, paint]);
   useLayoutEffect(() => selection.subscribe(paint), [selection, paint]);
   useLayoutEffect(() => followForeignSession(chart, selection), [chart, selection]);
   useLayoutEffect(() => {
@@ -263,7 +258,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   // Keep the mobile header independent of the selected candle; pointer moves only
   // update the mounted detail readout, so they never reflow the price pane.
   const flowStatus = error ? (error.includes('尚未收錄') ? '未收錄' : '無法取得')
-    : !shares ? '載入中' : !hasValues ? '區間無資料' : points.at(-1)?.value === undefined ? '末筆無資料' : stale ? '沿用快照' : '';
+    : !shares ? '載入中' : !hasValues ? '區間無資料' : datedFlow(recent) ?? (stale ? '沿用快照' : '');
   return <>
     <span ref={mirror} className="sr-only foreign-pane-readout" />
     <button type="button" className="foreign-flow-disclosure" aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}

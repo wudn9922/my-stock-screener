@@ -14,6 +14,12 @@ export const toLots = (shares: number) => shares / lot;
 export const formatSignedLots = (shares: number) => signed.format(Math.round(toLots(shares)) || 0) + ' 張';
 export const formatLots = (shares: number | null) =>
   shares === null || !Number.isFinite(shares) ? '—' : plain.format(Math.round(toLots(shares)) || 0) + ' 張';
+// An unpublished latest candle may borrow a dated readout, never a new series point.
+// Explicit crosshair selections (including missing days) always stay exact.
+export function datedFlow(point?: { date: string; value: number }) {
+  return point ? `${formatSignedLots(point.value)}（${point.date.slice(5).replace('-', '/')}）` : undefined;
+}
+
 /** Axis labels for series already plotted in lots. */
 export const lotAxisFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) => plain.format(Math.round(value) || 0) };
 

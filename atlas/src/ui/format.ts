@@ -17,6 +17,15 @@ export function formatPrice(value: number | null | undefined, precision?: number
   return priceFormat(abs >= 1 ? 2 : 4).format(value);
 }
 
+const taiwanHeaderChange = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+/** Taiwan trades use at most a cent; omit padding without hiding changes across a tick tier. */
+export function formatHeaderChange(value: number, market: string): string {
+  if (market !== 'TW') return formatPrice(value);
+  if (!Number.isFinite(value)) return '—';
+  return taiwanHeaderChange.format(Math.abs(value) < .005 ? 0 : value);
+}
+
 export function formatPercent(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
   const rounded = Number(value.toFixed(digits));

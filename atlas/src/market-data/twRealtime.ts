@@ -29,7 +29,10 @@ export function annotateRealtime(result: BarResult, raw: unknown, symbol: string
     const crossVerified = meta?.atlasRealtimeVerified === true && check != null && typeof check === 'object'
       && (!('verified' in check) || check.verified === true)
       && 'overlapBars' in check && typeof check.overlapBars === 'number' && Number.isSafeInteger(check.overlapBars) && check.overlapBars > 0;
-    state = { kind: 'fugle', formingAt: forming, crossVerified,
+    const observedAt = meta?.atlasRealtimeObservedAt;
+    state = { ...(typeof observedAt === 'number' && Number.isSafeInteger(observedAt) && observedAt >= last
+        && observedAt <= result.asOf ? { observedAt } : {}),
+      kind: 'fugle', formingAt: forming, crossVerified,
       comparableShares: meta?.atlasRealtimeVolumeUnit === 'shares' && meta?.atlasRealtimeVolumeComparable === true };
   } else {
     state = { kind: 'yahoo', reason: unknownRealtimeReason(code) };

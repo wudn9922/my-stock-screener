@@ -88,14 +88,12 @@ export function listsContaining(lists: readonly UnifiedList[], symbol: string): 
   return new Set(lists.filter((list) => listHasSymbol(list, symbol)).map((list) => list.key));
 }
 
-/** Cheap star state without the group names: any favourite, manual/rule list member or grouped row. */
+/** The chart star indicates a favourite or member of a saved watchlist, not cloud MA groups. */
 export function symbolInAnyList(symbol: string, sources: {
   favorites: readonly string[];
   watchlists: readonly SavedWatchlist[];
-  stocks: readonly ParameterStock[];
 }): boolean {
   if (sources.favorites.includes(symbol)) return true;
-  if (stockParameterRows(sources.stocks, symbol).some((row) => row.group_id !== FIXED_STOCK_GROUP)) return true;
   return buildUnifiedLists({ groups: [], stocks: [], watchlists: sources.watchlists, favorites: null, cloud: false })
     .some((list) => listHasSymbol(list, symbol));
 }
