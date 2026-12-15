@@ -28,7 +28,6 @@ import { ListManager } from '../ui/ListManager';
 import { watchlistStore } from '../watchlists/store';
 import { createWatchlist, evaluateWatchlist, visitWatchlist, watchlistSchema, type WatchlistDocument, type WatchlistVisit } from '../watchlists/model';
 import { refreshCloudWatchlist, type CloudWatchlist } from '../watchlists/cloud';
-import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from '../watchlists/restore';
 import { watchlistCloudSync } from '../watchlists/sync';
 import { activeChips, countFilters, needsGrowth, parseFilters } from './screenerFilters';
@@ -565,7 +564,6 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           <button type="button" onClick={() => { setActionsOpen(false); imported.current?.click(); }}>匯入備份</button>
         </section>
       </div>}
-      {section === 'lists' && listsView === 'lists' && <CloudRestoreNotice />}
       {section === 'lists' && (
         <WatchlistBoard viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
           onSelectList={id => navigate({ page: 'watchlist', list: id })} openChart={openChart} navigate={navigate} />

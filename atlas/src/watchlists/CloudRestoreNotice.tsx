@@ -13,11 +13,11 @@ function hadAccount() {
   catch { return false; }
 }
 
-export function CloudRestoreNotice() {
-  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+export function CloudRestoreNotice({ inline = false }: { inline?: boolean }) {
+  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
   const active = usePageActive();
   const store = watchlistStore();
-  useSyncExternalStore(store.subscribe, store.getSnapshot);
+  useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const context = getStorageContextKey();
   const userId = access.userId;
   const enabled = access.ready && access.storageMode === 'cloud' && !!userId;
@@ -27,13 +27,13 @@ export function CloudRestoreNotice() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!active || !enabled || !userId || cloudRestoreSession.isDismissed(userId)) return;
+    if (!active || !enabled || !userId || (!inline && cloudRestoreSession.isDismissed(userId))) return;
     let live = true;
     void cloudRestoreSession.discover(access, store).then(rows => {
       if (live && context === getStorageContextKey()) setResult({ context, rows });
     });
     return () => { live = false; };
-  }, [active, enabled, userId, context, access, store]);
+  }, [active, enabled, userId, context, access, store, inline]);
 
   if (!access.ready) return null;
   if (SCREENER_HOSTING && (!userId || access.storageMode === 'none') && access.settled && hadAccount()) {
@@ -44,7 +44,7 @@ export function CloudRestoreNotice() {
     </section>;
   }
   if (!enabled || !userId) return null;
-  const rows = result?.context === context && dismissed !== userId && !cloudRestoreSession.isDismissed(userId)
+  const rows = result?.context === context && (inline || (dismissed !== userId && !cloudRestoreSession.isDismissed(userId)))
     ? cloudRestoreSession.available(userId, result.rows, store) : [];
   const message = feedback?.context === context ? feedback.text : '';
   if (!rows.length && !message) return null;
@@ -69,12 +69,13 @@ export function CloudRestoreNotice() {
       setBusy(false);
     }
   };
-  return <section className="console-card" aria-label="雲端清單還原">
+  return <section className={inline ? undefined : 'console-card'} aria-label="雲端清單還原">
     {!!rows.length && <>
       <p>雲端有 {rows.length} 份清單尚未在此裝置：{rows.map(cloudRowName).join('、')}</p>
+      {inline && <p>載入只會新增本機缺少的清單，不覆蓋現有資料。</p>}
       <div className="console-actions">
-        <button type="button" className="primary-button" disabled={busy} onClick={() => void restore()}>全部還原</button>
-        <button type="button" className="ghost-button" disabled={busy} onClick={dismiss}>稍後</button>
+        <button type="button" className="primary-button" disabled={busy} onClick={() => void restore()}>{inline ? '載入雲端清單' : '全部還原'}</button>
+        {!inline && <button type="button" className="ghost-button" disabled={busy} onClick={dismiss}>稍後</button>}
       </div>
     </>}
     {message && <p role="status">{message}</p>}

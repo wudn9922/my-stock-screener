@@ -3,7 +3,7 @@ import { test } from '../e2e-support/test';
 import { archives, clock } from './archive-fixture';
 import { mockDeviceAccount } from './account-fixture';
 import { resultScroller, settleLayout } from './layout';
-import { buildReport, mockSite } from './mocks';
+import { buildReport, dailyBars, mockSite } from './mocks';
 
 test('147 US results: sticky headings, viewport-only archive cards and device display density', async ({ page }) => {
   const report = buildReport();
@@ -85,4 +85,27 @@ test('147 US results: sticky headings, viewport-only archive cards and device di
   await expect(detail).toHaveAttribute('aria-pressed', 'true');
   await expect(first.locator('.row-quote b')).toHaveText('120.00');
   expect(proxy).toBe(0);
+});
+
+test('the Taiwan screener card spark takes its color from the displayed daily change', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 900 });
+  await page.clock.setFixedTime(clock);
+  const report = buildReport();
+  const group = (report.groups as { key: string; items: unknown[] }[]).find(row => row.key === 'tw_all')!;
+  const symbol = '4916.TW';
+  const bars = dailyBars(symbol).slice(-60);
+  const archiveRise = bars.at(-1)!.close > bars[0]!.close;
+  // Force the displayed day change to have the opposite sign of the archived path.
+  group.items = [{
+    symbol, name: '事欣科', close: 45, changePct: archiveRise ? -2.38 : 2.38, asOf: report.reportDate,
+    maList: [20], maValues: { 20: 43 }, metrics: { rsRank: 95 },
+  }];
+  await mockSite(page, { report });
+  await archives(page, [symbol]);
+  await page.goto('./?page=screener&group=tw_all');
+  const row = page.locator('.screener-row', { hasText: '事欣科' });
+  const tone = archiveRise ? 'down' : 'up';
+  await expect(row.locator('.row-quote')).toHaveClass(new RegExp(tone));
+  await expect(row.locator('.change-pill')).toContainText('2.38%');
+  await expect(row.locator('.screener-sparkline path')).toHaveAttribute('stroke', `var(--${tone})`);
 });

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { IChartApi, ISeriesApi } from 'lightweight-charts';
 import { reserveForeignFlowSpace, retainForeignTimeWindow } from '../src/ui/mobileForeignFlow';
@@ -113,4 +114,12 @@ it('does not undo a preexisting range lock or touch a detached chart after it is
     while (frames.length) frames.shift()!(100);
     expect(apply).toHaveBeenCalledTimes(preexisting ? 0 : 1);
   }
+});
+
+it('only adds chart overflow on short phones, with first-paint space reserved for the dock and safe area', () => {
+  const flowStyles = readFileSync(new URL('../src/ui/foreignFlow.css', import.meta.url), 'utf8');
+  const [reserve] = [...flowStyles.matchAll(/@media ([^\n]+) \{\s+[^{}]+\{[^{}]*--foreign-pane-space/g)];
+  expect(reserve?.[1]).toBe('(max-width: 480px) and (height < 900px)');
+  const shellStyles = readFileSync(new URL('../src/ui/shell.css', import.meta.url), 'utf8');
+  expect(shellStyles).toContain('--chart-viewport-height: calc(100dvh - var(--safe-top) - var(--tabbar) - var(--safe-bottom));');
 });

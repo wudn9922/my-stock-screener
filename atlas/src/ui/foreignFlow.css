@@ -19,10 +19,15 @@
 .foreign-flow-disclosure { display: none; }
 .foreign-flow-details { display: contents; }
 
-@media (max-width: 600px) {
+/* On short, compact phones retain a scrollable, full-size price pane. On
+ * wider or taller screens the native panes share the measured site-main height:
+ * the bottom tabs and their safe-area padding are already outside it. */
+@media (max-width: 480px) and (height < 900px) {
   .site.on-chart .chart-page-layout:has(> .app-shell:not(.chart-focus) > .foreign-flow-mobile) {
-    min-height: calc(var(--chart-viewport-height, 100dvh) + var(--foreign-legend-space, 0px) + var(--foreign-pane-space, 0px));
+    min-height: calc(var(--chart-viewport-height) + var(--foreign-legend-space, 0px) + var(--foreign-pane-space, 0px));
   }
+}
+@media (max-width: 600px) {
   .app-shell > .foreign-flow-mobile { order: 3; flex: 0 0 auto; }
   .foreign-flow:has(.foreign-flow-disclosure) { display: block; padding: 0; }
   .foreign-flow-disclosure {
@@ -53,4 +58,9 @@
     align-items: baseline;
     padding: 2px 8px 6px;
   }
+}
+
+/* Keep signed lots, their date and the ownership percentage on one line. */
+@media (max-width: 390px) {
+  .foreign-flow-disclosure { padding-inline: 4px; gap: 3px; }
 }

@@ -43,7 +43,7 @@ describe('opt-in Fugle board-lot intraday overlay, all providers injected and of
     expect(reason(r)).toBe('fugle');
     expect(result(r).timestamp).toEqual([open - 86400, open, open + 300, open + 900]);
     expect(result(r).indicators.quote[0]!.volume).toEqual([822,2000,2000,2000]);
-    expect(result(r).meta).toMatchObject({ atlasRealtimeFormingAt: open + 900, atlasRealtimeVolumeUnit: 'shares', atlasRealtimeVolumeComparable: false,
+    expect(result(r).meta).toMatchObject({ atlasRealtimeFormingAt: open + 900, atlasRealtimeObservedAt: open + 17 * 60, atlasRealtimeVolumeUnit: 'shares', atlasRealtimeVolumeComparable: false,
       atlasFiveMinuteVolumeConflicts: raw.chart.result[0]!.meta.atlasFiveMinuteVolumeConflicts });
     expect(raw.chart.result[0]!.timestamp).toHaveLength(3);
     expect(h.claim).toHaveBeenCalledTimes(2); // ticker reference and candles each share the same distributed cap

@@ -6,10 +6,12 @@ import { chooseDrawingTool, clickDrawingUtility } from '../e2e/drawing-picker-he
 import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { accountDatabase, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { archives } from './archive-fixture';
+import { readFileSync } from 'node:fs';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { buildReport, mockSite, yahooChart } from './mocks';
 
 test.use({ screenshot: 'off' });
+const tradingCalendar = JSON.parse(readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8'));
 
 test('[chart-resume] guests have one main landmark even after leaving the mounted chart', async ({ page }) => {
   await mockSite(page);
@@ -848,3 +850,69 @@ for (const verified of [true, false]) {
     expect(privateReads).toBeGreaterThanOrEqual(1);
   });
 }
+
+test('[chart-resume] Taiwan intraday price and latest candle close follow the provably newer print', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: tradingCalendar }));
+  const symbol = '2330.TW', slot = Date.parse('2026-12-08T09:10:00+08:00') / 1000, open = slot - 600;
+  await page.clock.install({ time: new Date((slot + 55) * 1000) });
+  let newer = false;
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    const batch = query.has('quotes');
+    if (batch ? !query.get('quotes')?.split(',').includes(symbol) : query.get('symbol') !== symbol) return route.fallback();
+    const intraday = query.get('interval') === '5m';
+    const raw = yahooChart(symbol, intraday ? '5m' : '1d');
+    const row = raw.chart.result[0]!;
+    if (intraday) {
+      Object.assign(row.meta, { regularMarketTime: slot - 600, atlasRealtime: 'fugle',
+        atlasRealtimeFormingAt: slot, atlasRealtimeObservedAt: slot + 40, atlasRealtimeVolumeUnit: 'shares' });
+      row.timestamp = [open, open + 300, slot];
+      row.indicators.quote = [{ open: [1995, 1995, 2000], high: [2000, 2000, 2000],
+        low: [1995, 1995, 1995], close: [2000, 2000, 2000], volume: [2000, 3000, 4000] }];
+    } else {
+      const latest = batch && newer, price = latest ? 2005 : 2010;
+      Object.assign(row.meta, { regularMarketTime: slot + (latest ? 50 : 10), regularMarketPrice: price, chartPreviousClose: 1990,
+        ...(latest ? { atlasLiveSource: 'twse-mis' } : {}) });
+      row.timestamp = [open - 86400, open];
+      row.indicators.quote = [{ open: [1990, 2000], high: [1990, price],
+        low: [1990, 1995], close: [1990, price], volume: [2000, 3000] }];
+    }
+    return route.fulfill({ json: batch ? { results: { [symbol]: raw }, errors: {} } : raw });
+  });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=5m`);
+  const header = page.getByTestId('header-quote'), candle = page.getByTestId('ohlc-header');
+  await expect(header).toContainText('2,000.00');
+  await expect(candle).toContainText('C 2,000.00');
+  await expect(page.getByTestId('live-time')).toContainText('讀取於 09:10:40 台北');
+  newer = true;
+  await page.clock.fastForward(61_000);
+  await expect(header).toContainText('2,005.00');
+  await expect(header).toContainText('+0.75%');
+  await expect(candle).toContainText('C 2,005.00');
+  await expect(page.getByTestId('live-time')).toContainText('成交於 09:10:50 台北');
+});
+
+test('[chart-resume] Taiwan top price change suppresses unnecessary zeros', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: tradingCalendar }));
+  const symbol = '1101.TW', open = Date.parse('2026-12-08T09:00:00+08:00') / 1000;
+  await page.clock.install({ time: new Date((open + 1200) * 1000) });
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams, batch = query.has('quotes');
+    if (batch ? !query.get('quotes')?.split(',').includes(symbol) : query.get('symbol') !== symbol) return route.fallback();
+    const raw = yahooChart(symbol, '1d'), row = raw.chart.result[0]!;
+    Object.assign(row.meta, { regularMarketTime: open + 1100, regularMarketPrice: 23.25, chartPreviousClose: 23.5, atlasLiveSource: 'twse-mis' });
+    row.timestamp = [open - 86400, open];
+    row.indicators.quote = [{ open: [23.5, 23.5], high: [23.5, 23.5], low: [23.5, 23.25], close: [23.5, 23.25], volume: [2000, 3000] }];
+    return route.fulfill({ json: batch ? { results: { [symbol]: raw }, errors: {} } : raw });
+  });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  await expect(page.getByTestId('ohlc-header')).toContainText('C 23.25');
+  const header = page.getByTestId('header-quote');
+  await expect(header).toContainText('23.25');
+  await expect(header).toContainText(/(?:▼ |-)(?:0\.25) \(-1\.06%\)/);
+  await expect(header).not.toContainText('0.2500');
+});

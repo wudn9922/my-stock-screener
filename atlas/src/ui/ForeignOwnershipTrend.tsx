@@ -1,6 +1,6 @@
 import { palette } from '../app/palette';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { LineSeries, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
+import { LineSeries, type IChartApi, type ISeriesApi, type AutoscaleInfoProvider, type UTCTimestamp } from 'lightweight-charts';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import './foreignOwnershipTrend.css';
@@ -31,6 +31,19 @@ export function ownershipSegments(bars: readonly Pick<Bar, 'time'>[], holding: F
   }
   return segments;
 }
+
+// Two or three observations can span only a few horizontal pixels. Give the
+// private scale a minimum 5% window rather than stretching a <1% move to fill
+// the whole pane. Don't inject any synthetic values into the time series.
+export const sparseHoldingScale: AutoscaleInfoProvider = original => {
+  const info = original();
+  if (!info?.priceRange) return info;
+  const { minValue, maxValue } = info.priceRange;
+  const mid = (minValue + maxValue) / 2;
+  const half = Math.max(mid * 0.025, 1);
+  if (maxValue - minValue >= 2 * half) return info;
+  return { ...info, priceRange: { minValue: mid - half, maxValue: mid + half } };
+};
 
 type Props = {
   symbol: string;
@@ -66,12 +79,14 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
   const canPlot = Boolean(histogram) && hasTrend;
   useLayoutEffect(() => {
     const pane = histogram?.getPane();
-    if (!pane || !enabled || !canPlot) return;
+    if (!pane || !enabled || !segments.length) return;
     // Use a private overlay scale so neither the net-flow axis nor the main chart is rescaled.
     const lines = segments.map(segment => {
       const series = chart.addSeries(LineSeries, {
         priceScaleId: 'foreign-holding-shares', color: lineColor, lineWidth: 2,
-        lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: segment.length === 1,
+        lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: segment.length <= 3,
+        pointMarkersRadius: 2.5,
+        ...(segment.length <= 3 ? { autoscaleInfoProvider: sparseHoldingScale } : {}),
         priceFormat: lotAxisFormat,
       }, pane.paneIndex());
       series.priceScale().applyOptions({ scaleMargins: { top: 0.26, bottom: 0.1 } });
@@ -79,7 +94,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
       return series;
     });
     return () => { lines.forEach(line => chart.removeSeries(line)); };
-  }, [chart, histogram, canPlot, enabled, segments]);
+  }, [chart, histogram, enabled, segments]);
   useLayoutEffect(() => {
     if (!enabled || !canPlot) return;
     const byTime = new Map(points.map(point => [Number(point.time), point]));

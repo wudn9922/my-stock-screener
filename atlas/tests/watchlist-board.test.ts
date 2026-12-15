@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { listSnapshot } from '../src/watchlists/listSnapshot';
-import { rowQuote, savedListRows } from '../src/ui/WatchlistBoard';
+import { latestBoardQuote, rowQuote, savedListRows } from '../src/ui/WatchlistBoard';
 import { createWatchlist, visitWatchlist } from '../src/watchlists/model';
 
 const bar = (time: number, close: number) => ({ time, open: close, high: close, low: close, close, volume: 1 });
@@ -57,5 +57,19 @@ describe('watchlist board quote', () => {
     expect(rowQuote([])).toMatchObject({ close: null, changePct: null, points: '', trend: null });
     expect(rowQuote([bar(1, 5)])).toMatchObject({ close: 5, changePct: null, points: '', trend: null });
     expect(rowQuote([bar(1, 0), bar(2, 5)]).changePct).toBeNull();
+  });
+});
+
+describe('watchlist board live status input', () => {
+  it('has no trade status on an empty or not-yet-loaded list', () => {
+    expect(latestBoardQuote([])).toBeUndefined();
+    expect(latestBoardQuote([undefined])).toBeUndefined();
+  });
+
+  it('uses the newest available trade from the actual rows on the board', () => {
+    const quote = (symbol: string, asOf: number) => ({ symbol, asOf, price: 101, change: 1, changePercent: 1 });
+    const taiwan = quote('6488.TWO', 100), us = quote('AAPL', 90);
+    expect(latestBoardQuote([undefined, taiwan])).toEqual(taiwan);
+    expect(latestBoardQuote([us, undefined, taiwan])).toEqual(taiwan);
   });
 });

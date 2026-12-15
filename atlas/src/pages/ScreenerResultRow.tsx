@@ -219,7 +219,7 @@ export function Row({
         <span className="screener-card-data" id={cardLink ? `${id}-data` : undefined}>
           {displayMode === 'default' && !shownPills.length && <span className="card-rs">RS {item.metrics?.rsRank ?? '—'}</span>}
           {indicators}
-          <ScreenerSparkline symbol={item.symbol} />
+          <ScreenerSparkline symbol={item.symbol} changePct={item.changePct} />
         </span>
       ) : indicators}
       {changeCell}

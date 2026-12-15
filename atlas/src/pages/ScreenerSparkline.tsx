@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { klineArchive } from '../market-data/KlineArchive';
+import { toneClass } from '../ui/format';
 import { sparkGeometry } from './themesView';
 
 const SESSIONS = 60;
@@ -19,7 +20,14 @@ export async function loadScreenerSpark(symbol: string, signal: AbortSignal) {
   return { symbol, line, stroke, sessions: closes.length };
 }
 
-export function ScreenerSparkline({ symbol }: { symbol: string }) {
+/** A zero daily change is known (neutral); only an unavailable change falls back to the archive trend. */
+export function screenerSparkStroke(changePct: number | null | undefined, archiveStroke: string) {
+  if (changePct == null || !Number.isFinite(changePct)) return archiveStroke;
+  const tone = toneClass(changePct);
+  return tone === 'flat' ? 'var(--text-2)' : `var(--${tone})`;
+}
+
+export function ScreenerSparkline({ symbol, changePct }: { symbol: string; changePct?: number | null }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [spark, setSpark] = useState<Awaited<ReturnType<typeof loadScreenerSpark>>>(null);
   useEffect(() => {
@@ -44,7 +52,7 @@ export function ScreenerSparkline({ symbol }: { symbol: string }) {
       {spark?.symbol === symbol && (
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} width="100%" height="100%"
           role="img" aria-label={`封存近 ${spark.sessions} 個交易日收盤走勢`}>
-          <path d={spark.line} stroke={spark.stroke} strokeWidth="1.6" strokeLinejoin="round" fill="none" />
+          <path d={spark.line} stroke={screenerSparkStroke(changePct, spark.stroke)} strokeWidth="1.6" strokeLinejoin="round" fill="none" />
         </svg>
       )}
     </span>

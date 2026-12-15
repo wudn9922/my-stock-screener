@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { loadScreenerSpark } from '../src/pages/ScreenerSparkline';
+import { loadScreenerSpark, screenerSparkStroke } from '../src/pages/ScreenerSparkline';
 
 const getDaily = vi.hoisted(() => vi.fn());
 vi.mock('../src/market-data/KlineArchive', () => ({ klineArchive: () => ({ getDaily }) }));
@@ -40,4 +40,13 @@ it('does not consult a proxy or invent a trend on missing, partial or one-day ar
     expect(await loadScreenerSpark(symbol, new AbortController().signal)).toBeNull();
   }
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('matches the row change, including known zero; only an absent change uses the archived trend', () => {
+  expect(screenerSparkStroke(-2.38, 'var(--up)')).toBe('var(--down)');
+  expect(screenerSparkStroke(2.38, 'var(--down)')).toBe('var(--up)');
+  expect(screenerSparkStroke(0, 'var(--up)')).toBe('var(--text-2)');
+  for (const missing of [null, undefined, NaN]) {
+    expect(screenerSparkStroke(missing, 'var(--down)')).toBe('var(--down)');
+  }
 });

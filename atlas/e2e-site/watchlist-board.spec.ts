@@ -2,8 +2,8 @@ import { settleLayout } from './layout';
 import { openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { buildReport, mockSite } from './mocks';
-import { accessEnvelope, accountPreference, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
+import { buildReport, mockSite, yahooChart } from './mocks';
+import { accessEnvelope, accountDatabase, accountPreference, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { createWatchlist } from '../src/watchlists/model';
 
 const board = (page: Page) => page.getByRole('region', { name: '自選行情' });
@@ -330,4 +330,80 @@ test('upcoming events on 我的 distinguish first failure, valid zero and stale 
   await expect(card.getByRole('status').filter({ hasText: '上次成功資料收錄' })).toContainText('未來 14 天沒有符合的項目');
   await expect(card.locator(`time[datetime="${generatedAt}"]`)).toBeVisible();
   expect(requests).toBe(3);
+});
+
+test('empty 我的清單 ignores another board’s quote and exposes manual cloud restore; only the restored list fills the star', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-10-09T01:53:00Z'));
+  await installLineAccount(page, OWNER_USER_ID);
+  await mockSite(page);
+  await trending(page, ['AAPL']);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const symbols = new URL(route.request().url()).searchParams.get('quotes')?.split(',');
+    return symbols ? route.fulfill({ json: { results: Object.fromEntries(symbols.map(symbol => [symbol, yahooChart(symbol, '1d')])), errors: {} } })
+      : route.fallback();
+  });
+  const definition = createWatchlist({
+    name: '我的台股策略', market: 'TW', group: 'tw_all', filters: '', kind: 'manual', symbols: ['2330.TW'],
+  });
+  const cloudRow = { id: definition.id, definition, updated_at: '2026-10-08T00:00:01Z' };
+  let maReads = 0;
+  await page.route('**/functions/v1/chart-drawings', route => route.fulfill({ json: { ok: true, records: [] } }));
+  await page.route('**/functions/v1/user-settings', route => {
+    const { action } = route.request().postDataJSON();
+    if (action === 'access.get') return route.fulfill({ json: accessEnvelope(OWNER_USER_ID, 'cloud', true) });
+    if (action === 'stocks.list') maReads++;
+    const data = action === 'watchlists.list' ? [cloudRow]
+      : action === 'stocks.list' ? [{ id: 7, ticker: '2330.TW', group_id: 'tw_g1', ma1: 20, ma2: 50, ma3: 200, ma4: 0 }]
+        : [];
+    return route.fulfill({ json: { ok: true, data } });
+  });
+
+  // A newly created Atlas database seeds default favourites (including 2330).
+  // Model an existing signed-in device whose favourites and saved lists are empty.
+  await page.route('**/__empty-watchlist-fixture', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><title>Empty watchlist fixture</title>',
+  }));
+  await page.goto('./__empty-watchlist-fixture');
+  await page.evaluate(database => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open(database, 4);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
+      request.result.createObjectStore('app');
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction('app', 'readwrite');
+      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
+      transaction.oncomplete = () => { db.close(); resolve(); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  }), accountDatabase(OWNER_USER_ID, 'cloud'));
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const star = page.getByTestId('list-star').filter({ visible: true });
+  await expect(star).toBeEnabled();
+  await expect.poll(() => maReads).toBeGreaterThan(0);
+  await star.click();
+  const membership = page.getByRole('dialog', { name: '加入清單' });
+  // The MA group really did load. It is editable but it does not fill the chart star.
+  await expect(membership.getByRole('checkbox', { name: /^台股權值/ })).toBeChecked();
+  await expect(star).toHaveAttribute('aria-label', '加入清單：2330.TW');
+  await page.keyboard.press('Escape');
+  await expect(membership).toBeHidden();
+  await page.locator('nav:visible').getByRole('button', { name: '自選', exact: true }).click();
+  await expect(board(page).getByTestId('board-live-time')).toContainText('已收盤');
+  await page.getByRole('region', { name: '雲端清單還原' }).getByRole('button', { name: '稍後' }).click();
+  await source(page, '我的清單').click();
+  const restore = board(page).getByRole('region', { name: '雲端清單還原' });
+  await expect(restore).toContainText('雲端有 1 份清單尚未在此裝置');
+  await expect(board(page).getByTestId('board-live-time')).toHaveCount(0);
+  await expect(page.getByRole('group', { name: '我的自選清單' })).toHaveCount(0);
+  const key = accountPreference('atlas-saved-watchlists-v1', OWNER_USER_ID, 'cloud');
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '{"lists":[]}').lists, key)).toEqual([]);
+
+  await restore.getByRole('button', { name: '載入雲端清單', exact: true }).click();
+  await expect(page.getByRole('option', { name: '我的台股策略（台股）' })).toHaveCount(1);
+  await expect(board(page).getByTestId('board-live-time')).toHaveText(/延遲報價 · 更新於 09:53:\d{2} 台北/);
+  await rows(page).first().click();
+  await expect(star).toHaveAttribute('aria-label', /^已在清單中/);
 });

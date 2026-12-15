@@ -165,6 +165,9 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
   result.indicators = { quote: [Object.fromEntries(fields.map(k => [k, columns[k]]))] };
   const last = snapshot.bars[snapshot.bars.length - 1];
   meta.atlasRealtime = "fugle";
+  // Candle dates are bucket starts; the upstream read time is only an upper
+  // bound on the close print, not the time at which that trade occurred.
+  meta.atlasRealtimeObservedAt = snapshot.observed;
   meta.atlasRealtimeFormingAt = last.time < w.close && snapshot.observed < Math.min(w.close, last.time + tf * 60) ? last.time : null;
   meta.atlasRealtimeVolumeUnit = "shares";
   // Today's overlaps cannot certify yesterday's Yahoo bars excluded odd-lot/block trades.

@@ -7,7 +7,7 @@ const reasons = {
   legacy: '即時來源未啟用',
 } as const;
 
-export type RealtimeStatus = { kind: 'fugle'; formingAt: number | null; crossVerified: boolean; comparableShares: boolean }
+export type RealtimeStatus = { kind: 'fugle'; formingAt: number | null; observedAt?: number; crossVerified: boolean; comparableShares: boolean }
   | { kind: 'yahoo'; reason: keyof typeof reasons };
 
 export const twRealtimeLabel = (status: RealtimeStatus) => status.kind === 'fugle' ? (status.crossVerified ? '富果即時' : '富果即時（未交叉驗證）')
