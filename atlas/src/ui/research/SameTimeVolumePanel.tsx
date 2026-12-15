@@ -16,9 +16,12 @@ import { ResearchNote } from "./Common";
 export function SameTimeVolumePanel({
   symbol,
   provider,
+  fullDay,
 }: {
   symbol: string;
   provider: MarketDataProvider;
+  /** Supplied by the workspace after the same trading session used by the K-line readout closes. */
+  fullDay?: SameTimeVolume | null;
 }) {
   const [state, setState] = useState<{
     symbol: string;
@@ -26,8 +29,9 @@ export function SameTimeVolumePanel({
     result: SameTimeVolume;
   }>();
   const active = usePageActive();
+  const postClose = fullDay !== undefined;
   useEffect(() => {
-    if (!active) return;
+    if (!active || postClose) return;
     const abort = new AbortController();
     const load = () =>
       provider.getBars(symbol, "5m", undefined, abort.signal).then(
@@ -66,24 +70,23 @@ export function SameTimeVolumePanel({
       stop();
       abort.abort();
     };
-  }, [symbol, provider, active]);
+  }, [symbol, provider, active, postClose]);
   const result =
-    state?.symbol === symbol && state.provider === provider
-      ? state.result
-      : null;
+    postClose ? fullDay : state?.symbol === symbol && state.provider === provider
+      ? state.result : null;
   const taiwanStock = /\.TWO?$/.test(symbol);
   const volume = (value: number) =>
-    taiwanStock ? formatMarketVolume(value, symbol, 2)
-      : `${value.toLocaleString("zh-TW", { maximumFractionDigits: 2 })} 股`;
+    taiwanStock ? formatMarketVolume(value, symbol, 0)
+      : `${value.toLocaleString("zh-TW", { maximumFractionDigits: 0 })} 股`;
   const exact = (value: number) =>
     taiwanStock && value >= 1000 ? formatMarketVolumeDetail(value, symbol) : undefined;
-  const heading = result?.status === "ok" && !result.previousSessionVerified
+  const heading = postClose ? "全日量比" : result?.status === "ok" && !result.previousSessionVerified
     ? "同時間量比（最近有資料的對照日）" : "前一交易日同時間量比";
   return (
     <section className="same-time-volume" aria-label={heading}>
       <h3>{heading}</h3>
       {!result ? (
-        <p role="status">載入 5 分鐘成交量…</p>
+        <p role="status">{postClose ? "載入日 K 全日成交量…" : "載入 5 分鐘成交量…"}</p>
       ) : result.status === "unavailable" ? (
         <p role="status">無法計算：{result.reason}</p>
       ) : (
@@ -91,8 +94,9 @@ export function SameTimeVolumePanel({
           <b className="same-time-value">{result.ratio.toFixed(2)} 倍</b>
           <p>
             本次交易日 <time dateTime={result.date}>{result.date}</time>，對照交易日{" "}
-            <time dateTime={result.previousDate}>{result.previousDate}</time>，累計至 {result.cutoff}
-            （交易所時間）{result.delayMinutes && ` · 資料約延遲 ${result.delayMinutes} 分鐘`}
+            <time dateTime={result.previousDate}>{result.previousDate}</time>
+            {postClose ? " · 含收盤集合競價" : `，累計至 ${result.cutoff}（交易所時間）`}
+            {!postClose && result.delayMinutes ? ` · 資料約延遲 ${result.delayMinutes} 分鐘` : null}
           </p>
           <p>
             本次 <span title={exact(result.currentVolume)}>{volume(result.currentVolume)}</span>
@@ -102,12 +106,12 @@ export function SameTimeVolumePanel({
             <p role="status">最近可用交易資料，非今日即時量比</p>
           )}
           <ResearchNote title="同期量比來源與算法">
-            <p>
+            {postClose ? <p>以兩個交易日的日 K 全日成交量比較，含收盤集合競價，不加總 5 分 K。來源：{result.source}。</p> : <p>
               採已完成的正常交易時段 5 分鐘
               K，同樣累計到上方時間；不含盤前盤後。缺時段、零分母或資料不足不估算。來源：
               {result.source}
               （延遲資料）。日曆可驗證時只對照前一交易日；無法確認時明示所用的對照日。
-            </p>
+            </p>}
           </ResearchNote>
         </>
       )}

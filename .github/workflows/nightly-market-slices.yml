@@ -1,0 +1,73 @@
+name: Refresh nightly market indicators
+on:
+  workflow_run:
+    workflows: ["Full-Market Universe"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  GENERATED_BRANCH_MODE: '1'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+concurrency:
+  group: nightly-market-slices-generated
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && vars.GENERATED_BRANCH_MODE == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Verify the upstream production window
+        id: window
+        run: python -m scripts.nightly_market_slices eligible
+      - name: Restore generated inputs without modifying any other owner
+        if: steps.window.outputs.eligible == 'true'
+        run: python scripts/generated_branch.py restore
+      - name: Ignore confirmed Taiwan market holidays
+        if: steps.window.outputs.eligible == 'true'
+        id: session
+        run: python -m scripts.nightly_market_slices session
+      - name: Get the public dataset from the exact successful upstream attempt
+        if: steps.session.outputs.open == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: nightly-market-inputs-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/nightly-market-inputs
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Rebuild the published Taiwan indicators and RS percentile
+        if: steps.session.outputs.open == 'true'
+        id: slices
+        run: |
+          pip install 'pandas>=2.2,<4'
+          python -m scripts.nightly_market_slices publish --source "$RUNNER_TEMP/nightly-market-inputs"
+      - name: Publish only the three verified nightly indicator slices
+        if: steps.slices.outputs.ready == 'true'
+        run: python -u scripts/generated_branch.py publish nightlyMarketSlices
+
+  notify-system-failure:
+    needs: ["refresh"]
+    if: ${{ always() && (failure() || cancelled()) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      title: "${{ github.workflow }} · 晚間市場指標發布失敗／取消"
+      needs-json: ${{ toJSON(needs) }}
+    secrets:
+      DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
+      LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+      LINE_USER_ID: ${{ secrets.LINE_USER_ID }}

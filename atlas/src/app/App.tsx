@@ -683,7 +683,7 @@ export function App({
   }, [volumeBars, symbol]);
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
   const currentSession = marketCalendar.session(market, Date.now());
-  const postClose = intradayVisible && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol) && providerId === 'market'
+  const postClose = active && (stockView === 'chart' || stockView === 'volume') && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol) && providerId === 'market'
     && currentSession !== null && Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
   const dailyForRatio = tf === '1D' && result?.archive && result.archive.lastDate >= todaySessionDate
     ? result : postClose && fullDaily?.symbol === symbol
@@ -1545,7 +1545,7 @@ export function App({
                   <>
                     {!stockViews && (
                       <StockStatsMenu inline label="價量" testId="volume-analysis-toggle">
-                        <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+                        <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
                       </StockStatsMenu>
                     )}
                     <StockStatsMenu inline label="建議均線" testId="ma-recommendation-toggle">
@@ -1681,7 +1681,7 @@ export function App({
                 onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
               >
                 {!stockViews && <StockStatsMenu label="價量" testId="volume-analysis-toggle" tabStyle>
-                    <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+                    <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
                   </StockStatsMenu>}
                 <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle" tabStyle>
                   {open => <><MaRecommendation active={open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
@@ -1694,7 +1694,7 @@ export function App({
             {!onOpenFinancials && <div className="ws-analysis-tools">
               <StockVolatility symbol={symbol} provider={providers[providerId]} reloadToken={reloadToken} />
               {!stockViews && <><StockStatsMenu label="價量" testId="volume-analysis-toggle">
-                <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+                <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
               </StockStatsMenu>
               <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle">
                 {open => <><MaRecommendation active={open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
@@ -1747,7 +1747,7 @@ export function App({
           <div className="stock-view-card">
             <h2>價量分析</h2>
             <PageActiveContext.Provider value={active && stockView === 'volume'}>
-              <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+              <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
             </PageActiveContext.Provider>
           </div>
         </section>

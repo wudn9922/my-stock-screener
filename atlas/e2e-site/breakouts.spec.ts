@@ -68,6 +68,9 @@ test('old full-market files with weekly metadata still show monthly rates only',
   await expect(card(page).getByRole('button', { name: /近.*週/ })).toHaveCount(0);
   await card(page).getByText('計算與資料說明', { exact: true }).click();
   await expect(card(page).locator('.bo-method')).toContainText('門檻 —）');
+  await expect(card(page).locator('.bo-method')).toContainText('且最高、最低與收盤價均大於零');
+  await expect(card(page).locator('.bo-method')).toContainText('市場寬度可能使用不同資料日');
+  await expect(card(page).locator('.bo-foot')).toContainText('資料日 2026/10/09');
   await expect(card(page)).not.toContainText(/近一週|近1週|近週/);
   await noOverflow(page);
 });

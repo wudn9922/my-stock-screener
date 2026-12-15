@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { reportUrl } from './loadReport';
+import { loadNightlyMarketSlices, type NightlyMarketSlices } from './nightlyMarketSlices';
 
 const date = z.iso.date();
 const rowSchema = z.object({
@@ -138,7 +139,7 @@ export function parseBreakoutWarning(raw: unknown): BreakoutWarningResult {
   return { data };
 }
 
-export async function loadBreakoutWarning(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BreakoutWarningResult> {
+async function fetchBreakoutWarning(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BreakoutWarningResult> {
   try {
     const response = await fetcher(new URL('breakout-warning.json', reportUrl()).href, { cache: 'no-cache', signal });
     if (response.status === 404) return { error: '突破達成率警示資料尚未產生，下次全市場更新後會出現。' };
@@ -147,4 +148,25 @@ export async function loadBreakoutWarning(signal?: AbortSignal, fetcher: typeof 
   } catch {
     return { error: '突破達成率警示資料載入失敗，請稍後重試。' };
   }
+}
+
+export function applyNightlyBreakoutWarning(current: BreakoutWarningResult, overlay: NightlyMarketSlices | null): BreakoutWarningResult {
+  if (!overlay) return current;
+  const slice = parseBreakoutWarning(overlay.breakoutWarning).data;
+  const tw = slice?.markets.tw;
+  if (!slice || !tw || tw.asOf !== overlay.asOf) return current;
+  if (!current.data) return { data: { ...slice, markets: { tw } } };
+  if ((current.data.markets.tw?.asOf ?? '') >= overlay.asOf) return current;
+  // Keep the canonical US market and shared parameters. Do not combine
+  // measurements produced under different rule sets.
+  if (JSON.stringify(current.data.params) !== JSON.stringify(slice.params)) return current;
+  return { data: { ...current.data, markets: { ...current.data.markets, tw } } };
+}
+
+export async function loadBreakoutWarning(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BreakoutWarningResult> {
+  const [baseline, overlay] = await Promise.all([
+    fetchBreakoutWarning(signal, fetcher),
+    fetcher === fetch ? loadNightlyMarketSlices() : Promise.resolve(null),
+  ]);
+  return signal?.aborted ? baseline : applyNightlyBreakoutWarning(baseline, overlay);
 }

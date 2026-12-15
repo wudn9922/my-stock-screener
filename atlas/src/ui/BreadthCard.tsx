@@ -369,12 +369,13 @@ export function BreadthBody({
       ) : null}
       <HelpDisclosure label="樣本與歷史說明">
         {data.universe}，當日有成交 {all.count.toLocaleString('zh-TW')}{' '}
-        檔。{market === 'tw' || (market == null && twse && tpex) ? '台股寬度若需回算，採現行名單，可能有存活者偏差。' : '歷史走勢以目前名單回推，含存活者偏差。'}
+        檔。此處只計這個資料日有收盤價且成交量大於零的股票，不與不同資料日的突破覆蓋檔數直接比較。
+        {market === 'tw' || (market == null && twse && tpex) ? '台股寬度若需回算，採現行名單，可能有存活者偏差。' : '歷史走勢以目前名單回推，含存活者偏差。'}
         {data.scope === 'full' && data.coverage ? (
           <>
             完整名單 {data.universeCount?.toLocaleString('zh-TW')} 檔；快取缺漏{' '}
-            {data.coverage.missing} 檔，當日未成交／停更{' '}
-            {data.coverage.notTraded}{' '}
+            {data.coverage.missing.toLocaleString('zh-TW')} 檔，當日未成交／停更{' '}
+            {data.coverage.notTraded.toLocaleString('zh-TW')}{' '}
             檔。每條均線只以有足夠歷史且當日成交的股票為分母，缺資料不當成跌破。
           </>
         ) : null}

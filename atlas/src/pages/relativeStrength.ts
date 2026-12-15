@@ -57,7 +57,12 @@ export function hasComparableMarkets(current: string, stock: BarResult, benchmar
 
 /** The published whole-market 3-month rank, never a rank inferred from two price series. */
 export function stockRs(universe: Universe, symbol: string) {
-  const market = universe.markets[getMarketProfile(symbol).market === 'TW' ? 'TW' : 'US'];
+  const overlay = universe.nightlyRs;
+  const tw = getMarketProfile(symbol).market === 'TW';
+  const market = universe?.markets[tw ? 'TW' : 'US'];
+  const currentRank = overlay?.rs.ranks[symbol.toUpperCase()];
+  if (tw && overlay && currentRank != null && (market?.asOf ?? '') < overlay.asOf)
+    return { rank: currentRank, date: overlay.asOf, benchmark: overlay.rs.benchmark, stale: false };
   if (!market || market.scope !== 'full') return null;
   const item = market.items.find(row => row.symbol === symbol.toUpperCase());
   const rank = item?.metrics?.rsRank;

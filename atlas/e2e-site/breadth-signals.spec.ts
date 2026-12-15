@@ -58,6 +58,8 @@ test('US calibrated plans, selectable history markers and folded explanations fi
     .filter({ has: page.locator('summary', { hasText: '樣本與歷史說明' }) });
   await expect(help).not.toHaveAttribute('open', '');
   await help.locator('summary').click();
+  await expect(help).toContainText('有收盤價且成交量大於零');
+  await expect(help).toContainText('不與不同資料日的突破覆蓋檔數直接比較');
   await expect(help).toContainText('命中率＝進場後先碰到停利');
   await expect(help).toContainText('2004-01-02 至 2026-10-30');
   await expect(help).toContainText('並非投資建議');

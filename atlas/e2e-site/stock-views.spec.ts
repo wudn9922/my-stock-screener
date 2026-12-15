@@ -125,3 +125,26 @@ test('an index has no stock views and keeps the full chart', async ({ page }) =>
   await expect(page.getByTestId('stock-tab-volume')).toHaveCount(0);
   await expect(page.getByTestId('chart')).toBeVisible();
 });
+
+test('volume analysis can retry a rejected whole-market response without hiding the volume ratio', async ({ page }) => {
+  await fixtures(page);
+  let reads = 0;
+  await page.route('**/my-stock-screener/report/research/volume/US.json*', route => {
+    const body = researchFixtureBody('volume/US.json');
+    const range = /^bytes=(\d+)-(\d+)$/.exec(route.request().headers().range ?? '')!;
+    const start = Number(range[1]);
+    const end = Number(range[2]);
+    if (++reads <= 2) return route.fulfill({ status: 200, body: '', headers: { 'Content-Length': '0' } });
+    return route.fulfill({ status: 206, contentType: 'application/json', body: body.subarray(start, end + 1),
+      headers: { 'Content-Range': `bytes ${start}-${end}/${body.length}` } });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await page.getByTestId('stock-tab-volume').click();
+  const volume = page.getByRole('region', { name: '價量', exact: true });
+  const analysis = volume.getByRole('region', { name: '價量分析結果' });
+  await expect(analysis.getByRole('status')).toContainText('資料站未提供單檔股票讀取');
+  await expect(volume.locator('.same-time-volume')).toBeVisible();
+  await analysis.getByRole('button', { name: '重試' }).click();
+  await expect(analysis.getByText('上漲縮量比例', { exact: true })).toBeVisible();
+  await expect(volume.locator('.same-time-volume')).toBeVisible();
+});

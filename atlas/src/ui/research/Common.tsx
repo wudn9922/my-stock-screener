@@ -12,9 +12,11 @@ export function useResearch<T>(
   path: string,
   schema: z.ZodType<T>,
   symbol?: string,
-): { data?: T; error?: string } {
+): { data?: T; error?: string; retry: () => void } {
+  const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{
     path: string;
+    attempt: number;
     data?: T;
     error?: string;
   }>();
@@ -22,24 +24,29 @@ export function useResearch<T>(
     const abort = new AbortController();
     void fetchResearch(path, schema, abort.signal, symbol).then(
       (data) => {
-        if (!abort.signal.aborted) setLoaded({ path, data });
+        if (!abort.signal.aborted) setLoaded({ path, attempt, data });
       },
       (e) => {
         if (!abort.signal.aborted)
           setLoaded({
             path,
+            attempt,
             error: e instanceof Error ? e.message : "資料取得失敗",
           });
       },
     );
     return () => abort.abort();
-  }, [path, schema, symbol]);
-  return loaded?.path === path ? loaded : {};
+  }, [path, schema, symbol, attempt]);
+  return {
+    ...(loaded?.path === path && loaded.attempt === attempt ? loaded : {}),
+    retry: () => setAttempt(value => value + 1),
+  };
 }
-export function Status({ error }: { error?: string }) {
+export function Status({ error, retry }: { error?: string; retry?: () => void }) {
   return (
     <p className="source-note" role="status">
       {error ?? "載入研究資料中…"}
+      {error && retry && <>{" "}<button type="button" onClick={retry}>重試</button></>}
     </p>
   );
 }

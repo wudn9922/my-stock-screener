@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { isVisibleStockParameterRow, stockParameterMap, stockParameterRows, parameterTickerKey } from '../src/cloud/stockParameters';
+import { isVisibleStockParameterRow, stockParameterConsoleRows, stockParameterMap, stockParameterRows, parameterTickerKey } from '../src/cloud/stockParameters';
 import { reconcileParameterIndicators } from '../src/app/stockParameterIndicators';
 import { miniChartStart } from '../src/ui/miniChartRange';
 import type { ParameterStock } from '../src/cloud/settingsApi';
@@ -28,6 +28,16 @@ describe('one normalized ticker, one shared MA source', () => {
     expect(parameterTickerKey('6488.TWO')).toBe('6488.TWO');
     expect(stockParameterRows([{ ...grouped, ticker: '6488.TWO' }], '6488.TW')).toHaveLength(0);
     expect(stockParameterRows([{ ...grouped, group_id: 'admin_index' }], '2330')).toEqual([]);
+  });
+
+  it('counts exactly the visible normalized editor rows, not only tickers with daily MA overrides', () => {
+    const defaultOnly = { ...grouped, id: 31, ticker: '1101', ma1: 0, ma2: 0, ma3: 0 };
+    const indexRow = { ...grouped, id: 32, ticker: '^TWII', group_id: 'admin_index' };
+    const emptyUngrouped: ParameterStock = { ...defaultOnly, id: 33, ticker: '2317', group_id: 'ungrouped', timeframe_mas: { resetDaily: true } };
+    const weeklyOnly: ParameterStock = { ...emptyUngrouped, id: 34, ticker: '2454', timeframe_mas: { '1W': [13] } };
+    const rows = stockParameterConsoleRows([grouped, duplicate, defaultOnly, indexRow, emptyUngrouped, weeklyOnly]);
+    expect(rows.length).toBe(3);
+    expect(rows).toEqual([expect.objectContaining({ id: grouped.id, group_id: 'tw_g1', ma1: 20 }), defaultOnly, weeklyOnly]);
   });
 
   it('overwrites a grouped id and deletes every dormant duplicate only after the write', async () => {

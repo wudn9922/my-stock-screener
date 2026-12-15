@@ -1,3 +1,4 @@
+import { applyNightlyBreadth } from '../src/report/breadth';
 import { describe, expect, it, vi } from 'vitest';
 import { breadthUrl, fetchBreadth, linePath, parseBreadth } from '../src/report/breadth';
 
@@ -153,4 +154,19 @@ describe('fetchBreadth', () => {
       status: 'invalid',
     });
   });
+});
+
+it('uses the independently published Taiwan nightly breadth only when it is strictly newer', () => {
+  const baseline = parseBreadth(sample);
+  const asOf = '2026-10-12';
+  const exactTw = { ...sample.markets.tw, asOf, scope: 'full', universeCount: 1000, coverage: {
+    loaded: 998, missing: 2, notTraded: 12,
+  } };
+  const slice = { version: 1 as const, asOf, breadth: { ...sample, markets: { tw: exactTw } },
+    breakoutWarning: null, rs: { benchmark: '^TWII' as const, ranks: {} } };
+  const merged = applyNightlyBreadth(baseline, slice);
+  expect(merged.status === 'ok' && merged.data.markets.tw?.asOf).toBe(asOf);
+  expect(merged.status === 'ok' && merged.data.markets.us?.asOf).toBe(sample.markets.us.asOf);
+  expect(applyNightlyBreadth(merged, slice)).toBe(merged);
+  expect(applyNightlyBreadth(baseline, { ...slice, asOf: '2026-10-14' })).toBe(baseline);
 });

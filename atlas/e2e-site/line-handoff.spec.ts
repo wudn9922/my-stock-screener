@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type BrowserContext, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
@@ -70,6 +71,10 @@ const launchRecord = (page: Page) =>
 
 /** Two independent contexts deliberately share no cookies, localStorage or IndexedDB. */
 const REMEMBERED_TOKEN = `atlasdev.${'r'.repeat(43)}`;
+const calendarFixture = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url));
+const mockHandoffCalendar = (page: Page) => page.route('**/my-stock-screener/report/market-calendar.json', route =>
+  route.fulfill({ status: 200, contentType: 'application/json', body: calendarFixture }));
+
 for (const scenario of [
   'legitimate',
   'attempt-limit',
@@ -206,6 +211,7 @@ for (const scenario of [
     });
     await recordLineLaunch(page);
     await mockSite(page, { report: buildReport(20) });
+    await mockHandoffCalendar(page);
     await route(page.context());
     await page.context().route('https://liff.line.me/**', (r) =>
       r.fulfill({
@@ -253,6 +259,8 @@ for (const scenario of [
       const sdk = await installRealSdk(sender, networkGuard, identity);
       const callback = await sender.newPage();
       await mockSite(callback, { report: buildReport(20) });
+      // Before the handoff completes, the callback can briefly load the default watchlist.
+      await mockHandoffCalendar(callback);
       const target = sdkTestUrl(
         new URL(
           `?atlasLineHandoff=${intentId}&atlasLineWrite=${writeSecret}`,

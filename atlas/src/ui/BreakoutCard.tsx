@@ -109,6 +109,7 @@ function Methodology({ data, current, params }: { data: BreakoutMarket; current:
       {params.swingCountingModel ? '每個高點只算第一次、只算更高的高點；收盤沒站上另列，不進成功率。後續重試不重複計入，新高點才可再入選。' : '波段盤中最高價嚴格超過前高即記一次嘗試。收盤未過共通門檻，前高仍保留，隔日可再次突破；通過後，同一高點不重複，新波段可再次入選，不設 10 日冷卻。'}
       箱型維持 20 日整理區間（門檻 {data.boxMaxWidthPct == null ? '—' : `${data.boxMaxWidthPct}%`}）與收盤突破；20EMA 維持收盤上穿。箱型與 20EMA保留 {params.cooldownDays ?? 10} 日冷卻及每檔／窗口第一次新訊號。</li>
     <li><b>資料涵蓋</b>{data.universe}；全市場名單 {count(data.universeCount)} 檔，資料日有效日線 {count(data.evaluated)} 檔，歷史缺漏 {count(data.coverage?.missing ?? 0)} 檔，未成交／停更 {count(data.stale)} 檔。
+      本統計的有效日線須在本卡資料日有成交量，且最高、最低與收盤價均大於零；市場寬度可能使用不同資料日，僅根據當日收盤與正成交量計入總檔數。
       {data.listingAsOf ? ` 名單日期 ${formatDateTime(data.listingAsOf, false)}。` : ''}{data.listingSource ? ` 來源 ${data.listingSource}。` : ''}</li>
     <li><b>價格與限制</b>波段理論進場為 max(開盤價, 關鍵點)，箱型與 20EMA為訊號日收盤。日線無法證明實際成交，未模擬最小跳動、滑價與交易成本。
       無成交與缺日不補價，週末K線不採用（本次 {count(data.weekendBars)} 根）；收盤跳價超過 {params.jumpLimitPct ?? 30}% 時只用最後異常日之後的資料。
@@ -153,7 +154,7 @@ function BreakoutBody({ data, params }: { data: BreakoutMarket; params: Breakout
     </table></div></details>
     <ComparisonTable current={current} selected={selectedRule} onSelect={setRule} />
     <Methodology data={data} current={current} params={params} />
-    <p className="bo-foot"><i />{data.universe} · 有效日線 {count(data.evaluated)} 檔</p>
+    <p className="bo-foot"><i />{data.universe} · {data.asOf ? `資料日 ${formatDateTime(data.asOf, false)} · ` : ''}有效日線 {count(data.evaluated)} 檔</p>
   </>;
 }
 

@@ -112,8 +112,9 @@ export function RelativeStrengthPanel({ symbol, name, options, onChange }: {
         <span>RS 百分位 <small>1–99</small></span>
         <b>{rs ? rs.rank : '—'}</b>
         <small>{!universe ? '載入全市場 RS…' : rs
-          ? `${tw ? '台股' : '美股'}全市場 · 基準 ${rs.benchmark === '^TWII' ? '加權指數' : rs.benchmark} · 資料日 ${rs.date}${rs.stale ? '（舊資料）' : ''}`
+          ? `${tw ? '台股' : '美股'}全市場 · 基準 ${rs.benchmark === '^TWII' ? '加權指數' : rs.benchmark} · RS 百分位資料日 ${rs.date}（全市場每晚更新）${rs.stale ? '（舊資料）' : ''}`
           : universe.status === 'error' ? '全市場 RS 暫時無法取得' : '全市場 RS 尚無可用資料'}</small>
+        {comparison && <small>走勢至 <time dateTime={comparison.end}>{comparison.end}</time></small>}
       </div>
       <div className="analysis-controls">
         <label>

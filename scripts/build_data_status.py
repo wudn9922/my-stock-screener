@@ -80,11 +80,13 @@ SOURCES = (
     Source("universe-us", "全市場美股", "US", "universe.json", "markets.US.asOf", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES, counts_field="markets.US.counts"),
     Source("breakouts-tw", "台股突破", "TW", "breakouts.json", "markets.tw.asOf|asOf", 6, 7, "weekly", publish_minutes=TW_PIPELINE_MINUTES),
     Source("breakouts-us", "美股突破", "US", "breakouts.json", "markets.us.asOf|asOf", 6, 7, "weekly", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
-    Source("breadth-tw", "台股市場寬度", "TW", "breadth.json", "markets.tw.asOf|generatedAt", publish_minutes=TW_PIPELINE_MINUTES),
-    Source("breadth-us", "美股市場寬度", "US", "breadth.json", "markets.us.asOf|generatedAt", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
+    Source("breadth-tw", "台股市場寬度", "TW", "breadth.json", "markets.tw.asOf", publish_minutes=TW_PIPELINE_MINUTES),
+    Source("breadth-us", "美股市場寬度", "US", "breadth.json", "markets.us.asOf", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
     # These cards must report the actual gap from the last completed US session,
     # not the prior session while the scheduled publisher is still in its grace period.
     Source("themes-us", "美股題材", "US", "themes.json", "asOf", calendar="XNYS", publish_minutes=0),
+    Source("nightly-market-slices", "晚間市場指標（寬度／突破／RS）", "TW", "nightly-market-slices.json", "asOf",
+           publish_minutes=4 * 60 + 30),
     Source("breakout-warning-us", "美股突破達成率警示", "US", "breakout-warning.json", "markets.us.asOf",
            calendar="XNYS", publish_minutes=0),
     Source("themes-tw", "台股題材", "TW", "themes-tw.json", "asOf", publish_minutes=TW_PIPELINE_MINUTES),
@@ -136,6 +138,7 @@ WORKFLOWS = {
     "financials.yml": "財報歷史", "fundamentals.yml": "官方財報",
     "tw-chips.yml": "台股籌碼", "themes-tw.yml": "台股題材",
     "research-data.yml": "研究資料", "refresh-us-rates.yml": "美國利率",
+    "nightly-market-slices.yml": "晚間市場指標（寬度／突破／RS）",
     **{filename: label for filename, (label, _) in workflow_cadence.SCHEDULES.items()},
 }
 
@@ -636,6 +639,11 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
                 success = max((dt for dt in valid_success_times(runs, now) if dt <= now), default=None)
             except ValueError:
                 pass
+        if filename == "data-status.yml":
+            # The inventory is writing this very check. Do not display the
+            # current workflow's inevitably in-progress Actions state or
+            # invent a completed workflow result before publishing.
+            row.update(status="self_check", conclusion=None, startedAt=now.isoformat(), updatedAt=now.isoformat())
         reason_code = ("runs-unavailable" if not listed else
                        "schedule-" + row["cadence"]["status"] if "cadence" in row else
                        "run-observed" if runs else "no-runs")
@@ -753,6 +761,9 @@ def main():
     history = []
     workflows = () if args.offline else workflow_status(repository, token, now=now, history=history, previous=previous)
     result = build(args.root, now, archive, generated, error, workflows, history)
+    if (args.stock_digest_outcome is None and isinstance(previous, dict)
+            and isinstance(previous.get("artifactOutcomes"), dict)):
+        result["artifactOutcomes"] = previous["artifactOutcomes"]
     if args.stock_digest_outcome is not None:
         result["artifactOutcomes"] = {"stockDigest": artifact_outcomes.read_digest_outcome(args.stock_digest_outcome, now)}
     args.output.parent.mkdir(parents=True, exist_ok=True)

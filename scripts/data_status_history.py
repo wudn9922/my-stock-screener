@@ -12,7 +12,7 @@ TAIPEI = timezone(timedelta(hours=8))
 RETENTION_DAYS = 30
 STATES = {
     "source": {"ok", "late", "stale", "missing", "retained"},
-    "workflow": {"unknown", "not_due", "late", "completed", "queued", "in_progress", "requested",
+    "workflow": {"unknown", "not_due", "late", "completed", "self_check", "queued", "in_progress", "requested",
                  "waiting", "pending", "success", "failure", "cancelled", "skipped",
                  "timed_out", "action_required", "neutral", "startup_failure", "stale"},
 }

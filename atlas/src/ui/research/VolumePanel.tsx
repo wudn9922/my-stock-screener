@@ -28,7 +28,7 @@ export function VolumePanel({ symbol, inline = false }: { symbol: string; inline
 }
 
 function VolumeData({ symbol }: { symbol: string }) {
-  const { data, error } = useResearch(
+  const { data, error, retry } = useResearch(
     `volume/${encodeURIComponent(symbol)}`,
     volumeSchema,
     symbol,
@@ -49,7 +49,7 @@ function VolumeData({ symbol }: { symbol: string }) {
     }).catch(() => { /* Keep the published snapshot if today's close cannot be verified. */ });
     return () => { active = false; };
   }, [data, symbol]);
-  if (!data) return <Status error={error} />;
+  if (!data) return <Status error={error} retry={retry} />;
   const confirmed = fresh?.from === data && fresh.data !== data;
   return <VolumeAnalysis data={confirmed ? fresh.data : data} confirmed={confirmed} />;
 }

@@ -3,7 +3,7 @@ import {
   DATA_STATUS_LABELS,
   HOLD_REASON_LABELS,
   WORKFLOW_CADENCE_LABELS,
-  WORKFLOW_DELIVERY_LABELS,
+  workflowDeliveryEvidence,
   formatWorkflowInterval,
   dailyReportPublicationLabel,
   fetchDataStatus,
@@ -201,17 +201,18 @@ export function DataStatusPanel() {
           <p>此檔案未提供工作流程紀錄。</p>
         ) : (
           <ul className="data-status-list">
-            {data.workflows.map((run) => (
-              <li className="data-status-run" key={run.file}>
+            {data.workflows.map((run) => {
+              const deliveryEvidence = workflowDeliveryEvidence(run);
+              return <li className="data-status-run" key={run.file}>
                 <a href={run.url} target="_blank" rel="noopener noreferrer">
                   {run.name} ↗
                 </a>
                 <span
-                  className={`data-status-badge is-${run.status === "not_due" ? "not_expected" : run.conclusion === "success" ? "ok" : run.conclusion === "failure" || run.conclusion === "timed_out" ? "stale" : run.status === "in_progress" || run.status === "queued" || run.status === "late" ? "late" : "missing"}`}
+                  className={`data-status-badge is-${run.status === "not_due" ? "not_expected" : (run.conclusion === "success" || run.status === "self_check") ? "ok" : run.conclusion === "failure" || run.conclusion === "timed_out" ? "stale" : run.status === "in_progress" || run.status === "queued" || run.status === "late" ? "late" : "missing"}`}
                 >
-                  {workflowLabel(run)}
+                  {workflowLabel(run, data.generatedAt)}
                 </span>
-                {run.status !== "not_due" && run.status !== "late" && (
+                {run.status !== "not_due" && run.status !== "late" && run.status !== "self_check" && (
                   <small>
                     開始 {taipei(run.startedAt)} · 更新 {taipei(run.updatedAt)}
                   </small>
@@ -226,18 +227,19 @@ export function DataStatusPanel() {
                   </small>
                 )}
                 {missedSaturday(run) && <small>請檢查外部排程未觸發、GitHub cron 未跑或正式發布失敗。手動預覽不算交付。</small>}
-                {run.delivery && !missedSaturday(run) && (
+                {run.delivery && deliveryEvidence && !missedSaturday(run) && (
                   <small className="data-status-delivery">
                     <span className={`data-status-badge is-${run.delivery.status}`}>
-                      {WORKFLOW_DELIVERY_LABELS[run.delivery.status]}
+                      {deliveryEvidence.badge}
                     </span>
-                    {run.delivery.status !== "not_expected" ? <>
+                    {run.delivery.status !== "not_expected" && run.delivery.status !== "not_configured" ? <>
                       {" "}最近外部觸發 {taipei(run.delivery.lastDispatchAt)}
-                      {" · "}最近收據時段 {taipei(run.delivery.lastReceiptSlot)}
+                      {" · "}{deliveryEvidence.receiptPending ?? `最近收據時段 ${taipei(run.delivery.lastReceiptSlot)}`}
                       {run.delivery.status === "missing" && run.delivery.missingSlots.length > 0 &&
                         ` · 未抵達時段 ${run.delivery.missingSlots.map(taipei).join("、")}`}
                     </> : <>
                       {run.delivery.lastDispatchAt && ` 最近外部觸發 ${taipei(run.delivery.lastDispatchAt)}`}
+                      {deliveryEvidence.receiptPending && ` · ${deliveryEvidence.receiptPending}`}
                       {run.delivery.lastReceiptSlot && ` 最近收據時段 ${taipei(run.delivery.lastReceiptSlot)}`}
                     </>}
                   </small>
@@ -246,8 +248,8 @@ export function DataStatusPanel() {
                 {run.file === 'schedule.yml' && dailyReportPublicationLabel(run, data.sources.find(s => s.id === 'report')) && (
                   <p>{dailyReportPublicationLabel(run, data.sources.find(s => s.id === 'report'))}</p>
                 )}
-              </li>
-            ))}
+              </li>;
+            })}
           </ul>
         )}
       </section>

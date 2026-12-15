@@ -763,3 +763,37 @@ class DigestOutcomeInventoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBatch16Status(unittest.TestCase):
+    def test_self_row_describes_current_check_and_retains_trusted_run_link(self):
+        snapshot = datetime(2026, 12, 15, 9, 36, tzinfo=UTC)
+
+        def fake(path, repository, token):
+            if path.startswith("actions/workflows/data-status.yml") and "event=" not in path and "status=" not in path:
+                return {"workflow_runs": [{"id": 42, "status": "in_progress", "conclusion": None,
+                                            "run_started_at": "2026-12-15T09:35:12Z", "updated_at": "2026-12-15T09:35:12Z"}]}
+            return {"workflow_runs": []}
+
+        history = []
+        rows = workflow_status("wudn9922/my-stock-screener", "", request=fake, now=snapshot, history=history)
+        row = next(row for row in rows if row["file"] == "data-status.yml")
+        self.assertEqual(row["status"], "self_check")
+        self.assertEqual(row["updatedAt"], snapshot.isoformat())
+        self.assertTrue(row["url"].endswith("/actions/runs/42"))
+        self.assertEqual(next(row for row in history if row["id"] == "data-status.yml")["status"], "self_check")
+
+    def test_source_session_dates_come_from_actual_published_theme_and_breadth_documents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "docs/report"
+            report.mkdir(parents=True)
+            def write(name, body):
+                (report / name).write_text(json.dumps(body))
+            write("themes-tw.json", {"asOf": "2026-12-15", "generatedAt": "2026-12-15T09:36:00Z"})
+            write("breadth.json", {"generatedAt": "2026-12-15T09:36:00Z", "markets": {"tw": {"asOf": "2026-12-14"}}})
+            write("data-status.json", {"sources": [{"id": "themes-tw", "dataDate": "2026-12-14"}]})
+            cutoff = datetime(2026, 12, 15, 10, 20, tzinfo=UTC)
+            rows = {row["id"]: row for row in build(directory, cutoff)["sources"]}
+            self.assertEqual(rows["themes-tw"]["dataDate"], "2026-12-15")
+            self.assertEqual(rows["breadth-tw"]["dataDate"], "2026-12-14")
+            self.assertNotEqual(rows["breadth-us"]["dataDate"], "2026-12-15")

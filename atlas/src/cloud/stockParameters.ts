@@ -36,6 +36,17 @@ export function isVisibleStockParameterRow(stock: ParameterStock): boolean {
   return !!(parameters['1D'].length || parameters['1W'].length || parameters['1M'].length || parameters.empty.length);
 }
 
+/** The console summary and table share one normalized row count. */
+export function stockParameterConsoleRows(stocks: readonly ParameterStock[]): ParameterStock[] {
+  return [...new Set(stocks.filter(isVisibleStockParameterRow).map(stock => parameterTickerKey(stock.ticker)))].flatMap(key => {
+    const rows = stockParameterRows(stocks, key);
+    const effective = rows[0];
+    if (!effective) return [];
+    const member = rows.find(row => row.group_id !== FIXED_STOCK_GROUP) ?? effective;
+    return [{ ...member, ma1: effective.ma1, ma2: effective.ma2, ma3: effective.ma3, ma4: effective.ma4 }];
+  });
+}
+
 export function stockParameterMap(stocks: readonly ParameterStock[], { includeReset = false } = {}): Record<string, number[]> {
   const result: Record<string, number[]> = {};
   for (const ticker of new Set(stocks.map(stock => parameterTickerKey(stock.ticker)))) {

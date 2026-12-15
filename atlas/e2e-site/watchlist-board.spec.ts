@@ -589,6 +589,8 @@ for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regula
     return route.fulfill({ json: packet(symbol, '1d') });
   });
   await page.goto('./?page=watchlist');
+  await expect(board(page).getByTestId('board-live-time')).toHaveText('已收盤 · 12/14 收盤（紐約）');
+  await expect(board(page).getByTestId('board-live-time')).not.toContainText('05:04');
   await expect.poll(() => seedReads.size).toBe(5);
   for (const symbol of symbols) {
     const row = rows(page).filter({ hasText: symbol });
@@ -612,4 +614,65 @@ for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regula
       }
     }
   }
+});
+
+test('old daily and extended caches do not flash on the first watchlist screen', async ({ page }) => {
+  const now = '2026-12-15T08:38:00Z';
+  const unix = (value: string) => Date.parse(value) / 1000;
+  const us = (day: string) => ({ open: unix(day + 'T14:30:00Z'), close: unix(day + 'T21:00:00Z'), earlyClose: false });
+  const tw = (day: string) => ({ open: unix(day + 'T01:00:00Z'), close: unix(day + 'T05:30:00Z'), earlyClose: false });
+  await page.clock.setFixedTime(new Date(now));
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await trending(page, ['MSTR']);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: now, validFrom: '2026-12-01', validTo: '2026-12-16',
+    markets: {
+      US: { timezone: 'America/New_York', sessions: Object.fromEntries(['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-14', '2026-12-15'].map(day => [day, us(day)])) },
+      TW: { timezone: 'Asia/Taipei', sessions: { '2026-12-15': tw('2026-12-15') } },
+    },
+  } }));
+  let servedPostCache = false;
+  await page.route('**/report/extended-quotes/MSTR.json', route => {
+    servedPostCache = true;
+    return route.fulfill({ json: { version: 1, symbol: 'MSTR', checkedAt: now, source: 'Yahoo',
+      pre: { status: 'unavailable' }, post: { status: 'stale', price: 83.24, asOf: '2026-12-02T23:30:00Z' } } });
+  });
+  let servedOldDaily = false;
+  const packet = (days: string[], prices: number[]) => {
+    const raw = yahooChart('MSTR', '1d');
+    const row = raw.chart.result[0]!;
+    Object.assign(row.meta, { regularMarketTime: us(days.at(-1)!).close, regularMarketPrice: prices.at(-1) });
+    row.timestamp = days.map(day => us(day).open);
+    row.indicators.quote = [{ open: prices, high: prices, low: prices, close: prices, volume: prices.map(() => 1000) }];
+    return raw;
+  };
+  let hasLive = false;
+  let release = () => {};
+  const waitForCheck = new Promise<void>(resolve => { release = resolve; });
+  await page.route('https://edge.test/functions/v1/market-chart**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.has('quotes')) {
+      hasLive = true;
+      await waitForCheck;
+      return route.fulfill({ json: { results: { MSTR: packet(['2026-12-11', '2026-12-14'], [87.50, 92.87]) }, errors: {} } });
+    }
+    if (query.get('symbol') === 'MSTR') {
+      servedOldDaily = true;
+      return route.fulfill({ json: packet(['2026-12-09', '2026-12-10'], [78.63, 79.36]) });
+    }
+    return route.fallback();
+  });
+  try {
+    await page.goto('./?page=watchlist');
+    await expect.poll(() => servedPostCache && servedOldDaily && hasLive).toBe(true);
+    const row = rows(page).filter({ hasText: 'MSTR' });
+    await expect(row.locator('.wb-quote-skeleton')).toBeVisible();
+    await expect(row).not.toContainText('83.24');
+    await expect(row).not.toContainText('79.36');
+    await expect(row.getByTestId('board-extended-quote')).toHaveCount(0);
+    release();
+    await expect(row.locator('.wb-quote b')).toHaveText('92.87');
+    await expect(row.getByTestId('board-extended-quote')).toHaveCount(0);
+  } finally { release(); }
 });

@@ -35,8 +35,8 @@ test('Atlas 13 A: after-close Taiwan and OTC quotes and date-stamped report indi
   const otc = page.getByRole('article', { name: '台灣櫃買指數(OTC)', exact: true });
   await expect(twii.locator('.index-card-quote b')).toHaveText('42,306.23');
   await expect(otc.locator('.index-card-quote b')).toHaveText('329.65');
-  await expect(twii.getByTestId('index-observation')).toContainText('2026/11/05 13:30 台北');
-  await expect(otc.getByTestId('index-observation')).toContainText('2026/11/05 13:30 台北');
+  await expect(twii.getByTestId('index-observation')).toHaveText('收盤 11/05（來源：交易所報價 13:30）');
+  await expect(otc.getByTestId('index-observation')).toHaveText('收盤 11/05（來源：交易所報價 13:30）');
   await expect(twii.getByText('指標依 11/04 報告')).toBeVisible();
   await expect(otc.getByText('指標依 11/04 報告')).toBeVisible();
   await expect(twii.locator('.ma-chip').first()).toContainText('-1.0%');
@@ -116,7 +116,10 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   const now = Date.parse('2026-11-05T06:00:00Z');
   await page.clock.install({ time: new Date(now) });
   await mockMarketLogin(page);
-  await mockSite(page);
+  await mockSite(page, { universe: {
+    reportDate: '2026-11-04', fields: ['symbol', 'name', 'asOf', 'rsRank'],
+    markets: { TW: { scope: 'full', asOf: '2026-11-04', benchmark: '^TWII', rows: [['2330.TW', '台積電', '2026-11-04', 80]] } },
+  } });
   const calendar = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8');
   await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
   await page.route('**/functions/v1/market-chart**', route => {
@@ -156,13 +159,25 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   await page.route('**/report/research/volume/TW.json', route =>
     route.fulfill({ status: 206, contentType: 'application/json', body: packed }));
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const chip = page.getByTestId('same-time-volume');
+  await expect(chip).toContainText('量比（全日）');
+  const chartRatio = (await chip.locator('.indicator-value').innerText()).replace('×', '');
+  expect(Number(chartRatio)).toBeGreaterThan(0);
   await page.getByTestId('stock-tab-volume').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
   await expect(volume).toContainText('日 K 資料日 2026-11-05（已確認收盤）');
   await expect(volume).toContainText('6.17');
+  const allDay = volume.getByRole('region', { name: '全日量比', exact: true });
+  await expect(allDay).toContainText(chartRatio + ' 倍');
+  await expect(allDay).toContainText('含收盤集合競價');
+  await expect(allDay).not.toContainText('累計至');
   await page.getByTestId('stock-tab-research').click();
   await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026-11-03 · 至 2026-11-05');
   await expect(page.locator('.analysis-caption')).toContainText('2 個共同交易日 · 藍：台積電／金：加權指數');
+  const ranks = page.getByTestId('stock-rs');
+  await expect(ranks.locator('b')).toHaveText('80');
+  await expect(ranks).toContainText('RS 百分位資料日 2026-11-04（全市場每晚更新）');
+  await expect(ranks).toContainText('走勢至 2026-11-05');
 });
 
 test('Atlas 13 A: Japan separates observation, policy effective day and waiting monthly fit', async ({ page }) => {

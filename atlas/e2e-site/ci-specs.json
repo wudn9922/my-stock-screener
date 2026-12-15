@@ -47,6 +47,7 @@
     "holdings-hide.spec.ts",
     "data-status.spec.ts",
     "b13-a-data.spec.ts",
+    "batch16-index-close.spec.ts",
     "analysis-comparisons.spec.ts",
     "nav-inventory.spec.ts",
     "stock-views.spec.ts",

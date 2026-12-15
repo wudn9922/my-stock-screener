@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { reportUrl } from './loadReport';
+import { loadNightlyMarketSlices, type NightlyMarketSlices } from './nightlyMarketSlices';
 
 /**
  * Market breadth (`report/breadth.json`, written by scripts/build_breadth.py from the local daily bars).
@@ -211,12 +212,24 @@ export async function fetchBreadth(
   return parseBreadth(data, url);
 }
 
+export function applyNightlyBreadth(current: BreadthLoadResult, overlay: NightlyMarketSlices | null): BreadthLoadResult {
+  if (!overlay) return current;
+  const slice = parseBreadth(overlay.breadth, current.url);
+  if (slice.status !== 'ok') return current;
+  const tw = slice.data.markets.tw;
+  if (!tw || tw.asOf !== overlay.asOf || tw.scope !== 'full') return current;
+  if (current.status !== 'ok') return { ...slice, data: { ...slice.data, markets: { tw } } };
+  if ((current.data.markets.tw?.asOf ?? '') >= overlay.asOf) return current;
+  return { ...current, data: { ...current.data, markets: { ...current.data.markets, tw } } };
+}
+
 let shared: Promise<BreadthLoadResult> | null = null;
 
 /** One shared load per page session; `refresh` forces a new request. */
 export function loadBreadth(refresh = false): Promise<BreadthLoadResult> {
   if (!shared || refresh) {
-    const request = fetchBreadth().then((result) => {
+    const request = Promise.all([fetchBreadth(), loadNightlyMarketSlices(refresh)]).then(([base, slice]) => {
+      const result = applyNightlyBreadth(base, slice);
       // Do not pin a transient failure for the rest of the session; the next card mount retries.
       if (result.status === 'error' && shared === request) shared = null;
       return result;

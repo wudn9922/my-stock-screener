@@ -55,13 +55,13 @@ export function extendedLineText(value: SelectedExtendedPrice, compact = false, 
 }
 
 /** Visible price, not a popup trigger. No valid trade means no placeholder or reserved height. */
-export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate, onPostPrice, active = true, compact = false, expanded = false, onToggle }: {
-  symbol: string; quote: Quote | null | undefined; dailyDate?: string | null; live?: LiveExtendedPrices | null; closeQuotes?: readonly (Quote | null | undefined)[];
+export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate, notBefore, onPostPrice, active = true, compact = false, expanded = false, onToggle }: {
+  symbol: string; quote: Quote | null | undefined; dailyDate?: string | null; notBefore?: number; live?: LiveExtendedPrices | null; closeQuotes?: readonly (Quote | null | undefined)[];
   onPostPrice?: (price: number | null) => void;
   active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void;
 }) {
   const state = useSnapshot(symbol, active);
-  const value = selectExtendedQuote(symbol, quote, state?.data, undefined, { live, closeQuotes, dailyDate });
+  const value = selectExtendedQuote(symbol, quote, state?.data, undefined, { live, closeQuotes, dailyDate, notBefore });
   const [, tick] = useState(0);
   const now = Date.now() / 1000;
   const headlineUntil = compact ? null : extendedHeadlineUntil(value, now);
