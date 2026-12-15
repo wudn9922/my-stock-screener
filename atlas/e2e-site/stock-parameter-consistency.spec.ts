@@ -213,7 +213,7 @@ test('continuous charts use saved stock MAs before group MAs and reset to six mo
 test('the Me summary waits for stock parameters and counts the same rows as the editor', async ({ page }) => {
   await page.setViewportSize({ width: 600, height: 900 });
   const first = stock('1101', 'tw_g1', 11, []);
-  const resetOnly = { ...stock('2317', 'ungrouped', 12, []), timeframe_mas: { resetDaily: true } };
+  const resetOnly: ParameterStock = { ...stock('2317', 'ungrouped', 12, []), timeframe_mas: { resetDaily: true } };
   await cloudParameters(page, [first, resetOnly]);
   let pending = false;
   let release = () => {};

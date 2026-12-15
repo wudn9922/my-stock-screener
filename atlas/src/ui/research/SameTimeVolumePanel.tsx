@@ -42,7 +42,6 @@ export function SameTimeVolumePanel({
             setState({
               symbol,
               provider,
-  fullDay,
               result: sameTimeVolume(result, symbol, now / 1000, marketCalendar),
             });
         },
@@ -51,7 +50,6 @@ export function SameTimeVolumePanel({
             setState({
               symbol,
               provider,
-  fullDay,
               result: {
                 status: "unavailable",
                 reason: loadFailureReason(error),

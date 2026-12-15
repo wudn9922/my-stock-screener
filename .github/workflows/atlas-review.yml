@@ -182,7 +182,7 @@ jobs:
           python atlas/scripts/apply_sec_restatements.py --verify-against "$PR_BASE_SHA"
   verify-core:
     needs: input-snapshot
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -340,7 +340,7 @@ jobs:
 
   site-regressions:
     needs: input-snapshot
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -450,7 +450,9 @@ jobs:
           [[ "$CORE" == success && "$SITE" == success && "$REPORT" == success ]]
 
   archive-compact-regressions:
-    runs-on: ubuntu-latest
+    # Keep the browser runners on a fixed supported image; ubuntu-latest
+    # moved to 26.04 with a Microsoft APT source returning HTTP 403.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     defaults:
       run:
@@ -548,7 +550,7 @@ jobs:
 
   compact-ui-regressions:
     # Add both 375px engines without reducing the original full desktop/390px matrix.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -575,7 +577,7 @@ jobs:
           retention-days: 7
 
   calendar-compact:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -602,7 +604,7 @@ jobs:
           retention-days: 7
 
   email-account-regressions:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
