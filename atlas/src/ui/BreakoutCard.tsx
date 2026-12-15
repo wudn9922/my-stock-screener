@@ -158,6 +158,12 @@ function BreakoutBody({ data, params }: { data: BreakoutMarket; params: Breakout
   </>;
 }
 
+export function breakoutTestLabel(dataDay: string | null | undefined, testedAt: string | null | undefined, fallback: string) {
+  const short = (date: string) => formatDateTime(date, false).slice(-5);
+  return dataDay ? `${short(dataDay)} 資料${testedAt ? `（${short(testedAt)} 測試）` : ''}`
+    : testedAt ? `${fallback}（${short(testedAt)} 測試）` : fallback;
+}
+
 export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
   const [latest, setLatest] = useState<BreakoutsLoadResult | null>(null);
   const [history, setHistory] = useState<BreakoutsHistoryResult | null>(null);
@@ -182,7 +188,8 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
   const result = activeDate === 'latest' ? latest : archived?.asOf === activeDate ? archived.result : null;
   const data = result?.status === 'ok' ? result.data.markets[market] : undefined;
   const newest = latest?.status === 'ok' ? latest.data.generatedAt : null;
-  const latestLabel = newest ? formatDateTime(newest, false).slice(-5) : null;
+  const latestDataDay = latest?.status === 'ok' ? latest.data.markets[market]?.asOf : null;
+  const latestLabel = breakoutTestLabel(latestDataDay, newest, '最新一次');
   const params = result?.status === 'ok' ? result.data.params : DEFAULT_BREAKOUT_PARAMS;
   return <section className="card breakout-card" aria-label={`${MARKET_NAMES[market]}全市場突破條件達成率`} aria-busy={result === null}>
     <header className="card-head"><h2><Rocket size={16} aria-hidden="true" />全市場突破條件達成率<small>{MARKET_NAMES[market]}</small></h2>
@@ -192,8 +199,8 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
       <p className="bo-note">每週更新一次（週六）；平日顯示上次完成的計算結果。</p>
       <div className="bo-history">
         <label>測試紀錄<select aria-label="突破條件測試日期" value={activeDate} onChange={event => setSelectedDate(event.target.value)}>
-          <option value="latest">最新一次{latestLabel ? `（${latestLabel}）` : ''}</option>
-          {snapshots.map(entry => <option key={entry.asOf} value={entry.asOf}>{formatDateTime(entry.asOf, false)} 保存結果</option>)}
+          <option value="latest">{latestLabel}</option>
+          {snapshots.map(entry => <option key={entry.asOf} value={entry.asOf}>{breakoutTestLabel(entry.markets[market], entry.generatedAt, '保存結果')}</option>)}
         </select></label>
         {result?.status === 'ok' && result.data.generatedAt ? <small>測試時間 {formatDateTime(result.data.generatedAt)}</small> : null}
         <details className="bo-inline-help"><summary>參考日與保存說明</summary><p>以選取報表的最新有效資料日為基準，往前每個日曆月重算一次，共 6 個月；非交易日退到當時最近的有資料交易日。各次只使用該日以前的 K 線與完整 5 日觀察。月度歷史依真實日K事後回算，沿用計算時的上市名單。原始報表則至少相隔 {history?.status === 'ok' ? history.data.intervalDays : 20} 個日曆天才保存一次，取滿期後第一份成功產出的新資料日，休市或缺報會拉長間隔；不是圖上的每月回算日。最新一次的實際測試時間與行情資料日分開標示。{data?.monthly?.calculatedAt ? ` 歷史回算時間 ${formatDateTime(data.monthly.calculatedAt)}。` : ''}</p></details>

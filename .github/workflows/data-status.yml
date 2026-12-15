@@ -27,6 +27,7 @@ on:
 permissions:
   contents: write
   actions: read
+  checks: read
 
 env:
   # This new producer is generated-only even if the legacy cutover switch is unset.

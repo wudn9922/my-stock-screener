@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { openStockMenu, searchSymbol } from '../e2e/site-helpers';
+import { closePanel, openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 import { mockSite } from './mocks';
 
@@ -295,4 +295,44 @@ test('source details do not reuse the previous chart while the new instrument is
   } finally { release(); }
   await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
   await expect(page.getByText('載入此圖表的行情資料…')).toHaveCount(0);
+});
+
+test('[chart-resume] Batch 17: tabs remain reachable and the selected tablet panel becomes a desktop dock', async ({ page }) => {
+  await page.setViewportSize({ width: 834, height: 1194 });
+  await signedOutChart(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openPanel(page, 'watchlist');
+  const sheet = page.getByRole('dialog', { name: /面板/ });
+  await expect(sheet).toBeVisible();
+  for (const tab of await sheet.getByRole('tab').all()) await expect(tab).toBeInViewport({ ratio: 1 });
+  await sheet.getByRole('tab', { name: '價格提醒', exact: true }).click();
+  await expect(sheet.getByRole('tab', { name: '價格提醒', exact: true })).toHaveAttribute('aria-selected', 'true');
+  const toolbar = await page.locator('.chart-toolbar').boundingBox();
+  const bottom = await sheet.boundingBox();
+  expect(bottom!.y + bottom!.height).toBeLessThanOrEqual(toolbar!.y + 1);
+  await page.setViewportSize({ width: 1194, height: 834 });
+  await expect(page.locator('.sheet-backdrop')).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: '價格提醒', exact: true })).toBeVisible();
+  await expect(page.getByTestId('chart')).toBeVisible();
+  await expect(page.getByTestId('chart')).not.toHaveAttribute('inert', '');
+});
+
+test('Batch 17: four chart widths preserve the verified price suggestion and artwork workspace', async ({ page }) => {
+  await signedOutChart(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  for (const viewport of [
+    { width: 1440, height: 900 }, { width: 1194, height: 834 },
+    { width: 834, height: 1194 }, { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const legend = page.getByTestId('ohlc-header');
+    await expect(legend).toBeVisible();
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
+    await openPanel(page, 'indicators');
+    await expect(page.getByTestId('chart')).toBeVisible();
+    await expect(legend).toBeVisible();
+    await closePanel(page);
+  }
 });

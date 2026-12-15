@@ -209,6 +209,12 @@ test('Console backup distinguishes the seven default list cards and eight chart 
   const card = page.getByRole('region', { name: '清單備份' });
   await expect(card).toContainText('清單頁共 7 份。圖表收藏 7 檔、分組與個股均線都包含在備份中。');
   await expect(card).toContainText('備份清單 0 份');
+  await expect(card.getByRole('button', { name: '匯出清單備份' })).toBeEnabled();
+  const exported = page.waitForEvent('download');
+  await card.getByRole('button', { name: '匯出清單備份' }).click();
+  const downloaded = JSON.parse(readFileSync((await (await exported).path())!, 'utf8'));
+  expect(downloaded).toMatchObject({ version: 2, lists: [], groups: [], stocks: [] });
+  expect(downloaded.favorites).toHaveLength(7);
 });
 
 test('Console backup uses local favourites without starting a cloud drawing pull or loading groups', async ({ page }) => {
@@ -249,7 +255,7 @@ test('Console backup and restore show counts for the actual watchlist file', asy
   const summary = card.getByRole('list', { name: '匯出備份內容' });
   await expect(card).toContainText('清單頁共 9 份。圖表收藏 8 檔、分組與個股均線都包含在備份中。');
   await expect(summary.getByRole('listitem')).toHaveText([
-    '備份清單 2 份（手動 1 份、條件清單 1 份）', '篩選條件 2 個',
+    '備份清單 2 份（手動 1 份、條件清單 1 份）', '篩選條件 2 個', '圖表收藏 8 檔', '自訂分組 0 組', '個股均線記錄 0 筆',
   ]);
   const exported = page.waitForEvent('download');
   await card.getByRole('button', { name: '匯出清單備份' }).click();
@@ -292,7 +298,7 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   await page.getByRole('link', { name: '備份與還原', exact: true }).click();
   await expect(page).toHaveURL(/page=console&view=backup/);
   await expect(page.getByRole('button', { name: '匯入備份', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toBeEnabled();
   await page.goBack();
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
   for (const [name, symbol] of [['導覽 NVDA', 'NVDA'], ['導覽 AAPL', 'AAPL']]) {
@@ -601,4 +607,25 @@ test('display settings keeps keyboard focus inside and restores it on dismiss', 
   await dialog.click({ position: { x: 2, y: 2 } });
   await expect(dialog).toHaveCount(0);
   await expect(opener).toBeFocused();
+});
+
+test('[B17 SR1 ME2] search equities share market labels and fixed groups are not strategy lists', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page);
+  await page.route('**/my-stock-screener/atlas/symbols/directory.json', route => route.fulfill({ json: {
+    ...directory, items: [...directory.items, ['DRI', 'Darden E17 Restaurants', 'NYSE'], ['TESTZ', 'E17 comparison', 'NASDAQ']],
+  } }));
+  await page.goto('./?page=console&view=lists');
+  const fixed = page.locator('.list-card').filter({ has: page.getByText('均線參數組別', { exact: true }) });
+  await expect(fixed).toHaveCount(6);
+  await expect(fixed.getByText('尚未設定個股參數', { exact: true })).toHaveCount(6);
+  const sheetMode = await page.locator('.site-tabbar').isVisible();
+  if (sheetMode) await page.locator('.site-topbar').getByRole('button', { name: '搜尋股票', exact: true }).click();
+  const input = (sheetMode ? page.getByRole('dialog', { name: '搜尋股票' }) : page.locator('.site-topbar'))
+    .getByRole('combobox', { name: '搜尋股票' });
+  await input.fill('E17');
+  const results = page.getByRole('option').filter({ hasText: /Darden E17|E17 comparison/ });
+  await expect(results).toHaveCount(2);
+  await expect(results.getByText('美股', { exact: true })).toHaveCount(2);
+  await expect(results.getByText(/NASDAQ|NYSE/)).toHaveCount(0);
 });

@@ -69,6 +69,16 @@ export function eventGroups(locations: Located[], width: number): Group[] {
     group.mode =
       group.width >= 80 ? "full" : group.width >= 42 ? "short" : "dot";
   }
+  const first = groups[0];
+  if (first && first.entries.length === 1 && first.x < 30 && first.mode !== "full") {
+    const next = groups[1];
+    const room = next ? next.x - next.width / 2 - 2 : width;
+    if (room >= 42) {
+      first.width = Math.min(room, 80);
+      first.x = first.width / 2;
+      first.mode = first.width >= 80 ? "full" : "short";
+    }
+  }
   const last = groups.at(-1);
   if (last && last.mode !== "full") {
     const previous = groups.at(-2);

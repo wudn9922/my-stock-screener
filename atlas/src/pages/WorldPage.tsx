@@ -31,7 +31,7 @@ import {
   mapWithConcurrency,
   performanceRow,
   rebase,
-  repeatedDailyCandle,
+  repeatedDailyCandle, smallWorldDayMove,
   usesAsiaClose,
   worldClosedIndexQuote,
   worldCloseDayFloor,
@@ -254,8 +254,11 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
       const performanceDay = worldSessionDay(index.symbol, perf?.asOf);
       const selectedDay = final?.day ?? worldCloseDayFloor(index, history, archiveDate);
       const bars = load?.status === 'ready' ? load.bars : [];
-      const repeated = !final && ['^STOXX50E','^BSESN'].includes(index.symbol) &&
-        repeatedDailyCandle(bars.at(-2), bars.at(-1));
+      const reportReturn = worldIndexDayReturn(index, history, archiveDate);
+      const checkedTail = ['^STOXX50E', '^BSESN'].includes(index.symbol);
+      const repeated = !final && checkedTail &&
+        (repeatedDailyCandle(bars.at(-2), bars.at(-1)) ||
+          (index.changeIssue === 'repeated-candle' && !reportReturn.dayStamp));
       return {
         index,
         position,
@@ -263,10 +266,11 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         name: index.name,
         status: load?.status ?? 'loading',
         ...worldIndexClose(index, history, archiveDate),
-        ...worldIndexDayReturn(index, history, archiveDate),
+        ...reportReturn,
         ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null } : {}),
         closeTitle: final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
         repeated,
+        legacySignedReport: !final && checkedTail && Boolean(reportReturn.dayStamp?.startsWith('日報 ')),
         performanceThrough: performanceDay && selectedDay && performanceDay < selectedDay ? performanceDay : null,
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
@@ -433,7 +437,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   </td>
                   {row.status === 'error' ? (
                     <>
-                      <td className={`num ${toneClass(row.r1d)}`}>{formatPercent(row.r1d)}
+                      <td className={`num ${toneClass(row.r1d)}`}>{row.repeated ? '資料缺漏' : smallWorldDayMove(row.r1d, row.legacySignedReport) ?? formatPercent(row.r1d)}
                         {row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
                       </td>
                       <td className="num no-data" colSpan={3}>
@@ -443,7 +447,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   ) : (
                     (['r1d', 'r1w', 'r1m', 'ytd'] as const).map((key) => (
                       <td key={key} className={`num ${toneClass(row[key])}`}>
-                        {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : key === 'r1d' && row.repeated ? '資料缺漏' : formatPercent(row[key])}
+                        {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : key === 'r1d' ? (row.repeated ? '資料缺漏' : smallWorldDayMove(row.r1d, row.legacySignedReport) ?? formatPercent(row.r1d)) : formatPercent(row[key])}
                         {key === 'r1d' && row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
                         {key !== 'r1d' && row[key] != null && row.performanceThrough &&
                           <small className="index-price-stamp">至 {row.performanceThrough.slice(5).replace('-', '/')}</small>}

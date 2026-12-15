@@ -70,3 +70,37 @@ export function indexStatus(symbol: string, observation: IndexObservation | unde
   }).format(time * 1000).replace(/[,\s]+/g, ' ') + ' 台北' : '—';
   return `${status} · 指數報價 ${stamp}`;
 }
+
+const asiaCloseMinutes: Readonly<Record<string, number>> = {
+  'Asia/Tokyo': 15 * 60 + 30, 'Asia/Seoul': 15 * 60 + 30, 'Asia/Shanghai': 15 * 60,
+  'Asia/Hong_Kong': 16 * 60 + 10, 'Australia/Sydney': 16 * 60 + 10,
+};
+
+export function supportsAsiaIndexClose(symbol: string): boolean {
+  return Object.hasOwn(asiaCloseMinutes, indexZone(symbol) ?? '');
+}
+
+/** Only a source-stamped regular print in the venue's closing window is eligible.
+ * Require the regular closing boundary, not a lunch break or pre-auction stamp.
+ * When metadata is already for the next day, a matching actual daily candle is
+ * required; a report value, stale receipt, or guessed bar is never appended.
+ */
+export function completedAsiaIndexDay(symbol: string, observation: IndexObservation | undefined,
+  time: number, price: number, last: { time: number; close: number } | undefined): string | null {
+  const zone = indexZone(symbol), stamp = observation?.asOf;
+  if (!zone || !Object.hasOwn(asiaCloseMinutes, zone) || stamp !== time || !timestamp(stamp)) return null;
+  const asOf = foreignIndexPrintDate(symbol, observation);
+  if (!asOf || [0, 6].includes(new Date(asOf + 'T00:00:00Z').getUTCDay())) return null;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(stamp * 1000);
+  const clock = (type: 'hour' | 'minute' | 'second') => Number(parts.find(part => part.type === type)?.value);
+  const elapsed = clock('hour') * 3600 + clock('minute') * 60 + clock('second');
+  const regular = observation.regular;
+  const venueClose = asiaCloseMinutes[zone]! * 60;
+  if (regular && timestamp(regular.start) && timestamp(regular.end) && regular.start < regular.end &&
+      foreignIndexPrintDate(symbol, { asOf: regular.end }) === asOf &&
+      stamp >= regular.end && stamp <= regular.end + 900 && elapsed >= venueClose) return asOf;
+  return Number.isFinite(price) && price > 0 && last && last.close === price && foreignIndexDailyDate(symbol, last.time) === asOf &&
+    elapsed >= venueClose && elapsed <= venueClose + 900 ? asOf : null;
+}

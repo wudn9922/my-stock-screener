@@ -29,6 +29,7 @@ import { getStorageContextKey } from '../auth/storage';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import { useStockParameters } from '../cloud/useStockParameters';
 import { useCompactLayout } from '../ui/useCompactLayout';
+import { screenerDataDate, type ScreenerMarketParam } from './screenerContext';
 import { ScreenerGroups, useScreenerGroup } from './ScreenerGroups';
 import { useScreenerResults } from './useScreenerResults';
 import { screenerToolbar } from './ScreenerToolbar';
@@ -52,11 +53,12 @@ function shortHighWindow(items: readonly GroupItem[]): number | null {
 function ScreenerView({
   report,
   group: requested,
+  market: routeMarket,
   f: appliedFilter,
   navigate,
   openChart,
-}: { report: Report; group?: string; f?: string } & Pick<PageProps, 'navigate' | 'openChart'>) {
-  const source = useScreenerGroup(report, requested, appliedFilter);
+}: { report: Report; group?: string; market?: ScreenerMarketParam; f?: string } & Pick<PageProps, 'navigate' | 'openChart'>) {
+  const source = useScreenerGroup(report, requested, appliedFilter, routeMarket);
   const { group, groups, manualList, manualLists, unavailableWatchlist, watchlistError, isTrending, market,
     universeMarket, universe, universeData, universeMarketData, sourceMarket, sourceMarketData, trendingData } = source;
 
@@ -65,8 +67,8 @@ function ScreenerView({
   const filters = useMemo(() => parseFilters(filterText), [filterText]);
   const routeTo = useCallback(
     (key: string | undefined, text: string, replace: boolean) =>
-      navigate({ page: 'screener', ...(key ? { group: key } : {}), ...(text ? { f: text } : {}) }, { replace }),
-    [navigate],
+      navigate({ page: 'screener', ...(key ? { group: key } : {}), ...(replace && routeMarket ? { market: routeMarket } : {}), ...(text ? { f: text } : {}) }, { replace }),
+    [navigate, routeMarket],
   );
   const setFilters = (next: FilterState) => {
     const text = serializeFilters(next);
@@ -188,7 +190,7 @@ function ScreenerView({
   const groupDateText = groupDates.length
     ? `${formatDateTime(groupDates[0]!, false)}${groupDates.length > 1 ? ` ～ ${formatDateTime(groupDates.at(-1)!, false)}` : ''}`
     : null;
-  const headDate = universeMarketData?.asOf ? formatDateTime(universeMarketData.asOf, false) : (groupDateText ?? formatDateTime(report.reportDate, false));
+  const { date: headDate, generated: generatedTitle } = screenerDataDate(market, universeMarketData?.asOf, groupDateText, report);
   const fixedDailyGroup = !manualList && !isTrending && !universeMarket && group.kind === 'fixed';
   const scopedResults = fixedDailyGroup || !!universeMarket;
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
@@ -206,7 +208,7 @@ function ScreenerView({
   const { tools, dock } = screenerToolbar({
     source, results, group, compact, actionsBlocked, charts, setCharts, savingList, setSavingList, listName,
     setListName, saveError, setSaveError, filters, query, setQuery, navigate, filterButtonRef, sheetOpen,
-    setSheetOpen, groupPending, headDate, scopedResults, resultCount, setSort: next => { columns.reset(); setSort(next); },
+    setSheetOpen, groupPending, headDate, generatedTitle, scopedResults, resultCount, setSort: next => { columns.reset(); setSort(next); },
   });
   const changes = (
     <ScreenerComparison
@@ -219,7 +221,7 @@ function ScreenerView({
     <>
     <div className="screener-body" data-grid={grid?displayMode:undefined} data-density={density} data-manual={manualList ? true : undefined}>
       <ScreenerGroups
-        source={source} group={group} compact={compact} headDate={headDate} reportDay={reportDay}
+        source={source} group={group} compact={compact} headDate={headDate} generatedTitle={generatedTitle} reportDay={reportDay}
         filterText={filterText} fixedDailyGroup={fixedDailyGroup} scopedResults={scopedResults}
         switchMarket={switchMarket} changeGroup={changeGroup} navigate={navigate} changes={changes}
       />
@@ -277,7 +279,7 @@ function ScreenerView({
   );
 }
 
-export default function ScreenerPage({ report, reload, navigate, openChart, group, f }: PageProps & { group?: string; f?: string }) {
+export default function ScreenerPage({ report, reload, navigate, openChart, group, f, market }: PageProps & { group?: string; f?: string; market?: ScreenerMarketParam }) {
   // Never retain the previous account's private selection, drafts or groups as preferences of a new account.
   useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const context = getStorageContextKey();
@@ -293,7 +295,7 @@ export default function ScreenerPage({ report, reload, navigate, openChart, grou
       </div>
       <CloudRestoreNotice />
       <ReportGate report={report} reload={reload}>
-        {(data) => <ScreenerView key={context} report={data} group={group} f={f} navigate={navigate} openChart={openChart} />}
+        {(data) => <ScreenerView key={context} report={data} group={group} market={market} f={f} navigate={navigate} openChart={openChart} />}
       </ReportGate>
     </div>
   );

@@ -142,6 +142,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
     : !comparable ? '目前沒有可比較的雙邊價差。' : '依所有已查可比較權證的價差率跨頁排序。';
   const capped = filtered.length > targets.length;
   const targetSymbols = useMemo(() => new Set(targets.map(row => row.symbol)), [targets]);
+  const notQueriedHere = !guest && capped ? rows.filter(row => !targetSymbols.has(row.symbol)).length : 0;
   return <div className="page warrants-page">
     <h2>權證清單與報價</h2>
     <section className="card warrants-controls" aria-label="權證篩選">
@@ -203,6 +204,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
         <span>{filtered.length ? pageOffset + 1 : 0} / {pages}</span>
         <button className="ghost-button" disabled={(pageOffset + 1) * WARRANT_PAGE_SIZE >= filtered.length} onClick={() => setOffset(pageOffset + 1)}>下一頁</button>
       </div>
+      {notQueriedHere > 0 && <p className="muted warrant-page-scope">本頁 {quantity(notQueriedHere)} 檔超出本輪上限，未查報價</p>}
       {!filtersPending && !rows.length && <p>沒有符合條件的權證。</p>}
       <div className="warrant-list" aria-label="權證清單">
         {rows.map(row => {
@@ -220,7 +222,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
             <dl className="warrant-details">
               <div><dt>履約價</dt><dd>{formatPrice(row.strikePrice, 2)}</dd></div><div><dt>行使比例</dt><dd>{row.exerciseRatio === null ? '—' : formatPrice(row.exerciseRatio, 3)}</dd></div>
               <div><dt>到期日</dt><dd>{row.expiryDate}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}{sessions != null && <small className="warrant-session-count">可交易 {sessions} 天{todaySession && '（含今日交易日）'}</small>}</dd></div>
-              <div><dt>價內外程度</dt><dd>{formatPercent(moneyness, 1)}</dd></div><div><dt>發行商</dt><dd>{warrantIssuerName(row.issuer)}</dd></div>{!guest && <div><dt>買量／賣量</dt><dd>{quantity(book?.bidSize)}／{quantity(book?.askSize)}</dd></div>}
+              <div><dt>價內外程度</dt><dd>{formatPercent(moneyness, 1)}</dd></div><div><dt>發行商</dt><dd>{warrantIssuerName(row.issuer)}</dd></div>{!guest && <div><dt>買量／賣量（張）</dt><dd>{quantity(book?.bidSize)}／{quantity(book?.askSize)}</dd></div>}
             </dl>
             {!q?.snapshot && <p className="muted">{guest ? '買賣報價需登入' : q ? <>{q.status === 'source_unavailable' && q.reason ? failureText[q.reason] : statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : capped && !targetSymbols.has(row.symbol) ? '超出本輪查詢上限，未查報價' : '尚未取得報價'}</p>}
           </article>;

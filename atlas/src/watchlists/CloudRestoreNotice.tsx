@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { usePageActive } from '../app/pageActivity';
 import { SCREENER_HOSTING } from '../app/HostingMode';
 import { accessState } from '../auth/access';
@@ -13,7 +13,7 @@ function hadAccount() {
   catch { return false; }
 }
 
-export function CloudRestoreNotice({ inline = false }: { inline?: boolean }) {
+export function CloudRestoreNotice({ inline = false, fallback }: { inline?: boolean; fallback?: ReactNode }) {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
   const active = usePageActive();
   const store = watchlistStore();
@@ -35,7 +35,7 @@ export function CloudRestoreNotice({ inline = false }: { inline?: boolean }) {
     return () => { live = false; };
   }, [active, enabled, userId, context, access, store, inline]);
 
-  if (!access.ready) return null;
+  if (!access.ready) return inline ? <p>正在確認清單…</p> : null;
   if (SCREENER_HOSTING && (!userId || access.storageMode === 'none') && access.settled && hadAccount()) {
     return <section className="console-card" aria-label="個人清單登入提示">
       <p>目前未登入，個人清單已隱藏；登入後會恢復</p>
@@ -43,11 +43,13 @@ export function CloudRestoreNotice({ inline = false }: { inline?: boolean }) {
       <StorageNotice variant="prompt" />
     </section>;
   }
-  if (!enabled || !userId) return null;
+  if (!enabled || !userId) return <>{fallback}</>;
   const rows = result?.context === context && (inline || (dismissed !== userId && !cloudRestoreSession.isDismissed(userId)))
     ? cloudRestoreSession.available(userId, result.rows, store) : [];
   const message = feedback?.context === context ? feedback.text : '';
-  if (!rows.length && !message) return null;
+  if (!rows.length && !message) return inline
+    ? result?.context === context ? <>{fallback}</> : <p>正在查看雲端清單…</p>
+    : null;
   const dismiss = () => {
     cloudRestoreSession.dismiss(userId);
     setDismissed(userId);
@@ -71,7 +73,8 @@ export function CloudRestoreNotice({ inline = false }: { inline?: boolean }) {
   };
   return <section className={inline ? undefined : 'console-card'} aria-label="雲端清單還原">
     {!!rows.length && <>
-      <p>雲端有 {rows.length} 份清單尚未在此裝置：{rows.map(cloudRowName).join('、')}</p>
+      <p>{inline ? `雲端有 ${rows.length} 份清單，載入？` : `雲端有 ${rows.length} 份清單尚未在此裝置：${rows.map(cloudRowName).join('、')}`}</p>
+      {inline && <p>{rows.map(cloudRowName).join('、')}</p>}
       {inline && <p>載入只會新增本機缺少的清單，不覆蓋現有資料。</p>}
       <div className="console-actions">
         <button type="button" className="primary-button" disabled={busy} onClick={() => void restore()}>{inline ? '載入雲端清單' : '全部還原'}</button>

@@ -370,6 +370,9 @@ export function BreadthBody({
       <HelpDisclosure label="樣本與歷史說明">
         {data.universe}，當日有成交 {all.count.toLocaleString('zh-TW')}{' '}
         檔。此處只計這個資料日有收盤價且成交量大於零的股票，不與不同資料日的突破覆蓋檔數直接比較。
+        {market === 'us' ? (
+          <p>美股 MA20、MA60 各自使用截至本卡資料日有成交、並具備相應 20 日或 60 日日線均線的股票，分母不相同。突破週報改用自己的資料日與有效高、低、收盤和成交量；警示封存是讀取歷史檔案的名單，題材涵蓋數則使用有對應題材期間資料的成分。</p>
+        ) : null}
         {market === 'tw' || (market == null && twse && tpex) ? '台股寬度若需回算，採現行名單，可能有存活者偏差。' : '歷史走勢以目前名單回推，含存活者偏差。'}
         {data.scope === 'full' && data.coverage ? (
           <>

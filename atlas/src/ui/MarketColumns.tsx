@@ -61,7 +61,7 @@ export function orderRows<T extends { symbol: string }>(
 }
 export function useColumns() {
   const [sort, set] = useState<Sort | null>(null);
-  const headers = (keys: Key[], shares = false) =>
+  const headers = (keys: Key[], shares = false, overrides: Partial<Record<Key, string>> = {}) =>
     keys.map((key) => (
       <span
         role="columnheader"
@@ -73,7 +73,7 @@ export function useColumns() {
           title={key === 'trend' ? '按近一月報酬排序' : undefined}
           onClick={() => set({ key, asc: sort?.key === key ? !sort.asc : key === 'symbol' })}
         >
-          {shares && key === 'volume' ? '成交量（股）' : labels[key]}
+          {overrides[key] ?? (shares && key === 'volume' ? '成交量（股）' : labels[key])}
           {sort?.key === key ? (sort.asc ? ' ↑' : ' ↓') : ''}
         </button>
       </span>

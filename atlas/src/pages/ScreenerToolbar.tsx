@@ -7,13 +7,13 @@ import { serializeFilters, type FilterState } from './screenerFilters';
 import { UNIVERSE_GROUP_KEYS } from '../report/universe';
 import { createWatchlist } from '../watchlists/model';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
-import type { ScreenerSource } from './ScreenerGroups';
+import { ScreenerDateLabel, type ScreenerSource } from './ScreenerGroups';
 import type { ScreenerResults } from './useScreenerResults';
 
 export function screenerToolbar({
   source, results, group, compact, actionsBlocked, charts, setCharts, savingList, setSavingList, listName,
   setListName, saveError, setSaveError, filters, query, setQuery, navigate, filterButtonRef, sheetOpen,
-  setSheetOpen, groupPending, headDate, scopedResults, resultCount, setSort,
+  setSheetOpen, groupPending, headDate, generatedTitle, scopedResults, resultCount, setSort,
 }: {
   source: ScreenerSource;
   results: ScreenerResults;
@@ -37,6 +37,7 @@ export function screenerToolbar({
   setSheetOpen: (value: boolean) => void;
   groupPending: boolean;
   headDate: string;
+  generatedTitle?: string;
   scopedResults: boolean;
   resultCount: string;
   setSort: (value: SortMode) => void;
@@ -84,7 +85,7 @@ export function screenerToolbar({
   const tools = (
     <>
       <div className="screener-tools">
-        {!compact && !isTrending && <span className={universeMarketData ? 'screener-date' : 'screener-meta'}>資料日 {headDate}</span>}
+        {!compact && !isTrending && <ScreenerDateLabel className={universeMarketData ? 'screener-date' : 'screener-meta'} date={headDate} generated={generatedTitle} />}
         <label className="filter-field">
           <Search size={compact ? 18 : 15} aria-hidden="true" />
           <input

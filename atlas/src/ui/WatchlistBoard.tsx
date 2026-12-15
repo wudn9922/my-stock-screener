@@ -2,9 +2,9 @@ import {metric,orderRows,useColumns,MetricCell} from './MarketColumns';
 import {useCompactLayout} from './useCompactLayout';
 import {loadUniverse} from '../report/universe';
 import type {GroupItem} from '../report/schema';
-import {getPeFigures,screenerPeValue} from '../fundamentals/peFigures';
+import { getStockPeFigures, type PeFigures } from '../fundamentals/peFigures';
 import { listSnapshot } from '../watchlists/listSnapshot';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { OpenChartOptions } from '../app/Site';
 import type { Route } from '../app/routes';
 import { getLegacyDailyResult, getWatchlistDailyResult, searchStocks } from '../app/dataSources';
@@ -33,12 +33,13 @@ import { StockChartList } from './StockChartList';
 import type { ParameterStock } from '../cloud/settingsApi';
 import { usePageActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
+import { tradingDayLabel, watchlistCompletedBars, watchlistRegularPrice } from './watchlistRowFacts';
 
 export type BoardTab = 'list' | 'trending' | 'signals';
 interface BoardRow {
   symbol: string;
   name: string;
-  item?:GroupItem; pe?:number|null; mode?:string; shares?:boolean;
+  item?:GroupItem; mode?:string;
 }
 
 const FIRST_ROWS = 20;
@@ -98,14 +99,15 @@ function useNear<T extends Element>() {
 }
 
 type QuoteRowProps = { row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void;
-  calendarPending: boolean; cutoff?: WatchlistMarketCutoff };
+  calendarPending: boolean; cutoff?: WatchlistMarketCutoff;
+  onTtm: (symbol: string, value: number | null) => void };
 function QuoteRow(props: QuoteRowProps) {
   if (unsupportedMainlandSymbol(props.row.symbol)) return <li><span className="wb-row">
     <span className="wb-name"><b>{props.row.symbol}</b><small>陸股個股不支援</small></span>
   </span></li>;
   return <SupportedQuoteRow {...props} />;
 }
-function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cutoff }: QuoteRowProps) {
+function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cutoff, onTtm }: QuoteRowProps) {
   const { ref, near, visible } = useNear<HTMLLIElement>();
   const [bars, setBars] = useState<readonly Bar[] | null>(null);
   const barsRef = useRef<readonly Bar[] | null>(null);
@@ -187,17 +189,45 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
     return () => clearTimeout(timer);
   }, [live, liveSettled]);
   const awaitingLive = live && !liveSettled && !failure;
-  const cachedQuote = Array.isArray(bars) ? rowQuote(bars) : null;
+  const now = Date.now();
   const profile = getMarketProfile(row.symbol);
+  const isStock = !isIndexSymbol(row.symbol) && !worldAssetFor(row.symbol);
+  const usOpen = isStock && profile.market === 'US' && inRegularSession(profile, now, 0);
+  const completed = bars ? watchlistCompletedBars(bars, row.symbol, now / 1000, usOpen) : null;
+  const cachedQuote = completed ? rowQuote(completed) : null;
   const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
   const hidingOldDaily = calendarPending || watchlistDailyIsStale(cachedDay, cutoff);
   const quote = hidingOldDaily ? null : cachedQuote;
   const quoteDay = hidingOldDaily ? null : cachedDay;
-  const waitingForQuote = awaitingLive || (hidingOldDaily && !failure);
+  const intraday = !calendarPending ? watchlistRegularPrice(row.symbol, regularQuote, now / 1000, dailyBar?.time, usOpen, quote?.close ?? null) : null;
+  const waitingForQuote = !intraday && (awaitingLive || (hidingOldDaily && !failure));
   const quoteDayId = useId(), sparkId = useId();
   const ticker = displayTicker(row.symbol);
   const fullName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
-  const tone = toneClass(quote?.changePct);
+  const price = intraday?.price ?? quote?.close ?? null;
+  const priceDay = intraday?.day ?? quoteDay;
+  const change = intraday ? intraday.changePct : quote?.changePct;
+  const tone = toneClass(change);
+  const mode = row.mode;
+  const isPricing = !!mode && mode !== 'technical' && isStock && near && price !== null && priceDay !== null;
+  const [ttm, setTtm] = useState<{ price: number; day: string; figures: PeFigures }>();
+  useEffect(() => {
+    if (!isPricing || price === null || !priceDay) { onTtm(row.symbol, null); return; }
+    let current = true;
+    void getStockPeFigures(row.symbol, price, priceDay).then(figures => {
+      if (current) setTtm({ price, day: priceDay, figures });
+    }).catch(() => { /* Keep the previous quote's figure hidden if its source cannot be verified. */ });
+    return () => { current = false; };
+  }, [isPricing, onTtm, price, priceDay, row.symbol]);
+  const figures = ttm?.price === price && ttm?.day === priceDay ? ttm?.figures : undefined;
+  const pe = figures?.peTtm ?? null;
+  useEffect(() => { onTtm(row.symbol, pe); }, [onTtm, pe, row.symbol]);
+  const exchangePe = figures?.ttmExplanation?.includes('未用當日股價重算');
+  const dataDay = row.item?.asOf;
+  const sourceDate = dataDay ? `日報 ${tradingDayLabel(dataDay, profile.market)}` : '日報資料日未提供';
+  const reportMetric = (column: 'volume' | 'ratio' | 'ma') =>
+    <span className="wb-report-metric"><MetricCell item={row.item} column={column} shares={profile.market === 'US'} />
+      {row.item && <small>{sourceDate}</small>}</span>;
   return (
     <li ref={ref}>
       <a
@@ -205,7 +235,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
         title={'日漲跌比對：' + historyNote}
         data-quote-history-window="6mo"
         href={`?page=chart&symbol=${encodeURIComponent(row.symbol)}`}
-        aria-describedby={quoteDay ? quoteDayId : sparkId}
+        aria-describedby={intraday || quoteDay ? quoteDayId : sparkId}
         aria-label={`${row.name === row.symbol ? ticker : `${row.name} ${ticker}`} 行情，開啟個股`}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -217,23 +247,29 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} descriptionId={sparkId} change={quote?.changePct}/>
+        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} descriptionId={sparkId} change={change}/>
         <span className={waitingForQuote ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={waitingForQuote || undefined}
-          title={hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
-          {hidingOldDaily ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(quote?.close)}</b>}
+          title={!intraday && hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
+          {!intraday && hidingOldDaily ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(price)}</b>}
           <span className="wb-quote-detail">
-            {quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
+            {intraday ? <time id={quoteDayId} className="wb-quote-date" dateTime={new Date(intraday.time * 1000).toISOString()}>
+              盤中（延遲）{intraday.timeLabel}</time> : quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay}>
+              {usOpen ? '前收 ' : '日線 '}{tradingDayLabel(quoteDay, profile.market)}</time>}
             <small className={`wb-change ${tone}`}>
-              {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct).replace(/^[+-]/, '')}`}
+              {failure && !bars ? '載入失敗' : change == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(change).replace(/^[+-]/, '')}`}
             </small>
           </span>
           {profile.market === 'US' && !isIndexSymbol(row.symbol) && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
-        {row.mode && <>
-          <MetricCell item={row.item} column="volume" shares={row.shares}/>
-          {row.mode!=='fundamental' && <><MetricCell item={row.item} column="ratio"/><MetricCell item={row.item} column="ma"/></>}
-          {row.mode!=='technical' && <span className="market-number">{row.pe?.toFixed(2)??'—'}</span>}
+        {mode && <>
+          {reportMetric('volume')}
+          {mode !== 'fundamental' && <>{reportMetric('ratio')}{reportMetric('ma')}</>}
+          {mode !== 'technical' && <span className="wb-report-metric" title={figures?.ttmExplanation}>
+            <span className="market-number">{figures?.peTtmLoss ? '虧損' : pe?.toFixed(2) ?? '—'}</span>
+            {pe !== null && <small>{exchangePe ? `公布 ${figures?.asOf ?? '日期未提供'}（未用現價）`
+              : intraday ? 'TTM・依盤中價' : 'TTM・依本列價格'}</small>}
+          </span>}
         </>}
       </a>
     </li>
@@ -333,7 +369,10 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const compact=useCompactLayout();
   const [mode,setMode]=useState('default');
   const columns=useColumns();
-  const [facts,setFacts]=useState(new Map<string,{item:GroupItem,pe:number|null}>());
+  const [facts,setFacts]=useState(new Map<string,GroupItem>());
+  const [ttmSort,setTtmSort]=useState<Record<string, number | null>>({});
+  const onTtm = useCallback((symbol: string, value: number | null) =>
+    setTtmSort(previous => (previous[symbol] ?? null) === value ? previous : { ...previous, [symbol]: value }), []);
   const symbols=compact||charts||details?'':rows.map(r=>r.symbol).join(',');
   useEffect(()=>{
     if(!symbols)return;
@@ -342,14 +381,14 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       if(!active||data.status!=='ok')return;
       const wanted=new Set(symbols.split(','));
       const items=Object.values(data.universe.markets).flatMap(m=>m?.items??[]).filter(i=>wanted.has(i.symbol));
-      const entries=await Promise.all(items.map(async item=>[item.symbol,{item,pe:screenerPeValue(await getPeFigures(item.symbol,item.close))}] as const));
-      if(active)setFacts(new Map(entries));
+      if(active)setFacts(new Map(items.map(item=>[item.symbol,item])));
     });
     return ()=>{active=false};
   },[symbols]);
-  const shares=rows.some(r=>getMarketProfile(r.symbol).market==='US');
-  const ordered=compact?rows:orderRows(rows.map(r=>({...r,mode,shares,...facts.get(r.symbol)})),columns.sort,(r,k)=>
-    k==='price'?liveQuotes().latest(r.symbol)?.quote?.price??r.item?.close:metric(r.item,k,r.pe));
+  const hasUs=rows.some(r=>getMarketProfile(r.symbol).market==='US');
+  const hasTw=rows.some(r=>getMarketProfile(r.symbol).market==='TW');
+  const ordered=compact?rows:orderRows(rows.map(r=>({...r,mode,item:facts.get(r.symbol)})),columns.sort,(r,k)=>
+    k==='price'?liveQuotes().latest(r.symbol)?.quote?.price??r.item?.close:metric(r.item,k,ttmSort[r.symbol]));
   const shown = expanded ? ordered : ordered.slice(0, FIRST_ROWS);
   const latestQuote = latestBoardQuote(shown.map(row => liveQuotes().latest(row.symbol)?.quote));
   const statusSymbol = latestQuote?.symbol ?? shown[0]?.symbol;
@@ -368,7 +407,8 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
     empty = tab === 'list'
       ? hasLists
         ? <p>這份清單還沒有入選股票；下方「清單追蹤結果」載入後會自動更新。</p>
-        : <EmptyWatchlist onCreate={onCreate} navigate={navigate}/>
+        : <><CloudRestoreNotice inline fallback={<p>這台裝置還沒有自選清單。</p>} />
+            <EmptyWatchlist onCreate={onCreate} navigate={navigate}/></>
       : trending?.status === 'error'
           ? <><p>{trending.message}</p><button type="button" className="ghost-button" onClick={retry}>重試</button></>
           : <p>載入 LINE 熱門美股…</p>;
@@ -406,14 +446,14 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       </p>
       {charts && parameterError && <p role="status">{parameterError}</p>}
       {!charts && !empty && loginRequired && <div className="wb-login"><MarketLoginPrompt compact /></div>}
-      {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
+      {empty ? <div className="wb-empty"><div role="status">{empty}</div></div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
         parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <div className={compact?undefined:'wb-grid '+mode}>
           {!compact && <>
-            <div className="market-head" role="row">{columns.headers(mode==='default'?['symbol','trend','price','volume','ratio','ma','pe']:mode==='technical'?['symbol','trend','price','volume','ratio','ma']:['symbol','trend','price','volume','pe'],shares)}</div>
+            <div className="market-head" role="row">{columns.headers(mode==='default'?['symbol','trend','price','volume','ratio','ma','pe']:mode==='technical'?['symbol','trend','price','volume','ratio','ma']:['symbol','trend','price','volume','pe'],hasUs,{ price: '價格／漲跌', pe: '本益比 TTM', volume: hasUs && hasTw ? '成交量（張／股）' : hasUs ? '成交量（股）' : '成交量（張）' })}</div>
           </>}
         <ul className="wb-rows" aria-label="自選行情列表">
-          {shown.map((row) => <QuoteRow key={row.symbol} row={row} onOpen={open} calendarPending={calendarPending} cutoff={indexZone(row.symbol) || worldAssetFor(row.symbol) ? undefined : cutoffs[getMarketProfile(row.symbol).market]} onLoginRequired={() => setLoginRequired(true)} />)}
+          {shown.map((row) => <QuoteRow key={row.symbol} row={row} onOpen={open} calendarPending={calendarPending} onTtm={onTtm} cutoff={indexZone(row.symbol) || worldAssetFor(row.symbol) ? undefined : cutoffs[getMarketProfile(row.symbol).market]} onLoginRequired={() => setLoginRequired(true)} />)}
         </ul></div>
       )}
       {!charts && rows.length > shown.length && (
@@ -425,6 +465,6 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
 }
 
 export function EmptyWatchlist({onCreate,navigate}:{onCreate:()=>void;navigate:(route:Route)=>void}){
-  return <><p>這台裝置還沒有自選清單。可以到選股頁用篩選條件建立，或建立手動清單。</p>
+  return <>
           <button type="button" className="ghost-button" onClick={() => navigate({ page: 'screener' })}>到選股建立清單</button> <button type="button" className="primary-button" onClick={onCreate}>建立手動清單</button></>;
 }

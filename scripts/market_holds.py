@@ -68,6 +68,21 @@ def exact_count(value):
     return type(value) is int and 0 <= value <= 1_000_000
 
 
+ARCHIVE_RETRY_FIELDS = ("blockedAtStart", "dueByToday", "dueNotInListing", "queued", "refetched", "proofsWritten")
+
+
+def archive_retry_summary(raw):
+    if not isinstance(raw, dict):
+        return None
+    result = {key: raw.get(key) for key in ARCHIVE_RETRY_FIELDS}
+    if (not all(exact_count(value) for value in result.values())
+            or result["dueByToday"] > result["blockedAtStart"]
+            or result["dueNotInListing"] + result["queued"] > result["dueByToday"]
+            or not result["proofsWritten"] <= result["refetched"] <= result["queued"]):
+        return None
+    return result
+
+
 def archive_observation(part, now):
     if not isinstance(part, dict) or type(part.get("version")) is not int or part["version"] != 1:
         return None
@@ -89,8 +104,12 @@ def archive_observation(part, now):
         clean[symbol] = code
     if any(n > reasons[code] for code, n in Counter(clean.values()).items()):
         return None
-    return {"observedAt": stamp.isoformat(), "count": count, "reasonCounts": dict(sorted(reasons.items())),
-            "samples": [{"symbol": s, "reason": clean[s]} for s in sorted(clean)]}
+    result = {"observedAt": stamp.isoformat(), "count": count, "reasonCounts": dict(sorted(reasons.items())),
+              "samples": [{"symbol": s, "reason": clean[s]} for s in sorted(clean)]}
+    retry = archive_retry_summary(part.get("retryAudit"))
+    if retry is not None:
+        result["retryAudit"] = retry
+    return result
 
 
 def currency_observation(index, now):

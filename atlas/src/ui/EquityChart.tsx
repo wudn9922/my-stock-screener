@@ -2,20 +2,23 @@ import { useEffect, useRef } from 'react';
 import { createChart, LineSeries, ColorType, type UTCTimestamp } from 'lightweight-charts';
 import type { StrategyResult } from '../strategy/types';
 import { palette } from '../app/palette';
+import { marketTimeOptions } from '../chart/MarketTimeLabels';
+import type { MarketProfile } from '../market-data/MarketProfile';
+import type { Timeframe } from '../market-data/MarketDataProvider';
 
-const date = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' });
 const money = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
-export function EquityChart({ result }: { result: StrategyResult }) {
+export function EquityChart({ result, market, timeframe }: { result: StrategyResult; market: MarketProfile; timeframe: Timeframe }) {
   const host = useRef<HTMLDivElement>(null),
     legend = useRef<HTMLOutputElement>(null);
   useEffect(() => {
     if (!host.current || !result.hold) return;
+    const timing = marketTimeOptions(market, timeframe);
     const chart = createChart(host.current, {
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: palette.text },
       grid: { vertLines: { visible: false }, horzLines: { color: '#879ab322' } },
-      timeScale: { minBarSpacing: 0.01 },
-      localization: { timeFormatter: (time: unknown) => date.format(Number(time) * 1000) },
+      timeScale: { ...timing.timeScale, minBarSpacing: 0.01 },
+      localization: timing.localization,
     });
     const initial = result.assumptions.initialCapital;
     const start = result.equity[0].time - 1;
@@ -39,7 +42,7 @@ export function EquityChart({ result }: { result: StrategyResult }) {
         b = points[1][index];
       if (legend.current && a && b)
         legend.current.textContent =
-          (index ? date.format(a.time * 1000) : '期初') +
+          (index ? timing.localization?.timeFormatter?.(a.time) ?? String(a.time) : '期初') +
           ' · 策略 ' +
           money.format(a.value) +
           ' · 持有 ' +
@@ -51,7 +54,7 @@ export function EquityChart({ result }: { result: StrategyResult }) {
     });
     chart.timeScale().fitContent();
     return () => chart.remove();
-  }, [result]);
+  }, [result, market, timeframe]);
   return (
     <section>
       <h3>資金曲線</h3>

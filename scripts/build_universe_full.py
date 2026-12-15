@@ -51,7 +51,7 @@ import kline_integrity as kline  # noqa: E402
 import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
 import kline_archive_hold_diagnostics as hold_diag  # noqa: E402
-from market_holds import AdjustmentHold, archive_blocks  # noqa: E402
+from market_holds import AdjustmentHold, archive_blocks, archive_retry_summary  # noqa: E402
 
 TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
 TPEX_COMPANIES_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
@@ -1468,6 +1468,10 @@ class Run:
         archive_markets = manifest.get("markets") if isinstance(manifest, dict) else None
         blocks = (archive_blocks(entries, self.now.astimezone(timezone.utc).isoformat())
                   if isinstance(archive_markets, dict) and isinstance(archive_markets.get(market.lower()), dict) else None)
+        if blocks is not None and market == "US" and not getattr(self.args, "offline", False):
+            retry = archive_retry_summary(self.adjustment_telemetry.summary())
+            if retry is not None:
+                blocks["retryAudit"] = retry
         return {
             **({"archiveAdjustmentBlocks": blocks} if blocks is not None else {}),
             "benchmark": universe["benchmark"],

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Globe2 } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { type GroupItem, type Report, type ReportGroup } from '../report/schema';
@@ -9,6 +9,7 @@ import { UNIVERSE_GROUP_KEYS, UNIVERSE_LABELS, universeGroup, universeMarketOf, 
 import { watchlistStore } from '../watchlists/store';
 import { isScreenerWatchlistKey, screenerWatchlist, screenerWatchlistKey, watchlistScreenerGroup } from '../watchlists/screenerSource';
 import type { ReactNode } from 'react';
+import { screenerInitialGroup, type ScreenerMarketParam } from './screenerContext';
 import { useTrendingStocks, useUniverse } from './useScreenerSources';
 
 const KIND_LABELS: Record<ReportGroup['kind'], string> = { fixed: '精選', custom: '自訂', scan: '掃描' };
@@ -18,8 +19,23 @@ export const EMPTY_GROUP_ITEMS: GroupItem[] = [];
 export function screenerGroupLabel(group: Pick<ReportGroup, 'key' | 'name' | 'kind'>): string {
   const label = group.name.replace(/^(?:🇹🇼|🇺🇸)?\s*(?:台股|美股)\s*[-－]?\s*/u, '');
   if (group.kind === 'custom' && label === '全市場') return '我的全市場條件';
-  if (group.kind === 'fixed' && (group.key === 'us_all' || group.key === 'tw_all')) return '全市場潛伏';
+  if (group.key === 'us_all') return '標普 500 成分股潛伏';
+  if (group.kind === 'fixed' && group.key === 'tw_all') return '全市場潛伏';
   return label;
+}
+
+export function ScreenerDateLabel({ date, generated, className }: { date: string; generated?: string; className: string }) {
+  const id = useId();
+  const [show, setShow] = useState(false);
+  if (!generated) return <span className={className}>資料日 {date}</span>;
+  return <span className={`${className} screener-date-label`}>
+    <button type="button" title={generated} aria-describedby={id} aria-expanded={show}
+      onBlur={() => setShow(false)} onClick={() => setShow(visible => !visible)}
+      onKeyDown={event => { if (event.key === 'Escape') setShow(false); }}>
+      資料日 {date}
+    </button>
+    <span id={id} role="tooltip" className="screener-generated-date" data-show={show}>{generated}</span>
+  </span>;
 }
 
 function GroupChips({
@@ -79,7 +95,7 @@ function GroupChips({
                 type="button"
                 className={`chip ${group.key === active ? 'active' : ''}`}
                 aria-pressed={group.key === active}
-                title={group.kind === 'fixed' ? `${group.name}：日報日期 ${reportDay}，符合 ${matched} 檔、未符合 ${unmatched} 檔、資料無法判定 ${failed} 檔` : undefined}
+                title={group.kind === 'fixed' ? `${screenerGroupLabel(group)}：日報日期 ${reportDay}，符合 ${matched} 檔、未符合 ${unmatched} 檔、資料無法判定 ${failed} 檔` : undefined}
                 onClick={() => onChange(group.key)}
               >
                 {screenerGroupLabel(group)}
@@ -97,8 +113,10 @@ function GroupChips({
   );
 }
 
-export function useScreenerGroup(report: Report, requested?: string, appliedFilter?: string) {
-  const groups = report.groups;
+export function useScreenerGroup(report: Report, requestedGroup?: string, appliedFilter?: string, routeMarket?: ScreenerMarketParam) {
+  const groups = useMemo(() => report.groups.map(group => group.key === 'us_all'
+    ? { ...group, name: '美股-標普 500 成分股潛伏' } : group), [report.groups]);
+  const requested = screenerInitialGroup(groups, requestedGroup, routeMarket);
   const store = watchlistStore();
   const { document: watchlists, error: watchlistError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const manualLists = watchlists.lists.filter(list => list.kind === 'manual');
@@ -133,13 +151,14 @@ export function useScreenerGroup(report: Report, requested?: string, appliedFilt
 export type ScreenerSource = ReturnType<typeof useScreenerGroup>;
 
 export function ScreenerGroups({
-  source, group, compact, headDate, reportDay, filterText, fixedDailyGroup, scopedResults, switchMarket,
+  source, group, compact, headDate, generatedTitle, reportDay, filterText, fixedDailyGroup, scopedResults, switchMarket,
   changeGroup, navigate, changes,
 }: {
   source: ScreenerSource;
   group: ReportGroup;
   compact: boolean;
   headDate: string;
+  generatedTitle?: string;
   reportDay: string;
   filterText: string;
   fixedDailyGroup: boolean;
@@ -158,7 +177,7 @@ export function ScreenerGroups({
     <>
       {compact && (
         <div className="screener-market-head">
-          <span className="screener-head-date">資料日 {headDate}</span>
+          <ScreenerDateLabel className="screener-head-date" date={headDate} generated={generatedTitle} />
           <div className="screener-market-switch" role="group" aria-label="市場">
             {MARKETS.map((key) => (
               <button key={key} type="button" className={key === market ? 'active' : ''} aria-pressed={key === market} onClick={() => switchMarket(key)}>
@@ -203,9 +222,9 @@ export function ScreenerGroups({
         compactMarket={compact ? market : undefined} />}
       {scopedResults && <div className="screener-scope" role="group" aria-label="目前篩選範圍">
         <div className="screener-scope-copy">
-          <b>目前範圍：{fixedDailyGroup ? `固定日報分組 · ${group.name}` : UNIVERSE_LABELS[market]}</b>
+          <b>目前範圍：{fixedDailyGroup ? `固定日報分組 · ${group.key === 'us_all' ? screenerGroupLabel(group) : group.name}` : UNIVERSE_LABELS[market]}</b>
           <p>{fixedDailyGroup
-            ? `日報日期 ${reportDay} · 分組主要數字為符合當日條件的檔數，範圍限於本分組。`
+            ? `${market === 'US' ? '' : `日報日期 ${reportDay} · `}分組主要數字為符合當日條件的檔數，範圍限於本分組。`
             : '全市場數字為來源名單總檔數，固定分組的主要數字為日報符合檔數。'}</p>
         </div>
         {fixedDailyGroup && <div className="screener-scope-action">

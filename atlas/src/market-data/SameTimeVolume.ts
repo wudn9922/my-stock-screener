@@ -14,6 +14,7 @@ export type SameTimeVolume =
       previousDate: string;
       previousSessionVerified?: boolean;
       cutoff: string;
+      cutoffAt?: number;
       comparison?: "full-session";
       delayMinutes?: number;
       source: string;
@@ -131,6 +132,7 @@ export function sameTimeVolume(
     date,
     previousDate,
     previousSessionVerified: expectedPrevious !== undefined,
+    cutoffAt: marketDateTime(date, cutoffMinute, profile),
     cutoff: `${String(Math.floor(cutoffMinute / 60)).padStart(2, "0")}:${String(cutoffMinute % 60).padStart(2, "0")}`,
     source: result.source,
     stale,

@@ -23,8 +23,8 @@ test('the weekly sentiment entry renders the real labelled seed without mixing d
   await expect(body.locator('time').first()).toHaveAttribute('datetime', '2026-12-14');
   await expect(body.getByText(/線上聲量占比，不代表實際部位.*不是投資建議/)).toBeVisible();
   const summary = body.getByRole('region', { name: '試跑重點' });
-  await expect(summary).toContainText('分析師評論：看多占比最高 62.5%');
-  await expect(summary).toContainText('分析師評論：看空占比最高 68.4%');
+  await expect(summary).toContainText('散戶網路評論：看空占比最高 42.5%（6,765 則');
+  await expect(summary).toContainText('分析師評論：看空占比最高 68.4%（19 則');
   const tw = body.getByRole('table', { name: '台股看多看空比例' });
   const us = body.getByRole('table', { name: '美股看多看空比例' });
   expect(await summary.evaluate(node => !!(node.compareDocumentPosition(document.querySelector('.sentiment-table')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);

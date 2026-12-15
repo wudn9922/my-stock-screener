@@ -296,3 +296,7 @@
   .watchlist-page .watchlist-board:has(.wb-grid) > .wb-list-toolbar { grid-column: 1; }
   .watchlist-page .watchlist-board:has(.wb-grid) > .wb-caption { grid-column: 2; align-self: center; flex-direction: column; gap: 0; text-align: right; }
 }
+
+.wb-report-metric { min-width: 0; text-align: right; display: grid; gap: 2px; }
+.wb-report-metric > small { font-size: .68rem; color: var(--text-2); line-height: 1.2; overflow-wrap: anywhere; }
+.wb-quote-date { white-space: normal; overflow-wrap: anywhere; min-width: 0; }

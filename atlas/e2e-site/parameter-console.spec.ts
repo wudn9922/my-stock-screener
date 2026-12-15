@@ -2,7 +2,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { openConsoleSection } from './console-nav';
 import { buildReport, mockSite } from './mocks';
-import { accessEnvelope } from './account-fixture';
+import { accessEnvelope, mockDeviceAccount } from './account-fixture';
 import type { SavedWatchlist } from '../src/watchlists/model';
 import type { ParameterStock } from '../src/cloud/settingsApi';
 
@@ -253,4 +253,23 @@ test('[b14-b] reset-only stock stays out of the parameter table; grouped default
   await region.getByRole('textbox', { name: '參數股票代號' }).fill('1101.TW');
   await expect(region.getByRole('button', { name: '新增股票參數' })).toBeVisible();
   expect(cloud.requests.filter(body => body.action === 'stocks.delete' || body.action === 'stocks.save')).toEqual([]);
+});
+
+test('[B17 C6] a genuinely empty parameter table differs from no search results; blank add is disabled', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page);
+  await page.goto('./?page=console&view=parameters');
+  const region = page.getByRole('region', { name: '個股均線參數', exact: true });
+  await expect(region.getByText('還沒有個股均線參數。', { exact: true })).toBeVisible();
+  await expect(region.getByRole('button', { name: '新增股票參數', exact: true })).toBeDisabled();
+  await region.getByRole('textbox', { name: '參數股票代號' }).fill('  ');
+  await expect(region.getByRole('button', { name: '新增股票參數', exact: true })).toBeDisabled();
+  await region.getByRole('textbox', { name: '參數股票代號' }).fill('2330.TW');
+  const add = region.getByRole('button', { name: '新增股票參數', exact: true });
+  await expect(add).toBeEnabled();
+  await add.click();
+  await expect(region.getByRole('table')).toContainText('2330.TW');
+  await region.getByRole('searchbox', { name: '搜尋已有參數股票' }).fill('找不到的公司');
+  await expect(region.getByText('沒有符合搜尋與組別的股票。', { exact: true })).toBeVisible();
+  await expect(region.getByText('還沒有個股均線參數。', { exact: true })).toHaveCount(0);
 });

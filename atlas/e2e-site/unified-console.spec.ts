@@ -270,13 +270,13 @@ test('[b14-b] a non-admin link replaces its URL with 我的 without exposing too
   await expect(page.getByText('管理員儲存權限', { exact: true })).toHaveCount(0);
 });
 
-test('[b14-b] empty backup does not export and the backup disclosure has no native marker', async ({ page }) => {
+test('[B17 B1] default favourites can export and the backup disclosure has no native marker', async ({ page }) => {
   await mockSite(page);
   await mockDeviceAccount(page, false, 'cloud');
   await page.goto('./?page=console&view=backup');
   const backup = page.getByRole('region', { name: '清單備份', exact: true });
-  await expect(backup.getByText('目前沒有可匯出的清單。')).toBeVisible();
-  await expect(backup.getByRole('button', { name: '匯出清單備份', exact: true })).toBeDisabled();
+  await expect(backup).toContainText('圖表收藏 8 檔');
+  await expect(backup.getByRole('button', { name: '匯出清單備份', exact: true })).toBeEnabled();
   await expect(backup.getByRole('button', { name: '匯入備份', exact: true })).toBeEnabled();
   const disclosure = page.locator('.console-cloud-disclosure');
   await expect(disclosure.locator('summary')).toHaveCSS('list-style-type', 'none');
@@ -288,6 +288,9 @@ test('[b14-b] 我的 notifications heading names the setting only once', async (
   await mockSite(page);
   await mockDeviceAccount(page, false, 'cloud');
   await page.goto('./?page=console&view=notifications');
-  await expect(page.getByRole('heading', { name: '通知設定', exact: false })).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: '通知設定', exact: true })).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: /通知設定.*免費/ })).toHaveCount(0);
+  await page.goto('./?page=console&view=app');
+  await expect(page.getByRole('heading', { name: '加入主畫面', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: '手機通知', exact: true })).toHaveCount(isCompactConsole(page) ? 1 : 0);
 });

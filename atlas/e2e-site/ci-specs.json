@@ -94,7 +94,8 @@
     "csp-browser.spec.ts",
     "web-push.spec.ts",
     "network-boundary.spec.ts",
-    "insider-buys.spec.ts"
+    "insider-buys.spec.ts",
+    "batch17-markets.spec.ts"
   ],
   "focused": {
     "financials-recovery.spec.ts": {

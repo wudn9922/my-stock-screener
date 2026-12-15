@@ -54,6 +54,13 @@ function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
               <h4>{heldLabels[key]}</h4>
               {!hold ? <p>未提供</p> : <>
                 <p><b>{hold.count.toLocaleString("zh-TW")} 檔</b> · 觀測於 {taipei(hold.observedAt)}（台灣時間）</p>
+                {key === "archiveUS" && hold.retryAudit && (
+                  <p>同一輪查核（開始時的暫停名單）：{hold.retryAudit.blockedAtStart.toLocaleString("zh-TW")} 檔中
+                    {hold.retryAudit.dueByToday.toLocaleString("zh-TW")} 檔到期可重查、
+                    {hold.retryAudit.dueNotInListing.toLocaleString("zh-TW")} 檔不在本輪清單、
+                    {hold.retryAudit.refetched.toLocaleString("zh-TW")} 檔實際重抓、
+                    {hold.retryAudit.proofsWritten.toLocaleString("zh-TW")} 檔取得修正證據。</p>
+                )}
                 {change && <p>較上次有效快照{change.delta > 0
                   ? `增加 ${change.delta} 檔`
                   : change.delta < 0 ? `減少 ${-change.delta} 檔` : "無變動"}
@@ -128,7 +135,8 @@ export function DataStatusPanel() {
             : (counts.retained ? counts.retained + " 項更新失敗但仍有效・" : "") + `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </p>
         <p>
-          正常 {counts.ok}／共 {total} 項 · 檢查時間{" "}
+          正常 {counts.ok}／共 {total} 項
+          {counts.not_applicable > 0 && `（${counts.not_applicable} 項目前不適用，未列入）`} · 檢查時間{" "}
           {taipei(data.generatedAt)}（台灣時間）
         </p>
         <button
@@ -159,7 +167,8 @@ export function DataStatusPanel() {
                       <span className="data-status-name">{source.name}</span>
                       <span className={`data-status-badge is-${source.status}`}>
                         {source.id === "universe-us" && source.status === "ok" && source.name.includes("收盤差異警示")
-                          ? "資料日期正常 · 比對注意" : DATA_STATUS_LABELS[source.status]}
+                          ? "資料日期正常 · 比對注意" : source.partialCoverage && source.status === "ok"
+                            ? "已更新 · 部分樣本排除" : DATA_STATUS_LABELS[source.status]}
                       </span>
                       <span className="data-status-dates">
                         <span>
@@ -177,15 +186,16 @@ export function DataStatusPanel() {
                         <p>季度資料；此處為擷取覆蓋狀態，不是最新財報季度。</p>
                       ) : source.id === 'breakouts-tw' || source.id === 'breakouts-us' ? (
                         <p>每週六更新，平日沿用最近一次週報資料。</p>
-                      ) : source.id.startsWith("news-shot-") ? null : source.ageCalendarDays !== undefined ? (
+                      ) : source.id.startsWith("news-shot-") || source.status === "not_applicable" ? null : source.ageCalendarDays !== undefined ? (
                         <>
                           <p>每週更新 · 最近應更新週 {source.expectedDate ?? "無法判定"}</p>
                           <p>距資料日 {source.ageCalendarDays ?? "未知"} 個日曆日（僅供參考）</p>
                         </>
                       ) : (
                         <p>
-                          應更新至 {source.expectedDate ?? "無法判定"} · 落後{" "}
-                          {source.lagTradingDays ?? "未知"} 個交易日
+                          {source.dataDate && source.expectedDate && source.dataDate > source.expectedDate
+                            ? <>已更新至較新交易日（目前要求至 {source.expectedDate}）</>
+                            : <>應更新至 {source.expectedDate ?? "無法判定"} · 落後 {source.lagTradingDays ?? "未知"} 個交易日</>}
                         </p>
                       )}
                     </div>

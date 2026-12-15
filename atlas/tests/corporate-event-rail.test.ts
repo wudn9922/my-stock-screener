@@ -79,3 +79,14 @@ it("left-aligns the last dividend’s amount inside a 600px rail without changin
   expect(groups.at(-1)?.mode).not.toBe("dot");
   expect(groups.at(-1)!.x + groups.at(-1)!.width / 2).toBe(600);
 });
+
+
+it('moves the first on-screen dividend label inward without colliding with the next', () => {
+  const groups = eventGroups([
+    { x: 0, event: { ...cash(1), value: 0.25 } },
+    { x: 110, event: { ...cash(2), value: 0.5 } },
+  ], 600);
+  expect(groups[0].mode).not.toBe('dot');
+  expect(groups[0].x - groups[0].width / 2).toBe(0);
+  expect(groups[0].x + groups[0].width / 2).toBeLessThan(groups[1].x - groups[1].width / 2);
+});

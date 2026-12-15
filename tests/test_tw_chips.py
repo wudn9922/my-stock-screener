@@ -59,6 +59,25 @@ class ToNumberAndDateTests(unittest.TestCase):
 
 
 class ParseQfiiTests(unittest.TestCase):
+    def test_twse_catches_up_from_official_mirror_without_regressing_or_relabeling(self):
+        date_key = date(2025, 10, 14)
+        history = chips.History()
+        history.add("2025-10-13", {"2330": 64.55})
+        official = read_bytes("twse_qfii_ok.json")
+        for primary in (read_bytes("twse_qfii_nodata.json"), official.replace(b"20251014", b"20251013")):
+            fetch = mock.Mock(side_effect=[primary, official])
+            result = chips.update_foreign(history, chips.twse_endpoints(), fetch, [date_key], {"2330", "1101"})
+            self.assertEqual(result.added, ["2025-10-14"])
+            self.assertEqual(history.dates, ["2025-10-13", "2025-10-14"])
+            self.assertEqual(history.series("2330")[0], 64.55)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertIn("wwwc.twse.com.tw", fetch.call_args.args[0])
+        fetch = mock.Mock(side_effect=[read_bytes("twse_qfii_nodata.json")] * 2)
+        result = chips.update_foreign(history, chips.twse_endpoints(), fetch, [date(2025, 10, 15)], {"2330"})
+        self.assertEqual(result.added, [])
+        self.assertNotIn("2025-10-15", history.dates)
+        self.assertEqual(fetch.call_count, 2)
+
     def test_twse_fixture(self):
         result = chips.parse_qfii(read_bytes("twse_qfii_ok.json"))
         self.assertEqual(result.status, "ok", result.message)

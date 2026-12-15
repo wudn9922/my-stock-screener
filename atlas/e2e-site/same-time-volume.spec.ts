@@ -304,3 +304,29 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
     })).toBe(true);
   }
 });
+
+test('Batch 17: bounded US snapshot timing skew keeps the valid ratio and dates the Taipei cutoff after midnight', async ({ page }) => {
+  const openAt = Date.parse('2026-12-07T14:30:00Z') / 1000;
+  const cutoff = openAt + 24 * 300;
+  await page.clock.setFixedTime(new Date((cutoff + 60) * 1000));
+  await mockSite(page);
+  await mockCalendar(page);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('symbol') !== 'AAPL' || url.searchParams.get('interval') !== '5m') return route.fallback();
+    const payload = fiveMinute('AAPL', [
+      { date: '2026-12-04', buckets: 24, volume: () => 320_000 },
+      { date: '2026-12-07', buckets: 24, volume: () => 400_000 },
+    ]);
+    Object.assign(payload.chart.result[0]!.meta, {
+      regularMarketTime: cutoff + 40, regularMarketVolume: 9_550_000,
+      currentTradingPeriod: { regular: { start: openAt, end: openAt + 390 * 60 } },
+    });
+    return route.fulfill({ json: payload });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const chip = page.getByTestId('same-time-volume');
+  await expect(chip).toHaveText('量比(同時間)1.25×');
+  await expect(chip).toHaveAttribute('title', /交易所交易日 2026-12-07 開盤至 2026\/12\/08 00:30（台北）/);
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+});

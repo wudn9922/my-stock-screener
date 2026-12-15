@@ -319,3 +319,31 @@ test('an old stored 成交值 preference in an authorized account still selects 
   await page.goto('./?page=themes&market=tw&v=map');
   await expect(page.getByRole('group', { name: '大小' }).getByRole('button', { name: '市值' })).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('industry date, roster, observable returns and duplicate exchange classifications are separate', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockMap(page);
+  const sample = universeBody({ ...SMALL, usCount: 700 });
+  const source = sample.markets.US;
+  for (const row of source.rows) {
+    const sectorIndex = sample.fields.indexOf('sector');
+    const industryIndex = sample.fields.indexOf('industry');
+    if (row[sectorIndex] === 'Technology') {
+      row[sectorIndex] = 'Finance';
+      row[industryIndex] = 'Major Banks';
+    } else if (row[sectorIndex] === 'Healthcare') {
+      row[sectorIndex] = 'Health Care';
+      row[industryIndex] = 'Major Banks';
+    }
+  }
+  await page.route('**/my-stock-screener/report/universe.json', route => route.fulfill({ json: {
+    ...sample, markets: { ...sample.markets, US: { ...source, counts: { listed: 780, rows: 700, anomalies: 0 } } },
+  } }));
+  await page.goto('./?page=themes&v=map');
+  await expect(page.locator('.map-data-date time')).toHaveAttribute('datetime', source.asOf);
+  await expect(page.locator('.map-coverage')).toContainText('交易所合資格名單 780 檔 · 熱力圖有效名單 700 檔');
+  await expect(page.locator('.map-cell[title="銀行（金融）"]')).toHaveCount(1);
+  await expect(page.locator('.map-cell[title="銀行（醫療保健）"]')).toHaveCount(1);
+  await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '6月' }).click();
+  await expect(page.locator('.map-coverage')).toContainText('6月有效報酬 0 檔');
+});

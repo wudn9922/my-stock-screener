@@ -2,7 +2,7 @@ import { PageFooterNote } from '../ui/PageFooterNote';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
-import { useId, useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react';
+import { useId, useMemo, useRef, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react';
 import type { PageProps } from './pageProps';
 import { ChartAttribution, ReportGate, TrendBadge } from './ReportGate';
 import { MARKET_KEYS, type IndexStatus, type MarketKey, type Report } from '../report/schema';
@@ -18,9 +18,11 @@ import { MiniChart } from '../ui/MiniChart';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneClass } from '../ui/format';
 import { serializeRoute } from '../app/routes';
-import { useLiveQuote } from '../ui/useLiveQuote';
+import { useQuoteLoad } from '../ui/useLiveQuote';
+import { TAIWAN_INDEX_EXCHANGES } from '../market-data/MarketProfile';
+import { marketProxyAccess } from '../market-data/marketProxyAccess';
 import { reportIndicatorDate, taiwanIndexObservation, usableTaiwanIndexQuote } from './taiwanIndexObservation';
-import { overseasIndexObservation } from './overseasIndexObservation';
+import { awaitingIndexQuote, overseasIndexObservation } from './overseasIndexObservation';
 import { marketIndexPeriods, useIndexMaParameters } from '../cloud/indexMaParameters';
 
 export const MARKET_META: Record<MarketKey, { name: string; flag: string }> = {
@@ -49,16 +51,18 @@ function marketSummary(text: string, indices: IndexStatus[]) {
 
 function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: () => void }) {
   // The report gives the last close; during the session the card follows the live refresh.
-  const live = useLiveQuote(reported.symbol);
-  const indicatorDate = reportIndicatorDate(reported.symbol, reported.asOf);
-  const displayLive = indicatorDate ? usableTaiwanIndexQuote(reported.symbol, reported.asOf, live) : live;
+  const { data: live, failed } = useQuoteLoad(reported.symbol, true, true);
+  const { status: access } = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
+  const updating = access === 'ready' && !live && !failed && awaitingIndexQuote(reported.symbol, reported.asOf, Date.now() / 1000);
+  const indicatorDate = reportIndicatorDate(reported.asOf);
+  const displayLive = Object.hasOwn(TAIWAN_INDEX_EXCHANGES, reported.symbol) ? usableTaiwanIndexQuote(reported.symbol, reported.asOf, live) : live;
   // The same index_configs MAs as the full index chart (report maList while loading or when the read fails).
   const maList = marketIndexPeriods(useIndexMaParameters(), reported.symbol, reported.maList);
   const quoted = displayLive?.quote ? { ...reported, close: displayLive.quote.price, changePct: displayLive.quote.changePercent } : reported;
   const index = { ...quoted, maList };
   // The daily trend, averages and score are one published observation. Do not combine
   // today's price with yesterday's average and present the result as either a live or report score.
-  const indicatorClose = indicatorDate ? reported.close : index.close;
+  const indicatorClose = reported.close;
   const position = singleMaPosition({ ...index, close: indicatorClose });
   const observation = taiwanIndexObservation(reported.symbol, reported.asOf, displayLive)
     ?? overseasIndexObservation(reported.symbol, reported.asOf, displayLive);
@@ -85,13 +89,13 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
         <div className={`index-card-quote ${tone}`}>
           <b>{formatPrice(index.close)}</b>
           <span className="index-card-change"><i className="index-card-sign">{changeSign}</i>{changeValue}</span>
-          {observation && <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation">{observation}</small>}
+          {observation && <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation" aria-live="polite">{updating ? `更新中 · 上次${observation}` : observation}</small>}
         </div>
       </div>
       <TrendBadge trend={index.trend} label={index.trendLabel} />
-      {indicatorDate && <small className="index-card-observation index-indicator-date">{indicatorDate}</small>}
+      <small className="index-card-observation index-indicator-date">{indicatorDate}</small>
       </a>
-      <MiniChart symbol={index.symbol} ariaLabel={`${index.name} 日 K 圖`} height={244} tickMarkFormatter={marketIndexTick} maPeriods={index.maList} interactive showVolume live />
+      <MiniChart symbol={index.symbol} ariaLabel={`${index.name} 日 K 圖`} height={244} tickMarkFormatter={marketIndexTick} maPeriods={index.maList} marketAxisPrice={index.close} marketAxisChange={index.changePct} interactive showVolume live />
       <div className="index-card-foot">
         <span className="ma-legend">
           {index.maList.length ? (

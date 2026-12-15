@@ -3,6 +3,7 @@ import { MarketCalendarStore } from '../src/market-data/MarketCalendar';
 import { selectExtendedQuote, type ExtendedSnapshot } from '../src/market-data/extendedQuotes';
 import { watchlistDailyIsStale, watchlistMarketCutoff, watchlistQuoteStatus } from '../src/market-data/watchlistQuotePolicy';
 import type { Quote } from '../src/market-data/MarketDataProvider';
+import { tradingDayLabel, watchlistCompletedBars, watchlistRegularPrice } from '../src/ui/watchlistRowFacts';
 const unix = (date: string) => Date.parse(date) / 1000;
 const session = (open: string, close: string, earlyClose = false) => ({ open: unix(open), close: unix(close), earlyClose });
 const calendar = new MarketCalendarStore({ url: 'https://calendar.example/calendar.json', fetcher: async () => Response.json({
@@ -46,5 +47,26 @@ describe('watchlist completed exchange session', () => {
     expect(selectExtendedQuote('MSTR', undefined, snapshot, now / 1000, { calendar, notBefore: cutoff.lastCompletedClose })).toBeUndefined();
     snapshot.post = { status: 'ok', asOf: '2026-11-27T20:00:00Z', price: 95 };
     expect(selectExtendedQuote('MSTR', undefined, snapshot, now / 1000, { calendar, notBefore: cutoff.lastCompletedClose })?.price).toBe(95);
+  });
+});
+
+describe('watchlist intraday row price provenance', () => {
+  it('does not call the forming day a close, even when its daily bar is populated', () => {
+    const now = unix('2026-12-15T18:00:00Z');
+    const mk = (time: string, close: number) => ({ time: unix(time), open: close, high: close, low: close, close, volume: 1 });
+    const active = [mk('2026-12-14T14:30:00Z', 101), mk('2026-12-15T14:30:00Z', 110)];
+    expect(watchlistCompletedBars(active, 'ORCL', now, true)).toEqual(active.slice(0, 1));
+    expect(watchlistCompletedBars(active, 'ORCL', now, false)).toEqual(active);
+    expect(tradingDayLabel('2026-12-14', 'US')).toBe('12/14 紐約交易日');
+  });
+  it('takes the witnessed print and its Taipei time, not the forming daily close or an old print', () => {
+    const now = unix('2026-12-15T18:00:00Z'), time = unix('2026-12-15T17:45:00Z');
+    const print: Quote = { symbol: 'ORCL', asOf: time, price: 111.6, change: 10.6, changePercent: 10.5,
+      dataState: 'delayed', regularSessionPrint: { price: 111.6, asOf: time } };
+    expect(watchlistRegularPrice('ORCL', print, now, undefined, true, 101)).toEqual(expect.objectContaining({
+      price: 111.6, timeLabel: '12/16 01:45 台北',
+    }));
+    expect(watchlistRegularPrice('ORCL', { ...print, cacheStatus: 'stale' }, now, undefined, true, 101)).toBeNull();
+    expect(watchlistRegularPrice('ORCL', print, now, undefined, false, 101)).toBeNull();
   });
 });

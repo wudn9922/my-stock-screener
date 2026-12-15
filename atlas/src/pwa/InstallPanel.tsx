@@ -23,7 +23,7 @@ export function InstallPanel() {
   }
 
   return <section className="pwa-install" aria-label="安裝 Atlas">
-    <h3><Download size={17} aria-hidden="true" />加入主畫面 <span>免費</span></h3>
+    <h3><Download size={17} aria-hidden="true" />加入主畫面</h3>
     {state.installed ? <p role="status" className="pwa-install-status">
       {state.status === 'installed' ? 'Atlas 已加入主畫面。請從主畫面圖示開啟。' : '已從主畫面開啟 Atlas，可直接使用目前視窗。'}
     </p> : <>

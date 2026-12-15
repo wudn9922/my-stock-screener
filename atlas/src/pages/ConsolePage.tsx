@@ -1,3 +1,4 @@
+import { backupAvailability } from '../watchlists/backupDomains';
 import {categories,downloadBackup,parseBackup,restoreBackup,type Category} from '../watchlists/backup';
 import { PreviousReportDate } from '../ui/PreviousReportDate';
 import { loadInsiderBuys } from '../report/insiderBuys';
@@ -40,6 +41,7 @@ import {
   parameterStorageMessage,
   parseMovingAverages,
   settingsApi,
+  type ParameterGroup,
   type ParameterStock,
 } from '../cloud/settingsApi';
 import { FixedStockParameters } from '../ui/FixedStockParameters';
@@ -63,23 +65,27 @@ import { watchlistActionsRequest } from '../app/watchlistActionsRequest';
 
 type CloudList = CloudWatchlist;
 
-function BackupCounts({ document: { lists }, compact = false }: { document: WatchlistDocument; compact?: boolean }) {
+function useBackupFavorites(enabled: boolean) {
   // Initializing the chart also starts cloud drawing sync. Read only the
   // local copy on a cold open; a live store always wins once ready.
   const chart = getChartStore();
   const snapshot = useSyncExternalStore(chart.subscribe, chart.getSnapshot);
   const [local, setLocal] = useState<{ chart: typeof chart; count: number }>();
   useEffect(() => {
-    if (snapshot.ready) return;
+    if (!enabled || snapshot.ready) return;
     let current = true;
     void chart.storage.load().then(({ app }) => {
       if (current) setLocal({ chart, count: app.watchlist.length });
     }).catch(() => { /* Unknown is not an empty watchlist. */ });
     return () => { current = false; };
-  }, [chart, snapshot.ready]);
-  const favorites = snapshot.ready ? (snapshot.storageError ? undefined : snapshot.app.watchlist.length)
+  }, [chart, enabled, snapshot.ready]);
+  return snapshot.ready ? (snapshot.storageError ? undefined : snapshot.app.watchlist.length)
     : local?.chart === chart ? local.count : undefined;
-  const custom = useKnownCustomGroupCount();
+}
+
+function BackupCounts({ document: { lists }, favorites, custom, stocks, compact = false }: {
+  document: WatchlistDocument; favorites?: number; custom?: number; stocks?: number; compact?: boolean;
+}) {
   // As in buildUnifiedLists, the favourites card itself counts as one list.
   const total = custom === undefined || favorites === undefined ? undefined
     : lists.length + Object.keys(FIXED_PARAMETER_GROUPS).length + custom + 1;
@@ -91,6 +97,9 @@ function BackupCounts({ document: { lists }, compact = false }: { document: Watc
     <ul aria-label="匯出備份內容">
       <li>備份清單 {lists.length} 份（手動 {manual} 份、條件清單 {lists.length - manual} 份）</li>
       <li>篩選條件 {conditions} 個</li>
+      <li>圖表收藏 {favorites ?? '—'} 檔</li>
+      <li>自訂分組 {custom ?? '—'} 組</li>
+      <li>個股均線記錄 {stocks ?? '—'} 筆</li>
     </ul>
   </>;
 }
@@ -110,9 +119,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const sync = watchlistCloudSync(store);
   const { document, error: storageError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const selected = document.lists.find((entry) => entry.id === requested) ?? document.lists[0];
-  // Lists or the user's own parameter groups make a backup worth exporting; an untouched account has neither.
-  const customGroups = useKnownCustomGroupCount();
-  const nothingToExport = document.lists.length === 0 && !customGroups;
+  const cachedGroupCount = useKnownCustomGroupCount();
+  const backupActive = active && section === 'settings' && (!view || view === 'backup');
+  const favoriteCount = useBackupFavorites(backupActive);
   const [boardSource, setBoardSource] = useState<BoardTab>();
   const [listsView, setListsView] = useState<'lists' | 'holdings'>('lists');
   // Desktop and compact layouts share the existing sub-view URLs. Do not shadow
@@ -136,6 +145,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudMessage, setCloudMessage] = useState('');
   const context = getStorageContextKey();
+  const [backupGroups, setBackupGroups] = useState<{ context: string; count?: number; failed?: true }>();
   const [loadedCloud, setLoadedCloud] = useState<{ context: string; rows: CloudList[] } | null>(null);
   const cloudLists = loadedCloud?.context === context ? loadedCloud.rows : [];
   const [creating, setCreating] = useState(false);
@@ -161,6 +171,24 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const [editingStock, setEditingStock] = useState<string | null>(null);
   // The app may render temporarily as a guest while the cloud account is resolving.
   const stockParameters = useStockParameters(access.settled);
+  useEffect(() => {
+    // Fetch group counts only when the other loaded domains cannot enable export.
+    // A cold Me page and favorite-only backup still do not open cloud management.
+    if (!backupActive || view !== 'backup' || !access.settled || !canPersist() || cachedGroupCount !== undefined
+      || document.lists.length || favoriteCount !== 0 || !stockParameters.ready || stockParameters.stocks.length) return;
+    const cancel = new AbortController();
+    void settingsApi<ParameterGroup[]>('groups.list', {}, cancel.signal).then(
+      rows => { if (!cancel.signal.aborted && context === getStorageContextKey()) setBackupGroups({ context, count: rows.length }); },
+      () => { if (!cancel.signal.aborted && context === getStorageContextKey()) setBackupGroups({ context, failed: true }); },
+    );
+    return () => cancel.abort();
+  }, [access.settled, backupActive, cachedGroupCount, context, document.lists.length, favoriteCount, stockParameters.ready, stockParameters.stocks.length, view]);
+  const groupCount = cachedGroupCount ?? (backupGroups?.context === context ? backupGroups.count : undefined);
+  const stockCount = stockParameters.ready ? stockParameters.stocks.length : undefined;
+  const backupStatus = backupAvailability([document.lists.length, favoriteCount, groupCount, stockCount]);
+  const backupUnknown = backupGroups?.context === context && backupGroups.failed || stockParameters.error;
+  const countProps = { document, favorites: favoriteCount, custom: groupCount, stocks: stockCount };
+
   const fixedParameters = stockParameterMap(stockParameters.stocks);
   const [syncCount, setSyncCount] = useState(0);
   const seenSettings = useRef(new Map<string, string>());
@@ -496,10 +524,13 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             <section className="console-card me-backup" aria-label="清單備份">
               {(error || storageError) && <p role="alert" className="console-message">{error || storageError}</p>}
               <p className="muted">匯入時可選擇要還原的類別。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
-              {canPersist() && !storageError && <BackupCounts document={document} />}
-              {canPersist() && !storageError && nothingToExport && <p className="muted">目前沒有可匯出的清單。</p>}
+              {canPersist() && !storageError && <BackupCounts {...countProps} />}
+              {canPersist() && !storageError && backupStatus === 'empty' && <p className="muted">目前沒有可匯出的清單、收藏、分組或均線參數。</p>}
+              {canPersist() && !storageError && backupStatus === 'unknown' && <p role="status" className="muted">
+                {backupUnknown ? '部分備份資料無法讀取，請重新開啟後再試。' : '正在確認可備份的資料…'}
+              </p>}
               <div className="console-actions">
-                <button type="button" className="ghost-button" disabled={!canPersist() || nothingToExport || !!storageError} onClick={download}
+                <button type="button" className="ghost-button" disabled={!canPersist() || backupStatus !== 'available' || !!storageError} onClick={download}
                   title={!canPersist() ? '目前僅暫存，未獲保存授權' : undefined}>匯出清單備份</button>
                 <button type="button" className="ghost-button" onClick={() => imported.current?.click()}>匯入備份</button>
                 <input type="file" ref={imported} accept="application/json,.json" hidden
@@ -541,6 +572,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'status':
           return (
             <div className="me-stack">
+              {reportDate && report.status === 'ok' && (
+                <p className="muted"><PreviousReportDate date={reportDate} report={report.report} /></p>
+              )}
               <DataStatusPanel />
               <section className="console-card me-facts" aria-label="報告與行情說明">
                 <DataFacts reportDate={reportDate} generatedAt={report.status === 'ok' ? report.report.generatedAt : null} />
@@ -581,9 +615,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             </MeGroup>
             <MeGroup label="資料">
               <MeRow label="資料狀態" route={{ page: 'console', view: 'status' }} navigate={go}
-                value={reportDate ? <PreviousReportDate date={reportDate} /> : undefined} />
+                value={reportDate && report.status === 'ok' ? <PreviousReportDate date={reportDate} report={report.report} /> : undefined} />
               <MeRow label="備份與還原" route={{ page: 'console', view: 'backup' }} navigate={go}
-                value={!canPersist() ? '登入後可匯出' : storageError ? '無法讀取清單' : <BackupCounts document={document} compact />} />
+                value={!canPersist() ? '登入後可匯出' : storageError ? '無法讀取清單' : <BackupCounts {...countProps} compact />} />
               {access.isAdmin && <MeRow label="管理員儲存權限" route={{ page: 'console', view: 'admin' }} navigate={go} />}
             </MeGroup>
           </>
@@ -652,7 +686,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       </div>}
       {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? (
         <>
-          {report.status === 'ok' && report.report.reportDate && <p className="muted"><PreviousReportDate date={report.report.reportDate} /></p>}
+          {report.status === 'ok' && report.report.reportDate && <p className="muted"><PreviousReportDate date={report.report.reportDate} report={report.report} /></p>}
           <DataStatusPanel />
         </>
       ) : tab === 'backup' ? backupContent : tab === 'display' ? (

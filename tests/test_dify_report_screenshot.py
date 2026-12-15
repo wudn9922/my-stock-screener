@@ -224,6 +224,23 @@ class WaybackSnapshotTest(unittest.TestCase):
         self.assertEqual(news_screenshots._navigation_failure(
             "Wayback 最近存檔已是 52.7 小時前，超過上限 36 小時"), "archive-too-old")
 
+    def test_retains_journaled_image_when_public_archive_has_no_new_capture(self):
+        earlier = self.now - timedelta(hours=4)
+        def fetch(url, *, params, **_):
+            if url == news_screenshots.WAYBACK_CDX_API:
+                return FakeResponse(cdx_payload([(8, "200", "text/html"), (1, "401", "text/html")], now=self.now))
+            return FakeResponse(snapshot_payload(8, now=self.now))
+        with mock.patch.object(news_screenshots.requests, "get", side_effect=fetch):
+            with self.assertRaisesRegex(RuntimeError, "尚無比已發布圖片更新") as missing:
+                news_screenshots.get_wayback_snapshot(
+                    "barrons.com", "https://www.barrons.com/", max_age_hours=36, published_after=earlier)
+        self.assertEqual(news_screenshots._navigation_failure(str(missing.exception)), "archive-no-new")
+        page = mock.Mock()
+        page.goto.side_effect = RuntimeError("防機器人驗證頁")
+        with self.assertRaisesRegex(RuntimeError, "防機器人驗證"):
+            news_screenshots._navigate(page, "https://web.archive.org/fixture", earlier, [])
+        page.goto.assert_called_once()
+
     def test_missing_or_bad_snapshot_rejected(self):
         with self.assertRaises(RuntimeError):
             self.call({"archived_snapshots": {}})

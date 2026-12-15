@@ -45,8 +45,7 @@ export function usableTaiwanIndexQuote(symbol: string, reportedDay: string | nul
   return reportedDay && day < reportedDay ? undefined : live;
 }
 
-export function reportIndicatorDate(symbol: string, day?: string | null): string | null {
-  if (!Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol)) return null;
+export function reportIndicatorDate(day?: string | null): string {
   return day && /^\d{4}-\d{2}-\d{2}$/.test(day)
     ? `指標依 ${day.slice(5).replace('-', '/')} 報告` : '指標報告日未確認';
 }

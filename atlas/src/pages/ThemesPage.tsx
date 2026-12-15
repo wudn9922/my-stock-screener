@@ -35,6 +35,8 @@ import {
   metricValue,
   relativeTo,
   sortThemes,
+  activeThemeSort,
+  nextThemeSort,
   sparkGeometry,
   sparkLength,
   sparkValues,
@@ -143,7 +145,7 @@ function Tile({
   );
 }
 
-function columnsFor(label: string): { key: ListSortKey; label: string; hint?: string }[] {
+function columnsFor(label: string, period: PeriodKey): { key: ListSortKey; label: string; hint?: string }[] {
   return [
     { key: 'd1', label: PERIOD_LABELS.d1 },
     { key: 'w1', label: PERIOD_LABELS.w1 },
@@ -151,7 +153,7 @@ function columnsFor(label: string): { key: ListSortKey; label: string; hint?: st
     { key: 'm3', label: PERIOD_LABELS.m3 },
     { key: 'm6', label: PERIOD_LABELS.m6 },
     { key: 'ytd', label: PERIOD_LABELS.ytd },
-    { key: 'rs3m', label: `3月相對${label}`, hint: `同期間相對報酬：（1＋題材報酬）÷（1＋${label} 報酬）−1。` },
+    { key: 'relative', label: `${PERIOD_LABELS[period]}相對${label}`, hint: `同期間相對報酬：（1＋題材報酬）÷（1＋${label} 報酬）−1。` },
     { key: 'breadth', label: '站上 50 日線', hint: '題材內有幾成的股票股價在 50 日均線之上，越高代表漲勢越普遍' },
     { key: 'momentum', label: '動能', hint: `綜合 1 週、1 月、3 月報酬與相對${label}的分數，用來排名` },
   ];
@@ -180,6 +182,7 @@ function ThemeTable({
   onSort,
   onOpen,
   columns,
+  period,
 }: {
   themes: Theme[];
   data: ThemesData;
@@ -187,6 +190,7 @@ function ThemeTable({
   onSort: (key: ListSortKey) => void;
   onOpen: (key: string) => void;
   columns: ReturnType<typeof columnsFor>;
+  period: PeriodKey;
 }) {
   const header = (key: ListSortKey, label: string, className = '', hint?: string) => {
     const active = sort?.key === key;
@@ -194,7 +198,7 @@ function ThemeTable({
       <th scope="col" className={className} aria-sort={active ? (sort?.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
         <button type="button" className={active ? 'active' : ''} onClick={() => onSort(key)} title={hint}>
           {label}
-          {active && (sort?.direction === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+          {active && (sort?.direction === 'asc' ? <ArrowUp size={12} aria-hidden="true" /> : <ArrowDown size={12} aria-hidden="true" />)}
         </button>
       </th>
     );
@@ -222,7 +226,7 @@ function ThemeTable({
               </td>
             ))}
             <td>
-              <Value value={theme.rs.m3} />
+              <Value value={metricValue(theme, data, period, 'rel')} />
             </td>
             <td>
               <BreadthBar value={theme.breadth50} />
@@ -237,7 +241,7 @@ function ThemeTable({
   );
 }
 
-function ThemeCards({ themes, label, onOpen }: { themes: Theme[]; label: string; onOpen: (key: string) => void }) {
+function ThemeCards({ themes, data, period, onOpen }: { themes: Theme[]; data: ThemesData; period: PeriodKey; onOpen: (key: string) => void }) {
   return (
     <ul className="themes-cards">
       {themes.map((theme) => (
@@ -260,7 +264,7 @@ function ThemeCards({ themes, label, onOpen }: { themes: Theme[]; label: string;
             </span>
             <span className="card-foot">
               <span>
-                3 月相對{label} <Value value={theme.rs.m3} />
+                {PERIOD_LABELS[period]}相對{data.benchmark.label} <Value value={metricValue(theme, data, period, 'rel')} />
               </span>
               <span>
                 站上 50 日線 <b className="num">{theme.breadth50 === null ? '—' : `${Math.round(theme.breadth50)}%`}</b>
@@ -282,11 +286,12 @@ function ThemesView({
 }: { data: ThemesData; theme?: string; view?: ThemesViewKey } & Pick<PageProps, 'navigate' | 'openChart'>) {
   const market = data.market;
   const label = data.benchmark.label;
-  const columns = useMemo(() => columnsFor(label), [label]);
   const [prefs, setPrefs] = useState<ViewPrefs>(readPrefs);
   const [parent, setParent] = useState<string | null>(null);
   const [sort, setSort] = useState<{ key: ListSortKey; direction: Direction } | null>(null);
   const { period, mode } = prefs;
+  const columns = useMemo(() => columnsFor(label, period), [label, period]);
+  const defaultSort = activeThemeSort(period, mode);
   const update = (patch: Partial<ViewPrefs>) => {
     const next = { ...prefs, ...patch };
     setPrefs(next);
@@ -307,16 +312,12 @@ function ThemesView({
   const shownPeriod = industryMap ? clampIndustryPeriod(period) : period;
   const visible = useMemo(() => filterByParent(data.themes, parent), [data, parent]);
   const tiles = useMemo(() => tileOrder(visible, data, period, mode), [visible, data, period, mode]);
-  const rows = useMemo(() => sort ? sortThemes(visible, data, sort.key, sort.direction) : tiles, [tiles, visible, data, sort]);
+  const rows = useMemo(() => sort ? sortThemes(visible, data, sort.key, sort.direction, period) : tiles, [tiles, visible, data, sort, period]);
   const tileRanks = useMemo(() => rankedThemeMetric(tiles, data, period, mode), [tiles, data, period, mode]);
   const parentsWithThemes = data.parents.filter((p) => data.themes.some((t) => t.parent === p.key));
   const benchValue = data.benchmark.returns[period];
   const onSort = (key: ListSortKey) =>
-    setSort((current) =>
-      current?.key === key
-        ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
-        : { key, direction: defaultDirection(key) },
-    );
+    setSort((current) => nextThemeSort(current ?? defaultSort, key));
 
   return (
     <>
@@ -401,7 +402,7 @@ function ThemesView({
 
         <section className="themes-list" aria-label="題材明細">
           <div className="section-bar">
-            <h2>全部題材明細</h2>
+            <div><h2>全部題材明細</h2><p className="themes-list-sort-note">預設依{PERIOD_LABELS[period]}{mode === 'rel' ? '相對報酬' : '報酬'}排序；動能排名另外計算。</p></div>
             <label className="list-sort">
               <span className="sr-only">排序</span>
               <select
@@ -423,8 +424,8 @@ function ThemesView({
               </select>
             </label>
           </div>
-          <ThemeTable themes={rows} data={data} sort={sort} onSort={onSort} onOpen={open} columns={columns} />
-          <ThemeCards themes={rows} label={label} onOpen={open} />
+          <ThemeTable themes={rows} data={data} sort={sort ?? defaultSort} onSort={onSort} onOpen={open} columns={columns} period={period} />
+          <ThemeCards themes={rows} data={data} period={period} onOpen={open} />
         </section>
 
         </>

@@ -33,6 +33,14 @@ describe('US equity native five-minute session volume', () => {
       [start + 302, 999], [start + 600, 999], [start + 900, 999], [start + 390 * 60, 999]];
     expect(check(rows, { regularMarketVolume: 100, regularMarketTime: start + 604 }).volumeConflictDates).toBeUndefined();
   });
+  it('ignores a micro mismatch in a large same-time snapshot without relaxing hard contradictions', () => {
+    const cases: [number, boolean][] = [[10_090_000, false], [10_110_000, true]];
+    for (const [amount, conflict] of cases) {
+      const result = check([[start, amount], [now - 60, 9_000_000]], { regularMarketVolume: 10_000_000 });
+      expect(result.volumeConflictDates).toEqual(conflict ? ['2026-12-08'] : undefined);
+      expect(result.bars[0].volume).toBe(amount);
+    }
+  });
   it('does not double-count a repeated time', () => {
     expect(check([[start, 90], [start, 90]], {regularMarketVolume:100}).volumeConflictDates).toBeUndefined();
   });

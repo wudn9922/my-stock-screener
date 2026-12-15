@@ -97,3 +97,8 @@
 .list-notify-all input, .list-card-notify input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
 .list-card-notify { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 4px 0 0; border: 0; border-top: 1px solid var(--border); }
 .list-card-notify legend { padding: 0; color: var(--text-2); font-size: 12px; }
+
+@media (max-width: 480px) {
+  .list-card summary { flex-wrap: wrap; padding-block: 8px; }
+  .list-card-name { min-width: 4em; }
+}

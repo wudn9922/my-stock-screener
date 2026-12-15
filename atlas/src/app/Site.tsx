@@ -350,7 +350,7 @@ export function Site() {
       case 'world': return <WorldPage {...pageProps} view={shown.view} />;
       case 'themes': return <ThemesPage {...pageProps} theme={shown.theme} market={shown.market} view={shown.v} />;
       case 'sentiment': return <SentimentPage />;
-      case 'screener': return <ScreenerPage {...pageProps} group={shown.group} f={shown.f} />;
+      case 'screener': return <ScreenerPage {...pageProps} group={shown.group} f={shown.f} market={shown.market} />;
       case 'watchlist': return <ConsolePage {...pageProps} section="lists" list={shown.list} />;
       case 'console':
         return <ConsolePage {...pageProps} section="settings" view={shown.page === 'console' ? shown.view : undefined} />;
@@ -392,8 +392,8 @@ export function Site() {
           {mobile && <button type="button" className="icon-button site-mobile-search" aria-label="搜尋股票" title="搜尋股票" onClick={() => setSearchOpen(true)}>
             <Search size={21} aria-hidden="true" />
           </button>}
-          {reportDate && (route.page !== 'world' || route.view === 'indices') && (
-            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants' || route.page === 'sentiment'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
+          {reportDate && (route.page !== 'world' || route.view === undefined || route.view === 'indices') && (
+            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants' || route.page === 'sentiment' || route.page === 'screener'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
@@ -422,6 +422,7 @@ export function Site() {
         {marketSection &&
           <div className="market-head">
             {route.page === 'markets' && reportDate && <span className="market-head-date">資料日 {formatDateTime(reportDate, false)}</span>}
+            {mobile && route.page === 'world' && route.view === undefined && reportDate && <span className="market-head-date">報告日 {formatDateTime(reportDate, false)}</span>}
             <MarketSectionNav active={marketSection} routes={routeMemory.current.sections} navigate={navigate} />
           </div>}
         {KEPT_PAGES.filter((page) => visited.current.has(page)).map((page) => {

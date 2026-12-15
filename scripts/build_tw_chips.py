@@ -856,6 +856,7 @@ class Endpoint:
     name: str
     url: object  # callable(date) -> str
     parse: object  # callable(bytes) -> ParseResult
+    exact_date: bool = False  # the TWSE dated endpoint must prove this specific day
 
 
 def _date_forms(day: date):
@@ -868,7 +869,16 @@ def _date_forms(day: date):
 
 
 def twse_endpoints():
-    return [Endpoint("TWSE MI_QFIIS", lambda day: TWSE_URL.format(**_date_forms(day)), lambda body: parse_qfii(body, "證交所外資持股"))]
+    # Both are official hosts for the same dated public holding report. An
+    # empty response from one host need not mean the other has not published.
+    return [
+        Endpoint(name, lambda day, url=url: url.format(**_date_forms(day)),
+                 lambda body: parse_qfii(body, "證交所外資持股"), exact_date=True)
+        for name, url in (
+            ("TWSE MI_QFIIS", TWSE_URL),
+            ("TWSE MI_QFIIS 官方備援", TWSE_URL.replace("https://www.twse.com.tw/", "https://wwwc.twse.com.tw/")),
+        )
+    ]
 
 
 def tpex_endpoints(extra_templates=()):
@@ -1035,7 +1045,7 @@ def update_foreign(history: History, endpoints, fetch, targets, member_codes, lo
     preferred = 0
     consecutive = 0
     for day in targets:
-        result, last_error = None, "未知錯誤"
+        result, last_error, absent = None, "未知錯誤", None
         order = [preferred] + [i for i in range(len(endpoints)) if i != preferred]
         for index in order:
             endpoint = endpoints[index]
@@ -1043,15 +1053,27 @@ def update_foreign(history: History, endpoints, fetch, targets, member_codes, lo
                 body = fetch(endpoint.url(day))
             except FetchError as exc:
                 last_error = f"{endpoint.name}: {exc}"
-                if exc.kind == "network":
+                if exc.kind == "network" and not endpoint.exact_date:
                     break  # 連線層級的問題，換端點沒有幫助
                 continue
             parsed = endpoint.parse(body)
             outcome.notes.extend(f"{endpoint.name}: {note}" for note in parsed.notes)
+            if endpoint.exact_date:
+                if parsed.status == "nodata":
+                    absent = parsed
+                    continue  # bounded to one equivalent TWSE fallback
+                if parsed.status == "ok" and parsed.date != day.isoformat():
+                    last_error = f"{endpoint.name}: 回應未確認請求資料日 {day}"
+                    continue
+                if parsed.status == "ok" and sum(code in member_codes for code in parsed.rows) < MIN_COVERAGE * len(member_codes):
+                    last_error = f"{endpoint.name}: 名單涵蓋不足，嘗試官方備援"
+                    continue
             if parsed.status in ("ok", "nodata"):
                 result, preferred = parsed, index
                 break
             last_error = f"{endpoint.name}: {parsed.message}"
+        if result is None and absent is not None:
+            result = absent  # do not fabricate a day or falsely mark it complete
         if result is not None and result.status == "ok":
             rows = {code: value for code, value in result.rows.items() if code in member_codes}
             if len(rows) < MIN_COVERAGE * len(member_codes):

@@ -240,3 +240,32 @@ test('new email account keeps its storage when LINE is added and removed after a
   await page.getByRole('button', { name: '登出', exact: true }).click();
   await expect(page.getByRole('form', { name: '信箱登入' })).toBeVisible();
 });
+
+test('[B17 ME1 ME3] an unlinked account card follows its content at desktop, iPad and phone sizes', async ({ page }) => {
+  await setup(page);
+  await page.goto('./?page=console');
+  await enterEmail(page, OTP);
+  await page.getByRole('button', { name: '建立新帳號', exact: true }).click();
+  const card = page.locator('.site-account-flow > .storage-policy-account');
+  await expect(card.getByText('LINE 尚未連結', { exact: true })).toBeVisible();
+  for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await expect(card).toBeVisible();
+    await expect.poll(() => card.evaluate(el => {
+      const controls = el.querySelector('.email-account-details')!;
+      const status = el.querySelector('[data-storage-mode]')!;
+      return Math.max(controls.getBoundingClientRect().top - status.getBoundingClientRect().bottom,
+        el.getBoundingClientRect().bottom - controls.getBoundingClientRect().bottom);
+    })).toBeLessThanOrEqual(24);
+    const link = card.getByRole('button', { name: '連結 LINE', exact: true });
+    const logout = card.getByRole('button', { name: '登出', exact: true });
+    const [a, b] = await Promise.all([link.boundingBox(), logout.boundingBox()]);
+    expect(a!.height).toBeGreaterThanOrEqual(44);
+    expect(b!.height).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(a!.y - b!.y)).toBeLessThanOrEqual(1);
+    expect(await card.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await openConsoleSection(page, 'parameters');
+  await expect(page.getByRole('link', { name: '在 LINE 開啟 Atlas', exact: true })).toHaveCount(0);
+  await expect(page.getByText('尚未連結 LINE。可到「我的」的帳號卡片連結。')).toBeVisible();
+});

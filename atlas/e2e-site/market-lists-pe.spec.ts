@@ -4,6 +4,7 @@ import { peHistory } from './series-colors';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { dailyBars, mockSite, yahooChart } from './mocks';
+import { archives } from './archive-fixture';
 import { mockDeviceAccount, accountDatabase, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
 import { openPanel, closePanel, searchSymbol } from '../e2e/site-helpers';
@@ -316,6 +317,30 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   await expect(missing).toContainText('尚未');
   await expect(missing.getByRole('img')).toHaveCount(0);
   expect(await noOverflow(page)).toBeLessThanOrEqual(1);
+});
+
+test('ordinary historical P/E identifies the same weekly close and denominator at four widths', async ({ page }, info) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  await archives(page, ['AAPL'], symbol => {
+    const bars = dailyBars(symbol, 730);
+    return [...bars, { ...bars.at(-1)!, time: Date.parse('2026-10-09T13:30:00Z') / 1000 }];
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });
+  await history.scrollIntoViewIfNeeded();
+  const basis = history.getByTestId('weekly-pe-basis');
+  await expect(basis).toHaveText(/^2026\/10\/09 週收盤 · (近四季|年度) EPS \d+\.\d{2}$/);
+  if (info.project.name === 'desktop-chromium') {
+    for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]] as const) {
+      await page.setViewportSize({ width, height });
+      await settleLayout(page);
+      await expect(basis).toBeVisible();
+      const geometry = await basis.evaluate(el => ({ own: el.scrollWidth, box: el.clientWidth, right: el.getBoundingClientRect().right }));
+      expect(geometry.own - geometry.box, `weekly P/E basis at ${width}×${height}`).toBeLessThanOrEqual(1);
+      expect(geometry.right).toBeLessThanOrEqual(width + 1);
+    }
+  }
 });
 
 test('a currently loss-making stock keeps historical P/E and explicitly says current P/E is inapplicable', async ({ page }) => {

@@ -87,7 +87,7 @@ def detect_blocked_page(page, response):
     return None
 
 
-def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
+def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None, published_after=None):
     """
     用 CDX 選取期限內最新的 200 HTML 存檔，失敗時退回 available API。
 
@@ -137,6 +137,7 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
         captures.append((snapshot_time, str(timestamp), str(status), mimetype))
 
     skipped = []
+    saw_older_public = False
     selected = None
     for snapshot_time, timestamp, status, mimetype in sorted(
         captures, key=lambda capture: capture[0], reverse=True
@@ -151,6 +152,9 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
             reasons.append(f"超過上限 {max_age_hours} 小時")
         if snapshot_time > now:
             reasons.append("存檔時間晚於現在")
+        if published_after is not None and snapshot_time < published_after:
+            saw_older_public = saw_older_public or not reasons
+            reasons.append("存檔早於上次已發布圖片")
         if reasons:
             reason = "、".join(reasons)
             skipped.append((snapshot_time, reason))
@@ -206,6 +210,8 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
             if attempt < 3:
                 time.sleep(5)
 
+    if not closest and saw_older_public:
+        raise RuntimeError("Wayback 尚無比已發布圖片更新的公開存檔（可讀取的存檔早於上次）")
     if not closest:
         raise RuntimeError(
             f"Wayback 沒有 {site} 的存檔"
@@ -264,6 +270,9 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
         f"{skipped_info}"
     )
 
+    if published_after is not None and snapshot_time < published_after:
+        raise RuntimeError("Wayback 尚無比已發布圖片更新的公開存檔")
+
     return (
         f"https://web.archive.org/web/{timestamp}if_/{page_url}",
         snapshot_time,
@@ -273,6 +282,8 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
 def _navigation_failure(reason):
     if ("超過上限" in reason or "回放時間超出範圍" in reason) and "Wayback" in reason:
         return "archive-too-old"
+    if "Wayback 尚無比已發布圖片更新" in reason or "Wayback 回放時間早於上次已發佈" in reason:
+        return "archive-no-new"
     if "Wayback 沒有" in reason or "Wayback 最近存檔不可用" in reason:
         return "archive-unavailable"
     if "防機器人驗證頁" in reason:
@@ -292,7 +303,7 @@ def _navigate(page, page_url, snapshot_time, backup):
         try:
             return page.goto(page_url, timeout=90000, wait_until="domcontentloaded"), snapshot_time
         except Exception as exc:
-            if not snapshot_time or attempt == 2 or _navigation_failure(str(exc)) == "capture-failed":
+            if not snapshot_time or attempt == 2 or _navigation_failure(str(exc)) not in ("connection-reset", "timeout"):
                 raise
             if backup:
                 page_url, snapshot_time = backup[0]
@@ -530,8 +541,15 @@ def capture_and_upload_screenshots(state=None):
             for target in targets:
                 try:
                     backup = []
+                    prior = (state or {}).get("sources", {}).get(target["name"], {})
+                    try:
+                        previous = datetime.fromisoformat(prior["snapshot"])
+                        if previous.utcoffset() is None:
+                            previous = None
+                    except (KeyError, ValueError, TypeError):
+                        previous = None
                     page_url, snapshot_time = get_wayback_snapshot(
-                        target["wayback_site"], target["url"], backup=backup,
+                        target["wayback_site"], target["url"], backup=backup, published_after=previous,
                     )
 
                     print(f"正在進入 {target['name']} 首頁...")
@@ -567,8 +585,7 @@ def capture_and_upload_screenshots(state=None):
                         age = datetime.now(timezone.utc) - snapshot_time
                         if not timedelta(0) <= age <= timedelta(hours=WAYBACK_MAX_AGE_HOURS):
                             raise RuntimeError("Wayback 回放時間超出範圍")
-                        prior = (state or {}).get("sources", {}).get(target["name"], {})
-                        if prior.get("snapshot") and snapshot_time < datetime.fromisoformat(prior["snapshot"]):
+                        if previous is not None and snapshot_time < previous:
                             raise RuntimeError("Wayback 回放時間早於上次已發佈的存檔")
 
                     # 向下捲動，避開首頁上方廣告

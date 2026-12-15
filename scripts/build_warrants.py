@@ -210,6 +210,32 @@ def fetch(url, params=None, *, timeout=45, max_bytes=64 * 1024 * 1024):
     return body.decode("utf-8-sig")
 
 
+def fetch_master(market, url, through, *, get=None, wait=None):
+    """Retry an official master once for temporary source failures, never rate-limit or schema failures."""
+    get, wait = get or fetch, wait or sleep
+    transient = {500, 502, 503, 504, 520, 522, 524, 525, 526}
+    for attempt in range(2):
+        try:
+            source_date, rows = parse_master(json.loads(get(url)), market, through)
+            if len(rows) < 1000:
+                raise ValueError("Official master coverage is unexpectedly low")
+            return source_date, rows
+        except HTTPError as exc:
+            if attempt == 0 and exc.code in transient:
+                print(f"{market} warrant master HTTP {exc.code}; retrying once.", file=sys.stderr)
+                wait(10)
+                continue
+            code = f"http-{exc.code}" if 400 <= exc.code <= 599 else "transport"
+        except (TimeoutError, ConnectionError, URLError):
+            code = "transport"
+        except ValueError:
+            code = "invalid"
+        # The allowlisted annotation is consumed by the public status inventory.
+        # Do not serialize raw URLs, exception messages or source bodies here.
+        print(f"::error title=Atlas warrant reference failure::warrant-master {market} {code}", file=sys.stderr)
+        raise ValueError(f"{market} official warrant master failed ({code}); previous data retained")
+
+
 def fetch_issuer_names():
     url = f"{MOPS}/t110sb02"
     try:
@@ -474,11 +500,15 @@ def main():
     through = datetime.now(ZoneInfo("Asia/Taipei")).date()
     as_of, warrants = {}, []
     for market, url in MASTERS.items():
-        as_of[market], rows = parse_master(json.loads(fetch(url)), market, through)
-        if len(rows) < 1000:
-            raise ValueError(f"{market} master shrank to {len(rows)} current warrants")
+        as_of[market], rows = fetch_master(market, url, through)
+        print(f"{market} master source date {as_of[market]} ({len(rows)} current warrants); checked {through}.", flush=True)
         warrants.extend(rows)
-    _, issues = release(json.loads(fetch(ISSUE_URL)), "Date", "Code", through)
+    try:
+        issue_day, issues = release(json.loads(fetch(ISSUE_URL)), "Date", "Code", through)
+    except (OSError, ValueError):
+        print("::error title=Atlas warrant reference failure::warrant-master TPEx issue", file=sys.stderr)
+        raise
+    print(f"TPEx daily issue release {issue_day} ({len(issues)} records); listing date is separate.", flush=True)
     underlyings = Underlyings(json.loads(DIRECTORY.read_text()))
     wanted = {normalize_name(row.underlying_name) for row in warrants}
     for url, (suffix, code_key, name_key) in DIRECTORIES.items():

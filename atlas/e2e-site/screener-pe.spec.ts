@@ -416,7 +416,7 @@ test('the US full-market filter and daily ambush buttons identify their distinct
   await page.goto('./?page=screener&group=universe-us');
   const groups = page.getByRole('group', { name: '選股群組', exact: true });
   const all = groups.getByRole('button', { name: '美股全市場篩選', exact: true });
-  const daily = groups.getByRole('group', { name: '美股選股群組', exact: true }).getByRole('button', { name: /^全市場潛伏/ });
+  const daily = groups.getByRole('group', { name: '美股選股群組', exact: true }).getByRole('button', { name: /^標普 500 成分股潛伏/ });
   await expect(daily).not.toContainText('（日報）');
   await expect(all).toContainText('全市場篩選');
   await expect(all).toHaveAttribute('aria-pressed', 'true');
@@ -441,12 +441,14 @@ test('zero in the fixed low-P/E daily group is not a zero for the US full-market
   await expect(lowPe).toHaveAttribute('aria-pressed', 'true');
   await expect(lowPe.locator('.chip-count')).toHaveText('0');
   await expect(scope).toContainText('目前範圍：固定日報分組 · 美股-低本益比');
-  await expect(scope).toContainText('日報日期 2026/10/07');
+  await expect(scope).not.toContainText('日報日期 2026/10/07');
+  await expect(page.getByText('資料日 未確認（美東）', { exact: true })).toBeVisible();
   await expect(scope).toContainText('分組主要數字為符合當日條件的檔數，範圍限於本分組');
   await expect(scope).toContainText('切換後請重新套用篩選條件');
   await expect(result).toBeVisible();
   await expect(result).toContainText('目前列表（僅本分組，非全市場）');
-  await expect(result).toContainText('日報符合 0 檔 · 日報日期 2026/10/07');
+  await expect(result).toContainText('日報符合 0 檔');
+  await expect(result).not.toContainText('日報日期 2026/10/07');
   await expect(result.locator('.result-count')).toBeVisible();
   await expect(result.locator('.result-count')).toHaveText('0 檔');
   await expect(page.locator('.active-filters-count')).toHaveText('符合 0 / 0');
@@ -465,7 +467,7 @@ test('zero in the fixed low-P/E daily group is not a zero for the US full-market
   await expect(groups.getByRole('button', { name: '美股全市場篩選', exact: true }).locator('.chip-count')).toHaveText('2');
   await expect(result).toContainText('目前列表（全市場名單內）');
   await expect(result.locator('.result-count')).toHaveText('2 檔');
-  await expect(page.locator('.screener-meta').filter({ hasText: '測試美股名單' })).toContainText('資料日 2026/10/08');
+  await expect(page.getByText('資料日 2026/10/08（美東）', { exact: true })).toBeVisible();
   await expect(page.locator('.screener-row')).toHaveCount(2);
 
   // Apply the identical numeric condition in the full-market source using the existing filter sheet.
@@ -490,8 +492,11 @@ test('fixed daily chip zero still distinguishes unmatched rows and the daily rep
   const result = page.getByRole('group', { name: '結果範圍與計數', exact: true });
   await expect(chip.locator('.chip-count')).toHaveText('0');
   await expect(chip.locator('.chip-unmatched')).toHaveText('未符合 1');
-  await expect(page.getByRole('group', { name: '目前篩選範圍', exact: true })).toContainText('日報日期 2026/10/07');
-  await expect(result).toContainText('日報符合 0 檔 · 日報日期 2026/10/07');
+  const dataDate = page.getByText('資料日 2026/10/06（美東）', { exact: true });
+  await expect(dataDate).toBeVisible();
+  await expect(dataDate).toHaveAttribute('title', /報告(?:產生時間|日期)/);
+  await expect(result).toContainText('日報符合 0 檔');
+  await expect(result).not.toContainText('日報日期 2026/10/07');
   await expect(result.locator('.result-count')).toHaveText('符合 0 檔 · 未符合 1 檔 · 資料無法判定 0 檔');
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['MSFT']);
   await page.getByRole('group', { name: '依分組判定篩選', exact: true }).getByRole('button', { name: /^符合/ }).click();

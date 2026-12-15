@@ -75,6 +75,7 @@ export const indexStatusSchema = z
     maList,
     close: finiteOrNull,
     changePct: finiteOrNull,
+    changeIssue: z.literal('repeated-candle').optional().catch(undefined),
     trend,
     trendLabel: text(),
     score: finiteOrNull,

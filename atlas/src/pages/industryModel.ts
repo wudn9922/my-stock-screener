@@ -2,6 +2,7 @@ import type { PeriodKey, ThemesMarket } from '../report/themes';
 import type { GroupItem } from '../report/schema';
 import type { UniverseLoadResult, UniverseMarket, UniverseMarketKey } from '../report/universe';
 import { turnoverLookup, universeKey, type AggMode, type GroupedInput } from './themesMapModel';
+import { industryName } from './industryNames';
 import { median } from './treemap';
 
 /**
@@ -64,6 +65,7 @@ export interface IndustryModel {
   asOf: string | null;
   universe: string;
   scope: 'full' | 'liquid';
+  rosterCounts?: UniverseMarket['rosterCounts'];
   coverage: { total: number; classified: number; withCap: number; withTurnover: number };
 }
 
@@ -178,6 +180,7 @@ export function buildIndustryModel(market: UniverseMarket): IndustryModel | null
     asOf: market.asOf,
     universe: market.universe,
     scope: market.scope,
+    rosterCounts: market.rosterCounts,
     coverage: { total, classified: classifiedCount, withCap, withTurnover },
   };
 }
@@ -307,4 +310,29 @@ export function resolveMapSource(universe: UniverseLoadResult | null, market: Th
   }
   const lookup = turnoverLookup(universe.universe, market);
   return { kind: 'themes', reason: 'no-profile', lookup: lookup?.values ?? null, lookupAsOf: lookup?.asOf ?? null };
+}
+
+/** Nasdaq can use the same industry label in more than one source sector. Do not reassign constituents. */
+export function repeatedIndustryLabels(model: Pick<IndustryModel, 'groups' | 'market' | 'twoLevel'>) {
+  const counts = new Map<string, Set<string>>();
+  for (const group of model.twoLevel ? model.groups : []) {
+    for (const cell of group.cells.filter(cell => !cell.merged)) {
+      const name = industryName(cell.label, model.market);
+      const sectors = counts.get(name) ?? new Set();
+      sectors.add(group.id);
+      counts.set(name, sectors);
+    }
+  }
+  return new Set([...counts].filter(([, sectors]) => sectors.size > 1).map(([name]) => name));
+}
+
+export function industryCoverage(model: Pick<IndustryModel, 'groups' | 'coverage' | 'rosterCounts'>, period: IndustryPeriod) {
+  return {
+    roster: model.rosterCounts?.listed ?? null,
+    usable: model.coverage.total,
+    withReturn: model.groups.reduce((total, group) => total + group.stocks.filter(stock => {
+      const value = stock.returns[period];
+      return value !== null && Number.isFinite(value);
+    }).length, 0),
+  };
 }

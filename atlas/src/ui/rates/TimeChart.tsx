@@ -10,6 +10,7 @@ import {
   LineSeries,
   LineStyle,
   PriceScaleMode,
+  TickMarkType,
   createChart,
   createSeriesMarkers,
   type LogicalRange,
@@ -57,12 +58,19 @@ export function timeKey(time: Time | undefined): string | null {
   return `${time.year}-${pad(time.month)}-${pad(time.day)}`;
 }
 
-function fitTimeRange(chart: IChartApi, leftPaddingBars: number) {
+/** Leave space for the first full year even when thousands of dates fit the chart. */
+export function timeChartPaddedRange(range: LogicalRange, width: number, leftPaddingBars: number, leftPaddingPixels: number): LogicalRange {
+  const pad = Math.max(0, Math.min(leftPaddingPixels, width / 3));
+  const pixelsAsBars = width > pad ? Math.max(0, range.to - range.from) * pad / (width - pad) : 0;
+  return { ...range, from: range.from - Math.max(leftPaddingBars, pixelsAsBars) };
+}
+
+function fitTimeRange(chart: IChartApi, leftPaddingBars: number, leftPaddingPixels: number) {
   const time = chart.timeScale();
   time.fitContent();
-  if (!leftPaddingBars) return;
+  if (!leftPaddingBars && !leftPaddingPixels) return;
   const range = time.getVisibleLogicalRange();
-  if (range) time.setVisibleLogicalRange({ ...range, from: range.from - leftPaddingBars });
+  if (range) time.setVisibleLogicalRange(timeChartPaddedRange(range, time.width(), leftPaddingBars, leftPaddingPixels));
 }
 
 /** A small lightweight-charts time-series chart in the site's dark style. */
@@ -81,6 +89,8 @@ export function TimeChart({
   zoomTitle,
   hideLatestLabel = false,
   leftPaddingBars = 0,
+  leftPaddingPixels = 0,
+  fullYearTicks = false,
   countUnit = '點',
 }: {
   lines: readonly ChartLine[];
@@ -98,6 +108,8 @@ export function TimeChart({
   zoomTitle?: string;
   hideLatestLabel?: boolean;
   leftPaddingBars?: number;
+  leftPaddingPixels?: number;
+  fullYearTicks?: boolean;
   countUnit?: string;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -135,7 +147,10 @@ export function TimeChart({
       leftPriceScale: { visible: false, borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       // A low minimum spacing lets fitContent show 20+ years of weekly points on a phone.
-      timeScale: { borderVisible: false, rightOffset: 2, minBarSpacing: 0.05 },
+      timeScale: { borderVisible: false, rightOffset: 2, minBarSpacing: 0.05,
+        ...(fullYearTicks ? { tickMarkFormatter: (time: Time, type: TickMarkType) =>
+          type === TickMarkType.Year ? timeKey(time)?.slice(0, 4) ?? null : null } : {}),
+      },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: zoom, pinch: true, axisPressedMouseMove: zoom },
       localization: { locale: 'zh-TW', timeFormatter: chartDayLabel, ...(!scaleRef.current.leftScale && !scaleRef.current.rightScale ? { priceFormatter: (value: number) => formatRef.current(value) } : {}) },
@@ -179,7 +194,7 @@ export function TimeChart({
       chartRef.current = null;
       series.clear();
     };
-  }, [zoom]);
+  }, [zoom, fullYearTicks]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -227,9 +242,9 @@ export function TimeChart({
       const first = series.values().next().value;
       first?.createPriceLine({ price: 0, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
     }
-    fitTimeRange(chart, leftPaddingBars);
+    fitTimeRange(chart, leftPaddingBars, leftPaddingPixels);
     if (countRef.current) countRef.current.textContent = String(pointsRef.current);
-  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars]);
+  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars, leftPaddingPixels]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !bands.length) return;
@@ -255,7 +270,7 @@ export function TimeChart({
   const controls = <div className="time-chart-controls" role="group" aria-label={ariaLabel + ' 縮放'}>
       <button type="button" aria-label="縮小圖表" onClick={() => changeZoom(1.5)}>−</button>
       <button type="button" aria-label="放大圖表" onClick={() => changeZoom(2 / 3)}>＋</button>
-      <button type="button" onClick={() => { if (chartRef.current) fitTimeRange(chartRef.current, leftPaddingBars); if (countRef.current) countRef.current.textContent = String(pointsRef.current); }}>重設</button>
+      <button type="button" onClick={() => { if (chartRef.current) fitTimeRange(chartRef.current, leftPaddingBars, leftPaddingPixels); if (countRef.current) countRef.current.textContent = String(pointsRef.current); }}>重設</button>
       <span ref={countRef} aria-label="顯示資料點數">—</span><span>{countUnit}</span>
     </div>;
   return <div className="time-chart-interactive">

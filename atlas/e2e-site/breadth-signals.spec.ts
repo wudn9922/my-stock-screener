@@ -60,6 +60,8 @@ test('US calibrated plans, selectable history markers and folded explanations fi
   await help.locator('summary').click();
   await expect(help).toContainText('有收盤價且成交量大於零');
   await expect(help).toContainText('不與不同資料日的突破覆蓋檔數直接比較');
+  await expect(help).toContainText('美股 MA20、MA60 各自使用截至本卡資料日有成交');
+  await expect(help).toContainText('突破週報改用自己的資料日與有效高、低、收盤和成交量');
   await expect(help).toContainText('命中率＝進場後先碰到停利');
   await expect(help).toContainText('2004-01-02 至 2026-10-30');
   await expect(help).toContainText('並非投資建議');

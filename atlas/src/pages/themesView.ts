@@ -3,7 +3,7 @@ import type { PeriodKey, Theme, ThemesData } from '../report/themes';
 /** Pure view helpers for the 題材 page: metrics, ordering, heat colors and sparkline geometry. */
 
 export type Mode = 'return' | 'rel';
-export type ListSortKey = 'rank' | 'name' | PeriodKey | 'rs3m' | 'breadth' | 'momentum';
+export type ListSortKey = 'rank' | 'name' | PeriodKey | 'rs3m' | 'relative' | 'breadth' | 'momentum';
 export type Direction = 'asc' | 'desc';
 
 /** 題材 with fewer valid constituents than this are shown but never ranked or colored. */
@@ -75,12 +75,14 @@ export function rankedThemeMetric(ordered: readonly Theme[], data: ThemesData, p
     .map((theme, index) => [theme.key, index + 1] as const));
 }
 
-function listValue(theme: Theme, data: ThemesData, key: ListSortKey): number | string | null {
+function listValue(theme: Theme, data: ThemesData, key: ListSortKey, period: PeriodKey): number | string | null {
   switch (key) {
     case 'rank':
       return theme.rank;
     case 'name':
       return theme.name;
+    case 'relative':
+      return metricValue(theme, data, period, 'rel');
     case 'rs3m':
       return theme.rs.m3;
     case 'breadth':
@@ -93,11 +95,11 @@ function listValue(theme: Theme, data: ThemesData, key: ListSortKey): number | s
 }
 
 /** Table/card ordering. Missing values always come last whatever the direction. */
-export function sortThemes(themes: readonly Theme[], data: ThemesData, key: ListSortKey, direction: Direction): Theme[] {
+export function sortThemes(themes: readonly Theme[], data: ThemesData, key: ListSortKey, direction: Direction, period: PeriodKey = 'm3'): Theme[] {
   const sign = direction === 'asc' ? 1 : -1;
   return [...themes].sort((a, b) => {
-    const av = listValue(a, data, key);
-    const bv = listValue(b, data, key);
+    const av = listValue(a, data, key, period);
+    const bv = listValue(b, data, key, period);
     if (av === null || bv === null) return av === bv ? 0 : av === null ? 1 : -1;
     if (typeof av === 'string' || typeof bv === 'string') return sign * String(av).localeCompare(String(bv), 'zh-Hant');
     return sign * (av - bv);
@@ -210,4 +212,12 @@ export function breadthLabel(breadth: number | null): string {
 
 export function themeByKey(data: ThemesData, key: string | undefined): Theme | undefined {
   return key ? data.themes.find((theme) => theme.key === key) : undefined;
+}
+
+export function activeThemeSort(period: PeriodKey, mode: Mode): { key: ListSortKey; direction: Direction } {
+  return { key: mode === 'rel' ? 'relative' : period, direction: 'desc' };
+}
+
+export function nextThemeSort(active: ReturnType<typeof activeThemeSort>, selected: ListSortKey): ReturnType<typeof activeThemeSort> {
+  return { key: selected, direction: selected === active.key ? (active.direction === 'asc' ? 'desc' : 'asc') : defaultDirection(selected) };
 }

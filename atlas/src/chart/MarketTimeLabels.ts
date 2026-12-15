@@ -27,7 +27,7 @@ export function chartTimeZone(market: MarketProfile, timeframe: Timeframe) {
 export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): DeepPartial<ChartOptions> {
   const timeZone = chartTimeZone(market, timeframe);
   const intraday = !['1D', '1W', '1M'].includes(timeframe);
-  const full = new Intl.DateTimeFormat(intraday ? 'zh-TW' : 'en-GB', {
+  const full = new Intl.DateTimeFormat('zh-TW', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
     ...(intraday ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const : {}),
   });
@@ -39,10 +39,20 @@ export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): 
     new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }),
   ];
   return {
-    localization: { timeFormatter: (time: Time) => full.format(asDate(time)) + (intraday ? ' 台北' : '') },
+    localization: { timeFormatter: (time: Time) => full.format(asDate(time)).replace(/\s+/g, ' ') + (intraday ? ' 台北' : '') },
     timeScale: {
       timeVisible: intraday,
-      tickMarkFormatter: (time: Time, type: TickMarkType) => formats[type].format(asDate(time)),
+      tickMarkMaxCharacterLength: intraday && market.market === 'US' ? 11 : 8,
+      tickMarkFormatter: (time: Time, type: TickMarkType) => {
+        const date = asDate(time);
+        const label = formats[type].format(date);
+        // The chart lays out major ticks on UTC dates. Keep midnight on US
+        // intraday charts unambiguous without shifting real trade timestamps.
+        if (intraday && market.market === 'US' && type === TickMarkType.Time && /^0[0-5]:/.test(label)) {
+          return `${formats[TickMarkType.DayOfMonth].format(date)} ${label}`;
+        }
+        return label;
+      },
     },
   };
 }

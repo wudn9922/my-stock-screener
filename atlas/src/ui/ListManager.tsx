@@ -158,9 +158,10 @@ function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, noti
       <details>
         <summary>
           <span className="list-card-name">{list.name}</span>
-          {list.kind !== 'favorites' && <span className="list-card-kind">{KIND_LABEL[list.kind]}</span>}
+          {list.kind !== 'favorites' && <span className="list-card-kind">{list.kind === 'group' && !list.customGroupId ? '均線參數組別' : KIND_LABEL[list.kind]}</span>}
           {list.feedsAlerts && <span className="list-badge">提醒／日報</span>}
-          <span className="list-card-count"><span className="num">{list.symbols.length}</span> 檔</span>
+          <span className="list-card-count">{list.kind === 'group' && !list.customGroupId && !list.symbols.length
+            ? '尚未設定個股參數' : <><span className="num">{list.symbols.length}</span> 檔</>}</span>
         </summary>
         <div className="list-card-body">
           {list.editable && (

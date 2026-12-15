@@ -78,7 +78,7 @@ export function ScreenerResultSummary({
       {scopedResults && <div className="screener-result-scope" role="group" aria-label="結果範圍與計數">
         <b>{fixedDailyGroup ? '目前列表（僅本分組，非全市場）' : '目前列表（全市場名單內）'}</b>
         <span className="result-count" aria-live="polite">{resultCount}</span>
-        {fixedDailyGroup && <span className="screener-scope-note">日報符合 {counts.matched.toLocaleString('en-US')} 檔 · 日報日期 {reportDay}</span>}
+        {fixedDailyGroup && <span className="screener-scope-note">日報符合 {counts.matched.toLocaleString('en-US')} 檔{source.market === 'TW' ? ` · 日報日期 ${reportDay}` : ''}</span>}
       </div>}
       {!charts && <>
         <div className="segmented screener-density" role="group" aria-label="選股結果顯示方式">
@@ -144,12 +144,12 @@ export function ScreenerResultSummary({
           {universeMarketData.rosterCounts
             ? <>原始名單 {universeMarketData.rosterCounts.listed.toLocaleString('en-US')} 檔 · 有資料 {universeMarketData.rosterCounts.rows.toLocaleString('en-US')} 檔（含指標異常 {universeMarketData.rosterCounts.anomalies.toLocaleString('en-US')} 檔） · 篩選前可用 {universeMarketData.items.length.toLocaleString('en-US')} 檔</>
             : <>{universeMarketData.items.length.toLocaleString('en-US')} 檔</>}
-          {universeMarketData.asOf ? ` · 資料日 ${formatDateTime(universeMarketData.asOf, false)}` : ''} · 相對強弱基準{' '}
+          {source.market === 'TW' && universeMarketData.asOf ? ` · 資料日 ${formatDateTime(universeMarketData.asOf, false)}` : ''} · 相對強弱基準{' '}
           {universeMarketData.benchmark === '^TWII' ? '加權指數' : universeMarketData.benchmark} · {universeMarketData.universe}
         </p>
       )}
       {/* Phone and tablet show this date in the page head instead. */}
-      {compact && !universeMarketData && groupDateText && (
+      {compact && source.market === 'TW' && !universeMarketData && groupDateText && (
         <p className="screener-meta is-in-head">資料日 {groupDateText}</p>
       )}
       {observationDate && groupItems.some(item => item.asOf !== observationDate) && (

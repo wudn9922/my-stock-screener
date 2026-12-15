@@ -60,7 +60,7 @@ describe('market-aware chart and measurement labels', () => {
     const timestamp = (Date.parse('2026-09-30T16:00:00Z') / 1000) as UTCTimestamp;
     const options = labels('2330.TW', '1M');
 
-    expect(options.localization?.timeFormatter?.(timestamp)).toBe('01/10/2026');
+    expect(options.localization?.timeFormatter?.(timestamp)).toBe('2026/10/01');
     expect(options.timeScale?.tickMarkFormatter?.(timestamp, TickMarkType.Month)).toBe('10月');
   });
 
@@ -88,7 +88,7 @@ describe('market-aware chart and measurement labels', () => {
     const timestamp = (Date.parse('2026-10-01T00:00:00Z') / 1000) as UTCTimestamp;
     const options = labels('AAPL', '1M');
 
-    expect(options.localization?.timeFormatter?.(timestamp)).toBe('01/10/2026');
+    expect(options.localization?.timeFormatter?.(timestamp)).toBe('2026/10/01');
     expect(options.timeScale?.tickMarkFormatter?.(timestamp, TickMarkType.Month)).toBe('10月');
   });
 
@@ -100,4 +100,13 @@ describe('market-aware chart and measurement labels', () => {
     expect(usLabel).toContain('$10.00');
     expect(usLabel).not.toContain('USD');
   });
+});
+
+
+it('explicitly labels local midnight on US intraday axes and preserves higher anchors', () => {
+  const utc = (Date.parse('2026-12-16T16:00:00Z') / 1000) as UTCTimestamp;
+  expect(labels('ORCL', '5m').timeScale?.tickMarkFormatter?.(utc, TickMarkType.Time)).toBe('12/17 00:00');
+  expect(labels('ORCL', '5m').timeScale?.tickMarkFormatter?.((utc + 300) as UTCTimestamp, TickMarkType.Time)).toBe('12/17 00:05');
+  expect(labels('ORCL', '5m').localization?.timeFormatter?.(utc)).toBe('2026/12/17 00:00 台北');
+  expect(labels('ORCL', '1D').localization?.timeFormatter?.(utc)).toBe('2026/12/16');
 });

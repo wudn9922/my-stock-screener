@@ -104,12 +104,15 @@ test('Atlas 13 A: My data status identifies the previous Taiwan trading day', as
   await page.clock.install({ time: new Date('2026-12-15T06:00:00Z') });
   const report = buildReport(2);
   report.reportDate = '2026-12-14';
+  report.markets = [
+    { key: 'tw', name: '台股', indices: [{ symbol: '^TWII', close: 123, asOf: '2026-12-14' }] },
+    { key: 'us', name: '美股', indices: [{ symbol: '^GSPC', close: 456, asOf: '2026-12-14' }] },
+  ];
   await mockSite(page, { report });
   const calendar = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8');
   await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
   await page.goto(isCompactConsole(page) ? './?page=console' : './?page=console&view=status');
-  await expect(page.getByText('報告日 12/14（上一交易日）', { exact: true }))
-    .toBeVisible();
+  await expect(page.getByLabel('各市場報告資料日')).toContainText('台股 12/14（上一交易日）');
 });
 
 test('Atlas 13 A: stock volume and relative strength include a verified same-day close', async ({ page }) => {

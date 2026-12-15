@@ -1,6 +1,7 @@
 import { drawingLabel, drawingPrice } from './drawingLabel';
 import { barDateText } from './barDateText';
 import { alertPriceError, validAlertPrice } from '../alerts/alertPrice';
+import { formatPrice } from './format';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useId, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { Timeframe } from '../market-data/MarketDataProvider';
@@ -28,6 +29,7 @@ export function AlertPanel({
   drawings,
   anchor,
   currentPrice,
+  pricePrecision,
 }: {
   store: AppStore;
   symbol: string;
@@ -35,6 +37,7 @@ export function AlertPanel({
   drawings: Drawing[];
   anchor?: PriceAlertAnchor;
   currentPrice?: number | null;
+  pricePrecision?: number;
 }) {
   const dateText = (value: number | null) => value === null ? '尚未' : barDateText(value, symbol, timeframe);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -47,6 +50,10 @@ export function AlertPanel({
   const [level, setLevel] = useState('');
   const [levelEdited, setLevelEdited] = useState(false);
   const levelErrorId = useId();
+  const suggestion = currentPrice != null && validAlertPrice(currentPrice)
+    ? formatPrice(currentPrice, pricePrecision).replaceAll(',', '')
+    : '';
+  const usableSuggestion = validAlertPrice(Number(suggestion)) ? suggestion : '';
   const levelValue = Number(level);
   const invalidLevel = kind === 'level' && !validAlertPrice(levelValue);
   const showLevelError = invalidLevel && levelEdited;
@@ -143,13 +150,17 @@ export function AlertPanel({
             <label>
               價格
               <input aria-label="提醒價格" type="number" step="any" min="0" value={level} required
-                placeholder={currentPrice != null && validAlertPrice(currentPrice) ? String(currentPrice) : undefined}
+                placeholder={usableSuggestion || undefined}
                 aria-invalid={showLevelError} aria-describedby={showLevelError ? levelErrorId : undefined}
                 ref={node => { node?.setCustomValidity(invalidLevel ? alertPriceError : ''); }}
                 onChange={(event) => { setLevelEdited(true); setLevel(event.target.value); }}
-                onBlur={() => setLevelEdited(true)} />
+                onBlur={() => { if (level) setLevelEdited(true); }} />
               {showLevelError && <small id={levelErrorId} className="research-error" role="alert">{alertPriceError}</small>}
             </label>
+            {usableSuggestion && <div className="research-field-row alert-price-suggestion">
+              <span className="small muted">目前價 {usableSuggestion}，輸入或選用後才可建立。</span>
+              <button type="button" className="ghost-button" onClick={() => { setLevel(usableSuggestion); setLevelEdited(false); }}>使用目前價</button>
+            </div>}
             <label>
               觸發方向
               <select aria-label="觸發方向" value={direction} onChange={(event) => setDirection(event.target.value as AlertDirection)}>
@@ -196,6 +207,7 @@ export function AlertPanel({
       <div className="alert-list" aria-live="polite">
         {[true,false].map(price => <div key={String(price)}>
         <h3>{price ? `${symbol} 的價格提醒` : `${timeframe} 的均線／畫線提醒`}</h3>
+        {!alerts.some(alert => (alert.kind === 'level') === price) && <p className="small muted">{price ? '此股票尚無價格提醒。' : '此週期尚無均線／畫線提醒。'}</p>}
         {alerts.filter(alert => (alert.kind === 'level') === price).map((alert) => (
           <article className="alert-card" key={alert.id}>
             <div className="alert-card-heading">
@@ -219,7 +231,6 @@ export function AlertPanel({
           </article>
         ))}
         </div>)}
-        {!alerts.length && <p className="small muted">此股票與週期尚無提醒。</p>}
       </div>
     </section>
   );

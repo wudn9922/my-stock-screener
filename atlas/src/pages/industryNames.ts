@@ -34,7 +34,7 @@ export const US_INDUSTRY_ZH: Readonly<Record<string, string>> = {
   'Industrial Machinery/Components': '工業機械', 'Industrial Specialties': '特殊工業',
   'Integrated Freight & Logistics': '綜合貨運物流', 'Integrated oil Companies': '綜合石油',
   'Investment Bankers/Brokers/Service': '投資銀行與券商', 'Investment Managers': '資產管理',
-  'Life Insurance': '人壽保險', 'Major Banks': '大型銀行', 'Major Chemicals': '基礎化學',
+  'Life Insurance': '人壽保險', 'Major Banks': '銀行', 'Major Chemicals': '基礎化學',
   'Managed Health Care': '醫療管理', 'Marine Transportation': '海運', 'Meat/Poultry/Fish': '肉品與水產',
   'Medical Electronics': '醫療電子', 'Medical Specialities': '專業醫療', 'Medical/Dental Instruments': '醫牙器材',
   'Medical/Nursing Services': '醫療與護理服務', 'Medicinal Chemicals and Botanical Products': '藥用化學與植物製品',

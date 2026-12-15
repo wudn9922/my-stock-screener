@@ -1,3 +1,4 @@
+import { activeThemeSort, nextThemeSort } from '../src/pages/themesView';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchThemes, loadThemes, parseThemes, themesUrl, type ThemesData } from '../src/report/themes';
@@ -312,4 +313,12 @@ it('ranks selected-period tiles independently from momentum and never ranks thin
   expect(ranks.get('critical-minerals')).toBeUndefined();
   const onlyThree = ordered.slice(1, 4);
   expect([...rankedThemeMetric(onlyThree, data, 'm3', 'return').values()]).toEqual([1, 2, 3]);
+});
+
+it('announces the actual default thematic sort and toggles the active column first', () => {
+  expect(activeThemeSort('m1', 'return')).toEqual({ key: 'm1', direction: 'desc' });
+  const relative = activeThemeSort('w1', 'rel');
+  expect(relative).toEqual({ key: 'relative', direction: 'desc' });
+  expect(nextThemeSort(relative, 'relative')).toEqual({ key: 'relative', direction: 'asc' });
+  expect(nextThemeSort(relative, 'rank')).toEqual({ key: 'rank', direction: 'asc' });
 });

@@ -12,6 +12,7 @@ from screener_common import clean_json_value, get_tw_stock_name, safe_float, saf
 from screener_config import REPORT_DIR, REPORT_JSON_VERSION
 from sector_weekly import SECTOR_WEEKLY_MA_LIST
 from scripts import jsonio
+from scripts.index_day_return import checked_index_tail_return
 from scripts.report_run_status import skip_warnings
 from scripts.output_guard import finite, require, retain_count, unique_keys
 
@@ -113,7 +114,7 @@ REPORT_CORE_INDEX_NAMES = {
 
 REPORT_SCAN_GROUP_NAMES = {
     "tw_all": "台股-全市場潛伏",
-    "us_all": "美股-全市場潛伏"
+    "us_all": "美股-標普 500 成分股潛伏"
 }
 
 # 趨勢圖示 → bull / bear / neutral
@@ -242,15 +243,15 @@ def parse_index_trend_text(text):
 
 def build_index_snapshot(ticker, ma_list):
     """從 INDEX_HISTORY_CACHE 讀出收盤、漲跌幅、均線值與日期。"""
-    cached = INDEX_HISTORY_CACHE.get(
-        str(ticker).strip().upper()
-    ) or {}
+    key = str(ticker).strip().upper()
+    cached = INDEX_HISTORY_CACHE.get(key) or {}
 
     df = cached.get("df")
 
     snapshot = {
         "close": None,
         "changePct": None,
+        "changeIssue": None,
         "maValues": {},
         "asOf": None,
         "source": cached.get("source")
@@ -279,18 +280,7 @@ def build_index_snapshot(ticker, ma_list):
         ).strftime("%Y-%m-%d")
     )
 
-    if len(close_series) >= 2:
-        previous_close = safe_float(
-            close_series.iloc[-2],
-            None
-        )
-
-        if previous_close:
-            snapshot["changePct"] = round(
-                (latest_close / previous_close - 1)
-                * 100,
-                2
-            )
+    snapshot["changePct"], snapshot["changeIssue"] = checked_index_tail_return(key, df, close_series)
 
     for ma_window in ma_list:
         if len(close_series) < ma_window:
@@ -334,6 +324,7 @@ def build_index_status(
         "maList": ma_list,
         "close": snapshot["close"],
         "changePct": snapshot["changePct"],
+        **({"changeIssue": snapshot["changeIssue"]} if snapshot["changeIssue"] else {}),
         "trend": parsed["trend"],
         "trendLabel": parsed["trendLabel"],
         "score": parsed["score"],

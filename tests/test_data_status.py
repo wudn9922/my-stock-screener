@@ -9,8 +9,8 @@ from unittest.mock import patch
 import io
 
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
-from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json, WORKFLOWS
-from market_holds import archive_blocks
+from build_data_status import SOURCES, Source, build, evaluate, expected_date, workflow_status, github_json, warrant_run_failure, WORKFLOWS
+from market_holds import archive_blocks, archive_observation, archive_retry_summary
 from data_status_history import FILENAME, update as update_history
 
 
@@ -186,7 +186,7 @@ class DataStatusTests(unittest.TestCase):
 
     def test_extended_quotes_reports_coverage_not_trade_time(self):
         source = next(s for s in SOURCES if s.id == "extended-quotes")
-        now = datetime(2026, 12, 4, 15, tzinfo=UTC)
+        now = datetime(2026, 12, 4, 12, tzinfo=UTC)
         doc = {"version": 1, "generatedAt": now.isoformat(), "counts": {"stale": 268, "missing": 2},
                "rosterValidated": True}
         status = evaluate(source, doc, now)
@@ -198,7 +198,7 @@ class DataStatusTests(unittest.TestCase):
 
     def test_former_quote_coverage_is_separate_and_can_only_downgrade(self):
         source = next(s for s in SOURCES if s.id == "extended-quotes")
-        observed = now("2026-12-14T04:55:00Z")
+        observed = now("2026-12-14T12:55:00Z")
         doc = {"version": 1, "generatedAt": "2026-12-12T01:49:44.499296+00:00",
                "counts": {"stale": 0, "missing": 0}, "activeSymbols": 190, "formerSymbols": 373,
                "formerStale": 243, "maxUnattemptedHours": 48.0, "rosterValidated": True, "expiredRemoved": 0}
@@ -211,7 +211,59 @@ class DataStatusTests(unittest.TestCase):
         for total, expired, expected in [(0, 0, "ok"), (5, 1, "ok"), (4, 1, "late"), (1, 2, "missing")]:
             sample = {**doc, "formerSymbols": total, "formerStale": expired}
             self.assertEqual(evaluate(source, sample, observed)["status"], expected)
-        self.assertEqual(evaluate(source, doc, observed + timedelta(days=6))["status"], "stale")
+        self.assertEqual(evaluate(source, doc, observed + timedelta(days=7))["status"], "stale")
+
+    def test_extended_status_applies_only_during_actual_extended_sessions(self):
+        source = next(s for s in SOURCES if s.id == "extended-quotes")
+        doc = {"version": 1, "generatedAt": "2026-12-15T13:49:00Z", "counts": {"stale": 0, "missing": 0},
+               "formerSymbols": 400, "formerStale": 294, "rosterValidated": True}
+        for time in ("2026-12-15T15:42:00Z", "2026-12-16T01:00:00Z", "2026-12-13T23:00:00Z",
+                     "2026-11-27T22:00:00Z"):  # holiday Eve early session post closes 17:00 ET
+            history = []
+            row = evaluate(source, doc, now(time), history=history)
+            self.assertEqual(row["status"], "not_applicable")
+            self.assertIsNone(row["lagTradingDays"])
+            self.assertEqual(history[0]["reasonCode"], "not-applicable")
+        for time in ("2026-12-15T13:55:00Z", "2026-12-15T22:00:00Z"):
+            row = evaluate(source, doc, now(time))
+            self.assertEqual(row["status"], "late")
+            self.assertIn("294/400", row["reason"])
+
+    def test_warrant_failure_uses_only_validated_run_local_annotation(self):
+        jobs = [{"name": "refresh", "conclusion": "failure",
+                 "check_run_url": "https://api.github.com/repos/a/b/check-runs/428",
+                 "steps": [{"name": "Build the warrant catalogue from official releases", "conclusion": "failure"}]}]
+        annotations = [{"title": "Atlas warrant reference failure", "message": "warrant-master TWSE http-525"}]
+        def request(path, *_):
+            return {"jobs": jobs} if path.startswith("actions/runs/") else annotations
+        self.assertIn("證交所（上市）權證來源：HTTP 525", warrant_run_failure(request, "a/b", None, 372))
+        annotations[0]["message"] = "warrant-master TWSE http-525\nsecret-fixture"
+        self.assertNotIn("secret-fixture", warrant_run_failure(request, "a/b", None, 372))
+        jobs[0]["check_run_url"] = "https://evil.invalid/check-runs/428"
+        self.assertIn("未發布新主檔", warrant_run_failure(request, "a/b", None, 372))
+
+    def test_archive_retry_counts_are_separate_from_current_validated_holds(self):
+        published = archive_blocks({"ABLV": {"archiveAdjustmentBlocked": True,
+                                   "archiveAdjustmentBlockReason": "us-source-revision"}}, "2026-12-15T09:41:22+00:00")
+        summary = {"blockedAtStart": 470, "dueByToday": 2, "dueNotInListing": 2, "queued": 0,
+                   "refetched": 0, "proofsWritten": 0, "dueNotInListingSamples": ["not-shared"]}
+        observed = now("2026-12-15T15:42:00Z")
+        with_audit = archive_observation({**published, "retryAudit": summary}, observed)
+        self.assertEqual(with_audit["count"], 1)
+        self.assertEqual(with_audit["retryAudit"]["blockedAtStart"], 470)
+        self.assertEqual(with_audit["retryAudit"]["dueNotInListing"], 2)
+        self.assertNotIn("not-shared", json.dumps(with_audit))
+        self.assertIsNone(archive_retry_summary({**summary, "proofsWritten": 1}))
+
+    def test_jp_monthly_waiting_explains_observation_not_stopped(self):
+        source = next(s for s in SOURCES if s.id == "jp-band")
+        row = evaluate(source, {"generatedAt": "2026-12-15T09:46:17Z", "monthlyFit": {
+            "asOf": "2026-11-17", "status": "stale", "reason": "waiting", "checkedAt": "2026-12-15",
+            "dataThroughMonth": "2026-10-01"}}, now("2026-12-15T15:42:00Z"))
+        self.assertEqual(row["dataDate"], "2026-11-17")
+        self.assertIn("納入至 2026-10", row["reason"])
+        self.assertIn("2026-12-15 已檢查", row["reason"])
+        self.assertIn("日債日資料仍獨立更新", row["reason"])
 
     def test_fx_retention_and_calendar_lag_do_not_issue_contradictory_messages(self):
         source = next(s for s in SOURCES if s.id == "world-usdjpy")
@@ -599,14 +651,15 @@ class DataStatusTests(unittest.TestCase):
             "TW": {"observedThrough": "2026-12-11", "signals": signals}}}
         at = now("2026-12-13T03:00:00Z")
         row = evaluate(source, doc, at)
-        self.assertEqual((row["status"], row["dataDate"]), ("missing", "2026-12-11"))
+        self.assertEqual((row["status"], row["dataDate"]), ("ok", "2026-12-11"))
+        self.assertTrue(row["partialCoverage"])
         self.assertIn("潛伏 v1 1 檔（6108.TW）", row["reason"])
         self.assertIn("每日掃描 1 檔（6108.TW）", row["reason"])
         pending["reasons"]["archiveAdjustmentBlocked"] = 1
         pending.update(count=2, symbols=["6108.TW", "2330.TW"])
         mixed = evaluate(source, doc, at)
         self.assertNotIn("2330.TW", mixed["reason"])
-        self.assertIn("待查證", mixed["reason"])
+        self.assertIn("已排除個別缺少有效價格的訊號", mixed["reason"])
         del pending["reasons"]["nonpositive-or-nonfinite-price"]
         self.assertEqual(evaluate(source, doc, at)["status"], "ok")
 

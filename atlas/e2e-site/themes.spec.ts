@@ -31,6 +31,15 @@ test('tiles view: periods, relative mode and parent filter', async ({ page }) =>
   await expect(page.locator('.theme-tile')).toHaveCount(30);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await settleLayout(page);
+  const overlapping = await page.locator('.theme-tile').evaluateAll(tiles => tiles.some(tile => {
+    const name = tile.querySelector('.tile-name')!;
+    const badge = tile.querySelector('.tile-rank');
+    if (!badge) return false;
+    const bounds = tile.getBoundingClientRect();
+    return name.getBoundingClientRect().right > bounds.right || name.getBoundingClientRect().bottom > badge.getBoundingClientRect().top;
+  }));
+  expect(overlapping).toBe(false);
+  await expect(page.locator('.theme-tile .tile-name').first()).toHaveAttribute('title', /.+/);
   const offsets = await page.locator('.theme-tile').evaluateAll(tiles => tiles.map(tile =>
     tile.querySelector('.tile-value')!.getBoundingClientRect().top - tile.getBoundingClientRect().top));
   expect(Math.max(...offsets) - Math.min(...offsets)).toBeLessThanOrEqual(1);
@@ -247,4 +256,43 @@ test('batch 13 themes share the selected metric order, accessible controls and o
   await expect(rotation.getByRole('group', { name: '輪動狀態' }).getByRole('button')).toHaveText(['全部', /^領先 /, /^轉強 /, /^轉弱 /, /^落後 /]);
   await expect(rotation.locator('thead th').nth(1)).toHaveText('狀態');
   await expect(rotation.getByRole('columnheader', { name: '近 21 交易日相對報酬' })).toBeVisible();
+});
+
+test('theme detail column follows the selected period and keyboard sorting is announced', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockThemes(page);
+  await page.goto('./?page=themes');
+  await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '1月' }).click();
+  const table = page.locator('.themes-table');
+  const header = table.getByRole('columnheader', { name: '1月相對SPY' });
+  await expect(header).toHaveAttribute('aria-sort', 'descending');
+  await expect(table.getByRole('columnheader', { name: '動能排名' })).toHaveAttribute('aria-sort', 'none');
+  const first = await table.locator('th[scope="row"]').first().innerText();
+  await header.getByRole('button').focus();
+  await page.keyboard.press('Enter');
+  await expect(header).toHaveAttribute('aria-sort', 'ascending');
+  await expect(table.locator('th[scope="row"]').first()).not.toHaveText(first);
+  await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '絕對報酬' }).click();
+  await expect(table.getByRole('columnheader', { name: '1月', exact: true })).toHaveAttribute('aria-sort', 'descending');
+});
+
+test('theme label and badge stay within separate rows from desktop through phone', async ({ page }, info) => {
+  await mockThemes(page);
+  await page.goto('./?page=themes');
+  await expect(page.locator('.theme-tile')).toHaveCount(30);
+  for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await settleLayout(page);
+    const result = await page.locator('.theme-tile').evaluateAll(tiles => ({
+      pageOverflow: document.scrollingElement!.scrollWidth - innerWidth,
+      nameBadgeOverlap: tiles.some(tile => {
+        const title = tile.querySelector('.tile-name')!.getBoundingClientRect();
+        const badge = tile.querySelector('.tile-rank')?.getBoundingClientRect();
+        return title.right > tile.getBoundingClientRect().right || (badge !== undefined && title.bottom > badge.top);
+      }),
+    }));
+    expect(result.pageOverflow).toBeLessThanOrEqual(1);
+    expect(result.nameBadgeOverlap).toBe(false);
+    await info.attach(`themes-${width}x${height}-dimensions`, { body: JSON.stringify(result), contentType: 'application/json' });
+  }
 });

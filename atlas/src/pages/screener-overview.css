@@ -107,6 +107,26 @@
 @media (max-width: 1099px) {
   /* The footer already reserves the fixed dock; do not reserve it again
      between the results and the adjacent historical comparison. */
-  .screener-page .screener-body:has(+ .screener-delta) { min-height: 0; padding-bottom: 0; }
+  .screener-page .screener-body:has(+ .screener-delta) { padding-bottom: 0; }
   .screener-page > .screener-delta + .screener-changes { margin-top: 6px; }
 }
+
+@media (max-width: 600px) {
+  /* Phones use the outer page scroll; tablets still need a full-height inner list. */
+  .screener-page .screener-body:has(+ .screener-delta) { min-height: 0; }
+}
+
+.screener-date-label { position: relative; }
+.screener-date-label > button {
+  appearance: none; padding: 0; border: 0; background: none; font: inherit;
+  color: inherit; line-height: inherit; text-align: start; cursor: pointer;
+}
+.screener-generated-date {
+  position: absolute; inset-inline-start: 0; inset-block-start: calc(100% + 4px);
+  z-index: 4; width: max-content; max-width: min(75vw, 30em); padding: 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2);
+  color: var(--text); opacity: 0; visibility: hidden; white-space: normal;
+}
+.screener-date-label > button:hover + .screener-generated-date,
+.screener-date-label > button:focus-visible + .screener-generated-date,
+.screener-generated-date[data-show="true"] { opacity: 1; visibility: visible; }

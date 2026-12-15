@@ -1,6 +1,7 @@
 from collections import defaultdict
+from contextlib import redirect_stderr
 from datetime import date
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import socket
@@ -48,6 +49,27 @@ def tls_alert(reason):
 
 
 class WarrantTests(unittest.TestCase):
+    def test_master_retries_transient_failures_without_fabricating_release_dates(self):
+        issue = HTTPError("https://example.invalid/private", 525, "secret", None, None)
+        with patch.object(w, "parse_master", return_value=("2026-12-14", [None] * 1_000)):
+            get = Mock(side_effect=[issue, "{}"])
+            wait = Mock()
+            day, rows = w.fetch_master("TWSE", "https://example.invalid", date(2026, 12, 15),
+                                              get=get, wait=wait)
+            self.assertEqual((day, len(rows)), ("2026-12-14", 1000))
+            self.assertEqual(get.call_count, 2)
+            wait.assert_called_once_with(10)
+        throttle = Mock(side_effect=HTTPError("https://example.invalid/private", 429, "secret", None, None))
+        wait = Mock()
+        with redirect_stderr(StringIO()) as stderr:
+            with self.assertRaisesRegex(ValueError, "TPEx.*http-429"):
+                w.fetch_master("TPEx", "https://example.invalid", date(2026, 12, 15), get=throttle, wait=wait)
+        self.assertIn("warrant-master TPEx http-429", stderr.getvalue())
+        self.assertNotIn("private", stderr.getvalue())
+        self.assertNotIn("secret", stderr.getvalue())
+        throttle.assert_called_once()
+        wait.assert_not_called()
+
     def test_listed_otc_terms_and_early_expiry(self):
         self.assertEqual(w.parse_master([TWSE], "TWSE", SESSION)[0], "2026-11-25")
         listed = w.parse_master([TWSE], "TWSE", SESSION)[1]

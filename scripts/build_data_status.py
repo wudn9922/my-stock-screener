@@ -33,7 +33,7 @@ else:
     from universe_eligibility_policy import STALE_TRADING_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
-STATES = ("ok", "late", "stale", "missing", "retained")
+STATES = ("ok", "late", "stale", "missing", "retained", "not_applicable")
 FORMER_QUOTE_STALE_PERCENT = 20
 
 
@@ -197,6 +197,18 @@ def due_weekly_observations(source, now):
     if not due:
         raise ValueError("交易日曆找不到已過擷取期限的每週觀測日")
     return due
+
+
+def us_extended_active(now):
+    cal = calendar_for("XNYS", now.astimezone(timezone.utc).year)
+    local = now.astimezone(cal.tz)
+    day = local.date()
+    if not cal.is_session(day):
+        return False
+    opens = cal.session_open(day).to_pydatetime().astimezone(cal.tz)
+    closes = cal.session_close(day).to_pydatetime().astimezone(cal.tz)
+    starts = datetime.combine(day, time(4), tzinfo=cal.tz)
+    return starts <= local < opens or closes <= local < closes + timedelta(hours=4)
 
 
 def lag_days(source, data_date, expected):
@@ -370,16 +382,23 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
         if source.id == "signal-prices-tw":
             affected = tw_signal_price_warning(document)
             if affected:
-                result["status"] = "missing"
-                history_reason = "invalid-input"
-                result["reason"] = ("上次發布的訊號績效缺少有效價格（非正數或非有限值），仍待查證："
-                                    + affected + "。資料日為績效觀察截止日。")
+                # The producer excludes these from statistics and still enforces
+                # cohort coverage thresholds. A published aggregate is not missing.
+                result["reason"] += ("已排除個別缺少有效價格的訊號，不影響其他樣本："
+                                     + affected + "。資料日為績效觀察截止日。")
+                result["partialCoverage"] = True
         if source.id == "chips-twse":
             result["reason"] += "此列只監測公開 TWSE 籌碼快照；個股圖表的授權 FinMind 來源獨立，不可由此日期推定。"
         if source.id == "jp-band":
             fit = document["monthlyFit"]
             if fit.get("reason") == "waiting":
-                result["reason"] = "FRED 尚未公布較新的完整月份，沿用上次擬合。" + f"最後有效資料日 {day}，{lag_reason}"
+                month, checked = fit.get("dataThroughMonth"), fit.get("checkedAt")
+                if isinstance(month, str) and re.fullmatch(r"\d{4}-\d{2}-01", month):
+                    fit_month = f"；目前納入至 {month[:7]}"
+                else:
+                    fit_month = ""
+                check_note = f"{checked} 已檢查，" if isinstance(checked, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", checked) else ""
+                result["reason"] = f"{check_note}FRED／OECD 尚未公布新的完整月份{fit_month}；沿用 {day} 擬合，日債日資料仍獨立更新。"
             elif fit.get("reason") == "failed":
                 result["reason"] += "月度樣本不完整或擬合失敗，沿用上次參數。"
         if source.id in ("breakouts-tw", "breakouts-us"):
@@ -412,7 +431,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                         if high and result["status"] == "ok":
                             result["status"], history_reason = "late", "late-source"
                             result["reason"] = f"快照日期 {day}，保留名單過期比例超過 {FORMER_QUOTE_STALE_PERCENT}%。"
-                        result["reason"] += f"已離開關注名單的保留報價過期 {expired}/{former} 檔（{expired / former:.1%}）。"
+                        result["reason"] += f"已離開關注名單的保留報價過期 {expired}/{former} 檔（{expired / former:.1%}），不計入現役涵蓋。"
                 if document.get("rosterValidated") is not True:
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
                 result["reason"] += f"過期或落後指任一延長時段逾 {hours:g} 小時未嘗試擷取或缺少嘗試紀錄，不是最後成交的時間。關注名單："
@@ -438,6 +457,10 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
         reason_code = history_reason
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         result["status"], result["reason"] = "missing", f"無法判定：{exc}。"
+    if source.id == "extended-quotes" and not us_extended_active(now):
+        result.update(status="not_applicable", expectedDate=None, lagTradingDays=None,
+                      reason="檢查時不在美股盤前或盤後；僅於延長盤判定即時新鮮度。")
+        reason_code = "not-applicable"
     if history is not None:
         success = None
         if reason_code in {"within-window", "late-source", "stale-source", "upstream-retained"}:
@@ -464,6 +487,7 @@ def evaluate_screenshot(source, document, now, root, history=None):
         if streak:
             detail = {"connection-reset": "連線重設", "timeout": "連線逾時", "replay-url": "回放網址不符",
                       "archive-too-old": "沒有 36 小時內合格的公開存檔", "archive-unavailable": "沒有可用的公開存檔",
+                      "archive-no-new": "沒有比上次更新的公開存檔",
                       "access-denied": "來源未開放擷取"}.get(entry.get("failureCode"), "擷取失敗")
             result["reason"] = f"連續 {streak} 次截圖失敗（{detail}）；尚無可驗證的截圖。"
         filename = entry["file"]
@@ -480,7 +504,12 @@ def evaluate_screenshot(source, document, now, root, history=None):
         label = "存檔" if "snapshot" in entry else "直接截圖"
         result["reason"] = f"{label}距今 {age.total_seconds() / 3600:.1f} 小時，超過 36 小時視為過期。"
         if streak:
-            result["reason"] = f"連續 {streak} 次截圖失敗（{detail}），沿用舊圖。" + result["reason"]
+            try:
+                failed = data_status_history.timestamp(entry["lastFailure"])
+                check = f"最後嘗試 {failed.astimezone(data_status_history.TAIPEI):%Y-%m-%d %H:%M}（台北）。" if captured <= failed <= now else ""
+            except (KeyError, ValueError, TypeError):
+                check = ""
+            result["reason"] = f"連續 {streak} 次截圖失敗（{detail}），沿用舊圖。" + check + result["reason"]
             result["status"], code = "stale", "upstream-retained"
         elif age > timedelta(hours=36):
             result["status"], code = "stale", "stale-source"
@@ -556,6 +585,43 @@ def saturday_publications(result):
     return publications
 
 
+def warrant_run_failure(request, repository, token, run_id):
+    """Only a fixed annotation from the failed official builder is public diagnostic evidence."""
+    generic = "權證工作失敗；未發布新主檔，沿用上次成功版本。"
+    try:
+        if type(run_id) is not int or run_id <= 0:
+            return generic
+        jobs = request(f"actions/runs/{run_id}/jobs?per_page=30", repository, token)["jobs"]
+        for job in jobs:
+            if job.get("name") != "refresh" or job.get("conclusion") != "failure":
+                continue
+            steps = job.get("steps", [])
+            if not any(step.get("name") == "Build the warrant catalogue from official releases"
+                       and step.get("conclusion") == "failure" for step in steps):
+                return generic
+            check = re.fullmatch(r"https://api\.github\.com/repos/" + re.escape(repository) + r"/check-runs/(\d+)",
+                                 job.get("check_run_url") or "")
+            if check is None:
+                break
+            annotations = request(f"check-runs/{check[1]}/annotations?per_page=30", repository, token)
+            for row in annotations:
+                message = row.get("message")
+                if row.get("title") != "Atlas warrant reference failure" or not isinstance(message, str):
+                    continue
+                match = re.fullmatch(r"warrant-master (TWSE|TPEx) (http-[45]\d\d|transport|invalid|issue)", message)
+                if match is None:
+                    continue
+                market, code = match.groups()
+                name = "證交所（上市）" if market == "TWSE" else "櫃買中心（上櫃）"
+                detail = {"transport": "連線失敗", "invalid": "未通過資料驗證", "issue": "每日發行資料無法驗證"}.get(
+                    code, code.replace("http-", "HTTP "))
+                return f"{name}權證來源：{detail}；未發布新主檔，沿用上次成功版本。"
+            break
+    except (HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return generic
+
+
 def workflow_status(repository, token, request=github_json, now=None, history=None, previous=None):
     now = now or datetime.now(timezone.utc)
     cached_rows = previous.get("workflows", ()) if isinstance(previous, dict) and previous.get("version") == 1 else ()
@@ -585,6 +651,8 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
                 # arbitrary upstream URLs or actor/trigger metadata.
                 if isinstance(run.get("id"), int) and run["id"] > 0:
                     row["url"] = f"https://github.com/{repository}/actions/runs/{run['id']}"
+                if filename == "warrant-data.yml" and row["conclusion"] == "failure":
+                    row["reason"] = warrant_run_failure(request, repository, token, run.get("id"))
             else:
                 row["reason"] = "沒有執行紀錄"
             listed = True

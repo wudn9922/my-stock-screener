@@ -1,4 +1,4 @@
-import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone } from '../market-data/foreignIndex';
+import { completedAsiaIndexDay, foreignIndexDailyDate, supportsAsiaIndexClose } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile, marketDateTime, TAIWAN_INDEX_EXCHANGES } from '../market-data/MarketProfile';
 
@@ -130,17 +130,26 @@ export function periodReturn(bars: readonly CloseBar[], period: ReturnPeriod): n
   return (last.close / reference.close - 1) * 100;
 }
 
+/** Directional day move too small to fit the regular hundredth-percent display. */
+export function smallWorldDayMove(value: number | null, legacySignedReport = false): string | null {
+  // The daily report's legacy round(close / previous - 1, 2) may have
+  // emitted -0.0 for a real small loss. Do not apply this to other feeds.
+  if (legacySignedReport && Object.is(value, -0)) return '小跌 <0.01%';
+  if (value == null || !Number.isFinite(value) || value === 0 || Math.abs(value) >= 0.005) return null;
+  return `小${value > 0 ? '漲' : '跌'} <0.01%`;
+}
+
 type OhlcvTail = Pick<CloseBar, 'time' | 'close'> & Partial<{ open: number; high: number; low: number; volume: number }>;
 /** Equal closes alone are valid. Repeated full OHLCV from distinct sessions is not a new observation. */
 export function repeatedDailyCandle(previous?: OhlcvTail, latest?: OhlcvTail): boolean {
   if (!previous || !latest || previous.time >= latest.time) return false;
-  return (['open', 'high', 'low', 'close', 'volume'] as const).every(key =>
-    Number.isFinite(previous[key]) && previous[key] === latest[key]);
+  return (['open', 'high', 'low', 'close'] as const).every(key =>
+    Number.isFinite(previous[key]) && Number(previous[key]) > 0 && previous[key] === latest[key])
+    && ((!Number.isFinite(previous.volume) && !Number.isFinite(latest.volume)) || previous.volume === latest.volume);
 }
 
 export function usesAsiaClose(symbol: string): boolean {
-  return Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol) ||
-    ['Asia/Tokyo', 'Asia/Seoul', 'Asia/Shanghai', 'Asia/Hong_Kong'].includes(indexZone(symbol) ?? '');
+  return Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol) || supportsAsiaIndexClose(symbol);
 }
 
 /** Select price and day return as a pair only when the source proves a final same-session print. */
@@ -159,11 +168,7 @@ export function worldClosedIndexQuote(symbol: string, minimumDay: string | null,
     const confirmed = quote.dataState === 'live' || quote.regularSessionPrint?.asOf === quote.asOf;
     if (!confirmed || quote.asOf < end || quote.asOf > end + 900) return null;
   } else {
-    const observation = quote.indexObservation;
-    const regular = observation?.regular;
-    if (!regular || observation.asOf !== quote.asOf || quote.asOf < regular.end || quote.asOf > regular.end + 900) return null;
-    day = foreignIndexPrintDate(symbol, observation);
-    if (day !== foreignIndexPrintDate(symbol, { asOf: regular.end })) return null;
+    day = completedAsiaIndexDay(symbol, quote.indexObservation, quote.asOf, quote.price, live.bars.at(-1));
   }
   if (!day || (minimumDay && day < minimumDay)) return null;
   return { day, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt };

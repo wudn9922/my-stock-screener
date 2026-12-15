@@ -273,8 +273,28 @@ test('large warrant scan caps at 300 and retains global rank when paging or manu
     await list(page).first().scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath('pwa-atlas-b15-019-600.png'), scale: 'css' });
   }
-  await page.getByRole('button', { name: '下一頁' }).click();
-  await page.getByRole('button', { name: '上一頁' }).click();
+  await expect(list(page).first().getByText('買量／賣量（張）', { exact: true })).toBeVisible();
+  await expect(list(page).first().getByText('10／10', { exact: true })).toBeVisible();
+  const paging = page.locator('.warrant-paging');
+  for (let index = 0; index < 15; index++) {
+    await paging.getByRole('button', { name: '下一頁' }).click();
+  }
+  const unqueried = page.locator('.warrant-page-scope');
+  await expect(unqueried).toHaveText('本頁 20 檔超出本輪上限，未查報價');
+  const originalViewport = page.viewportSize()!;
+  for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(unqueried).toBeVisible();
+    const box = await unqueried.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
+  }
+  await page.setViewportSize(originalViewport);
+  await expect(list(page).getByText('超出本輪查詢上限，未查報價', { exact: true })).toHaveCount(20);
+  for (let index = 0; index < 15; index++) {
+    await paging.getByRole('button', { name: '上一頁' }).click();
+  }
   await expect(list(page).first()).toHaveAttribute('aria-label', best);
   expect(requests).toHaveLength(8);
   await page.clock.fastForward(85_000);

@@ -68,3 +68,56 @@ test('[b14-b] detailed desktop rows add RS, compact remains simpler', async ({ p
   await page.getByRole('button', { name: '精簡', exact: true }).click();
   await expect(row.locator('.row-rs')).toHaveCount(0);
 });
+
+test('US market and optional group deep links keep the observed New York date and full signed candidate reasons', async ({ page }) => {
+  const report = buildReport(45);
+  report.reportDate = '2026-12-15';
+  report.generatedAt = '2026-12-15T08:30:00+08:00';
+  const groups = report.groups as { key: string; market: string; items: unknown[] }[];
+  const us = groups.find(g => g.market === 'US')!;
+  us.items = [{ symbol: 'AAPL', name: 'Apple', asOf: '2026-12-14', close: 39.51, status: 'matched',
+    note: '均線潛伏 | 現價:39.51 | 近MA22(-2.56%) / 近MA64(+0.72%) | MA22:40.55' }];
+  await mockSite(page, { report });
+  await page.goto('./?page=screener&market=us');
+  await expect(page).toHaveURL(/page=screener&market=us$/);
+  await expect(page.locator('.screener-row').first()).toContainText('AAPL');
+  await expect(page.locator('.screener-row').first()).toHaveAttribute('title', /接近 MA22（-2.6%）、MA64（\+0.7%）/);
+  await expect(page.locator('.screener-row').first()).not.toHaveAttribute('title', /現價:39/);
+  const dataDate = page.getByText('資料日 2026/12/14（美東）', { exact: true });
+  await expect(dataDate).toBeVisible();
+  await expect(dataDate).toHaveAttribute('title', '報告產生時間 2026/12/15 08:30（台北）');
+  await dataDate.click();
+  await expect(page.locator('.screener-generated-date[data-show="true"]')).toBeVisible();
+  await dataDate.press('Escape');
+  await expect(page.locator('.report-date')).toBeHidden();
+  await page.getByRole('button', { name: '查看 AAPL 名單原因' }).click();
+  const dialog = page.getByRole('dialog', { name: /AAPL.*名單原因/ });
+  await expect(dialog).toContainText('接近 MA22（-2.6%）、MA64（+0.7%）');
+  await dialog.locator('summary').getByText('完整判定資料').press('Enter');
+  await expect(dialog.getByText(/均線潛伏 \| 現價:39.51/)).toBeVisible();
+  await page.goto(`./?page=screener&market=us&group=${us.key}`);
+  await expect(page).toHaveURL(new RegExp(`page=screener&market=us&group=${us.key}$`));
+  await expect(page.locator('.screener-row').first()).toContainText('AAPL');
+});
+
+test('screener comparison preserves usable portrait tablet list and the existing phone scroll owner', async ({ page }, info) => {
+  await mockSite(page, { report: buildReport(200) });
+  await page.route('**/report/screener-history/index.json', route =>
+    route.fulfill({ json: { version: 1, markets: { TW: ['2026-10-07', '2026-10-08'], US: [] } } }));
+  await page.goto('./?page=screener&group=tw_all');
+  for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [820, 1180], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator('.screener-delta')).toBeVisible();
+    await expect(page.locator('.screener-row').first()).toBeVisible();
+    await settleLayout(page);
+    const result = await page.locator('.screener-list').evaluate(node => ({
+      height: Math.round(node.getBoundingClientRect().height), overflow: node.scrollHeight - node.clientHeight,
+    }));
+    if (width > 600 && width < 1100) {
+      expect(result.height).toBeGreaterThan(500);
+      expect(result.overflow).toBeGreaterThan(0);
+    }
+    if (width <= 600) expect(result.overflow).toBe(0);
+    await info.attach(`screener-${width}x${height}-dimensions`, { body: JSON.stringify(result), contentType: 'application/json' });
+  }
+});

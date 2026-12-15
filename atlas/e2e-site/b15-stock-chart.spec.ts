@@ -123,3 +123,55 @@ test('Batch 15: AAPL same-period ratios share diluted annual EPS and disclose th
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByText(/稀釋 EPS \$8\.98，基本 \$9\.01/)).toContainText('加總 $8.97');
 });
+
+test('Batch 17: ORCL 5m chart separates a newer regular quote from an untraded zero-volume row', async ({ page }) => {
+  const ticker = 'ORCL', open = Date.parse('2026-12-16T14:30:00Z') / 1000;
+  const tail = Date.parse('2026-12-16T16:15:00Z') / 1000;
+  const tradeStamp = tail + 75;
+  const now = new Date((tradeStamp + 15) * 1000);
+  await page.clock.install({ time: now });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const daily = yahooChart(ticker, '1d');
+  const dailyResult = daily.chart.result[0]!;
+  dailyResult.timestamp = [open - 86400, open];
+  dailyResult.meta.regularMarketTime = tradeStamp;
+  dailyResult.meta.regularMarketPrice = 109.14;
+  dailyResult.indicators.quote[0] = { open: [109,109.13], high: [110,109.14], low: [108,109.09], close: [109.01,109.14], volume: [100000,9850] };
+  const bars = yahooChart(ticker, '5m');
+  const series = bars.chart.result[0]!;
+  series.timestamp = [tail - 600, tail - 300, tail];
+  series.meta.regularMarketTime = tradeStamp;
+  series.meta.regularMarketPrice = 109.14;
+  series.indicators.quote[0] = { open: [109.07,109.11,109.05], high: [109.09,109.12,109.05], low: [109.00,109.09,109.05], close: [109.08,109.1,109.05], volume: [350,450,0] };
+  await page.route('**/functions/v1/market-chart**', route => {
+    const args = new URL(route.request().url()).searchParams;
+    if (args.get('quotes')?.split(',').includes(ticker))
+      return route.fulfill({ json: { asOf: now.getTime()/1000, results: { [ticker]: daily }, errors: {} } });
+    if (args.get('symbol') === ticker) return route.fulfill({ json: args.get('interval') === '5m' ? bars : daily });
+    return route.fallback();
+  });
+  await page.goto(`./?page=chart&symbol=${ticker}&tf=5m`);
+  const legend = page.getByTestId('ohlc-header');
+  await expect(page.getByTestId('header-quote')).toContainText('109.14');
+  await expect(legend).toContainText(/最近成交 K 棒 .*台北.*C 109\.10/);
+  await expect(legend).toContainText('盤中報價 109.14（非 K 棒）');
+  await expect(legend).not.toContainText('C 109.05');
+});
+
+test('Batch 17: a loss reads horizontally beside the full company name at workstation and iPad sizes', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.goto('./?page=chart&symbol=MSFT&tf=1D');
+  const ttm = page.getByTestId('valuation').locator('dd').last();
+  await expect(ttm).toHaveText('虧損');
+  await expect(ttm).toHaveCSS('white-space', 'nowrap');
+  await expect(ttm).toBeInViewport({ ratio: 1 });
+  const company = page.locator('.ws-header .ws-symbol-name');
+  await expect(company).toContainText('Microsoft');
+  expect(await company.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 1194, height: 834 });
+  await expect(ttm).toHaveCSS('white-space', 'nowrap');
+  await expect(ttm).toBeInViewport({ ratio: 1 });
+});

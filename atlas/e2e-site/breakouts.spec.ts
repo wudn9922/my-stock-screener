@@ -224,7 +224,8 @@ test('saved 20-day test dates show their own original results and return to the 
   await page.goto('./?page=markets&market=tw');
   const dates = card(page).getByRole('combobox', { name: '突破條件測試日期' });
   await expect(dates.locator('option')).toHaveCount(3);
-  await expect(dates.locator('option[value=latest]')).toHaveText(/最新一次（\d{2}\/\d{2}）/);
+  await expect(dates.locator('option[value=latest]')).toHaveText('10/09 資料（10/09 測試）');
+  await expect(dates.locator('option[value="2026-09-19"]')).toHaveText('09/19 資料（09/19 測試）');
   await expect(row(page).locator('.bo-win')).toContainText('50.0%');
   await dates.selectOption('2026-09-19');
   await expect(card(page).locator('.bo-asof')).toHaveText('週報資料日 2026/09/19');

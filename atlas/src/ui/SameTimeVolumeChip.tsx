@@ -1,6 +1,12 @@
 import type { SameTimeVolume } from '../market-data/SameTimeVolume';
 import type { IntradayIndexVolume } from '../market-data/IntradayVolume';
+import { getMarketProfile } from '../market-data/MarketProfile';
 import { formatMarketVolumeDetail } from './format';
+
+const taipeiCutoff = new Intl.DateTimeFormat('zh-TW', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
 
 /**
  * Compact readouts beside the volume legend: today's volume against the previous session's volume up
@@ -22,6 +28,10 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
   // The Taiwan MIS index rows are a different source/unit, not an explanation
   // for absent volume on a foreign index.
   const taiwanMisIndex = ['^TWII', '^TWOII'].includes(symbol.toUpperCase());
+  const cutoff = ratio?.status === 'ok'
+    ? getMarketProfile(symbol).market !== 'US' ? `${ratio.cutoff}（台北）`
+      : ratio.cutoffAt !== undefined ? `${taipeiCutoff.format(ratio.cutoffAt * 1000).replace(/\s+/g, ' ')}（台北）` : `${ratio.cutoff}（交易所時間）`
+    : '';
   const missingDetail = taiwanMisIndex
     ? '台灣交易所 MIS 的指數列沒有與歷史日線同口徑的成交量（只有成交金額或空白）；單位不同不混用，待日線來源補上。'
     : '缺少可驗證且與日線口徑一致的成交量，不以其他來源或單位代替。';
@@ -29,7 +39,7 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
     {showRatio && <div className="volume-readout-chip" data-testid="same-time-volume"
       title={ratio.comparison === 'full-session'
         ? `${ratio.date} 全日成交量 ${formatMarketVolumeDetail(ratio.currentVolume, symbol)}，${ratio.previousDate} 全日成交量 ${formatMarketVolumeDetail(ratio.previousVolume, symbol)}；包含收盤集合競價，不使用 5 分 K 加總。`
-        : `今日 ${ratio.date} 開盤至 ${ratio.cutoff}（交易所時間）累計 ${formatMarketVolumeDetail(ratio.currentVolume, symbol)}，` +
+        : `交易所交易日 ${ratio.date} 開盤至 ${cutoff}累計 ${formatMarketVolumeDetail(ratio.currentVolume, symbol)}，` +
         `${ratio.previousSessionVerified ? '前一交易日' : '最近有資料的對照日（未驗證為前一交易日）'} ${ratio.previousDate} 同時段 ${formatMarketVolumeDetail(ratio.previousVolume, symbol)}。` +
         (ratio.delayMinutes ? `資料約延遲 ${ratio.delayMinutes} 分鐘（以累計截止時間計）。` : '') +
         '只用已完成的正常交易時段 5 分 K；資料不足時不顯示。'}>

@@ -1,3 +1,4 @@
+import { exceedsYahooCumulativeVolume } from './YahooVolumeBound';
 import type { Bar, BarResult } from './MarketDataProvider';
 import { yahooOrigin } from './YahooSource';
 import { US_SYMBOL_REGEX } from './MarketProfile';
@@ -42,7 +43,7 @@ export function carryYahooVolumeBound(symbol: string, fresh: BarResult, prior?: 
     }
     // Demand a separate, positive-volume, unchanged-price anchor before counting
     // a price-only revision. A wholesale change of basis is not a matching session.
-    if (unchangedShares > 0 && unchangedShares + priceOnlyShares > w.shares) { bounds.push(w); dates.add(w.date); }
+    if (unchangedShares > 0 && exceedsYahooCumulativeVolume(unchangedShares + priceOnlyShares, w.shares)) { bounds.push(w); dates.add(w.date); }
   }
   return bounds.length === (fresh.yahooVolumeBounds?.length ?? 0)
     ? fresh : { ...fresh, volumeConflictDates: [...dates], yahooVolumeBounds: bounds };

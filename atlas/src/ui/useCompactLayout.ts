@@ -8,3 +8,12 @@ const subscribeCompact = (callback: () => void) => {
 };
 
 export const useCompactLayout = () => useSyncExternalStore(subscribeCompact, () => compactQuery?.matches ?? false, () => false);
+
+const tabletQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(min-width: 768px) and (max-width: 1099px)') : null;
+const subscribeTablet = (callback: () => void) => {
+  tabletQuery?.addEventListener('change', callback);
+  return () => tabletQuery?.removeEventListener('change', callback);
+};
+
+export const useTabletLayout = () => useSyncExternalStore(subscribeTablet, () => tabletQuery?.matches ?? false, () => false);

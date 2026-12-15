@@ -412,7 +412,7 @@ def main():
         f"｜權值 {stock_count('tw_g1')}"
         f"｜熱門 {stock_count('tw_g2')}\n"
         "🇺🇸 符合檔數："
-        f"全市場 {stock_count('us_all')}"
+        f"標普 500 成分股潛伏 {stock_count('us_all')}"
         f"｜權值 {stock_count('us_g1')}"
         f"｜低本益 {stock_count('us_g2')}"
         f"｜績效 {stock_count('us_g3')}"

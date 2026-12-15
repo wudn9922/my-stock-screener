@@ -11,7 +11,7 @@ const STANCES = { bullish: '看多', bearish: '看空', neutral: '中立' } as c
 const MARKET_KEYS = ['tw', 'us'] as const;
 const LAYER_KEYS = ['retail', 'youtube', 'analysts'] as const;
 const STANCE_KEYS = ['bullish', 'bearish', 'neutral'] as const;
-const SUMMARY_ORDER = ['analysts', 'retail', 'youtube'] as const;
+const SAMPLE_UNITS = { retail: '則', youtube: '支', analysts: '則' } as const;
 const number = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
 const percent = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 1 });
 const pct = (value: number) => `${percent.format(value)}%`;
@@ -24,12 +24,15 @@ function DateLabel({ value, withTime = false }: { value: string; withTime?: bool
 
 /** Summarize an observed cohort, never average incompatible sample counts into a market-wide result. */
 export function cohortLead(cohorts: SentimentReport['markets'][SentimentMarket]) {
-  for (const key of SUMMARY_ORDER) {
-    const layer = cohorts[key];
-    if (!layer) continue;
+  const key = LAYER_KEYS.reduce<SentimentLayer | null>((best, candidate) => {
+    const size = cohorts[candidate]?.sample_size ?? 0;
+    return size > (best ? cohorts[best]?.sample_size ?? 0 : 0) ? candidate : best;
+  }, null);
+  if (key) {
+    const layer = cohorts[key]!;
     const maximum = Math.max(...STANCE_KEYS.map(stance => layer[`${stance}_pct`]));
     const leaders = STANCE_KEYS.filter(stance => layer[`${stance}_pct`] === maximum);
-    return { key, leaders, percent: maximum };
+    return { key, leaders, percent: maximum, sampleSize: layer.sample_size };
   }
   return null;
 }
@@ -64,7 +67,7 @@ function ReportSummary({ report }: { report: SentimentReport }) {
           return <li key={market}>
             <b>{MARKETS[market]}</b>
             {lead
-              ? <span>{LAYERS[lead.key]}：{lead.leaders.map(stance => STANCES[stance]).join('、')}{lead.leaders.length > 1 ? '並列最高 ' : '占比最高 '}{pct(lead.percent)}</span>
+              ? <span>{LAYERS[lead.key]}：{lead.leaders.map(stance => STANCES[stance]).join('、')}{lead.leaders.length > 1 ? '並列最高 ' : '占比最高 '}{pct(lead.percent)}（{number.format(lead.sampleSize)} {SAMPLE_UNITS[lead.key]}，本站該市場最大樣本組）</span>
               : <span>尚無可比較樣本</span>}
           </li>;
         })}

@@ -151,23 +151,24 @@
   border-style: dashed;
 }
 .tile-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 18px;
+  gap: 3px;
 }
 .tile-name {
-  min-block-size: 2.5em; /* Two lines even for a short title: align the returns. */
+  min-inline-size: 0;
+  min-block-size: 1.25em;
   font-size: 14px;
   line-height: 1.25;
   font-weight: 650;
   overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .tile-rank {
-  flex-shrink: 0;
+  justify-self: start;
+  max-inline-size: 100%;
   padding: 0 6px;
   border-radius: 999px;
   font-size: 11px;
@@ -1107,3 +1108,10 @@
 .themes-page .rotation-table-scroll :is(thead th:first-child, tbody th[scope=row]) { position:sticky; inset-inline-start:0; z-index:1; background:var(--surface); }
 .themes-page .rotation-table-scroll :is(th,td):nth-child(2) { white-space:nowrap; }
 .map-weight-tip { align-self:center; color:var(--text-2); font-size:12px; }
+
+.themes-list-sort-note {
+  margin: 2px 0 0;
+  font-size: .75rem;
+  color: var(--text-2);
+}
+.map-data-date, .map-coverage { margin: 0 0 8px; }

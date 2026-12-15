@@ -1,3 +1,4 @@
+import { nearMaEvidence } from './screenerContext';
 import { ScreenerSparkline } from './ScreenerSparkline';
 import { ScreenerDisplayMetrics, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
 import {MetricCell} from '../ui/MarketColumns';
@@ -84,7 +85,9 @@ export function Row({
     period,
     distance: maDistance(item.close, maValue(item.maValues, period)),
   }));
-  const note = item.note && !isRedundantRowNote(item.note) ? item.note : '';
+  const rawNote = item.note && !isRedundantRowNote(item.note) ? item.note : '';
+  const evidence = nearMaEvidence(rawNote);
+  const note = evidence.length > 0 ? `接近 ${evidence.join('、')}` : rawNote;
   const change = formatPercent(item.changePct);
   const changeSign = /^[+-]/.test(change) ? change[0] : '';
   const shownPills = compact

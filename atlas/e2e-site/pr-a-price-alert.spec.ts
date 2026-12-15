@@ -97,6 +97,8 @@ test.describe('chart display in a non-Taipei locale', () => {
     await panel.getByRole('button', { name: '執行回測', exact: true }).click();
     const range = panel.locator('.backtest-metrics dd').last();
     await expect(range).toHaveText(/^\d{4}-\d{2}-\d{2} – \d{4}-\d{2}-\d{2}$/);
+    await expect(panel.getByText(/證交稅/)).toHaveCount(0);
+    await expect(panel.locator('output')).toHaveText(/^\d{4}\/\d{2}\/\d{2} · 策略 .* · 持有 /);
     await range.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath('backtest-panel.png') });
   });
@@ -171,4 +173,29 @@ test('batch14 A17 A18 A19 A20 A24 A25 panel and alert controls describe scope wi
   await expect(price).toHaveAttribute('placeholder', /\d/);
   await expect(alerts).toContainText('不會直接推播到手機');
   await expect(alerts).toContainText('Discord 或手機通知');
+});
+
+test('Batch 17: chart reminder suggests the displayed price without creating a value; empty lists are independent', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  const current = page.getByTestId('header-quote').locator('b').first();
+  await expect(current).toHaveText(/\d+\.\d{2}/);
+  await openPanel(page, 'alerts');
+  const panel = page.locator('.alert-panel').filter({ visible: true });
+  const price = panel.getByRole('spinbutton', { name: '提醒價格', exact: true });
+  const create = panel.getByRole('button', { name: '建立提醒', exact: true });
+  const displayed = (await current.textContent())!.replaceAll(',', '');
+  await expect(price).toHaveAttribute('placeholder', displayed);
+  await expect(price).toHaveValue('');
+  await expect(create).toBeDisabled();
+  await expect(panel.getByText('此股票尚無價格提醒。')).toBeVisible();
+  await expect(panel.getByText('此週期尚無均線／畫線提醒。')).toBeVisible();
+  await panel.getByRole('button', { name: '使用目前價' }).click();
+  await expect(price).toHaveValue(displayed);
+  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(panel.getByText('此股票尚無價格提醒。')).toHaveCount(0);
+  await expect(panel.getByText('此週期尚無均線／畫線提醒。')).toBeVisible();
 });

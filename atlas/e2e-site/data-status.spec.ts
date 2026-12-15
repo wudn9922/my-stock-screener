@@ -2,7 +2,8 @@ import { settleLayout } from "./layout";
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { isCompactConsole, openConsoleSection } from "./console-nav";
-import { mockSite } from "./mocks";
+import { readFileSync } from "node:fs";
+import { buildReport, mockSite } from "./mocks";
 
 const sources = ["ok", "late", "stale", "missing"].map((status, i) => ({
   id: String(i),
@@ -93,6 +94,53 @@ test("news capture failures show the retained snapshot age, not a trading-day la
   await row.locator("summary").click();
   await expect(row).toContainText(shot.reason);
   await expect(row).not.toContainText("交易日");
+});
+
+test("Batch 17 status distinguishes market dates, partial prices, schedule scopes and held audit", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-15T23:42:00+08:00") });
+  const report = buildReport(2);
+  report.reportDate = "2026-12-15";
+  report.markets = [
+    { key: "tw", name: "台股", indices: [{ symbol: "^TWII", close: 36102.06, asOf: "2026-12-15" }] },
+    { key: "us", name: "美股", indices: [{ symbol: "^GSPC", close: 6984.58, asOf: "2026-12-14" }] },
+  ];
+  await mockSite(page, { report });
+  const calendar = readFileSync(new URL("../tests/fixtures/market-calendar.json", import.meta.url));
+  await page.route("**/report/market-calendar.json", route => route.fulfill({ contentType: "application/json", body: calendar }));
+  const signal = { ...sources[0], id: "signal-prices-tw", name: "台股訊號績效所需價格",
+    dataDate: "2026-12-15", expectedDate: "2026-12-14", lagTradingDays: 0,
+    partialCoverage: true, reason: "已排除個別缺少有效價格的訊號：6108.TW。" };
+  const extended = { ...sources[1], id: "extended-quotes", name: "美股延長盤報價", status: "not_applicable",
+    expectedDate: null, lagTradingDays: null, reason: "檢查時不在美股盤前或盤後。" };
+  const warrant = { ...payload.workflows[0], file: "warrant-data.yml", name: "權證資料",
+    reason: "證交所（上市）權證來源：HTTP 525；未發布新主檔，沿用上次成功版本。" };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: {
+    ...payload, sources: [signal, extended], workflows: [warrant], heldInputs: { archiveUS: {
+      count: 1, observedAt: "2026-12-15T09:41:22.032699+00:00", reasonCounts: { "us-source-revision": 1 },
+      samples: [{ symbol: "ABLV", reason: "us-source-revision" }], change: null,
+      retryAudit: { blockedAtStart: 470, dueByToday: 2, dueNotInListing: 2, queued: 0, refetched: 0, proofsWritten: 0 },
+    } },
+  } }));
+  await page.goto("./?page=console&view=status");
+  const dates = page.getByLabel("各市場報告資料日");
+  const panel = page.getByRole("region", { name: "資料狀態", exact: true });
+  const partial = panel.locator("summary").filter({ hasText: signal.name });
+  const extendedRow = panel.locator("summary").filter({ hasText: extended.name });
+  await expect(dates).toHaveText("台股 12/15（今日）／美股 12/14（上一交易日）");
+  await expect(partial).toContainText("已更新 · 部分樣本排除");
+  await expect(extendedRow).toContainText("非延長盤");
+  await partial.click();
+  await expect(panel.getByText("已更新至較新交易日（目前要求至 2026-12-14）")).toBeVisible();
+  await expect(panel.getByText(/470 檔中\s*2 檔到期可重查/)).toBeVisible();
+  await expect(panel.getByText(warrant.reason)).toBeVisible();
+  for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await settleLayout(page);
+    const box = await dates.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
+  }
 });
 
 test("我的 status selection survives reload and browser Back/Forward", async ({ page }) => {

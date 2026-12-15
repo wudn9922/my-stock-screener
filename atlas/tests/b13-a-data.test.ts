@@ -4,7 +4,9 @@ import { latestConfirmedWorldIndexPrint, performanceRow, repeatedDailyCandle, wo
 import { assetSnapshotDates, currentTaiwanFxReference } from '../src/pages/worldAssetDates';
 import { dailyReportPublicationLabel } from '../src/report/dataStatus';
 import { japanMonthlyFitNotice } from '../src/report/bondResearch';
-import { previousReportDateText } from '../src/ui/PreviousReportDate';
+import { readFileSync } from 'node:fs';
+import { MarketCalendarStore } from '../src/market-data/MarketCalendar';
+import { marketReportDateLabel, previousReportDateText } from '../src/ui/PreviousReportDate';
 import { copyAccountKey, maskedAccountKey } from '../src/ui/StorageAdminPanel';
 import { extendVolumeWithSettledDay, isCompleteResearchDay } from '../src/pages/researchClosingData';
 import type { LiveDaily } from '../src/market-data/LiveQuotes';
@@ -19,9 +21,9 @@ const snap = (symbol: string, asOf = close): LiveDaily => ({ symbol, bars: [], s
 
 describe('Atlas XIII verified observations', () => {
   it('keeps the published indicators on the report date and rejects an older or simulated quote', () => {
-    expect(reportIndicatorDate('^TWII', '2026-12-14')).toBe('指標依 12/14 報告');
-    expect(reportIndicatorDate('^TWOII', today)).toBe('指標依 12/15 報告');
-    expect(reportIndicatorDate('^GSPC', today)).toBeNull();
+    expect(reportIndicatorDate('2026-12-14')).toBe('指標依 12/14 報告');
+    expect(reportIndicatorDate(today)).toBe('指標依 12/15 報告');
+    expect(reportIndicatorDate(null)).toBe('指標報告日未確認');
     expect(usableTaiwanIndexQuote('^TWII', today, snap('^TWII', close - 86400))).toBeUndefined();
     expect(usableTaiwanIndexQuote('^TWII', '2026-12-14', snap('^TWII'))?.quote?.price).toBe(36001);
     const simulated = snap('^TWOII');
@@ -103,6 +105,17 @@ describe('Atlas XIII verified observations', () => {
     const data = { symbol, market: 'US', latest: feature, features: Array.from({ length: 20 }, () => feature) } as VolumeResearch;
     expect(isCompleteResearchDay(result, symbol, today, usClose)).toBe(true);
     expect(extendVolumeWithSettledDay(data, result, feature.date).latest.rvol).toBe(1.6);
+  });
+
+  it('labels Taiwan today and the previous US trading day at Taipei late evening', async () => {
+    const date = Date.parse('2026-12-15T23:42:00+08:00');
+    const fixture = readFileSync(new URL('./fixtures/market-calendar.json', import.meta.url));
+    const calendar = new MarketCalendarStore({ url: 'https://fixture.invalid/calendar', fetcher: async () => new Response(new Uint8Array(fixture)) });
+    expect(marketReportDateLabel('2026-12-15', 'TW', date, calendar)).toBe('台股 12/15');
+    await calendar.ensure(date);
+    expect(marketReportDateLabel('2026-12-15', 'TW', date, calendar)).toBe('台股 12/15（今日）');
+    expect(marketReportDateLabel('2026-12-14', 'US', date, calendar)).toBe('美股 12/14（上一交易日）');
+    expect(marketReportDateLabel('2026-12-14', 'TW', Date.parse('2026-12-16T01:42:00+08:00'), calendar)).toBe('台股 12/14');
   });
 
   it('does not confuse refreshed workflow, previous market day, or waiting monthly data', () => {

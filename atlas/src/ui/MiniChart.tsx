@@ -9,6 +9,7 @@ import {
   LineSeries,
   createChart,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type LogicalRange,
   type TickMarkFormatter,
@@ -34,6 +35,13 @@ import { MarketLoginPrompt } from './MarketLogin';
 
 const VISIBLE_BARS = 130;
 const NO_MAS: readonly number[] = [];
+export function indexAxisColor(change: number | null | undefined, colors: ReturnType<typeof sitePreferences.get>['colors']) {
+  const { up, down } = upDownColors(colors);
+  return change && Number.isFinite(change) ? (change > 0 ? up : down) : palette.axis;
+}
+export function hasKnownIndexVolume(bars: readonly Bar[] | null): boolean {
+  return Boolean(bars?.some(bar => !bar.volumeUnknown && Number.isFinite(bar.volume) && bar.volume > 0));
+}
 export const indexPreviewPriceFormat = (lastClose: number) => ({
   type: 'custom' as const, minMove: lastClose >= 1000 ? 1 : 0.01,
   formatter: (value: number) => value.toLocaleString('zh-TW', { maximumFractionDigits: lastClose >= 1000 ? 0 : 2 }),
@@ -93,6 +101,7 @@ export function MiniChart({
   displayMonths,
   tickMarkFormatter,
   live = false,
+  marketAxisPrice, marketAxisChange,
 }: {
   symbol: string;
   height?: number;
@@ -109,9 +118,10 @@ export function MiniChart({
   tickMarkFormatter?: TickMarkFormatter;
   /** Keep the latest daily bar moving with the site's once-a-minute live refresh (market cards). */
   live?: boolean;
+  marketAxisPrice?: number | null;
+  marketAxisChange?: number | null;
 }) {
   const volumeUnverified = showVolume && hasUnverifiedChartVolume(symbol);
-  const drawVolume = showVolume && !volumeUnverified;
   const { ref, near, visible } = useNearViewport<HTMLDivElement>();
   // A hidden kept page takes no part in the live refresh.
   const pageActive = usePageActive();
@@ -119,9 +129,12 @@ export function MiniChart({
   const [attempt, setAttempt] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const marketPriceLineRef = useRef<IPriceLine | null>(null);
   const viewRef = useRef<{ symbol: string; range: LogicalRange | null } | null>(null);
   const countRef = useRef<HTMLOutputElement>(null);
   const [bars, setBars] = useState<Bar[] | null>(null);
+  const volumeUnavailable = showVolume && symbol === '^SOX' && !hasKnownIndexVolume(bars);
+  const drawVolume = showVolume && !volumeUnverified && !volumeUnavailable;
   const barsRef = useRef<Bar[] | null>(null);
   const archivedThrough = useRef<string | undefined>(undefined);
   const recentRef = useRef<LiveDaily | null>(null);
@@ -136,6 +149,8 @@ export function MiniChart({
   // Why an error has no chart: signed out (login prompt) or the function's quota text.
   const [blocked, setBlocked] = useState<{ login: true } | { message: string } | null>(null);
   const colors = useSyncExternalStore(sitePreferences.subscribe, () => sitePreferences.get().colors);
+  const marketAxis = typeof marketAxisPrice === 'number' && Number.isFinite(marketAxisPrice) && marketAxisPrice > 0;
+  const marketAxisColor = indexAxisColor(marketAxisChange, colors);
   const statusRef = useRef(onStatus);
   statusRef.current = onStatus;
   const configuredPeriods = maPeriods.filter(period => Number.isInteger(period) && period > 0);
@@ -231,7 +246,12 @@ export function MiniChart({
       wickUpColor: up,
       wickDownColor: down,
       priceLineVisible: false,
-      lastValueVisible: true,
+      lastValueVisible: !marketAxis,
+    });
+    // Keep the native candle shape/colour, but use the same selected quote as
+    // the card's latest-price badge. The last candle's open is not prior close.
+    if (marketAxis) marketPriceLineRef.current = candles.createPriceLine({
+      price: lastClose, color: palette.axis, lineVisible: false, axisLabelVisible: true,
     });
     const averages: { period: number; series: ISeriesApi<'Line'> }[] = maKey.split(',').filter(Boolean).map(Number)
       .map((period, index) => ({ period, series: chart.addSeries(LineSeries, {
@@ -296,11 +316,17 @@ export function MiniChart({
       cancelAnimationFrame(rangeFrame);
       scale.unsubscribeVisibleLogicalRangeChange(showRange);
       chartRef.current = null;
+      marketPriceLineRef.current = null;
       paintRef.current = null;
       drawnRef.current = null;
       chart.remove();
     };
-  }, [bars, colors, maKey, usesDefaultMa, interactive, drawVolume, wheelZoom, initialMonths, tickMarkFormatter]);
+  }, [bars, colors, maKey, usesDefaultMa, interactive, drawVolume, wheelZoom, initialMonths, tickMarkFormatter, marketAxis, symbol]);
+  useEffect(() => {
+    if (marketAxis && typeof marketAxisPrice === 'number')
+      marketPriceLineRef.current?.applyOptions({ price: marketAxisPrice, color: marketAxisColor });
+  }, [bars, colors, maKey, usesDefaultMa, interactive, drawVolume, wheelZoom, initialMonths, tickMarkFormatter,
+    marketAxis, symbol, marketAxisPrice, marketAxisColor]);
   useEffect(() => {
     if (displayMonths === undefined || !bars?.length) return;
     const current = barsRef.current ?? bars;
@@ -316,9 +342,9 @@ export function MiniChart({
     scale.setVisibleLogicalRange({ from, to: from + count - 1 });
   };
   return (
-    <div ref={ref} className={`mini-chart${interactive ? ' mini-chart-interactive' : ''}`} style={{ height: `var(--mini-chart-height, ${height}px)` }} data-status={status} data-ma-periods={maKey} role={ariaLabel ? "group" : undefined} aria-label={ariaLabel} title={sourceNote}>
+    <div ref={ref} className={`mini-chart${interactive ? ' mini-chart-interactive' : ''}`} style={{ height: `var(--mini-chart-height, ${height}px)` }} data-status={status} data-market-axis-price={marketAxis ? marketAxisPrice : undefined} data-market-axis-color={marketAxis ? marketAxisColor : undefined} data-ma-periods={maKey} role={ariaLabel ? "group" : undefined} aria-label={ariaLabel} title={sourceNote}>
       {interactive && <div className="mini-chart-controls" role="group" aria-label={`${symbol} 圖表縮放`}>
-        <span>日 K{volumeUnverified ? ' · 量能無法驗證' : drawVolume ? ' · 成交量' : ''}</span>
+        <span>日 K{volumeUnverified ? ' · 量能無法驗證' : volumeUnavailable && status === 'ready' ? ' · 量能未提供' : drawVolume ? ' · 成交量' : ''}</span>
         <button type="button" aria-label="縮小圖表" title="縮小（顯示更多 K 線）" disabled={status !== 'ready'} onClick={() => zoom(1.5)}>−</button>
         <button type="button" aria-label="放大圖表" title="放大（顯示較少 K 線）" disabled={status !== 'ready'} onClick={() => zoom(2 / 3)}>＋</button>
         <button type="button" disabled={status !== 'ready'} onClick={() => {

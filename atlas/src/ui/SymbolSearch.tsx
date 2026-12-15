@@ -39,10 +39,9 @@ function resultGlyph(result: SearchResult) {
   return (/^\d/.test(ticker) || unlistedIpo(result)) && initial ? initial.toUpperCase() : ticker.slice(0, 2);
 }
 
-function exchangeBadge(exchange: string, market: 'TW' | 'US') {
-  const value = exchange.toUpperCase();
-  if (market === 'TW') return value === 'TPEX' || value === 'OTC' ? '上櫃' : value === 'TWSE' ? '上市' : '台股';
-  return value || '美股';
+// Use market labels for all equities; sources often don't verify an exchange.
+function equityMarketBadge(market: 'TW' | 'US') {
+  return market === 'TW' ? '台股' : '美股';
 }
 function localBadge(symbol: string) {
   const asset = worldAssetFor(symbol);
@@ -112,7 +111,7 @@ export function SymbolSearch({
         results: entries.map((entry) => ({
           symbol: entry.symbol,
           name: entry.name,
-          badge: exchangeBadge(entry.exchange, entry.market),
+          badge: equityMarketBadge(entry.market),
           kind: 'stock' as const,
         })),
       });

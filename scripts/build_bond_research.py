@@ -251,7 +251,7 @@ def run(out_dir, get=None, today=None, refit=False, now=None):
     params["asof"] = max(params[c]["last"] for c in ("US", "JP"))
     fred.write_atomic(str(params_file), params)
     if jp:
-        jp["monthlyFit"] = fit_state
+        jp["monthlyFit"] = {**fit_state, "dataThroughMonth": params["JP"]["last"]}
         fred.write_atomic(str(jp_file), jp)
         print(f"Japan spread updated through {jp['asOf']}; band fits: " + ', '.join(f"{c} {params[c].get('fittedAt', baseline_date)}" for c in ('US', 'JP')))
         return 0

@@ -8,6 +8,7 @@ export const DATA_STATUS_LABELS = {
   stale: "過期",
   retained: "更新失敗、資料仍有效",
   missing: "缺少",
+  not_applicable: "非延長盤",
 } as const;
 export const STATUS_MARKETS = ["TW", "US", "全球", "無"] as const;
 export const STATUS_MARKET_LABELS = {
@@ -52,6 +53,11 @@ const heldInput = z.object({
   observedAt: timestamp,
   count: holdCount,
   reasonCounts: z.partialRecord(holdReason, holdCount),
+  retryAudit: z.object({
+    blockedAtStart: holdCount, dueByToday: holdCount, dueNotInListing: holdCount,
+    queued: holdCount, refetched: holdCount, proofsWritten: holdCount,
+  }).refine(a => a.dueByToday <= a.blockedAtStart && a.dueNotInListing + a.queued <= a.dueByToday
+    && a.proofsWritten <= a.refetched && a.refetched <= a.queued).optional().catch(undefined),
   samples: z.array(z.object({
     symbol: z.string().regex(/^(?:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,6})?|[0-9]{4,6}[A-Z]?\.(?:TW|TWO))$/),
     reason: holdReason,
@@ -143,7 +149,8 @@ const schema = z.object({
         lagTradingDays: z.number().int().nonnegative().nullable(),
         // TDCC weekly data uses calendar age, never a trading-day lag.
         ageCalendarDays: z.number().int().nonnegative().nullable().optional(),
-        status: z.enum(["ok", "late", "stale", "missing", "retained"]),
+        status: z.enum(["ok", "late", "stale", "missing", "retained", "not_applicable"]),
+        partialCoverage: z.boolean().optional(),
         reason: z.string(),
         counts: z
           .object({
@@ -229,7 +236,7 @@ export function parseDataStatus(value: unknown): DataStatusResult {
   return { status: "ok", data: parsed.data };
 }
 export function statusSummary(sources: readonly DataSourceStatus[], workflows: DataStatus["workflows"] = []) {
-  const counts = { ok: 0, late: 0, stale: 0, missing: 0, retained: 0 };
+  const counts = { ok: 0, late: 0, stale: 0, missing: 0, retained: 0, not_applicable: 0 };
   sources.forEach((source) => counts[source.status]++);
   counts.late += workflows.filter(run => run.status === "late" || missedSaturday(run)).length;
   return counts;

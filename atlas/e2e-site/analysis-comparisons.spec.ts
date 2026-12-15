@@ -615,3 +615,19 @@ test('native disclosure keeps its accessible name and keyboard behavior (Batch 1
   await page.keyboard.press('Enter');
   await expect(events).toHaveJSProperty('open', false);
 });
+
+test("identical verified compare results get one no-change label, not zero-count fragments", async ({ page }) => {
+  await mockSite(page);
+  const dates = ["2026-10-27", "2026-10-28"];
+  await page.route("**/report/universe.json", route => route.fulfill({ json: snapshot(dates[1]!, [2, 2, 1]).universe }));
+  await page.route("**/report/screener-history/index.json", route =>
+    route.fulfill({ json: { version: 1, markets: { TW: dates, US: [] } } }));
+  await page.route("**/report/screener-history/TW-*.json", route =>
+    route.fulfill({ json: snapshot(dates.find(day => route.request().url().includes(day))!, [2, 2, 1]) }));
+  await page.goto("./?page=screener&group=universe-tw&f=vr:1.5");
+  const delta = page.getByRole("button", { name: /名單無變化/ });
+  await expect(delta).toHaveText("10/28 名單無變化");
+  await expect(delta).not.toContainText("0 檔");
+  await delta.click();
+  await expect(page.locator(".screener-changes").getByRole("group", { name: "名單變化類別" })).toBeVisible();
+});

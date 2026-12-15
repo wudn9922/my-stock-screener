@@ -69,9 +69,9 @@ test('each daily quote shows its own trading date separately from the newer afte
   } }));
   await page.goto('./?page=watchlist');
   const row = rows(page).first();
-  await expect(row.getByText('日線 10/08', { exact: true })).toBeVisible();
+  await expect(row.getByText('日線 10/08 紐約交易日', { exact: true })).toBeVisible();
   await expect(row.locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-10-08');
-  await expect(row).toHaveAccessibleDescription('日線 10/08');
+  await expect(row).toHaveAccessibleDescription('日線 10/08 紐約交易日');
   await expect(row.getByText('盤後 102.00', { exact: true })).toBeVisible();
   await expect(row.locator('.wb-extended-time')).toHaveText('10/10 05:45 台北');
   expect(await row.getByTestId('board-extended-quote').evaluate(el => Number.parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(12);
@@ -410,7 +410,8 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
   await page.getByRole('region', { name: '雲端清單還原' }).getByRole('button', { name: '稍後' }).click();
   await source(page, '我的清單').click();
   const restore = board(page).getByRole('region', { name: '雲端清單還原' });
-  await expect(restore).toContainText('雲端有 1 份清單尚未在此裝置');
+  await expect(restore).toContainText('雲端有 1 份清單，載入？');
+  await expect(board(page).getByText('這台裝置還沒有自選清單。', { exact: true })).toHaveCount(0);
   await expect(board(page).getByTestId('board-live-time')).toHaveCount(0);
   await expect(page.getByRole('group', { name: '我的自選清單' })).toHaveCount(0);
   const key = accountPreference('atlas-saved-watchlists-v1', OWNER_USER_ID, 'cloud');
@@ -675,4 +676,61 @@ test('old daily and extended caches do not flash on the first watchlist screen',
     await expect(row.locator('.wb-quote b')).toHaveText('92.87');
     await expect(row.getByTestId('board-extended-quote')).toHaveCount(0);
   } finally { release(); }
+});
+
+test('[B17 W1–W4] a New York intraday price reports Taipei time and uses the same TTM basis as the stock page', async ({ page }) => {
+  const symbol = 'ORCL', now = '2026-12-15T18:00:00Z', printTime = '2026-12-15T17:45:00Z';
+  const ts = (value: string) => Date.parse(value) / 1000;
+  await page.clock.setFixedTime(new Date(now));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockMarketLogin(page);
+  await mockSite(page, { universe: {
+    version: 1, fields: ['symbol', 'name', 'close', 'changePct', 'volume', 'ma20', 'volVsPrev', 'asOf'],
+    markets: { US: { asOf: '2026-12-14', benchmark: '^GSPC', scope: 'full',
+      rows: [[symbol, 'Oracle Corp', 101, -1.5, 9700000, -6.5, 1.3, '2026-12-14']] } },
+  } });
+  await trending(page, [symbol]);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: now, validFrom: '2026-12-14', validTo: '2026-12-16',
+    markets: { US: { timezone: 'America/New_York', sessions: Object.fromEntries(['2026-12-14', '2026-12-15'].map(day => [
+      day, { open: ts(day + 'T14:30:00Z'), close: ts(day + 'T21:00:00Z'), earlyClose: false },
+    ])) }, TW: { timezone: 'Asia/Taipei', sessions: { '2026-12-15': {
+      open: ts('2026-12-15T01:00:00Z'), close: ts('2026-12-15T05:30:00Z'), earlyClose: false,
+    } } } },
+  } }));
+  await page.route('**/atlas/valuation/us.json', route => route.fulfill({ json: {
+    version: 1, market: 'US', asOf: '2026-12-14', items: {
+      ORCL: { epsTtm: 6, epsAnnual: 5.5, fiscalYear: 2026, source: 'Yahoo Finance' },
+    },
+  } }));
+  await page.route('**/report/financials/ORCL.json', route => route.fulfill({ status: 404 }));
+  const payload = () => {
+    const raw = yahooChart(symbol, '1d'), row = raw.chart.result[0]!;
+    Object.assign(row.meta, { regularMarketTime: ts(printTime), regularMarketPrice: 111.6, chartPreviousClose: 101,
+      gmtoffset: -18000, timezone: 'EST', exchangeName: 'NYQ' });
+    row.timestamp = ['2026-12-14T14:30:00Z', '2026-12-15T14:30:00Z'].map(ts);
+    // The validated Yahoo print requires the same-session snapshot to corroborate the raw quote.
+    row.indicators.quote = [{ open: [100, 101], high: [102, 114], low: [99, 100], close: [101, 111.6], volume: [9700000, 1] }];
+    return raw;
+  };
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const search = new URL(route.request().url()).searchParams;
+    if (search.has('quotes')) return route.fulfill({ json: { results: { ORCL: payload() }, errors: {} } });
+    if (search.get('symbol') !== symbol) return route.fallback();
+    if (search.get('interval') === '5m') return route.fulfill({ json: { chart: { result: [], error: null } } });
+    return route.fulfill({ json: payload() });
+  });
+  await page.goto('./?page=watchlist');
+  const row = rows(page).first();
+  await expect(board(page).getByRole('button', { name: '價格／漲跌', exact: true })).toBeVisible();
+  await expect(row.locator('.wb-quote > b')).toHaveText('111.60');
+  await expect(row.locator('.wb-quote-date')).toHaveText('盤中（延遲）12/16 01:45 台北');
+  await expect(row.locator('.wb-spark-time')).toHaveText('12/16 01:45 台北');
+  await expect(row.locator('.wb-report-metric').filter({ hasText: '日報 12/14 紐約交易日' })).toHaveCount(3);
+  await expect(row.locator('.wb-report-metric').last()).toHaveText(/18\.60.*TTM・依盤中價/);
+  expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await row.click();
+  await expect(page.getByTestId('active-symbol')).toHaveText(symbol);
+  await expect(page.getByTestId('header-quote').filter({ visible: true })).toContainText('111.60');
+  await expect(page.locator('dt:visible').filter({ hasText: /^TTM$/ }).locator('..').locator('dd')).toHaveText(/18\.6/);
 });

@@ -1,3 +1,4 @@
+import { latestTradedReadout, usFiveMinuteReadout } from './IntradayPriceReadout';
 import { chartVolumeScope } from '../market-data/chartVolumeScope';
 import { palette } from '../app/palette';
 import { usGridMinutes, usGridStart } from '../market-data/usIntradayGrid';
@@ -103,6 +104,8 @@ export class ChartEngine {
   private ohlcRaf = 0;
   private suppressCrosshairReadout = false;
   private ohlcBar: Bar | null = null;
+  private followingLatestReadout = true;
+  private regularQuote: { price: number; asOf: number } | null = null;
   private legacyVolumeValues = new Map<number, number>();
   private legacyVolumeAverageValues = new Map<number, number>();
   private legacyVolumeVisible = false;
@@ -231,16 +234,28 @@ export class ChartEngine {
     } });
     this.renderHeader();
   }
+  private latestReadout() {
+    return latestTradedReadout(this.bars, usFiveMinuteReadout(this.symbol, this.timeframe), this.loadedResult?.missingVolumeAt);
+  }
+  setRegularQuote(symbol: string, timeframe: Timeframe, quote: { price: number; asOf: number } | null) {
+    if (symbol !== this.symbol || timeframe !== this.timeframe) return;
+    this.regularQuote = quote;
+    this.setLatestCandleLine(this.latestReadout());
+    this.renderHeader();
+  }
   private setLatestCandleLine(bar?: Bar) {
-    if (!bar) {
+    const quote = this.regularQuote;
+    const price = quote?.price ?? bar?.close;
+    const title = quote ? '盤中報價' : '';
+    if (price === undefined) {
       if (this.latestCandleLine) this.candles.removePriceLine(this.latestCandleLine);
       this.latestCandleLine = null;
     } else if (this.latestCandleLine) {
-      this.latestCandleLine.applyOptions({ price: bar.close });
+      this.latestCandleLine.applyOptions({ price, title });
     } else {
       this.latestCandleLine = this.candles.createPriceLine({
-        price: bar.close, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true, axisLabelTextColor: palette.bg, title: '',
+        price, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true, axisLabelTextColor: palette.bg, title,
       });
     }
   }
@@ -261,6 +276,7 @@ export class ChartEngine {
     this.setPostPrice(this.symbol, null);
     for (const line of this.maAxisLines.values()) this.candles.removePriceLine(line);
     this.maAxisLines.clear();
+    this.regularQuote = null;
     this.setLatestCandleLine();
     delete this.host.dataset.awayFromLatest;
     this.flushView();
@@ -336,6 +352,7 @@ export class ChartEngine {
     this.volumeAverage.applyOptions({ priceFormat: volumeFormat });
     this.timeframe = timeframe;
     this.bars = result.bars;
+    this.loadedResult = result;
     this.atr = averageTrueRange(result.bars);
     this.barIndices = new Map(result.bars.map((b, i) => [b.time, i]));
     this.indicatorInstances = indicators;
@@ -348,7 +365,8 @@ export class ChartEngine {
       ...result.bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
       ...this.mapper.futureWhitespace().map((b) => ({ time: b.time as UTCTimestamp })),
     ]);
-    this.setLatestCandleLine(result.bars.at(-1));
+    this.regularQuote = null;
+    this.setLatestCandleLine(this.latestReadout());
     this.syncVolumeData(result.bars);
     this.chart.applyOptions({
       ...marketTimeOptions(market, timeframe),
@@ -377,7 +395,6 @@ export class ChartEngine {
       this.callbacks.tool,
     );
     this.syncIndicators(indicators, result.bars, timeframe);
-    this.loadedResult = result;
     this.refreshMaReturns();
     this.syncLegacyVolumeVisibility(indicators, legacyVolume);
     const viewport = restoreViewRange(range, result.bars.length, result.bars);
@@ -387,7 +404,8 @@ export class ChartEngine {
     // Native price-axis dragging disables autoscale on the reused series. That
     // manual scale belongs to the old symbol/timeframe, not the next instrument.
     if (contextChanged) this.candles.priceScale().applyOptions({ autoScale: true });
-    this.ohlcBar = result.bars.at(-1) ?? null;
+    this.followingLatestReadout = true;
+    this.ohlcBar = this.latestReadout() ?? null;
     this.renderHeader();
     this.scheduleVisualFrame();
     this.renderSource(result, market);
@@ -404,22 +422,22 @@ export class ChartEngine {
   patchBars(result: BarResult): boolean {
     const bars = result.bars;
     if (!this.mapper || !this.controller || bars.length !== this.bars.length || bars.some((bar, i) => bar.time !== this.bars[i]!.time)) return false;
-    const following = this.ohlcBar !== null && this.ohlcBar.time === this.bars.at(-1)?.time;
+    const following = this.followingLatestReadout;
     const view = this.chart.timeScale().getVisibleLogicalRange();
     this.bars = bars;
+    this.loadedResult = result;
     this.atr = averageTrueRange(bars);
     this.revision++;
     this.candles.setData([
       ...bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
       ...this.mapper.futureWhitespace().map((b) => ({ time: b.time as UTCTimestamp })),
     ]);
-    this.setLatestCandleLine(bars.at(-1));
+    this.setLatestCandleLine(this.latestReadout());
     this.syncVolumeData(bars);
     this.syncIndicators(this.indicatorInstances, bars, this.timeframe);
-    this.loadedResult = result;
     this.refreshMaReturns();
     if (view) this.chart.timeScale().setVisibleLogicalRange(view);
-    if (following) this.ohlcBar = bars.at(-1)!;
+    if (following) this.ohlcBar = this.latestReadout() ?? null;
     this.controller.refresh();
     this.renderHeader();
     this.scheduleVisualFrame();
@@ -783,8 +801,11 @@ export class ChartEngine {
     }
     const data = param.seriesData.get(this.candles);
     // Missing point means the crosshair left the pane. A point with no candle is drawing space.
-    this.ohlcBar = !param.point ? (this.bars.at(-1) ?? null)
-      : data && 'open' in data ? (data as unknown as Bar) : null;
+    const hovered = data && 'open' in data ? (data as unknown as Bar) : null;
+    const latest = this.latestReadout();
+    const hoveringUntradedTail = hovered?.time === this.bars.at(-1)?.time && hovered?.time !== latest?.time;
+    this.followingLatestReadout = !param.point || hoveringUntradedTail;
+    this.ohlcBar = this.followingLatestReadout ? latest ?? null : hovered;
     this.scheduleVisualFrame();
   };
   private scheduleVisualFrame() {
@@ -860,6 +881,14 @@ export class ChartEngine {
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time)
       ?? (this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, b.time) : null);
     this.header.textContent = `${candleDay ? candleDay + ' 日K · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${formatCandleChange(change, previous, price)}`;
+    const latestBarShown = this.followingLatestReadout && b.time !== this.bars.at(-1)?.time;
+    if (latestBarShown) {
+      const label = marketTimeOptions(getMarketProfile(this.symbol), this.timeframe).localization?.timeFormatter?.(b.time as UTCTimestamp);
+      this.header.textContent = `最近成交 K 棒 ${label} · ${this.header.textContent}`;
+    }
+    if (this.followingLatestReadout && this.regularQuote) {
+      this.header.textContent += ` · 盤中報價 ${price(this.regularQuote.price)}（非 K 棒）`;
+    }
     if (b.volumeSuspect) {
       const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
       this.header.textContent += ` · ${clock} 量柱與同場累計量不符，疑似來源異常，保留原量`;

@@ -13,7 +13,7 @@ import {
 } from '../cloud/settingsApi';
 import { DEFAULT_LIFF_ID } from '../cloud/lineIdentity';
 import { ConsoleDialog } from './ConsoleDialog';
-import { accessState } from '../auth/access';
+import { accessState, currentIdentity } from '../auth/access';
 import { isVisibleStockParameterRow, stockParameterConsoleRows, stockParameterRows } from '../cloud/stockParameters';
 import { saveStockParameters, retryStockParameterCleanup, StockParameterCleanupError } from '../cloud/saveStockParameters';
 import { stockParametersChanged, type useStockParameters } from '../cloud/useStockParameters';
@@ -65,6 +65,7 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
   }, [stockParameters.context]);
   const save = (event: FormEvent) => {
     event.preventDefault();
+    if (!ticker.trim()) return;
     void run(async () => {
       if (existingForTicker) {
         setEditGroup(stockParameterRows(stocks, ticker).find(row => row.group_id !== FIXED_STOCK_GROUP)?.group_id ?? groupId);
@@ -103,9 +104,11 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
         <button type="button" className="ghost-button" disabled={busy} onClick={() => void run(reload)}>
           重新載入參數
         </button>
-        <a href={`https://liff.line.me/${DEFAULT_LIFF_ID}?page=console`} className="text-button">
-          在 LINE 開啟 Atlas
-        </a>
+        {(access.emailAccount ? access.emailAccount.needsLink === false && !!access.emailAccount.lineUserId
+          : !!currentIdentity()) &&
+          <a href={`https://liff.line.me/${DEFAULT_LIFF_ID}?page=console`} className="text-button">在 LINE 開啟 Atlas</a>}
+        {access.emailAccount?.needsLink === false && !access.emailAccount.lineUserId &&
+          <span className="muted">尚未連結 LINE。可到「我的」的帳號卡片連結。</span>}
       </div>
       <>
       <form className="console-form" onSubmit={save}>
@@ -140,7 +143,7 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
             placeholder="20, 50, 200"
           />
         </label>
-        <button type="submit" className="primary-button" disabled={busy || !ready}>
+        <button type="submit" className="primary-button" disabled={busy || !ready || !ticker.trim()}>
           {existingForTicker ? '編輯已有參數' : '新增股票參數'}
         </button>
       </form>
@@ -228,7 +231,7 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
             ))}
           </tbody>
         </table>
-        {ready && !filteredStocks.length && <p className="muted">沒有符合搜尋與組別的股票。</p>}
+        {ready && !filteredStocks.length && <p className="muted">{uniqueStocks.length ? '沒有符合搜尋與組別的股票。' : '還沒有個股均線參數。'}</p>}
       </div>
       {dialog && (
         <ConsoleDialog

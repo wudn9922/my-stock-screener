@@ -78,7 +78,8 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
   const [entryAbovePct, setEntryAbovePct] = useState('0');
   const [exitBelowPct, setExitBelowPct] = useState('0');
   const [direction, setDirection] = useState<StrategyDirection>('long');
-  const isTaiwan = (market ?? result?.market ?? getMarketProfile(symbol)).market === 'TW';
+  const panelMarket = market ?? result?.market ?? getMarketProfile(symbol);
+  const isTaiwan = panelMarket.market === 'TW';
   const [initialCapital, setInitialCapital] = useState(isTaiwan ? '1000000' : '10000');
   const [commissionBps, setCommissionBps] = useState(isTaiwan ? '14.25' : '');
   const [sellTaxBps, setSellTaxBps] = useState(isTaiwan ? '30' : '');
@@ -202,7 +203,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
         return parsed;
       };
       const commission = optionalCost(commissionBps, 'Commission', 10_000);
-      const sellTax = optionalCost(sellTaxBps, 'Tax', 10_000);
+      const sellTax = isTaiwan ? optionalCost(sellTaxBps, 'Tax', 10_000) : undefined;
       const slippage = optionalCost(slippageBps, 'Slippage', 10_000);
       const next = runBacktest({
         config: {
@@ -416,7 +417,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
             以下一根 K 棒開盤價成交 · 不會自動交易。
           </p>
           <p className="small muted">成本設定：手續費 {output.assumptions.commissionBps} bp／每次買賣；
-            賣出證交稅 {output.assumptions.sellTaxBps} bp；滑價 {output.assumptions.slippageBps} bp。</p>
+            {isTaiwan && `賣出證交稅 ${output.assumptions.sellTaxBps} bp；`}滑價 {output.assumptions.slippageBps} bp。</p>
           {includedSessionCloseObservations > 0 && (
             <p className="research-disclaimer" role="status">
               包含 {includedSessionCloseObservations} 筆資料來源回報的 13:30 收盤觀測點，視為瞬時樣本而非一般 K 棒。
@@ -483,8 +484,8 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
           {output.hold && <>
             <h3>同期間買進持有</h3>
             <p>報酬 {percentText(output.hold.totalReturn)} · 最大回撤 {percentText(output.hold.maxDrawdown)}</p>
-            <p className="small muted">首根開盤買進，末根收盤賣出，計入相同手續費、滑價與證交稅。策略未平倉部位按收盤價估值。</p>
-            <EquityChart result={output}/>
+            <p className="small muted">首根開盤買進，末根收盤賣出，計入相同手續費與滑價{isTaiwan && '、賣出證交稅'}。策略未平倉部位按收盤價估值。</p>
+            <EquityChart result={output} market={panelMarket} timeframe={timeframe} />
           </>}
           <details className="research-details">
             <summary>訊號（{output.signals.length}）</summary>

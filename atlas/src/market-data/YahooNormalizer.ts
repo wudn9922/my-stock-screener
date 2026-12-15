@@ -1,3 +1,4 @@
+import { exceedsYahooCumulativeVolume } from './YahooVolumeBound';
 import { usGridStart, usGridMinutes } from './usIntradayGrid';
 import { YAHOO_SOURCE } from './YahooSource';
 import { foreignIndexDailyDate, foreignIndexPrintDate, observeIndex, indexZone } from './foreignIndex';
@@ -155,7 +156,7 @@ function conflictingUsVolumeBound(meta: YahooChartResult['meta'], bars: readonly
     if (bar.time < period.start || bar.time + 300 > stamp || (bar.time - period.start) % 300 !== 0
       || !Number.isSafeInteger(bar.volume) || bar.volume < 0) continue;
     completedShares += bar.volume;
-    if (completedShares > cap) return { symbol: meta.symbol, date, start: period.start, asOf: stamp, shares: cap };
+    if (exceedsYahooCumulativeVolume(completedShares, cap)) return { symbol: meta.symbol, date, start: period.start, asOf: stamp, shares: cap };
   }
 }
 

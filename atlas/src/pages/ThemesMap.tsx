@@ -14,6 +14,8 @@ import {
   clampIndustryPeriod,
   colorValue,
   industryGroups,
+  industryCoverage,
+  repeatedIndustryLabels,
   summarize,
   sectorLabel,
   type IndustryModel,
@@ -223,6 +225,8 @@ function IndustryMap({
   }, [model, period]);
   const cellById = useMemo(() => new Map(model.groups.flatMap((g) => g.cells.map((c) => [c.id, { cell: c, group: g }] as const))), [model]);
 
+  const repeatedLabels = useMemo(() => repeatedIndustryLabels(model), [model]);
+  const counts = useMemo(() => industryCoverage(model, period), [model, period]);
   const views = useMemo(
     (): HeatGroupView[] =>
       mapModel.groups.map((group) => {
@@ -239,7 +243,7 @@ function IndustryMap({
             const original = label !== mapCell.label ? `（${mapCell.label}）` : '';
             return {
               id: mapCell.id,
-              label,
+              label: !entry.cell.merged && repeatedLabels.has(label) ? `${label}（${sector || '未分類'}）` : label,
               value: color.value,
               aria: `${sector ? `${sector} ` : ''}${label}${original}，${summary.count} 檔，${PERIOD_LABELS[period]}報酬 ${formatPercent(color.value, 1)}，開啟成分股`,
               tip: (
@@ -259,7 +263,7 @@ function IndustryMap({
           }),
         };
       }),
-    [mapModel, model, summaries, cellById, agg, period],
+    [mapModel, model, summaries, cellById, agg, period, repeatedLabels],
   );
 
   const open = openId ? cellById.get(openId) : undefined;
@@ -274,6 +278,11 @@ function IndustryMap({
         : `；小產業會很小，可切回「均衡」`;
   return (
     <section className="themes-map" aria-label="產業熱力圖">
+      <p className="map-data-date">產業資料日 {model.asOf ? <time dateTime={model.asOf}>{formatDateTime(model.asOf, false)}</time> : '未提供'}</p>
+      <p className="map-coverage">
+        {counts.roster !== null && <>交易所合資格名單 {counts.roster.toLocaleString('en-US')} 檔 · </>}
+        熱力圖有效名單 {counts.usable.toLocaleString('en-US')} 檔 · {PERIOD_LABELS[period]}有效報酬 {counts.withReturn.toLocaleString('en-US')} 檔
+      </p>
       <div className="map-toolbar">
         <Toolbar
           sizeLabel={sizeLabel}
@@ -303,13 +312,14 @@ function IndustryMap({
         empty="沒有可顯示的產業。"
       />
       <HelpDisclosure label="資料與熱力圖計算說明">
-        資料日 {model.asOf ? formatDateTime(model.asOf, false) : '—'} · {model.universe}
+        {model.universe}
         {model.scope === 'full' ? '（全市場）' : '（每日掃描名單，非全市場）'}，涵蓋 {coverage.total.toLocaleString('en-US')} 檔，其中{' '}
         {coverage.classified.toLocaleString('en-US')} 檔有產業分類。顏色＝{PERIOD_LABELS[period]}報酬，以{weightText}計算。大小＝{sizeText}
         {modeText}。
         {model.basis === 'cap' && coverage.withCap < coverage.total ? ` ${coverage.total - coverage.withCap} 檔缺市值，計入大小與加權時視為 0。` : ''}
         {mapModel.imputed > 0 ? ` ${mapModel.imputed} 個產業沒有大小資料，以中位數代入。` : ''} 成分股少於 {MIN_INDUSTRY_STOCKS} 檔的產業與未分類股票併入「其他」
-        {model.twoLevel ? '（同一 sector 內）' : ''}。方塊太小時不顯示文字，滑過或長按可看詳情。
+        {model.twoLevel ? '（同一來源部門內）' : ''}。方塊太小時不顯示文字，滑過或長按可看詳情。
+        {model.market === 'US' && ' 同名產業附 Nasdaq 原始部門，不重分類。交易所名單含普通股及 ADR；熱力圖僅納入歷史行情符合條件且未標異常的股票，各期報酬另需足夠日 K。市場寬度、突破及警示依各自條件取樣，分母不能直接相比。'}
       </HelpDisclosure>
       {open && (
         <IndustryPanel

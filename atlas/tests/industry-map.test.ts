@@ -1,3 +1,4 @@
+import { industryName } from '../src/pages/industryNames';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseThemes } from '../src/report/themes';
@@ -10,6 +11,8 @@ import {
   colorValue,
   hasUsableProfile,
   industryGroups,
+  industryCoverage,
+  repeatedIndustryLabels,
   resolveMapSource,
   sizeBasis,
   sizeOf,
@@ -402,4 +405,17 @@ describe('large synthetic universe (profile columns)', () => {
     for (const period of ['d1', 'w1', 'm1', 'm3'] as const) for (const group of us.groups) for (const cell of group.cells) summarize(cell.stocks, period, us.basis);
     expect(performance.now() - started).toBeLessThan(1500);
   });
+});
+
+it('keeps an ambiguous industry in both upstream sectors while interpreting Major Banks as banks', () => {
+  const rows: [string, string, string, number, number, null, null, null, null][] = ['Finance', 'Technology'].flatMap((sector, i) =>
+    Array.from({ length: 3 }, (_, j) => [`B${i}${j}`, sector, 'Major Banks', 100, 1, null, null, null, null] as [string, string, string, number, number, null, null, null, null]));
+  const model = buildIndustryModel(market(smallUniverse('US', rows), 'US'))!;
+  expect(industryName('Major Banks', 'US')).toBe('銀行');
+  expect([...repeatedIndustryLabels(model)]).toEqual(['銀行']);
+  expect(model.groups.map(group => group.stocks.length)).toEqual([3, 3]);
+  expect(model.asOf).toBe('2026-10-13');
+  expect(industryCoverage({ ...model, rosterCounts: { listed: 9, rows: 7, anomalies: 1 } }, 'd1'))
+    .toEqual({ roster: 9, usable: 6, withReturn: 6 });
+  expect(industryCoverage(model, 'm1')).toEqual({ roster: null, usable: 6, withReturn: 0 });
 });

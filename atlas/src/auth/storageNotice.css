@@ -118,3 +118,40 @@ a.line-launch-link { margin: 6px 0; text-decoration: none; }
   .storage-policy-account .email-account-details { gap: 6px; }
   .storage-policy-account .email-account-details > p { margin: 0; }
 }
+
+/* Keep a signed-in account card sized to the status and controls rather than
+   centering one line next to a tall column of controls. The login gate is unchanged. */
+.site-account-flow > .storage-policy-account[data-signed-in='true'] {
+  align-content: start;
+  align-items: start;
+  block-size: auto;
+}
+@media (min-width: 1100px) {
+  .site-account-flow > .storage-policy-account[data-signed-in='true'] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.site-account-flow > .storage-policy-account[data-signed-in='true'] .email-account-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, max-content));
+  justify-content: start;
+  gap: 6px 10px;
+}
+.site-account-flow > .storage-policy-account[data-signed-in='true'] .email-account-details > :not(button) {
+  grid-column: 1 / -1;
+}
+.site-account-flow > .storage-policy-account[data-signed-in='true'] .pwa-login-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.site-account-flow > .storage-policy-account[data-signed-in='true'] .email-account-details > p,
+.site-account-flow > .storage-policy-account[data-signed-in='true'] .pwa-login-actions > button {
+  margin: 0;
+}
+.site-account-flow > .storage-policy-account[data-signed-in='true'] .pwa-login-actions > button {
+  width: auto;
+  min-height: 44px;
+}

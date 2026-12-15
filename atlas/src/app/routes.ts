@@ -31,7 +31,7 @@ export type Route =
   /** `market` is only present for Taiwan (`'tw'`); omitted means the US themes. `v: 'map'` shows the heatmap; omitted means the list. */
   | { page: 'themes'; theme?: string; market?: 'tw'; v?: 'map' }
   | { page: 'sentiment' }
-  | { page: 'screener'; group?: string; f?: string }
+  | { page: 'screener'; market?: 'tw' | 'us'; group?: string; f?: string }
   | { page: 'console'; view?: ConsoleView }
   | { page: 'watchlist'; list?: string }
   | { page: 'mexc'; market?: MexcMarket; pair?: string }
@@ -185,7 +185,8 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
   } else if (page === 'screener') {
     const group = params.get('group')?.trim();
     const f = params.get('f')?.trim();
-    route = { page, ...(group && GROUP_KEY.test(group) ? { group } : {}), ...(f && FILTER_PARAM.test(f) ? { f } : {}) };
+    const market = params.get('market')?.trim().toLowerCase();
+    route = { page, ...(market === 'tw' || market === 'us' ? { market } : {}), ...(group && GROUP_KEY.test(group) ? { group } : {}), ...(f && FILTER_PARAM.test(f) ? { f } : {}) };
   } else if (page === 'console' || page === 'watchlist') {
     const list = params.get('list');
     const validList = list && /^[0-9a-f-]{36}$/i.test(list) ? list : undefined;
@@ -236,6 +237,7 @@ export function serializeRoute(route: Route): string {
   if (route.page === 'themes' && route.market) params.set('market', route.market);
   if (route.page === 'themes' && route.v) params.set('v', route.v);
   if (route.page === 'themes' && route.theme) params.set('theme', route.theme);
+  if (route.page === 'screener' && route.market) params.set('market', route.market);
   if (route.page === 'screener' && route.group) params.set('group', route.group);
   if (route.page === 'screener' && route.f) params.set('f', route.f);
   if (route.page === 'watchlist' && route.list) params.set('list', route.list);
