@@ -88,11 +88,13 @@ class RunTests(unittest.TestCase):
         self.assertTrue(body["provider"]["allow_fallbacks"])
         self.assertTrue(body["provider"]["require_parameters"])
         self.assertEqual(body["max_tokens"], 16384)
+        self.assertEqual(body["reasoning"], {"effort": "max", "exclude": True})
 
     def test_fill_route_uses_the_highest_accepted_output_cap(self):
         row = fill.fill_row(50)
         pe.check_openrouter(row)
-        self.assertEqual(row["max_output_tokens"], 16384)
+        self.assertEqual((row["max_output_tokens"], row["reasoning_effort"]), (16384, "max"))
+        self.assertNotIn("reasoning_effort", pe.openrouter_provider())
         self.assertEqual(pe.openrouter_provider()["max_output_tokens"], 8192)
         with self.assertRaises(pe.Invalid):
             pe.check_openrouter(dict(row, max_output_tokens=16385))
