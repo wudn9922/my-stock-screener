@@ -56,10 +56,14 @@
 .app-shell.stock-view-open > .workspace {
   display: none;
 }
+.site.on-chart .chart-page-layout:has(> .app-shell.stock-view-open),
+.site.on-chart .app-shell.stock-view-open {
+  height: auto;
+  overflow: visible;
+}
 .stock-view {
-  flex: 1;
+  flex: 1 0 auto;
   min-height: 0;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -76,6 +80,7 @@
   border-radius: var(--radius);
   background: var(--surface);
 }
+.stock-view-card .volume-analysis-results { max-height: none; overflow: visible; }
 .stock-view-card > h2 {
   margin-bottom: 10px;
   font-size: 17px;

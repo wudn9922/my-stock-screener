@@ -5,7 +5,7 @@ import type { Route } from '../app/routes';
 import { getLegacyDailyResult, getWatchlistDailyResult, searchStocks } from '../app/dataSources';
 import { mergeArchiveDaily } from '../market-data/KlineArchive';
 import type { Bar, Quote } from '../market-data/MarketDataProvider';
-import { liveQuotes, mergeDailyBars } from '../market-data/LiveQuotes';
+import { inRegularSession, liveQuotes, mergeDailyBars } from '../market-data/LiveQuotes';
 import { ExtendedQuoteLine } from './ExtendedQuotes';
 import { calendarDate, getMarketProfile, isIndexSymbol, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { quoteStatus } from '../market-data/quoteStatus';
@@ -334,7 +334,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
       </div>
       <PageFooterNote><p className="wb-caption">
         <span>{tab === 'list' ? list ? `清單：${list.name}` : '我的清單' : 'LINE 熱門美股'}</span>
-        <span>{listDate ? `名單日 ${formatDateTime(listDate, false)} · ` : ''}盤中每分鐘更新（Yahoo 延遲報價）</span>
+        <span>{listDate ? `名單日 ${formatDateTime(listDate, false)} · ` : ''}{statusSymbol ? (inRegularSession(getMarketProfile(statusSymbol), Date.now(), 0) ? '盤中每分鐘更新' : '收盤後顯示收盤價') : '依清單市場顯示行情'}</span>
       </p></PageFooterNote>
       {charts && parameterError && <p role="status">{parameterError}</p>}
       {!charts && !empty && loginRequired && <div className="wb-login"><MarketLoginPrompt compact /></div>}

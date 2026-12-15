@@ -3,7 +3,6 @@ import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
 import { SecRadar } from '../ui/research/SecRadar';
 import { useId, useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react';
-import { ChevronRight } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { ChartAttribution, ReportGate, TrendBadge } from './ReportGate';
 import { MARKET_KEYS, type IndexStatus, type MarketKey, type Report } from '../report/schema';
@@ -72,7 +71,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const href = serializeRoute({ page: 'chart', symbol: index.symbol, tf: '1D' });
   return (
     <article className="card index-card" aria-label={index.name}>
-      <a className="index-card-link" aria-describedby={observation ? observationId : undefined} href={href} onClick={open} aria-label={`${index.name} ${formatPrice(index.close)}，開啟完整圖表`}>
+      <a className="index-card-link" aria-describedby={observation ? observationId : undefined} href={href} onClick={open} aria-label={`${index.name}，開啟完整圖表`}>
       <div className="index-card-head">
         <div className="index-card-name">
           <b>{index.name}</b>
@@ -86,8 +85,8 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
       </div>
       <TrendBadge trend={index.trend} label={index.trendLabel} />
       </a>
-      <MiniChart symbol={index.symbol} height={244} tickMarkFormatter={marketIndexTick} maPeriods={index.maList} interactive showVolume live />
-      <a className="index-card-foot index-card-link" href={href} onClick={open} aria-label={`${index.name}，開啟完整圖表`}>
+      <MiniChart symbol={index.symbol} ariaLabel={`${index.name} 日 K 圖`} height={244} tickMarkFormatter={marketIndexTick} maPeriods={index.maList} interactive showVolume live />
+      <div className="index-card-foot">
         <span className="ma-legend">
           {index.maList.length ? (
             index.maList.map((period, i) => {
@@ -109,9 +108,8 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
             {index.scoreLabel && <b>{index.scoreLabel}</b>}
             {index.score !== null && index.scoreMax ? ` ${index.score > 0 ? '+' : ''}${index.score}/${index.scoreMax}` : ''}
           </>}
-          <ChevronRight size={16} aria-hidden="true" className="card-chevron" />
         </span>
-      </a>
+      </div>
     </article>
   );
 }

@@ -82,7 +82,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
   const unitAt = (index: number) => data.unit === 'eps' ? epsUnitText(history, view.kind, index) : unit;
   const latest = data.latestIndex === null ? null : data.results[data.latestIndex];
   const chip = yoyText(data.yoy, data.unit);
-  const second = data.cagr ? cagrText(data.cagr) : averageText(data.average, data.unit, history.currency);
+  const second = data.cagr ? cagrText(data.cagr) : averageText(data.average, data.unit, history.currency, view.kind);
   const empty = data.values.every((value) => value === null);
   const quarterly = view.kind === 'quarterly';
   const missingEps = metric === 'eps' && history.market === 'US' ? data.values.filter((v) => v === null).length : 0;

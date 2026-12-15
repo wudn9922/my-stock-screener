@@ -444,20 +444,21 @@ export function yoyText(change: ChangeResult | null, unit: MetricUnit): ChipText
   return { text: change.label === '轉虧' ? `轉虧 ${text.slice(4)}` : text, tone: toneOf(change.value) };
 }
 
-/** 「CAGR +6.1%（9.0年）」 or the reason it is not computed. */
+/** 「CAGR +6.1%（9 年）」 or the reason it is not computed. */
 export function cagrText(result: CagrResult | null): ChipText {
   if (!result) return { text: 'CAGR —', tone: 'flat' };
   if (result.value === null) return { text: result.reason?.endsWith('無法計算') ? result.reason + ' CAGR' : 'CAGR —', tone: 'flat' };
-  return { text: `CAGR ${signed(result.value, 1, '%')}（${formatNumber(result.years ?? 0, 1)}年）`, tone: toneOf(result.value) };
+  return { text: `CAGR ${signed(result.value, 1, '%')}（${formatNumber(result.years ?? 0, 0)} 年）`, tone: toneOf(result.value) };
 }
 
-export function averageText(average: { value: number | null; count: number } | null, unit: MetricUnit, currency = 'USD'): ChipText {
+export function averageText(average: { value: number | null; count: number } | null, unit: MetricUnit, currency = 'USD', kind: PeriodKind = 'quarterly'): ChipText {
   if (!average || average.value === null) return { text: '平均 —', tone: 'flat' };
+  const window = `${average.count} ${kind === 'annual' ? '年' : '季'}平均`;
   if (unit === 'money' || unit === 'eps') {
     const scale = moneyScale([average.value]);
-    return { text: `${average.count}期平均 ${formatValue(average.value, unit, scale)}${unitText(unit, currency, scale)}`, tone: 'flat' };
+    return { text: `${window} ${formatValue(average.value, unit, scale)}${unitText(unit, currency, scale)}`, tone: 'flat' };
   }
-  return { text: `${average.count}期平均 ${formatNumber(average.value, unit === 'times' ? 2 : 1)}${unit === 'pct' ? '%' : '倍'}`, tone: 'flat' };
+  return { text: `${window} ${formatNumber(average.value, unit === 'times' ? 2 : 1)}${unit === 'pct' ? '%' : '倍'}`, tone: 'flat' };
 }
 
 // ------------------------------------------------------------------ notes

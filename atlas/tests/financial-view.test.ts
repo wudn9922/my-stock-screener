@@ -54,7 +54,7 @@ describe('financials view model', () => {
     const loss = buildView(fixture('loss-maker.json'), 'annual');
     expect(yoyText(loss.metrics.netIncome.yoy, 'money')).toEqual({ text: '轉盈', tone: 'up' });
     expect(cagrText(loss.metrics.netIncome.cagr).text).toBe('期間有虧損，無法計算 CAGR');
-    expect(cagrText(loss.metrics.revenue.cagr).text).toMatch(/^CAGR \+\d+\.\d%（4\.0年）$/);
+    expect(cagrText(loss.metrics.revenue.cagr).text).toMatch(/^CAGR \+\d+\.\d%（4 年）$/);
     const bank = buildView(fixture('bank.json'), 'annual');
     expect(bank.metrics.grossMargin.latestIndex).toBeNull();
   });

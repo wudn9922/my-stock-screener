@@ -3,7 +3,7 @@ import type { IPanePrimitive, IPanePrimitivePaneView, IPrimitivePaneRenderer, Pa
 import { palette } from '../app/palette';
 import { AXIS_FONT_FAMILY, axisFontSize } from '../chart/AxisAppearance';
 
-export type LegendPart = { text: string; color: string };
+export type LegendPart = { text: string; color: string; date?: string };
 
 const lot = 1000;
 const signed = new Intl.NumberFormat('zh-TW', { signDisplay: 'exceptZero', maximumFractionDigits: 0 });
@@ -46,7 +46,13 @@ export class ForeignPaneLegend implements IPanePrimitive {
   paneViews() { return this.views; }
   setFlow(part: LegendPart | null) { this.flow = part; this.changed(); }
   setHolding(part: LegendPart | null) { this.holding = part; this.changed(); }
-  private parts() { return [this.flow, this.holding].filter((part): part is LegendPart => !!part); }
+  private parts() {
+    const short = (date: string) => date.slice(5).replace('-', '/');
+    const flow = this.flow?.date ? { ...this.flow, text: short(this.flow.date) + ' ' + this.flow.text } : this.flow;
+    const holding = this.holding?.date && this.holding.date !== this.flow?.date
+      ? { ...this.holding, text: this.holding.text + '（' + short(this.holding.date) + '）' } : this.holding;
+    return [flow, holding].filter((part): part is LegendPart => !!part);
+  }
   private changed() {
     const text = this.parts().map(part => part.text).join(' · ');
     if (text === this.text) return;
@@ -68,21 +74,28 @@ export class ForeignPaneLegend implements IPanePrimitive {
     const parts = this.parts();
     this.drawn = this.text;
     if (!parts.length) return;
-    target.useMediaCoordinateSpace(({ context }) => {
+    target.useMediaCoordinateSpace(({ context, mediaSize }) => {
       const size = axisFontSize() - 1;
       context.save();
       context.font = `600 ${size}px ${AXIS_FONT_FAMILY}`;
       context.textBaseline = 'middle';
-      const gap = 10, padX = 5, height = size + 6, x = 4, y = 3;
+      const gap = context.measureText(' · ').width, padX = 5, height = size + 6, x = 4, y = 3;
       const widths = parts.map(part => context.measureText(part.text).width);
       const width = widths.reduce((sum, w) => sum + w, 0) + gap * (parts.length - 1) + padX * 2;
+      // Keep the complete one-line headline inside the plot, even between two wide axes.
+      context.scale(Math.min(1, (mediaSize.width - 2) / (width + x)), 1);
       context.fillStyle = palette.overlay;
       context.fillRect(x, y, width, height);
       let left = x + padX;
       parts.forEach((part, i) => {
         context.fillStyle = part.color;
         context.fillText(part.text, left, y + height / 2);
-        left += widths[i]! + gap;
+        left += widths[i]!;
+        if (i < parts.length - 1) {
+          context.fillStyle = palette.secondary;
+          context.fillText(' · ', left, y + height / 2);
+          left += gap;
+        }
       });
       context.restore();
     });

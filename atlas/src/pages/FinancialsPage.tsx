@@ -1,6 +1,15 @@
+import { MoreHorizontal } from 'lucide-react';
+import { getChartStore, initializeChartStore } from '../app/chartStore';
+import { PUBLIC_BASE } from '../app/HostingMode';
+import { serializeRoute } from '../app/routes';
+import { watchlistStore } from '../watchlists/store';
+import { symbolInAnyList } from '../lists/unifiedLists';
+import { ListPicker } from '../ui/ListPicker';
+import { shareStockLink, StockHeaderShare, StockHeaderStar } from '../ui/StockHeaderIdentity';
+import { StockStatsMenu } from '../ui/StockStatsMenu';
 import { userStorage } from '../auth/storage';
 import type { StockView } from '../ui/StockTabs';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PageProps } from './pageProps';
 import type { FinancialStatement, FinancialsDisplayMode } from '../app/routes';
 import { PageState, Skeleton } from '../ui/PageState';
@@ -54,7 +63,34 @@ export interface FinancialsPageProps extends PageProps {
   /** Handles the stock header's back button. */
   onExit: () => void;
   /** Chooses the chart page view (K線／價量／研究) the next chart navigation opens. */
+  onManageLists?: () => void;
   onStockView?: (view: StockView) => void;
+}
+
+function FinancialStockActions({ symbol, name, tf, onBack, onManage }: {
+  symbol: string; name: string | null; tf?: Timeframe; onBack: () => void; onManage?: () => void;
+}) {
+  const store = getChartStore();
+  const account = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const saved = watchlistStore();
+  const { document } = useSyncExternalStore(saved.subscribe, saved.getSnapshot);
+  const inList = symbolInAnyList(symbol, { favorites: account.app.watchlist, watchlists: document.lists });
+  const [picker, setPicker] = useState(false);
+  const [notice, setNotice] = useState('');
+  const close = useCallback(() => setPicker(false), []);
+  useEffect(() => { void initializeChartStore(store); }, [store]);
+  return <div className="ws-header-actions">
+    <StockHeaderStar symbol={symbol} inList={inList} open={picker} ready={account.ready} onOpen={() => setPicker(true)} />
+    <StockHeaderShare onShare={() => void shareStockLink(
+      `${symbol}${name ? ' ' + name : ''} · Atlas`,
+      window.location.origin + PUBLIC_BASE + serializeRoute({ page: 'chart', symbol, tf: tf ?? '1D' }), setNotice)} />
+    <StockStatsMenu label="更多" triggerLabel="更多操作" testId="stock-more-toggle"
+      trigger={<MoreHorizontal size={22} aria-hidden="true" />}>
+      <button type="button" className="ghost-button" onClick={onBack}>開啟 K 線圖表</button>
+    </StockStatsMenu>
+    {notice && <span className="sr-only" role="status">{notice}</span>}
+    {picker && <ListPicker symbol={symbol} appStore={store} onClose={close} onManage={onManage} />}
+  </div>;
 }
 
 const VIEW_KEY = 'atlas-financials-view-v1';
@@ -104,7 +140,7 @@ function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodK
   return null;
 }
 
-export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onStockView }: FinancialsPageProps) {
+export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onManageLists, onStockView }: FinancialsPageProps) {
   const isTaiwanSymbol = !!symbol && (TAIWAN_SYMBOL_REGEX.test(symbol) || /^\d{4,6}[A-Z]?$/.test(symbol));
   const key = financialsKey(symbol);
   // Company reports exclude 00-prefixed Taiwan funds; indices do not have a financials key.
@@ -357,6 +393,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         key={symbol ?? ''}
         symbol={symbol}
         name={name}
+        commonActions={symbol && <FinancialStockActions symbol={symbol} name={name} tf={tf} onBack={() => onBack()} onManage={onManageLists} />}
         history={history}
         kind={effectiveKind}
         showQuarterly={showQuarterly}

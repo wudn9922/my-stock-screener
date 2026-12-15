@@ -1,3 +1,4 @@
+import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
 import { isStorageScopeChange } from '../market-data/CachedMarketDataProvider';
@@ -15,7 +16,6 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import {
   Activity,
   BellRing,
-  ChevronDown,
   ChevronLeft,
   ChevronsRight,
   Download,
@@ -41,9 +41,6 @@ import {
   Info,
   FlaskConical,
   RefreshCw,
-  Search,
-  Share,
-  Star,
 } from 'lucide-react';
 import { useChartHistoryLoad } from '../market-data/useChartHistoryLoad';
 import { createChartRuntime, useChartWorkspaceState, type ProviderId } from './chartRuntime';
@@ -97,8 +94,8 @@ import { serializeRoute } from './routes';
 import { parseLaunchParams } from './LaunchParams';
 import { legacyVolumeEnabled } from '../storage/schema';
 import { pendingIndexCandleDay } from '../market-data/indexCandleDay';
-import { calendarDate, getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
-import { sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
+import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate } from '../market-data/MarketProfile';
+import { fullSessionVolume, sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
@@ -130,7 +127,7 @@ import { worldQuoteStamp } from '../market-data/WorldAssetProvider';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
-import { ForeignFlowRegion, ForeignTimeframe, ListedFlowLoading, ListedSession } from '../ui/ForeignFlowRegion';
+import { ForeignFlowRegion, ForeignTimeframe, ListedFlowLoading, ListedSession, showForeignFlow } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
@@ -674,8 +671,22 @@ export function App({
     });
     return () => { live = false; };
   }, [volumeBars, symbol]);
-  const sameTime = volumeComparison?.bars === volumeBars && volumeComparison.symbol === symbol
-    ? volumeComparison.value : null;
+  const todaySessionDate = sessionDate(Date.now() / 1000, market);
+  const currentSession = marketCalendar.session(market, Date.now());
+  const postClose = intradayVisible && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol) && providerId === 'market'
+    && currentSession !== null && Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
+  const [fullDaily, setFullDaily] = useState<{ symbol: string; daily: Pick<BarResult, 'bars' | 'quote' | 'asOf' | 'source' | 'missingVolumeAt'> }>();
+  useEffect(() => {
+    if (!postClose) return;
+    return liveQuotes().subscribe(symbol, value => setFullDaily({ symbol, daily: {
+      bars: [...value.bars], missingVolumeAt: value.missingVolumeAt, quote: value.quote, asOf: value.retrievedAt, source: value.source ?? '日 K',
+    } }), { freshOnSubscribe: true });
+  }, [symbol, postClose]);
+  const dailyForRatio = fullDaily?.symbol === symbol && fullDaily.daily
+    || (tf === '1D' && result?.archive && result.archive.lastDate >= todaySessionDate ? result : null);
+  const sameTime = postClose
+    ? dailyForRatio ? fullSessionVolume(dailyForRatio, symbol, Date.now() / 1000, marketCalendar) : null
+    : volumeComparison?.bars === volumeBars && volumeComparison.symbol === symbol ? volumeComparison.value : null;
   const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
@@ -1286,13 +1297,13 @@ export function App({
     ) : null;
   const backupActions = (
     <div className="backup-actions">
-      <button type="button" className="ghost-button" onClick={() => void exportAll()}>
+      <button type="button" className="ghost-button" title="下載備份：圖表畫線、指標與偏好設定" onClick={() => void exportAll()}>
         <Download size={16} />
-        匯出設定
+        匯出圖表設定檔
       </button>
-      <button type="button" className="ghost-button" onClick={() => importRef.current?.click()}>
+      <button type="button" className="ghost-button" title="從 JSON 檔案匯入圖表設定，確認後取代本機設定" onClick={() => importRef.current?.click()}>
         <Upload size={16} />
-        匯入設定
+        匯入圖表設定檔
       </button>
       <button type="button" className="ghost-button" onClick={() => setHelp(true)}>
         <HelpCircle size={16} />
@@ -1382,15 +1393,8 @@ export function App({
   const changeTone = toneClass(headerChange);
   // Cloud MA groups are still editable in 加入清單, but only favorites and saved watchlists fill the star.
   const inAnyList = symbolInAnyList(symbol, { favorites: state.app.watchlist, watchlists: savedLists.lists });
-  const starProps = {
-    'aria-label': inAnyList ? `已在清單中，管理 ${symbol} 的清單` : `加入清單：${symbol}`,
-    title: inAnyList ? '已在清單中（點選管理）' : '加入清單',
-    'aria-haspopup': 'dialog' as const,
-    'aria-expanded': listPickerOpen,
-    'data-testid': 'list-star',
-    disabled: !state.ready,
-    onClick: () => setListPickerOpen(true),
-  };
+  const headerStar = <StockHeaderStar symbol={symbol} inList={inAnyList} open={listPickerOpen}
+    ready={state.ready} onOpen={() => setListPickerOpen(true)} />;
   const fiscalYear = peFigures?.fiscalYear;
   // Keep both periods visible in the compact quote row; the full P/E term
   // remains available to screen readers and in the valuation explanation.
@@ -1408,12 +1412,16 @@ export function App({
   const intradayCoverage = currentSeries && result && !asset && providerId !== 'demo'
     ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
   const showMarketLogin = loginRequired && !dataError;
-  const dataStateLabel = providerId === 'demo' ? '模擬' : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
+  const regularOpen = inRegularSession(market, clockNow, 0);
+  const dataStateLabel = providerId === 'demo' ? '模擬' : !asset && !regularOpen ? '收盤價'
+    : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
-  const compactQuoteState = taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
+  const compactQuoteState = !asset && !regularOpen && providerId !== 'demo'
+    ? (quoteStatus(symbol, headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價')
+    : taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
     : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
   const compactQuoteBadge = showTaiwanQuoteLoading ? '報價載入中…'
-    : <><span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{compactQuoteState}</span>報價</>;
+    : <><span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{compactQuoteState}</span>{compactQuoteState.endsWith('價') ? '' : '報價'}</>;
   const chartStatus = (idle: boolean) => (
     <div className={`chart-status ${idle ? 'chart-status-idle' : 'ws-more-status'}`}>
       <span aria-hidden="true" />
@@ -1437,20 +1445,7 @@ export function App({
       ...(stockView === 'research' ? { benchmark: comparison?.benchmark, sessions: comparison?.sessions } : {}),
     })}`;
     const title = `${ticker}${companyName ? ` ${companyName}` : ''} · Atlas`;
-    if (typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ title, url });
-      } catch (error) {
-        if ((error as Error | undefined)?.name !== 'AbortError') setNotice('無法開啟分享，請從網址列複製連結。');
-      }
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(url);
-      setNotice('已複製個股連結');
-    } catch {
-      setNotice('無法複製連結，請從網址列複製。');
-    }
+    await shareStockLink(title, url, setNotice);
   };
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
@@ -1464,7 +1459,7 @@ export function App({
   const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
   const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactLiveShort = compactLiveStatus
-    ?.replace(/^已收盤 · 延遲來源最後報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, '$1 $2 台北')
+    ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
     // Give the zone the space of 更新於 in the compact row. The full status remains accessible.
     .replace(/^更新於 (\d{2}:\d{2}:\d{2} 台北)$/, '$1')
@@ -1478,28 +1473,11 @@ export function App({
             <ChevronLeft size={22} aria-hidden="true" />
           </button>
         )}
-        <button
-          type="button"
-          className="ws-symbol"
-          aria-label={`切換股票（目前 ${ticker}）`}
-          title="搜尋並切換股票"
-          onClick={() => onOpenSearch?.()}
-        >
-          <span className="ws-symbol-text">
-            {/* The exchange suffix (.TW) is in the market badge; it stays in the text for search and assistive tech. */}
-            <b data-testid="active-symbol">{compactTicker}{ticker.slice(compactTicker.length) && <span className="ws-ticker-suffix">{ticker.slice(compactTicker.length)}</span>}</b>
-            <span className="ws-symbol-name">{companyName ?? marketLabel}</span>
-            <span className="ws-market-tag">{marketLabel}</span>
-          </span>
-          {onOpenSearch && <Search size={15} className="ws-symbol-icon" aria-hidden="true" />}
-        </button>
+        <StockHeaderSymbol chart compact ticker={compactTicker} suffix={ticker.slice(compactTicker.length)}
+          name={companyName} market={marketLabel} onSearch={onOpenSearch} />
         <div className="ws-header-actions">
-          <button type="button" className={`icon-button ws-list-star ${inAnyList ? 'active' : ''}`} {...starProps}>
-            <Star size={22} fill={inAnyList ? 'currentColor' : 'none'} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-          <IconButton label="分享個股連結" onClick={() => void shareStock()}>
-            <Share size={21} strokeWidth={1.8} aria-hidden="true" />
-          </IconButton>
+          {headerStar}
+          <StockHeaderShare onShare={() => void shareStock()} />
           <StockStatsMenu label="更多" triggerLabel="更多操作" testId="stock-more-toggle" className="ws-more-menu" trigger={<MoreHorizontal size={22} aria-hidden="true" />}>
             {(open, close) => (
               <div className="ws-more-list">
@@ -1515,7 +1493,7 @@ export function App({
                 )}
                 {SCREENER_HOSTING ? (
                   <button className="ws-more-item" type="button" aria-label={`更新 ${symbol} K 線`}
-                    title="只重新抓取目前股票的最新可用 K 線；Yahoo 仍為延遲行情。"
+                    title="只重新抓取目前股票的最新可用 K 線；不會重新載入其他股票。"
                     disabled={loading || refreshing || !state.ready}
                     onClick={() => { close(); void refreshCurrentStock(); }}>
                     <RefreshCw size={18} aria-hidden="true" />{refreshing ? '更新中…' : '更新 K 線'}
@@ -1543,7 +1521,7 @@ export function App({
                 <StockStatsMenu inline label="行情資料說明" testId="source-info-toggle" trigger="資料說明">
                   {(sourceOpen) => <div className="source-details">
                     {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
-                    {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
+                    {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : regularOpen ? staticHostingText : staticHostingText.replaceAll('延遲行情', '行情').replaceAll('延遲報價', '報價')}</p>}
                     {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
                     {currentSeries && <div className="events-source">{eventsStatus}</div>}
                     {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active={open && sourceOpen} />}
@@ -1571,7 +1549,7 @@ export function App({
             <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{unit}</small>
           </div>
           {worldSnapshot}
-          <div className={compactLiveStatus?.startsWith('已收盤 · 延遲來源') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
+          <div className={compactLiveStatus?.startsWith('已收盤 · 尚待收盤價') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
             <span className="ws-meta-item">{compactQuoteBadge}</span>
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
@@ -1620,22 +1598,7 @@ export function App({
       className={`app-shell ${tablet && sheet ? 'tablet-context-open' : ''} ${chartFocus.isFocused ? 'chart-focus' : ''} ${stockView !== 'chart' ? 'stock-view-open' : ''}`}
     >
       {mobile ? compactHeader : <header className="ws-header" inert={inertBackground} aria-hidden={inertBackground}>
-        <button
-          type="button"
-          className="ws-symbol"
-          aria-label={`切換股票（目前 ${asset?.ticker ?? symbol}）`}
-          title="搜尋並切換股票"
-          onClick={() => onOpenSearch?.()}
-        >
-          <span className="ws-symbol-text">
-            <b data-testid="active-symbol">{asset?.ticker ?? symbol}</b>
-            <small>
-              <span className="ws-symbol-name" title={companyName}>{companyName ?? marketLabel}</span>
-              <span className="ws-market-tag">{marketLabel}</span>
-            </small>
-          </span>
-          {onOpenSearch ? <Search size={16} className="ws-symbol-icon" /> : <ChevronDown size={16} className="ws-symbol-icon" />}
-        </button>
+        <StockHeaderSymbol chart ticker={ticker} name={companyName} market={marketLabel} onSearch={onOpenSearch} />
         <div className="ws-price-block"><div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote">
           <b>{formatPrice(headerPrice, asset?.precision)}</b>
           <span>
@@ -1711,12 +1674,11 @@ export function App({
               模擬資料 · 改用真實行情
             </button>
           )}
-          <button type="button" className={`icon-button ws-list-star ${inAnyList ? 'active' : ''}`} {...starProps}>
-            <span className="star-glyph" aria-hidden="true">{inAnyList ? '★' : '☆'}</span>
-          </button>
+          {headerStar}
+          <StockHeaderShare onShare={() => void shareStock()} />
           {SCREENER_HOSTING ? (
             <button className="ghost-button ws-refresh-button" type="button" aria-label={`更新 ${symbol} K 線`}
-              title="只重新抓取目前股票的最新可用 K 線；Yahoo 仍為延遲行情。"
+              title="只重新抓取目前股票的最新可用 K 線；不會重新載入其他股票。"
               disabled={loading || refreshing || !state.ready}
               onClick={() => void refreshCurrentStock()}>
               <RefreshCw size={17} aria-hidden="true" />{refreshing ? '更新中…' : '更新 K 線'}
@@ -1729,13 +1691,10 @@ export function App({
           <StockStatsMenu label="行情資料說明" testId="source-info-toggle" trigger={<Info size={16} />}>
             {open => <div className="source-details">
               {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
-              {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : staticHostingText}</p>}
+              {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : regularOpen ? staticHostingText : staticHostingText.replaceAll('延遲行情', '行情').replaceAll('延遲報價', '報價')}</p>}
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
               {currentSeries && <div className="events-source">{eventsStatus}</div>}
               {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active={open} />}
-              <button type="button" className="ghost-button ws-share-link" onClick={() => void shareStock()}>
-                <Share size={16} strokeWidth={1.8} aria-hidden="true" />分享個股連結
-              </button>
             </div>}
           </StockStatsMenu>
         </div>
@@ -1762,7 +1721,7 @@ export function App({
             </Suspense>
           </div>}
           <div className="stock-view-card">
-            <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} options={comparison} onChange={onComparisonChange} /></Suspense>
+            <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} name={companyName} options={comparison} onChange={onComparisonChange} /></Suspense>
           </div>
           <div className="stock-view-card">
             <h2>{market.market === 'TW' ? '官方公告與處置' : 'SEC 重大事件'}</h2>
@@ -1879,7 +1838,7 @@ export function App({
                     </div>
                   )}
                   {!unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
-                    <SameTimeVolumeChip symbol={symbol} ratio={sameTime} indexVolume={indexVolume}
+                    <SameTimeVolumeChip symbol={symbol} ratio={sameTime} postClose={postClose} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
                   {chartIndicators.map((i) => {
@@ -1938,12 +1897,12 @@ export function App({
                   data-testid="ma-return-readout" role="region" aria-label="均線區段極值與影線穿插明細"
                   tabIndex={0} aria-live="off" />
               )}
-              {active && foreignFlowSupported && foreignFlowEnabled && (
+              {showForeignFlow(stockView, active, foreignFlowSupported, foreignFlowEnabled) && (
                 <ForeignFlowRegion>
                   <ForeignTimeframe daily={tf === '1D'}>
                     {symbol.endsWith('.TW') ? (
                       <ListedSession quote={entryQuote} status={quoteAccess.status}>
-                        {stockView === 'chart' && currentSeries && engine.current &&
+                        {currentSeries && engine.current &&
                           catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
                           ? <Suspense fallback={<ListedFlowLoading />}>
                               <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars}
@@ -2047,7 +2006,8 @@ export function App({
         className="sr-only"
         type="file"
         accept="application/json,.json"
-        aria-label="設定檔"
+        aria-label="圖表設定檔"
+        title="匯入 Atlas 圖表的畫線、指標與偏好設定（JSON）"
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) void importAll(file);
