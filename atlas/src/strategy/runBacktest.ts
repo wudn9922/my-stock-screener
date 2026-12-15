@@ -209,6 +209,7 @@ export function runBacktest(input: StrategyInput): StrategyResult {
     dateRange: equity.length ? { from: bars[0].time, to: equity.at(-1)!.time } : null,
   };
   return {
+    hold: buyAndHold(bars.slice(0,equity.length), input.initialCapital, commissionRate, slippageRate, costs.sellTaxBps / 10000),
     config: { ...input.config, symbol: costs.symbol },
     assumptions: {
       execution: 'next-bar-open',
@@ -241,4 +242,20 @@ function currentEquity(cash: number, position: ActivePosition | null, markPrice:
 function checked(value: number, label: string): number {
   if (!Number.isFinite(value)) throw new Error(`Strategy calculation produced a non-finite ${label}`);
   return value;
+}
+
+// Enter at the first open and liquidate at the last closed bar. Intermediate marks use the close.
+function buyAndHold(bars:readonly Bar[], capital:number, commission:number, slip:number, tax:number) {
+  if (!bars.length || !bars[0].open) return null;
+  const quantity = capital / (bars[0].open * (1+slip) * (1+commission));
+  let peak = capital, maxDrawdown = 0;
+  const equity = bars.map(({time,close},index) => {
+    const exit = index === bars.length-1 ? (1-slip)*(1-commission-tax) : 1;
+    const equity = checked(quantity*close*exit, 'hold equity');
+    peak = Math.max(peak,equity);
+    const drawdown = (peak-equity)/peak;
+    maxDrawdown = Math.max(maxDrawdown,drawdown);
+    return {time,equity,drawdown};
+  });
+  return {equity,maxDrawdown,totalReturn:equity.at(-1)!.equity/capital-1};
 }

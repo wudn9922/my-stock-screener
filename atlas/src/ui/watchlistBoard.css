@@ -284,3 +284,11 @@
 }
 .watchlist-page > .watchlist-board + .upcoming-events { margin-block-start: 12px; }
 .watchlist-page > .watchlist-board:has(.wb-list-toolbar:empty) .wb-list-toolbar { display: none; }
+
+/* Desktop column view: the list caption sits beside the list toolbar so the quote rows keep their share of the page. */
+@media (min-width: 1100px) {
+  .watchlist-page .watchlist-board:has(.wb-grid) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; row-gap: 4px; }
+  .watchlist-page .watchlist-board:has(.wb-grid) > * { grid-column: 1 / -1; }
+  .watchlist-page .watchlist-board:has(.wb-grid) > .wb-list-toolbar { grid-column: 1; }
+  .watchlist-page .watchlist-board:has(.wb-grid) > .wb-caption { grid-column: 2; align-self: center; flex-direction: column; gap: 0; text-align: right; }
+}

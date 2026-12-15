@@ -1,3 +1,8 @@
+import {metric,orderRows,useColumns,MetricCell} from './MarketColumns';
+import {useCompactLayout} from './useCompactLayout';
+import {loadUniverse} from '../report/universe';
+import type {GroupItem} from '../report/schema';
+import {getPeFigures,screenerPeValue} from '../fundamentals/peFigures';
 import { listSnapshot } from '../watchlists/listSnapshot';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { OpenChartOptions } from '../app/Site';
@@ -30,6 +35,7 @@ export type BoardTab = 'list' | 'trending' | 'signals';
 interface BoardRow {
   symbol: string;
   name: string;
+  item?:GroupItem; pe?:number|null; mode?:string; shares?:boolean;
 }
 
 const FIRST_ROWS = 20;
@@ -216,6 +222,11 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
           {profile.market === 'US' && !isIndexSymbol(row.symbol) && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
+        {row.mode && <>
+          <MetricCell item={row.item} column="volume" shares={row.shares}/>
+          {row.mode!=='fundamental' && <><MetricCell item={row.item} column="ratio"/><MetricCell item={row.item} column="ma"/></>}
+          {row.mode!=='technical' && <span className="market-number">{row.pe?.toFixed(2)??'—'}</span>}
+        </>}
       </a>
     </li>
   );
@@ -251,9 +262,11 @@ function useTrending(wanted: boolean) {
  * 自選 home: a quote board (saved list / LINE 熱門 / monitor signals with daily change and a
  * short path) above list management. Quotes never write to storage; cloud restore is an explicit action.
  */
-export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists, onSourceChange, list, lists, parameters, parametersReady, parameterError, onSelectList, openChart, navigate }: {
+export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActive = false, onShowLists, onSourceChange, list, lists, parameters, parametersReady, parameterError, onSelectList, openChart, navigate }: {
+  actionsOpen?: boolean;
   holdingsActive?: boolean;
   onShowLists?: () => void;
+  onCreate: () => void;
   onSourceChange?: (source: BoardTab) => void;
   viewSwitch?: ReactNode;
   parameters: readonly ParameterStock[];
@@ -287,7 +300,27 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
     : trending?.status === 'ok'
         ? trending.data.symbols.map((symbol) => ({ symbol, name: symbol }))
         : [];
-  const shown = expanded ? rows : rows.slice(0, FIRST_ROWS);
+  const compact=useCompactLayout();
+  const [mode,setMode]=useState('default');
+  const columns=useColumns();
+  const [facts,setFacts]=useState(new Map<string,{item:GroupItem,pe:number|null}>());
+  const symbols=compact||charts||details?'':rows.map(r=>r.symbol).join(',');
+  useEffect(()=>{
+    if(!symbols)return;
+    let active=true;
+    void loadUniverse().then(async data=>{
+      if(!active||data.status!=='ok')return;
+      const wanted=new Set(symbols.split(','));
+      const items=Object.values(data.universe.markets).flatMap(m=>m?.items??[]).filter(i=>wanted.has(i.symbol));
+      const entries=await Promise.all(items.map(async item=>[item.symbol,{item,pe:screenerPeValue(await getPeFigures(item.symbol,item.close))}] as const));
+      if(active)setFacts(new Map(entries));
+    });
+    return ()=>{active=false};
+  },[symbols]);
+  const shares=rows.some(r=>getMarketProfile(r.symbol).market==='US');
+  const ordered=compact?rows:orderRows(rows.map(r=>({...r,mode,shares,...facts.get(r.symbol)})),columns.sort,(r,k)=>
+    k==='price'?liveQuotes().latest(r.symbol)?.quote?.price??r.item?.close:metric(r.item,k,r.pe));
+  const shown = expanded ? ordered : ordered.slice(0, FIRST_ROWS);
   const latestQuote = latestBoardQuote(shown.map(row => liveQuotes().latest(row.symbol)?.quote));
   const statusSymbol = latestQuote?.symbol ?? shown[0]?.symbol;
   const quoteUpdatedAt = latestQuote?.retrievedAt ? latestQuote.retrievedAt * 1000 : liveAt;
@@ -295,7 +328,7 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
   const listDate = list && tab === 'list' ? listSnapshot(list)?.date : undefined;
   // The chart's previous/next walks every row of this source (not only the first 20 shown).
   const sourceName = tab === 'list' ? list?.name ?? '我的清單' : 'LINE 熱門美股';
-  const listContext = chartList(sourceName, rows);
+  const listContext = chartList(sourceName, ordered);
   const openFromList = (options: OpenChartOptions) => openChart({ ...options, list: listContext });
   const open = (row: BoardRow) => openFromList({ symbol: row.symbol, ...(row.name !== row.symbol ? { name: row.name } : {}) });
 
@@ -304,15 +337,14 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
     empty = tab === 'list'
       ? hasLists
         ? <p>這份清單還沒有入選股票；下方「清單追蹤結果」載入後會自動更新。</p>
-        : <><p>這台裝置還沒有自選清單。可以到選股頁用篩選條件建立，或建立手動清單。</p>
-          <button type="button" className="ghost-button" onClick={() => navigate({ page: 'screener' })}>到選股建立清單</button></>
+        : <EmptyWatchlist onCreate={onCreate} navigate={navigate}/>
       : trending?.status === 'error'
           ? <><p>{trending.message}</p><button type="button" className="ghost-button" onClick={retry}>重試</button></>
           : <p>載入 LINE 熱門美股…</p>;
 
   return (<>
     {!holdingsActive && tab !== 'signals' && !inlineRestore && <CloudRestoreNotice />}
-    <section className="watchlist-board" data-holdings-active={holdingsActive || undefined} aria-label="自選行情">
+    <section inert={actionsOpen} aria-hidden={actionsOpen || undefined} className="watchlist-board" data-holdings-active={holdingsActive || undefined} aria-label="自選行情">
       <div className="wb-toolbar">{!holdingsActive && <div className="wb-tabs" role="group" aria-label="行情來源">
         {([['list', '我的清單'], ['trending', 'LINE 熱門'], ['signals', '突破訊號']] as const).map(([key, label]) => (
           <button key={key} type="button" aria-pressed={!holdingsActive && tab === key} className={!holdingsActive && tab === key ? 'active' : ''} onClick={() => {
@@ -329,6 +361,8 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
           {lists.map(entry => <option key={entry.id} value={entry.id}>{entry.name}（{entry.market === 'TW' ? '台股' : '美股'}）</option>)}
         </select></label>
       </div>}
+      {!compact && !charts && !details && rows.length > 0 && <label className="wb-columns">欄位 <select aria-label="自選欄位" value={mode} onChange={e=>{setMode(e.target.value);columns.reset()}}>
+              <option value="default">預設</option><option value="technical">技術</option><option value="fundamental">基本面</option></select></label>}
       {rows.length > 0 && <button type="button" className="ghost-button wb-detail-toggle" aria-label={details ? '返回簡易行情' : '開啟行情明細'} aria-pressed={details} onClick={() => {setCharts(false); setDetails(v=>!v);}}>{details ? '簡易' : '明細'}</button>}
       {rows.length > 0 && <button type="button" className="ghost-button wb-chart-toggle" aria-label={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} title={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} aria-pressed={charts} onClick={() => {setDetails(false); setCharts(value => !value);}}>
         {charts ? '清單' : '圖表'}
@@ -343,9 +377,13 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
       {!charts && !empty && loginRequired && <div className="wb-login"><MarketLoginPrompt compact /></div>}
       {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
         parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
+        <div className={compact?undefined:'wb-grid '+mode}>
+          {!compact && <>
+            <div className="market-head" role="row">{columns.headers(mode==='default'?['symbol','trend','price','volume','ratio','ma','pe']:mode==='technical'?['symbol','trend','price','volume','ratio','ma']:['symbol','trend','price','volume','pe'],shares)}</div>
+          </>}
         <ul className="wb-rows" aria-label="自選行情列表">
           {shown.map((row) => <QuoteRow key={row.symbol} row={row} onOpen={open} onLoginRequired={() => setLoginRequired(true)} />)}
-        </ul>
+        </ul></div>
       )}
       {!charts && rows.length > shown.length && (
         <button type="button" className="text-button wb-more" onClick={() => setExpanded(true)}>顯示全部 {rows.length} 檔</button>
@@ -353,4 +391,9 @@ export function WatchlistBoard({ viewSwitch, holdingsActive = false, onShowLists
       </>)}
     </section>
   </>);
+}
+
+export function EmptyWatchlist({onCreate,navigate}:{onCreate:()=>void;navigate:(route:Route)=>void}){
+  return <><p>這台裝置還沒有自選清單。可以到選股頁用篩選條件建立，或建立手動清單。</p>
+          <button type="button" className="ghost-button" onClick={() => navigate({ page: 'screener' })}>到選股建立清單</button> <button type="button" className="primary-button" onClick={onCreate}>建立手動清單</button></>;
 }

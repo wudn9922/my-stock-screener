@@ -54,7 +54,7 @@ export function AlertPanel({
   const [period, setPeriod] = useState('20');
   const [drawingId, setDrawingId] = useState('');
   const [error, setError] = useState('');
-  const alerts = snapshot.app.alerts.filter((alert) => alert.symbol === symbol && alert.timeframe === timeframe);
+  const alerts = snapshot.app.alerts.filter((alert) => alert.symbol === symbol && (alert.kind === 'level' || alert.timeframe === timeframe));
   const alertDrawings = drawings.filter((drawing) => drawing.symbol === symbol && (drawing.type === 'horizontal' || drawing.type === 'ray'));
 
   const create = (event: FormEvent<HTMLFormElement>) => {
@@ -65,7 +65,7 @@ export function AlertPanel({
       const definition: AlertDefinition = {
         id: crypto.randomUUID(),
         symbol,
-        timeframe,
+        ...(kind === 'level' ? {} : {timeframe}),
         kind,
         direction: kind === 'level' ? direction : 'cross',
         ...(kind === 'level' ? { level: levelValue } : {}),
@@ -194,8 +194,9 @@ export function AlertPanel({
       {error && <p className="research-error" role="alert">{error}</p>}
       {discordNotice && <p className="small" role="status">{discordNotice}</p>}
       <div className="alert-list" aria-live="polite">
-        <h3>{symbol} · {timeframe} 的提醒</h3>
-        {!alerts.length ? <p className="small muted">此股票與週期尚無提醒。</p> : alerts.map((alert) => (
+        {[true,false].map(price => <div key={String(price)}>
+        <h3>{price ? `${symbol} 的價格提醒` : `${timeframe} 的均線／畫線提醒`}</h3>
+        {alerts.filter(alert => (alert.kind === 'level') === price).map((alert) => (
           <article className="alert-card" key={alert.id}>
             <div className="alert-card-heading">
               <b>{alert.kind === 'level' ? `價格${{ above: '向上穿越', below: '向下穿越', cross: '穿越' }[alert.direction]} ${alert.level}` : alert.kind === 'ma' ? `穿越 ${alert.maType} ${alert.period}` : '穿越畫線'}</b>
@@ -217,6 +218,8 @@ export function AlertPanel({
             {alert.kind === 'level' && discordUnavailable && <p className="small muted">{discordUnavailable}</p>}
           </article>
         ))}
+        </div>)}
+        {!alerts.length && <p className="small muted">此股票與週期尚無提醒。</p>}
       </div>
     </section>
   );

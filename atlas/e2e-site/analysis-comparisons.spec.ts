@@ -585,7 +585,7 @@ for (const [name, route, ready] of [
         reason: '收盤快照已更新' }],
     } }));
     await page.goto('./' + route);
-    const main = page.locator('main');
+    const main = page.locator('#main');
     await expect(main.locator(ready).filter({ visible: true }).first()).toBeVisible();
     // Browser text, not DOM textContent or a sanitised copy.
     expect(await main.innerText()).not.toMatch(/›\s*›|＋\s*＋/);

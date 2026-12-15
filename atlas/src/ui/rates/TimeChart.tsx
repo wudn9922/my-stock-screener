@@ -71,7 +71,7 @@ export function TimeChart({
   format,
   ariaLabel,
   zeroLine = false,
-  onHover,
+  onHover, onPick,
   className = 'rates-time-chart',
   zoom = false,
   bands = [],
@@ -87,6 +87,7 @@ export function TimeChart({
   format: (value: number) => string;
   ariaLabel: string;
   zeroLine?: boolean;
+  onPick?: (date: string) => void;
   onHover?: (values: Record<string, number> | null, time: string | null) => void;
   className?: string;
   zoom?: boolean;
@@ -107,6 +108,8 @@ export function TimeChart({
   const pointsRef = useRef(0);
   const scaleRef = useRef({ leftScale, rightScale });
   scaleRef.current = { leftScale, rightScale };
+  const pickRef = useRef(onPick);
+  pickRef.current = onPick;
   const hoverRef = useRef(onHover);
   hoverRef.current = onHover;
   const formatRef = useRef(format);
@@ -158,6 +161,11 @@ export function TimeChart({
         return id + ' ' + formatter(value);
       })].join(' · ');
     };
+    const pick = (param: MouseEventParams) => {
+      const day = timeKey(param.time);
+      if (day) pickRef.current?.(day);
+    };
+    chart.subscribeClick(pick);
     chart.subscribeCrosshairMove(move);
     const updateRange = (range: LogicalRange | null) => {
       if (countRef.current && range) countRef.current.textContent = String(Math.min(pointsRef.current, Math.max(0, Math.min(pointsRef.current - 1, Math.floor(range.to)) - Math.max(0, Math.ceil(range.from)) + 1)));
@@ -165,6 +173,7 @@ export function TimeChart({
     chart.timeScale().subscribeVisibleLogicalRangeChange(updateRange);
     return () => {
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(updateRange);
+      chart.unsubscribeClick(pick);
       chart.unsubscribeCrosshairMove(move);
       chart.remove();
       chartRef.current = null;

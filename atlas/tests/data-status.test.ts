@@ -256,3 +256,13 @@ it("only reports recognized current artifact outcomes without weakening the snap
   const missing = parseDataStatus(statusFixture);
   expect(missing.status === "ok" && missing.data.artifactOutcomes).toBeUndefined();
 });
+
+it("labels a missed Saturday publication separately from a manual preview",()=>{
+ const parsed=parseDataStatus({...statusFixture,workflows:[{...statusFixture.workflows[0],file:"schedule-us-saturday.yml",status:"late",conclusion:null}]});
+ expect(parsed.status==="ok"&&workflowLabel(parsed.data.workflows[0])).toBe("上週六未交付");
+});
+
+it('does not count last week’s success as the current Saturday slot',()=>{
+ const parsed=parseDataStatus({...statusFixture,generatedAt:'2026-12-15T04:00:00Z',workflows:[{...statusFixture.workflows[0],file:'schedule-us-saturday.yml',startedAt:'2026-12-05T09:00:00Z',conclusion:'success'}]});
+ expect(parsed.status==='ok'&&workflowLabel(parsed.data.workflows[0])).toBe('上週六未交付');
+});

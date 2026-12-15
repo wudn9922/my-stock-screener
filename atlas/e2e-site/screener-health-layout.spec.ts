@@ -59,7 +59,7 @@ test('[b14-b] detailed desktop rows add RS, compact remains simpler', async ({ p
   const width = page.viewportSize()!.width;
   if (width >= 1100) {
     await expect(page.locator('.screener-head')).toContainText('RS 百分位');
-    await expect(page.locator('.screener-head')).toContainText('均線乖離');
+    await expect(page.locator('.screener-head')).toContainText('MA20 乖離');
     await expect(page.locator('.screener-head')).not.toContainText('備註');
     await expect(row.locator('.row-rs')).toHaveText('73');
   }

@@ -91,7 +91,7 @@ test('view toggle switches between the list and the industry heatmap and keeps t
   expect(errors).toEqual([]);
 });
 
-test('period, weighting and size controls change the map; the industry map offers 1日 to 3月 only', async ({ page }) => {
+test('period, weighting and size controls change the map; the industry map offers all six periods', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockMap(page);
   await page.goto('./?page=themes&market=tw&v=map');
@@ -99,7 +99,7 @@ test('period, weighting and size controls change the map; the industry map offer
   // Taiwan is one level: no sector headers.
   await expect(page.locator('.map-group-head')).toHaveCount(0);
   const periods = page.getByRole('group', { name: '期間' });
-  await expect(periods.getByRole('button')).toHaveText(['1日', '1週', '1月', '3月']);
+  await expect(periods.getByRole('button')).toHaveText(['1日', '1週', '1月', '3月', '6月', 'YTD']);
   await expect(page.locator('.map-legend')).toContainText('1月報酬');
   // The theme parent filter belongs to themes, not industries.
   await expect(page.getByRole('group', { name: '產業大類' })).toHaveCount(0);
@@ -142,13 +142,13 @@ test('period, weighting and size controls change the map; the industry map offer
   expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 });
 
-test('a stored period beyond 3 months shows as 3月 on the industry map and comes back on the list', async ({ page }) => {
+test('a stored period beyond 3 months is retained on the industry map and comes back on the list', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockMap(page);
   await page.addInitScript(key => localStorage.setItem(key, JSON.stringify({ period: 'ytd', mode: 'return' })), accountPreference('atlas-themes-view-v1'));
   await page.goto('./?page=themes&v=map');
   const periods = page.getByRole('group', { name: '期間' });
-  await expect(periods.getByRole('button', { name: '3月' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(periods.getByRole('button', { name: 'YTD' })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('group', { name: '檢視' }).getByRole('button', { name: '題材輪動' }).click();
   await expect(page.getByRole('group', { name: '期間' }).getByRole('button', { name: 'YTD' })).toHaveAttribute('aria-pressed', 'true');
 });
@@ -170,7 +170,7 @@ test('an industry cell opens the constituent panel, and a row opens the stock ch
   expect(await rows.count()).toBeGreaterThanOrEqual(3);
   expect(await rows.count()).toBeLessThanOrEqual(100);
   // Sorted by market cap, largest first (the sub-line carries the cap).
-  await expect(dialog.getByRole('group', { name: '成分股期間' }).getByRole('button')).toHaveText(['1日', '1週', '1月', '3月']);
+  await expect(dialog.getByRole('group', { name: '成分股期間' }).getByRole('button')).toHaveText(['1日', '1週', '1月', '3月', '6月', 'YTD']);
   // Escape closes the panel and the heatmap stays.
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);

@@ -1,5 +1,6 @@
 {
   "required": [
+    "approved.spec.ts",
     "entry-risk.spec.ts",
     "foreign-flow.spec.ts",
     "b15-stock-chart.spec.ts",
