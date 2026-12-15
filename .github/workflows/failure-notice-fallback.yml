@@ -38,6 +38,7 @@ on:
       - "Taiwan Theme Rotation"
       - "Taiwan Chips"
       - "Full-Market Universe"
+      - "Refresh nightly market indicators"
       - "TW Margin Temperature"
       - "Dependency vulnerability audit"
     types: [completed]

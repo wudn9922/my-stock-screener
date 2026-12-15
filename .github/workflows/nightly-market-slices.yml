@@ -52,3 +52,18 @@ jobs:
       - name: Publish only the three verified nightly indicator slices
         if: steps.slices.outputs.ready == 'true'
         run: python -u scripts/generated_branch.py publish nightlyMarketSlices
+
+  notify-system-failure:
+    needs: ["refresh"]
+    if: ${{ always() && (failure() || cancelled()) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      title: "${{ github.workflow }} · 晚間市場指標發布失敗／取消"
+      needs-json: ${{ toJSON(needs) }}
+    secrets:
+      DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
+      LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+      LINE_USER_ID: ${{ secrets.LINE_USER_ID }}

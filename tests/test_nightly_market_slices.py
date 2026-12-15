@@ -48,7 +48,10 @@ class TestNightlyMarketSlices(TestCase):
         self.assertEqual(follower[True], {"workflow_run": {
             "workflows": ["Full-Market Universe"], "types": ["completed"], "branches": ["main"],
         }})
-        self.assertEqual(set(follower["jobs"]), {"refresh"})
+        self.assertEqual(set(follower["jobs"]), {"refresh", "notify-system-failure"})
+        notify = follower["jobs"]["notify-system-failure"]
+        self.assertIn("failure() || cancelled()", notify["if"])
+        self.assertEqual(notify["uses"], "./.github/workflows/notify-failure.yml")
         job_steps = follower["jobs"]["refresh"]["steps"]
         self.assertEqual(sum("publish nightlyMarketSlices" in step.get("run", "") for step in job_steps), 1)
         self.assertFalse(any("notify" in str(step).lower() for step in job_steps))
@@ -56,7 +59,7 @@ class TestNightlyMarketSlices(TestCase):
         self.assertEqual(owner, ["docs/report/nightly-market-slices.json"])
         parent = yaml.safe_load((workflows / "universe-full.yml").read_text())
         capture = next(step for step in parent["jobs"]["build"]["steps"] if step.get("id") == "nightly_inputs")
-        for producer in ("universe_collect", "breadth_full", "notice_soft_07", "publish_generated"):
+        for producer in ("universe_collect", "archive_stage", "archive_instrument_stage", "breadth_full", "notice_soft_07", "publish_generated"):
             self.assertIn(f"steps.{producer}.outcome == 'success'", capture["if"])
 
     def test_only_verified_nightly_attempt_in_taipei(self):

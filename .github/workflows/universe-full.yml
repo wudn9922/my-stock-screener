@@ -344,11 +344,12 @@ jobs:
 
       - name: Pin the public nightly Taiwan inputs to this universe attempt
         id: nightly_inputs
-        if: always() && !cancelled() && github.event_name == 'workflow_run' && steps.universe_collect.outcome == 'success' && steps.breadth_full.outcome == 'success' && steps.notice_soft_07.outcome == 'success' && steps.publish_generated.outcome == 'success'
+        if: always() && !cancelled() && github.event_name == 'workflow_run' && steps.universe_collect.outcome == 'success' && steps.archive_stage.outcome == 'success' && steps.archive_instrument_stage.outcome == 'success' && steps.breadth_full.outcome == 'success' && steps.notice_soft_07.outcome == 'success' && steps.publish_generated.outcome == 'success'
         continue-on-error: true
         run: python -m scripts.nightly_market_slices stage --source "$RUNNER_TEMP/nightly-market-inputs"
 
       - name: Transfer the exact nightly market inputs
+        id: nightly_inputs_transfer
         if: always() && !cancelled() && steps.nightly_inputs.outputs.staged == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -377,7 +378,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"blocked_snapshot_before": "Capture initial blocked-state audit", "blocked_snapshot_after": "Capture final blocked-state audit", "blocked_snapshot_upload": "Upload blocked-state audit", "archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "notice_soft_05": "Build breadth trading signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning"}'
+          NOTIFY_STEP_NAMES: '{"blocked_snapshot_before": "Capture initial blocked-state audit", "blocked_snapshot_after": "Capture final blocked-state audit", "blocked_snapshot_upload": "Upload blocked-state audit", "archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "notice_soft_05": "Build breadth trading signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning", "nightly_inputs": "Pin the public nightly Taiwan inputs to this universe attempt", "nightly_inputs_transfer": "Transfer the exact nightly market inputs"}'
         run: |
           python - <<'PY'
           import json, os
