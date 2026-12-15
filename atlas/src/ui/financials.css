@@ -1228,3 +1228,13 @@
 .fin-head-tools .fin-quality,
 .fin-head-tools .fin-other-queries > summary { font-size: .8rem; min-height: 40px; }
 .fin-yoy-overflow { font-size: 10px; font-weight: 700; fill: currentColor; paint-order: stroke; stroke: var(--panel, #101a28); stroke-width: 2px; }
+
+/* Phones: the renamed 其他財報查詢 button, data-quality badge and both period/display
+   switches must share one row, so the header keeps its three rows. */
+@media (max-width: 767px) {
+  .fin-head-row { gap: 6px; }
+  .fin-head-tools { gap: 2px; }
+  .fin-head-tools .fin-quality,
+  .fin-head-tools .fin-other-queries > summary { font-size: .75rem; }
+  .fin-head-tools .fin-other-queries > summary { gap: 3px; }
+}
