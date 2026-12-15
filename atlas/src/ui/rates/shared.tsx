@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { RatesEtf, RatesHistory } from '../../report/rates';
-import { toneClass } from '../format';
+import { rateMoveLabel } from '../marketPresentation';
 
 /** rates-history.json loads after the summary; sections that need it show their own state. */
 export type HistoryState =
@@ -39,8 +39,8 @@ export const slashMonth = (date: string | null | undefined) => (date ? `${date.s
 export function ChangeBp({ bp }: { bp: number | null | undefined }) {
   const rounded = finite(bp) ? Number(bp.toFixed(0)) : null;
   return (
-    <span className={`rates-chg ${toneClass(rounded)}`} title="與一個月前相比；100 基點（bp）等於 1 個百分點，並非投資報酬率。">
-      近1月 {rounded === null ? '—' : `${rounded > 0 ? '+' : ''}${rounded} bp`}
+    <span className="rates-chg rates-direction" title="與一個月前相比；100 基點（bp）等於 1 個百分點，並非投資報酬率。">
+      近 1 月 {rateMoveLabel(rounded)}
     </span>
   );
 }

@@ -28,8 +28,4 @@ const PAGE_TITLES: Record<Page, string> = {
   watchlist: '自選',
   console: '我的',
 };
-const RATES_TITLE = '美債與利率';
-
-export const pageTitleOf = (route: Route) => route.page === 'world'
-  ? route.view === 'jp-bonds' ? '日本國債利差' : route.view === 'commodities' ? '原物料' : route.view === 'fx' ? '匯率' : route.view === 'indices' ? PAGE_TITLES.world : RATES_TITLE
-  : PAGE_TITLES[route.page];
+export const pageTitleOf = (route: Route) => route.page === 'world' ? '市場 · 全球' : PAGE_TITLES[route.page];

@@ -181,7 +181,7 @@ test('v2 US warning: recovered active method, expired still-low method, no finan
   await expect(active).toContainText('第 20／40 天');
   await expect(active).toContainText('已回升');
   await expect(expired).toHaveAttribute('data-state', 'normal');
-  await expect(expired).toContainText('提醒期已過');
+  await expect(expired).toContainText('提醒期已結束');
   await expect(expired).toContainText('仍偏低');
   await expect(active.locator('.bw-context')).toContainText('−13.8%');
   await expect(card.locator('.bw-context').filter({ hasText: '融資' })).toHaveCount(0);
@@ -211,12 +211,13 @@ test('Taiwan snapshot date and low percentile do not imply a live warning', asyn
   const summary = card.locator('.bw-summary');
   if (await summary.isVisible()) {
     await expect(summary).toContainText('資料日 2026-12-04');
-    await expect(summary).toContainText('未在提醒期 · 仍偏低');
+    await expect(summary).toContainText('提醒期已結束，目前達成率仍偏低');
     await summary.click();
   }
-  await expect(card.locator('.bw-score')).toContainText('未在提醒期 · 仍偏低');
+  await expect(card.locator('.bw-score')).toContainText('提醒期已結束，目前達成率仍偏低');
   const dates = card.locator('.bw-label time, .bw-context time');
-  await expect(dates).toHaveText(['2026-11-04', '2026-12-04']);
+  await expect(dates).toHaveText(['11/04', '2026-12-04']);
+  await expect(dates.first()).toHaveAttribute('datetime', '2026-11-04');
   for (const date of await dates.all()) {
     expect(await date.evaluate(element => {
       const range = document.createRange();
@@ -227,9 +228,9 @@ test('Taiwan snapshot date and low percentile do not imply a live warning', asyn
     })).toBe(true);
   }
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
-  await expect(card.locator('.bw-score')).toContainText('0／1 項提醒中');
-  await expect(card.locator('.bw-method-head')).toContainText('提醒期已過 · 上次 2026-11-04 起，至資料日第 23 天');
-  await expect(card.locator('.bw-method-head')).toContainText('2026-12-04 分位 P4.4（仍偏低）');
+  await expect(card.locator('.bw-score')).not.toContainText('0／1 項提醒中');
+  await expect(card.locator('.bw-method-head')).toContainText('上次提醒 11/04 開始，至資料日已過 23 個交易日，提醒期已結束');
+  await expect(card.locator('.bw-method-head')).toContainText('目前達成率仍偏低（P4.4）');
   await expect(card.locator('.bw-context')).toContainText('資料日 2026-12-04');
   await expect(card.locator('.bw-values')).toContainText('偏低門檻：≤ P10');
   await expect(card).not.toContainText('今天');

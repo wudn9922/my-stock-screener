@@ -26,6 +26,16 @@ export function stockParameterRows(stocks: readonly ParameterStock[], ticker: st
     .sort((a, b) => Number(b.group_id === FIXED_STOCK_GROUP) - Number(a.group_id === FIXED_STOCK_GROUP) || a.id - b.id);
 }
 
+/** Group rows carry membership; a standalone row only belongs in the parameter editor
+ * when it contains an actual chart override. A reset-only tombstone is kept in storage
+ * to keep the alert consumer from falling back to group defaults. */
+export function isVisibleStockParameterRow(stock: ParameterStock): boolean {
+  if (stock.group_id === 'admin_index') return false;
+  if (stock.group_id !== FIXED_STOCK_GROUP) return true;
+  const parameters = stockMaParameters(stock);
+  return !!(parameters['1D'].length || parameters['1W'].length || parameters['1M'].length || parameters.empty.length);
+}
+
 export function stockParameterMap(stocks: readonly ParameterStock[], { includeReset = false } = {}): Record<string, number[]> {
   const result: Record<string, number[]> = {};
   for (const ticker of new Set(stocks.map(stock => parameterTickerKey(stock.ticker)))) {

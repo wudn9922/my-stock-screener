@@ -217,26 +217,58 @@ test("institutional flow keeps signed odd lots and zero in shares across all rea
   await expect(stat("資料日買賣超")).toHaveText("0 股");
   await expect(institutional.locator("figcaption")).toContainText("0 股");
 });
-test("stock research refuses a server that ignores the byte range", async ({ page }) => {
-  await setup(page);
-  let marketRequests = 0;
-  await page.route("**/research/volume/US.json", (route) => {
-    marketRequests++;
-    expect(route.request().headers().range).toMatch(/^bytes=\d+-\d+$/);
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: researchFixtureBody("volume/US.json"),
+for (const mode of ["versioned-range", "bounded-full-file", "wrong-symbol"] as const) {
+  test(`stock research byte range recovery: ${mode}`, async ({ page }) => {
+    await setup(page);
+    const index = JSON.parse(researchFixtureBody("volume.json").toString("utf8")) as {
+      generatedAt: string;
+      storage: { markets: { US: { records: Record<string, [number, number, ...number[]]> } } };
+    };
+    const [offset, length] = index.storage.markets.US.records.AAPL!;
+    const end = offset + length - 1;
+    const body = researchFixtureBody("volume/US.json");
+    const record = body.subarray(offset, end + 1);
+    const otherStock = Buffer.from(record.toString("utf8").replace('"AAPL"', '"MSFT"'));
+    expect(offset).toBeGreaterThan(0);
+    expect(otherStock).not.toEqual(record);
+    expect(otherStock.length).toBe(length);
+    const requests: { version: string | null; range: string | undefined }[] = [];
+    await page.route((url) => url.pathname.endsWith("/research/volume/US.json"), (route) => {
+      const version = new URL(route.request().url()).searchParams.get("v");
+      requests.push({ version, range: route.request().headers().range });
+      const partial = version !== null && mode === "versioned-range";
+      const response = partial ? record
+        : version !== null && mode === "wrong-symbol"
+          ? Buffer.concat([body.subarray(0, offset), otherStock, body.subarray(end + 1)])
+          : body;
+      return route.fulfill({
+        status: partial ? 206 : 200,
+        contentType: "application/json",
+        headers: {
+          "content-length": String(response.length),
+          ...(partial ? { "content-range": `bytes ${offset}-${end}/${body.length}` } : {}),
+        },
+        body: response,
+      });
     });
+    await page.goto("./?page=chart&symbol=AAPL&tf=1D");
+    await page.getByTestId("stock-tab-volume").click();
+    const volume = page.getByRole("region", { name: "價量", exact: true });
+    const stats = volume.getByText("上漲縮量比例", { exact: true });
+    if (mode === "wrong-symbol") {
+      await expect(volume).toContainText("股票代號不符，已拒絕顯示其他股票資料");
+      await expect(stats).toHaveCount(0);
+    } else {
+      await expect(stats).toBeVisible();
+      await expect(volume).not.toContainText("資料站未提供單檔股票讀取");
+    }
+    await expect(page.getByTestId("active-symbol")).toHaveText("AAPL");
+    expect(requests).toEqual([
+      { version: null, range: `bytes=${offset}-${end}` },
+      { version: index.generatedAt, range: `bytes=${offset}-${end}` },
+    ]);
   });
-  await page.goto("./?page=chart&symbol=AAPL&tf=1D");
-  await page.getByTestId("stock-tab-volume").click();
-  const volume = page.getByRole("region", { name: "價量", exact: true });
-  await expect(volume).toContainText("資料站未提供單檔股票讀取");
-  await expect(volume.getByText("上漲縮量比例", { exact: true })).toHaveCount(0);
-  await expect(page.getByTestId("active-symbol")).toHaveText("AAPL");
-  expect(marketRequests).toBe(1);
-});
+}
 test("official alert timeline and stale source cannot become normal status", async ({
   page,
 }) => {

@@ -88,7 +88,8 @@ export function ScreenerResultList({
       ) : (
         <div className="screener-head" aria-hidden="true">
           <span>代號／名稱</span>
-          <span>{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標・均線乖離' : '均線乖離・備註'}</span>
+          <span>{displayMode !== 'default' ? SCREENER_DISPLAY_GROUPS[displayMode] : pills.length ? '指標・均線乖離' : '均線乖離'}</span>
+          <span className="num">RS 百分位</span>
           <span className="num">本益比</span>
           <span className="num">收盤／漲跌</span>
           <span />

@@ -1501,6 +1501,18 @@ class DueRunTest(unittest.TestCase):
         self.assertNotIn(sec.SEC_CHECKED_KEY, items["MSFT"])
         self.assertEqual(sec.update_index(runner.out, {}, TODAY), ("unchanged", 0, 0))
 
+    def test_index_items_keep_the_sec_gap_and_fill_check_dates(self):
+        # refresh_sec_eps_gaps.py keeps these dates in index.json; a rewritten item must not drop them
+        runner = Runner(self)
+        self.seeded(runner)
+        write_json(runner.path("index.json"), {"version": 1, "items": {"AAPL": {
+            "market": "US", "checkedAt": "2026-09-20", "lastListed": "2026-10-01",
+            "secGapCheckedAt": "2026-10-02", "secFillCheckedAt": "2026-10-03"}}})
+        documents = {"AAPL": read_json(runner.path("AAPL.json"))}
+        self.assertEqual(sec.update_index(runner.out, documents, TODAY), ("updated", 1, mock.ANY))
+        item = self.items(runner)["AAPL"]
+        self.assertEqual((item["secGapCheckedAt"], item["secFillCheckedAt"]), ("2026-10-02", "2026-10-03"))
+
     def test_dry_run_needs_due(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             sec.parse_args(["--dry-run"])

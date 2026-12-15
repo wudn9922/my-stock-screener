@@ -24,6 +24,10 @@ describe('static Pages CSP (real LIFF device validation remains required)', () =
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("base-uri 'self'");
     expect(csp).toContain('https://bxhqpfeberqbtxymghyt.supabase.co');
+    const connect = csp.match(/(?:^|;)\s*connect-src\s+([^;]+)/)?.[1]?.split(/\s+/) ?? [];
+    expect(connect.filter(source => source.includes('binance.vision'))).toEqual([
+      'https://data-api.binance.vision/api/v3/ticker/24hr',
+    ]);
     expect(csp).toContain(MARKET_PROXY_CSP_MARKER);
     expect(csp).not.toContain('https://edge.test');
     expect(csp).not.toMatch(/frame-ancestors|report-uri|unsafe-eval/);

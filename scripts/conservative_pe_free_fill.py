@@ -34,6 +34,7 @@ REASONING_EFFORT = "max"
 MAX_CALLS = 50  # OrcaRouter free tier: 50 requests per UTC day; Zro: own cap.
 MAX_COMPARE = 6
 RATE_LIMIT_WAITS = (65, 125)  # Fallback when the route gives no Retry-After.
+RSS_STOP = 3  # an hourly run must not walk every stock against a news feed that refuses us
 MAX_WAIT = 600  # OrcaRouter's free tier asked for about nine minutes after one long answer.
 
 
@@ -192,7 +193,8 @@ def main(argv=None):
 
     # A free-tier 429 is a pacing limit: wait while the upstream's Retry-After fits, stop when it does not.
     counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
-                                          quota_left=lambda: free_left(providers, route), sleep=pause)
+                                          quota_left=lambda: free_left(providers, route), sleep=pause,
+                                          rss_stop=RSS_STOP)
     stop_reason = stop_text(stop_reason, providers, route)
     remaining_qwen = sum(1 for symbol in selected
                          if (report := ember.read_report(pe.OUTPUT / (symbol + ".json"))) is not None

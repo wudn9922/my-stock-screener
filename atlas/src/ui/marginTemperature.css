@@ -53,3 +53,12 @@
 .mt-notes { color: var(--text-2); font-size: 12px; line-height: 1.7; }
 .mt-notes p { margin: 9px 0; }
 @media (max-width: 520px) { .margin-temperature-card { padding: 12px; } .mt-gauge-grid { grid-template-columns: 1fr; gap: 8px; } .mt-history .mt-price-chart { min-height: 135px; } .mt-history > svg:not(.mt-price-chart) { min-height: 86px; } }
+
+.mt-spark { display:grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 0; }
+.mt-spark-caption { grid-column:1/-1; display:flex; justify-content:space-between; gap:8px; }
+.mt-spark-caption, .mt-plot-scale { color:var(--text-2); font-size:12px; }
+.mt-plot-scale { display:flex; flex-direction:column; justify-content:space-between; padding-block:14px 7px; }
+.mt-spark svg { height:92px; }
+.mt-notes summary { min-height:44px; padding-block:10px; box-sizing:border-box; cursor:pointer; }
+
+.mt-price-wrap { display:grid; grid-template-columns: minmax(54px, auto) minmax(0, 1fr); }

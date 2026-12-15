@@ -31,10 +31,10 @@ test('US and Japan monthly yield changes show basis points, not investment retur
   await page.goto('./?page=world&view=jp-bonds');
   const numbers = page.getByLabel('重點數字');
   await expect(numbers.locator('.rates-key-value')).toHaveText(['2.83%', '1.58%', '1.25%']);
-  await expect(numbers.locator('.rates-chg')).toHaveText(['近1月 +182 bp', '近1月 +182 bp', '近1月 0 bp']);
+  await expect(numbers.locator('.rates-chg')).toHaveText(['近 1 月 ▲ 182 bp', '近 1 月 ▲ 182 bp', '近 1 月 0 bp']);
   await page.getByRole('group', { name: '世界頁面' }).getByRole('button', { name: '美債', exact: true }).click();
   await expect(numbers.locator('.rates-key-value').first()).toHaveText('4.99%');
-  await expect(numbers.locator('.rates-chg').first()).toHaveText('近1月 +89 bp');
+  await expect(numbers.locator('.rates-chg').first()).toHaveText('近 1 月 ▲ 89 bp');
 });
 
 test('Japan bonds distinguish the trading date, Atlas snapshot time and official release timing', async ({ page }) => {
