@@ -174,6 +174,9 @@ def preserve(previous, candidate, symbol):
         return
     reviewed = previous.get("sourceCorrections", [])
     for field, value in zip(receipt.fields, receipt.original.values, strict=True):
+        # Null-only: a value FinMind now supplies for this cell is never replaced.
+        if at(new, field, i) is not None:
+            continue
         if at(old, field, i0) != value or (old.get("fieldSrc", [None] * len(old["end"]))[i0] or {}).get(field) != FIELD_SOURCE:
             continue
         prior = (old.get("epsQuality", [None] * len(old["end"]))[i0] or {}).get(field + "Filed")

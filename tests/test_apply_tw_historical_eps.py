@@ -124,3 +124,19 @@ def test_builder_retains_verified_field_date_when_finmind_has_no_discrete_eps(tm
     assert after["quarterly"]["epsQuality"][index]["epsBasicFiled"] == "2026-12-16"
     assert after["quarterly"]["fieldSrc"][index]["epsBasic"] == "issuer"
     assert after["sourceCorrections"] == before["sourceCorrections"]
+
+
+def test_builder_refresh_never_replaces_an_eps_finmind_now_supplies(tmp_path):
+    symbol = "6835.TW"
+    before, _ = repair.materialize(fixture(symbol), symbol, NOW)
+    path = tmp_path / f"{symbol}.json"
+    path.write_text(json.dumps(before))
+    anchor = repair.RECEIPTS[symbol].asset_anchor
+    q2 = fin.period("2022-06-30", {"epsBasic": 1.2, "epsDiluted": None, "totalAssets": anchor}, "finmind")
+    builder.write_stock(str(tmp_path), symbol, [], [q2], [], NOW.replace(day=17), NOW.replace(day=17).date())
+    after = json.loads(path.read_text())
+    index = after["quarterly"]["end"].index("2022-06-30")
+    assert after["quarterly"]["values"]["epsBasic"][index] == 1.2
+    assert after["quarterly"]["fieldSrc"][index]["epsBasic"] == "finmind"
+    assert after["quarterly"]["values"]["epsDiluted"][index] == 1.15
+    assert after["quarterly"]["fieldSrc"][index]["epsDiluted"] == "issuer"
