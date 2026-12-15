@@ -71,8 +71,34 @@ def project(d, reason):
         result[key] = _pair(a, b)
     if fields and (not count or first in dates):
         return None
-    return {"comparison": d["comparison"], "differentDays": count, "firstDate": first,
-            "lastDate": last, "firstFields": result, "missingDays": missing, "missingDates": dates}
+    out = {"comparison": d["comparison"], "differentDays": count, "firstDate": first,
+           "lastDate": last, "firstFields": result, "missingDays": missing, "missingDates": dates}
+    if "priceDays" in d:  # optional: absent from diagnostics cached before it existed
+        price = _price(d, count, missing, first, last, dates)
+        if price is None:
+            return None
+        out.update(price)
+    return out
+
+
+def _price(d, count, missing, first, last, dates):
+    """Days present on both sides whose O/H/L/C differ, beyond the first differing day."""
+    days, day, fields = d.get("priceDays"), d.get("firstPriceDate"), d.get("firstPriceFields")
+    if type(days) is not int or not 0 <= days <= count - missing or not isinstance(fields, dict):
+        return None
+    if not days:
+        return {"priceDays": 0, "firstPriceDate": None, "firstPriceFields": {}} if day is None and not fields else None
+    if not (_day(day) and first <= day <= last) or day in dates or not fields or len(fields) > 4:
+        return None
+    result = {}
+    for key, v in fields.items():
+        if key not in tuple(FIELDS[:4]) or not isinstance(v, dict) or "old" not in v or "new" not in v:
+            return None
+        a, b = v["old"], v["new"]
+        if a is None or b is None or not _safe(a) or not _safe(b) or a == b:
+            return None
+        result[key] = _pair(a, b)
+    return {"priceDays": days, "firstPriceDate": day, "firstPriceFields": result}
 
 
 def compare(old, new, comparison, reason):
@@ -85,6 +111,15 @@ def compare(old, new, comparison, reason):
         for key, a, b in zip(FIELDS, old[first][1:], new[first][1:], strict=True):
             if a != b:
                 fields[key] = {"old": _value(a), "new": _value(b)}
+    # A volume-only revision differs from a price revision; locate the first price difference too.
+    priced = [d for d in different if d in new and old[d][1:5] != new[d][1:5]]
+    price_fields = {}
+    if priced:
+        for key, a, b in zip(FIELDS[:4], old[priced[0]][1:5], new[priced[0]][1:5], strict=True):
+            if a != b:
+                price_fields[key] = {"old": _value(a), "new": _value(b)}
     return project({"comparison": comparison, "differentDays": len(different), "firstDate": first,
                     "lastDate": different[-1] if different else None, "firstFields": fields,
-                    "missingDays": len(missing), "missingDates": missing[:LIMIT]}, reason)
+                    "missingDays": len(missing), "missingDates": missing[:LIMIT],
+                    "priceDays": len(priced), "firstPriceDate": priced[0] if priced else None,
+                    "firstPriceFields": price_fields}, reason)
