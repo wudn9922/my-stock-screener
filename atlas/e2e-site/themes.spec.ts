@@ -214,6 +214,7 @@ test('batch 13 themes share the selected metric order, accessible controls and o
   await expect(page.locator('.themes-table tbody th b').first()).toHaveText(tile);
   await expect(page.locator('.tile-rank').first()).toContainText('相對 #1');
   await expect(page.locator('.themes-page .page-foot')).not.toContainText('資料日');
+  await expect(page.locator('.market-head-date, .site-topbar .report-date')).toBeHidden();
   if (info.project.name === 'desktop-chromium') {
     for (const width of [600, 1440]) {
       await page.setViewportSize({ width, height: 958 });

@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
+import { breadthFixture } from '../tests/fixtures/breadth-signals';
 
 const body = readFileSync(resolve(import.meta.dirname, '../tests/fixtures/breakouts/breakouts.sample.json'), 'utf8');
 async function mockBreakouts(page: Page, payload: unknown = JSON.parse(body), status = 200) {
@@ -321,9 +322,13 @@ function regimeReport(key: 'tw' | 'us') {
 test('regime breakdown follows the selected rule and never shows a percentage for a small group', async ({ page }) => {
   const {report, stats} = regimeReport('tw');
   await mockBreakouts(page, report);
+  await page.route('**/report/breadth.json', route => route.fulfill({ json: breadthFixture() }));
   await page.goto('./?page=markets&market=tw');
-  const disclosure = card(page).getByText('台股寬度若需回算，採現行名單，可能有存活者偏差。', { exact: true });
-  await expect(disclosure).toBeVisible();
+  const disclosure = '台股寬度若需回算，採現行名單，可能有存活者偏差。';
+  await expect(card(page).getByText(disclosure, { exact: true })).toHaveCount(0);
+  const breadth = page.getByRole('region', { name: '台股市場寬度', exact: true });
+  await breadth.getByText('樣本與歷史說明', { exact: true }).click();
+  await expect(breadth.getByText(disclosure, { exact: false })).toBeVisible();
   const method = row(page, 'box20');
   await expect(method).toContainText('目前市場：弱勢');
   await expect(method).toContainText('強勢：樣本不足');

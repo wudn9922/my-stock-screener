@@ -712,6 +712,7 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
   await page.goto('./?page=warrants&symbol=2330.TW');
   await expect(page.locator('h1')).toHaveCount(1);
   await expect(page.getByRole('heading', { level: 1, name: '權證查詢' })).toBeVisible();
+  await expect(page.locator('.market-head-date, .site-topbar .report-date')).toBeHidden();
   await expect(page.getByPlaceholder('輸入台股代號或名稱')).toBeVisible();
   await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('台積電 2330');
   await expect(page.getByText(/14 檔可比較 · 雙邊掛價 18 · 單邊 2 · 價差異常 4/)).toBeVisible();

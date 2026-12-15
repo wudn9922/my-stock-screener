@@ -386,7 +386,7 @@ export function Site() {
             <Search size={21} aria-hidden="true" />
           </button>}
           {reportDate && (
-            <span className="report-date" title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
+            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
