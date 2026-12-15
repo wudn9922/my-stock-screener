@@ -63,6 +63,7 @@ import build_fundamentals_tw as tw
 import build_fundamentals_tw_finmind as fmo
 import build_growth as growth
 from build_valuation_us import read_json, write_atomic
+import apply_tw_historical_eps as audited_eps
 from finmind_client import (HOURLY_LIMIT, AuthError, BudgetHttp, BudgetUsedUp, FinMindError, Http, LimitReached,
                             RateLimited, fetch_rows, request_interval)
 
@@ -815,6 +816,7 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
             document.setdefault(name, value)
     if interest is not None:
         merge_interest(document, interest, differences if differences is not None else Counter(), previous=previous)
+    audited_eps.preserve(previous, document, symbol)
     if previous is not None:
         audit = list(previous.get('sourceCorrections', []))
         for frequency in ('annual', 'quarterly'):
@@ -1099,6 +1101,19 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         except (AuthError, RateLimited, LimitReached, FinMindError) as error:
             log(f"::error::probe stopped: {error}")
             return 1
+
+    # Fixed issuer receipts require no FinMind request or quota, and work even
+    # when the existing daily fetch waits for completion of its initial backlog.
+    requested = set(args.tickers or ())
+    available = set(listing)
+    selected = {listing[code] for code in (requested & available if requested else available)}
+    receipts = Counter()
+    for symbol, document, result in audited_eps.replay(Path(out_dir), now, selected):
+        receipts[result] += 1
+        if document is not None:
+            write_atomic(os.path.join(out_dir, symbol + ".json"), document)
+    if receipts:
+        log("Reviewed Taiwan issuer quarterly EPS: " + json.dumps(dict(receipts), ensure_ascii=False))
 
     if getattr(args, "only_after_backfill", False):
         fetched = sum(1 for code in listing if code in state["fetch"])

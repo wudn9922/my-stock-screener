@@ -513,13 +513,13 @@ export const ISSUE_TEXT: Record<string, string> = {
 export const issueText = (code: string) => ISSUE_TEXT[code] ?? `其他資料提示（${code}）。`;
 
 const SOURCE_NAMES = {
-  sec: 'SEC EDGAR', finmind: '公開資訊觀測站（FinMind）', mops: '公開資訊觀測站（MOPS）', yahoo: 'Yahoo Finance',
+  sec: 'SEC EDGAR', finmind: '公開資訊觀測站（FinMind）', mops: '公開資訊觀測站（MOPS）', yahoo: 'Yahoo Finance', issuer: '發行人合併財報',
 } as const;
 
 /** Short source name of one period (the statement table's 來源 row and the detail card). */
-export const SOURCE_LABEL: Record<PeriodSource, string> = { sec: 'SEC', finmind: 'FinMind', mops: 'MOPS', yahoo: 'Yahoo' };
+export const SOURCE_LABEL: Record<PeriodSource, string> = { sec: 'SEC', finmind: 'FinMind', mops: 'MOPS', yahoo: 'Yahoo', issuer: '發行人財報' };
 
-const FIELD_ORIGINS = ['yahoo', 'mops', 'sec', 'finmind'] as const;
+const FIELD_ORIGINS = ['yahoo', 'mops', 'sec', 'finmind', 'issuer'] as const;
 
 function fieldsFrom(series: FinancialHistory[PeriodKind], index: number, origin: PeriodSource): string[] {
   if (origin === series.src[index]) return [];
