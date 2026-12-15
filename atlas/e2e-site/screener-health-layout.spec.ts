@@ -3,7 +3,7 @@ import { resultScroller, settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { isCompactConsole } from './console-nav';
-import { mockSite } from './mocks';
+import { buildReport, mockSite } from './mocks';
 
 for (const short of [false, true]) test(`screener data health follows the virtual list without overlap${short ? ' on a short 390px phone' : ''}`, async ({ page }) => {
   await mockSite(page);
@@ -62,7 +62,7 @@ test('[b14-b] detailed desktop rows add RS, compact remains simpler', async ({ p
     await expect(row.locator('.row-rs')).toHaveText('73');
   }
   if (width === 600 || width === 1440)
-    await page.screenshot({ path: testInfo.outputPath(`pwa-atlas-b14-b-040-${width}.png`) });
+    await page.screenshot({ scale: "css", path: testInfo.outputPath(`pwa-atlas-b14-b-040-${width}.png`) });
   await page.getByRole('button', { name: '精簡', exact: true }).click();
   await expect(row.locator('.row-rs')).toHaveCount(0);
 });

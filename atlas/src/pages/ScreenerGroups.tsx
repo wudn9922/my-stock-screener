@@ -50,7 +50,7 @@ function GroupChips({
         const list = groups.filter((group) => group.market === market);
         const universeKey = UNIVERSE_GROUP_KEYS[market];
         return (
-          <div key={market} className={compactMarket && compactMarket !== market ? 'chip-row is-other-market' : 'chip-row'}>
+          <div key={market} role="group" aria-label={market === 'TW' ? '台股選股群組' : '美股選股群組'} className={compactMarket && compactMarket !== market ? 'chip-row is-other-market' : 'chip-row'}>
             <span className="chip-row-label">{market === 'TW' ? '台股' : '美股'}</span>
             <button
               type="button"

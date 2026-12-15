@@ -200,5 +200,5 @@ test('[b14-b] welcome no longer overlays a ready page', async ({ page }, testInf
   expect(timings.gone! - timings.ready!).toBeLessThanOrEqual(500);
   const width = page.viewportSize()?.width;
   if (width === 600 || width === 1440)
-    await page.screenshot({ path: testInfo.outputPath(`pwa-atlas-b14-b-036-${width}.png`) });
+    await page.screenshot({ scale: "css", path: testInfo.outputPath(`pwa-atlas-b14-b-036-${width}.png`) });
 });
