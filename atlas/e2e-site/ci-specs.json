@@ -47,6 +47,7 @@
     "analysis-comparisons.spec.ts",
     "nav-inventory.spec.ts",
     "stock-views.spec.ts",
+    "batch13-stock-pages.spec.ts",
     "account-privacy.spec.ts",
     "legacy-import.spec.ts",
     "parameter-console.spec.ts",
