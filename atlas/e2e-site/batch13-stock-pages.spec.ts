@@ -40,8 +40,11 @@ test('B39: a pending listed request cannot render its portal in the volume or re
     const widths = info.project.name === 'desktop-chromium' ? [600, 1440] : [600];
     for (const width of widths) {
       await page.setViewportSize({ width, height: 900 });
+      const request = page.waitForRequest('**/market-chart?listedFlow=2330.TW');
       await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-      await expect(page.getByText('上市外資買賣超載入中…', { exact: true })).toBeVisible();
+      await request;
+      const foreign = page.getByRole('region', { name: '外資買賣超', exact: true });
+      await expect(foreign.getByRole('status')).toHaveText('上市外資買賣超載入中…');
       for (const [tab, label] of [['volume', '價量'], ['research', '研究']] as const) {
         await page.getByTestId(`stock-tab-${tab}`).click();
         await expect(page.getByRole('region', { name: label, exact: true })).toBeVisible();

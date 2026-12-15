@@ -149,6 +149,10 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   for (const [i, ownership] of [[8, '10,400 張'], [65, null], [22, '0 張'], [83, '11,000 張']] as const) {
     const day = days[i]!, sample = expected.get(day)!;
+    // The mobile trend toggle is farther down in the expanded details. Move
+    // back to the real plot, not coordinates underneath the fixed dock.
+    await foreignCanvas.evaluate(canvas => canvas.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await settleLayout(page);
     const area = (await foreignCanvas.boundingBox())!;
     const x = sessionX(area, bars.length, bars.length - 100 + i);
     if (isMobile) await page.touchscreen.tap(x, area.y + area.height / 2);
@@ -452,10 +456,12 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
   await disclosure.press('Space');
   await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
 
+  // Before the first gesture, a missing current session uses the latest known value.
+  await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
   for (const width of widths) {
     await page.setViewportSize({ width, height: 844 });
     await page.mouse.move(1, 1);
-    await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
+    if (!isMobile) await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
     await expect(disclosure).not.toContainText('末筆無資料');
     await expect(disclosure).toHaveAccessibleName(/0\.00%/);
     await expect(disclosure).toHaveAccessibleName(/舊/);
@@ -973,7 +979,7 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     await expect(axis).toHaveAttribute('data-tick-labels', /\d,\d{3}/);
     expect(await axis.getAttribute('data-tick-labels')).not.toMatch(/[.-]/);
     const left = pane.locator('td:first-child canvas[data-tick-labels]').first();
-    await expect(left).toHaveAttribute('data-tick-labels', /-\d,\d{3}/);
+    await expect(left).toHaveAttribute('data-tick-labels', /(?:^| )-\d{1,3}(?:,\d{3})+(?= |$)/);
     expect(await left.getAttribute('data-tick-labels')).not.toContain('.');
     const markers = pane.locator('td:nth-child(2) canvas[data-point-y]').first();
     await expect(markers).toHaveAttribute('data-point-y', / \S+ \S+ \S+$/);

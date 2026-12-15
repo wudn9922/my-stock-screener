@@ -264,7 +264,13 @@ test("chart research panel leaves candles mounted and settings intact", async ({
   await expect(volume.getByText("上漲縮量比例", { exact: true })).toBeVisible();
   await expect(volume.locator(".stock-official-notices")).toHaveCount(0);
   await settleLayout(page);
-  const volumeBounds = await volume.evaluate((element) => ({
+  // The route scrolls with the page, not an inner volume card. Its last
+  // card must remain reachable above the dock, even on a short phone.
+  expect(await volume.evaluate((element) => getComputedStyle(element).overflowY)).toBe("visible");
+  const end = volume.getByText("下跌縮量比例", { exact: true });
+  await end.scrollIntoViewIfNeeded();
+  await expect(end).toBeInViewport({ ratio: 1 });
+  const volumeBounds = await end.evaluate((element) => ({
     bottom: element.getBoundingClientRect().bottom,
     navigation: document.querySelector(".site-tabbar")?.getBoundingClientRect(),
   }));

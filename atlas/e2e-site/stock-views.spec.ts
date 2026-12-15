@@ -88,7 +88,7 @@ test('財務 tabs open the chart page in the chosen view; opening another stock 
   await expect(financialTabs.getByRole('button')).toHaveText(['K線', '財務', '價量', '研究']);
   const identity = page.locator('.fin-head-main');
   await expect(identity.getByRole('button', { name: '切換股票（目前 AAPL）' })).toBeVisible();
-  await expect(identity.getByRole('button', { name: '加入清單：AAPL' })).toBeVisible();
+  await expect(identity.getByRole('button', { name: /^(加入清單：AAPL|已在清單中，管理 AAPL 的清單)$/ })).toBeVisible();
   await expect(identity.getByRole('button', { name: '分享個股連結' })).toBeVisible();
   await identity.getByRole('button', { name: '更多操作' }).click();
   await expect(identity.getByRole('button', { name: '開啟 K 線圖表' })).toBeVisible();

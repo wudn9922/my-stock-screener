@@ -36,7 +36,10 @@ export function StockHeaderStar({ symbol, inList, open, ready, onOpen }: {
   </button>;
 }
 
-export function StockHeaderShare({ onShare }: { onShare: () => void }) {
+export function StockHeaderShare({ onShare, inMenu = false }: { onShare: () => void; inMenu?: boolean }) {
+  if (inMenu) return <button type="button" className="ghost-button ws-share-link" onClick={onShare}>
+    <Share size={16} strokeWidth={1.8} aria-hidden="true" />分享個股連結
+  </button>;
   return <IconButton label="分享個股連結" onClick={onShare}><Share size={21} strokeWidth={1.8} aria-hidden="true" /></IconButton>;
 }
 

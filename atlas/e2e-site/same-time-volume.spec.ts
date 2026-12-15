@@ -264,7 +264,8 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
   });
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
   expect((await volume).ok()).toBe(true);
-  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveText('全日成交量待確認');
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
   if (page.viewportSize()!.width >= 1100) {
     const icon = (await page.locator('.ws-symbol-icon').boundingBox())!;
     const tag = (await page.locator('.ws-symbol .ws-market-tag').boundingBox())!;

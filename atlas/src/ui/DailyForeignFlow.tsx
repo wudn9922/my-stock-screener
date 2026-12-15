@@ -157,11 +157,12 @@ function OtcFlow(props: Props) {
   const ratio = position ? `${position.pct.toFixed(2)}%${old ? '（較舊）' : ''}`
     : !report ? '讀取中' : report.status === 'ok' ? '未收錄' : '暫無資料';
   const shares = useMemo(() => data ? otcShares(data.rows) : null, [data]);
+  const sourceDate = data?.rows.at(-1)?.date;
   return <FlowPane {...props} market="櫃買" shares={shares} ratio={ratio} error={error}
     stale={data?.status !== 'ok'} retry={() => setAttempt(n => n + 1)}
     details={<>
       <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
-      <span>{data && <>{'資料至 ' + data.rows.at(-1)?.date}（台北） · </>}每日淨買賣張數（不含外資自營商）</span>
+      <span>{sourceDate && <>資料至 {sourceDate}（台北） · </>}每日淨買賣張數（不含外資自營商）</span>
       <ForeignOwnership {...ownership} />
     </>}
     trend={(selection, histogram, legend) => <ForeignOwnershipTrend key={`shares:${symbol}`} {...props}

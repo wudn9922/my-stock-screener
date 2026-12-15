@@ -334,7 +334,7 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
     await openConsoleSection(page, 'status');
     await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toBeVisible();
     await expect(page.getByRole('button', { name: '重新檢查舊版資料', exact: true })).toBeVisible();
-    await expect(page.getByText('盤中每分鐘更新', { exact: false })).toBeVisible();
+    await expect(page.getByText('行情：收盤後顯示收盤價，盤中每分鐘查詢；資料以各市場來源為準。', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: '返回我的', exact: true }).click();
   } else {
     await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toBeVisible();

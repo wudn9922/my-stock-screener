@@ -106,7 +106,7 @@ import { PageActiveContext } from './pageActivity';
 import { subscribeWatchlistQuotes, syncVisibleQuotes } from '../market-data/watchlistQuotes';
 import { getWatchlistDailyResult } from './dataSources';
 import { usableBarResult } from '../market-data/KlineIntegrity';
-import { inRegularSession, isLiveSymbol, LIVE_INTERVAL_MS, liveQuotes, mergeDailyBars, mergePeriodBars, sameBars } from '../market-data/LiveQuotes';
+import { inRegularSession, isLiveSymbol, LIVE_INTERVAL_MS, liveQuotes, mergeDailyBars, mergePeriodBars, sameBars, type LiveDaily } from '../market-data/LiveQuotes';
 import { applyLiveQuoteMetadata } from '../market-data/YahooNormalizer';
 import { taiwanCandleCoverage, taiwanClosingReadKey } from '../market-data/taiwanIntradayClock';
 import { marketCalendar } from '../market-data/MarketCalendar';
@@ -618,6 +618,8 @@ export function App({
       .catch(() => undefined);
     return () => abort.abort();
   }, [state.ready, symbol, providerId, reloadToken]);
+  // Reuse the subscribed daily rows; mounting the ratio must not restart polling after an early close.
+  const [fullDaily, setFullDaily] = useState<LiveDaily>();
   // Live refresh of the open chart: a fresh price right away, then once a minute during the session.
   // Taiwan's quote can arrive before archive history, and is independent of the selected bar interval.
   const quoteAccess = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
@@ -627,10 +629,14 @@ export function App({
   useEffect(() => {
     if (!useTaiwanQuoteFeed || quoteAccess.status !== 'ready') return;
     setTaiwanQuote(null);
-    return liveQuotes().subscribe(symbol, ({ quote, listedFlow }) => setTaiwanQuote(previous => ({
-      symbol, quote, listedFlow,
-      intradayPrint: retainTaiwanPrint(previous?.symbol === symbol ? previous.intradayPrint : undefined, quote),
-    })), {
+    return liveQuotes().subscribe(symbol, value => {
+      setFullDaily(value);
+      const { quote, listedFlow } = value;
+      setTaiwanQuote(previous => ({
+        symbol, quote, listedFlow,
+        intradayPrint: retainTaiwanPrint(previous?.symbol === symbol ? previous.intradayPrint : undefined, quote),
+      }));
+    }, {
       freshOnSubscribe: true,
       onError: () => setTaiwanQuote(previous => ({
         symbol, failed: true, intradayPrint: previous?.symbol === symbol ? previous.intradayPrint : undefined,
@@ -644,7 +650,9 @@ export function App({
     && tf !== '1D' && tf !== '1W' && tf !== '1M' && getMarketProfile(symbol).market !== 'TW' && isLiveSymbol(symbol);
   useEffect(() => {
     if (!intradayHeaderFeed) return;
-    return liveQuotes().subscribe(symbol, ({ quote: value }) => {
+    return liveQuotes().subscribe(symbol, daily => {
+      setFullDaily(daily);
+      const value = daily.quote;
       if (!value) return;
       // An unchanged print keeps its object, so the header's update time only moves when the price does.
       setQuote(previous => previous?.symbol === symbol && previous.provider === providerId
@@ -675,17 +683,14 @@ export function App({
   const currentSession = marketCalendar.session(market, Date.now());
   const postClose = intradayVisible && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol) && providerId === 'market'
     && currentSession !== null && Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
-  const [fullDaily, setFullDaily] = useState<{ symbol: string; daily: Pick<BarResult, 'bars' | 'quote' | 'asOf' | 'source' | 'missingVolumeAt'> }>();
-  useEffect(() => {
-    if (!postClose) return;
-    return liveQuotes().subscribe(symbol, value => setFullDaily({ symbol, daily: {
-      bars: [...value.bars], missingVolumeAt: value.missingVolumeAt, quote: value.quote, asOf: value.retrievedAt, source: value.source ?? '日 K',
-    } }), { freshOnSubscribe: true });
-  }, [symbol, postClose]);
-  const dailyForRatio = fullDaily?.symbol === symbol && fullDaily.daily
-    || (tf === '1D' && result?.archive && result.archive.lastDate >= todaySessionDate ? result : null);
-  const sameTime = postClose
-    ? dailyForRatio ? fullSessionVolume(dailyForRatio, symbol, Date.now() / 1000, marketCalendar) : null
+  const dailyForRatio = tf === '1D' && result?.archive && result.archive.lastDate >= todaySessionDate
+    ? result : postClose && fullDaily?.symbol === symbol
+      ? { bars: [...fullDaily.bars], missingVolumeAt: fullDaily.missingVolumeAt, quote: fullDaily.quote,
+        asOf: fullDaily.retrievedAt, source: fullDaily.source ?? '日 K' }
+      : tf === '1D' && currentSeries ? result : null;
+  const sameTime: SameTimeVolume | null = postClose
+    ? dailyForRatio ? fullSessionVolume(dailyForRatio, symbol, Date.now() / 1000, marketCalendar)
+      : { status: 'unavailable', reason: '尚無可核對的日 K 全日成交量。', volumeUnverified: true }
     : volumeComparison?.bars === volumeBars && volumeComparison.symbol === symbol ? volumeComparison.value : null;
   const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
@@ -737,6 +742,7 @@ export function App({
       const unsubscribe = liveQuotes().subscribe(symbol, (value) => {
         const current = liveState.current.result;
         if (!live || !current) return;
+        setFullDaily(value);
         if (value.quote) setQuote({ symbol, provider: providerId, quote: value.quote });
         if (current.archive) {
           void mergeArchivedLive(current, value, tf).then(next => {
@@ -1413,13 +1419,13 @@ export function App({
     ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
   const showMarketLogin = loginRequired && !dataError;
   const regularOpen = inRegularSession(market, clockNow, 0);
-  const dataStateLabel = providerId === 'demo' ? '模擬' : !asset && !regularOpen ? '收盤價'
-    : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲';
+  const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
+    ? (quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
+  const dataStateLabel = closedQuoteLabel ?? (providerId === 'demo' ? '模擬'
+    : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲');
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
-  const compactQuoteState = !asset && !regularOpen && providerId !== 'demo'
-    ? (quoteStatus(symbol, headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價')
-    : taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
-    : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
+  const compactQuoteState = closedQuoteLabel ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
+    : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel);
   const compactQuoteBadge = showTaiwanQuoteLoading ? '報價載入中…'
     : <><span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{compactQuoteState}</span>{compactQuoteState.endsWith('價') ? '' : '報價'}</>;
   const chartStatus = (idle: boolean) => (
@@ -1449,9 +1455,10 @@ export function App({
   };
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
-  const compactLiveStatus = taiwanHeadline?.status ?? (!asset && headerQuote
-    ? usIndexHeadline ? usIndexHeadlineStatus(headerQuote) : quoteStatus(symbol, headerQuote)
-    : null);
+  const publishedQuote = taiwanHeadline?.tradeQuote ?? headerQuote;
+  const compactLiveStatus = (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
+    ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : quoteStatus(symbol, publishedQuote, undefined, clockNow)
+    : !asset && !regularOpen && taiwanHeadline ? '已收盤' : null);
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
@@ -1595,7 +1602,7 @@ export function App({
   return (
     <div
       ref={chartFocus.containerRef}
-      className={`app-shell ${tablet && sheet ? 'tablet-context-open' : ''} ${chartFocus.isFocused ? 'chart-focus' : ''} ${stockView !== 'chart' ? 'stock-view-open' : ''}`}
+      className={`app-shell ${tablet && sheet ? 'tablet-context-open' : ''} ${chartFocus.isFocused ? 'chart-focus' : ''} ${stockView !== 'chart' ? 'stock-view-open' : ''} ${stockView === 'volume' ? 'stock-volume-open' : ''}`}
     >
       {mobile ? compactHeader : <header className="ws-header" inert={inertBackground} aria-hidden={inertBackground}>
         <StockHeaderSymbol chart ticker={ticker} name={companyName} market={marketLabel} onSearch={onOpenSearch} />
@@ -1675,7 +1682,6 @@ export function App({
             </button>
           )}
           {headerStar}
-          <StockHeaderShare onShare={() => void shareStock()} />
           {SCREENER_HOSTING ? (
             <button className="ghost-button ws-refresh-button" type="button" aria-label={`更新 ${symbol} K 線`}
               title="只重新抓取目前股票的最新可用 K 線；不會重新載入其他股票。"
@@ -1695,6 +1701,7 @@ export function App({
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
               {currentSeries && <div className="events-source">{eventsStatus}</div>}
               {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active={open} />}
+              <StockHeaderShare inMenu onShare={() => void shareStock()} />
             </div>}
           </StockStatsMenu>
         </div>

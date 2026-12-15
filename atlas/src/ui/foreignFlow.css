@@ -22,6 +22,18 @@
 }
 .foreign-flow .foreign-holding-toggle { min-height: 31px; padding: 3px 9px; }
 .foreign-flow .visually-quiet:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* Revealing a keyboard readout may not move the neighboring trend toggle
+ * between pointerdown and click. The focused readout floats above the row. */
+.foreign-position { position: relative; }
+.foreign-flow .visually-quiet:focus-within {
+  position: absolute;
+  inset: auto auto calc(100% + 4px) 0;
+  z-index: 1;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
 .app-shell:has(.foreign-pane-readout) .chart-host #tv-attr-logo { left: auto !important; right: 8px; }
 
 

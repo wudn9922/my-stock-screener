@@ -71,6 +71,7 @@ export function FinancialsHeader({
       </div>
       <div className="fin-head-row">
         <div className="fin-head-tools">
+            {history?.currency && <small className="muted" data-testid="financials-currency">財報幣別：{history.currency}</small>}
             {(futuHref && symbol || homeListing && onHomeListing) && (
               <FinancialNote label="其他查詢" className="fin-other-queries">
                 {futuHref && symbol && (
