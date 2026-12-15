@@ -37,7 +37,7 @@ class Unavailable(Exception):
 
 def normalize(value):
     text = str(value or "").strip().lower()
-    text = text.removesuffix(":free")
+    text = text.removesuffix(":free").removesuffix("-free")
     text = text.rsplit("/", 1)[-1]
     text = re.sub(r"[._\s]+", "-", text)
     text = DATE_SUFFIX.sub("", text)
@@ -210,6 +210,45 @@ def free_openrouter_models(ranking, catalog_rows):
     return sorted(picks, key=lambda item: (-item[0], item[1]))
 
 
+ORCA_MODELS_URL = "https://api.orcarouter.ai/v1/models"
+
+
+def orcarouter_catalog(session):
+    """OrcaRouter's public model list (no key sent), or [] when unavailable."""
+    try:
+        response = session.get(ORCA_MODELS_URL, timeout=15, allow_redirects=False)
+        if response.status_code != 200:
+            return []
+        rows = response.json().get("data")
+        return rows if isinstance(rows, list) else []
+    except (requests.RequestException, ValueError, AttributeError):
+        return []
+
+
+def zero_price(value):
+    try:
+        return float(str(value)) == 0
+    except ValueError:
+        return False
+
+
+def free_orcarouter_models(ranking, catalog_rows):
+    """Zero-price '-free' OrcaRouter models that AA rates, best first: [(score, id)]."""
+    picks = []
+    for row in catalog_rows:
+        if not isinstance(row, dict):
+            continue
+        model, pricing = row.get("id"), row.get("pricing")
+        if (not isinstance(model, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}-free", model)
+                or ".." in model or not isinstance(pricing, dict) or not pricing
+                or not all(zero_price(v) for v in pricing.values())):
+            continue
+        score = ranking.score(model)
+        if score is not None:
+            picks.append((score, model))
+    return sorted(picks, key=lambda item: (-item[0], item[1]))
+
+
 def summary_table(ranking, scores, rows, extra=()):
     if not ranking:
         return f"AA ranking: {ranking.status} (no model scores; age-based refresh only)\n"
@@ -219,8 +258,8 @@ def summary_table(ranking, scores, rows, extra=()):
     for key, row in rows.items():
         value = scores.get(key)
         lines.append(f"| {key} | {row['model']} | {'unrated' if value is None else f'{value:g}'} |")
-    for score, model in extra:
-        lines.append(f"| openrouter free | {model} | {score:g} |")
+    for source, score, model in extra:
+        lines.append(f"| {source} | {model} | {score:g} |")
     return "\n".join(lines) + f"\n\n{ATTRIBUTION}\n"
 
 
