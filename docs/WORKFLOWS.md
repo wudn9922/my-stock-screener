@@ -38,6 +38,10 @@
 
 Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financial Statement History、Official Fundamentals (TW / US)、Taiwan stock dividends backfill、Full-Market Universe、Refresh nightly market indicators、Data status、Taiwan warrant data、Recalibrate US breadth signals、Research public data、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan Chips、Taiwan Theme Rotation、Refresh US Rates、MA Recommendations、TW Margin Temperature、Conservative PE AI、Conservative PE ember fill、Conservative PE free fill、Squash generated snapshot。
 
+### 晚間資料狀態的 Pages 交付
+
+在每日報告 → 全市場 → 晚間指標 → 資料狀態這條鏈上，晚間指標完成可先觸發 Pages；狀態快照發布後則直接呼叫同一個可重用的 Pages 工作，不再等待 GitHub 不會派發的第 4 層 `workflow_run`。兩邊沿用同一部署鎖，並在實際部署時讀取最新的 `generated`；不重跑每日報告，也不重送日報通知。
+
 ## 定期資料更新
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |

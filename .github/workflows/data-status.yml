@@ -49,6 +49,8 @@ jobs:
   build:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
+    outputs:
+      status_published: ${{ steps.status.outcome == 'success' && steps.publish_status.outcome == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -144,8 +146,27 @@ jobs:
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
         if: needs.delivery-slot.outputs.slot != '' && steps.publish_status.outcome == 'success'
         run: echo 'Scheduled delivery publication was verified.'
+  deploy-nightly-status:
+    needs: ["build"]
+    # Daily → Universe → Nightly → Status already uses three workflow_run
+    # hops. Call the existing Pages workflow only after the status push;
+    # the direct Pages event from Nightly may have pinned an earlier tree.
+    if: >-
+      !cancelled() && needs.build.outputs.status_published == 'true' &&
+      vars.GENERATED_BRANCH_MODE == '1' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.name == 'Refresh nightly market indicators' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    uses: ./.github/workflows/generated-pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      suppress_failure_notice: true
   notify-system-failure:
-    needs: ["delivery-slot", "build"]
+    needs: ["delivery-slot", "build", "deploy-nightly-status"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

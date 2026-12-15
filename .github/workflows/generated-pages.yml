@@ -5,6 +5,11 @@ on:
     branches: [main, generated]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      suppress_failure_notice:
+        description: 'The caller already reports operational failures'
+        type: boolean
+        default: false
   # GITHUB_TOKEN pushes do not emit new push workflow runs. Include even failed
   # runs: a producer may have saved a valid partial snapshot before failing.
   workflow_run:
@@ -100,7 +105,7 @@ jobs:
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
   notify-system-failure:
     needs: ["deploy"]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    if: ${{ always() && !inputs.suppress_failure_notice && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
       actions: read
