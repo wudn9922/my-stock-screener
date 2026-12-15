@@ -271,6 +271,40 @@ class RoutingTests(unittest.TestCase):
         for actual in ("z-ai/glm-5.3-flash-pro", "z-ai/glm-5.4-flash", None):
             self.assertFalse(m.orcarouter_model_matches(actual, "z-ai/glm-5.3-flash-free"), actual)
 
+    def test_zro_route_is_pinned_to_its_free_model_and_needs_the_key(self):
+        row = m.aa_zro_provider()
+        m.check_openrouter(row)
+        for bad in (dict(row, model="auto"), dict(row, model="glm-5.3"), dict(row, daily_limit=51),
+                    dict(row, min_interval_seconds=6), dict(row, base_url="https://example.com/v1"),
+                    dict(row, extra=1), dict(m.aa_orcarouter_provider("z-ai/glm-5.3-flash-free"), secret=m.ZRO_SECRET)):
+            with self.subTest(bad=bad), self.assertRaises(m.Invalid):
+                m.check_openrouter(bad)
+        with self.assertRaises(m.Invalid):
+            self.providers().add_route(row)
+        providers = self.providers(env={"GEMINI_API_KEY": "fake", m.ZRO_SECRET: KEY})
+        providers.add_route(row)
+        self.assertIn(m.ZRO_ROUTE, providers.rows)
+
+    def test_zro_route_answers_and_rejects_another_model_or_a_charge(self):
+        session = Mock()
+        session.post.return_value = response(payload=orca_completion("zro/deepseek-v4.1-flash-1214"))
+        providers = self.providers(session, {"GEMINI_API_KEY": "fake", m.ZRO_SECRET: KEY})
+        providers.add_route(m.aa_zro_provider())
+        providers.aa_scores = {m.ZRO_ROUTE: 58, "gemini-hydrogen": 50}
+        answer = providers.analyze(PUBLIC, NEWS, SEGMENTS)
+        self.assertEqual(answer["provider"], m.ZRO_ROUTE)
+        self.assertEqual(session.post.call_args.args[0], "https://zro.moonmath.ai/v1/chat/completions")
+        body = session.post.call_args.kwargs["json"]
+        self.assertEqual((body["model"], body["max_tokens"]), ("deepseek-v4.1-flash", 8192))
+        for payload in (orca_completion("glm-5.3"), orca_completion("deepseek-v4.1-flash", usage={"cost": "0.0004"})):
+            with self.subTest(payload=payload):
+                providers = self.providers(session, {"GEMINI_API_KEY": "fake", m.ZRO_SECRET: KEY})
+                providers.add_route(m.aa_zro_provider())
+                session.post.return_value = response(payload=payload)
+                with self.assertRaises(m.Invalid):
+                    providers.call(m.ZRO_ROUTE, "prompt", "TEST")
+                self.assertIn(m.ZRO_ROUTE, providers.disabled)
+
     def test_upgrade_without_a_better_provider_spends_nothing(self):
         sec, providers, publish = Mock(), Mock(), Mock()
         providers.available.return_value = []
@@ -377,7 +411,7 @@ class MainTests(unittest.TestCase):
         session.post.return_value = response(payload=orca_completion("deepseek/deepseek-v4.1-flash"))
         stamp = m.now()
         state = m.empty_budget(stamp)
-        env = {"GEMINI_API_KEY": "fake", m.ORCA_SECRET: KEY}
+        env = {"GEMINI_API_KEY": "fake", m.ORCA_SECRET: KEY, m.ZRO_SECRET: KEY}
         provider = m.Providers(session, env, state=state, sleep=Mock(), clock=lambda: 0, current=lambda: stamp)
         selected = [dict(PUBLIC, symbol="AAA")]
         with TemporaryDirectory() as directory:
@@ -385,7 +419,8 @@ class MainTests(unittest.TestCase):
             output.mkdir()
             path = Path(directory) / "summary"
             run_env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
-                       "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", m.ORCA_SECRET: KEY}
+                       "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", m.ORCA_SECRET: KEY,
+                       m.ZRO_SECRET: KEY}
             with (patch.dict(os.environ, run_env, clear=True),
                   patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "unused"]),
                   patch.object(m, "public_symbols", return_value=["AAA"]),
@@ -403,7 +438,34 @@ class MainTests(unittest.TestCase):
         self.assertEqual(session.get.call_args_list[1].args[0], aa.ORCA_MODELS_URL)
         self.assertIn("| orcarouter-aa | deepseek/deepseek-v4.1-flash-free | 58 |", content)
         self.assertIn("| orcarouter free | z-ai/glm-5.3-flash-free | 46 |", content)
+        self.assertIn("| zro-aa | deepseek-v4.1-flash | 58 |", content)
+        self.assertEqual(provider.rows[m.ZRO_ROUTE]["model"], "deepseek-v4.1-flash")
         self.assertNotIn(KEY, content)
+
+
+class PreviewTests(unittest.TestCase):
+    def test_preview_names_each_routes_model_without_model_requests(self):
+        from scripts import conservative_pe_aa_preview as preview
+        session = Mock()
+        session.get.return_value = response(payload={"intelligence_index_version": "4", "data": ITEMS + ORCA_ITEMS,
+                                                      "pagination": {"has_more": False}})
+        orca_rows = [{"id": "deepseek/deepseek-v4.1-flash-free", "pricing": {"prompt": "0.0", "completion": "0.0"}},
+                     {"id": "deepseek/deepseek-v4-flash-free", "pricing": {"request": "0.000000"}},
+                     {"id": "x/paid-free", "pricing": {"request": "0.1"}}]
+        openrouter_rows = [{"id": "meta/muse-ember-1.1:free", "pricing": {"prompt": "0", "completion": "0"}}]
+        env = {"ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", "ORCAROUTER_PRESENT": "1", "ZRO_PRESENT": "0"}
+        text = preview.preview(session, env, openrouter_rows, orca_rows)
+        session.post.assert_not_called()
+        self.assertIn("| orcarouter-aa candidate | deepseek/deepseek-v4.1-flash-free | 58 | set |", text)
+        self.assertIn("| orcarouter-aa candidate | deepseek/deepseek-v4-flash-free | unrated | set |", text)
+        self.assertNotIn("x/paid-free", text)
+        self.assertIn("- orcarouter-aa: deepseek/deepseek-v4.1-flash-free", text)
+        self.assertIn("- openrouter-aa: meta/muse-ember-1.1:free", text)
+        self.assertIn("| zro-aa | deepseek-v4.1-flash | 58 | not set |", text)
+        self.assertNotIn("aa-test", text)
+        self.assertIn("none (no AA-rated free model)", preview.preview(Mock(**{"get.return_value": response(
+            payload={"data": ITEMS, "pagination": {"has_more": False}})}), env, [], []))
+        self.assertIn("AA ranking: no-key", preview.preview(Mock(), {}, [], []))
 
 
 if __name__ == "__main__":

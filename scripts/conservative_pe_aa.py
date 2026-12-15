@@ -232,21 +232,24 @@ def zero_price(value):
         return False
 
 
-def free_orcarouter_models(ranking, catalog_rows):
-    """Zero-price '-free' OrcaRouter models that AA rates, best first: [(score, id)]."""
-    picks = []
+def orcarouter_free_ids(catalog_rows):
+    """Zero-price '-free' model ids in OrcaRouter's catalog, rated or not."""
+    ids = []
     for row in catalog_rows:
         if not isinstance(row, dict):
             continue
         model, pricing = row.get("id"), row.get("pricing")
-        if (not isinstance(model, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}-free", model)
-                or ".." in model or not isinstance(pricing, dict) or not pricing
-                or not all(zero_price(v) for v in pricing.values())):
-            continue
-        score = ranking.score(model)
-        if score is not None:
-            picks.append((score, model))
-    return sorted(picks, key=lambda item: (-item[0], item[1]))
+        if (isinstance(model, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}-free", model)
+                and ".." not in model and isinstance(pricing, dict) and pricing
+                and all(zero_price(v) for v in pricing.values()) and model not in ids):
+            ids.append(model)
+    return ids
+
+
+def free_orcarouter_models(ranking, catalog_rows):
+    """Zero-price '-free' OrcaRouter models that AA rates, best first: [(score, id)]."""
+    picks = [(ranking.score(model), model) for model in orcarouter_free_ids(catalog_rows)]
+    return sorted(((score, model) for score, model in picks if score is not None), key=lambda item: (-item[0], item[1]))
 
 
 def summary_table(ranking, scores, rows, extra=()):

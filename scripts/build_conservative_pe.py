@@ -992,6 +992,37 @@ def orcarouter_model_matches(actual, requested):
     return re.fullmatch(re.escape(base) + r"(?:-[0-9]{8})?(?:-free)?", actual) is not None
 
 
+ZRO_ROUTE = "zro-aa"
+ZRO_BASE = "https://zro.moonmath.ai/v1"
+ZRO_SECRET = "ZRO_API_KEY"
+ZRO_MODEL = "deepseek-v4.1-flash"  # Zro's only model with a free daily allowance
+ZRO_DAILY = 50  # Own cap: Zro does not publish the free allowance size
+
+
+def aa_zro_provider(daily_limit=ZRO_DAILY):
+    """Daily route on Zro's free DeepSeek V4.1 Flash allowance."""
+    return dict(id=ZRO_ROUTE, type="openai-compatible", secret=ZRO_SECRET, base_url=ZRO_BASE, model=ZRO_MODEL,
+                max_output_tokens=8192, timeout_seconds=180, daily_limit=daily_limit, min_interval_seconds=7,
+                counts_failed_requests=True)
+
+
+def check_aa_zro(row):
+    # Only the free-allowance model on the Zro endpoint, never 'auto' or a paid model.
+    if (row.keys() != ORCA_ROUTE_FIELDS or row["id"] != ZRO_ROUTE or row["type"] != "openai-compatible"
+            or row["secret"] != ZRO_SECRET or row["base_url"] != ZRO_BASE or row["model"] != ZRO_MODEL
+            or row["counts_failed_requests"] is not True):
+        raise Invalid("Invalid AA free route")
+    for name, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 180),
+                            ("daily_limit", 1, ZRO_DAILY), ("min_interval_seconds", 7, 120)):
+        if type(row[name]) is not int or not low <= row[name] <= high:
+            raise Invalid("Invalid AA free route")
+
+
+def zro_model_matches(actual):
+    # The answer may name the model with Zro's 'zro/' prefix or a dated snapshot (e.g. -1214).
+    return isinstance(actual, str) and re.fullmatch(r"(?:zro/)?deepseek-v4\.1-flash(?:-[0-9]{4,8})?", actual) is not None
+
+
 def check_openrouter(row):
     # Explicit benchmark configs bypass load_providers(). Pin routing and
     # accounting without permitting arbitrary :suffixes in the daily config.
@@ -1000,6 +1031,9 @@ def check_openrouter(row):
         return
     if row.get("id") == ORCA_ROUTE or row.get("secret") == ORCA_SECRET or row.get("base_url") == ORCA_BASE:
         check_aa_orcarouter(row)
+        return
+    if row.get("id") == ZRO_ROUTE or row.get("secret") == ZRO_SECRET or row.get("base_url") == ZRO_BASE:
+        check_aa_zro(row)
         return
     expected = openrouter_provider()
     if not any(row.get(field) == expected[field] for field in ("secret", "base_url", "model", "id")):
@@ -1381,7 +1415,7 @@ class Providers:
                 if row.get("reasoning_effort"):
                     body["reasoning"] = {"effort": row["reasoning_effort"], "exclude": True}
             else:
-                body["max_tokens" if row["secret"] in ("CLOUDFLARE_API_TOKEN", ORCA_SECRET)
+                body["max_tokens" if row["secret"] in ("CLOUDFLARE_API_TOKEN", ORCA_SECRET, ZRO_SECRET)
                      else "max_completion_tokens"] = row.get("max_output_tokens", 1400)
                 if row.get("reasoning_effort"):
                     body["reasoning_effort"] = row["reasoning_effort"]
@@ -1539,7 +1573,7 @@ class Providers:
             refund_provider(self.state, row, reserved_at, self.publish)
             # Cloudflare has already spent its upstream timeout on this stock.
             # Refund our reservation but keep the gross physical-attempt cap.
-            if (single_attempt or row["secret"] in ("OPENROUTER_API_KEY", ORCA_SECRET) or transient_failures == 3
+            if (single_attempt or row["secret"] in ("OPENROUTER_API_KEY", ORCA_SECRET, ZRO_SECRET) or transient_failures == 3
                     or reason == "http-408"):
                 self.cool_down(provider, symbol)
                 raise last_error
@@ -1560,13 +1594,15 @@ class Providers:
                 if type(cost) not in (int, float) or cost != 0 or not openrouter_model_matches(payload.get("model"), model):
                     self.disabled.add(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
-            if row["secret"] == ORCA_SECRET:
+            if row["secret"] in (ORCA_SECRET, ZRO_SECRET):
                 usage = payload.get("usage") if isinstance(payload, dict) else None
                 cost = usage.get("cost") if isinstance(usage, dict) else None
                 # No documented cost field; any reported charge must be zero.
                 charged = cost is not None and not (type(cost) in (int, float, str) and re.fullmatch(
                     r"0+(?:\.0+)?", str(cost)) is not None)
-                if charged or not orcarouter_model_matches(payload.get("model"), model):
+                matches = (zro_model_matches(payload.get("model")) if row["secret"] == ZRO_SECRET
+                           else orcarouter_model_matches(payload.get("model"), model))
+                if charged or not matches:
                     self.disabled.add(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
             if row["type"] == "gemini":
@@ -2311,6 +2347,9 @@ def main():
             orca_picks = aa.free_orcarouter_models(ranking, aa.orcarouter_catalog(session))
             if orca_picks and state["providers"].get(ORCA_ROUTE, 0) < ORCA_DAILY:
                 providers.add_route(aa_orcarouter_provider(orca_picks[0][1]))
+        if (ranking and env.get(ZRO_SECRET, "").strip() and ZRO_ROUTE not in providers.rows
+                and ranking.score(ZRO_MODEL) is not None and state["providers"].get(ZRO_ROUTE, 0) < ZRO_DAILY):
+            providers.add_route(aa_zro_provider())
         providers.aa_scores = aa.provider_scores(ranking, providers.rows)
         if ranking:
             upgrader = aa.Upgrades(ranking, {**{r["id"]: r for r in load_providers()}, **providers.rows},

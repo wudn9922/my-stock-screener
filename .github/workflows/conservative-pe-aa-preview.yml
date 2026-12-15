@@ -1,0 +1,28 @@
+name: Conservative PE AA preview
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: conservative-pe-aa-preview
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests lxml
+      - name: Show which free model each route would use (no model requests)
+        env:
+          ARTIFICIAL_ANALYSIS_API_KEY: ${{ secrets.ARTIFICIAL_ANALYSIS_API_KEY }}
+          OPENROUTER_PRESENT: ${{ secrets.OPENROUTER_API_KEY != '' && '1' || '0' }}
+          ORCAROUTER_PRESENT: ${{ secrets.ORCAROUTER_API_KEY != '' && '1' || '0' }}
+          ZRO_PRESENT: ${{ secrets.ZRO_API_KEY != '' && '1' || '0' }}
+        run: python scripts/conservative_pe_aa_preview.py
