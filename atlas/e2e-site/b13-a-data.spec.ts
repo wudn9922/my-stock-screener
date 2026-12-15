@@ -18,7 +18,7 @@ test('Atlas 13 A: after-close Taiwan and OTC quotes and date-stamped report indi
   for (const index of tw.indices) {
     index.asOf = '2026-11-04'; index.maList = [23, 29, 62]; index.maValues = { 23: 1000, 29: 1020, 62: 1040 }; index.close = 990;
   }
-  (report.worldIndices as Index[]).filter(index => index.symbol === '^TWII').forEach(index => { index.asOf = '2026-11-04'; });
+  report.worldIndices = (report.worldIndices as Index[]).filter(index => index.symbol === '^TWII').map(index => ({ ...index, asOf: '2026-11-04' }));
   await mockSite(page, { report });
   await page.route('https://edge.test/functions/v1/market-chart**', route => {
     const symbols = new URL(route.request().url()).searchParams.get('quotes');
@@ -43,15 +43,23 @@ test('Atlas 13 A: after-close Taiwan and OTC quotes and date-stamped report indi
   if (info.project.name === 'desktop-chromium') {
     for (const width of [600, 1440]) {
       await page.setViewportSize({ width, height: 900 });
-      await expect(twii.getByText('指標依 11/04 報告')).toBeVisible();
-      await twii.screenshot({ path: info.outputPath(`b13-a-${width}-twii/market-configured-ma-volume.png`) });
-      await otc.screenshot({ path: info.outputPath(`b13-a-${width}-tpex/market-configured-ma-volume.png`) });
+      for (const [ticker, card] of [['twii', twii], ['tpex', otc]] as const) {
+        await card.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await expect.poll(() => card.evaluate(element => ['.index-card-name b', '.index-card-quote b', '[data-testid=index-observation]'].every(selector => {
+          const rect = element.querySelector(selector)?.getBoundingClientRect();
+          return !!rect && element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        }))).toBe(true);
+        await card.screenshot({ path: info.outputPath(`b13-a-${width}-${ticker}/market-configured-ma-volume.png`) });
+      }
     }
   }
+  await page.clock.setFixedTime(new Date(now));
+  await page.route('https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/**', route => route.fulfill({ status: 404 }));
   await page.goto('./?page=world&view=indices');
   const row = page.getByRole('row', { name: /台灣加權指數/ }).first();
   await expect(row).toContainText('42,306.23');
   await expect(row).toContainText('收盤 2026-11-05');
+  await expect(row.locator('td').first().locator('.index-price-stamp')).toHaveAttribute('title', /收盤報價 2026\/11\/05 13:30 · 更新 2026\/11\/05 14:00（台北）/);
 });
 
 test('Atlas 13 A: FX keeps a verified intraday reference and a completed-data date apart', async ({ page }) => {

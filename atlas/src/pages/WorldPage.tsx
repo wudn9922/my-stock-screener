@@ -30,6 +30,8 @@ import {
   repeatedDailyCandle,
   usesAsiaClose,
   worldClosedIndexQuote,
+  worldCloseDayFloor,
+  latestConfirmedWorldIndexPrint,
   sortRows,
   windowStart,
   worldIndexClose,
@@ -189,7 +191,10 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
   useEffect(() => {
     if (!active) return;
     const unsubscribe = indices.filter(index => usesAsiaClose(index.symbol)).map(index =>
-      liveQuotes().subscribe(index.symbol, print => setPrints(previous => ({ ...previous, [index.symbol]: print }))));
+      liveQuotes().subscribe(index.symbol, print => setPrints(previous => {
+        const next = latestConfirmedWorldIndexPrint(index.symbol, previous[index.symbol], print);
+        return next && next !== previous[index.symbol] ? { ...previous, [index.symbol]: next } : previous;
+      })));
     return () => unsubscribe.forEach(stop => stop());
   }, [active, indices]);
   const [window, setWindow] = useState<PerformanceWindow>('3M');
@@ -220,7 +225,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
       const load = loads[index.symbol];
       const perf: PerformanceRow | null = load?.status === 'ready' ? performanceRow(load.bars) : null;
       const archiveDate = load?.status === 'ready' ? load.archiveDate : undefined;
-      const final = worldClosedIndexQuote(index.symbol, index.asOf, prints[index.symbol]);
+      const final = worldClosedIndexQuote(index.symbol, worldCloseDayFloor(index, perf, archiveDate), prints[index.symbol]);
       const bars = load?.status === 'ready' ? load.bars : [];
       const repeated = !final && ['^STOXX50E','^BSESN'].includes(index.symbol) &&
         repeatedDailyCandle(bars.at(-2), bars.at(-1));
@@ -233,6 +238,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         ...worldIndexClose(index, perf, archiveDate),
         ...worldIndexDayReturn(index, perf, archiveDate),
         ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null } : {}),
+        closeTitle: final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
         repeated,
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
@@ -385,7 +391,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                     </span>
                   </th>
                   <td className="num">{formatPrice(row.last)}
-                    {row.stamp && <small className="index-price-stamp">{row.stamp}</small>}
+                    {row.stamp && <small className="index-price-stamp" title={row.closeTitle}>{row.stamp}</small>}
                   </td>
                   {row.status === 'error' ? (
                     <>

@@ -144,10 +144,10 @@ export function usesAsiaClose(symbol: string): boolean {
 }
 
 /** Select price and day return as a pair only when the source proves a final same-session print. */
-export function worldClosedIndexQuote(symbol: string, reportedDay: string | null, live: LiveDaily | undefined, now = Date.now() / 1000) {
+export function worldClosedIndexQuote(symbol: string, minimumDay: string | null, live: LiveDaily | undefined, now = Date.now() / 1000) {
   const quote = live?.quote;
   if (!usesAsiaClose(symbol) || !quote || !live || quote.symbol !== symbol || quote.dataState === 'simulated' ||
-      !Number.isFinite(live.retrievedAt) || !Number.isFinite(quote.asOf) || quote.asOf <= 0 ||
+      !Number.isFinite(new Date(live.retrievedAt * 1000).getTime()) || !Number.isFinite(quote.asOf) || quote.asOf <= 0 ||
       quote.asOf > live.retrievedAt || quote.asOf > now || !Number.isFinite(new Date(quote.asOf * 1000).getTime()) ||
       !Number.isFinite(quote.price) || quote.price <= 0 ||
       !Number.isFinite(quote.changePercent)) return null;
@@ -165,8 +165,16 @@ export function worldClosedIndexQuote(symbol: string, reportedDay: string | null
     day = foreignIndexPrintDate(symbol, observation);
     if (day !== foreignIndexPrintDate(symbol, { asOf: regular.end })) return null;
   }
-  if (!day || (reportedDay && day < reportedDay)) return null;
-  return { last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}` };
+  if (!day || (minimumDay && day < minimumDay)) return null;
+  return { last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt };
+}
+
+/** A later retrieval of an older/incomplete market observation must not replace a verified print. */
+export function latestConfirmedWorldIndexPrint(symbol: string, previous: LiveDaily | undefined, incoming: LiveDaily, now = Date.now() / 1000) {
+  const next = worldClosedIndexQuote(symbol, null, incoming, now);
+  if (!next) return previous;
+  const last = worldClosedIndexQuote(symbol, null, previous, now);
+  return !last || next.asOf > last.asOf || (next.asOf === last.asOf && next.retrievedAt > last.retrievedAt) ? incoming : previous;
 }
 
 export interface PerformanceRow {
@@ -193,14 +201,25 @@ export function performanceRow(bars: readonly OhlcvTail[]): PerformanceRow {
 
 /** A newer archive may replace the report only with a bar from that exact session.
  * Non-archive daily history keeps its existing priority. */
-function dailyStamp(report: { symbol?: string; asOf: string | null }, time: number | null | undefined, archiveDate?: string) {
+function worldDailyDay(report: { symbol?: string; asOf: string | null }, time: number | null | undefined, archiveDate?: string) {
   if (time == null || !Number.isFinite(utcDate(time).getTime())) return null;
   const day = foreignIndexDailyDate(report.symbol ?? '', time) ?? utcDate(time).toISOString().slice(0, 10);
   if (archiveDate !== undefined) {
     const asOf = report.asOf;
     if (!asOf || new Date(asOf).toJSON()?.slice(0, 10) !== asOf || day !== archiveDate || day <= asOf) return null;
   }
-  return '日 K ' + day;
+  return day;
+}
+
+/** Permit a verified quote on the same session, but never supersede newer eligible daily data. */
+export function worldCloseDayFloor(report: { symbol?: string; asOf: string | null }, perf: PerformanceRow | null, archiveDate?: string) {
+  const dailyDay = worldDailyDay(report, perf?.asOf, archiveDate);
+  return report.asOf && (!dailyDay || report.asOf > dailyDay) ? report.asOf : dailyDay;
+}
+
+function dailyStamp(report: { symbol?: string; asOf: string | null }, time: number | null | undefined, archiveDate?: string) {
+  const day = worldDailyDay(report, time, archiveDate);
+  return day ? '日 K ' + day : null;
 }
 function reportStamp(day: string | null) {
   return '日報 ' + (day || '日期不詳');

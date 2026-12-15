@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { reportIndicatorDate, usableTaiwanIndexQuote } from '../src/pages/taiwanIndexObservation';
-import { repeatedDailyCandle, worldClosedIndexQuote } from '../src/pages/worldPerformance';
+import { latestConfirmedWorldIndexPrint, performanceRow, repeatedDailyCandle, worldClosedIndexQuote, worldCloseDayFloor } from '../src/pages/worldPerformance';
 import { assetSnapshotDates, currentTaiwanFxReference } from '../src/pages/worldAssetDates';
 import { dailyReportPublicationLabel } from '../src/report/dataStatus';
 import { japanMonthlyFitNotice } from '../src/report/bondResearch';
@@ -30,7 +30,7 @@ describe('Atlas XIII verified observations', () => {
   });
 
   it('uses exact Taipei final in both views and venue-defined close for Japan, not intraday quote', () => {
-    expect(worldClosedIndexQuote('^TWII', '2026-12-14', snap('^TWII'), close + 200)).toEqual({ last: 36001, r1d: 1, stamp: '收盤 2026-12-15' });
+    expect(worldClosedIndexQuote('^TWII', '2026-12-14', snap('^TWII'), close + 600)).toEqual({ last: 36001, r1d: 1, stamp: '收盤 2026-12-15', asOf: close, retrievedAt: close + 600 });
     expect(worldClosedIndexQuote('^TWOII', '2026-12-14', snap('^TWOII', close - 1), close + 200)).toBeNull();
     const end = t(today + 'T15:30:00+09:00');
     const jp = snap('^N225', end);
@@ -39,6 +39,23 @@ describe('Atlas XIII verified observations', () => {
     expect(worldClosedIndexQuote('^N225', '2026-12-14', jp, end + 60)?.last).toBe(36001);
     jp.quote!.indexObservation.asOf = end - 60;
     expect(worldClosedIndexQuote('^N225', '2026-12-14', jp, end + 60)).toBeNull();
+  });
+
+  it('keeps a final quote on the same market day but never lets an older close replace newer daily data', () => {
+    const index = { symbol: '^TWII', asOf: '2026-12-12' };
+    const perf = performanceRow([{ time: close - 4.5 * 3600, close: 36102 }]);
+    for (const archive of [today, undefined]) {
+      const floor = worldCloseDayFloor(index, perf, archive);
+      expect(floor).toBe(today);
+      const older = { ...snap(index.symbol, close - 86400), retrievedAt: close + 610 };
+      expect(worldClosedIndexQuote(index.symbol, floor, older, close + 620)).toBeNull();
+      const current = snap(index.symbol);
+      expect(worldClosedIndexQuote(index.symbol, floor, current, close + 620)?.asOf).toBe(close);
+      expect(latestConfirmedWorldIndexPrint(index.symbol, current, older, close + 620)).toBe(current);
+      const corrected = { ...current, retrievedAt: close + 615 };
+      expect(latestConfirmedWorldIndexPrint(index.symbol, current, corrected, close + 620)).toBe(corrected);
+      expect(latestConfirmedWorldIndexPrint(index.symbol, corrected, current, close + 620)).toBe(corrected);
+    }
   });
 
   it('does not call a genuine unchanged close a duplicated candle', () => {
