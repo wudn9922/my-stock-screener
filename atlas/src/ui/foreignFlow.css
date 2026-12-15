@@ -20,7 +20,7 @@
 .foreign-flow-details {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px;
 }
-.foreign-flow .foreign-holding-toggle { min-height: 31px; padding: 3px 9px; }
+.foreign-flow .foreign-holding-toggle { min-height: 31px; padding: 3px 9px; touch-action: manipulation; }
 .foreign-flow .visually-quiet:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* Revealing a keyboard readout may not move the neighboring trend toggle
  * between pointerdown and click. The focused readout floats above the row. */
@@ -34,7 +34,13 @@
   background: var(--surface);
 }
 
-.app-shell:has(.foreign-pane-readout) .chart-host #tv-attr-logo { left: auto !important; right: 8px; }
+/* Keep the native linked credit in the empty bottom-right corner of the
+ * axes, not inside the last plot where a touch is meant to select a bar. */
+.app-shell:has(.foreign-pane-readout) .chart-host #tv-attr-logo {
+  left: auto !important;
+  right: -58px;
+  bottom: -20px;
+}
 
 
 /* On short, compact phones retain a scrollable, full-size price pane. On

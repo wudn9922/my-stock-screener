@@ -14,8 +14,8 @@ function harness() {
     subscribeDblClick: (fn: typeof move) => { double = fn; }, unsubscribeDblClick: () => { double = undefined; },
   } as unknown as IChartApi, selection);
   const sample = (time?: number, source = false) => ({ time, ...(source ? { sourceEvent: { clientX: 30, clientY: 40 } } : {}) }) as MouseEventParams;
-  const dispatch = (type: string, action: () => void) => {
-    const event = Object.assign(new Event(type), { pointerType: 'mouse', movementX: type === 'pointermove' ? 2 : 0, clientX: type === 'pointermove' ? 30.75 : 30, clientY: 40, touches: type === 'touchend' ? [] : [{ clientX: 30, clientY: 40 }] });
+  const dispatch = (type: string, action: () => void, x?: number) => {
+    const event = Object.assign(new Event(type), { pointerType: 'mouse', movementX: type === 'pointermove' ? 2 : 0, clientX: x ?? (type === 'pointermove' ? 30.75 : 30), clientY: 40, touches: type === 'touchend' ? [] : [{ clientX: 30, clientY: 40 }] });
     // Node EventTarget has no DOM ancestor/target phases. Model the browser's
     // single native dispatch while the library handles the descendant event.
     Object.defineProperty(event, 'eventPhase', { configurable: true, value: Event.CAPTURING_PHASE });
@@ -54,7 +54,9 @@ describe('foreign session readouts', () => {
     h.dispatch('pointermove', () => {});
     h.dispatch('mousemove', () => h.move(30, true));
     expect(h.selection.get()).toBe(30);
-    h.dispatch('mouseleave', () => h.move());
+    h.dispatch('mouseleave', () => h.move()); // Scroll/focus moved the chart, not the mouse.
+    expect(h.selection.get()).toBe(30);
+    h.dispatch('mouseleave', () => h.move(), 3);
     expect(h.selection.get()).toBeUndefined();
     h.dispatch('touchend', () => h.double(40));
     expect(h.selection.get()).toBe(40);

@@ -162,12 +162,15 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     if (i === 8) {
       // Hiding and showing the series triggers real native chart reprojections, without
       // touching a different candle. It must inherit the already selected day.
+      const startScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
       for (const pressed of ['false', 'true']) {
         if (isMobile) await toggle.tap();
         else await toggle.press('Enter');
         await expect(toggle).toHaveAttribute('aria-pressed', pressed);
         await settleLayout(page);
       }
+      // Consecutive taps toggle the plot, not iPad Safari’s document zoom.
+      expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeCloseTo(startScale, 3);
     }
     await expect(total).toHaveText(ownership === null ? '該交易日無總持股紀錄' : `${day} · ${ownership}`);
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
@@ -980,6 +983,11 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     expect(await axis.getAttribute('data-tick-labels')).not.toMatch(/[.-]/);
     const left = pane.locator('td:first-child canvas[data-tick-labels]').first();
     await expect(left).toHaveAttribute('data-tick-labels', /(?:^| )-\d{1,3}(?:,\d{3})+(?= |$)/);
+    const credit = page.getByTestId('chart').locator('#tv-attr-logo');
+    await expect(credit).toBeVisible();
+    await expect(credit).toHaveAttribute('href', /^https:\/\/www\.tradingview\.com\//);
+    const plot = (await pane.locator('td:nth-child(2)').boundingBox())!;
+    expect((await credit.boundingBox())!.x).toBeGreaterThanOrEqual(plot.x + plot.width);
     expect(await left.getAttribute('data-tick-labels')).not.toContain('.');
     const markers = pane.locator('td:nth-child(2) canvas[data-point-y]').first();
     await expect(markers).toHaveAttribute('data-point-y', / \S+ \S+ \S+$/);

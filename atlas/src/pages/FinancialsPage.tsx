@@ -370,7 +370,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           <p>
             {provenanceText(displayHistory, effectiveKind)}
             {history.checkedAt ? ` · 資料更新日 ${formatDateTime(history.checkedAt, false)}` : ''}
-            {` · 金額單位：財報幣別 ${history.currency}`}
+            {' · 金額單位：'}<span data-testid="financials-currency">財報幣別：{history.currency}</span>
           </p>
           {effectiveKind !== kind && <p className="fin-warn">這檔股票沒有{kind === 'annual' ? '年度' : '季度'}資料，先顯示{effectiveKind === 'annual' ? '年度' : '季度'}。</p>}
           {history.split.adjusted && splitEvents.length > 0 && (

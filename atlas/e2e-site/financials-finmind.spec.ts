@@ -30,7 +30,11 @@ test('FinMind statements page: cards, provenance, statement source row; desktop 
   await openFinmindPage(page);
 
   await expect(page.locator('.fin-title')).toContainText('9999');
+  const sourceSummary = page.locator('.fin-notes > summary');
+  await sourceSummary.click();
+  await expect(page.getByTestId('financials-currency')).toBeVisible();
   await expect(page.getByTestId('financials-currency')).toHaveText('財報幣別：TWD');
+  await sourceSummary.click();
   await expect(page.locator('.fin-title')).toContainText('上市');
   await expect(page.locator('.fin-card')).toHaveCount(6);
   await expect(page.locator('.fin-depth')).toContainText('FinMind（公開資訊觀測站）申報歷史');

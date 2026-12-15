@@ -28,11 +28,12 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
   let mouseAt: { x: number; y: number } | undefined;
   let mouseHover = false;
   let lastPointer: { x: number; y: number } | undefined;
+  let lastMousePosition: { x: number; y: number } | undefined;
   const pointerMove = (event: PointerEvent) => {
     if (event.pointerType === 'mouse' || event.pointerType === 'pen') {
       const point = { x: event.clientX, y: event.clientY };
-      const moved = event.movementX || event.movementY || (lastPointer &&
-        (lastPointer.x !== point.x || lastPointer.y !== point.y));
+      const moved = lastPointer ? lastPointer.x !== point.x || lastPointer.y !== point.y
+        : event.movementX || event.movementY;
       lastPointer = point;
       if (moved) { mouseAt = point; mouseHover = true; }
     }
@@ -43,7 +44,14 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
     if (event.type === 'mousemove' && mouseAt && Math.abs(mouseAt.x - event.clientX) < 1 && Math.abs(mouseAt.y - event.clientY) < 1) {
       input = event;
       mouseAt = undefined;
-    } else if (event.type === 'mouseleave' && mouseHover) input = event;
+      lastMousePosition = { x: event.clientX, y: event.clientY };
+    } else if (event.type === 'mouseleave' && mouseHover && lastMousePosition && (
+      Math.abs(lastMousePosition.x - event.clientX) >= 1 || Math.abs(lastMousePosition.y - event.clientY) >= 1
+    )) {
+      // Moving the page under a stationary mouse (such as focusing the
+      // holding toggle with the keyboard) is not abandoning a session.
+      input = event;
+    }
   };
   const touch = (event: TouchEvent) => {
     mouseAt = undefined; mouseHover = false;

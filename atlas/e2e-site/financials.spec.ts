@@ -297,7 +297,11 @@ test('annual cards: ten labelled bars, tap shows formula inputs, notes are hones
   await mockFinancials(page);
   await page.goto('./?page=financials&symbol=AAPL&p=a');
   await expect(page.locator('.fin-title')).toContainText('AAPL');
+  const sourceSummary = page.locator('.fin-notes > summary');
+  await sourceSummary.click();
+  await expect(page.getByTestId('financials-currency')).toBeVisible();
   await expect(page.getByTestId('financials-currency')).toHaveText('財報幣別：USD');
+  await sourceSummary.click();
   await expect(page.locator('.fin-title')).toContainText('美股');
   await expect(page.locator('.fin-card')).toHaveCount(6);
   const growth = page.locator('.fin-card[data-group="growth"]');
