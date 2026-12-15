@@ -615,7 +615,8 @@ test('failed warrant retry can be retried again, and switching underlying cancel
     old.resolve();
     await oldSettled.promise;
     await page.clock.fastForward(1_000);
-    await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('6488.TWO');
+    await expect(page).toHaveURL(/[?&]symbol=6488\.TWO(?:&|$)/);
+    await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('標的：環球晶 6488');
     await expect(row(page, '714060.TWO')).toBeVisible();
     await expect(row(page, '066186.TW')).toHaveCount(0);
     await expect(loading).toHaveCount(0);

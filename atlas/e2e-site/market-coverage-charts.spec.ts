@@ -330,4 +330,7 @@ test('batch 13 global indices preserve the section title, sticky name and announ
   const before = await cell.evaluate(node => node.getBoundingClientRect().x);
   await scroller.evaluate(node => { node.scrollLeft = node.scrollWidth; });
   expect(Math.abs(await cell.evaluate(node => node.getBoundingClientRect().x) - before)).toBeLessThan(2);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole('heading', { name: '市場 · 全球', level: 1 })).toBeVisible();
+  await expect(page.locator('h1')).toHaveCount(1);
 });

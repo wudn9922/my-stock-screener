@@ -40,7 +40,10 @@ test('[chart-resume] guests have one main landmark even after leaving the mounte
   await expectSingleMain();
 
   await sections.getByRole('link', { name: '權證', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '權證查詢', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/[?&]page=warrants(?:&|$)/);
+  await expect(page.getByRole('heading', { level: 1, name: '權證查詢', exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading', { level: 2, name: '權證清單與報價', exact: true })).toBeVisible();
+  await expect(page.locator('h1')).toHaveCount(1);
   await expectSingleMain();
 });
 

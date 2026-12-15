@@ -113,8 +113,10 @@ test('three entry cards compare four outcomes with fixed cohorts on desktop and 
   await expect(section.locator('.bo-history-chart').first()).toHaveAttribute('data-visible-months', '5');
   await section.getByText('計算與資料說明', { exact: true }).click();
   const methodology = section.locator('.bo-method');
-  for (const text of ['完整 5 個市場交易日', '先後不明則保守判失敗', '前高仍保留', '隔日可再次突破', 'ATR(20)', '不設10日冷卻', '沒有訊號的股票不進分母', '存活者偏差', '門檻 14%', '全市場名單 1,000 檔', '歷史缺漏 20 檔'])
+  for (const text of ['完整 5 個市場交易日', '先後不明則保守判失敗', '前高仍保留', '隔日可再次突破', 'ATR(20)', '不設 10 日冷卻', '沒有訊號的股票不進分母', '名單是目前上市股票，含存活者偏差', '門檻 14%', '全市場名單 1,000 檔', '歷史缺漏 20 檔'])
     await expect(methodology).toContainText(text);
+  await expect(methodology).toContainText('回看 21 個交易日');
+  await expect(methodology).not.toContainText('台股寬度若需回算，採現行名單，可能有存活者偏差。');
   await section.getByText('計算與資料說明', { exact: true }).click();
   await settleLayout(page);
   for (const button of await picker(page).getByRole('button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
