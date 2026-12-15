@@ -8,7 +8,7 @@ import { accessEnvelope, DEVICE_USER_ID, installLineAccount, OWNER_USER_ID, SECO
 
 async function openParameters(page: Page) {
   await openConsoleSection(page, 'parameters');
-  await expect(page.getByRole('region', { name: '原有均線參數控制台' })).toBeVisible();
+  await expect(page.getByRole('region', { name: '個股均線參數' })).toBeVisible();
 }
 async function createParameters(page: Page, name: string) {
   // Groups are created in 我的 › 清單 (the unified list manager); per-stock MAs stay in 個股均線參數.

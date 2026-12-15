@@ -250,5 +250,7 @@ test('[b14-b] reset-only stock stays out of the parameter table; grouped default
     await expect(table.getByRole('columnheader').nth(index)).toHaveCSS('text-align', align);
     await expect(table.getByRole('row', { name: /1102.TW/ }).getByRole('cell').nth(index - 1)).toHaveCSS('text-align', align);
   }
+  await region.getByRole('textbox', { name: '參數股票代號' }).fill('1101.TW');
+  await expect(region.getByRole('button', { name: '新增股票參數' })).toBeVisible();
   expect(cloud.requests.filter(body => body.action === 'stocks.delete' || body.action === 'stocks.save')).toEqual([]);
 });

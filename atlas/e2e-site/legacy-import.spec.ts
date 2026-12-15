@@ -60,7 +60,7 @@ async function expectConsoleReady(page: Page) {
   // The footer card is outside the route's Suspense boundary. Its enabled button
   // can appear before ConsolePage mounts and moves it during a WebKit click.
   if (isCompactConsole(page)) await expect(consoleEntry(page, 'parameters')).toBeVisible();
-  else await expect(page.getByRole('region', { name: '原有均線參數控制台' })).toBeVisible();
+  else await expect(page.getByRole('region', { name: '個股均線參數' })).toBeVisible();
 }
 
 // The lazy 我的 page is mounted and settled: its parameter console (desktop) or its first row (phones and tablets).

@@ -74,7 +74,7 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
         setDialog({ stock: existingForTicker, mode: 'edit' });
         return;
       }
-      await saveStockParameters(ticker.trim().toUpperCase(), parseMovingAverages(mas), existingForTicker, groupId, stockParameterRows(stocks, ticker));
+      await saveStockParameters(ticker.trim().toUpperCase(), parseMovingAverages(mas), rowsForTicker[0], groupId, rowsForTicker);
       await reload();
       setTicker('');
       setMessage(parameterStorageMessage('股票與均線參數'));
@@ -85,7 +85,8 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
     [FIXED_STOCK_GROUP]: '無分組（保留個股均線）',
     ...Object.fromEntries(groups.map((group) => [`custom_${group.id}`, group.name])),
   };
-  const existingForTicker = stockParameterRows(stocks, ticker)[0];
+  const rowsForTicker = stockParameterRows(stocks, ticker);
+  const existingForTicker = rowsForTicker.some(isVisibleStockParameterRow) ? rowsForTicker[0] : undefined;
   // One visible row per normalized ticker. Legacy last-fixed values override display,
   // while membership is determined only by the grouped row.
   const uniqueStocks = [...new Set(stocks.filter(isVisibleStockParameterRow).map(stock => parameterTickerKey(stock.ticker)))].map(key => {
