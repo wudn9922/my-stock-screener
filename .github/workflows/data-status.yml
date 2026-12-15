@@ -7,7 +7,14 @@ on:
     - cron: '35 10 * * *'
     - cron: '35 15 * * *'
   workflow_run:
-    workflows: ["Daily Stock Screener", "Full-Market Universe", "US SEC insider purchases"]
+    workflows:
+      - Daily Stock Screener
+      - Full-Market Universe
+      - Taiwan Theme Rotation
+      - Taiwan Chips
+      - Research public data
+      - US SEC insider purchases
+      - Refresh nightly market indicators
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -51,22 +58,32 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install 'exchange-calendars>=4.5,<5.0' pandas
+      - name: Wait for the triggering completion minute to end
+        if: github.event_name == 'workflow_run'
+        run: python scripts/status_refresh_gate.py --wait
       - name: Restore generated read-only inputs
         id: inputs
         run: python scripts/generated_branch.py restore
+      - name: Coalesce completions in the same UTC minute
+        id: refresh
+        run: python scripts/status_refresh_gate.py
+      - name: Install status inventory dependencies
+        if: steps.refresh.outputs.refresh == 'true' || steps.refresh.outputs.ancillary == 'true'
+        run: pip install 'exchange-calendars>=4.5,<5.0' pandas
       - name: Restore rolling daily bars read-only
+        if: steps.refresh.outputs.ancillary == 'true'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/universe-full
           key: universe-full-v1-status-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: universe-full-v1-
       - name: Build industry comparison without changing daily bars
+        if: steps.refresh.outputs.ancillary == 'true'
         run: python scripts/build_industry_rotation.py
       - name: Capture public screener inputs for date comparisons
         # Independent of industry rotation: a rejected rotation keeps its previous
         # file, but must not skip today's 10-day rolling screener snapshot.
-        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true'
         id: screener_history
         run: python scripts/build_screener_history.py
       - name: Capture permanent public signal cohorts
@@ -75,7 +92,7 @@ jobs:
         run: python scripts/build_signal_outcomes.py --capture-only
       - name: Checkout validated permanent K-line archive (read only)
         id: signal_archive
-        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        if: always() && !cancelled() && (steps.refresh.outputs.refresh == 'true' || steps.refresh.outputs.ancillary == 'true')
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: kline-archive
@@ -84,7 +101,7 @@ jobs:
           persist-credentials: false
       - name: Build public stock digest from restored financial and research snapshots
         id: stock_digest
-        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true'
         run: |
           if ! python scripts/build_stock_digest.py --outcome "$RUNNER_TEMP/stock-digest-outcome.json"; then
             rm -f "$RUNNER_TEMP/stock-digest-outcome.json"
@@ -94,24 +111,30 @@ jobs:
         id: status
         # An archive checkout failure is reported as unavailable, not a reason
         # to skip the independent inventory or the preceding capture steps.
-        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        if: always() && !cancelled() && steps.refresh.outputs.refresh == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python -u scripts/build_data_status.py --archive-dir .cache/kline-archive --stock-digest-outcome "$RUNNER_TEMP/stock-digest-outcome.json"
+          REFRESH_ANCILLARY: ${{ steps.refresh.outputs.ancillary }}
+        run: |
+          args=()
+          if [ "$REFRESH_ANCILLARY" = true ]; then
+            args+=(--stock-digest-outcome "$RUNNER_TEMP/stock-digest-outcome.json")
+          fi
+          python -u scripts/build_data_status.py --archive-dir .cache/kline-archive "${args[@]}"
       - name: Calculate public signal outcomes
         if: always() && !cancelled() && steps.signal_capture.outcome == 'success' && steps.signal_archive.outcome == 'success'
         run: python scripts/build_signal_outcomes.py --outcomes-only
       - name: Build independent Taiwan cash dividends snapshot (offline)
-        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true'
         run: python scripts/build_tw_cash_dividends.py
       - name: Build public upcoming events and earnings moves (offline)
-        if: always() && !cancelled() && steps.signal_archive.outcome == 'success'
+        if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true' && steps.signal_archive.outcome == 'success'
         run: python scripts/build_upcoming_events.py
       - name: Publish only status-owned outputs
         id: publish_status
         # The existing publisher rebases ONLY this owner's delta onto each fresh
         # generated tip and retries non-force pushes; other owners are preserved.
-        if: always() && !cancelled() && steps.inputs.outcome == 'success' && steps.status.outcome == 'success'
+        if: always() && !cancelled() && steps.inputs.outcome == 'success' && (steps.status.outcome == 'success' || (steps.refresh.outputs.refresh == 'false' && steps.refresh.outputs.ancillary == 'true'))
         run: |
           exclusions=()
           if ! python scripts/build_stock_digest.py --can-publish "$RUNNER_TEMP/stock-digest-outcome.json"; then

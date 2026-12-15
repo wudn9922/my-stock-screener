@@ -1,4 +1,4 @@
-/** Static Pages range transport. Individual stock reads never consume a full market. */
+/** Static Pages range transport with a bounded fallback for hosts that ignore Range. */
 import { z } from "zod";
 
 const marketSchema = z.object({
@@ -58,6 +58,56 @@ export function requireResearchResponse(response: Response) {
     );
 }
 
+const MAX_MARKET_BYTES = 12_000_000; // 12 MB; cap the actual decoded stream, not just the header.
+const unsupportedRange = () => new Error("資料站未提供單檔股票讀取，請稍後重試。");
+const rangeMismatch = () => new Error("研究資料範圍不符");
+
+function cancelBody(response: Response) {
+  // A host need not finish closing the stream before retry can proceed.
+  void response.body?.cancel().catch(() => undefined);
+}
+
+function contentRangeMatches(response: Response, offset: number, end: number) {
+  const header = response.headers.get("Content-Range");
+  // Content-Range is not CORS-safelisted. An unexposed header must still pass
+  // exact body size and requested-symbol validation below.
+  if (header === null) return true;
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(header);
+  if (!range) return false;
+  const total = Number(range[3]);
+  return Number(range[1]) === offset && Number(range[2]) === end &&
+    Number.isSafeInteger(total) && total > end;
+}
+
+async function readMarketSlice(
+  response: Response,
+  expectedLength: number,
+  offset: number,
+  length: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const reader = response.body?.getReader();
+  if (!reader) throw rangeMismatch();
+  const result = new Uint8Array(length);
+  let bytes = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const next = bytes + value.byteLength;
+      if (next > expectedLength) throw rangeMismatch();
+      const from = Math.max(bytes, offset);
+      const to = Math.min(next, offset + length);
+      if (from < to) result.set(value.subarray(from - bytes, to - bytes), from - offset);
+      bytes = next;
+    }
+    if (bytes !== expectedLength) throw rangeMismatch();
+    return result;
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 export async function fetchMarketRecord(
   module: "volume" | "institutions",
   symbol: string,
@@ -83,22 +133,41 @@ export async function fetchMarketRecord(
     if (spec.path !== `${module}/${market}.json`)
       throw new Error("研究資料格式驗證失敗，請稍後重試。");
     const [offset, length] = range;
-    const data = await fetch(url(spec.path.replace(/\.json$/, "")), {
+    const end = offset + length - 1;
+    if (!Number.isSafeInteger(end) || length > MAX_MARKET_BYTES) throw rangeMismatch();
+    const target = url(spec.path.replace(/\.json$/, ""));
+    const options: RequestInit = {
       signal,
       cache: "no-cache",
-      headers: { Range: `bytes=${offset}-${offset + length - 1}` },
-    });
+      headers: { Range: `bytes=${offset}-${end}` },
+    };
+    let data = await fetch(target, options);
+    let fullLength: number | undefined;
+    const usedFallback = data.status !== 206;
     if (data.status !== 206) {
-      // A host may ignore Range. Stop at the headers, before fetching and
-      // parsing an entire market. Do not wait for the stream to finish closing.
-      void data.body?.cancel().catch(() => undefined);
-      requireResearchResponse(data);
-      throw new Error("資料站未提供單檔股票讀取，請稍後重試。");
+      cancelBody(data);
+      signal?.throwIfAborted();
+      const versioned = new URL(target);
+      versioned.searchParams.set("v", index.generatedAt);
+      data = await fetch(versioned.href, options);
+      if (data.status !== 206) {
+        const raw = data.headers.get("Content-Length");
+        const size = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (data.status !== 200 || !Number.isSafeInteger(size) ||
+            size <= end || size > MAX_MARKET_BYTES) {
+          cancelBody(data);
+          requireResearchResponse(data);
+          throw unsupportedRange();
+        }
+        fullLength = size;
+      }
     }
     try {
-      const body = await data.arrayBuffer();
-      if (body.byteLength !== length)
-        throw new Error("研究資料範圍不符");
+      if (fullLength === undefined && !contentRangeMatches(data, offset, end)) {
+        cancelBody(data);
+        throw rangeMismatch();
+      }
+      const body = await readMarketSlice(data, fullLength ?? length, fullLength === undefined ? 0 : offset, length);
       const encoded: unknown = JSON.parse(new TextDecoder().decode(body));
       const record = decodeResearchRecord(encoded, spec.shapes) as Record<
         string,
@@ -112,7 +181,8 @@ export async function fetchMarketRecord(
         fetchedAt: index.sources?.[market]?.fetchedAt ?? null,
       };
     } catch (error) {
-      if (signal?.aborted || attempt === 1) throw error;
+      // One cache-bypass request maximum when the host ignores a range.
+      if (usedFallback || signal?.aborted || attempt === 1) throw error;
     }
   }
   throw new Error("研究資料格式驗證失敗，請稍後重試。");

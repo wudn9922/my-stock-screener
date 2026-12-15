@@ -1,4 +1,5 @@
 import { reportUrl } from './loadReport';
+import { loadNightlyMarketSlices, type NightlyMarketSlices } from './nightlyMarketSlices';
 import { METRIC_MAS, parseCompactStockMetrics, toFinite, type GroupItem, type ReportGroup } from './schema';
 
 /**
@@ -75,6 +76,7 @@ export interface UniverseMarket {
 }
 
 export interface Universe {
+  nightlyRs?: Pick<NightlyMarketSlices, 'asOf' | 'rs'>;
   generatedAt: string | null;
   reportDate: string | null;
   markets: Partial<Record<UniverseMarketKey, UniverseMarket>>;
@@ -239,7 +241,10 @@ let shared: Promise<UniverseLoadResult> | null = null;
 /** One shared load per page session; a failed load is retried on the next call. */
 export function loadUniverse(refresh = false): Promise<UniverseLoadResult> {
   if (!shared || refresh) {
-    const promise = fetchUniverse();
+    const promise = Promise.all([fetchUniverse(), loadNightlyMarketSlices(refresh)]).then(([base, slice]) => {
+      if (!slice || base.status !== 'ok') return base;
+      return { ...base, universe: { ...base.universe, nightlyRs: { asOf: slice.asOf, rs: slice.rs } } };
+    });
     shared = promise;
     void promise.then((result) => {
       if (result.status !== 'ok' && shared === promise) shared = null;

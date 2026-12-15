@@ -35,8 +35,8 @@ test('Atlas 13 A: after-close Taiwan and OTC quotes and date-stamped report indi
   const otc = page.getByRole('article', { name: '台灣櫃買指數(OTC)', exact: true });
   await expect(twii.locator('.index-card-quote b')).toHaveText('42,306.23');
   await expect(otc.locator('.index-card-quote b')).toHaveText('329.65');
-  await expect(twii.getByTestId('index-observation')).toContainText('2026/11/05 13:30 台北');
-  await expect(otc.getByTestId('index-observation')).toContainText('2026/11/05 13:30 台北');
+  await expect(twii.getByTestId('index-observation')).toHaveText('收盤 11/05（來源：交易所報價 13:30）');
+  await expect(otc.getByTestId('index-observation')).toHaveText('收盤 11/05（來源：交易所報價 13:30）');
   await expect(twii.getByText('指標依 11/04 報告')).toBeVisible();
   await expect(otc.getByText('指標依 11/04 報告')).toBeVisible();
   await expect(twii.locator('.ma-chip').first()).toContainText('-1.0%');

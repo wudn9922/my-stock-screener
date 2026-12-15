@@ -42,6 +42,30 @@ def api_for(runs=(), jobs=None):
 
 
 class DeliveryStatus(TestCase):
+
+    def test_optional_insider_status_needs_an_opted_in_external_dispatch_and_true_receipt(self):
+        filename = "insider-buys-us.yml"
+        at, slot = "2026-12-15T08:13:00Z", "2026-12-15T08:13:00+00:00"
+        later = stamp("2026-12-15T10:00:00Z")
+        dispatch = run(2, at)
+        receipt = step(f"{guard.RECEIPT} {slot}", at)
+        publish = step("Publish only the US insider report", at)
+        opt_in = job("delivery-slot / lookup", step(guard.EXTERNAL_OPT_IN, at))
+        native = run(1, at, event="schedule")
+        evidence = [job("collect", publish, receipt)]
+        result = monitor.observe(api_for([native, dispatch], {(1, 1): evidence, (2, 1): evidence}),
+                                 filename, later)
+        self.assertEqual(result, {"status": "not_configured", "missingSlots": [],
+                                  "lastReceiptSlot": None, "lastDispatchAt": None})
+        running = monitor.observe(api_for([dispatch], {(2, 1): [opt_in]}), filename, later)
+        self.assertEqual(running["lastDispatchAt"], slot)
+        self.assertIsNone(running["lastReceiptSlot"])
+        complete = monitor.observe(api_for([dispatch], {(2, 1): [opt_in, *evidence]}), filename, later)
+        self.assertEqual(complete, {"status": "ok", "missingSlots": [],
+                                    "lastDispatchAt": slot, "lastReceiptSlot": slot})
+        self.assertNotIn(filename, monitor.EXTERNALLY_EXPECTED)  # no new notification subscription
+
+
     def test_arrival_is_proven_even_when_the_preslot_guard_failed_and_never_published(self):
         at = "2026-12-04T08:46:59Z"
         received = job("build", step(monitor.ARRIVAL, at), conclusion="failure")

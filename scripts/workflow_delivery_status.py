@@ -27,10 +27,13 @@ EXTERNALLY_EXPECTED = frozenset({
 })
 
 
-def matured_slots(filename, now):
+OPTIONAL_EXTERNAL = frozenset({"insider-buys-us.yml"})
+
+
+def matured_slots(filename, now, *, track_optional=False):
     # The ability to opt a manual run in is not evidence that anyone set
     # up an external schedule. Still collect receipt metadata in observe().
-    if filename not in EXTERNALLY_EXPECTED:
+    if filename not in EXTERNALLY_EXPECTED and not (track_optional and filename in OPTIONAL_EXTERNAL):
         return {}
     cutoff = now - DEADLINE - timedelta(microseconds=1)
     clock = guard.clock_for(filename)
@@ -101,13 +104,18 @@ def observe(fetch, filename, now, previous=None):
     """Fixture-injectable/read-only; null API evidence must never raise an alarm."""
     publication, clock = guard.POLICIES[filename], guard.clock_for(filename)
     previous = previous if isinstance(previous, dict) else {}
-    dispatched, receipt = _timestamp(previous.get("lastDispatchAt")), _timestamp(previous.get("lastReceiptSlot"))
+    dispatched = _timestamp(previous.get("lastDispatchAt"))
+    # The pre-monitoring snapshot mixed native and external receipts. Start
+    # this optional workflow with external-attempt evidence only.
+    receipt = (_timestamp(previous.get("lastReceiptSlot"))
+               if filename not in OPTIONAL_EXTERNAL or previous.get("status") != "not_expected" else None)
     dispatch_slots, schedule_receipts = set(), set()
     held_dispatches, held_schedules = set(), set()
+    optional = filename in OPTIONAL_EXTERNAL
     request_budget = ATTEMPT_BUDGET
     partial_history, checked_dispatches = False, set()
     try:
-        expected = matured_slots(filename, now)
+        expected = matured_slots(filename, now, track_optional=optional)
         native_clock = guard.CronClock(guard.SCHEDULES[filename][1])
         matured_logical = {slot for slot, _ in expected.values()}
         earliest = min((slot for slot, _ in expected.values()), default=None)
@@ -157,7 +165,8 @@ def observe(fetch, filename, now, previous=None):
                         arrived = True
                     slots = _receipt_slots(jobs, publication, clock, external, created, now)
                     if slots:
-                        receipt = max(slots | ({receipt} if receipt else set()))
+                        if not optional or external:
+                            receipt = max(slots | ({receipt} if receipt else set()))
                         if not external:
                             schedule_receipts.update(slots)
                 if arrived:
@@ -176,10 +185,18 @@ def observe(fetch, filename, now, previous=None):
                     if slot in matured_logical and created >= slot:
                         held_schedules.add(slot)
         dispatched = max(checked_dispatches | ({dispatched} if dispatched else set()), default=None)
+        if optional and not dispatched:
+            status = "unknown" if held_dispatches or partial_history else "not_configured"
+            return _response(status, [], None, None)
+        if optional and dispatched:
+            # Don't flag dates before an external delivery was ever observed.
+            first_evidenced_slot = guard.dispatch_slot(clock, min(checked_dispatches | {dispatched}))
+            expected = {planned: pair for planned, pair in expected.items() if planned >= first_evidenced_slot
+                        or pair[0] >= first_evidenced_slot}
         missed = {planned for planned, (slot, aliases) in expected.items()
                   if slot not in schedule_receipts and not aliases & dispatch_slots}
         if not expected:
-            return _response("not_expected", [], dispatched, receipt)
+            return _response("ok" if optional else "not_expected", [], dispatched, receipt)
         if missed and partial_history:
             return _response("unknown", [], dispatched, receipt)
         # A pending run is uncertainty, not a receipt or a confirmed miss.
@@ -189,7 +206,7 @@ def observe(fetch, filename, now, previous=None):
         status = "missing" if confirmed else "unknown" if missed else "ok"
         return _response(status, confirmed, dispatched, receipt)
     except (AttributeError, KeyError, TypeError, ValueError, OSError, HTTPException, RuntimeError):
-        return _response("unknown" if filename in EXTERNALLY_EXPECTED else "not_expected", [],
+        return _response("unknown" if filename in EXTERNALLY_EXPECTED | OPTIONAL_EXTERNAL else "not_expected", [],
                          dispatched, receipt)
 
 
