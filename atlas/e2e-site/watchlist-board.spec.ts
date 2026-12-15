@@ -94,7 +94,8 @@ test('a saved list shows its rows read-only; a row opens 個股 and a failed quo
   await page.getByRole('textbox', { name: '手動清單股票' }).fill('NVDA, AAPL');
   await page.getByRole('button', { name: '儲存手動清單', exact: true }).click();
   await expect(source(page, '我的清單')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.site-data-footer')).toContainText('清單：看板測試');
+  await expect(board(page).locator('.wb-caption')).toContainText('清單：看板測試');
+  await expect(page.locator('.site-data-footer')).not.toContainText('清單：看板測試');
   await expect(rows(page)).toHaveCount(2);
   // Rows load lazily near the viewport; saving the list leaves the page scrolled to the form on phones.
   await rows(page).nth(1).scrollIntoViewIfNeeded();
@@ -406,4 +407,23 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
   await expect(board(page).getByTestId('board-live-time')).toHaveText(/延遲報價 · 更新於 09:53:\d{2} 台北/);
   await rows(page).first().click();
   await expect(star).toHaveAttribute('aria-label', /^已在清單中/);
+});
+
+test('[b14-b] watchlist backup links to 我的 and desktop data health aligns to the board', async ({ page }) => {
+  await mockSite(page);
+  await trending(page, ['SPCX', 'NVDA']);
+  await page.goto('./?page=watchlist');
+  await expect(rows(page)).toHaveCount(2);
+  await expect(page.locator('.site-data-footer')).not.toContainText('LINE 熱門美股');
+  if (page.viewportSize()!.width >= 1100) {
+    const boardBox = await board(page).boundingBox();
+    const health = await page.locator('.site-data-footer .data-health').boundingBox();
+    expect(Math.abs(health!.x - boardBox!.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(health!.width - boardBox!.width)).toBeLessThanOrEqual(2);
+  }
+  await openListActions(page);
+  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: '備份與還原', exact: true }).click();
+  await expect(page).toHaveURL(/page=console&view=backup/);
+  await expect(page.getByRole('region', { name: '清單備份', exact: true })).toBeVisible();
 });

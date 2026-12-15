@@ -21,17 +21,17 @@
     <title>Atlas 股市報告</title>
     <style>
       body{margin:0;background:#0B1120}
-      .atlas-welcome{box-sizing:border-box;min-height:100svh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:32px;background:#0B1120;color:#F3F7FF;font:16px system-ui,sans-serif;text-align:center}.atlas-welcome svg{width:64px;height:64px;color:#81BFFF}.atlas-welcome h1{font-size:32px;letter-spacing:3px;margin:0}.atlas-welcome p{color:#CEDAF0;max-width:30em;margin:0;line-height:1.7}.atlas-welcome button{min-height:44px;padding:8px 24px;border:1px solid #8096B9;border-radius:10px;background:#111C30;color:#F3F7FF;font:inherit}.atlas-welcome progress{width:120px;height:3px;accent-color:#81BFFF}
+      .atlas-welcome{position:fixed;inset:0;z-index:2147483647;box-sizing:border-box;min-height:100svh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:32px;background:#0B1120;color:#F3F7FF;font:16px system-ui,sans-serif;text-align:center}.atlas-welcome.is-leaving{opacity:0;pointer-events:none;transition:opacity 160ms ease-out}@media(prefers-reduced-motion:reduce){.atlas-welcome.is-leaving{transition:none}}.atlas-welcome svg{width:64px;height:64px;color:#81BFFF}.atlas-welcome h1{font-size:32px;letter-spacing:3px;margin:0}.atlas-welcome p{color:#CEDAF0;max-width:30em;margin:0;line-height:1.7}.atlas-welcome button{min-height:44px;padding:8px 24px;border:1px solid #8096B9;border-radius:10px;background:#111C30;color:#F3F7FF;font:inherit}.atlas-welcome progress{width:120px;height:3px;accent-color:#81BFFF}
     </style>
   </head>
   <body>
-    <div id="root"><main id="atlas-welcome" class="atlas-welcome" aria-label="Atlas 歡迎頁面">
+    <div id="root"></div><main id="atlas-welcome" class="atlas-welcome" aria-label="Atlas 歡迎頁面">
       <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M8 46l15-21 11 12 10-23 12 32" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <h1>Atlas</h1><p>股市報告與技術圖表</p>
       <p id="atlas-boot-status" role="status">正在開啟 Atlas…</p><progress aria-label="正在載入"></progress>
       <button id="atlas-boot-retry" type="button" hidden>重新載入</button>
       <noscript><p>瀏覽器已停用 JavaScript，請啟用後重新開啟 Atlas。</p></noscript>
-    </main></div>
+    </main>
     <script src="%BASE_URL%startup.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

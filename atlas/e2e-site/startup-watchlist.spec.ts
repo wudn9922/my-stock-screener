@@ -130,12 +130,12 @@ test("compact home reserves at least 80% of main viewport for quotes; tickers le
     expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   await page.screenshot({ path: testInfo.outputPath("compact-watchlist.png") });
   const footer = page.locator(".site-data-footer");
-  await expect(footer).toContainText("設定選股條件、追蹤名單變化");
+  await expect(footer).not.toContainText("設定選股條件、追蹤名單變化");
+  await expect(board.locator(".wb-caption")).toContainText("清單：密集自選");
   await expect(page.getByText("這台裝置沒有可匯入的舊版資料。", { exact: true })).toHaveCount(0);
   await expect(footer.getByTestId('legacy-import-card')).toHaveCount(0);
-  expect((await footer.boundingBox())!.y).toBeGreaterThan(
-    (await row.boundingBox())!.y,
-  );
+  const footerBox = await footer.boundingBox();
+  if (footerBox && footerBox.height) expect(footerBox.y).toBeGreaterThan((await row.boundingBox())!.y);
   await board.getByRole("button", { name: /^連續看全部股票圖表/ }).click();
   await expect(
     board.getByRole("button", { name: "返回行情清單", exact: true }),
@@ -163,4 +163,42 @@ test("quote failures name a useful public cause without exposing the response bo
   await expect(row).toContainText("載入失敗");
   await expect(row).toContainText("行情服務暫時無法使用");
   await expect(row).not.toContainText("upstream");
+});
+
+test('[b14-b] welcome no longer overlays a ready page', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'mobile-chromium') await page.setViewportSize({ width: 600, height: 900 });
+  await mockSite(page);
+  await page.addInitScript(() => {
+    const timings: { ready?: number; gone?: number } = {};
+    Object.assign(window, { atlasBootTimings: timings });
+    const observer = new MutationObserver(() => {
+      const usable = document.querySelector('#root .site .wb-toolbar button');
+      if (!usable) return;
+      timings.ready ??= performance.now();
+      if (!document.querySelector('#atlas-welcome')) {
+        timings.gone ??= performance.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/assets/index-*.js', async route => { await waiting; await route.continue(); });
+  await page.goto('./', { waitUntil: 'commit' });
+  try {
+    await expect(page.getByRole('main', { name: 'Atlas 歡迎頁面' })).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('button', { name: 'LINE 熱門', exact: true })).toBeVisible();
+  await expect(page.locator('#atlas-welcome')).toHaveCount(0);
+  const timings = await page.evaluate(() =>
+    (window as typeof window & { atlasBootTimings: { ready?: number; gone?: number } }).atlasBootTimings);
+  expect(timings.ready).toBeDefined();
+  expect(timings.gone).toBeDefined();
+  expect(timings.gone! - timings.ready!).toBeLessThanOrEqual(500);
+  const width = page.viewportSize()?.width;
+  if (width === 600 || width === 1440)
+    await page.screenshot({ path: testInfo.outputPath(`pwa-atlas-b14-b-036-${width}.png`) });
 });

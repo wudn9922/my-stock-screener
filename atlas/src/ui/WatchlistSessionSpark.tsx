@@ -4,7 +4,7 @@ import { marketProxyAccess } from '../market-data/marketProxyAccess';
 import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
 import type { Quote } from '../market-data/MarketDataProvider';
 import { queueSessionSeed, sessionPath, sessionSeed, watchlistPrint, type Sample } from './watchlistSession';
-import { toneClass } from './format';
+import { formatDateTime, toneClass } from './format';
 
 const serverAccess = { status: 'pending' } as const;
 const subscribeVisibility = (notify: () => void) => {
@@ -70,23 +70,11 @@ export function WatchlistSessionSpark({
       [...(seen?.day === day ? (seen?.points ?? []) : []), print],
       print,
     );
-  const stamp = print
-    ? new Intl.DateTimeFormat('zh-TW', {
-        timeZone: getMarketProfile(symbol).timezone,
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      }).format(print.time * 1000)
-    : '';
-  const caption = print
-    ? print.day.slice(5).replace('-', '/') + ' ' + stamp
-    : history?.points
-      ? '近半年日線'
-      : '暫無走勢';
+  const caption = path ? '分時走勢' : history?.points ? '近半年日線' : '暫無走勢';
+  const capturedAt = print ? formatDateTime(print.time) + ' 台北' : '';
   const note = print
     ? (quote?.dataState === 'live' ? '最新點：證交所 MIS；歷史線：Yahoo' : 'Yahoo 成交（可能延遲）') +
-      ' · 交易所時間 ' +
-      caption
+      ' · ' + caption + ' · 最後成交 ' + capturedAt
     : '沒有可驗證的分時成交；' + caption;
   return (
     <span className="wb-spark-cell" title={note}>
@@ -102,6 +90,7 @@ export function WatchlistSessionSpark({
         {path?.last && <circle cx={path.last[0]} cy={path.last[1]} r="1.6" />}
       </svg>
       <small id={descriptionId}>{caption}</small>
+      {path && print && <time className="wb-spark-time" dateTime={new Date(print.time * 1000).toISOString()}>{capturedAt.slice(5)}</time>}
     </span>
   );
 }

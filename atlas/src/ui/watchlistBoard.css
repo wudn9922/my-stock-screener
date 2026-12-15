@@ -185,7 +185,7 @@
   .wb-action-backdrop { position: fixed; inset: 0; z-index: 110; background: var(--shadow); display: flex; align-items: flex-end; }
   .wb-action-sheet { box-sizing: border-box; width: 100%; padding: 16px 16px calc(24px + var(--safe-bottom)); border-radius: 16px 16px 0 0; background: var(--surface); display: grid; gap: 8px; }
   .wb-action-sheet-title { display: flex; align-items: center; justify-content: space-between; padding-bottom: 8px; }
-  .wb-action-sheet button { min-height: 44px; text-align: left; border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 12px; background: var(--surface-2); color: var(--text); }
+  .wb-action-sheet :is(button, a) { min-height: 44px; text-align: left; border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 12px; background: var(--surface-2); color: var(--text); }
   .watchlist-page .wb-legacy-actions { display: none; }
   .watchlist-page .wb-tabs button, .watchlist-page .wb-view-switch button { box-sizing: border-box; flex-shrink: 0; height: 45px; min-height: 45px; align-self: flex-start; }
   .watchlist-page .wb-list-toolbar { flex-wrap: nowrap; height: 52px; min-height: 52px; padding: 4px 0; }
@@ -251,3 +251,15 @@
   .watchlist-page .wb-extended { white-space:normal; text-align:right; overflow-wrap:anywhere; }
   .watchlist-page .wb-spark-cell .wb-spark,.watchlist-page .wb-row:has(.wb-extended) .wb-spark-cell .wb-spark {width:100%;min-width:0;max-width:100%;height:28px;}
 }
+
+@media (min-width: 1100px) {
+  .site[data-page='watchlist'] .site-data-footer {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 1360px;
+    padding-inline: 24px;
+    margin: 16px auto;
+  }
+  .site[data-page='watchlist'] .site-data-footer > .data-health { margin-inline: 0; }
+}
+.wb-spark-time { color: var(--text-2); font-size: 11px; line-height: 1.2; white-space: nowrap; }

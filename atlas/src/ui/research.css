@@ -55,6 +55,8 @@
 .parameter-stock-scroll { max-height: 375px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 8px; }
 .parameter-stock-scroll tbody tr { height: 64px; }
 .parameter-stock-scroll thead { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.parameter-stock-scroll th:nth-child(2), .parameter-stock-scroll td:nth-child(2) { text-align: left; }
+.parameter-stock-scroll th:nth-child(3), .parameter-stock-scroll td:nth-child(3) { text-align: center; }
 .parameter-stock-scroll td button { min-height: 44px; }
 .parameter-dialog { width: min(580px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); box-sizing: border-box; overflow: auto; padding: 24px; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: 0 24px 80px var(--shadow); }
 .parameter-dialog::backdrop { background: var(--shadow); }
@@ -79,3 +81,19 @@
 /* 我的: section heading sized like the other cards' titles, and the empty table message inside the frame. */
 .parameter-console > h2 { margin: 0 0 4px; font-size: 18px; line-height: 1.35; overflow-wrap: anywhere; }
 .parameter-stock-scroll > p.muted { margin: 0; padding: 14px 12px; }
+
+/* The backup disclosure uses an outline chevron, the same affordance as the other 我的 panels. */
+.console-cloud-disclosure > summary { list-style: none; }
+.console-cloud-disclosure > summary::-webkit-details-marker { display: none; }
+.console-cloud-disclosure > summary::before {
+  content: '';
+  display: inline-block;
+  inline-size: .48em;
+  block-size: .48em;
+  margin-inline-end: .63em;
+  border-inline-end: 1px solid currentColor;
+  border-block-end: 1px solid currentColor;
+  transform: rotate(-45deg);
+  vertical-align: .06em;
+}
+.console-cloud-disclosure[open] > summary::before { transform: rotate(45deg); }

@@ -185,6 +185,7 @@ export function Row({
       {displayMode === 'default' ? defaultMetricCell : (
         <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} growthSourceFailed={growthSourceFailed} />
       )}
+      {!compact && !cards && <span className="row-rs num" aria-label={`RS 百分位 ${item.metrics?.rsRank ?? '無資料'}`}>{item.metrics?.rsRank ?? '—'}</span>}
       <span className="row-pe" aria-hidden={cardLink || undefined} title={unresolvedPeText ?? peDescription ?? undefined}>
         {cards && <small className="card-pe-label" aria-hidden="true">本益比</small>}
         {hasPe && pe ? (

@@ -290,7 +290,7 @@ export function SymbolSearch({
           {selectedIpo ? <IpoDetails company={selectedIpo} onBack={() => { setSelectedIpo(null); inputRef.current?.focus(); }} /> : <>
           {!trimmed && (
             <div className="search-section-title">
-              <span>{recent.length ? '最近搜尋' : '輸入公司名稱、代號或查看熱門 IPO'}</span>
+              <span>{recent.length ? '最近搜尋' : '近期 IPO'}</span>
               {!!recent.length && (
                 <button type="button" onClick={() => sitePreferences.clearRecent()}>
                   清除

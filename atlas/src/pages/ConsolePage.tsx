@@ -10,7 +10,7 @@ import { DataHealthPanel } from '../ui/DataHealthPanel';
 import { StorageModeNotice } from '../ui/StorageAdminPanel';
 import { MeColorRow, MeGroup, MeRow, MeSubview, CONSOLE_VIEW_TITLES } from '../ui/MeHome';
 import { useCompactLayout } from '../ui/useCompactLayout';
-import type { ConsoleView, Route } from '../app/routes';
+import { serializeRoute, type ConsoleView, type Route } from '../app/routes';
 import { DataStatusPanel } from '../ui/DataStatusPanel';
 import { WatchlistBoard } from '../ui/WatchlistBoard';
 import { UpcomingEventsCard } from '../ui/UpcomingEventsCard';
@@ -47,7 +47,6 @@ import '../ui/research.css';
 import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
 import { StorageAdminPanel } from '../ui/StorageAdminPanel';
-import { PageFooterNote } from '../ui/PageFooterNote';
 import { getDailyBars, getScreenerPeFigures } from '../app/dataSources';
 import { loadScreenerFixedMAs } from './screenerFixedMAs';
 import { HoldingsPanel } from '../holdings/HoldingsPanel';
@@ -56,7 +55,7 @@ import { useDialogFocus } from '../ui/useDialogFocus';
 import { useStockParameters } from '../cloud/useStockParameters';
 import { parameterTickerKey, stockParameterMap } from '../cloud/stockParameters';
 import { loadPeRiverFile } from '../fundamentals/peRiverRank';
-import { useWhileActive } from '../app/pageActivity';
+import { usePageActive, useWhileActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
 import { watchlistActionsRequest } from '../app/watchlistActionsRequest';
 
@@ -100,6 +99,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   /** Validated 我的 sub-view, shared by compact links and desktop tabs. */
   view?: ConsoleView;
 }) {
+  const active = usePageActive();
   const compact = useCompactLayout();
   const me = section === 'settings' && compact;
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
@@ -113,10 +113,17 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   // browser history in component state: a reload, shared link and Back must agree.
   const settingsTab = view === 'lists' ? 'manage'
     : view === 'app' || view === 'notifications' ? 'display'
-    : view === 'status' || (view === 'admin' && access.isAdmin) ? view : 'parameters';
+    : view === 'status' || view === 'backup' || (view === 'admin' && access.isAdmin) ? view : 'parameters';
   const tab = section === 'lists' ? listsView : settingsTab;
   const [visit, setVisit] = useState<(WatchlistVisit & { reasons?: WatchlistChangeReasons }) | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const blockedAdmin = section === 'settings' && view === 'admin' && !access.isAdmin;
+  const [adminNotice, setAdminNotice] = useState(false);
+  useEffect(() => {
+    if (!active || !blockedAdmin || !access.settled) return;
+    setAdminNotice(true);
+    navigate({ page: 'console' }, { replace: true });
+  }, [access.settled, active, blockedAdmin, navigate]);
   const [loading, setLoading] = useState(false);
   const [visibleCount, setVisibleCount] = useState(100);
   const [attempt, setAttempt] = useState(0);
@@ -328,6 +335,10 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       setError('目前僅允許暫存，不能匯出個人清單備份。');
       return;
     }
+    if (!store.getSnapshot().document.lists.length) {
+      setError('目前沒有可匯出的清單。');
+      return;
+    }
     const url = URL.createObjectURL(new Blob([store.exportRaw()], { type: 'application/json' }));
     const anchor = globalThis.document.createElement('a');
     anchor.href = url;
@@ -385,7 +396,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
     : '';
 
   const cloudManagement = cloudAllowed && (
-            <details className="research-disclosure">
+            <details className="research-disclosure console-cloud-disclosure">
               <summary>載入與管理雲端清單</summary>
               <div className="research-disclosure-body">
                 <button
@@ -451,6 +462,37 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             </details>
           );
 
+  const backupHref = serializeRoute({ page: 'console', view: 'backup' });
+  const backupLink = (close = false) => <a href={backupHref} className="text-button" onClick={event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (close) setActionsOpen(false);
+    navigate({ page: 'console', view: 'backup' });
+  }}>備份與還原</a>;
+  const backupContent = (
+            <>
+            <section className="console-card me-backup" aria-label="清單備份">
+              {(error || storageError) && <p role="alert" className="console-message">{error || storageError}</p>}
+              <p className="muted">匯入會取代目前的手動與條件清單，建議先匯出備份。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
+              {canPersist() && !storageError && <BackupCounts document={document} />}
+              {canPersist() && !storageError && document.lists.length === 0 && <p className="muted">目前沒有可匯出的清單。</p>}
+              <div className="console-actions">
+                <button type="button" className="ghost-button" disabled={!canPersist() || !document.lists.length || !!storageError} onClick={download}
+                  title={!canPersist() ? '目前僅暫存，未獲保存授權' : undefined}>匯出清單備份</button>
+                <button type="button" className="ghost-button" onClick={() => imported.current?.click()}>匯入備份</button>
+                <input type="file" ref={imported} accept="application/json,.json" hidden
+                  onChange={(event) => { importFile(event.target.files?.[0]); event.target.value = ''; }} />
+              </div>
+            </section>
+            {cloudManagement}
+            {cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}
+            </>
+          );
+  const adminStatus = adminNotice && !view
+    ? <p role="status" className="console-message">此帳號沒有管理員權限，已返回我的。</p>
+    : null;
+  if (blockedAdmin) return <div className="page console-page"><p role="status">正在確認帳號權限…</p></div>;
+
   if (me) {
     const reportDate = report.status === 'ok' ? report.report.reportDate : null;
     // A sub-view entry the list pushed marks itself, so Back can pop to the list; a deep link, reload of an older
@@ -486,26 +528,9 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             </div>
           );
         case 'backup':
-          return (
-            <>
-            <section className="console-card me-backup" aria-label="清單備份">
-              {(error || storageError) && <p role="alert" className="console-message">{error || storageError}</p>}
-              <p className="muted">匯入會取代目前的手動與條件清單，建議先匯出備份。{!canPersist() && '目前僅暫存，未獲保存授權；登入後可匯出。'}</p>
-              {canPersist() && !storageError && <BackupCounts document={document} />}
-              <div className="console-actions">
-                <button type="button" className="ghost-button" disabled={!canPersist()} onClick={download}
-                  title={!canPersist() ? '目前僅暫存，未獲保存授權' : undefined}>匯出清單備份</button>
-                <button type="button" className="ghost-button" onClick={() => imported.current?.click()}>匯入備份</button>
-                <input type="file" ref={imported} accept="application/json,.json" hidden
-                  onChange={(event) => { importFile(event.target.files?.[0]); event.target.value = ''; }} />
-              </div>
-            </section>
-            {cloudManagement}
-            {cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}
-            </>
-          );
+          return backupContent;
         case 'admin':
-          return access.isAdmin ? <StorageAdminPanel /> : <p className="muted">此帳號沒有管理員權限。</p>;
+          return <StorageAdminPanel />;
       }
     };
     return (
@@ -516,7 +541,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           <>
             {/* The top bar already names the page; the heading stays in the document for assistive technology and tests. */}
             <div className="page-head"><div><h2 className="page-title">我的</h2></div></div>
-            <PageFooterNote><p>設定選股條件、追蹤名單變化；保存方式由帳號授權決定。</p></PageFooterNote>
+            {adminStatus}
             <UpcomingEventsCard lists={document.lists} />
             <MeGroup label="個人化">
               {/* One place for 自選清單, 分組 and 圖表收藏 (the old 自訂分組 row and ?view=groups open it). */}
@@ -554,14 +579,13 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           <h2 className="page-title">{section === 'lists' ? '自選' : '我的'}</h2>
         </div>
       </div>
-      <PageFooterNote><p>設定選股條件、追蹤名單變化；保存方式由帳號授權決定。</p></PageFooterNote>
+      {adminStatus}
       {section === 'lists' && actionsOpen && <div className="wb-action-backdrop" onClick={() => setActionsOpen(false)}>
         <section className="wb-action-sheet" role="dialog" aria-modal="true" aria-label="清單操作" data-dialog-focus="watchlist-actions" onClick={event => event.stopPropagation()}>
           <div className="wb-action-sheet-title"><b>清單操作</b><button type="button" aria-label="關閉清單操作" onClick={() => setActionsOpen(false)}>關閉</button></div>
           <button type="button" onClick={() => { setActionsOpen(false); navigate({ page: 'screener', group: 'universe-tw' }); }}>以篩選條件建立清單</button>
           <button type="button" onClick={() => { setActionsOpen(false); setListsView('lists'); setCreating(true); }}>建立手動清單</button>
-          <button type="button" disabled={!canPersist()} onClick={() => { setActionsOpen(false); download(); }}>匯出清單備份</button>
-          <button type="button" onClick={() => { setActionsOpen(false); imported.current?.click(); }}>匯入備份</button>
+          {backupLink(true)}
         </section>
       </div>}
       {section === 'lists' && (
@@ -595,11 +619,14 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         <button type="button" aria-pressed={tab === 'display'} className={tab === 'display' ? 'active' : ''} onClick={() => navigate({ page: 'console', view: 'app' })}>
           顯示與App
         </button>
+        <button type="button" aria-pressed={tab === 'backup'} className={tab === 'backup' ? 'active' : ''} onClick={() => navigate({ page: 'console', view: 'backup' })}>
+          備份與還原
+        </button>
         <button type="button" aria-pressed={tab === 'status'} className={tab === 'status' ? 'active' : ''} onClick={() => navigate({ page: 'console', view: 'status' })}>
           資料狀態
         </button>
       </div>}
-      {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? <DataStatusPanel /> : tab === 'display' ? (
+      {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? <DataStatusPanel /> : tab === 'backup' ? backupContent : tab === 'display' ? (
         <section className="console-card" aria-label="顯示與App"><DisplaySettings
           reportDate={report.status === 'ok' ? report.report.reportDate : null}
           generatedAt={report.status === 'ok' ? report.report.generatedAt : null} /><PushPanel /></section>
@@ -626,28 +653,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             <button type="button" className="ghost-button" onClick={() => setCreating((value) => !value)}>
               建立手動清單
             </button>
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={!canPersist()}
-              onClick={download}
-              title={!canPersist() ? '目前僅暫存，未獲保存授權' : undefined}
-            >
-              匯出清單備份
-            </button>
-            <button type="button" className="ghost-button" onClick={() => imported.current?.click()}>
-              匯入備份
-            </button>
-            <input
-              type="file"
-              ref={imported}
-              accept="application/json,.json"
-              hidden
-              onChange={(event) => {
-                importFile(event.target.files?.[0]);
-                event.target.value = '';
-              }}
-            />
+            {backupLink()}
           </div>
           {creating && (
             <form className="console-form console-card" onSubmit={create}>

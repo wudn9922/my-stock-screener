@@ -14,7 +14,7 @@ import {
 import { DEFAULT_LIFF_ID } from '../cloud/lineIdentity';
 import { ConsoleDialog } from './ConsoleDialog';
 import { accessState } from '../auth/access';
-import { parameterTickerKey, stockParameterRows } from '../cloud/stockParameters';
+import { isVisibleStockParameterRow, parameterTickerKey, stockParameterRows } from '../cloud/stockParameters';
 import { saveStockParameters, retryStockParameterCleanup, StockParameterCleanupError } from '../cloud/saveStockParameters';
 import { stockParametersChanged } from '../cloud/useStockParameters';
 import { getStorageContextKey } from '../auth/storage';
@@ -88,7 +88,7 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
   const existingForTicker = stockParameterRows(stocks, ticker)[0];
   // One visible row per normalized ticker. Legacy last-fixed values override display,
   // while membership is determined only by the grouped row.
-  const uniqueStocks = [...new Set(stocks.filter(stock => stock.group_id !== 'admin_index').map(stock => parameterTickerKey(stock.ticker)))].map(key => {
+  const uniqueStocks = [...new Set(stocks.filter(isVisibleStockParameterRow).map(stock => parameterTickerKey(stock.ticker)))].map(key => {
     const rows = stockParameterRows(stocks, key);
     const effective = rows[0];
     const member = rows.find(row => row.group_id !== FIXED_STOCK_GROUP) ?? effective;
@@ -99,7 +99,7 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
       `${stock.ticker} ${names[stock.group_id] ?? stock.group_id}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
   );
   return (
-    <section className="parameter-console" aria-label="原有均線參數控制台">
+    <section className="parameter-console" aria-label="個股均線參數">
       {part === 'all' && <h2>個股均線（所有清單共用）</h2>}
       <HelpDisclosure label="參數使用說明">各自設定股票、分組及均線；新增或改名分組請到「清單」。只有允許雲端保存的帳號，才會交由既有每日掃描與突破提醒服務使用。</HelpDisclosure>
       {message && (
@@ -199,7 +199,7 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
               <tr key={stock.id}>
                 <th>{stock.ticker}</th>
                 <td>{names[stock.group_id] ?? stock.group_id}</td>
-                <td>{[stock.ma1, stock.ma2, stock.ma3, stock.ma4].filter((n) => n > 0).join(' / ')}</td>
+                <td>{parameterMAs(stock).join(' / ') || '預設'}</td>
                 <td>
                   <button
                     type="button"

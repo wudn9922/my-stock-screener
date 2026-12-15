@@ -416,7 +416,7 @@ test('the US full-market filter and daily ambush buttons identify their distinct
   await page.goto('./?page=screener&group=universe-us');
   const groups = page.getByRole('group', { name: '選股群組', exact: true });
   const all = groups.getByRole('button', { name: '美股全市場篩選', exact: true });
-  const daily = groups.getByRole('button', { name: /^全市場潛伏（日報）/ });
+  const daily = groups.getByRole('button', { name: /^全市場潛伏(?:\s|$)/ });
   await expect(all).toContainText('全市場篩選');
   await expect(all).toHaveAttribute('aria-pressed', 'true');
   await expect(all.locator('.chip-count')).toHaveText('2');
