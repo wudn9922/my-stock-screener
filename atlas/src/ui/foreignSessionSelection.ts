@@ -21,15 +21,28 @@ export function foreignSessionSelection() {
 }
 export type ForeignSession = ReturnType<typeof foreignSessionSelection>;
 
-export function followForeignSession(chart: IChartApi, selection: ForeignSession) {
+export function followForeignSession(chart: IChartApi, selection: ForeignSession, now = () => performance.now()) {
   const element = chart.chartElement();
+  const scope = element.closest?.('.app-shell') ?? element;
   let input: Event | undefined;
   let touchStart: Touch | undefined;
   let mouseAt: { x: number; y: number } | undefined;
   let mouseHover = false;
   let lastPointer: { x: number; y: number } | undefined;
   let lastMousePosition: { x: number; y: number } | undefined;
+  let touchCompatibilityUntil = -Infinity;
+  const quietTouchCompatibility = () => {
+    // WebKit emits mouse and pointer events while reacting to a touch or
+    // the resulting scroll, even when the gesture was on the adjacent control.
+    // Native touch selections and real clicks remain immediate.
+    touchCompatibilityUntil = now() + 650;
+    mouseAt = undefined;
+    mouseHover = false;
+    lastPointer = undefined;
+  };
   const pointerMove = (event: PointerEvent) => {
+    const touchMouse = (event as PointerEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities?.firesTouchEvents;
+    if (event.pointerType === 'mouse' && (touchMouse || now() < touchCompatibilityUntil)) return;
     if (event.pointerType === 'mouse' || event.pointerType === 'pen') {
       const point = { x: event.clientX, y: event.clientY };
       const moved = lastPointer ? lastPointer.x !== point.x || lastPointer.y !== point.y
@@ -54,7 +67,6 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
     }
   };
   const touch = (event: TouchEvent) => {
-    mouseAt = undefined; mouseHover = false;
     input = event;
     if (event.type === 'touchend' && touchStart && !event.touches.length && event.target instanceof Element &&
         chart.panes().some(pane => pane.getHTMLElement()?.contains(event.target as Element))) {
@@ -71,6 +83,7 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
   };
   const mouseEvents = ['mousemove', 'mouseleave'] as const;
   const touchEvents = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
+  for (const name of touchEvents) scope.addEventListener(name, quietTouchCompatibility, { capture: true, passive: true });
   element.addEventListener('pointermove', pointerMove, true);
   for (const name of mouseEvents) element.addEventListener(name, remember, true);
   for (const name of touchEvents) element.addEventListener(name, touch, { capture: true, passive: true });
@@ -96,6 +109,7 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
     chart.unsubscribeCrosshairMove(move);
     chart.unsubscribeClick(click);
     chart.unsubscribeDblClick(click);
+    for (const name of touchEvents) scope.removeEventListener(name, quietTouchCompatibility, true);
     element.removeEventListener('pointermove', pointerMove, true);
     for (const name of mouseEvents) element.removeEventListener(name, remember, true);
     for (const name of touchEvents) element.removeEventListener(name, touch, true);
