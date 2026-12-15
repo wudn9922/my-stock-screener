@@ -22,7 +22,7 @@ export interface SitePreferences {
 }
 
 const KEY = storageName('atlas-site-preferences');
-const MAX_RECENT = 8;
+const MAX_RECENT = 10;
 const defaults: SitePreferences = { colors: 'tw', recent: [] };
 
 function read(): SitePreferences {

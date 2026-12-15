@@ -67,3 +67,13 @@ describe('active-app alerts',()=>{
    expect(reconcileDrawingAlerts([weeklyAlert],'AAPL',[daily])[0]).toMatchObject({enabled:false,invalidReason:'Referenced drawing is scoped to another timeframe'});
  });
 });
+
+it('merges old cross-period levels without removing direction or MA scope',()=>{
+ const store=new AppStore();
+ store.updateApp({alerts:[definition(),{...definition(),id:'week',timeframe:'1W'},{...definition(),id:'below',direction:'below'},{...definition(),id:'ma',kind:'ma',maType:'SMA',period:5}]});
+ const alerts=store.getSnapshot().app.alerts;
+ expect(alerts).toHaveLength(3);
+ expect(alerts[0]).not.toHaveProperty('timeframe');
+ expect(alerts[2].timeframe).toBe('5m');
+ expect(evaluateAlerts(alerts,bars([9,11]),[],false).definitions[0].baseline).toBe(1);
+});

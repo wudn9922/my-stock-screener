@@ -1226,7 +1226,7 @@ export function App({
       const current = store.symbol(symbol);
       if (app.activeSymbol !== symbol || app.provider !== providerId || current.preferences.timeframe !== tf || document.hidden)
         return;
-      const definitions = app.alerts.filter((a) => a.symbol === symbol && a.timeframe === tf);
+      const definitions = app.alerts.filter((a) => a.symbol === symbol && (a.kind === 'level' || a.timeframe === tf));
       if (!definitions.length) return;
       try {
         const evaluated = evaluateAlerts(
@@ -1262,7 +1262,7 @@ export function App({
         document.hidden ||
         !store
           .getSnapshot()
-          .app.alerts.some((a) => a.enabled && a.symbol === symbol && a.timeframe === tf)
+          .app.alerts.some((a) => a.enabled && a.symbol === symbol && (a.kind === 'level' || a.timeframe === tf))
       )
         return;
       pending = true;

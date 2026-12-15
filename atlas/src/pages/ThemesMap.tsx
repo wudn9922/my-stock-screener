@@ -37,7 +37,7 @@ import {
   type AggMode,
   type WeightMode,
 } from './themesMapModel';
-import { HEAT_CAP } from './themesView';
+import { HEAT_CAP, REL_HEAT_CAP, metricValue, type Mode } from './themesView';
 
 /**
  * Heatmap view of the 題材 page. Every cell is an industry: Taiwan one level (官方產業別), the US sector →
@@ -73,13 +73,13 @@ function writePrefs(prefs: MapPrefs) {
 
 const WEIGHT_LABELS = { balanced: '均衡', equal: '等大小' } as const;
 
-function Legend({ period, cap }: { period: PeriodKey; cap: number }) {
+function Legend({ period, cap, relative }: { period: PeriodKey; cap: number; relative?:boolean }) {
   return (
     <div className="map-legend" aria-label={`顏色圖例：${PERIOD_LABELS[period]}報酬`} role="img">
       <span className="num">≤ -{cap}%</span>
       <span className="map-scale" aria-hidden="true" />
       <span className="num">≥ +{cap}%</span>
-      <span className="legend-note">顏色＝{PERIOD_LABELS[period]}報酬，超過 ±{cap}% 以同一深度顯示</span>
+      <span className="legend-note">顏色＝{relative?'相對大盤（同期間）':PERIOD_LABELS[period]+'報酬'}，超過 ±{cap}% 以同一深度顯示</span>
     </div>
   );
 }
@@ -328,7 +328,7 @@ function IndustryMap({
 
 function ThemeMap({
   data,
-  themes,
+  themes, mode,
   period,
   source,
   prefs,
@@ -336,13 +336,15 @@ function ThemeMap({
   onOpenTheme,
 }: {
   data: ThemesData;
-  themes: Theme[];
+  themes: Theme[]; mode:Mode;
   period: PeriodKey;
   source: Extract<MapSource, { kind: 'themes' }>;
   prefs: MapPrefs;
   setPrefs: (next: MapPrefs) => void;
   onOpenTheme: (key: string) => void;
 }) {
+  const caption=mode==='rel'?'相對大盤（同期間）':'題材報酬（成分股等權平均）';
+  const cap=(mode==='rel'?REL_HEAT_CAP:HEAT_CAP)[period];
   const market = data.market;
   const mkey = universeKey(market);
   const inputs = useMemo(() => themeGroups(data, themes, source.lookup), [data, themes, source.lookup]);
@@ -356,19 +358,19 @@ function ThemeMap({
         label: group.label,
         cells: group.cells.map((mapCell) => {
           const theme = themeByKey.get(mapCell.id)!;
-          const value = theme.returns[period];
+          const value = metricValue(theme,data,period,mode);
           const turnover = themeTurnover(theme, source.lookup);
           return {
             id: mapCell.id,
             label: mapCell.label,
             value,
-            aria: `${theme.name}，${PERIOD_LABELS[period]}題材報酬 ${formatPercent(value, 1)}，開啟題材詳情`,
+            aria: `${theme.name}，${PERIOD_LABELS[period]}${caption} ${formatPercent(value, 1)}，開啟題材詳情`,
             tip: (
               <>
                 <b>{theme.name}</b>
                 <span className="map-tip-theme">{parentName(data, theme) || '題材'} · {theme.constituents.length} 檔</span>
                 <span>
-                  {PERIOD_LABELS[period]}題材報酬（成分股等權平均）{' '}
+                  {PERIOD_LABELS[period]}{caption}{' '}
                   <b className={`num ${toneClass(value)}`}>{formatPercent(value, 1)}</b>
                 </span>
                 <span>
@@ -382,7 +384,7 @@ function ThemeMap({
           };
         }),
       })),
-    [mapModel, themeByKey, period, source.lookup, data, mkey, onOpenTheme],
+    [mapModel, themeByKey, period, caption, mode, source.lookup, data, mkey, onOpenTheme],
   );
   const asOf = themesHaveTurnover(themes) ? data.asOf : (source.lookupAsOf ?? data.asOf);
   const currency = market === 'tw' ? '新台幣' : '美元';
@@ -390,7 +392,7 @@ function ThemeMap({
     <section className="themes-map" aria-label="題材熱力圖">
       <div className="map-toolbar">
         <Toolbar sizeLabel="成交值" sizeUsed={mapModel.mode} sizeEnabled={hasSize} onSize={(weight) => setPrefs({ ...prefs, weight })} />
-        <Legend period={period} cap={HEAT_CAP[period]} />
+        <Legend relative={mode==='rel'} period={period} cap={cap} />
       </div>
       <p className="map-note warn" role="status" data-testid="map-fallback">
         {FALLBACK_NOTICE}
@@ -400,12 +402,12 @@ function ThemeMap({
         model={mapModel}
         groups={views}
         flat={false}
-        cap={HEAT_CAP[period]}
+        cap={cap}
         ariaLabel={`題材熱力圖，${mapModel.cellCount} 個題材`}
         empty="沒有可顯示的題材。"
       />
       <HelpDisclosure label="資料與熱力圖計算說明">
-        資料日 {formatDateTime(data.asOf, false)} · 每個方塊是一個題材，不是個股；顏色＝{PERIOD_LABELS[period]}題材報酬（成分股等權平均）。
+        資料日 {formatDateTime(data.asOf, false)} · 每個方塊是一個題材，不是個股；顏色＝{PERIOD_LABELS[period]}{caption}。
         {mapModel.mode === 'equal'
           ? hasSize
             ? '大小：每個題材一樣大（等大小）。'
@@ -421,14 +423,14 @@ function ThemeMap({
 
 export default function ThemesMap({
   data,
-  themes,
+  themes, mode,
   source,
   period,
   onOpenTheme,
   openChart,
 }: {
   data: ThemesData;
-  themes: Theme[];
+  themes: Theme[]; mode:Mode;
   source: MapSource;
   period: PeriodKey;
   onOpenTheme: (key: string) => void;
@@ -448,5 +450,5 @@ export default function ThemesMap({
       </section>
     );
   if (source.kind === 'industry') return <IndustryMap model={source.model} period={period} prefs={prefs} setPrefs={setPrefs} openChart={openChart} />;
-  return <ThemeMap data={data} themes={themes} period={period} source={source} prefs={prefs} setPrefs={setPrefs} onOpenTheme={onOpenTheme} />;
+  return <ThemeMap mode={mode} data={data} themes={themes} period={period} source={source} prefs={prefs} setPrefs={setPrefs} onOpenTheme={onOpenTheme} />;
 }

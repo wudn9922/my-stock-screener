@@ -648,7 +648,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(row["marketCap"], round(1_000_000 * row["close"]))
         self.assertIsNotNone(row["rs63"])
         # 新欄位在 universe 欄位契約裡（接在 volumeAvg20 之後、公司資料欄之前），全市場檔也有數值
-        self.assertEqual(document["fields"][-6:-3], ["rsScore", "atrPct", "range20"])
+        self.assertEqual(document["fields"][-8:-3], ["rsScore", "atrPct", "range20", "r126", "ytd"])
         self.assertEqual(document["fields"][document["fields"].index("volumeAvg20") + 1:][:3], ["rsScore", "atrPct", "range20"])
         for key in ("rsScore", "atrPct", "range20"):
             self.assertIsNotNone(row[key], key)

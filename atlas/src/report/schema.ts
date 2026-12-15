@@ -118,6 +118,8 @@ export interface StockMetrics {
   r5: number | null;
   r21: number | null;
   r63: number | null;
+  r126?: number | null;
+  ytd?: number | null;
   ma: Record<`${MetricMa}`, number | null>;
   /** Close's distance from the 20-day EMA in % (null on reports older than the EMA20 filter). */
   ema20: number | null;
@@ -165,6 +167,8 @@ function decodeStockMetrics(read: (field: keyof StockMetrics) => unknown): Stock
     r5: toFinite(read('r5')),
     r21: toFinite(read('r21')),
     r63: toFinite(read('r63')),
+    r126: toFinite(read('r126')),
+    ytd: toFinite(read('ytd')),
     ma: { '20': toFinite(ma['20']), '50': toFinite(ma['50']), '200': toFinite(ma['200']) },
     ema20: toFinite(read('ema20')),
     ma20Slope5: toFinite(read('ma20Slope5')),
