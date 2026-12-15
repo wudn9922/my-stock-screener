@@ -6,11 +6,11 @@ import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import './foreignOwnershipTrend.css';
 import type { ForeignSession } from './foreignSessionSelection';
 import { formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
-import { foreignShareChipsForSymbol, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
+import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
-const source = 'https://data.gov.tw/dataset/20214';
 const title = '外資及陸資總持股（張）';
 const lineColor = palette.accent;
+export const holdingAxisFormat = { ...lotAxisFormat, formatter: (value: number) => value < 0 ? '' : lotAxisFormat.formatter(value) };
 type Point = { time: UTCTimestamp; value: number; date: string };
 
 /** A missing observation lifts the pen. Only dates that already belong to the daily candle axis are plotted. */
@@ -22,7 +22,7 @@ export function ownershipSegments(bars: readonly Pick<Bar, 'time'>[], holding: F
   for (const { time } of bars) {
     const date = sessionDate(time, market);
     const value = snapshots.get(date);
-    if (value === null || value === undefined) {
+    if (value === null || value === undefined || !Number.isFinite(value) || value < 0) {
       segment = undefined;
       continue;
     }
@@ -42,7 +42,7 @@ export const sparseHoldingScale: AutoscaleInfoProvider = original => {
   const mid = (minValue + maxValue) / 2;
   const half = Math.max(mid * 0.025, 1);
   if (maxValue - minValue >= 2 * half) return info;
-  return { ...info, priceRange: { minValue: mid - half, maxValue: mid + half } };
+  return { ...info, priceRange: { minValue: Math.max(0, mid - half), maxValue: mid + half } };
 };
 
 type Props = {
@@ -62,13 +62,18 @@ export default function ForeignOwnershipTrend(props: Props) {
     void loadTwChips().then(result => { if (active) setReport(result); });
     return () => { active = false; };
   }, []);
-  const holding = useMemo(() => report?.status === 'ok' ? foreignShareChipsForSymbol(report.data, symbol) : null, [report, symbol]);
+  const holding = useMemo(() => {
+    if (report?.status !== 'ok') return null;
+    const shares = foreignShareChipsForSymbol(report.data, symbol);
+    const ratio = chipsForSymbol(report.data, symbol)?.foreign;
+    return shares && ratio && shares.asOf === ratio.asOf ? { ...shares, pct: ratio.pct } : shares;
+  }, [report, symbol]);
   const stale = holding && (report?.status !== 'ok' || report.data.sources.tpexShares?.status !== 'ok' || isForeignStale(holding.asOf));
   return <OwnershipPlot {...props} holding={holding} stale={!!stale} missing={report ? '尚無已收錄快照' : '讀取中…'} />;
 }
 
 export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
-  Props & { holding: ForeignShareChips | null; stale: boolean; missing: string; listed?: boolean }) {
+  Props & { holding: (ForeignShareChips & { pct?: number | null }) | null; stale: boolean; missing: string; listed?: boolean }) {
   const caption = listed ? '外資總持股（張）' : title;
   // Shown by default; the button hides the line.
   const [enabled, setEnabled] = useState(true);
@@ -80,16 +85,16 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
   useLayoutEffect(() => {
     const pane = histogram?.getPane();
     if (!pane || !enabled || !segments.length) return;
-    // Use a private overlay scale so neither the net-flow axis nor the main chart is rescaled.
+    // The net-flow histogram uses the left scale; holdings use a native right scale in the same pane.
     const lines = segments.map(segment => {
       const series = chart.addSeries(LineSeries, {
-        priceScaleId: 'foreign-holding-shares', color: lineColor, lineWidth: 2,
+        priceScaleId: 'right', color: lineColor, lineWidth: 2,
         lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: segment.length <= 3,
         pointMarkersRadius: 2.5,
         ...(segment.length <= 3 ? { autoscaleInfoProvider: sparseHoldingScale } : {}),
-        priceFormat: lotAxisFormat,
+        priceFormat: holdingAxisFormat,
       }, pane.paneIndex());
-      series.priceScale().applyOptions({ scaleMargins: { top: 0.26, bottom: 0.1 } });
+      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: 0.34, bottom: 0.12 }, borderVisible: false });
       series.setData(segment.map(({ time, value }) => ({ time, value: toLots(value) })));
       return series;
     });
@@ -101,14 +106,16 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
     const unsubscribe = selection.subscribe(() => {
       const time = selection.get();
       const point = time === undefined ? points.at(-1) : byTime.get(time);
-      legend?.setHolding({ text: `持股 ${point ? formatLots(point.value) : '無紀錄'}`, color: lineColor });
+      legend?.setHolding({ text: point
+        ? `持股 ${formatLots(point.value)}${holding?.asOf === point.date && holding.pct != null ? `（${holding.pct.toFixed(2)}%）` : ''}`
+        : '持股 無紀錄', date: point?.date, color: lineColor });
       if (readout.current) readout.current.value = point ? `${point.date} · ${formatLots(point.value)}` : '該交易日無總持股紀錄';
     });
     return () => {
       unsubscribe();
       legend?.setHolding(null);
     };
-  }, [selection, canPlot, enabled, points, legend]);
+  }, [selection, canPlot, enabled, points, legend, holding]);
 
   const latest = holding && `${formatLots(holding.count)}（${holding.asOf}${stale ? '，較舊快照' : ''}）`;
   // An invisible grid measuring cell reserves the widest real amount and full date before toggling.
@@ -116,9 +123,8 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
   const widestCount = useMemo(() => holding?.series.reduce<number>((max, value) => Math.max(max, value ?? 0), 0), [holding]);
   const active = canPlot && enabled;
   return <span className="foreign-position">
-    {listed ? caption : <a href={source} target="_blank" rel="noreferrer">櫃買中心 · {title}</a>}
-    {' '}{holding ? <>
-      <span className="foreign-ownership-value" data-measure={`${formatLots(widestCount ?? holding.count)}（${holding.asOf}，較舊快照）`}>
+    {holding ? <>
+      <span className="foreign-ownership-value visually-quiet" data-measure={`${formatLots(widestCount ?? holding.count)}（${holding.asOf}，較舊快照）`}>
         {active ? <output aria-label={caption} ref={readout} tabIndex={0}
           aria-description="按左右方向鍵切換已收錄日期" onKeyDown={event => {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -130,7 +136,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
             if (next) selection.select(Number(next.time));
           }} /> : <span>{latest}</span>}
       </span>
-      {canPlot ? <>{' '}<button type="button" aria-pressed={active} title="藍線用總持股張數的獨立刻度"
+      {canPlot ? <>{' '}<button type="button" className="ghost-button foreign-holding-toggle" aria-pressed={active} title="藍線用總持股張數的獨立刻度"
         onClick={() => setEnabled(value => !value)}>
         總持股趨勢
       </button></>

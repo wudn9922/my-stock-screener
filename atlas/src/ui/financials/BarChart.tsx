@@ -21,7 +21,7 @@ export interface BarChartProps {
   onSelect: (index: number) => void;
   title: string;
   /** Year-over-year line in percent on a right-hand axis, one value per bar (null: no point there). */
-  overlay?: { values: readonly (number | null)[]; label: string };
+  overlay?: { values: readonly (number | null)[]; label: string; cap?: number };
 }
 
 const PLOT = 120;
@@ -67,7 +67,7 @@ export function BarChart({ values, texts, axis, ariaLabels, labelMode, selected,
   );
   const line = useMemo(() => {
     if (!overlay) return null;
-    const scale = overlayScale(overlay.values.slice(viewport.start, viewport.end), layout.top, layout.bottom);
+    const scale = overlayScale(overlay.values.slice(viewport.start, viewport.end), layout.top, layout.bottom, overlay.cap);
     if (!scale) return null;
     const points = layout.bars.map((bar) => {
       const value = overlay.values[viewport.start + bar.index] ?? null;
@@ -157,7 +157,11 @@ export function BarChart({ values, texts, axis, ariaLabels, labelMode, selected,
             ))}
             <path className="fin-yoy-line" d={line.path} />
             {line.points.map((point, index) =>
-              point ? (
+              point && overlay.cap !== undefined && Math.abs(point.value) > overlay.cap ? (
+                <text key={index} className="fin-yoy-overflow" x={point.x} y={point.y + (point.value > 0 ? 12 : -5)} textAnchor="middle">
+                  {point.value > 0 ? '↑ +' : '↓ '}{formatNumber(point.value, 1)}%
+                </text>
+              ) : point ? (
                 <circle key={index} className="fin-yoy-dot" cx={point.x} cy={point.y} r={2.5}>
                   <title>{`${overlay.label} ${point.value > 0 ? '+' : ''}${formatNumber(point.value, 1)}%`}</title>
                 </circle>

@@ -9,3 +9,6 @@
 .upcoming-event-head b { min-width: 0; overflow-wrap: anywhere; }
 .upcoming-event-head span { color: var(--text-2); white-space: nowrap; }
 .upcoming-move { padding-top: 5px; font-variant-numeric: tabular-nums; }
+
+.upcoming-events:not([open]) { padding-block: 4px; }
+.upcoming-events > summary { min-height: 44px; align-content: center; }

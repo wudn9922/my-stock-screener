@@ -123,6 +123,8 @@ export interface BarResult {
   market?: MarketProfile;
   /** Actual Yahoo Taiwan 13:30 close-only rows; not regular interval OHLC bars. */
   sessionCloseObservations?: number[];
+  /** Source identity explicitly verified for Yahoo US regular 5m stock/ETF data. */
+  yahooRegular5mIdentity?: { symbol: string; currency: 'USD'; timezone: 'America/New_York' };
   /** A verified USD quote snapshot returned as a trailing row, not a native interval candle. */
   intradayQuoteObservation?: { time: number; price: number };
 }

@@ -171,6 +171,21 @@ class CompareTests(unittest.TestCase):
             self.assertEqual((session.post.call_count, rows[0][2]), (2, "failed"))
 
 
+class LongWaitTests(unittest.TestCase):
+    def test_a_retry_after_longer_than_the_run_ends_the_fill_with_that_wait(self):
+        providers = fill.make_providers(Mock(), ENV, "orca-v41", 50, 10_000, current=lambda: NOW,
+                                        clock=lambda: 0, sleep=Mock())
+        route = next(iter(providers.rows))
+        self.assertEqual(fill.free_left(providers, route), (1, 1))  # no hint yet
+        providers.retry_hint[route] = 300
+        self.assertEqual(fill.free_left(providers, route), (1, 1))  # fits within MAX_WAIT
+        providers.retry_hint[route] = 3023
+        self.assertEqual(fill.free_left(providers, route), (0, 1))
+        self.assertEqual(fill.stop_text("Rate limit (HTTP 429); no free requests left today", providers, route),
+                         "Rate limit (HTTP 429); upstream asks to wait 3023s")
+        self.assertEqual(fill.stop_text("list finished", providers, route), "list finished")
+
+
 class MainTests(unittest.TestCase):
     def test_requires_confirmation_known_routes_and_keys(self):
         cases = (({}, ["--mode", "compare"]),

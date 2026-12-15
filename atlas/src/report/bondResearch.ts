@@ -7,6 +7,10 @@ const quote = z.object({ value: z.number().finite(), date: z.string().regex(/^\d
 const japanSchema = z.object({
   version: z.literal(1), asOf: z.string(), generatedAt: z.string(),
   tenYear: quote, policy: quote, missing: z.array(z.string()).default([]),
+  monthlyFit: z.object({
+    asOf: z.iso.date(),
+    reason: z.enum(['waiting', 'failed']).optional(),
+  }).optional(),
   weekly: z.unknown().transform(historyBlockOf), daily: z.unknown().transform(historyBlockOf),
 });
 export type JapanRates = z.infer<typeof japanSchema>;
@@ -34,4 +38,10 @@ export function japanSpread(block: HistoryBlock) {
     const y = block.series.JGB10?.[i], p = block.series.BOJ_TARGET?.[i];
     return { time, value: typeof y === 'number' && typeof p === 'number' ? y - p : null };
   });
+}
+
+export function japanMonthlyFitNotice(fit: NonNullable<JapanRates['monthlyFit']>): string | null {
+  if (fit.reason === 'waiting') return `日本月度參數：來源尚未公布新的完整月，沿用 ${fit.asOf} 估計。`;
+  if (fit.reason === 'failed') return `日本月度參數：本次樣本或擬合未通過檢查，沿用 ${fit.asOf} 估計。`;
+  return null;
 }

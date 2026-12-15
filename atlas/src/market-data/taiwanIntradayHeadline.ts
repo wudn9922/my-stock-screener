@@ -25,6 +25,8 @@ interface TaiwanIntradayHeadline {
   changePercent: number | null;
   status: string;
   live: boolean;
+  /** The validated print, when it owns the displayed price. */
+  tradeQuote?: Quote;
   /** Visual projection only. The providers' OHLCV, alerts and backtests keep raw bars. */
   chart: BarResult;
 }
@@ -59,7 +61,7 @@ export function taiwanIntradayHeadline(symbol: string, tf: Timeframe, series: Ba
       }],
     } : series;
     return { price: print.price, change: print.change, changePercent: print.changePercent, live: print.dataState === 'live',
-      status: `${print.dataState === 'live' ? '即時報價' : '延遲報價'} · 成交於 ${formatLiveTime(print.asOf * 1000)}`, chart };
+      tradeQuote: print, status: `${print.dataState === 'live' ? '即時報價' : '延遲報價'} · 成交於 ${formatLiveTime(print.asOf * 1000)}`, chart };
   }
   const previous = quoteList.map(quote => quote.price - quote.change).find(value => Number.isFinite(value) && value > 0);
   return { price: tail.close, change: previous === undefined ? null : tail.close - previous,

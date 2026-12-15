@@ -60,15 +60,17 @@ function validateInput(input: StrategyInput): Required<ExecutionCosts> & { symbo
   if (!Number.isFinite(initialCapital) || initialCapital <= 0) throw new Error('initialCapital must be positive and finite');
   validateBars(input.closedBars);
   const commissionBps = input.costs?.commissionBps ?? 0;
+  const sellTaxBps = input.costs?.sellTaxBps ?? 0;
   const slippageBps = input.costs?.slippageBps ?? 0;
   if (!finiteNonnegative(commissionBps)) throw new Error('commissionBps must be finite and nonnegative');
   if (commissionBps > 10_000) throw new Error('commissionBps must not exceed 10000');
+  if (!finiteNonnegative(sellTaxBps) || sellTaxBps > 10_000) {
+    throw new Error('sellTaxBps must be finite and between 0 and 10000');
+  }
   if (!finiteNonnegative(slippageBps) || slippageBps >= 10_000) {
     throw new Error('slippageBps must be finite and between 0 and 10000');
   }
-  const sellTaxBps = input.costs?.sellTaxBps ?? 0;
-  if (!finiteNonnegative(sellTaxBps) || sellTaxBps > 10000) throw new Error('Invalid sale tax');
-  return { commissionBps, slippageBps, sellTaxBps, symbol };
+  return { commissionBps, sellTaxBps, slippageBps, symbol };
 }
 
 interface ActivePosition {
@@ -106,8 +108,8 @@ export function runBacktest(input: StrategyInput): StrategyResult {
     const pending = i > 0 ? bySignalTime.get(bars[i - 1].time) : undefined;
     if (pending && shouldExecute(pending, position)) {
       const isBuy = pending.action === 'BUY' || pending.action === 'COVER';
-        const fillPrice = checked(bar.open * (isBuy ? 1 + slippageRate : 1 - slippageRate), 'execution price');
-      const feeRate = commissionRate + (isBuy ? 0 : costs.sellTaxBps / 10000);
+      const fillPrice = checked(bar.open * (isBuy ? 1 + slippageRate : 1 - slippageRate), 'execution price');
+      const feeRate = commissionRate + (isBuy ? 0 : costs.sellTaxBps / 10_000);
       if (pending.action === 'BUY' || pending.action === 'SELL') {
         if (fillPrice <= 0) throw new Error(`Cannot size entry at zero execution price (time ${bar.time})`);
         const equityBeforeEntry = currentEquity(cash, position, bars[i - 1].close);
@@ -117,7 +119,7 @@ export function runBacktest(input: StrategyInput): StrategyResult {
           break;
         } else {
           const quantity = checked(equityBeforeEntry / (fillPrice * (1 + feeRate)), 'position quantity');
-          const fee = checked(quantity * fillPrice * feeRate, 'entry commission');
+          const fee = checked(quantity * fillPrice * feeRate, 'entry fees');
           const direction = pending.action === 'BUY' ? 'long' : 'short';
           const signedQuantity = direction === 'long' ? quantity : -quantity;
           cash = checked(cash - signedQuantity * fillPrice - fee, 'cash after entry');
@@ -133,7 +135,7 @@ export function runBacktest(input: StrategyInput): StrategyResult {
           markers.push({ action: pending.action, signalTime: pending.time, time: bar.time, price: fillPrice, costs: fee });
         }
       } else if (position) {
-        const exitFee = checked(Math.abs(position.quantity) * fillPrice * feeRate, 'exit commission');
+        const exitFee = checked(Math.abs(position.quantity) * fillPrice * feeRate, 'exit fees');
         cash = checked(cash + position.quantity * fillPrice - exitFee, 'cash after exit');
         const grossPnl = checked(position.quantity * (fillPrice - position.entryPrice), 'trade gross PnL');
         const totalCosts = checked(position.entryCosts + exitFee, 'trade costs');

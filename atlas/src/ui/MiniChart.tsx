@@ -1,3 +1,4 @@
+import { isIndexSymbol } from '../market-data/MarketProfile';
 import { palette } from '../app/palette';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -33,6 +34,14 @@ import { MarketLoginPrompt } from './MarketLogin';
 
 const VISIBLE_BARS = 130;
 const NO_MAS: readonly number[] = [];
+export const indexPreviewPriceFormat = (lastClose: number) => ({
+  type: 'custom' as const, minMove: lastClose >= 1000 ? 1 : 0.01,
+  formatter: (value: number) => value.toLocaleString('zh-TW', { maximumFractionDigits: lastClose >= 1000 ? 0 : 2 }),
+});
+export const indexPreviewVolumeFormat = {
+  type: 'custom' as const, minMove: 1,
+  formatter: (value: number) => value.toLocaleString('zh-TW', { maximumFractionDigits: 0 }),
+};
 
 /** Starts work only once the element is near the viewport (long market pages stay cheap). */
 export function useNearViewport<T extends Element>(margin = '200px') {
@@ -74,6 +83,7 @@ export type MiniChartStatus = 'idle' | 'loading' | 'ready' | 'error';
 export function MiniChart({
   symbol,
   height = 150,
+  ariaLabel,
   onStatus,
   maPeriods = NO_MAS,
   interactive = false,
@@ -86,6 +96,7 @@ export function MiniChart({
 }: {
   symbol: string;
   height?: number;
+  ariaLabel?: string;
   onStatus?: (status: MiniChartStatus, bars: Bar[] | null) => void;
   maPeriods?: readonly number[];
   interactive?: boolean;
@@ -212,7 +223,8 @@ export function MiniChart({
     // Index levels in the thousands read better without cents on the axis; the card shows the exact value.
     const lastClose = (barsRef.current ?? bars).at(-1)?.close ?? 0;
     const candles = chart.addSeries(CandlestickSeries, {
-      ...(lastClose >= 1000 ? { priceFormat: { type: 'price' as const, precision: 0, minMove: 1 } } : {}),
+      ...(isIndexSymbol(symbol) ? { priceFormat: indexPreviewPriceFormat(lastClose) }
+        : lastClose >= 1000 ? { priceFormat: { type: 'price' as const, precision: 0, minMove: 1 } } : {}),
       upColor: up,
       downColor: down,
       borderVisible: false,
@@ -229,7 +241,7 @@ export function MiniChart({
     let volume: ISeriesApi<'Histogram'> | null = null;
     if (drawVolume) {
       volume = chart.addSeries(HistogramSeries, {
-        priceScaleId: 'volume', priceFormat: { type: 'volume' },
+        priceScaleId: 'volume', priceFormat: indexPreviewVolumeFormat,
         priceLineVisible: false, lastValueVisible: false,
       });
       volume.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
@@ -304,7 +316,7 @@ export function MiniChart({
     scale.setVisibleLogicalRange({ from, to: from + count - 1 });
   };
   return (
-    <div ref={ref} className={`mini-chart${interactive ? ' mini-chart-interactive' : ''}`} style={{ height: `var(--mini-chart-height, ${height}px)` }} data-status={status} data-ma-periods={maKey} title={sourceNote}>
+    <div ref={ref} className={`mini-chart${interactive ? ' mini-chart-interactive' : ''}`} style={{ height: `var(--mini-chart-height, ${height}px)` }} data-status={status} data-ma-periods={maKey} role={ariaLabel ? "group" : undefined} aria-label={ariaLabel} title={sourceNote}>
       {interactive && <div className="mini-chart-controls" role="group" aria-label={`${symbol} 圖表縮放`}>
         <span>日 K{volumeUnverified ? ' · 量能無法驗證' : drawVolume ? ' · 成交量' : ''}</span>
         <button type="button" aria-label="縮小圖表" title="縮小（顯示更多 K 線）" disabled={status !== 'ready'} onClick={() => zoom(1.5)}>−</button>

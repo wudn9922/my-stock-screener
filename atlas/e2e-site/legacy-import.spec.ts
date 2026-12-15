@@ -339,7 +339,9 @@ test('dismissal is per browser account, can be reopened, and leaves legacy avail
     window.dispatchEvent(new Event('focus'));
   }, SECOND_USER_ID);
   await openStorageNotice(page);
-  await expect(page.getByRole('complementary', { name: '目前儲存權限' })).toContainText(SECOND_USER_ID);
+  const notice = page.getByRole('complementary', { name: '目前儲存權限' });
+  await expect(notice).toContainText(`••••${SECOND_USER_ID.slice(-4)}`);
+  await expect(notice).not.toContainText(SECOND_USER_ID);
   await closeStorageNotice(page);
   await expect(page.getByTestId('legacy-import-card')).toBeVisible();
   await expectConsoleReady(page);

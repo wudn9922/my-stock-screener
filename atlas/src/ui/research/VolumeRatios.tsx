@@ -17,7 +17,7 @@ export function VolumeRatios({ features, children }: { features: readonly Direct
         </select>
       </label>
     </div>
-    <dl className="research-stats">
+    <dl className="research-stats volume-ratios-grid">
       <Stat label="上漲縮量比例" value={ratio(structure.upShrink)} />
       <Stat label="下跌放量比例" value={ratio(structure.downExpand)} />
       <Stat label="上漲放量比例" value={ratio(structure.upExpand)} />

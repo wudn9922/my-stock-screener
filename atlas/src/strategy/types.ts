@@ -29,6 +29,7 @@ export interface StrategyInput {
 
 export interface ExecutionCosts {
   commissionBps?: number;
+  /** Tax on sell orders (long exit / short entry), not on buy orders. */
   sellTaxBps?: number;
   slippageBps?: number;
 }

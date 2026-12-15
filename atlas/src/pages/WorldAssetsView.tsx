@@ -14,6 +14,8 @@ import type { PageProps } from './pageProps';
 import { WORLD_ASSETS } from '../market-data/worldAssets';
 import { WorldAssetProvider, worldAssetFreshness } from '../market-data/WorldAssetProvider';
 import { formatDateTime, formatPrice, formatPercent, toneClass } from '../ui/format';
+import { repeatedDailyCandle } from './worldPerformance';
+import { assetSnapshotDates, currentTaiwanFxReference } from './worldAssetDates';
 const keys = {
   commodities: ["wti", "brent", "gas", "gold", "silver", "copper", "btcusdt"],
   fx: ["usdtwd", "usdjpy", "eurusd", "usdcny", "usdkrw"],
@@ -22,7 +24,7 @@ const assetProvider = new WorldAssetProvider();
 // The tab and gallery unmount the list. Retain only validated public row readouts,
 // never chart history, and still revalidate on every visit.
 let recentManifest: WorldAssets | undefined;
-const recentRows = new Map<string, { asset: WorldAsset; latest: number; previous?: number }>();
+const recentRows = new Map<string, { asset: WorldAsset; latest: number; previous?: number; repeated: boolean }>();
 
 function useWorldCandles(symbol: string, snapshot: WorldAsset | undefined, enabled = true) {
   const [loaded, setLoaded] = useState<{ asset: WorldAsset; bars: Bar[] }>();
@@ -122,6 +124,7 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
   useEffect(() => {
     if (loaded) recentRows.set(definition.symbol, {
       asset: loaded.asset, latest: loaded.bars.at(-1)!.close, previous: loaded.bars.at(-2)?.close,
+      repeated: repeatedDailyCandle(loaded.bars.at(-2), loaded.bars.at(-1)),
     });
   }, [definition.symbol, loaded]);
   const cached = asset?.candlePath && asset.symbol === definition.sourceSymbol && !error ? prior : undefined;
@@ -129,12 +132,18 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
   const freshness = quote && worldAssetFreshness(quote);
   const previous = loaded ? loaded.bars.at(-2)?.close : cached?.previous;
   const latest = loaded ? loaded.bars.at(-1)?.close : cached?.latest;
+  const reference = id === 'usdtwd' && quote && !error ? currentTaiwanFxReference(quote) : undefined;
+  const repeated = id === 'usdcny' && (loaded
+    ? repeatedDailyCandle(loaded.bars.at(-2), loaded.bars.at(-1)) : cached?.repeated);
   const precision = id === 'usdkrw' || id === 'usdjpy' ? 2 : id === 'eurusd' ? 4 : quote?.pricePrecision ?? definition.precision;
-  const change = previous !== undefined && latest !== undefined ? (latest / previous - 1) * 100 : null;
+  const base = reference ? latest : previous;
+  const price = reference?.price ?? latest;
+  const change = !repeated && base !== undefined && price !== undefined ? (price / base - 1) * 100 : null;
   return <button type="button" className="asset-list-row" onClick={() => openChart({ symbol: definition.symbol, name: quote?.name ?? asset?.name ?? definition.name, tf: '1D' })}>
     <span><b>{quote?.name ?? asset?.name ?? definition.name}</b><small>{definition.ticker} · {definition.unit.replace('／', '/')}</small></span>
-    <span className={toneClass(change)}><b>{formatPrice(latest, precision)}</b><small>{formatPercent(change)}</small></span>
-    <small>{quote?.asOf ? `資料日 ${quote.asOf}` : (error ? '暫無有效報價' : '載入中…')}
+    <span className={toneClass(change)}><b>{formatPrice(price, precision)}</b><small>{repeated ? '資料缺漏' : formatPercent(change)}</small></span>
+    <small>{reference ? `參考報價 ${formatDateTime(reference.observedAt)}（台北） · 已完成日 K ${quote?.asOf}`
+      : quote?.asOf ? `資料日 ${quote.asOf}` : (error ? '暫無有效報價' : '載入中…')}
       {error ? ` · K 線無法核對${quote ? '，沿用上次報價' : ''}` : freshness && ` · ${freshness}`}</small>
   </button>;
 }
@@ -176,6 +185,7 @@ export default function WorldAssetsView({
   }, [active, attempt]);
   const refreshButton = <button type="button" className="ghost-button" onClick={() => setAttempt(n => n + 1)}>重新讀取快照</button>;
   if (!data) return <><Status error={error} />{error && refreshButton}</>;
+  const dates = assetSnapshotDates(keys[view].map(id => data.series[id]));
   return (
     <>
       <div className="asset-view-controls" role="group" aria-label="商品顯示方式">
@@ -183,7 +193,7 @@ export default function WorldAssetsView({
         <button type="button" className="ghost-button" aria-pressed={gallery} onClick={() => setGallery(true)}>連續看全部圖表（{keys[view].length}）</button>
         {refreshButton}
       </div>
-      <p className="source-note">快照產生 {formatDateTime(data.generatedAt)} · 各商品按已完成日線的資料日顯示。</p>
+      <p className="source-note">{dates && <>已完成日 K 資料日 {dates} · </>}快照更新 {formatDateTime(data.generatedAt)}（台北）。</p>
       {error && <Status error={`${error}，沿用上次讀取的快照。`} />}
       <HelpDisclosure label="報價與商品說明">
         {view === "commodities"

@@ -5,6 +5,7 @@ import {
   WORKFLOW_CADENCE_LABELS,
   WORKFLOW_DELIVERY_LABELS,
   formatWorkflowInterval,
+  dailyReportPublicationLabel,
   fetchDataStatus,
   groupDataStatus,
   statusSummary,
@@ -20,7 +21,7 @@ import "./dataStatus.css";
 const taipei = (value: string | null) =>
   value
     ? /^\d{4}-\d{2}-\d{2}$/.test(value)
-      ? `${value}（僅日期）`
+      ? value
       : new Intl.DateTimeFormat("zh-TW", {
           timeZone: "Asia/Taipei",
           year: "numeric",
@@ -119,13 +120,13 @@ export function DataStatusPanel() {
   const archiveWarning = Object.values(data.archiveHealth?.metrics ?? {}).some(metric => metric.state === "warning");
   return (
     <section className="data-status-panel" aria-label="資料狀態">
-      <div className="console-card data-status-summary" role="status">
-        <h2>
+      <div className="console-card data-status-summary">
+        <p className="data-status-summary-label" role="status">
           {allOk
             ? (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
               ? "新鮮度全部正常" : "全部正常")
             : (counts.retained ? counts.retained + " 項更新失敗但仍有效・" : "") + `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
-        </h2>
+        </p>
         <p>
           正常 {counts.ok}／共 {total} 項 · 檢查時間{" "}
           {taipei(data.generatedAt)}（台灣時間）
@@ -157,18 +158,26 @@ export function DataStatusPanel() {
                     <summary>
                       <span className="data-status-name">{source.name}</span>
                       <span className={`data-status-badge is-${source.status}`}>
-                        {DATA_STATUS_LABELS[source.status]}
+                        {source.id === "universe-us" && source.status === "ok" && source.name.includes("收盤差異警示")
+                          ? "資料日期正常 · 比對注意" : DATA_STATUS_LABELS[source.status]}
                       </span>
                       <span className="data-status-dates">
                         <span>
                           資料日 <b>{source.dataDate ?? "未提供"}</b>
                         </span>
-                        <span>更新 {taipei(source.generatedAt)}</span>
+                        {source.generatedAt && <span>更新 {taipei(source.generatedAt)}</span>}
                       </span>
                     </summary>
                     <div className="data-status-reason">
                       <p>{source.reason}</p>
-                      {source.id.startsWith("news-shot-") ? null : source.ageCalendarDays !== undefined ? (
+                      {source.id === 'chips-twse' && !source.reason.includes('FinMind') && (
+                        <p>這是公開 TWSE 籌碼快照；個股圖表的授權 FinMind 來源另計。</p>
+                      )}
+                      {source.id === 'tw-finmind' || source.id === 'tw-financials' ? (
+                        <p>季度資料；此處為擷取覆蓋狀態，不是最新財報季度。</p>
+                      ) : source.id === 'breakouts-tw' || source.id === 'breakouts-us' ? (
+                        <p>每週六更新，平日沿用最近一次週報資料。</p>
+                      ) : source.id.startsWith("news-shot-") ? null : source.ageCalendarDays !== undefined ? (
                         <>
                           <p>每週更新 · 最近應更新週 {source.expectedDate ?? "無法判定"}</p>
                           <p>距資料日 {source.ageCalendarDays ?? "未知"} 個日曆日（僅供參考）</p>
@@ -234,6 +243,9 @@ export function DataStatusPanel() {
                   </small>
                 )}
                 {run.reason && <p>{run.reason.replace(/(\d{4}-\d{2}-\d{2}) 08:47 UTC/, "$1 16:47 台北時間")}</p>}
+                {run.file === 'schedule.yml' && dailyReportPublicationLabel(run, data.sources.find(s => s.id === 'report')) && (
+                  <p>{dailyReportPublicationLabel(run, data.sources.find(s => s.id === 'report'))}</p>
+                )}
               </li>
             ))}
           </ul>

@@ -167,7 +167,7 @@ export function Row({
         {compact && !shownPills.length && <MaBar distance={distances[0]?.distance ?? null} scale={barScale} period={cards ? distances[0]?.period : undefined} />}
         {compact && distances.map(({ period, distance }) => (
           <span key={period} aria-hidden={cardLink || undefined} className={`ma-pill ${toneClass(distance)}`} title={`收盤相對 MA${period} 的乖離`}>
-            MA{period} {distance === null ? '—' : formatPercent(distance, 1)}
+            {cards ? '距 ' : ''}MA{period} {distance === null ? '—' : formatPercent(distance, 1)}
           </span>
         ))}
         {/* Repeats the close and MA pills, so it is hidden; search still reads the note. */}
@@ -224,7 +224,7 @@ export function Row({
     <>
       {cards ? (
         <span className="screener-card-data" id={cardLink ? `${id}-data` : undefined}>
-          {displayMode === 'default' && !shownPills.length && <span className="card-rs">RS {item.metrics?.rsRank ?? '—'}</span>}
+          {displayMode === 'default' && !shownPills.length && <span className="card-rs" title="相對強弱百分位">RS 百分位 {item.metrics?.rsRank ?? '—'}</span>}
           {indicators}
           <ScreenerSparkline symbol={item.symbol} changePct={item.changePct} />
         </span>

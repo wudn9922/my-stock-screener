@@ -27,12 +27,14 @@ export function AlertPanel({
   timeframe,
   drawings,
   anchor,
+  currentPrice,
 }: {
   store: AppStore;
   symbol: string;
   timeframe: Timeframe;
   drawings: Drawing[];
   anchor?: PriceAlertAnchor;
+  currentPrice?: number | null;
 }) {
   const dateText = (value: number | null) => value === null ? '尚未' : barDateText(value, symbol, timeframe);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -122,10 +124,10 @@ export function AlertPanel({
         <span>價格提醒</span>
         <span>{symbol} · {timeframe}</span>
       </div>
-      <p className="small muted">瀏覽器提醒：只在開著此圖表時檢查</p>
-      <p className="small muted">Discord 推播：由伺服器監控</p>
+      <p className="small muted">建立提醒：只在此圖表開啟時檢查，不會直接推播到手機</p>
+      <p className="small muted">同步水平線後，伺服器依帳號設定發送 Discord 或手機通知</p>
       <HelpDisclosure label="提醒執行範圍">
-        瀏覽器提醒維持現有保存方式，在網頁前景以已收盤 K 棒檢查。Discord 按鈕會建立一條可雲端同步的水平線，由既有伺服器監控突破與跌破，不限瀏覽器提醒的單向設定。停用或刪除瀏覽器提醒不會刪除水平線；要停止 Discord 監控，請在「畫線物件」刪除或隱藏該線。
+        瀏覽器提醒維持現有保存方式，在網頁前景以已收盤 K 棒檢查。「同步水平線供推播」會建立一條可雲端同步的水平線，監控突破及跌破，不限瀏覽器提醒的單向設定。是否發送 Discord／手機通知，取決於清單與帳號通知設定；手機需先在「我的 → 手機通知」開啟。停用或刪除瀏覽器提醒不會刪除水平線；要停止雲端監控，請在「畫線物件」刪除或隱藏該線。
       </HelpDisclosure>
       <form className="research-form" onSubmit={create}>
         <label>
@@ -141,6 +143,7 @@ export function AlertPanel({
             <label>
               價格
               <input aria-label="提醒價格" type="number" step="any" min="0" value={level} required
+                placeholder={currentPrice != null && validAlertPrice(currentPrice) ? String(currentPrice) : undefined}
                 aria-invalid={showLevelError} aria-describedby={showLevelError ? levelErrorId : undefined}
                 ref={node => { node?.setCustomValidity(invalidLevel ? alertPriceError : ''); }}
                 onChange={(event) => { setLevelEdited(true); setLevel(event.target.value); }}
@@ -206,7 +209,7 @@ export function AlertPanel({
               <div><dt>最近檢查的 K 棒</dt><dd>{dateText(alert.lastEvaluated)}</dd></div>
             </dl>
             <div className="alert-actions">
-              {alert.kind === 'level' && <button type="button" disabled={!!discordUnavailable} title={discordUnavailable ?? '建立水平線並沿用現有雲端畫線同步'} onClick={() => monitorPrice(alert)} style={{ minHeight: 44 }}>推播到 Discord</button>}
+              {alert.kind === 'level' && <button type="button" disabled={!!discordUnavailable} title={discordUnavailable ?? '建立水平線並沿用現有雲端畫線同步'} onClick={() => monitorPrice(alert)} style={{ minHeight: 44 }}>同步水平線供推播</button>}
               <button type="button" disabled={!!alert.invalidReason} aria-label={`${alert.enabled ? '停用' : '啟用'}提醒`} onClick={() => toggleAlert(alert)} style={{ minHeight: 44 }}>
                 {alert.enabled ? '停用' : '啟用'}
               </button>

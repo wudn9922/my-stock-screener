@@ -3,7 +3,15 @@ name: Refresh US Rates
 # Rebuild the Treasury JSON as soon as its generator/contract changes, independently of Atlas.
 # This avoids a deployed Atlas UI referencing columns that the daily data job has not emitted.
 on:
+  # Taipei 09:13, after the usual Japanese MOF release and prior US FRED publication.
+  schedule:
+    - cron: '13 1 * * 1-5'
   workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Opt in to the scheduled rates delivery slot'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -27,7 +35,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  delivery-slot:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: refresh-us-rates.yml
   refresh:
+    needs: delivery-slot
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     outputs:
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}
       notify_summary: ${{ steps.collect_notification_outcomes.outputs.summary }}
@@ -120,10 +138,12 @@ jobs:
           PY
 
       - name: Publish owned outputs to generated and durable records to main
+        id: publish_generated
         if: vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish rates
 
       - name: Commit updated US Treasury reports
+        id: publish_legacy
         if: vars.GENERATED_BRANCH_MODE != '1'
         run: |
           set -euo pipefail
@@ -148,6 +168,9 @@ jobs:
             sleep $((attempt * 10))
           done
           exit 1
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
+        run: echo 'Scheduled rates delivery was verified.'
       - name: Collect partial failure outcomes without changing this job result
         id: collect_notification_outcomes
         if: always() && !cancelled()
@@ -166,7 +189,7 @@ jobs:
               stream.write('summary=' + json.dumps(failed, ensure_ascii=False) + '\n')
           PY
   notify-system-failure:
-    needs: ["refresh"]
+    needs: [delivery-slot, refresh]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs['refresh'].outputs.notify_partial == 'true') }}
     permissions:
       contents: read

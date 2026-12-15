@@ -161,7 +161,9 @@ describe('text helpers', () => {
     expect(premiumText(current)).toBe('相對歷史中位數（26.7x）溢價 12.3%');
     expect(premiumText({ ...current, premiumPct: -8.04 })).toBe('相對歷史中位數（26.7x）折價 8.0%');
     expect(premiumText({ ...current, premiumPct: 0 })).toContain('相當');
-    expect(percentileText({ ...current, percentile: 100 })).toBe('自身歷史第 100 百分位');
+    expect(percentileText({ ...current, percentile: 100 })).toBe('歷史最高');
+    expect(percentileText({ ...current, percentile: 0 })).toBe('歷史最低');
+    expect(percentileText({ ...current, percentile: 0.4 })).toBe('自身歷史第 1 百分位');
     expect(unavailableDetail('foreign', {})).toBeNull();
     expect(unavailableDetail('insufficient', { validCount: 3, epsPeriodCount: 1, coverageYears: 0.5 })).toBe('有效本益比 3 週（至少需要 8 週） · 不同 EPS 1 組（至少需要 3 組） · 可用歷史 0.5 年');
   });

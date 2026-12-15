@@ -20,3 +20,5 @@
 .news-viewer-scroll img{max-width:none;display:block;user-select:none}
 .news-thumbnail-error{display:grid;place-items:center;box-sizing:border-box;min-height:120px;padding:8px;color:var(--text-3)}
 .news-viewer-error{padding:12px;line-height:1.6}
+
+.news-digest-chevron::before{content:"";display:block;inline-size:7px;block-size:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin:2px 4px 5px}

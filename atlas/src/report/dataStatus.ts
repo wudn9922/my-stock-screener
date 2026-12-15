@@ -279,3 +279,14 @@ export function workflowLabel(run: DataStatus["workflows"][number]): string {
     )[run.conclusion ?? ""] ?? "無法取得"
   );
 }
+
+/** The Actions conclusion and a published report date are different evidence. */
+export function dailyReportPublicationLabel(
+  run: Pick<DataStatus['workflows'][number], 'conclusion' | 'startedAt'>,
+  source?: Pick<DataSourceStatus, 'dataDate' | 'generatedAt'>,
+): string | null {
+  const started = Date.parse(run.startedAt ?? '');
+  const generated = source?.generatedAt && source.generatedAt.includes('T') ? Date.parse(source.generatedAt) : NaN;
+  if (run.conclusion !== 'success' || !source?.dataDate || !(generated < started)) return null;
+  return `最近執行成功，但未見新版每日報告；仍顯示 ${source.dataDate} 的已發布報告。盤中檢查或同時段去重可能不產出報告。`;
+}

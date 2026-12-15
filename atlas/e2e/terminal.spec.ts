@@ -156,7 +156,7 @@ test('Horizontal Line, export/import and locked SMA UI guards', async ({ page })
   await expect.poll(async () => (await readSymbol(page))?.drawings[0].type).toBe('horizontal');
   await openPanel(page, 'settings');
   const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: '匯出設定', exact: true }).click();
+  await page.getByRole('button', { name: '匯出圖表設定檔', exact: true }).click();
   const download = await pending;
   await closeSheet(page);
   expect(download.suggestedFilename()).toMatch(/atlas-settings.*json/);

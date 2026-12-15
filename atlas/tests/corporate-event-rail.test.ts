@@ -70,3 +70,12 @@ it("preserves mixed actions, originals and distinct local dates on one Taiwan we
     ),
   ).toEqual([]);
 });
+
+
+it("left-aligns the last dividend’s amount inside a 600px rail without changing its event", () => {
+  const last = { ...cash(t("2026-12-10T01:00Z")), value: 7 };
+  const groups = eventGroups([{ x: 496, event: cash(1) }, { x: 600, event: last }], 600);
+  expect(groups.at(-1)?.entries).toEqual([last]);
+  expect(groups.at(-1)?.mode).not.toBe("dot");
+  expect(groups.at(-1)!.x + groups.at(-1)!.width / 2).toBe(600);
+});
