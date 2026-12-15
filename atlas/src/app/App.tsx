@@ -1335,7 +1335,7 @@ export function App({
         </>
       ) : panel === 'backtest' ? (
         <BacktestPanel symbol={symbol} timeframe={tf} market={market} result={currentSeries} onResult={onStrategy}
-          refreshDaily={market.market === 'TW' && tf === '1D' && providerId !== 'demo' && providers[providerId].refreshBars
+          refreshDaily={market.market === 'TW' && tf === '1D' && providerId !== 'demo' && 'refreshBars' in providers[providerId]
             ? (signal) => readWorkspaceBars(providers[providerId], symbol, '1D', signal, false, true) : undefined} />
       ) : panel === 'alerts' ? (
         <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} currentPrice={headerPrice} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
@@ -1396,7 +1396,7 @@ export function App({
   const fiscalYear = peFigures?.fiscalYear;
   // This denominator is the last completed year, not a forecast or an annualized partial year.
   const annualPeLabel = fiscalYear == null ? '年度本益比'
-    : <span title={`上個完整年度（FY${fiscalYear}）本益比`}>上個完整年度（FY{fiscalYear}）</span>;
+    : <span title={`上個完整年度（FY${fiscalYear}）本益比`}><span className="ws-pe-basis-full">上個完整年度（FY{fiscalYear}）</span><span className="ws-pe-basis-short">FY{fiscalYear}</span></span>;
   const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（上個完整年度 FY${fiscalYear}${peFigures?.annualEpsUsed == null ? '' : `，EPS ${peFigures.annualEpsUsed.toLocaleString('zh-TW', { maximumFractionDigits: 6 })} ${market.currency}`}）`;
   const peTitle = (label: string, value: number | null, ttm = false) =>
     value !== null

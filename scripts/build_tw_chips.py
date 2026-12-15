@@ -886,6 +886,12 @@ class Outcome:
     errors: list = field(default_factory=list)
 
 
+def _tpex_dated_count(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+", value):
+        value = value.replace(",", "")
+    return parse_snapshot_shares(value)
+
+
 def parse_tpex_dated_shares(body, expected, member_codes) -> dict:
     """Read published stock counts from the official dated QFII table, never from ratios.
 
@@ -920,8 +926,8 @@ def parse_tpex_dated_shares(body, expected, member_codes) -> dict:
             if code in seen:
                 return {}
             seen.add(code)
-            held = parse_snapshot_shares(str(row[held_idx]).replace(",", ""))
-            issued = parse_snapshot_shares(str(row[issued_idx]).replace(",", ""))
+            held = _tpex_dated_count(row[held_idx])
+            issued = _tpex_dated_count(row[issued_idx])
             if held is not None and issued is not None and 0 < issued and held <= issued:
                 shares[code] = held
         if len(shares) >= MIN_COVERAGE * len(member_codes) and len(seen) - len(shares) <= MAX_DROPPED_RATIO * len(seen):
@@ -1247,6 +1253,8 @@ def run(args, fetch=None, now=None, env=None) -> int:
         backfilled = backfill_tpex_share_days(foreign_shares, foreign["tpex"].dates, snapshot_fetch, members["tpex"], today)
         if backfilled:
             outcome = outcomes["tpexShares"]
+            if outcome.status == "unavailable":
+                outcome.status = "stale"
             outcome.added = sorted(set(outcome.added) | set(backfilled))
             outcome.notes.append(f"櫃買歷史日表補齊 {len(backfilled)} 個資料日的實際持有股數")
             outcome.message = "櫃買中心的實際日持有股數；未出表的日期不推算"

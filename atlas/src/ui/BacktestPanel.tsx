@@ -117,6 +117,9 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
   }, [useUsCalendar, symbol]);
 
   const clearRun = useCallback(() => {
+    activeRun.current?.abort();
+    activeRun.current = null;
+    setRefreshing(false);
     setOutput(null);
     setClosedBarCount(null);
     setIncludedSessionCloseObservations(0);
@@ -232,8 +235,10 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
       setClosedBarCount(0);
       onResult(null);
     } finally {
-      activeRun.current = null;
-      if (!runController.signal.aborted) setRefreshing(false);
+      if (activeRun.current === runController) {
+        activeRun.current = null;
+        if (!runController.signal.aborted) setRefreshing(false);
+      }
     }
   };
 

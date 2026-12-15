@@ -997,10 +997,10 @@ test('[foreign-flow] batch14 A1 6488 dated counts span the chart at both request
     ctx.beginPath = function () { paths.set(this, []); begin.call(this); };
     ctx.moveTo = function (x, y) { paths.get(this)?.push(x); move.call(this, x, y); };
     ctx.lineTo = function (x, y) { paths.get(this)?.push(x); line.call(this, x, y); };
-    ctx.stroke = function (...args) {
+    ctx.stroke = function (...args: [] | [Path2D]) {
       const path = paths.get(this);
       if (path?.length && this.strokeStyle === '#81bfff' && this.canvas.closest('td:nth-child(2)')) {
-        const span = (Math.max(...path) - Math.min(...path)) / this.canvas.width;
+        const span = (Math.max(...path) - Math.min(...path)) * Math.abs(this.getTransform().a) / this.canvas.width;
         this.canvas.dataset.tpexSpan = String(Math.max(span, Number(this.canvas.dataset.tpexSpan ?? 0)));
       }
       Reflect.apply(stroke, this, args);
@@ -1034,6 +1034,6 @@ test('[foreign-flow] batch14 A1 6488 dated counts span the chart at both request
     await expect(flow.locator('.foreign-pane-readout')).toContainText('161,958 張');
     const trend = page.locator('canvas[data-tpex-span]').first();
     await expect.poll(async () => Number(await trend.getAttribute('data-tpex-span'))).toBeGreaterThan(.65);
-    await page.screenshot({ path: info.outputPath(`pwa-atlas-b14-a-001-${width}.png`) });
+    await page.screenshot({ scale: 'css', path: info.outputPath(`pwa-atlas-b14-a-001-${width}.png`) });
   }
 });

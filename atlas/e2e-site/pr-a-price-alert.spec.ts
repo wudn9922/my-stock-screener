@@ -29,8 +29,8 @@ for (const mode of ['guest', 'none', 'device', 'cloud'] as const) test(`A5 ${mod
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await openPanel(page, 'alerts');
   const panel = page.locator('.alert-panel').filter({ visible: true });
-  await expect(panel).toContainText('瀏覽器提醒：只在開著此圖表時檢查');
-  await expect(panel).toContainText('Discord 推播：由伺服器監控');
+  await expect(panel).toContainText('建立提醒：只在此圖表開啟時檢查，不會直接推播到手機');
+  await expect(panel).toContainText('同步水平線後，伺服器依帳號設定發送 Discord 或手機通知');
   const priceInput = panel.getByLabel('提醒價格', { exact: true });
   const create = panel.getByRole('button', { name: '建立提醒', exact: true });
   await expect(create).toBeDisabled();
@@ -132,7 +132,7 @@ test('batch14 A4 A5 A6 A22 Taiwan backtest verifies today’s close and the acti
       const r = node.getBoundingClientRect();
       return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     })).toBe(true);
-    await page.screenshot({ path: info.outputPath(`pwa-atlas-b14-a-022-${width}.png`) });
+    await page.screenshot({ scale: 'css', path: info.outputPath(`pwa-atlas-b14-a-022-${width}.png`) });
     await run.click();
     await expect(panel.locator('.backtest-metrics')).toContainText('2026-12-15');
     await expect(panel).toContainText('手續費 14.25 bp');

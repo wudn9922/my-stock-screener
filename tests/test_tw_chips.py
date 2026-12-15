@@ -792,7 +792,7 @@ class HistoricalTpexSharesTest(unittest.TestCase):
         parsed = chips.parse_tpex_dated_shares(self.table(), "2026-12-09", {"6488"})
         self.assertEqual(parsed, {"6488": 159_667_330})
         for invalid in (self.table(inner="115/12/08"), self.table(held="999,999,999"),
-                        self.table(held="30.23%", column="僑外資及陸資持股比率"), self.table(held="159667330.0")):
+                        self.table(held="30.23%", column="僑外資及陸資持股比率"), self.table(held="159667330.0"), self.table(held="159,66,7330")):
             self.assertEqual(chips.parse_tpex_dated_shares(invalid, "2026-12-09", {"6488"}), {})
 
     def test_backfill_fills_absent_days_and_preserves_current_snapshot(self):

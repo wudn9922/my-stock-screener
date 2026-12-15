@@ -2686,3 +2686,9 @@
 .ma-return-toggle .ma-return-state { margin-inline-start: .35em; font-weight: 700; }
 .ma-return-toggle[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); }
 .alert-panel form + .research-error, .alert-panel .research-form { margin-bottom: 12px; }
+
+.ws-pe-basis-short { display: none; }
+@media (max-width: 480px) {
+  .ws-header-compact .ws-pe-basis-full { display: none; }
+  .ws-header-compact .ws-pe-basis-short { display: inline; }
+}

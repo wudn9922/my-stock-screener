@@ -226,6 +226,6 @@ test('batch14 A15 chart remains visible with the drawing menu open on a short ph
     const menu = page.locator('.drawing-tool-picker');
     await expect(menu).toBeVisible();
     if (width === 600) expect((await menu.boundingBox())!.height).toBeLessThanOrEqual(241);
-    await page.screenshot({ path: info.outputPath(`pwa-atlas-b14-a-015-${width}.png`) });
+    await page.screenshot({ scale: 'css', path: info.outputPath(`pwa-atlas-b14-a-015-${width}.png`) });
   }
 });
