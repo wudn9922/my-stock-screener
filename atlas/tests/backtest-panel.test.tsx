@@ -40,4 +40,15 @@ it('accepts the verified 13:30 Taiwan close after 30 minutes but rejects 13:25 p
   expect(verifiedBacktestDaily(snapshot, market, '2026-12-15')).toBe(true);
   expect(verifiedBacktestDaily({ ...snapshot, quote: { ...snapshot.quote!, asOf: unix('13:25:00') } }, market, '2026-12-15')).toBe(false);
   expect(verifiedBacktestDaily({ ...snapshot, asOf: unix('13:25:00') }, market, '2026-12-15')).toBe(false);
+  expect(verifiedBacktestDaily({ ...snapshot, quote: undefined }, market, '2026-12-15')).toBe(false);
+  expect(verifiedBacktestDaily({ ...snapshot, quote: { ...snapshot.quote!, asOf: unix('13:30:00') - 86_400 } }, market, '2026-12-15')).toBe(false);
+  expect(verifiedBacktestDaily({ ...snapshot, quote: { ...snapshot.quote!, price: 2000 } }, market, '2026-12-15')).toBe(false);
+  expect(verifiedBacktestDaily({ ...snapshot, quote: { ...snapshot.quote!, asOf: unix('14:10:00') } }, market, '2026-12-15')).toBe(false);
+  const published: BarResult = { ...snapshot, quote: undefined, archive: { status: 'archive', lastDate: '2026-12-15' } };
+  expect(verifiedBacktestDaily(published, market, '2026-12-15')).toBe(true);
+  expect(verifiedBacktestDaily({ ...published, closedSessions: ['2026-12-15'] }, market, '2026-12-15')).toBe(false);
+  const saturday = Date.parse('2026-12-19T09:00:00+08:00') / 1000;
+  expect(verifiedBacktestDaily({ ...published, archive: { status: 'archive', lastDate: '2026-12-19' },
+    bars: [{ ...published.bars[0]!, time: saturday }] }, market, '2026-12-19')).toBe(false);
+
 });

@@ -52,15 +52,19 @@ function percentText(value: number) {
   return `${(value * 100).toFixed(2)}%`;
 }
 
-/** A known pre-close print can't certify today's daily OHLC even if retrieval happened later. */
+/** A late fetch alone can't certify today's daily OHLC; require final same-session price evidence. */
 export function verifiedBacktestDaily(result: BarResult, market: MarketProfile, day: string): boolean {
   const last = result.bars.at(-1);
-  if (!last || sessionDate(last.time, market) !== day) return false;
+  const weekday = new Date(day + 'T00:00:00Z').getUTCDay();
+  if (!last || !(weekday >= 1 && weekday <= 5) || result.closedSessions?.includes(day)
+    || sessionDate(last.time, market) !== day) return false;
   const end = barEndTime(last.time, '1D', market);
   if (result.archive?.lastDate === day) return Number.isFinite(end);
-  if ((result.asOf ?? 0) < end) return false;
-  const print = result.quote?.regularSessionPrint?.asOf ?? result.quote?.asOf;
-  return print === undefined || sessionDate(print, market) !== day || print >= end;
+  const asOf = result.asOf ?? 0;
+  if (asOf < end) return false;
+  const print = result.quote?.regularSessionPrint ?? result.quote;
+  return !!print && print.asOf >= end && print.asOf <= asOf && sessionDate(print.asOf, market) === day
+    && Math.abs(print.price - last.close) < 0.005;
 }
 
 export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily, onResult }: BacktestPanelProps) {
@@ -146,7 +150,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
       const sessionClose = marketDateTime(today, profile.sessionCloseMinutes, profile);
       const weekday = new Date(today + 'T00:00:00Z').getUTCDay();
       if (profile.market === 'TW' && timeframe === '1D' && result.dataState !== 'simulated' &&
-          refreshDaily && weekday >= 1 && weekday <= 5 && now >= sessionClose &&
+          refreshDaily && weekday >= 1 && weekday <= 5 && !result.closedSessions?.includes(today) && now >= sessionClose &&
           !verifiedBacktestDaily(result, profile, today)) {
         setRefreshing(true);
         // Verify fresh OHLC, not a late wall clock or a 13:25 quote attached to old bars.
