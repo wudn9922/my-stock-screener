@@ -164,10 +164,13 @@ function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 
     // year-end filing dates use 90 days, covering small filers without shifting known filings.
     const defaultDelay = market === 'US' && isYearEnd && !Number.isFinite(filingSec) ? US_UNFILED_YEAR_END_FALLBACK_DAYS : delay;
     const defaultAvailableSec = endSec + defaultDelay * DAY_SECONDS;
-    const availSec = Number.isFinite(filingSec) ? Math.max(defaultAvailableSec, filingSec) : defaultAvailableSec;
+    // Date-only SEC receipts become available after the entire filing day in New York.
+    // 05:00 UTC the next day is no earlier than either EST or EDT midnight.
+    const guardedFilingSec = evidence?.reviewedDateOnly ? filingSec + DAY_SECONDS + 5 * 3600 : filingSec;
+    const availSec = Number.isFinite(guardedFilingSec) ? Math.max(defaultAvailableSec, guardedFilingSec) : defaultAvailableSec;
     const period: EpsPeriod = { end, endSec, availSec, eps, basic: diluted === null && basicValue !== null };
-    if (isQ4 && evidence?.historicalBlankQ4) {
-      const blankFromSec = endSec + US_UNFILED_YEAR_END_FALLBACK_DAYS * DAY_SECONDS;
+    if ((isQ4 && evidence?.historicalBlankQ4) || evidence?.historicalBlankStatement) {
+      const blankFromSec = endSec + (isYearEnd ? US_UNFILED_YEAR_END_FALLBACK_DAYS : delay) * DAY_SECONDS;
       if (blankFromSec < availSec) period.blankFromSec = blankFromSec;
     }
     out.push(period);
@@ -233,8 +236,8 @@ export function epsAt(
       };
     }
   }
-  const annual = periods.annuals.filter((period) => period.availSec <= obsSec).at(-1);
-  if (annual && basisEps(annual) !== null && daysBetween(annual.endSec, obsSec) <= MAX_ANNUAL_AGE_DAYS) {
+  const annual = periods.annuals.filter((period) => (period.blankFromSec ?? period.availSec) <= obsSec).at(-1);
+  if (annual && annual.availSec <= obsSec && basisEps(annual) !== null && daysBetween(annual.endSec, obsSec) <= MAX_ANNUAL_AGE_DAYS) {
     return { eps: basisEps(annual)!, basis: 'annual', periodEnd: annual.end, usedBasic: annual.basic };
   }
   return null;

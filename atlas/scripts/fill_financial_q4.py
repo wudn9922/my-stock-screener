@@ -1,4 +1,4 @@
-"""Explicit one-period 8-K fill for Financial Statement History. No bulk or scheduled authorisation."""
+"""Explicit reviewed one-period EPS fill for Financial Statement History. No bulk or schedule."""
 import argparse
 import os
 import re
@@ -6,6 +6,10 @@ from datetime import date
 
 import backfill_q4_eps_8k as bq
 import build_financials as fin
+import review_historical_q4 as historical
+import review_historical_sec_rows as statements
+
+TICKERS_EXCHANGE_URL = "https://www.sec.gov/files/company_tickers_exchange.json"
 
 
 def parse_target(value):
@@ -23,13 +27,78 @@ def parse_target(value):
     return key, stored, actual, accession
 
 
-def fill_one(target, sec, directory):
+
+def fill_reviewed(doc, path, review, sec, today, *, statement=False):
+    """Recheck the two already-reviewed, exact EDGAR disclosures before updating one file."""
+    key, end = doc["symbol"], review.end
+    section = review.kind if statement else "quarterly"
+    series = doc.get(section) or {}
+    periods = [i for i, day in enumerate(series.get("end") or []) if day == end]
+    if len(periods) != 1:
+        raise ValueError("Missing or ambiguous reviewed statement")
+    index, count = periods[0], len(series["end"])
+    values = series.get("values") or {}
+    for name in ("epsBasic", "epsDiluted"):
+        column = values.get(name)
+        if not isinstance(column, list) or len(column) != count:
+            raise ValueError("Missing or malformed reviewed EPS column")
+        if column[index] is not None:
+            return "already populated; unchanged"
+    first, second = ((review.original.filing, review.comparator.filing) if statement
+                     else (review.original, review.comparator))
+    if today < second.filed:
+        raise ValueError("Confirmation filing not available")
+
+    tickers = sec.get_json(TICKERS_EXCHANGE_URL)
+    if not isinstance(tickers, dict):
+        raise ValueError("SEC issuer directory unavailable")
+    exhibits = {}
+    for filing in (first, second):
+        body = sec.get_text(filing.receipt(review.cik)["url"])
+        if not body:
+            raise ValueError(f"{key}: reviewed exhibit unavailable ({filing.accession})")
+        exhibits[filing.accession] = body
+    result = (statements.candidate(doc, key, review, tickers, exhibits, today) if statement
+              else historical.candidate(doc, tickers, exhibits, today))
+    if result is None:
+        return "already populated; unchanged"
+    if not statement:
+        # The offline preview used date-only filing metadata. The production-bound receipt
+        # must wait past the whole US filing day, not presume a midnight disclosure.
+        result["q4EpsSources"][end]["dateOnlyPublicationGuard"] = True
+    # Keep the manual endpoint a one-period, two-number-only operation.
+    other = "annual" if section == "quarterly" else "quarterly"
+    if doc.get(other) != result.get(other):
+        raise ValueError("Unexpected change to the other statement")
+    updated = result[section]
+    if (updated["end"] != series["end"] or updated["src"] != series["src"]
+            or updated["values"].keys() != values.keys()):
+        raise ValueError("Unexpected period or metric change")
+    for field, column in values.items():
+        new_column = updated["values"][field]
+        if len(column) != len(new_column):
+            raise ValueError("Unexpected metric length")
+        differences = [i for i, (a, b) in enumerate(zip(column, new_column, strict=True)) if a != b]
+        expected = [index] if field in ("epsBasic", "epsDiluted") else []
+        if differences != expected:
+            raise ValueError("Unexpected metric change")
+    bq.seed.write_atomic(path, result)
+    return f"filled 2 historical EPS cells; grade A, verified {second.filed}"
+
+
+def fill_one(target, sec, directory, today=None):
     key, end, actual, accession = target
     path = os.path.join(directory, key + ".json")
     status, doc = fin.load_document(path, key)
     if (status != "ok" or doc.get("market") != "US" or doc.get("symbol") != key
             or doc.get("currency") != "USD" or doc.get("foreignReporter")):
         raise ValueError("Expected an existing US domestic USD financials document")
+    review = historical.REVIEWS.get(key)
+    if review and end == actual == review.end and accession == review.original.accession:
+        return fill_reviewed(doc, path, review, sec, today or date.today().isoformat())
+    review = statements.REVIEWS.get((key, end))
+    if review and end == actual and accession == review.original.filing.accession:
+        return fill_reviewed(doc, path, review, sec, today or date.today().isoformat(), statement=True)
     periods = [p for p in bq.q4_periods(doc) if p["end"] == end]
     if len(periods) != 1:
         raise ValueError("Missing or ambiguous Q4 net-income row")

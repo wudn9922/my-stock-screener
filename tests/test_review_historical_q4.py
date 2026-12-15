@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import _test_paths  # noqa: F401
+import fill_financial_q4 as manual
 import review_historical_q4 as q4
 
 # Sales, attributable net income, directly reported basic & diluted EPS.
@@ -88,6 +89,57 @@ def reduced(key, files):
 
 
 class HistoricalTests(unittest.TestCase):
+    def test_explicit_input_uses_dual_receipt_then_replays_without_network(self):
+        key = "AMD"
+        proofs = fixture(key)
+        r = reduced(key, proofs)
+        doc = history(key)
+        sec = Mock()
+        sec.get_json.return_value = TICKERS
+        sec.get_text.side_effect = {f.receipt(r.cik)["url"]: proofs[f.accession]
+                                    for f in (r.original, r.comparator)}.__getitem__
+        target = manual.parse_target(f"{key} {r.end} {r.end} {r.original.accession}")
+        with patch.dict(q4.REVIEWS, {key: r}), TemporaryDirectory() as root:
+            path = Path(root) / f"{key}.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not available"):
+                manual.fill_one(target, sec, root, today=r.original.filed)
+            self.assertEqual(sec.mock_calls, [])
+            self.assertEqual(json.loads(path.read_text()), doc)
+            # An unknown accession cannot opt into the reviewed SEC branch.
+            wrong = (*target[:3], r.comparator.accession)
+            with self.assertRaisesRegex(ValueError, "limited to Yahoo"):
+                manual.fill_one(wrong, sec, root, today=TODAY)
+            self.assertEqual(sec.mock_calls, [])
+            self.assertIn("filled 2 historical EPS cells", manual.fill_one(target, sec, root, today=TODAY))
+            self.assertEqual(sec.get_text.call_count, 2)
+            result = json.loads(path.read_text())
+            expected = q4.candidate(doc, TICKERS, proofs, TODAY)
+            expected["q4EpsSources"][r.end]["dateOnlyPublicationGuard"] = True
+            self.assertEqual(result, expected)
+            sec.reset_mock()
+            self.assertIn("already populated", manual.fill_one(target, sec, root, today=TODAY))
+            self.assertEqual(sec.mock_calls, [])
+            self.assertEqual(json.loads(path.read_text()), result)
+
+    def test_missing_or_mutated_sec_confirmation_never_writes(self):
+        key = "AA"
+        proofs = fixture(key)
+        r = reduced(key, proofs)
+        doc = history(key)
+        target = manual.parse_target(f"{key} {r.end} {r.end} {r.original.accession}")
+        with patch.dict(q4.REVIEWS, {key: r}), TemporaryDirectory() as root:
+            path = Path(root) / f"{key}.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            for bad in (None, proofs[r.comparator.accession].replace("0.77", "0.79")):
+                sec = Mock()
+                sec.get_json.return_value = TICKERS
+                sec.get_text.side_effect = [proofs[r.original.accession], bad]
+                before = path.read_bytes()
+                with self.assertRaises(ValueError):
+                    manual.fill_one(target, sec, root, today=TODAY)
+                self.assertEqual(path.read_bytes(), before)
+
     def test_two_disclosures_required_no_lookahead_or_changes_to_estimates(self):
         for key in ROWS:
             new = history(key)
