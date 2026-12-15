@@ -72,13 +72,18 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   await expect(row.getByTestId('board-extended-quote')).toContainText(inline ? '盤後 105.00 +5.00%' : '盤後 102.00 +2.00%');
   await expect(row.locator('.wb-quote b')).toHaveText('100.00');
   await settleLayout(page);
-  // Check layout height directly, not a subtraction of rounded protocol quad coordinates.
-  const rowHeight = await row.evaluate(el => el.getBoundingClientRect().height);
   if (await page.locator('.site-tabbar').isVisible()) {
+    const rowHeight = await row.evaluate(el => el.getBoundingClientRect().height);
     expect(rowHeight).toBeGreaterThanOrEqual(87);
     expect(rowHeight).toBeLessThanOrEqual(89);
   } else {
-    expect(rowHeight).toBeLessThanOrEqual(56);
+    // A CSS pixel layout size is distinct from the reported subpixel rect after fractional placement.
+    const rowLayout = await row.evaluate(el => {
+      const { boxSizing, height } = getComputedStyle(el);
+      return { boxSizing, height: Number.parseFloat(height) };
+    });
+    expect(rowLayout.boxSizing).toBe('border-box');
+    expect(rowLayout.height).toBeLessThanOrEqual(56);
   }
   await separate([row.locator('.wb-name'), row.locator('.wb-spark'), row.locator('.wb-quote')]);
   const quote = (await row.locator('.wb-quote').boundingBox())!, extended = (await row.getByTestId('board-extended-quote').boundingBox())!;

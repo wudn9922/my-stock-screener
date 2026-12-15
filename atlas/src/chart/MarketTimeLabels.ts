@@ -43,7 +43,7 @@ export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe) {
     timeScale: {
       timeVisible: intraday,
       tickMarkMaxCharacterLength: intraday && market.market === 'US' ? 11 : 8,
-      tickMarkFormatter: (time: Time, type: TickMarkType) => {
+      tickMarkFormatter: (time: Time, type: TickMarkType, _locale?: string) => {
         const date = asDate(time);
         const label = formats[type].format(date);
         // The chart lays out major ticks on UTC dates. Keep midnight on US

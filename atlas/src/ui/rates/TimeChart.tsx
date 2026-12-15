@@ -127,6 +127,12 @@ export function TimeChart({
   hoverRef.current = onHover;
   const formatRef = useRef(format);
   formatRef.current = format;
+  // The first visible report sample can start midyear; a Year-weight tick is
+  // not guaranteed in a short chart (e.g. July through October).
+  const firstTickDay = fullYearTicks ? lines.reduce<string | undefined>((first, line) => {
+    const start = line.points[0]?.time;
+    return start && (!first || start < first) ? start : first;
+  }, undefined) : undefined;
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -150,8 +156,11 @@ export function TimeChart({
       // A low minimum spacing lets fitContent show 20+ years of weekly points on a phone.
       timeScale: { borderVisible: false, rightOffset: 2, minBarSpacing: 0.05,
         // Let the chart align the first label on the canvas, not pad its bar window.
-        ...(fullYearTicks ? { fixLeftEdge: true, tickMarkFormatter: (time: Time, type: TickMarkType) =>
-          type === TickMarkType.Year ? `\u2009${timeKey(time)?.slice(0, 4) ?? ''}\u2009` : null } : {}),
+        ...(fullYearTicks ? { fixLeftEdge: true, tickMarkFormatter: (time: Time, type: TickMarkType) => {
+          const day = timeKey(time);
+          return day && (day === firstTickDay || type === TickMarkType.Year)
+            ? `\u2009${day.slice(0, 4)}\u2009` : null;
+        } } : {}),
       },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: zoom, pinch: true, axisPressedMouseMove: zoom },
@@ -196,7 +205,7 @@ export function TimeChart({
       chartRef.current = null;
       series.clear();
     };
-  }, [zoom, fullYearTicks]);
+  }, [zoom, fullYearTicks, firstTickDay]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -246,7 +255,7 @@ export function TimeChart({
     }
     fitTimeRange(chart, leftPaddingBars, leftPaddingPixels);
     if (countRef.current) countRef.current.textContent = String(pointsRef.current);
-  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars, leftPaddingPixels]);
+  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars, leftPaddingPixels, fullYearTicks, firstTickDay]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !bands.length) return;

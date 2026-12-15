@@ -118,7 +118,7 @@ test('Atlas XVII: warning charts fit full year ticks at audited widths', async (
         return left !== undefined && right !== undefined && left >= 0 && right > left && right <= bitmap.width;
       }))).toBe(true);
     }
-    if (info.project.name === 'desktop-chromium')
-      await card.screenshot({ path: info.outputPath(`batch17-${width}x${height}-warning-year-ticks.png`) });
+    if (info.project.name === 'desktop-chromium' && width === 390)
+      await card.screenshot({ path: info.outputPath('pwa-b17-warning-year-390.png') });
   }
 });
