@@ -24,3 +24,21 @@ export function taiwanIndexObservation(symbol: string, reportedDay: string | nul
   }
   return '報價時間未確認';
 }
+
+/** A last print older than the published report must not replace the report's close. */
+export function usableTaiwanIndexQuote(symbol: string, reportedDay: string | null | undefined, live?: LiveDaily): LiveDaily | undefined {
+  const quote = live?.quote;
+  if (!live || !quote || !Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol) || quote.symbol !== symbol ||
+      quote.dataState === 'simulated' || !(quote.price > 0) || !Number.isFinite(quote.price) ||
+      !Number.isFinite(quote.changePercent) || !Number.isFinite(quote.asOf) || quote.asOf <= 0 ||
+      !Number.isFinite(live.retrievedAt) || quote.asOf > live.retrievedAt ||
+      !Number.isFinite(new Date(quote.asOf * 1000).getTime())) return undefined;
+  const day = calendarDate(quote.asOf, getMarketProfile(symbol));
+  return reportedDay && day < reportedDay ? undefined : live;
+}
+
+export function reportIndicatorDate(symbol: string, day?: string | null): string | null {
+  if (!Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol)) return null;
+  return day && /^\d{4}-\d{2}-\d{2}$/.test(day)
+    ? `指標依 ${day.slice(5).replace('-', '/')} 報告` : '指標報告日未確認';
+}

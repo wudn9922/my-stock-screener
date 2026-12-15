@@ -227,7 +227,7 @@ class DataStatusTests(unittest.TestCase):
                 self.assertIn("最後有效資料日 2026-12-" + day, row["reason"])
                 self.assertIn(f"落後 {lag} 個交易日", row["reason"])
             if state == "stale":
-                self.assertIn("最後成功擷取日 2026-12-13（UTC）", row["reason"])
+                self.assertIn("最後成功擷取日 2026-12-13（台北）", row["reason"])
 
     def test_large_archive_manifest_uses_authenticated_raw_media_without_a_base64_envelope(self):
         manifest = {'version': 2, 'markets': {'tw': {'lastDate': '2026-11-04'}}, 'bySymbol': {'synthetic': 'x' * 1_100_000}}

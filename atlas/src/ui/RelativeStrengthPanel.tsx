@@ -1,6 +1,6 @@
 import { palette } from '../app/palette';
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getDailyBarResult } from "../app/dataSources";
+import { getCompletedResearchDailyResult } from "../app/dataSources";
 import type { BarResult } from "../market-data/MarketDataProvider";
 import { getMarketProfile } from "../market-data/MarketProfile";
 import { researchBenchmarks, researchComparison, researchPeriods, type ResearchComparison } from '../app/stockResearchRoute';
@@ -57,7 +57,7 @@ export function RelativeStrengthPanel({ symbol, options, onChange }: {
   useEffect(() => {
     if (!benchmark || !publishedListing) return;
     let active = true;
-    void Promise.all([getDailyBarResult(symbol), getDailyBarResult(benchmark)])
+    void Promise.all([getCompletedResearchDailyResult(symbol), getCompletedResearchDailyResult(benchmark)])
       .then(([stock, benchmark]) => {
         if (active) setLoadState({ key: loadKey, result: { stock, benchmark } });
       })

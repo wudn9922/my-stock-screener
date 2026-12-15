@@ -1,3 +1,4 @@
+import { PreviousReportDate } from '../ui/PreviousReportDate';
 import { loadInsiderBuys } from '../report/insiderBuys';
 import { loadMonthlyRevenue } from '../report/monthlyRevenue';
 import { DataFacts, DisplaySettings } from '../ui/DisplaySettings';
@@ -532,7 +533,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             </MeGroup>
             <MeGroup label="資料">
               <MeRow label="資料狀態" route={{ page: 'console', view: 'status' }} navigate={go}
-                value={reportDate ? <>報告日 <span className="num">{formatDateTime(reportDate, false)}</span></> : undefined} />
+                value={reportDate ? <PreviousReportDate date={reportDate} /> : undefined} />
               <MeRow label="備份與還原" route={{ page: 'console', view: 'backup' }} navigate={go}
                 value={!canPersist() ? '登入後可匯出' : storageError ? '無法讀取清單' : <BackupCounts document={document} compact />} />
               {access.isAdmin && <MeRow label="管理員儲存權限" route={{ page: 'console', view: 'admin' }} navigate={go} />}
@@ -599,7 +600,12 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           資料狀態
         </button>
       </div>}
-      {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? <DataStatusPanel /> : tab === 'display' ? (
+      {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? (
+        <>
+          {report.status === 'ok' && report.report.reportDate && <p className="muted"><PreviousReportDate date={report.report.reportDate} /></p>}
+          <DataStatusPanel />
+        </>
+      ) : tab === 'display' ? (
         <section className="console-card" aria-label="顯示與App"><DisplaySettings
           reportDate={report.status === 'ok' ? report.report.reportDate : null}
           generatedAt={report.status === 'ok' ? report.report.generatedAt : null} /><PushPanel /></section>

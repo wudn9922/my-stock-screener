@@ -1,6 +1,6 @@
 import { palette } from '../app/palette';
 import { useEffect, useMemo, useState } from 'react';
-import { japanRatesLoader, japanSpread, type JapanRates } from '../report/bondResearch';
+import { japanRatesLoader, japanSpread, japanMonthlyFitNotice, type JapanRates } from '../report/bondResearch';
 import type { CachedResult } from '../report/rates';
 import { suppliedJapanQuote } from '../rates/yieldBand';
 import { valueOnOrBefore, windowStartIndex } from '../rates/ratesView';
@@ -42,17 +42,20 @@ export default function JapanRatesView() {
   return <div className="rates-view japan-rates-view">
     {!data && <div className="rates-alert" role="status"><span>{loaded.status !== 'ok' ? loaded.message : ''} 以下為使用者附檔的 {slashDate(asOf)} 基準快照，並非即時行情。</span><button type="button" className="ghost-button" onClick={() => setAttempt(v => v + 1)}>重試</button></div>}
     {data && ((loaded.status === 'ok' && loaded.stale) || old || data.missing.length > 0) && <p className="rates-alert" role="status">日本國債資料部分未更新，顯示最後可用資料：{slashDate(asOf)}。</p>}
-    <p className="rates-meta">資料日 {slashDate(asOf)} · {data ? '日本財務省國債利率／日銀政策目標' : '使用者提供附檔'}</p>
+    <p className="rates-meta">日本 10 年期殖利率觀測日 {slashDate(asOf)}
+      {data ? <> · 日銀政策目標生效日 {slashDate(data.policy.date)}</> : ' · 使用者提供附檔'}
+    </p>
     {data && <p className="rates-meta">
       {Number.isFinite(snapshotTime) && <>快照產生於 <time dateTime={data.generatedAt}>{taipeiSnapshotTime.format(snapshotTime)}</time>（台灣時間）。</>}
       <a href="https://www.mof.go.jp/faq/jgbs/04hf.htm" target="_blank" rel="noreferrer">財務省通常在下一營業日台灣 08:30 左右公布</a>；
-      Atlas 隨每日報告更新，不是即時報價。
+      Atlas 按資料排程更新，不是即時報價。
     </p>}
     <RatesKeyNumbers items={[
       { key: '10y', label: '10年期', value: fmtYield(value), change: tenThen ? (value - tenThen.value) * 100 : null },
       { key: '10yboj', label: '10Y−BOJ', value: fmtYield(spread), change: spreadChange, badge: spread < 0 ? '倒掛' : null },
       { key: 'boj', label: '日銀政策利率', value: fmtYield(policy), change: policyThen ? (policy - policyThen.value) * 100 : null, title: '日銀目前公布單一利率目標，未提供上下限區間' },
     ]} />
+    {data?.monthlyFit && japanMonthlyFitNotice(data.monthlyFit) && <p className="rates-meta">{japanMonthlyFitNotice(data.monthlyFit)}</p>}
     <div className="rates-grid">
       <YieldBandCard country="JP" policy={policy} value={value} date={asOf} />
       <section className="card rates-card rates-wide" aria-label="日本國債利差">
