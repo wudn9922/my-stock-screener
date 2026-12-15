@@ -106,7 +106,11 @@ test('closed intraday chart distinguishes the header trade from its last candle'
   await setup(page, false);
   await page.goto('./?page=chart&symbol=AAPL&tf=5m');
   await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
-  await expect(page.getByTestId('live-time')).toHaveText('已收盤 · 最後成交 11/05 05:00 台北');
+  const regularClose = page.getByTestId('live-time');
+  if (await page.locator('.ws-header-compact').isVisible()) {
+    await expect(regularClose).toHaveText('收盤 11/05 05:00 台北');
+    await expect(regularClose).toHaveAttribute('title', '已收盤 · 最後成交 11/05 05:00 台北');
+  } else await expect(regularClose).toHaveText('已收盤 · 最後成交 11/05 05:00 台北');
   await openStockMenu(page);
   await page.getByTestId('source-info-toggle').click();
   const source = page.getByRole('region', { name: '行情資料說明', exact: true }).locator('.data-source');

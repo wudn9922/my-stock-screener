@@ -1,8 +1,8 @@
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
-import { mockSite } from './mocks';
-import { accessEnvelope, installLineAccount, mockMarketLogin } from './account-fixture';
-import { openPanel } from '../e2e/site-helpers';
+import { mockSite, yahooChart } from './mocks';
+import { accessEnvelope, installLineAccount, mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { closePanel, closeStockMenu, openPanel, openStockMenu } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 
 for (const mode of ['guest', 'none', 'device', 'cloud'] as const) test(`A5 ${mode}: price alert offers Discord only through the existing cloud horizontal drawing`, async ({ page }, info) => {
@@ -51,7 +51,7 @@ for (const mode of ['guest', 'none', 'device', 'cloud'] as const) test(`A5 ${mod
   expect(await priceInput.evaluate(node => (node as HTMLInputElement).checkValidity())).toBe(true);
   await priceInput.fill('123.45');
   await panel.getByRole('button', { name: '建立提醒', exact: true }).click();
-  const button = panel.getByRole('button', { name: '推播到 Discord', exact: true });
+  const button = panel.getByRole('button', { name: '同步水平線供推播', exact: true });
   if (mode === 'cloud') {
     await expect(button).toBeEnabled(); await button.click();
     await expect(panel).toContainText('已建立水平線；同步完成後由伺服器監控突破／跌破。');
@@ -100,4 +100,75 @@ test.describe('chart display in a non-Taipei locale', () => {
     await range.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath('backtest-panel.png') });
   });
+});
+
+
+test('batch14 A4 A5 A6 A22 Taiwan backtest verifies today’s close and the action clears bottom navigation', async ({ page }, info) => {
+  await page.clock.setFixedTime(new Date('2026-12-15T14:00:00+08:00'));
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '2330.TW';
+  const raw = yahooChart(symbol, '1d'), row = raw.chart.result[0]!;
+  row.timestamp = ['2026-12-11', '2026-12-14', '2026-12-15'].map(day => Date.parse(day + 'T09:00:00+08:00') / 1000);
+  row.indicators.quote = [{ open: [2000, 2008, 2001], high: [2010, 2018, 2011],
+    low: [1990, 1998, 1991], close: [2005, 2003, 2008], volume: [10_000, 20_000, 30_000] }];
+  Object.assign(row.meta, { regularMarketTime: Date.parse('2026-12-15T13:30:00+08:00') / 1000, regularMarketPrice: 2008 });
+  await page.route('**/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    return route.fulfill({ json: query.has('quotes') ? { results: { [symbol]: raw }, errors: {} } : raw });
+  });
+  for (const width of [600, 1440]) {
+    await page.setViewportSize({ width, height: width === 600 ? 600 : 950 });
+    await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+    await expect(page.getByTestId('ohlc-header')).toContainText('2026-12-15');
+    await openPanel(page, 'backtest');
+    const panel = page.locator('.backtest-panel');
+    await expect(panel.getByLabel('初始資金')).toHaveValue('1000000');
+    await expect(panel.getByLabel('手續費基點')).toHaveValue('14.25');
+    await expect(panel.getByLabel('賣出證交稅基點')).toHaveValue('30');
+    const run = panel.getByRole('button', { name: '執行回測', exact: true });
+    await run.scrollIntoViewIfNeeded();
+    expect(await run.evaluate(node => {
+      const r = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })).toBe(true);
+    await page.screenshot({ path: info.outputPath(`pwa-atlas-b14-a-022-${width}.png`) });
+    await run.click();
+    await expect(panel.locator('.backtest-metrics')).toContainText('2026-12-15');
+    await expect(panel).toContainText('手續費 14.25 bp');
+    await expect(panel).toContainText('賣出證交稅 30 bp');
+    await panel.getByLabel('賣出證交稅基點').fill('');
+    await run.click();
+    await expect(panel).toContainText('賣出證交稅 0 bp');
+  }
+});
+
+
+test('batch14 A17 A18 A19 A20 A24 A25 panel and alert controls describe scope without changing saved alerts', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 850 });
+  await mockDeviceAccount(page); await mockSite(page);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText(/\d/);
+  await openStockMenu(page);
+  await expect(page.locator('.ws-more-status .status-counts')).toContainText(/畫線 0 條 · 指標 0 個 · /);
+  await closeStockMenu(page);
+  await openPanel(page, 'indicators');
+  const panel = page.locator('.bottom-sheet');
+  await expect(panel.locator('.sheet-heading b')).toHaveText('圖表面板');
+  await expect(panel.locator('.indicator-panel .section-heading')).toContainText('預設 EMA 20');
+  const excursion = panel.getByTestId('ma-return-excursion-toggle');
+  await expect(excursion).toHaveAttribute('aria-pressed', 'false');
+  await excursion.click();
+  await expect(excursion).toHaveAttribute('aria-pressed', 'true');
+  await expect(excursion).toContainText('開啟');
+  await panel.getByRole('tab', { name: '工作區設定' }).click();
+  await expect(panel.getByRole('tab', { name: '工作區設定' })).toHaveAttribute('aria-selected', 'true');
+  await closePanel(page);
+  await openPanel(page, 'alerts');
+  const alerts = page.locator('.alert-panel');
+  const price = alerts.getByLabel('提醒價格');
+  await expect(price).toHaveValue('');
+  await expect(price).toHaveAttribute('placeholder', /\d/);
+  await expect(alerts).toContainText('不會直接推播到手機');
+  await expect(alerts).toContainText('Discord 或手機通知');
 });

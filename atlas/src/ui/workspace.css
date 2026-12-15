@@ -2657,3 +2657,32 @@
   font-size: 11px;
   white-space: nowrap;
 }
+
+/* Compact drawing picker retains at least three fifths of the short viewport. */
+.drawing-gesture-hint { top: 8px; bottom: auto; right: 8px; left: auto; }
+@media (max-height: 650px) {
+  .drawing-tool-picker-backdrop.sheet-mode .drawing-tool-picker,
+  .site .app-shell:not(.chart-focus) > .drawing-tool-picker-backdrop.sheet-mode .drawing-tool-picker {
+    max-height: 40dvh;
+    overflow: auto;
+  }
+  .drawing-tool-picker-backdrop.sheet-mode .drawing-tool-browser {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+}
+/* The button can scroll fully above the site nav; focus mode has no site nav. */
+.site .app-shell:not(.chart-focus) > .sheet-backdrop:not(.tablet-context) .bottom-sheet:has(.backtest-panel) {
+  max-height: calc(100dvh - var(--tabbar) - var(--safe-bottom));
+  margin-bottom: calc(var(--tabbar) + var(--safe-bottom));
+}
+.sheet-tabs {
+  background: linear-gradient(to right, var(--surface) 25%, transparent) left / 12px 100% local no-repeat,
+    linear-gradient(to left, var(--surface) 25%, transparent) right / 12px 100% local no-repeat,
+    linear-gradient(to right, var(--border-strong), transparent) left / 12px 100% scroll no-repeat,
+    linear-gradient(to left, var(--border-strong), transparent) right / 12px 100% scroll no-repeat;
+}
+.sheet-tabs button { scroll-margin-inline: 6px; }
+.ma-return-toggle .ma-return-state { margin-inline-start: .35em; font-weight: 700; }
+.ma-return-toggle[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); }
+.alert-panel form + .research-error, .alert-panel .research-form { margin-bottom: 12px; }

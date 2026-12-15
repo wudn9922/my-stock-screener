@@ -987,3 +987,53 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     await page.screenshot({ path: info.outputPath('pwa-foreign-flow-390.png'), scale: 'css' });
   }
 });
+
+
+test('[foreign-flow] batch14 A1 6488 dated counts span the chart at both requested widths', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const ctx = CanvasRenderingContext2D.prototype;
+    const paths = new WeakMap<CanvasRenderingContext2D, number[]>();
+    const move = ctx.moveTo, line = ctx.lineTo, begin = ctx.beginPath, stroke = ctx.stroke;
+    ctx.beginPath = function () { paths.set(this, []); begin.call(this); };
+    ctx.moveTo = function (x, y) { paths.get(this)?.push(x); move.call(this, x, y); };
+    ctx.lineTo = function (x, y) { paths.get(this)?.push(x); line.call(this, x, y); };
+    ctx.stroke = function (...args) {
+      const path = paths.get(this);
+      if (path?.length && this.strokeStyle === '#81bfff' && this.canvas.closest('td:nth-child(2)')) {
+        const span = (Math.max(...path) - Math.min(...path)) / this.canvas.width;
+        this.canvas.dataset.tpexSpan = String(Math.max(span, Number(this.canvas.dataset.tpexSpan ?? 0)));
+      }
+      Reflect.apply(stroke, this, args);
+    };
+  });
+  await mockDeviceAccount(page); await mockSite(page);
+  const symbol = '6488.TWO';
+  const dates = dailyBars(symbol).slice(-120).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+  const series = dates.map((_, i) => 159_494_074 + Math.round((i + 1) * (161_958_404 - 159_494_074) / dates.length));
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const spec = index.storage.markets.TWO;
+  const record = JSON.parse(researchFixtureBody('institutions/TWO.json').toString())[0];
+  const field = (row: unknown[], name: string) => spec.shapes[String(row[0])].indexOf(name) + 1;
+  record[field(record, 'symbol')] = symbol;
+  const rowsAt = field(record, 'rows'), sample = record[rowsAt][1];
+  record[rowsAt] = [null, ...dates.map(date => {
+    const row = structuredClone(sample); row[field(row, 'date')] = date; return row;
+  })];
+  const body = JSON.stringify(record);
+  spec.records[symbol] = [2, Buffer.byteLength(body), 0];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({ status: 206, contentType: 'application/json', body }));
+  await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
+    version: 1, axes: { foreignShares: dates }, sources: { tpexShares: { status: 'ok' } },
+    stocks: { [symbol]: { foreignShares: { count: series.at(-1), asOf: dates.at(-1), series } } },
+  } }));
+  for (const width of [600, 1440]) {
+    await page.setViewportSize({ width, height: width === 600 ? 900 : 980 });
+    await page.goto('./?page=chart&symbol=6488.TWO&tf=1D');
+    const flow = page.getByRole('region', { name: '外資買賣超' });
+    await expect(flow.locator('.foreign-pane-readout')).toContainText('161,958 張');
+    const trend = page.locator('canvas[data-tpex-span]').first();
+    await expect.poll(async () => Number(await trend.getAttribute('data-tpex-span'))).toBeGreaterThan(.65);
+    await page.screenshot({ path: info.outputPath(`pwa-atlas-b14-a-001-${width}.png`) });
+  }
+});

@@ -69,6 +69,19 @@ export function eventGroups(locations: Located[], width: number): Group[] {
     group.mode =
       group.width >= 80 ? "full" : group.width >= 42 ? "short" : "dot";
   }
+  const last = groups.at(-1);
+  if (last && last.mode !== "full") {
+    const previous = groups.at(-2);
+    const leftEdge = previous ? previous.x + previous.width / 2 + 2 : 0;
+    // Right-align the last label when its date is against the edge. Its
+    // accessible text still exposes the exact date and full amount.
+    const room = width - leftEdge;
+    if (room >= 42 && width - last.x < 30) {
+      last.width = Math.min(room, 80);
+      last.x = width - last.width / 2;
+      last.mode = last.width >= 80 ? "full" : "short";
+    }
+  }
   return groups;
 }
 const value = (event: ChartAction) =>
@@ -78,7 +91,10 @@ function label(group: Group) {
     return group.mode === "dot" ? "" : `${group.entries.length} 筆`;
   const event = group.entries[0]!;
   if (group.mode === "dot") return "";
-  if (group.mode === "short") return event.type === "dividend" ? "息" : "拆";
+  if (group.mode === "short")
+    return event.type === "dividend"
+      ? "息 " + event.value.toLocaleString("zh-TW", { maximumFractionDigits: 2 })
+      : "拆 " + value(event);
   return (event.type === "dividend" ? "除息 " : "分割 ") + value(event);
 }
 function detail(event: ChartAction, date: string) {
@@ -182,7 +198,7 @@ export class CorporateEventRail {
         this.rail.append(b);
         button = b;
       }
-      button.style.left = group.x + "px";
+      button.style.left = this.chart.priceScale("left").width() + group.x + "px";
       button.style.width = group.width + "px";
       button.dataset.density = group.mode;
       button.lastElementChild!.textContent = label(group);

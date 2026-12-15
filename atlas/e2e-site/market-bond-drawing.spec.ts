@@ -166,7 +166,7 @@ test('tapping a 2px drawing opens a compact chart-local menu for lock, edit and 
   await settleLayout(page);
   const chart = page.getByTestId('chart'); const box = (await chart.boundingBox())!;
   await chooseDrawingTool(page, '水平線');
-  await expect(page.locator('.drawing-gesture-hint')).toContainText('按住 → 拖曳 → 放開');
+  await expect(page.locator('.drawing-gesture-hint')).toContainText('點一下放置，拖曳可移動');
   await settleLayout(page);
   expect((await chart.boundingBox())!.height).toBeCloseTo(box.height, 0);
   await page.mouse.move(box.x + box.width * .5, box.y + box.height * .5);
@@ -213,4 +213,19 @@ test('tapping a 2px drawing opens a compact chart-local menu for lock, edit and 
   await menu.getByRole('button', { name: '刪除所選畫線', exact: true }).click();
   await expect(menu).toBeHidden();
   await expect.poll(async () => (await drawings(page)).length).toBe(0);
+});
+
+
+test('batch14 A15 chart remains visible with the drawing menu open on a short phone', async ({ page }, info) => {
+  await mockDeviceAccount(page); await mockSite(page);
+  for (const width of [600, 1440]) {
+    await page.setViewportSize({ width, height: width === 600 ? 600 : 900 });
+    await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    await page.getByRole('button', { name: '繪圖工具', exact: true }).click();
+    const menu = page.locator('.drawing-tool-picker');
+    await expect(menu).toBeVisible();
+    if (width === 600) expect((await menu.boundingBox())!.height).toBeLessThanOrEqual(241);
+    await page.screenshot({ path: info.outputPath(`pwa-atlas-b14-a-015-${width}.png`) });
+  }
 });

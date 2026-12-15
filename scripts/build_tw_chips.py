@@ -93,6 +93,7 @@ FOREIGN_HISTORY_DAYS = 120
 # Public latest-day snapshot: https://data.gov.tw/dataset/20214 (Open Government Data License 1.0).
 TPEX_FOREIGN_SHARES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_qfii"
 MAX_SAFE_SHARES = 2**53 - 1
+TPEX_SHARES_BACKFILL_PER_RUN = 8  # Bounded free public Historical QFII reads per ordinary run.
 HOLDER_HISTORY_WEEKS = 53  # 52-week delta needs the baseline plus 52 observations
 # 單日或單次下載解析出的股票數，至少要涵蓋名單中該市場股票的這個比例，否則視為格式或內容有問題
 MIN_COVERAGE = 0.5
@@ -885,6 +886,74 @@ class Outcome:
     errors: list = field(default_factory=list)
 
 
+def parse_tpex_dated_shares(body, expected, member_codes) -> dict:
+    """Read published stock counts from the official dated QFII table, never from ratios.
+
+    Counts and denominator are named/exact integers. We do not guess table
+    positions, infer unavailable shares or accept a response for another day.
+    """
+    obj = _decode_json(body)
+    if not isinstance(obj, dict) or parse_date(obj.get("date")) != expected or obj.get("stat") != "ok":
+        return {}
+    for table in obj.get("tables") or []:
+        if not isinstance(table, dict) or parse_date(table.get("date")) != expected:
+            continue
+        fields = table.get("fields")
+        rows = table.get("data")
+        if not isinstance(fields, list) or not all(isinstance(name, str) for name in fields) or not isinstance(rows, list):
+            continue
+        named = [_norm(name) for name in fields]
+        code_idx = _find_column(named, FIELD_CODE)
+        issued_idx = _find_column(named, FIELD_ISSUED)
+        held_idx = _find_column(named, (("外資", "持有股數"),), HELD_EXCLUDE)
+        if None in (code_idx, issued_idx, held_idx):
+            continue
+        need = max(code_idx, issued_idx, held_idx)
+        shares = {}
+        seen = set()
+        for row in rows:
+            if not isinstance(row, list) or len(row) <= need:
+                continue
+            code = _clean_code(row[code_idx])
+            if code not in member_codes:
+                continue
+            if code in seen:
+                return {}
+            seen.add(code)
+            held = parse_snapshot_shares(str(row[held_idx]).replace(",", ""))
+            issued = parse_snapshot_shares(str(row[issued_idx]).replace(",", ""))
+            if held is not None and issued is not None and 0 < issued and held <= issued:
+                shares[code] = held
+        if len(shares) >= MIN_COVERAGE * len(member_codes) and len(seen) - len(shares) <= MAX_DROPPED_RATIO * len(seen):
+            return shares
+    return {}
+
+
+def backfill_tpex_share_days(history, ratio_dates, fetch, member_codes, today):
+    """Backfill only absent dates already verified by the dated ratio feed."""
+    if not member_codes:
+        return []
+    missing = sorted({day for day in ratio_dates if day <= today.isoformat()} - set(history.dates), reverse=True)
+    added = []
+    bad = 0
+    for day in missing[:TPEX_SHARES_BACKFILL_PER_RUN]:
+        try:
+            body = fetch(TPEX_URLS[1].format(**_date_forms(date.fromisoformat(day))))
+            rows = parse_tpex_dated_shares(body, day, member_codes)
+        except (FetchError, ValueError):
+            rows = {}
+        if rows:
+            history.add(day, rows)
+            added.append(day)
+            bad = 0
+        else:
+            bad += 1
+            if bad >= CONSECUTIVE_FAILURE_LIMIT:
+                break
+    history.trim(FOREIGN_HISTORY_DAYS)
+    return sorted(added)
+
+
 def update_foreign_shares(history: History, fetch, today: date, member_codes) -> Outcome:
     """Accept a single dated, licensed snapshot. Never reconstruct from percentages or trades."""
     def reject(reason):
@@ -1173,6 +1242,14 @@ def run(args, fetch=None, now=None, env=None) -> int:
 
     try:
         outcomes["tpexShares"] = update_foreign_shares(foreign_shares, snapshot_fetch, today, members["tpex"])
+        # latest-day snapshot retains precedence including exchange corrections; the dated
+        # endpoint fills only absent dates. No rerun/extra schedule, and both share one unit.
+        backfilled = backfill_tpex_share_days(foreign_shares, foreign["tpex"].dates, snapshot_fetch, members["tpex"], today)
+        if backfilled:
+            outcome = outcomes["tpexShares"]
+            outcome.added = sorted(set(outcome.added) | set(backfilled))
+            outcome.notes.append(f"櫃買歷史日表補齊 {len(backfilled)} 個資料日的實際持有股數")
+            outcome.message = "櫃買中心的實際日持有股數；未出表的日期不推算"
     except Exception as exc:  # noqa: BLE001 - keep the original report's failure/retention behavior
         unexpected_errors.append(exc)
         outcomes["tpexShares"] = Outcome("stale" if foreign_shares.dates else "unavailable", "本次更新發生例外")

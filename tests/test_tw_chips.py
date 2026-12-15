@@ -778,5 +778,36 @@ class RunTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(root, "out", "tw-chips.json")))
 
 
+
+class HistoricalTpexSharesTest(unittest.TestCase):
+    @staticmethod
+    def table(day="20261209", inner="115/12/09", held="159,667,330", column="僑外資及陸資持有股數(C)"):
+        return {
+            "stat": "ok", "date": day,
+            "tables": [{"date": inner, "fields": ["排行", "代號", "發行股數(A)", "僑外資及陸資尚可投資股數", column],
+                        "data": [["59", "6488", "528,113,725", "368,446,395", held]]}],
+        }
+
+    def test_dated_tpex_count_is_exact_and_unrelated_date_or_ratio_cannot_be_used(self):
+        parsed = chips.parse_tpex_dated_shares(self.table(), "2026-12-09", {"6488"})
+        self.assertEqual(parsed, {"6488": 159_667_330})
+        for invalid in (self.table(inner="115/12/08"), self.table(held="999,999,999"),
+                        self.table(held="30.23%", column="僑外資及陸資持股比率"), self.table(held="159667330.0")):
+            self.assertEqual(chips.parse_tpex_dated_shares(invalid, "2026-12-09", {"6488"}), {})
+
+    def test_backfill_fills_absent_days_and_preserves_current_snapshot(self):
+        history = chips.History()
+        history.add("2026-12-14", {"6488": 161_958_404})
+        urls = []
+        def fetch(url):
+            urls.append(url)
+            return self.table()
+        done = chips.backfill_tpex_share_days(history, ["2026-12-14", "2026-12-09"], fetch,
+                                               {"6488"}, chips.date(2026, 12, 15))
+        self.assertEqual(done, ["2026-12-09"])
+        self.assertEqual(len(urls), 1)
+        self.assertIn("2026/12/09", urls[0])
+        self.assertEqual(history.series("6488"), [159_667_330, 161_958_404])
+
 if __name__ == "__main__":
     unittest.main()
