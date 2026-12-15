@@ -77,14 +77,51 @@ class CompareTests(unittest.TestCase):
             factories = {name: fill.make_providers(sessions[name], ENV, name, 3, 10_000, current=lambda: NOW,
                                                    clock=lambda: 0, sleep=Mock()) for name in sessions}
             with patch.object(pe, "evidence_for", side_effect=evidence), redirect_stdout(StringIO()) as log:
-                rows = fill.compare([company("QW")], output, out, Mock(), Mock(), factories, current=lambda: NOW)
+                rows = fill.compare([company("QW")], output, out, Mock(), Mock(), factories, current=lambda: NOW,
+                                    sleep=Mock())
             self.assertNotIn(KEY, log.getvalue())
+            self.assertIn("provider_receipt provider=orcarouter-aa charged=true model=deepseek/deepseek-v4.1-flash-free",
+                          log.getvalue())
             self.assertEqual([(r[1], r[2]) for r in rows], [("orca-hy4", "written"), ("orca-v41", "failed")])
             self.assertEqual(json.loads((out / "orca-hy4" / "QW.json").read_text())["model"], "tencent/hy4-preview-free")
             self.assertFalse((out / "orca-v41" / "QW.json").exists())  # a reported charge is never kept
             self.assertEqual((out / "qwen" / "QW.json").read_text(), original)
             self.assertTrue((out / "evidence" / "QW.txt").read_text().strip())
             self.assertEqual((output / "QW.json").read_text(), original)
+
+
+    def test_per_minute_limit_waits_and_retries_the_same_stock(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = Mock()
+            limited = response(429, payload={"error": {"code": "rate_limit_exceeded", "message": KEY}},
+                               headers={"Retry-After": "30"})
+            session.post.side_effect = [limited, completion("tencent/hy4-preview-20261201-free")]
+            factories = {"orca-hy4": fill.make_providers(session, ENV, "orca-hy4", 3, 10_000, current=lambda: NOW,
+                                                         clock=lambda: 0, sleep=Mock())}
+            sleep = Mock()
+            with patch.object(pe, "evidence_for", side_effect=evidence), redirect_stdout(StringIO()) as log:
+                rows = fill.compare([company("A")], root, root / "out", Mock(), Mock(), factories,
+                                    current=lambda: NOW, sleep=sleep)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [fill.RATE_LIMIT_WAITS[0]])
+            self.assertEqual(rows[0][2], "written")
+            self.assertIn("provider_error provider=orcarouter-aa code=rate_limit_exceeded", log.getvalue())
+            self.assertNotIn(KEY, log.getvalue())
+
+    def test_persistent_limit_stops_after_the_last_wait(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = Mock()
+            session.post.return_value = response(429)
+            factories = {"orca-v41": fill.make_providers(session, ENV, "orca-v41", 5, 10_000, current=lambda: NOW,
+                                                         clock=lambda: 0, sleep=Mock())}
+            sleep = Mock()
+            with patch.object(pe, "evidence_for", side_effect=evidence), redirect_stdout(StringIO()):
+                rows = fill.compare([company("A")], root, root / "out", Mock(), Mock(), factories,
+                                    current=lambda: NOW, sleep=sleep)
+            self.assertEqual(sleep.call_count, len(fill.RATE_LIMIT_WAITS))
+            self.assertEqual(session.post.call_count, len(fill.RATE_LIMIT_WAITS) + 1)
+            self.assertEqual(rows[0][2], "failed")
 
 
 class MainTests(unittest.TestCase):

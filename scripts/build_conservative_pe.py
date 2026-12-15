@@ -1024,6 +1024,22 @@ def check_aa_zro(row):
     check_free_route_limits(row, ZRO_DAILY)
 
 
+def safe_label(value):
+    # Short, printable diagnostics only: an error code or a model name, never a body.
+    text = str(value) if isinstance(value, (str, int, float)) else "-"
+    return re.sub(r"[^A-Za-z0-9._/:@-]", "?", text)[:80] or "-"
+
+
+def free_error_code(response):
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        error = None
+    error = error if isinstance(error, dict) else {}
+    return (f"code={safe_label(error.get('code'))} type={safe_label(error.get('type'))} "
+            f"retry_after={safe_label(response.headers.get('Retry-After'))}")
+
+
 def zro_model_matches(actual):
     # The answer may name the model with Zro's 'zro/' prefix or a dated snapshot (e.g. -1214).
     return isinstance(actual, str) and re.fullmatch(r"(?:zro/)?deepseek-v4\.1-flash(?:-[0-9]{4,8})?", actual) is not None
@@ -1514,6 +1530,8 @@ class Providers:
                     self.cooling.pop(provider, None)
                     break
                 reason = status
+                if row["secret"] in (ORCA_SECRET, ZRO_SECRET):
+                    print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
                 retryable = 500 <= response.status_code <= 599 or (
                     response.status_code == 408 and row["secret"] == "CLOUDFLARE_API_TOKEN")
                 if retryable:
@@ -1609,6 +1627,8 @@ class Providers:
                 matches = (zro_model_matches(payload.get("model")) if row["secret"] == ZRO_SECRET
                            else orcarouter_model_matches(payload.get("model"), model))
                 if charged or not matches:
+                    print(f"provider_receipt provider={provider} charged={str(charged).lower()} "
+                          f"model={safe_label(payload.get('model'))}", flush=True)
                     self.disabled.add(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
             if row["type"] == "gemini":
