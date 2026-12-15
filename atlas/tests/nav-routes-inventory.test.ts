@@ -4,6 +4,8 @@ import { parseRoute, serializeRoute, type Route } from '../src/app/routes';
 const id = '12345678-1234-4234-8234-123456789abc';
 type Case = { input: string; route: Route; canonical: string; rewrite: boolean };
 const cases: Case[] = [
+  { input: '?page=sentiment', route: { page: 'sentiment' }, canonical: '?page=sentiment', rewrite: false },
+  { input: '?page=sentiment&week=2026-12-14', route: { page: 'sentiment' }, canonical: '?page=sentiment', rewrite: true },
   { input: '?page=console', route: { page: 'console' }, canonical: '?page=console', rewrite: false },
   { input: '?page=settings', route: { page: 'console' }, canonical: '?page=console', rewrite: true },
   { input: '?page=watchlist', route: { page: 'watchlist' }, canonical: '?page=watchlist', rewrite: false },
@@ -69,7 +71,7 @@ describe('phase 1 navigation URL inventory', () => {
     expect(parseRoute('?', 'chart')).toEqual({ route: { page: 'chart' }, rewrite: false });
   });
   it('unwraps legacy path-only list/settings aliases', () => {
-    for (const [path, page] of [['watchlists', 'watchlist'], ['watchlist', 'watchlist'], ['settings', 'console'], ['console', 'console']] as const) {
+    for (const [path, page] of [['watchlists', 'watchlist'], ['watchlist', 'watchlist'], ['settings', 'console'], ['console', 'console'], ['sentiment', 'sentiment']] as const) {
       expect(parseRoute(`?liff.state=${encodeURIComponent(`/my-stock-screener/atlas/${path}`)}`)).toEqual({ route: { page }, rewrite: true });
     }
   });

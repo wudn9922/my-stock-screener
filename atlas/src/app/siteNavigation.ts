@@ -20,6 +20,7 @@ const PAGE_TITLES: Record<Page, string> = {
   markets: '市場',
   world: '世界指數',
   themes: '題材輪動',
+  sentiment: '股市情緒',
   warrants: '權證查詢',
   screener: '選股',
   chart: '圖表',

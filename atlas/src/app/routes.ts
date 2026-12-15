@@ -8,12 +8,12 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
 /**
  * Site routes live in the query string so the static GitHub Pages deployment needs no rewrites:
  * `?page=markets&market=tw`, `?page=world` (US Treasuries and rates, the default; aliases `?page=rates`, `?page=bonds`,
- * old `&view=rates`), `?page=world&view=indices` (world indices),
+ * old `&view=rates`), `?page=world&view=indices` (world indices), `?page=sentiment` (latest weekly sentiment report),
  * `?page=themes&theme=ai-chips` (`&market=tw` for the Taiwan themes; the US ones are the default; `&v=map` for the heatmap view), `?page=screener&group=tw_g1`, `?page=chart&symbol=2330.TW&tf=1D`, `?page=console&view=status` (a 我的 sub-view),
  * `?page=financials&symbol=AAPL&p=q` (not in the bottom bar; opened from the chart header). Legacy report links (`?symbol=…&tf=…`) open the chart.
  * LINE LIFF wraps the original path and query in `liff.state`, which is unwrapped first.
  */
-export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
+export const PAGES = ['markets', 'world', 'themes', 'sentiment', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
 export type Page = (typeof PAGES)[number];
 
 /** 我的 sub-views (`?page=console&view=status`); desktop presents the corresponding settings as tabs. */
@@ -30,6 +30,7 @@ export type Route =
   | { page: 'world'; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' }
   /** `market` is only present for Taiwan (`'tw'`); omitted means the US themes. `v: 'map'` shows the heatmap; omitted means the list. */
   | { page: 'themes'; theme?: string; market?: 'tw'; v?: 'map' }
+  | { page: 'sentiment' }
   | { page: 'screener'; group?: string; f?: string }
   | { page: 'console'; view?: ConsoleView }
   | { page: 'watchlist'; list?: string }
@@ -58,6 +59,7 @@ const pageAliases: Record<string, Page> = {
   world: 'world',
   themes: 'themes',
   theme: 'themes',
+  sentiment: 'sentiment',
   screener: 'screener',
   groups: 'screener',
   console: 'console',
@@ -91,6 +93,7 @@ export function defaultRoute(page: Page): Route {
     case 'world':
       return { page };
     case 'themes':
+    case 'sentiment':
       return { page };
     case 'screener':
       return { page };
