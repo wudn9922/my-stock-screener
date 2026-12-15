@@ -98,6 +98,27 @@ class CompareTests(unittest.TestCase):
             self.assertEqual((output / "QW.json").read_text(), original)
 
 
+    def test_a_news_outage_skips_the_stock_and_the_next_one_takes_its_place(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = Mock()
+            session.post.return_value = completion("tencent/hy4-preview-free")
+            factories = {"orca-hy4": fill.make_providers(session, ENV, "orca-hy4", 3, 10_000, current=lambda: NOW,
+                                                         clock=lambda: 0, sleep=Mock())}
+
+            def flaky(company, *args):
+                if company["symbol"] == "A":
+                    raise pe.Invalid("RSS unavailable")
+                return evidence(company, *args)
+
+            with patch.object(pe, "evidence_for", side_effect=flaky), redirect_stdout(StringIO()) as log:
+                rows = fill.compare([company("A"), company("B"), company("C")], root, root / "out", Mock(), Mock(),
+                                    factories, current=lambda: NOW, sleep=Mock(), limit=1)
+            self.assertEqual([(r[0], r[2]) for r in rows], [("A", "skipped"), ("B", "written")])
+            self.assertEqual(rows[0][3], "RSS unavailable")
+            self.assertIn("compare_result route=- symbol=A status=skipped reason=RSS unavailable", log.getvalue())
+            self.assertEqual(session.post.call_count, 1)
+
     def test_per_minute_limit_waits_and_retries_the_same_stock(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
