@@ -397,13 +397,14 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                       const rows = await settingsApi<CloudList[]>('watchlists.list');
                       if (context !== getStorageContextKey()) return;
                       setLoadedCloud({ context, rows });
-                      setCloudMessage(rows.length ? `已載入 ${rows.length} 組雲端清單；選擇匯入後才會更新本機。` : '雲端沒有清單');
                     })
                   }
                 >
                   載入雲端清單
                 </button>
-                {cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}
+                {loadedCloud?.context === context && <p role="status" className="console-message">
+                  {cloudLists.length ? '已載入 ' + cloudLists.length + ' 組雲端清單；選擇匯入後才會更新本機。' : '雲端沒有清單'}
+                </p>}
                 {cloudLists.map((row) => {
                   const parsed = watchlistSchema.safeParse(row.definition);
                   return (
@@ -469,7 +470,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'parameters':
           return <ParameterConsole part="stocks" />;
         case 'lists':
-          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} /></>;
+          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
         case 'notifications':
           return <div className="console-card me-app"><PushPanel /></div>;
         case 'app':
@@ -502,6 +503,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               </div>
             </section>
             {cloudManagement}
+            {cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}
             </>
           );
         case 'admin':
@@ -906,7 +908,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               }}
             />
           )}
-          {!cloudAllowed && cloudMessage && (section !== 'lists' || boardSource === 'list') && <p role="status" className="console-message">{cloudMessage}</p>}
+          {cloudMessage && (section !== 'lists' || boardSource === 'list') && <p role="status" className="console-message">{cloudMessage}</p>}
         </>
       )}
     </div>

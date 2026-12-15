@@ -428,6 +428,7 @@ test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #8
     quote.open = prices;
     quote.high = prices.map(p => p + 1);
     quote.low = prices.map(p => p - 1);
+    result.meta.regularMarketTime = Number.NaN; // No verified intraday print: test the daily fallback.
     result.meta.regularMarketPrice = close;
     result.meta.chartPreviousClose = 100;
     return response;
@@ -454,7 +455,7 @@ test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #8
     await expect(status).toContainText('已收盤');
     expect(await status.evaluate(el => el.clientWidth)).toBeGreaterThan(100);
     expect(await status.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-    if (testInfo.project.name === 'desktop-chromium') {
+    if (testInfo.project.name.startsWith('desktop-')) {
       const screenshot = 'pwa-atlas-b13-d-088-' + width + '.png';
       await page.screenshot({ path: testInfo.outputPath(screenshot) });
     }
@@ -489,7 +490,9 @@ test('zero cloud lists stay in their disclosure; empty holdings cannot reload (B
   await page.route('**/functions/v1/monitor-signals', r => r.fulfill({ json: {
     ok: true, data: { version: 1, generatedAt: '2026-12-15T06:08:00Z', windowStart: '2026-12-13T06:08:00Z', signals: [], truncated: false },
   } }));
-  await page.route('**/functions/v1/holdings', r => r.fulfill({ json: { ok: true, data: { accounts: [] } } }));
+  await page.route('**/functions/v1/user-settings', r => r.request().postDataJSON().action === 'holdings.list'
+    ? r.fulfill({ json: { ok: true, data: { version: 1, accounts: [] } } })
+    : r.fallback());
   await page.goto('./?page=watchlist');
   await source(page, '我的清單').click();
   const summary = page.getByText('載入與管理雲端清單', { exact: true }).filter({ visible: true });

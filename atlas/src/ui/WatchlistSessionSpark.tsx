@@ -95,6 +95,7 @@ export function WatchlistSessionSpark({
         {path?.last && <circle cx={path.last[0]} cy={path.last[1]} r="1.6" />}
       </svg>
       <small id={descriptionId}>{caption}</small>
+      {path && print && <time className="wb-spark-time" dateTime={new Date(print.time * 1000).toISOString()}>{capturedAt.slice(5)}</time>}
     </span>
   );
 }

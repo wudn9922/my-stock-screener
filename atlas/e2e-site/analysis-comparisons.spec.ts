@@ -536,6 +536,10 @@ test("US ambush v2 preset filters by dollar turnover and shares the same result 
 
 test('main text excludes decorative runs; native disclosure keeps keyboard behavior (Batch 13D #111–112)', async ({ page }) => {
   await mockSite(page, { fundamentals: true });
+  await page.route('**/report/upcoming-events.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: '2026-12-15T06:08:00Z',
+    coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 }, events: [], moves: {},
+  } }));
   for (const route of ['?page=chart&symbol=2330.TW&tf=1D', '?page=financials&symbol=2330.TW',
     '?page=world&view=commodities', '?page=themes', '?page=console&view=status', '?page=watchlist']) {
     await page.goto('./' + route);
