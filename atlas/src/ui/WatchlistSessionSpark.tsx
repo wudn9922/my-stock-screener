@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { marketProvider } from '../app/dataSources';
 import { marketProxyAccess } from '../market-data/marketProxyAccess';
-import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
+import { isIndexSymbol } from '../market-data/MarketProfile';
 import type { Quote } from '../market-data/MarketDataProvider';
 import { queueSessionSeed, sessionPath, sessionSeed, watchlistPrint, type Sample } from './watchlistSession';
 import { formatDateTime, toneClass } from './format';

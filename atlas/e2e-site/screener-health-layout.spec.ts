@@ -45,8 +45,10 @@ for (const short of [false, true]) test(`screener data health follows the virtua
 
 test('[b14-b] detailed desktop rows add RS, compact remains simpler', async ({ page }, testInfo) => {
   if (testInfo.project.name === 'mobile-chromium') await page.setViewportSize({ width: 600, height: 900 });
-  const report = buildReport(20);
-  const group = report.groups.find((candidate: { key: string }) => candidate.key === 'tw_all');
+  const report = buildReport(20) as ReturnType<typeof buildReport> & {
+    groups: { key: string; items: { metrics: { rsRank?: number } }[] }[];
+  };
+  const group = report.groups.find(candidate => candidate.key === 'tw_all')!;
   for (const item of group.items) item.metrics.rsRank = 73;
   await mockSite(page, { report });
   await page.goto('./?page=screener&group=tw_all');
