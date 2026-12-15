@@ -1291,10 +1291,10 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
   data = { ...report, generatedAt: '2026-11-18T00:00:00Z', news: [{ ...report.news[0]!, date: '2026-11-17' }] };
   await page.reload();
   await openFold(card);
-  // 9 days is within the 21-day frontend grace period.
+  // 9 days is within the 37-day frontend grace period.
   await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(2)} 倍`);
   await expect(panel).toContainText('AI 分析 2026-11-18');
-  data = { ...report, generatedAt: '2026-11-06T00:00:00Z', news: [{ ...report.news[0]!, date: '2026-11-05' }] };
+  data = { ...report, generatedAt: '2026-10-21T00:00:00Z', news: [{ ...report.news[0]!, date: '2026-10-20' }] };
   await page.reload();
   await openFold(card);
   await expect(card).toContainText('AI 分析已逾期，等待重新分析');
