@@ -229,7 +229,7 @@
 
 /* Each visual owns its column, including long extended-session labels. */
 .wb-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(36px,72px) minmax(0,max-content); }
-.wb-spark-cell { min-width:0; display:grid; justify-items:center; align-content:center; overflow:hidden; }
+.wb-spark-cell { min-width:0; display:grid; grid-template-columns:minmax(0,1fr); justify-items:center; align-content:center; overflow:hidden; }
 .wb-spark-cell > small { font-size:9px; color:var(--text-2); white-space:nowrap; font-variant-numeric:tabular-nums; }
 .wb-spark-cell .wb-spark, .wb-row:has(.wb-extended) .wb-spark-cell .wb-spark {width:100%; max-width:100%;min-width:0; height:22px;}
 .wb-spark circle { fill:currentColor; }
@@ -262,4 +262,16 @@
   }
   .site[data-page='watchlist'] .site-data-footer > .data-health { margin-inline: 0; }
 }
-.wb-spark-time { color: var(--text-2); font-size: 11px; line-height: 1.2; white-space: nowrap; }
+.wb-spark-time {
+  max-inline-size: 100%;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 1099px) {
+  /* This desktop timestamp must not widen the existing compact chart column. */
+  .wb-spark-time { display: none; }
+}
