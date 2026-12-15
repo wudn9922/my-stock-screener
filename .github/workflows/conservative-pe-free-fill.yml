@@ -80,6 +80,17 @@ jobs:
           path: ${{ runner.temp }}/conservative-pe-compare
           retention-days: 7
           if-no-files-found: ignore
+      - name: Print the comparison answers
+        # Same files as the artifact, for readers who can reach the job log but not artifact storage.
+        if: always() && !cancelled() && inputs.mode == 'compare'
+        env:
+          OUT: ${{ runner.temp }}/conservative-pe-compare
+        run: |
+          if [ -d "$OUT" ]; then
+            echo "COMPARE_TGZ_BEGIN"
+            tar czf - -C "$OUT" . | base64 -w 76
+            echo "COMPARE_TGZ_END"
+          fi
       - name: Publish written reports
         if: always() && !cancelled() && inputs.mode == 'fill' && steps.fill.outputs.publish_reports == 'true'
         run: python scripts/generated_branch.py publish conservativePeAi
