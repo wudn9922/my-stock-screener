@@ -1,3 +1,4 @@
+import { newestStockQuote, waitingForStockClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
@@ -117,9 +118,9 @@ import {
   resolveSymbolInput,
   type SymbolCatalogEntry,
 } from '../market-data/SymbolCatalog';
-import { getPeFigures, type PeFigures } from './dataSources';
+import { getStockPeFigures, type PeFigures } from '../fundamentals/peFigures';
 import { sitePreferences, upDownColors } from './sitePreferences';
-import { displayTicker, formatHeaderChange, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
+import { displayTicker, formatDateTime, formatHeaderChange, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
 import type { ChartRequest } from './chartRequest';
 import { marketVolumeUnit } from '../ui/format';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -127,7 +128,7 @@ import { worldQuoteStamp } from '../market-data/WorldAssetProvider';
 import type { LocalSymbol } from '../ui/SymbolSearch';
 import '../ui/stockHeader.css';
 import '../ui/workspace.css';
-import { ForeignFlowRegion, ForeignTimeframe, ListedFlowLoading, ListedSession, showForeignFlow } from '../ui/ForeignFlowRegion';
+import { ForeignFlowRegion, ListedFlowLoading, ListedSession, showForeignFlow } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
 import { useNarrowForeignFlow } from '../ui/mobileForeignFlow';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
@@ -270,7 +271,7 @@ export function App({
     // (which would otherwise clear a finished backtest every minute).
     [loadedSeries, setLoadedSeries] = useState<{ context: string; result: BarResult } | null>(null),
     [quote, setQuote] = useState<{ symbol: string; provider: string; quote: Quote } | null>(null),
-    [pe, setPe] = useState<{ symbol: string; figures: PeFigures } | null>(null),
+    [pe, setPe] = useState<{ symbol: string; price: number | null; day: string | null; figures: PeFigures } | null>(null),
     [quotes, setQuotes] = useState<Record<string, Quote>>({}),
     [eventsStatus, setEventsStatus] = useState('公司事件：模擬資料不提供'),
     [sheet, setSheet] = useState<DockTab | null>(null),
@@ -682,7 +683,7 @@ export function App({
   }, [volumeBars, symbol]);
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
   const currentSession = marketCalendar.session(market, Date.now());
-  const postClose = intradayVisible && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol) && providerId === 'market'
+  const postClose = active && (stockView === 'chart' || stockView === 'volume') && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol) && providerId === 'market'
     && currentSession !== null && Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
   const dailyForRatio = tf === '1D' && result?.archive && result.archive.lastDate >= todaySessionDate
     ? result : postClose && fullDaily?.symbol === symbol
@@ -839,10 +840,18 @@ export function App({
       projectedCandle.current = null;
     }
   }, [taiwanHeadline, chartContext, result, currentSeries]);
+  const twStockQuote = useTaiwanQuoteFeed && !isIndex && !asset;
+  const chosenQuote = twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote) : entryQuote?.quote ?? fallbackQuote;
+  const nowForQuote = Date.now();
+  const witnessedAuction = taiwanHeadline && result?.bars.at(-1)?.time && result.bars.at(-1)!.volume > 0
+    ? { asOf: result.bars.at(-1)!.time } : null;
+  const staleStockClose = twStockQuote && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready') &&
+    waitingForStockClose(witnessedAuction && witnessedAuction.asOf > (chosenQuote?.asOf ?? 0) ? witnessedAuction : chosenQuote ?? null, market, nowForQuote / 1000, marketCalendar.session(market, nowForQuote));
+  const pendingStockClose = staleStockClose && !entryQuote;
   const showTaiwanQuoteLoading = loadingTaiwanQuote && !taiwanHeadline;
-  const headerQuote = showTaiwanQuoteLoading ? null : entryQuote?.quote ?? fallbackQuote;
-  const headerChange = taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
-  const headerChangePercent = taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
+  const headerQuote = showTaiwanQuoteLoading || pendingStockClose ? null : chosenQuote;
+  const headerChange = staleStockClose ? null : taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
+  const headerChangePercent = staleStockClose ? null : taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
   // Live US pre/post-market price of the open stock chart: Yahoo delayed data, polled once a minute only
   // in New York's extended windows while the tab is visible (signed in, Edge proxy; never TW/index/world/Demo).
   const liveExtended = useLiveExtendedQuote(symbol, active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
@@ -855,21 +864,23 @@ export function App({
   const worldSnapshot = asset && headerQuote && providerId !== 'demo' ? (
     <small className="ws-world-snapshot" data-testid="world-quote-stamp">{worldQuoteStamp(asset.sourceSymbol, headerQuote.researchSession)}</small>
   ) : null;
-  const headerPrice = taiwanHeadline?.price ?? headerQuote?.price ?? null;
+  const headerPrice = pendingStockClose ? null : taiwanHeadline?.price ?? headerQuote?.price ?? null;
+  const valuationDay = headerPrice !== null && (taiwanHeadline ? taiwanHeadline.tradeQuote?.asOf ?? currentSeries?.bars.at(-1)?.time ?? headerQuote?.asOf : headerQuote?.asOf);
+  const priceDay = valuationDay ? calendarDate(valuationDay, market) : null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
   useEffect(() => {
     if (!state.ready || providerId === 'demo') return;
     let live = true;
-    void getPeFigures(symbol, headerPrice)
+    void getStockPeFigures(symbol, headerPrice, priceDay)
       .then((figures) => {
-        if (live) setPe({ symbol, figures });
+        if (live) setPe({ symbol, price: headerPrice, day: priceDay, figures });
       });
     return () => {
       live = false;
     };
-  }, [state.ready, symbol, headerPrice, providerId]);
-  const peFigures = providerId !== 'demo' && pe?.symbol === symbol ? pe.figures : null;
+  }, [state.ready, symbol, headerPrice, priceDay, providerId]);
+  const peFigures = providerId !== 'demo' && pe?.symbol === symbol && pe.price === headerPrice && pe.day === priceDay ? pe.figures : null;
   useEffect(() => {
     engine.current?.sync(
       s.drawings,
@@ -1162,6 +1173,7 @@ export function App({
       peHistory={pePaneSupported ? { enabled: pePaneEnabled && pePaneTimeframe(tf), supportedTimeframe: pePaneTimeframe(tf), onToggle: togglePePane } : undefined}
       foreignFlow={foreignFlowSupported ? {
         enabled: foreignFlowEnabled,
+        supportedTimeframe: tf === '1D',
         onToggle: () => store.updateSymbol(symbol, current => ({
           ...current, preferences: { ...current.preferences, dailyForeignFlow: current.preferences.dailyForeignFlow === false },
         })),
@@ -1425,7 +1437,7 @@ export function App({
   const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（上個完整年度 FY${fiscalYear}${peFigures?.annualEpsUsed == null ? '' : `，EPS ${peFigures.annualEpsUsed.toLocaleString('zh-TW', { maximumFractionDigits: 6 })} ${market.currency}`}）`;
   const peTitle = (label: string, value: number | null, ttm = false) =>
     value !== null
-      ? `${label}${peFigures?.source ? ` · ${peFigures.source}` : ''}${peFigures?.asOf ? ` · ${peFigures.asOf}` : ''}`
+      ? `${label} · ${(ttm ? peFigures?.ttmExplanation : peFigures?.annualExplanation) ?? [peFigures?.source, peFigures?.asOf].filter(Boolean).join(' · ')}`
       : `${label}：${(ttm ? peFigures?.peTtmLoss : peFigures?.peLoss) ? '虧損，本益比不適用'
         : peFigures?.peTtmMissing && !ttm ? '暫無 EPS 資料' : peFigures?.reason ?? '暫無資料'}`;
   const ticker = asset?.ticker ?? symbol;
@@ -1436,13 +1448,14 @@ export function App({
   const showMarketLogin = loginRequired && !dataError;
   const regularOpen = inRegularSession(market, clockNow, 0);
   const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
-    ? (quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
+    ? (staleStockClose || quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
   const dataStateLabel = closedQuoteLabel ?? (providerId === 'demo' ? '模擬'
     : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲');
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
   const compactQuoteState = closedQuoteLabel ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
     : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel);
-  const compactQuoteBadge = showTaiwanQuoteLoading ? '報價載入中…'
+  const compactQuoteBadge = pendingStockClose ? <span role="status" data-testid="stock-close-pending">收盤資料更新中…</span>
+    : showTaiwanQuoteLoading ? '報價載入中…'
     : <><span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{compactQuoteState}</span>{compactQuoteState.endsWith('價') ? '' : '報價'}</>;
   const chartStatus = (idle: boolean) => (
     <div className={`chart-status ${idle ? 'chart-status-idle' : 'ws-more-status'}`}>
@@ -1472,7 +1485,8 @@ export function App({
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
   const publishedQuote = taiwanHeadline?.tradeQuote ?? headerQuote;
-  const compactLiveStatus = (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
+  const compactLiveStatus = pendingStockClose ? null : staleStockClose && headerQuote
+    ? `今日收盤尚未取得 · 舊報價 ${formatDateTime(headerQuote.asOf)}` : (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
     ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : quoteStatus(symbol, publishedQuote, undefined, clockNow)
     : !asset && !regularOpen && taiwanHeadline ? '已收盤' : null);
   // Keep the date-only label where no US extended session is shown, so the
@@ -1482,7 +1496,7 @@ export function App({
   const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
   const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactIsClosed = compactLiveStatus?.startsWith('已收盤');
-  const compactLiveShort = compactLiveStatus
+  const compactLiveShort = staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
     ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
     // Give the zone the space of 更新於 in the compact row. The full status remains accessible.
@@ -1531,7 +1545,7 @@ export function App({
                   <>
                     {!stockViews && (
                       <StockStatsMenu inline label="價量" testId="volume-analysis-toggle">
-                        <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+                        <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
                       </StockStatsMenu>
                     )}
                     <StockStatsMenu inline label="建議均線" testId="ma-recommendation-toggle">
@@ -1631,7 +1645,8 @@ export function App({
             {headerChangePercent !== null ? ` (${formatPercent(headerChangePercent)})` : ''}
           </span>
           <small>{unit}</small>
-          {showTaiwanQuoteLoading && <small className="ws-live-time">報價載入中…</small>}
+          {pendingStockClose && <small role="status" data-testid="stock-close-pending">收盤資料更新中…</small>}
+          {showTaiwanQuoteLoading && !pendingStockClose && <small className="ws-live-time">報價載入中…</small>}
           {compactLiveStatus && <small className="ws-live-time" data-testid="live-time">{compactLiveStatus}</small>}
         </div>
         {worldSnapshot}
@@ -1666,7 +1681,7 @@ export function App({
                 onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
               >
                 {!stockViews && <StockStatsMenu label="價量" testId="volume-analysis-toggle" tabStyle>
-                    <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+                    <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
                   </StockStatsMenu>}
                 <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle" tabStyle>
                   {open => <><MaRecommendation active={open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
@@ -1679,7 +1694,7 @@ export function App({
             {!onOpenFinancials && <div className="ws-analysis-tools">
               <StockVolatility symbol={symbol} provider={providers[providerId]} reloadToken={reloadToken} />
               {!stockViews && <><StockStatsMenu label="價量" testId="volume-analysis-toggle">
-                <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+                <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
               </StockStatsMenu>
               <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle">
                 {open => <><MaRecommendation active={open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
@@ -1732,7 +1747,7 @@ export function App({
           <div className="stock-view-card">
             <h2>價量分析</h2>
             <PageActiveContext.Provider value={active && stockView === 'volume'}>
-              <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" /></Suspense>
+              <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
             </PageActiveContext.Provider>
           </div>
         </section>
@@ -1862,7 +1877,7 @@ export function App({
                       <span className="indicator-name">量能無法驗證</span>
                     </div>
                   )}
-                  {!unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
+                  {tf === '1D' && !unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
                     <SameTimeVolumeChip symbol={symbol} ratio={sameTime} postClose={postClose} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
@@ -1922,9 +1937,8 @@ export function App({
                   data-testid="ma-return-readout" role="region" aria-label="均線區段極值與影線穿插明細"
                   tabIndex={0} aria-live="off" />
               )}
-              {showForeignFlow(stockView, active, foreignFlowSupported, foreignFlowEnabled) && (
+              {tf === '1D' && showForeignFlow(stockView, active, foreignFlowSupported, foreignFlowEnabled) && (
                 <ForeignFlowRegion>
-                  <ForeignTimeframe daily={tf === '1D'}>
                     {symbol.endsWith('.TW') ? (
                       <ListedSession quote={entryQuote} status={quoteAccess.status}>
                         {currentSeries && engine.current &&
@@ -1942,7 +1956,6 @@ export function App({
                             chart={engine.current.chart} colors={colorConvention} />
                         </Suspense>
                       : <span>外資買賣超 · 等待日 K 線</span>}
-                  </ForeignTimeframe>
                 </ForeignFlowRegion>
               )}
               {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}

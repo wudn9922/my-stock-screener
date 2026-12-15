@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
-import { fetchMonitorSignals, type MonitorGroup, type MonitorResult, type MonitorSessions, type MonitorStock } from '../report/monitorSignals';
+import { settingsApi } from '../cloud/settingsApi';
+import { fetchMonitorSignals, monitorSyncedMembership, type MonitorGroup, type MonitorMembership, type MonitorResult, type MonitorSessions, type MonitorStock } from '../report/monitorSignals';
 import { MiniChart } from './MiniChart';
+import type { Route } from '../app/routes';
 import type { OpenChartOptions } from '../app/Site';
 import { displayTicker, formatDateTime, formatPrice, formatRatio } from './format';
 import './monitorSignals.css';
@@ -84,7 +86,12 @@ export function watchSignalReturn(opened: { current: number }, onReturn: () => v
   };
 }
 
-function CloudSignals({ openChart }: { openChart: (options: OpenChartOptions) => void }) {
+type SignalsProps = {
+  openChart: (options: OpenChartOptions) => void;
+  navigate: (route: Route) => void;
+  membership: MonitorMembership;
+};
+function CloudSignals({ openChart, navigate, membership }: SignalsProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [result, setResult] = useState<MonitorResult>();
   const [attempt, setAttempt] = useState(0);
@@ -103,6 +110,20 @@ function CloudSignals({ openChart }: { openChart: (options: OpenChartOptions) =>
   }, [pageActive]);
   const reload = () => { setResult(undefined); setAttempt(value => value + 1); };
   const group = result?.status === 'ok' ? result.groups.find(group => group.key === selected) : undefined;
+  const shouldVerifyLists = membership === 'empty' && result?.status === 'ok' && !result.groups.length;
+  const [synced, setSynced] = useState<{ attempt: number; value: MonitorMembership }>();
+  useEffect(() => {
+    if (!shouldVerifyLists) return;
+    const controller = new AbortController();
+    void settingsApi<unknown>('watchlists.list', {}, controller.signal).then(rows => {
+      if (!controller.signal.aborted) setSynced({ attempt, value: monitorSyncedMembership(rows) });
+    }).catch(() => {
+      if (!controller.signal.aborted) setSynced({ attempt, value: 'unknown' });
+    });
+    return () => controller.abort();
+  }, [shouldVerifyLists, attempt]);
+  const verified = shouldVerifyLists ? (synced?.attempt === attempt ? synced.value : 'loading') : membership;
+
   return <section className="monitor-signals" aria-label="Discord 突破跌破監控">
     <div className="monitor-summary"><h3 ref={heading} tabIndex={-1}>突破／跌破</h3><button type="button" className="ghost-button monitor-refresh" onClick={reload}>重新整理</button></div>
     {!result ? <p role="status">讀取已成功發送到 Discord 的訊號…</p> : result.status === 'error'
@@ -114,7 +135,14 @@ function CloudSignals({ openChart }: { openChart: (options: OpenChartOptions) =>
         {!result.sessions.TW && result.groups.length > 0 && <p role="status">目前讀取範圍內沒有台股成功發送的突破／跌破訊號。</p>}
         {result.data.truncated && <p role="status">訊號較多，目前顯示最新 5,000 筆。</p>}
         {group ? <GroupDetail key={group.key} group={group} onBack={() => { setSelected(null); heading.current?.focus({ preventScroll: true }); heading.current?.scrollIntoView({ block: 'start' }); }} openChart={openChart} />
-          : !result.groups.length ? <p role="status">目前讀取範圍內，台股與美股最近沒有成功發送的突破／跌破訊號。</p>
+          : !result.groups.length ? <div role="status">
+            {verified === 'empty' ? <>目前分組沒有股票，所以沒有監控對象。 <a href="?page=console&view=lists" onClick={event => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault(); navigate({ page: 'console', view: 'lists' });
+            }}>前往我的 › 清單</a><small> 此提示不包含大盤指數及其他提醒。</small></> : verified === 'loading' ? '正在確認分組成員。'
+              : verified === 'unknown' ? '目前無法確認分組是否有股票；並未讀到近期成功發送的訊號。'
+              : '目前讀取範圍內，台股與美股最近沒有成功發送的突破／跌破訊號。'}
+          </div>
             : <div className="monitor-groups">{result.groups.map(group => <article key={group.key} className="console-card monitor-group">
               <span>{group.market === 'TW' ? '台股' : '美股'}</span><h4>{group.name}</h4>
               <p><b className="up">突破 {group.up}</b><b className="down">跌破 {group.down}</b><span>共 {group.stocks.length} 檔</span></p>
@@ -125,10 +153,10 @@ function CloudSignals({ openChart }: { openChart: (options: OpenChartOptions) =>
   </section>;
 }
 
-export function MonitorSignals({ openChart }: { openChart: (options: OpenChartOptions) => void }) {
+export function MonitorSignals(props: SignalsProps) {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const context = getStorageContextKey();
   if (!access.settled) return <p role="status">讀取監控訊號…</p>;
   if (access.storageMode !== 'cloud') return <p className="wb-empty" role="status">突破／跌破是個人雲端監控資料，僅供已獲雲端授權的帳號查看。</p>;
-  return <CloudSignals key={context} openChart={openChart} />;
+  return <CloudSignals key={context} {...props} />;
 }

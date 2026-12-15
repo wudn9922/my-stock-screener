@@ -3,13 +3,13 @@ import { getCompletedResearchDailyResult } from "../../app/dataSources";
 import { marketCalendar } from "../../market-data/MarketCalendar";
 import { getMarketProfile, sessionDate } from "../../market-data/MarketProfile";
 import { extendVolumeWithSettledDay } from "../../pages/researchClosingData";
+import { formatDateTime } from "../format";
 import {
   volumeSchema,
   type VolumeResearch,
 } from "../../report/research";
 import {
   num,
-  Provenance,
   ResearchDisclosure,
   ResearchNote,
   Stat,
@@ -28,7 +28,7 @@ export function VolumePanel({ symbol, inline = false }: { symbol: string; inline
 }
 
 function VolumeData({ symbol }: { symbol: string }) {
-  const { data, error } = useResearch(
+  const { data, error, retry } = useResearch(
     `volume/${encodeURIComponent(symbol)}`,
     volumeSchema,
     symbol,
@@ -49,7 +49,7 @@ function VolumeData({ symbol }: { symbol: string }) {
     }).catch(() => { /* Keep the published snapshot if today's close cannot be verified. */ });
     return () => { active = false; };
   }, [data, symbol]);
-  if (!data) return <Status error={error} />;
+  if (!data) return <Status error={error} retry={retry} />;
   const confirmed = fresh?.from === data && fresh.data !== data;
   return <VolumeAnalysis data={confirmed ? fresh.data : data} confirmed={confirmed} />;
 }
@@ -145,7 +145,43 @@ export function VolumeAnalysis({ data, confirmed = false }: { data: VolumeResear
           <p>異常量 RVOL20 比較當日前 20 個有效成交日均量，不含未來資料。</p>
         </ResearchNote>
       </section>
-      <Provenance data={data} />
+      <VolumeSource data={data} confirmedDay={confirmed ? data.latest.date : undefined} />
     </>
   );
+}
+
+/** Do not render internal URL/error strings from older volume snapshots as investor-facing provenance. */
+export function VolumeSource({ data, confirmedDay }: {
+  data: Pick<VolumeResearch, 'asOf' | 'status' | 'fetchedAt' | 'publishedAt'>;
+  confirmedDay?: string;
+}) {
+  const date = data.asOf;
+  const stamps = volumeSourceTimestamps(data);
+  return (
+    <details className="source-note research-provenance research-note" data-testid="volume-kline-source">
+      <summary>資料來源 · {confirmedDay ?? date ?? '資料日未確認'}</summary>
+      <p>
+        日 K：既有已收盤資料
+        {date && <> · 資料至 <time dateTime={date}>{date}</time></>}
+        {data.status === 'stale' && '（沿用最近可用資料）'}
+        {(data.status === 'error' || data.status === 'unavailable') && '（來源目前不可用）'}
+        {stamps.length > 0 && <><br />{stamps.join(' · ')}</>}
+      </p>
+      {confirmedDay && confirmedDay !== date && (
+        <p>另含已確認收盤：<time dateTime={confirmedDay}>{confirmedDay}</time></p>
+      )}
+    </details>
+  );
+}
+
+export function volumeSourceTimestamps({ fetchedAt, publishedAt }: Pick<VolumeResearch, 'fetchedAt' | 'publishedAt'>): string[] {
+  // Date-only source values are labels, not midnight observations; require explicit timezone for timestamps.
+  const labels: string[] = [];
+  for (const [label, value] of [['擷取', fetchedAt], ['發布', publishedAt]] as const) {
+    if (value && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value) &&
+        Number.isFinite(Date.parse(value))) {
+      labels.push(`${label} ${formatDateTime(value)}${value.includes('T') ? ' 台北' : ''}`);
+    }
+  }
+  return labels;
 }

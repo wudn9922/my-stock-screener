@@ -1,7 +1,7 @@
 import { DrawableCandleChart } from '../ui/DrawableCandleChart';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Bar } from '../market-data/MarketDataProvider';
-import { loadMexcCandles } from '../market-data/MexcCandleProvider';
+import { loadMexcCandles, mexcDailyCandleFinal } from '../market-data/MexcCandleProvider';
 import { mexcPairParts, type MexcMarket } from './mexcPair';
 import { PageState } from '../ui/PageState';
 import { isMarketLoginRequired, isMarketQuotaError, MARKET_LOGIN_MESSAGE } from '../market-data/marketProxyAccess';
@@ -11,7 +11,7 @@ import { StorageNotice } from '../auth/StorageNotice';
 import { ChartViewport } from '../ui/ChartViewport';
 import { MexcChartWorkspace } from './MexcChartWorkspace';
 
-type Result = { status: 'loading' } | { status: 'ready'; bars: Bar[] } | { status: 'error'; message: string; needsLogin?: boolean };
+type Result = { status: 'loading' } | { status: 'ready'; bars: Bar[]; observedAt: number } | { status: 'error'; message: string; needsLogin?: boolean };
 
 const numberFormat = new Intl.NumberFormat('zh-TW', { maximumSignificantDigits: 10 });
 
@@ -36,7 +36,7 @@ function MarketCandles({ market, pair, quote, marketLabel, onBack }: WorkspacePr
       setResult({ status: 'error', message: 'MEXC 行情請求逾時，請稍後再試。' });
     }, 15_000);
     void loadMexcCandles(market, pair, controller.signal).then((bars) => {
-      if (!controller.signal.aborted) setResult({ status: 'ready', bars });
+      if (!controller.signal.aborted) setResult({ status: 'ready', bars, observedAt: Date.now() / 1000 });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setResult({
         status: 'error',
@@ -63,9 +63,11 @@ function MarketCandles({ market, pair, quote, marketLabel, onBack }: WorkspacePr
   </PageState></MexcChartWorkspace>;
   if (!result.bars.length) return <MexcChartWorkspace {...frame}><PageState kind="empty" title="MEXC 沒有提供這個交易對的 K 線" onRetry={retry} /></MexcChartWorkspace>;
   const bars = result.bars, latest = bars.at(-1)!;
+  const candleFinal = mexcDailyCandleFinal(latest.time, result.observedAt);
   return <DrawableCandleChart identity={`mexc:${market}:${pair}`} bars={bars}
       renderWorkspace={parts => <MexcChartWorkspace {...frame} parts={parts}
-        candleDate={new Date(latest.time * 1000).toISOString().slice(0, 10)} price={`收盤 ${numberFormat.format(latest.close)} ${quote}`} />}
+        candleDate={new Date(latest.time * 1000).toISOString().slice(0, 10)} candleFinal={candleFinal}
+        price={`${candleFinal ? '收盤' : '最新價'} ${numberFormat.format(latest.close)} ${quote}`} />}
       source={`${pair} MEXC ${marketLabel}`} unit={quote} calendar="continuous-utc" dailyOnly
       plotLabel={`${pair} MEXC ${marketLabel}日 K 線圖`} precision={displayPricePrecision(bars)} priceFormatter={numberFormat.format} />;
 }

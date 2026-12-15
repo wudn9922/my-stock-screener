@@ -8,6 +8,8 @@ import { ForeignPaneLegend } from '../src/ui/ForeignPaneLegend';
 import { showForeignFlow } from '../src/ui/ForeignFlowRegion';
 import { holdingAxisFormat, sparseHoldingScale } from '../src/ui/ForeignOwnershipTrend';
 import { averageText, cagrText } from '../src/ui/financials/financialsView';
+import { SameTimeVolumePanel } from '../src/ui/research/SameTimeVolumePanel';
+import type { MarketDataProvider } from '../src/market-data/MarketDataProvider';
 import { SameTimeVolumeChip } from '../src/ui/SameTimeVolumeChip';
 import { quoteStatus } from '../src/market-data/quoteStatus';
 import { VolumeRatios } from '../src/ui/research/VolumeRatios';
@@ -36,6 +38,15 @@ it('B25–26: distinguishes regular trading, a pending close and two verified al
   expect(result).toContain('量比（全日）');
   expect(result).toContain('包含收盤集合競價');
   expect(result).toContain('12,000 股');
+  const provider = {} as MarketDataProvider;
+  const remaining = renderToStaticMarkup(<SameTimeVolumePanel symbol={symbol} provider={provider} fullDay={ratio} />);
+  expect(remaining).toContain('全日量比');
+  expect(remaining).toContain('2.40 倍');
+  expect(result).toContain('2.40');
+  expect(remaining).toContain('含收盤集合競價');
+  expect(remaining).not.toContain('累計至');
+  const intraday = renderToStaticMarkup(<SameTimeVolumePanel symbol={symbol} provider={provider} />);
+  expect(intraday).toContain('前一交易日同時間量比');
 });
 
 it('B27: absolute holdings never borrow the signed flow formatter or a negative tick', () => {

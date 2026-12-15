@@ -1,7 +1,7 @@
 import { twRealtimeLabel } from './twRealtimeStatus';
 import { getMarketProfile, marketDateTime, sessionDate, type MarketProfile } from './MarketProfile';
 import { intervalSeconds, type Timeframe } from './Timeframes';
-import type { BarResult } from './MarketDataProvider';
+import type { Bar, BarResult } from './MarketDataProvider';
 import type { CalendarSession } from './MarketCalendar';
 
 const nativeIntervals = ['5m', '15m', '30m', '1H'] as const;
@@ -22,6 +22,18 @@ const timeFormat = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', h
 const hhmm = (t: number) => timeFormat.format(t * 1000);
 type Sample = Pick<BarResult, 'bars' | 'asOf' | 'sessionCloseObservations' | 'dataState' | 'realtime'>;
 
+/** A witnessed native Fugle auction is a distinct closing trade, not a normal five-minute window or a Yahoo placeholder. */
+export function isVerifiedTaiwanAuction(bar: Bar, result: Pick<Sample, 'asOf' | 'realtime'>, tf: Timeframe,
+  profile: MarketProfile, session?: CalendarSession | null): boolean {
+  if (tf !== '5m' || profile.market !== 'TW' || session === null || result.realtime?.kind !== 'fugle' ||
+      result.realtime.formingAt === bar.time || !result.realtime.observedAt || result.realtime.observedAt < bar.time ||
+      result.asOf === undefined || result.asOf < result.realtime.observedAt || !Number.isSafeInteger(bar.volume) || bar.volume <= 0 ||
+      bar.close <= 0 || bar.open !== bar.close || bar.low !== bar.close || bar.high !== bar.close) return false;
+  const date = sessionDate(bar.time, profile);
+  if (sessionDate(result.realtime.observedAt, profile) !== date || !session && [0,6].includes(new Date(date).getUTCDay())) return false;
+  return bar.time === (session?.close ?? marketDateTime(date, profile.sessionCloseMinutes, profile));
+}
+
 /** Describe only the returned data, never synthesis or a promise that the last interval is final. */
 export function taiwanCandleCoverage(result: Sample, tf: Timeframe, profile: MarketProfile, now: number, session?: CalendarSession | null): string | null {
   if (!isTaiwanNativeInterval(profile, tf) || result.dataState === 'simulated') return null;
@@ -32,7 +44,8 @@ export function taiwanCandleCoverage(result: Sample, tf: Timeframe, profile: Mar
   const close = today && session ? session.close : marketDateTime(date, profile.sessionCloseMinutes, profile);
   const label = result.realtime ? twRealtimeLabel(result.realtime) + ' · ' : '';
   const prefix = date.slice(5).replace('-', '/') + ' ';
-  if (last === close) return label + (result.sessionCloseObservations?.includes(last) ? '收盤觀測點 ' : '來源收盤時點 ') + prefix + hhmm(last) + ' 台北';
+  if (last === close) return label + (isVerifiedTaiwanAuction(result.bars.at(-1)!, result, tf, profile, today ? session : undefined)
+    ? '收盤集合競價 ' : result.sessionCloseObservations?.includes(last) ? '收盤觀測點 ' : '來源收盤時點 ') + prefix + hhmm(last) + ' 台北';
   if (!isTaiwanIntervalStamp(last, tf, profile) || last > close) return label + '來源時點 ' + prefix + hhmm(last) + ' 台北（非標準分 K）';
   const end = Math.min(last + intervalSeconds[tf], close);
   let text = label + '最後 K 棒 ' + (result.realtime?.kind === 'fugle' && today ? '' : prefix) + hhmm(last) + '–' + hhmm(end) + ' 台北';

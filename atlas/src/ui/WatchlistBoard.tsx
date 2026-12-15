@@ -13,13 +13,17 @@ import type { Bar, Quote } from '../market-data/MarketDataProvider';
 import { inRegularSession, liveQuotes, mergeDailyBars } from '../market-data/LiveQuotes';
 import { ExtendedQuoteLine } from './ExtendedQuotes';
 import { calendarDate, getMarketProfile, isIndexSymbol, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
-import { quoteStatus } from '../market-data/quoteStatus';
+import { marketCalendar } from '../market-data/MarketCalendar';
+import { indexZone } from '../market-data/foreignIndex';
+import { worldAssetFor } from '../market-data/worldAssets';
+import { watchlistDailyIsStale, watchlistMarketCutoff, watchlistQuoteStatus, type WatchlistMarketCutoff } from '../market-data/watchlistQuotePolicy';
 import { fetchTrendingStocks, type TrendingStocksResult } from '../report/trendingStocks';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import type { SavedWatchlist } from '../watchlists/model';
 import { displayTicker, formatDateTime, formatPercent, formatPrice, toneClass } from './format';
 import './watchlistBoard.css';
 import { MonitorSignals } from './MonitorSignals';
+import { monitorMembership } from '../report/monitorSignals';
 import { loadFailureReason } from '../market-data/loadFailureReason';
 import { isMarketLoginRequired } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
@@ -93,14 +97,15 @@ function useNear<T extends Element>() {
   return { ref, near, visible };
 }
 
-type QuoteRowProps = { row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void };
+type QuoteRowProps = { row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void;
+  calendarPending: boolean; cutoff?: WatchlistMarketCutoff };
 function QuoteRow(props: QuoteRowProps) {
   if (unsupportedMainlandSymbol(props.row.symbol)) return <li><span className="wb-row">
     <span className="wb-name"><b>{props.row.symbol}</b><small>陸股個股不支援</small></span>
   </span></li>;
   return <SupportedQuoteRow {...props} />;
 }
-function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
+function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cutoff }: QuoteRowProps) {
   const { ref, near, visible } = useNear<HTMLLIElement>();
   const [bars, setBars] = useState<readonly Bar[] | null>(null);
   const barsRef = useRef<readonly Bar[] | null>(null);
@@ -182,9 +187,13 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
     return () => clearTimeout(timer);
   }, [live, liveSettled]);
   const awaitingLive = live && !liveSettled && !failure;
-  const quote = Array.isArray(bars) ? rowQuote(bars) : null;
+  const cachedQuote = Array.isArray(bars) ? rowQuote(bars) : null;
   const profile = getMarketProfile(row.symbol);
-  const quoteDay = quote?.time == null ? null : calendarDate(quote.time, profile);
+  const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
+  const hidingOldDaily = calendarPending || watchlistDailyIsStale(cachedDay, cutoff);
+  const quote = hidingOldDaily ? null : cachedQuote;
+  const quoteDay = hidingOldDaily ? null : cachedDay;
+  const waitingForQuote = awaitingLive || (hidingOldDaily && !failure);
   const quoteDayId = useId(), sparkId = useId();
   const ticker = displayTicker(row.symbol);
   const fullName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
@@ -209,16 +218,16 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired }: QuoteRowProps) {
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
         <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} descriptionId={sparkId} change={quote?.changePct}/>
-        <span className={awaitingLive ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={awaitingLive || undefined}
-          title={awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
-          <b>{formatPrice(quote?.close)}</b>
+        <span className={waitingForQuote ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={waitingForQuote || undefined}
+          title={hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
+          {hidingOldDaily ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(quote?.close)}</b>}
           <span className="wb-quote-detail">
             {quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
             <small className={`wb-change ${tone}`}>
               {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct).replace(/^[+-]/, '')}`}
             </small>
           </span>
-          {profile.market === 'US' && !isIndexSymbol(row.symbol) && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} active={live} compact />}
+          {profile.market === 'US' && !isIndexSymbol(row.symbol) && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
         {row.mode && <>
@@ -261,14 +270,15 @@ function useTrending(wanted: boolean) {
  * 自選 home: a quote board (saved list / LINE 熱門 / monitor signals with daily change and a
  * short path) above list management. Quotes never write to storage; cloud restore is an explicit action.
  */
-export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActive = false, onShowLists, onSourceChange, list, lists, parameters, parameterError, onSelectList, openChart, navigate }: {
-  actionsOpen?:boolean;
+export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActive = false, onShowLists, onSourceChange, list, lists, parameters, parametersReady, parameterError, onSelectList, openChart, navigate }: {
+  actionsOpen?: boolean;
   holdingsActive?: boolean;
   onShowLists?: () => void;
   onCreate: () => void;
   onSourceChange?: (source: BoardTab) => void;
   viewSwitch?: ReactNode;
   parameters: readonly ParameterStock[];
+  parametersReady: boolean;
   parameterError?: string | null;
   list: SavedWatchlist | undefined;
   lists: readonly SavedWatchlist[];
@@ -285,8 +295,30 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   // A row without static data needs a LINE login; one prompt for the board (rows are links).
   const [loginRequired, setLoginRequired] = useState(false);
   const chooseTab = (key: BoardTab) => { onShowLists?.(); setTab(key); };
-  const { state: trending, retry } = useTrending(tab === 'trending');
+  const { state: trending, retry } = useTrending(!holdingsActive && tab === 'trending');
   const liveAt = useLiveUpdatedAt();
+  const pageActive = usePageActive();
+  const [checkedCalendar, setCheckedCalendar] = useState<string>();
+  const now = Date.now();
+  const calendarDay = new Date(now).toISOString().slice(0, 10);
+  useEffect(() => {
+    if (!pageActive || holdingsActive || tab === 'signals') return;
+    let mounted = true;
+    const refresh = () => {
+      const time = Date.now();
+      void marketCalendar.ensure(time).then(() => {
+        if (mounted) setCheckedCalendar(new Date(time).toISOString().slice(0, 10));
+      });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { mounted = false; window.removeEventListener('focus', refresh); };
+  }, [pageActive, holdingsActive, tab, calendarDay]);
+  const calendarPending = checkedCalendar !== calendarDay;
+  const cutoffs = {
+    TW: watchlistMarketCutoff('TW', now),
+    US: watchlistMarketCutoff('US', now),
+  };
   useEffect(() => { setExpanded(false); setCharts(false); setDetails(false); setLoginRequired(false); }, [tab, list?.id]);
   // The first saved list becomes the default source.
   useEffect(() => {
@@ -322,6 +354,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const latestQuote = latestBoardQuote(shown.map(row => liveQuotes().latest(row.symbol)?.quote));
   const statusSymbol = latestQuote?.symbol ?? shown[0]?.symbol;
   const quoteUpdatedAt = latestQuote?.retrievedAt ? latestQuote.retrievedAt * 1000 : liveAt;
+  const lastDailyBar = statusSymbol ? liveQuotes().latest(statusSymbol)?.bars.at(-1) : undefined;
   const inlineRestore = tab === 'list' && !hasLists;
   const listDate = list && tab === 'list' ? listSnapshot(list)?.date : undefined;
   // The chart's previous/next walks every row of this source (not only the first 20 shown).
@@ -341,18 +374,18 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
           : <p>載入 LINE 熱門美股…</p>;
 
   return (<>
-    {!holdingsActive && tab !== "signals" && !inlineRestore && <CloudRestoreNotice />}
-    <section inert={actionsOpen} aria-hidden={actionsOpen || undefined} className="watchlist-board" aria-label="自選行情">
-      <div className="wb-toolbar"><div className="wb-tabs" role="group" aria-label="行情來源">
+    {!holdingsActive && tab !== 'signals' && !inlineRestore && <CloudRestoreNotice />}
+    <section inert={actionsOpen} aria-hidden={actionsOpen || undefined} className="watchlist-board" data-holdings-active={holdingsActive || undefined} aria-label="自選行情">
+      <div className="wb-toolbar">{!holdingsActive && <div className="wb-tabs" role="group" aria-label="行情來源">
         {([['list', '我的清單'], ['trending', 'LINE 熱門'], ['signals', '突破訊號']] as const).map(([key, label]) => (
           <button key={key} type="button" aria-pressed={!holdingsActive && tab === key} className={!holdingsActive && tab === key ? 'active' : ''} onClick={() => {
             chooseTab(key);
             if (key === 'list' && lists[0] && list?.id !== lists[0].id) onSelectList(lists[0].id);
           }}>{label}</button>
         ))}
-      </div>{viewSwitch}
+      </div>}{viewSwitch}
       </div>
-      {!holdingsActive && (tab === 'signals' ? <MonitorSignals openChart={openChart} /> : <>
+      {!holdingsActive && (tab === 'signals' ? <MonitorSignals openChart={openChart} navigate={navigate} membership={monitorMembership(parameters, parametersReady, parameterError)} /> : <>
       <div className="wb-list-toolbar">
       {tab === 'list' && hasLists && <div className="wb-list-picker" role="group" aria-label="我的自選清單">
         <label><span className="sr-only">自選清單</span><select aria-label="選擇自選清單" value={list?.id ?? lists[0]!.id} onChange={event => onSelectList(event.target.value)}>
@@ -365,7 +398,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       {rows.length > 0 && <button type="button" className="ghost-button wb-chart-toggle" aria-label={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} title={charts ? '返回行情清單' : `連續看全部股票圖表（${rows.length} 檔）`} aria-pressed={charts} onClick={() => {setDetails(false); setCharts(value => !value);}}>
         {charts ? '清單' : '圖表'}
       </button>}
-      {statusSymbol && quoteUpdatedAt > 0 && <time className="wb-live-time" data-testid="board-live-time" dateTime={new Date(quoteUpdatedAt).toISOString()}>{quoteStatus(statusSymbol, latestQuote, quoteUpdatedAt)}</time>}
+      {statusSymbol && quoteUpdatedAt > 0 && <time className="wb-live-time" data-testid="board-live-time" dateTime={new Date(quoteUpdatedAt).toISOString()}>{watchlistQuoteStatus(statusSymbol, latestQuote, lastDailyBar, quoteUpdatedAt, now)}</time>}
       </div>
       <p className="wb-caption">
         <span>{tab === 'list' ? list ? `清單：${list.name}` : '我的清單' : 'LINE 熱門美股'}</span>
@@ -380,7 +413,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
             <div className="market-head" role="row">{columns.headers(mode==='default'?['symbol','trend','price','volume','ratio','ma','pe']:mode==='technical'?['symbol','trend','price','volume','ratio','ma']:['symbol','trend','price','volume','pe'],shares)}</div>
           </>}
         <ul className="wb-rows" aria-label="自選行情列表">
-          {shown.map((row) => <QuoteRow key={row.symbol} row={row} onOpen={open} onLoginRequired={() => setLoginRequired(true)} />)}
+          {shown.map((row) => <QuoteRow key={row.symbol} row={row} onOpen={open} calendarPending={calendarPending} cutoff={indexZone(row.symbol) || worldAssetFor(row.symbol) ? undefined : cutoffs[getMarketProfile(row.symbol).market]} onLoginRequired={() => setLoginRequired(true)} />)}
         </ul></div>
       )}
       {!charts && rows.length > shown.length && (

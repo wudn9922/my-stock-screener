@@ -190,7 +190,10 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   const available = useMemo(() => points.filter((p): p is typeof p & { value: number } => p.value !== undefined), [points]);
   const hasValues = available.length > 0;
   const byTime = useMemo(() => new Map(points.map(p => [Number(p.time), p])), [points]);
-  const recent = points.at(-1)?.value === undefined ? available.at(-1) : undefined;
+  const recorded = useMemo(() => [...(shares?.keys() ?? [])].sort(), [shares]);
+  const newest = available.at(-1);
+  const unpublished = points.at(-1)?.value === undefined && newest !== undefined && points.at(-1)!.date > newest.date;
+  const recent = unpublished ? newest : undefined;
   const model = useRef({ byTime, latest: points.at(-1), recent, colors });
   const paint = useCallback(() => {
     const { byTime, latest, recent, colors } = model.current;
@@ -205,7 +208,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       text: `外資 ${fallback ? formatSignedLots(fallback.value) : amount}`, date: (fallback ?? point).date,
       color: !value ? palette.secondary : value > 0 ? up : down,
     } : { text: '外資 無對應交易日', color: palette.secondary });
-    if (label.current) label.current.textContent = point ? `${point.date} · ${amount}` : '無對應交易日';
+    if (label.current) label.current.textContent = fallback ? `資料至 ${fallback.date} · ${formatSignedLots(fallback.value)}` : point ? `${point.date} · ${amount}` : '無對應交易日';
   }, [selection]);
   useLayoutEffect(() => {
     model.current = { byTime, latest: points.at(-1), recent, colors };
@@ -259,7 +262,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   // Keep the mobile header independent of the selected candle; pointer moves only
   // update the mounted detail readout, so they never reflow the price pane.
   const flowStatus = error ? (error.includes('尚未收錄') ? '未收錄' : '無法取得')
-    : !shares ? '載入中' : !hasValues ? '區間無資料' : datedFlow(recent) ?? (stale ? '沿用快照' : '');
+    : !shares ? '載入中' : !hasValues ? '區間無資料' : datedFlow(newest) ?? (stale ? '沿用快照' : '');
   return <>
     <span ref={mirror} className="sr-only foreign-pane-readout" />
     <button type="button" className="foreign-flow-disclosure" aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
@@ -268,12 +271,13 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       <strong>{market === '上市' ? 'FinMind ' : ''}{market}外資</strong><span>{hasValues ? '左：買賣超 · 右：持股（張）' : flowStatus}</span>
       <span className="foreign-flow-action">明細 {expanded ? '▴' : '▾'}</span>
     </button>
+    {market === '櫃買' && recorded[0] && <span className="sr-only" data-testid="foreign-flow-history-start">資料自 {recorded[0]}</span>}
     <div id={detailsId} className="foreign-flow-details" data-expanded={expanded}>
       {details}
       {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={retry}>重試</button></>
         : !shares ? <span>載入中…</span> : available.length ? <>
           <span ref={label} className="foreign-flow-value sr-only" />
-          <small>區間 {available[0]!.date} 至 {available.at(-1)!.date} · {available.length} 日{stale && ' · 沿用快照'}</small>
+          <small>{market === '櫃買' && recorded[0] ? `資料自 ${recorded[0]} · ` : ''}資料至 {recorded.at(-1) ?? newest!.date} · {available.length} 日{stale && ' · 沿用快照'}</small>
           <small className="foreign-scale-key">左軸：買賣超（張） · 右軸：持股（張）</small>
         </> : <span>目前 K 線區間無資料</span>}
       {trend(selection, hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null,

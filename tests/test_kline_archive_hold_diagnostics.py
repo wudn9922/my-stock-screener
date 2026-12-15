@@ -44,6 +44,8 @@ class HoldDiagnosticsTests(_ArchiveCase):
                     self.assertEqual(case["blockReason"], "inconsistent-history")
                     self.assertEqual(detail["firstFields"], {"H": {"old": 101.0, "new": 101.5,
                                                                "relativePct": 0.49504950495049505}})
+                    self.assertEqual((detail["priceDays"], detail["firstPriceDate"]), (2, "2026-10-20"))
+                    self.assertEqual(set(detail["firstPriceFields"]), {"H"})
                     self.assertEqual((detail["differentDays"], detail["firstDate"], detail["lastDate"]),
                                      (2, "2026-10-20", "2026-10-22"))
                 # Latest successful full verification clears both the block and its diagnostic.
@@ -86,6 +88,31 @@ class HoldDiagnosticsTests(_ArchiveCase):
         with self.assertRaises(bu.AdjustmentHold) as error:
             job.adjustment_source(symbol, frame(fresh))
         self.assertEqual(error.exception.reason, "inconsistent-history")
+
+    def test_volume_first_difference_still_locates_later_price_difference(self):
+        old = {r[0]: r for r in (row("2026-10-27"), row("2026-10-28"), row("2026-10-29"), row("2026-10-30"))}
+        new = dict(old)
+        new["2026-10-27"] = row("2026-10-27", volume=563)
+        new["2026-10-29"] = ka.normalize(["2026-10-29", 100, 101, 99, 100.05, 980])
+        d = diag.compare(old, new, "archive/source", "inconsistent-history")
+        self.assertEqual((d["differentDays"], d["firstDate"], list(d["firstFields"])), (2, "2026-10-27", ["V"]))
+        self.assertEqual((d["priceDays"], d["firstPriceDate"]), (1, "2026-10-29"))
+        self.assertEqual(d["firstPriceFields"], {"C": {"old": 100.0, "new": 100.05, "relativePct": 0.05}})
+        volume_only = diag.compare(old, {**old, "2026-10-27": new["2026-10-27"]}, "archive/source", "inconsistent-history")
+        self.assertEqual((volume_only["priceDays"], volume_only["firstPriceDate"], volume_only["firstPriceFields"]),
+                         (0, None, {}))
+
+    def test_project_accepts_older_cached_detail_and_rejects_malformed_price_fields(self):
+        old = {r[0]: r for r in (row("2026-10-27"), row("2026-10-28"))}
+        d = diag.compare(old, {**old, "2026-10-28": row("2026-10-28", 101)}, "archive/source", "inconsistent-history")
+        legacy = {k: v for k, v in d.items() if not k.startswith(("priceDays", "firstPrice"))}
+        self.assertEqual(diag.project(legacy, "inconsistent-history"), legacy)
+        self.assertEqual(diag.project(d, "inconsistent-history"), d)
+        for bad in ({"priceDays": 3}, {"priceDays": -1}, {"priceDays": True}, {"firstPriceDate": "2026-10-26"},
+                    {"firstPriceFields": {"V": {"old": 1, "new": 2}}}, {"firstPriceFields": {}},
+                    {"priceDays": 0}, {"firstPriceFields": {"C": {"old": 101.0, "new": 101.0}}}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(diag.project({**d, **bad}, "inconsistent-history"))
 
     def test_endpoint_mismatch_labels_sources_without_changing_reason(self):
         symbol = "AAPL"

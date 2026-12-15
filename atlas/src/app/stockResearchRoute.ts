@@ -1,8 +1,13 @@
 import { getMarketProfile } from '../market-data/MarketProfile';
 
-export const researchBenchmarks = (symbol?: string) => getMarketProfile(symbol).market === 'TW'
-  ? [['^TWII', '加權指數'], ['^TWOII', '櫃買指數']] as const
-  : [['SPY', '標普 500（SPY）'], ['^IXIC', 'NASDAQ'], ['^GSPC', '標普 500 指數']] as const;
+const twse = ['^TWII', '加權指數'] as const;
+const tpex = ['^TWOII', '櫃買指數'] as const;
+export function researchBenchmarks(symbol?: string) {
+  const { exchange } = getMarketProfile(symbol);
+  if (exchange === 'TPEx') return [tpex, twse] as const;
+  if (exchange === 'TWSE') return [twse, tpex] as const;
+  return [['SPY', '標普 500（SPY）'], ['^IXIC', 'NASDAQ'], ['^GSPC', '標普 500 指數']] as const;
+}
 export const researchPeriods = [[21, '1 個月'], [63, '3 個月'], [126, '6 個月'], [252, '1 年']] as const;
 export interface ResearchComparison { benchmark?: string; sessions?: number }
 

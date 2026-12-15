@@ -5,7 +5,7 @@ import { reserveForeignFlowSpace, retainForeignTimeWindow } from '../src/ui/mobi
 
 afterEach(() => vi.unstubAllGlobals());
 
-function setup(otherWeights: number[] = [1]) {
+function setup(otherWeights: number[] = [1], axis = 20) {
   let resize = () => {};
   const disconnect = vi.fn();
   const observe = vi.fn();
@@ -24,7 +24,7 @@ function setup(otherWeights: number[] = [1]) {
     removeProperty() { paneSpace = 0; },
   } };
   const host = {
-    get clientHeight() { return baseline + paneSpace; },
+    getBoundingClientRect: () => ({ height: baseline + paneSpace }),
     closest: (selector: string) => selector === '.chart-page-layout' ? viewport : focus ? {} : null,
   };
   const pane = (weight: number, index: number) => ({
@@ -32,7 +32,7 @@ function setup(otherWeights: number[] = [1]) {
   });
   let panes = [...otherWeights, 0.27].map(pane);
   const chart = { chartElement: () => ({ closest: () => host }), panes: () => panes,
-    timeScale: () => ({ height: () => 20 }) } as unknown as IChartApi;
+    timeScale: () => ({ height: () => axis }) } as unknown as IChartApi;
   const series = { getPane: () => panes.at(-1) } as unknown as ISeriesApi<'Histogram'>;
   const cleanup = reserveForeignFlowSpace(chart, series);
   return { resize: () => resize(), setBase: (n: number) => { baseline = n; }, setFocus: (v: boolean) => { focus = v; },
@@ -42,9 +42,9 @@ function setup(otherWeights: number[] = [1]) {
 
 it('adds only the new pane and its separator, without compounding on resize; cleanup restores the initial height', () => {
   const view = setup();
-  expect(view.size()).toBe(109); // (420 - 20 axis) × 0.27 + 1 separator
+  expect(view.size()).toBe(110); // 529px desired outer height targets the native 530px grid point.
   view.resize();
-  expect(view.size()).toBe(109);
+  expect(view.size()).toBe(110);
   view.setBase(520); view.resize();
   expect(view.size()).toBe(136);
   view.cleanup?.();
@@ -55,25 +55,39 @@ it('adds only the new pane and its separator, without compounding on resize; cle
 it('preserves the existing distribution with another pane and does not extend a fixed full-screen viewport', () => {
   const view = setup([1, 0.5]);
   // Previous separator and time axis are not part of the drawable area.
-  expect(view.size()).toBe(73); // round((420 - 20 - 1) × 0.27 / 1.5) + 1
+  expect(view.size()).toBe(72); // 492.82px desired outer height uses native 492px, not 494px.
   view.setFocus(true); view.resize();
   expect(view.size()).toBe(0);
   view.setFocus(false); view.resize(); view.resize();
-  expect(view.size()).toBe(73);
+  expect(view.size()).toBe(72);
 });
 
 it('remeasures when a native indicator pane changes the price pane without resizing the host', () => {
   const view = setup();
   expect(view.observe.mock.calls).toEqual([[view.host], [view.pricePane]]);
-  expect(view.size()).toBe(109);
+  expect(view.size()).toBe(110);
   view.setExtraPane(true);
   view.resize(); // Only the observed price pane changed; the host did not.
   expect(view.size()).toBe(84);
   view.setExtraPane(false);
   view.resize();
-  expect(view.size()).toBe(109);
+  expect(view.size()).toBe(110);
   view.cleanup?.();
   expect(view.disconnect).toHaveBeenCalledOnce();
+});
+
+it('preserves an odd-height mobile price pane on the native even-pixel chart grid', () => {
+  const view = setup([1], 30);
+  view.setBase(495); view.resize();
+  expect(view.size()).toBe(125);
+  // The browser trace had a 494px native chart in a 495px host and a 30px time
+  // axis. The nearest even outer height retains the initial price space.
+  const nativeOuter = 2 * Math.floor((495 + view.size()) / 2);
+  expect(nativeOuter).toBe(620);
+  view.resize();
+  expect(view.size()).toBe(125);
+  view.cleanup?.();
+  expect(view.size()).toBe(0);
 });
 
 it('holds only width-to-spacing protection through the deferred native redraw and does not replay an older zoom', () => {

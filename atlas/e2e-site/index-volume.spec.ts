@@ -225,6 +225,25 @@ test('all three warning plots overlay the selected index, keep legacy data usabl
   expect(errors).toEqual([]);
 });
 
+test('an active market correction qualifies the late-bull score even at zero warnings', async ({ page }) => {
+  const raw = structuredClone(sample);
+  const market = raw.markets.tw;
+  const idx = market.indices['^TWII'];
+  for (const [i, row] of idx.series.entries()) row.close = i === idx.series.length - 1 ? 74.3 : 100;
+  idx.latest = structuredClone(idx.series.at(-1));
+  Object.assign(market.latest, { warning_level: 0, vol60_weak: false, leader_lag: false, breadth_divergence: false });
+  market.series[market.series.length - 1] = structuredClone(market.latest);
+  await fixtures(page, raw);
+  await page.goto('./?page=markets&market=tw');
+  const card = panel(page);
+  const note = card.getByText(/目前為修正中，本警示用於多頭末期，暫不適用/);
+  await expect(note).toBeVisible();
+  await expect(note).toContainText('−25.7%');
+  await openWarnings(page);
+  await expect(card.locator('.mw-score')).toContainText('0 項亮燈');
+  await expect(card.locator('.mw-score')).not.toContainText('目前未亮燈');
+});
+
 test('batch 13 puts accessible zoom beside each warning chart title', async ({ page }, info) => {
   await fixtures(page);
   if (info.project.name === 'desktop-chromium') await page.setViewportSize({ width: 600, height: 940 });

@@ -14,18 +14,20 @@ import {
 import { DEFAULT_LIFF_ID } from '../cloud/lineIdentity';
 import { ConsoleDialog } from './ConsoleDialog';
 import { accessState } from '../auth/access';
-import { isVisibleStockParameterRow, parameterTickerKey, stockParameterRows } from '../cloud/stockParameters';
+import { isVisibleStockParameterRow, stockParameterConsoleRows, stockParameterRows } from '../cloud/stockParameters';
 import { saveStockParameters, retryStockParameterCleanup, StockParameterCleanupError } from '../cloud/saveStockParameters';
-import { stockParametersChanged } from '../cloud/useStockParameters';
+import { stockParametersChanged, type useStockParameters } from '../cloud/useStockParameters';
 import { getStorageContextKey } from '../auth/storage';
 import { indexMaParameters, indexMaRow } from '../cloud/indexMaParameters';
 
 /** The original control panel's authenticated API, rendered inside the Atlas shell. */
-export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) {
+export function ParameterConsole({ part = 'all', stockParameters }: {
+  part?: 'all' | 'stocks'; stockParameters: ReturnType<typeof useStockParameters>;
+}) {
   // Groups are created, renamed and deleted in 我的 › 清單 (ListManager); this keeps per-stock MA and group editing.
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const [groups, setGroups] = useState<ParameterGroup[]>([]);
-  const [stocks, setStocks] = useState<ParameterStock[]>([]);
+  const { stocks, ready, error: stockError } = stockParameters;
   const [indices, setIndices] = useState<IndexParameter[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -54,17 +56,13 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
       setBusy(false);
     }
   };
+  const reloadGroups = async () => setGroups(await settingsApi<ParameterGroup[]>('groups.list'));
   const reload = async () => {
-    const [nextGroups, nextStocks] = await Promise.all([
-      settingsApi<ParameterGroup[]>('groups.list'),
-      settingsApi<ParameterStock[]>('stocks.list'),
-    ]);
-    setGroups(nextGroups);
-    setStocks(nextStocks);
+    await Promise.all([reloadGroups(), stockParameters.reload()]);
   };
   useEffect(() => {
-    void run(reload);
-  }, []);
+    void run(reloadGroups);
+  }, [stockParameters.context]);
   const save = (event: FormEvent) => {
     event.preventDefault();
     void run(async () => {
@@ -87,14 +85,7 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
   };
   const rowsForTicker = stockParameterRows(stocks, ticker);
   const existingForTicker = rowsForTicker.some(isVisibleStockParameterRow) ? rowsForTicker[0] : undefined;
-  // One visible row per normalized ticker. Legacy last-fixed values override display,
-  // while membership is determined only by the grouped row.
-  const uniqueStocks = [...new Set(stocks.filter(isVisibleStockParameterRow).map(stock => parameterTickerKey(stock.ticker)))].map(key => {
-    const rows = stockParameterRows(stocks, key);
-    const effective = rows[0];
-    const member = rows.find(row => row.group_id !== FIXED_STOCK_GROUP) ?? effective;
-    return { ...member, ma1: effective.ma1, ma2: effective.ma2, ma3: effective.ma3, ma4: effective.ma4 };
-  });
+  const uniqueStocks = stockParameterConsoleRows(stocks);
   const filteredStocks = uniqueStocks.filter(
     stock => (filterGroup === 'all' || stock.group_id === filterGroup) &&
       `${stock.ticker} ${names[stock.group_id] ?? stock.group_id}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
@@ -103,9 +94,9 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
     <section className="parameter-console" aria-label="個股均線參數">
       {part === 'all' && <h2>個股均線（所有清單共用）</h2>}
       <HelpDisclosure label="參數使用說明">各自設定股票、分組及均線；新增或改名分組請到「清單」。只有允許雲端保存的帳號，才會交由既有每日掃描與突破提醒服務使用。</HelpDisclosure>
-      {message && (
+      {(message || stockError) && (
         <p role="status" className="console-message">
-          {message}
+          {message || stockError}
         </p>
       )}
       <div className="console-actions">
@@ -149,7 +140,7 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
             placeholder="20, 50, 200"
           />
         </label>
-        <button type="submit" className="primary-button" disabled={busy}>
+        <button type="submit" className="primary-button" disabled={busy || !ready}>
           {existingForTicker ? '編輯已有參數' : '新增股票參數'}
         </button>
       </form>
@@ -180,7 +171,7 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
             ))}
           </select>
         </label>
-        <span className="muted">{filteredStocks.length} 筆</span>
+        <span className="muted" aria-busy={!ready && !stockError}>{ready ? `${filteredStocks.length} 筆` : stockError ? "無法讀取" : "…"}</span>
       </div>
       <HelpDisclosure label="個股均線（所有清單共用）保存說明">
         每個正規化代號只用一筆均線：有分組用該分組列，沒有分組則保留無分組列。舊資料若有重複，以最後固定的無分組均線為準。所有清單及圖表共用；無分組本身不會觸發每日報告或監控。
@@ -237,7 +228,7 @@ export function ParameterConsole({ part = 'all' }: { part?: 'all' | 'stocks' }) 
             ))}
           </tbody>
         </table>
-        {!filteredStocks.length && <p className="muted">沒有符合搜尋與組別的股票。</p>}
+        {ready && !filteredStocks.length && <p className="muted">沒有符合搜尋與組別的股票。</p>}
       </div>
       {dialog && (
         <ConsoleDialog

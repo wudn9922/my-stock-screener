@@ -209,3 +209,33 @@ test('continuous charts use saved stock MAs before group MAs and reset to six mo
   }
   expect(await page.locator('#main').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
 });
+
+test('the Me summary waits for stock parameters and counts the same rows as the editor', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 900 });
+  const first = stock('1101', 'tw_g1', 11, []);
+  const resetOnly = { ...stock('2317', 'ungrouped', 12, []), timeframe_mas: { resetDaily: true } };
+  await cloudParameters(page, [first, resetOnly]);
+  let pending = false;
+  let release = () => {};
+  const heldRead = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/functions/v1/user-settings', async route => {
+    if (route.request().postDataJSON().action !== 'stocks.list') return route.fallback();
+    pending = true;
+    await heldRead;
+    return route.fulfill({ json: { ok: true, data: [first, resetOnly] } });
+  });
+  try {
+    await page.goto('./?page=console');
+    await expect.poll(() => pending).toBe(true);
+    const summary = page.getByRole('link', { name: /^個股均線參數/ });
+    await expect(summary).toContainText('…');
+    await expect(summary).not.toContainText('0 檔');
+    release();
+    await expect(summary).toContainText('1 檔');
+    await summary.click();
+    await expect(page.locator('.parameter-filters')).toContainText('1 筆');
+    const table = page.getByRole('table', { name: '個人股票參數' });
+    await expect(table).toContainText('1101');
+    await expect(table).not.toContainText('2317');
+  } finally { release(); }
+});

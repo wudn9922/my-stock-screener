@@ -151,6 +151,11 @@ export function getLegacyDailyResult(symbol: string): Promise<BarResult> {
   legacyDailyProvider ??= createScreenerMarketProvider({ archive: false });
   return legacyDailyProvider.getBars(symbol, '1D');
 }
+/** A current underlier print, not the quote derived from the permanent daily archive. */
+export function getUnarchivedQuote(symbol: string, signal: AbortSignal) {
+  legacyDailyProvider ??= createScreenerMarketProvider({ archive: false });
+  return legacyDailyProvider.getQuote(symbol, signal);
+}
 /** Visible list histories: at most two archive year files, six months / about 126 sessions. */
 export function getWatchlistDailyResult(symbol: string): Promise<BarResult> {
   const key = `${symbol}:${new Date().toISOString().slice(0, 10)}`;

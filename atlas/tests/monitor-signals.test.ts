@@ -7,7 +7,7 @@ vi.mock('../src/auth/access', () => ({
 }));
 vi.mock('../src/auth/storage', () => ({ getStorageContextKey: () => state.context }));
 vi.mock('../src/app/dataSources', () => ({ searchStocks: vi.fn(async () => []) }));
-import { fetchMonitorSignals, groupMonitorSignals, latestSessionSignals, monitorSnapshotSchema, monitorSymbol } from '../src/report/monitorSignals';
+import { fetchMonitorSignals, groupMonitorSignals, monitorMembership, monitorSyncedMembership, latestSessionSignals, monitorSnapshotSchema, monitorSymbol } from '../src/report/monitorSignals';
 import type { MonitorSignal } from '../../supabase/functions/monitor-signals/contract';
 const signal = (extra: Partial<MonitorSignal> = {}): MonitorSignal => ({ groupId: 'us_g1', groupName: '美股權值', ticker: 'NVDA', name: 'NVIDIA',
   market: 'US', direction: 'breakout_up', maPeriod: 20, sentAt: '2026-10-27T15:00:00.000Z', price: 150, maValue: 148, volumeRatio: 1.2, ...extra });
@@ -75,4 +75,21 @@ describe('monitor signal list', () => {
     const result = await fetchMonitorSignals(undefined, vi.fn<typeof fetch>().mockResolvedValue(new Response('private service details', { status })));
     expect(result.status).toBe('error'); expect(JSON.stringify(result)).not.toContain('private service details');
   });
+});
+
+
+it('distinguishes pending, lookup failure and plausible grouped monitoring from verified zero', () => {
+  expect(monitorMembership([], false)).toBe('loading');
+  expect(monitorMembership([], true, 'cloud read failed')).toBe('unknown');
+  expect(monitorMembership(null, true)).toBe('unknown');
+  expect(monitorMembership([], true)).toBe('empty');
+  expect(monitorMembership([{ ticker: '1101.TW', group_id: 'ungrouped' }], true)).toBe('empty');
+  expect(monitorMembership([{ ticker: '1101.TW', group_id: 'tw_g1' }], true)).toBe('present');
+  expect(monitorMembership([{ ticker: 'AAPL', group_id: 'custom_17' }], true)).toBe('present');
+  expect(monitorSyncedMembership([])).toBe('empty');
+  expect(monitorSyncedMembership([{ definition: {} }])).toBe('unknown');
+  const id = '11111111-1111-4111-8111-111111111111';
+  const definition = { id, name: '示例', market: 'TW', group: 'tw_g1', kind: 'manual', filters: '', updatedAt: 1, monitorBreakouts: false };
+  expect(monitorSyncedMembership([{ id, definition: { ...definition, symbols: ['1101.TW'] } }])).toBe('present');
+  expect(monitorSyncedMembership([{ id, definition: { ...definition, symbols: [] } }])).toBe('empty');
 });

@@ -378,7 +378,22 @@ def parse_args(argv):
     parser.add_argument("--restatement-report", metavar="JSON",
                         help="write a dry-run JSON and Markdown report for every stored US file; never apply")
     parser.add_argument("--restatement-cache", help="companyfacts cache for the report (supports offline replay)")
+    parser.add_argument("--verified-missing-us-cache", metavar="DIR",
+                        help="offline reviewed CBC/PXED seed; add --out for new-file-only staging")
+    parser.add_argument("--verified-missing-us-directory", metavar="JSON",
+                        help="current Atlas NasdaqTrader listing directory for the reviewed seed")
+    parser.add_argument("--plan-new-us-leads", action="store_true",
+                        help="inspect at most 12 cached issuers for changed roster or a new 10-K; never write")
     args = parser.parse_args(argv)
+    if args.verified_missing_us_cache:
+        if not args.verified_missing_us_directory or not args.report_dir:
+            parser.error("verified missing US requires an explicit current directory and --report-dir")
+        if any((args.limit, args.tickers, args.force, args.no_splits, args.data_dir, args.budget, args.due,
+                args.foreign, args.upgrade, args.dry_run, args.state, args.prefer_latest_filing,
+                args.restatement_report, args.restatement_cache)) or (args.plan_new_us_leads and args.out):
+            parser.error("verified missing US is an isolated offline mode")
+    elif args.verified_missing_us_directory or args.plan_new_us_leads:
+        parser.error("verified missing US options require --verified-missing-us-cache")
     if args.prefer_latest_filing and not args.restatement_report:
         parser.error("--prefer-latest-filing requires --restatement-report; use apply_sec_restatements.py for reviewed apply")
     if args.restatement_report and (args.out or args.due or args.foreign or args.upgrade or args.tickers or args.limit):
@@ -527,6 +542,23 @@ def main(argv=None, *, client=None, now=None, environ=None, yahoo_factory=None, 
     """
     environ = os.environ if environ is None else environ
     args = parse_args(argv)
+    if args.verified_missing_us_cache:
+        from pathlib import Path
+
+        from seed_verified_missing_us import cached_leads, print_seed_plan
+
+        cache = Path(args.verified_missing_us_cache)
+        verified_now = now or datetime.now(timezone.utc)
+        try:
+            if args.plan_new_us_leads:
+                for symbol, reason in cached_leads(cache, args.verified_missing_us_directory, args.report_dir, verified_now):
+                    print(f"{symbol}: {reason}; candidate only")
+                return EXIT_DONE
+            return print_seed_plan(seed_ticker, cache, args.verified_missing_us_directory, args.report_dir,
+                                   args.out, verified_now)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Verified missing US seed refused: {error}")
+            return EXIT_REFUSED
     if args.restatement_report:
         from report_sec_restatements import main as report_main
         report_args = ["--report", args.restatement_report]

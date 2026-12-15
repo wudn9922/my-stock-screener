@@ -115,3 +115,76 @@ describe('historical Q4 confirmation is not retroactive', () => {
     expect(periods(tw)).toEqual(periods({ ...tw, q4EpsSources: {} }));
   });
 });
+
+
+const REVIEWED_AVAILABLE = dateToSec('2024-03-19') + 5 * 3600;
+const receipt = (annual: boolean, end: string) => ({
+  symbol: 'FEIM', cik: '0000039020', scope: 'historical-sec-statement', method: annual ? '10-K' : '10-Q',
+  grade: 'A', currency: 'USD', market: 'US',
+  start: annual ? '2022-05-01' : '2022-11-01', reportedEnd: end, filingDate: '2023-06-30',
+  accession: '0001185185-23-000229', url: 'https://www.sec.gov/Archives/edgar/data/39020/000118518523000229/primary.htm',
+  confirmedBy: { accession: '0001185185-24-000269', filingDate: '2024-03-18',
+    url: 'https://www.sec.gov/Archives/edgar/data/39020/000118518524000269/comparative.htm' },
+  reported: { revenue: 10_620_000, netIncome: -316_000, dilutedShares: 9_349_198, epsBasic: -0.03, epsDiluted: -0.03 },
+});
+
+function reviewedStatement(annual: boolean, filled: boolean) {
+  const end = annual ? '2023-04-30' : '2023-01-31';
+  const proof = receipt(annual, end);
+  const ends = annual ? ['2022-04-30', end] : ['2022-04-30', '2022-07-31', '2022-10-31', end];
+  const base = ends.length - 1;
+  const nullable = (x: number) => ends.map((_date, i) => i === base ? x : null);
+  const section = {
+    end: ends, fq: annual ? [] : [4, 1, 2, 3], src: ends.map(() => 'sec'),
+    values: {
+      revenue: nullable(proof.reported.revenue), netIncome: nullable(proof.reported.netIncome),
+      dilutedShares: nullable(proof.reported.dilutedShares),
+      epsBasic: ends.map((_date, i) => i === base ? filled ? -0.03 : null : 0.30),
+      epsDiluted: ends.map((_date, i) => i === base ? filled ? -0.03 : null : 0.30),
+    },
+    epsQuality: ends.map((_date, i) => i === base && filled
+      ? { epsBasic: 'A', epsDiluted: 'A', epsBasicFiled: '2024-03-18', epsDilutedFiled: '2024-03-18' } : null),
+    epsFiling: ends.map((_date, i) => i === base && filled ? proof : null),
+  };
+  return { symbol: 'FEIM', market: 'US', currency: 'USD', annual: annual ? section : undefined, quarterly: annual ? undefined : section };
+}
+
+describe('reviewed SEC statement EPS uses only disclosed completed periods', () => {
+  it.each([true, false])('preserves pre-confirmation blank slots (annual: %s), including the filing day', (annual) => {
+    const prior = periods(reviewedStatement(annual, false));
+    const staged = periods(reviewedStatement(annual, true));
+    const period = (annual ? staged.annuals : staged.quarters).at(-1)!;
+    expect(period.availSec).toBe(REVIEWED_AVAILABLE);
+    expect(period.eps).toBe(-0.03);
+    for (let at = dateToSec('2022-04-30'); at < REVIEWED_AVAILABLE; at += DAY_SECONDS) {
+      expect(epsAt(at, staged)).toEqual(epsAt(at, prior));
+    }
+    expect(epsAt(REVIEWED_AVAILABLE - 1, staged)).toEqual(epsAt(REVIEWED_AVAILABLE - 1, prior));
+    if (annual) expect(epsAt(REVIEWED_AVAILABLE, staged)).toMatchObject({ basis: 'annual', eps: -0.03 });
+  });
+
+  it('rejects inconsistent source, share basis and issuer before marking a historical slot', () => {
+    const raw = reviewedStatement(true, true);
+    const a = raw.annual!;
+    const proof = a.epsFiling.at(-1)!;
+    for (const change of [
+      { symbol: 'FLGT' }, { method: '10-Q' }, { reported: { ...proof.reported, dilutedShares: 9_349_199 } },
+      { confirmedBy: { ...proof.confirmedBy, url: 'https://example.com/invalid.htm' } },
+      { filingDate: '2023-07-32' }, { start: '2023-03-31' }, { scope: 'other' },
+    ]) {
+      const parsed = periods({ ...raw, annual: { ...a, epsFiling: [null, { ...proof, ...change }] } });
+      expect(parsed.annuals.at(-1)?.blankFromSec).toBeUndefined();
+      expect(parsed.annuals.at(-1)?.availSec).toBe(dateToSec('2024-03-18'));
+    }
+  });
+
+  it('uses the conservative time guard only on the reviewed production Q4 receipt', () => {
+    const c = cases[0]!;
+    const raw = sample(c);
+    const proof = { ...raw.q4EpsSources[c.end], dateOnlyPublicationGuard: true };
+    const live = periods({ ...raw, q4EpsSources: { [c.end]: proof } });
+    const avail = dateToSec(c.confirmed) + DAY_SECONDS + 5 * 3600;
+    expect(live.quarters[4]?.availSec).toBe(avail);
+    expect(epsAt(avail - 1, live)).toEqual(epsAt(avail - 1, periods(sample(c, false))));
+  });
+});

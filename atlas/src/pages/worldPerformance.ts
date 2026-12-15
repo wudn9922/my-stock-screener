@@ -166,7 +166,7 @@ export function worldClosedIndexQuote(symbol: string, minimumDay: string | null,
     if (day !== foreignIndexPrintDate(symbol, { asOf: regular.end })) return null;
   }
   if (!day || (minimumDay && day < minimumDay)) return null;
-  return { last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt };
+  return { day, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt };
 }
 
 /** A later retrieval of an older/incomplete market observation must not replace a verified print. */
@@ -199,14 +199,34 @@ export function performanceRow(bars: readonly OhlcvTail[]): PerformanceRow {
   };
 }
 
-/** A newer archive may replace the report only with a bar from that exact session.
- * Non-archive daily history keeps its existing priority. */
-function worldDailyDay(report: { symbol?: string; asOf: string | null }, time: number | null | undefined, archiveDate?: string) {
+export function worldSessionDay(symbol: string, time: number | null | undefined) {
   if (time == null || !Number.isFinite(utcDate(time).getTime())) return null;
-  const day = foreignIndexDailyDate(report.symbol ?? '', time) ?? utcDate(time).toISOString().slice(0, 10);
+  return foreignIndexDailyDate(symbol, time) ?? utcDate(time).toISOString().slice(0, 10);
+}
+
+/** Extend comparison closes only, not the provider's OHLCV history. Use the same
+ * session-relative daily timestamp as the loaded bars for calendar windows. */
+export function withWorldConfirmedClose(symbol: string, bars: readonly CloseBar[], final: ReturnType<typeof worldClosedIndexQuote>) {
+  const last = validBars(bars).at(-1);
+  const day = worldSessionDay(symbol, last?.time);
+  if (!last || !day || !final || day > final.day || bars.at(-1) !== last) return bars;
+  if (day === final.day) return last.close === final.last
+    ? bars : [...bars.slice(0, -1), { time: last.time, close: final.last }];
+  const sessionsApart = (Date.parse(final.day) - Date.parse(day)) / 1000;
+  return [...bars, { time: last.time + sessionsApart, close: final.last }];
+}
+
+/** A newer archive may replace the report only with a bar from that exact session.
+ * Unarchived history is eligible only when it is no older than the report. */
+function worldDailyDay(report: { symbol?: string; asOf: string | null }, time: number | null | undefined, archiveDate?: string) {
+  const day = worldSessionDay(report.symbol ?? '', time);
+  if (!day) return null;
+  const asOf = report.asOf;
+  const reportDay = asOf && new Date(asOf).toJSON()?.slice(0, 10) === asOf ? asOf : null;
   if (archiveDate !== undefined) {
-    const asOf = report.asOf;
-    if (!asOf || new Date(asOf).toJSON()?.slice(0, 10) !== asOf || day !== archiveDate || day <= asOf) return null;
+    if (!reportDay || day !== archiveDate || day <= reportDay) return null;
+  } else if (reportDay && day < reportDay) {
+    return null;
   }
   return day;
 }
@@ -278,4 +298,12 @@ export async function mapWithConcurrency<T, R>(
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
   return results;
+}
+
+/** The actual first/last trading dates of the rendered return line, never the requested anchor date. */
+export function actualReturnRange(symbol: string, series: readonly { time: number; value: number }[]) {
+  const first = series[0], last = series.at(-1);
+  if (!first || !last) return null;
+  const date = (time: number) => foreignIndexDailyDate(symbol, time) ?? calendarDate(time, getMarketProfile(symbol));
+  return { start: date(first.time), through: date(last.time) };
 }

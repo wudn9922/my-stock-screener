@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
 import { settingsApi, type ParameterStock } from './settingsApi';
@@ -20,16 +20,26 @@ export function useStockParameters(enabled = true) {
   const context = getStorageContextKey();
   const loadContext = useWhileActive(context);
   const [state, setState] = useState<{ context: string; stocks: ParameterStock[]; error: string | null }>();
+  const pending = useRef(0);
+  const reload = useCallback(async (signal?: AbortSignal) => {
+    const request = ++pending.current;
+    const current = () => !signal?.aborted && request === pending.current && loadContext === getStorageContextKey();
+    try {
+      const stocks = await settingsApi<ParameterStock[]>('stocks.list', {}, signal);
+      if (current()) setState({ context: loadContext, stocks, error: null });
+    } catch (error) {
+      if (current()) setState(previous => ({ context: loadContext,
+        stocks: previous?.context === loadContext ? previous.stocks : [], error: '無法載入已保存的均線參數，請重新載入後再試。' }));
+      throw error;
+    }
+  }, [loadContext]);
   useEffect(() => {
     if (!enabled) return;
     const abort = new AbortController();
-    void settingsApi<ParameterStock[]>('stocks.list', {}, abort.signal).then(stocks => {
-      if (!abort.signal.aborted && context === getStorageContextKey()) setState({ context, stocks, error: null });
-    }).catch(() => {
-      if (!abort.signal.aborted && context === getStorageContextKey()) setState(previous => ({ context,
-        stocks: previous?.context === context ? previous.stocks : [], error: '無法載入已保存的均線參數，請重新載入後再試。' }));
-    });
+    void reload(abort.signal).catch(() => undefined);
     return () => abort.abort();
-  }, [enabled, loadContext, version]);
-  return enabled && state?.context === context ? { ...state, ready: !state.error } : { context, stocks: [], error: null, ready: false };
+  }, [enabled, reload, version]);
+  return { ...(enabled && state?.context === context
+    ? { ...state, ready: !state.error }
+    : { context, stocks: [], error: null, ready: false }), reload };
 }

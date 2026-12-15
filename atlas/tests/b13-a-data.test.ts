@@ -30,7 +30,7 @@ describe('Atlas XIII verified observations', () => {
   });
 
   it('uses exact Taipei final in both views and venue-defined close for Japan, not intraday quote', () => {
-    expect(worldClosedIndexQuote('^TWII', '2026-12-14', snap('^TWII'), close + 600)).toEqual({ last: 36001, r1d: 1, stamp: '收盤 2026-12-15', asOf: close, retrievedAt: close + 600 });
+    expect(worldClosedIndexQuote('^TWII', '2026-12-14', snap('^TWII'), close + 600)).toEqual({ day: '2026-12-15', last: 36001, r1d: 1, stamp: '收盤 2026-12-15', asOf: close, retrievedAt: close + 600 });
     expect(worldClosedIndexQuote('^TWOII', '2026-12-14', snap('^TWOII', close - 1), close + 200)).toBeNull();
     const end = t(today + 'T15:30:00+09:00');
     const jp = snap('^N225', end);

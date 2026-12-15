@@ -55,7 +55,7 @@ import { HoldingsPanel } from '../holdings/HoldingsPanel';
 import { getStorageContextKey } from '../auth/storage';
 import { useDialogFocus } from '../ui/useDialogFocus';
 import { useStockParameters } from '../cloud/useStockParameters';
-import { parameterTickerKey, stockParameterMap } from '../cloud/stockParameters';
+import { parameterTickerKey, stockParameterMap, stockParameterConsoleRows } from '../cloud/stockParameters';
 import { loadPeRiverFile } from '../fundamentals/peRiverRank';
 import { usePageActive, useWhileActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
@@ -159,7 +159,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
   const [renaming, setRenaming] = useState('');
   const imported = useRef<HTMLInputElement>(null);
   const [editingStock, setEditingStock] = useState<string | null>(null);
-  const stockParameters = useStockParameters();
+  // The app may render temporarily as a guest while the cloud account is resolving.
+  const stockParameters = useStockParameters(access.settled);
   const fixedParameters = stockParameterMap(stockParameters.stocks);
   const [syncCount, setSyncCount] = useState(0);
   const seenSettings = useRef(new Map<string, string>());
@@ -530,7 +531,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
     const content = (shown: ConsoleView) => {
       switch (shown) {
         case 'parameters':
-          return <ParameterConsole part="stocks" />;
+          return <ParameterConsole key={stockParameters.context} part="stocks" stockParameters={stockParameters} />;
         case 'lists':
           return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
         case 'notifications':
@@ -570,7 +571,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               <MeRow label="清單" route={{ page: 'console', view: 'lists' }} navigate={go}
                 value="自選・分組・收藏" />
               <MeRow label="個股均線參數" route={{ page: 'console', view: 'parameters' }} navigate={go}
-                value={<><span className="num">{Object.keys(fixedParameters).length}</span> 檔</>} />
+                value={stockParameters.ready ? <><span className="num">{stockParameterConsoleRows(stockParameters.stocks).length}</span> 檔</>
+                  : stockParameters.error ? '無法讀取' : '…'} />
               {(webPushEnabled() || cloudAllowed) && <MeRow label="手機通知" route={{ page: 'console', view: 'notifications' }} navigate={go} />}
             </MeGroup>
             <MeGroup label="顯示">
@@ -611,7 +613,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         </section>
       </div>}
       {section === 'lists' && (
-        <WatchlistBoard actionsOpen={actionsOpen} onCreate={startManual} viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} onSourceChange={setBoardSource} list={selected} lists={document.lists} parameters={stockParameters.stocks} parameterError={stockParameters.error}
+        <WatchlistBoard actionsOpen={actionsOpen} onCreate={startManual} viewSwitch={viewSwitch} holdingsActive={listsView === 'holdings'} onShowLists={() => setListsView('lists')} onSourceChange={setBoardSource} list={selected} lists={document.lists} parameters={stockParameters.stocks} parametersReady={stockParameters.ready} parameterError={stockParameters.error}
           onSelectList={id => navigate({ page: 'watchlist', list: id })} openChart={openChart} navigate={navigate} />
       )}
       {/* 清單 tab: below the list (in 持股 the panel renders later and must stay first on phones).
@@ -662,7 +664,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       ) : tab === 'manage' ? (
         <ListManager openChart={openChart} navigate={navigate} />
       ) : tab === 'parameters' ? (
-        <ParameterConsole />
+        <ParameterConsole key={stockParameters.context} stockParameters={stockParameters} />
       ) : (
         <>
           {(error || storageError) && (

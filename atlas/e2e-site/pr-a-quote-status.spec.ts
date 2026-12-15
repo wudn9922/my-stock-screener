@@ -8,10 +8,20 @@ import { openStockMenu, closeStockMenu } from '../e2e/site-helpers';
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
-for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header, source and board show the same regular-session status`, async ({ page }, info) => {
+for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header and source retain their status; the board labels the closing date`, async ({ page }, info) => {
   const now = phase === 'open' ? '2026-11-04T16:00:00Z' : '2026-11-04T22:00:00Z';
   await page.clock.install({ time: new Date(now) });
   await mockSite(page);
+  const ts = (iso: string) => Date.parse(iso) / 1000;
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: now, validFrom: '2026-11-03', validTo: '2026-11-05',
+    markets: {
+      US: { timezone: 'America/New_York', sessions: Object.fromEntries(['2026-11-03', '2026-11-04'].map(day => [
+        day, { open: ts(day + 'T14:30:00Z'), close: ts(day + 'T21:00:00Z'), earlyClose: false },
+      ])) },
+      TW: { timezone: 'Asia/Taipei', sessions: { '2026-11-04': { open: ts('2026-11-04T01:00:00Z'), close: ts('2026-11-04T05:30:00Z'), earlyClose: false } } },
+    },
+  } }));
   const trade = Date.parse(phase === 'open' ? '2026-11-04T15:45:00Z' : '2026-11-04T21:00:00Z') / 1000;
   const payload = () => {
     const raw = yahooChart('AAPL', '1d'), row = raw.chart.result[0]!;
@@ -41,7 +51,7 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header, sour
   await closeStockMenu(page);
   await page.screenshot({ path: info.outputPath(`a2-${phase}-header.png`) });
   await page.goto('./?page=watchlist');
-  await expect(page.getByTestId('board-live-time')).toHaveText(expected);
+  await expect(page.getByTestId('board-live-time')).toHaveText(phase === 'open' ? expected : '已收盤 · 11/04 收盤（紐約）');
   await expect(page.locator('.wb-quote b')).toHaveText('102.00');
   expect(await page.locator('#main').evaluate(e => e.scrollWidth - e.clientWidth)).toBe(0);
   await page.screenshot({ path: info.outputPath(`a2-${phase}-board.png`) });

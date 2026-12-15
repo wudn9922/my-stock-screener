@@ -17,6 +17,6 @@
 .warrant-row dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
 .warrant-book dd { font-size: 18px; font-weight: 600; }
 
-.warrant-spread-warning,.warrant-session-count { display: block; font-size: 12px; }
-.warrant-spread-warning { color: #e7b268; }
+.warrant-spread-warning, .warrant-session-count { display: block; font-size: .79rem; }
+.warrant-spread-warning { color: var(--warning, #f5bd67); }
 .warrant-session-count { color: var(--text-3); }

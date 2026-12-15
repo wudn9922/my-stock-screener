@@ -181,7 +181,7 @@ test('[mexc-chart] chart workspace fits the viewport and keeps the UTC pair and 
   const plot = workspace.getByRole('img', { name: 'BTC_USDT MEXC 合約日 K 線圖' });
   await expect(workspace).toHaveAttribute('data-session-calendar', 'continuous-utc');
   await expect(workspace.getByRole('heading', { name: 'BTC_USDT' })).toBeVisible();
-  await expect(workspace.locator('.ws-header')).toContainText('MEXC 合約公開 API · 日 K（UTC）');
+  await expect(workspace.locator('.ws-header .mexc-market-source')).toContainText('MEXC 合約公開 API · 日 K（UTC；台北 08:00 換日）');
   await expect(toolbar.getByText('1D', { exact: true })).toBeVisible();
   await expect(workspace.getByRole('button', { name: /本益比|盤前盤後/ })).toHaveCount(0);
   await settleLayout(page);

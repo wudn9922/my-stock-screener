@@ -41,13 +41,16 @@ test('world index archive restores guest period returns without replacing the da
   await expect(table.getByRole('columnheader', { name: '1日快照' })).toBeVisible();
   await expect(table.getByText(/不是即時報價/)).toBeVisible();
   await expect(n225.locator('td').nth(1).getByText('日報 2026-12-03')).toHaveCount(0);
-  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, '+2.65%', '0.00%', '+5.77%', '+10.00%', /./]);
+  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, '+2.65%', /0.00%\s*至 12\/02/, /\+5.77%\s*至 12\/02/, /\+10.00%\s*至 12\/02/, /./]);
   await expect(page.getByRole('row', { name: /英國富時100/ })).toContainText('暫無資料');
   const legend = page.getByRole('list', { name: '圖例（點選顯示或隱藏）' });
   const n225Toggle = legend.getByRole('button', { name: '日經225', exact: true });
   const missing = legend.getByRole('button', { name: '英國富時100', exact: true });
   await expect(n225Toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(n225Toggle).toHaveAccessibleDescription('+10.0%');
+  const range = n225Toggle.locator('..').locator('.world-legend-range');
+  await expect(range).toHaveAttribute('data-start', '2025-12-30');
+  await expect(range).toHaveAttribute('data-through', '2026-12-02');
   await expect(missing).toBeDisabled();
   await expect(missing).toContainText('暫無資料');
   await expect(missing).toHaveAccessibleDescription('暫無資料');

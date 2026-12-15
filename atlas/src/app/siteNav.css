@@ -104,7 +104,7 @@
   .site .site-tabbar button { gap: 4px; font-size: 12px; }
 }
 
-/* 市場 head (phone/tablet): data date on the left, the 大盤/全球/題材 segmented control on the right.
+/* 市場 head (phone/tablet): data date on the left, the section control on the right.
    At 1100px and wider the wrapper adds no box and the nav keeps its desktop placement. */
 .market-head { display: contents; }
 .market-head-date { display: none; }
@@ -163,6 +163,13 @@
   .screener-market-switch > button::before { content: ''; position: absolute; inset: -2px 0; }
   .market-head .market-section-nav > a.active,
   .screener-market-switch > button.active { background: var(--surface-3); color: var(--text); font-weight: 700; box-shadow: none; }
+}
+@media (max-width: 540px) {
+  .market-head { gap: 6px; }
+  .market-head .market-section-nav > a {
+    min-width: 44px;
+    padding-inline: 8px;
+  }
 }
 @media (min-width: 768px) and (max-width: 1099px) {
   .market-head { padding-left: 24px; padding-right: 24px; }

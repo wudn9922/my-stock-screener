@@ -129,7 +129,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await test.info().attach('390px 外資日線副圖', { body: await page.screenshot(), contentType: 'image/png' });
   }
   await openForeignDetails(flow);
-  await expect(readout).toHaveText('2026-10-08 · 無資料');
+  await expect(readout).toHaveText(/資料至 2026-10-07/);
   const plot = page.getByTestId('chart');
   await plot.scrollIntoViewIfNeeded();
   // Use the actual foreign pane, not a fraction of the entire chart: on a short phone
@@ -140,8 +140,6 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await clickDrawingUtility(page, '重設圖表視圖');
   await settleLayout(page);
   await foreignCanvas.scrollIntoViewIfNeeded();
-  const box = (await foreignCanvas.boundingBox())!;
-  const y = box.y + box.height / 2;
   const toggle = flow.getByRole('button', { name: '總持股趨勢' });
   const total = flow.getByLabel('外資及陸資總持股（張）');
   // The pane's own legend (drawn in the chart) is mirrored for assistive technology.
@@ -178,26 +176,35 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   }
   if (!isMobile) {
     await page.mouse.move(0, 0);
-    await expect(readout).toHaveText('2026-10-08 · 無資料');
+    await expect(readout).toHaveText(/資料至 2026-10-07/);
   }
   if (!isMobile) {
-    const x = box.x + box.width * .4;
+    // B13 scrolls the real pane back into view after the expanded holdings
+    // control. Obtain its current bounds, not the pre-scroll coordinates.
+    await foreignCanvas.evaluate(canvas => canvas.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await settleLayout(page);
+    const area = (await foreignCanvas.boundingBox())!;
+    const x = area.x + area.width * .4, y = area.y + area.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.wheel(0, -160);
     await page.mouse.down();
     await page.mouse.move(x + 40, y, { steps: 8 });
     await page.mouse.up();
     await page.mouse.move(x + 20, y);
+    await expect.poll(async () => expected.has((await readout.innerText()).split(' · ')[0]!)).toBe(true);
     const [day, value] = (await readout.innerText()).split(' · ');
     const sample = expected.get(day!)!;
     expect(value).toBe(sample.text);
     await expect(header).toContainText(`O ${sample.open}`);
   }
   await page.getByRole('button', { name: '週期 1W', exact: true }).click();
-  await expect(flow).toContainText('僅提供日線');
+  await expect(flow).toHaveCount(0);
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
-  await expect(flow).toContainText('僅提供日線');
+  await expect(flow).toHaveCount(0);
   await switchStock(page, '2330.TW');
+  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  await expect(flow).toHaveCount(0);
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await openForeignDetails(flow);
   await expect(flow).toContainText('授權待確認');
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
@@ -268,7 +275,7 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   }
   await pending.get(second)!();
   const readout = flow.locator('.foreign-flow-value');
-  await expect(flow).toContainText('2026-10-20 至 2026-10-22 · 2 日');
+  await expect(flow).toContainText('資料自 2026-10-20 · 資料至 2026-10-22 · 2 日');
   await openForeignDetails(flow);
   await expect(readout).toHaveText(`${day} · 無資料`);
 
@@ -455,7 +462,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
   await expect(details).toContainText('資料無法取得');
   await details.getByRole('button', { name: '重試', exact: true }).click();
   await expect(details).toContainText('99 日');
-  await expect(readout).toHaveText(`${day(bars.at(-1)!.time)} · 無資料`);
+  await expect(readout).toHaveText(`資料至 ${day(bars.at(-2)!.time)} · 0 張`);
   await disclosure.press('Space');
   await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
 
@@ -495,7 +502,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
     await expect(details.getByRole('link', { name: '外資及陸資持股比例' })).toBeVisible();
     await expect(details).toContainText('每日淨買賣張數（不含外資自營商）');
     await expect(details).toContainText('2026-10-06，較舊快照');
-    await expect(details).toContainText(`${day(bars[0]!.time)} 至 ${day(bars.at(-2)!.time)} · 99 日`);
+    await expect(details).toContainText(`資料自 ${day(bars[0]!.time)} · 資料至 ${day(bars.at(-2)!.time)} · 99 日`);
     await expect(details.locator('.foreign-flow-value')).toContainText(/\d{4}-\d{2}-\d{2} · (?:無資料|[+\-\d,]+ 張)/);
     await disclosure.click();
     await checkCollapsed(width);
@@ -541,7 +548,10 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     .locator('td:nth-child(2) canvas').last();
   await expect(header).toContainText('O ');
   const setForeign = async (enabled: boolean) => {
-    await openPanel(page, 'indicators');
+    // Use the chart's direct indicator control instead of traversing 更多 on
+    // every toggle. The actual checkbox, layout, gestures and limits stay the same.
+    await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+    await expect(control).toBeVisible();
     if (enabled) await control.check();
     else await control.uncheck();
     await closePanel(page);
@@ -786,6 +796,7 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await openPersonalChart(page);
   const region = page.getByRole('region', { name: '外資買賣超' });
   await expect(region).toContainText('3.20%');
+  await expect(region.locator('.foreign-flow-disclosure')).toHaveAttribute('aria-label', new RegExp(`\\+3,289 張（${dates[3]!.slice(5).replace('-', '/')}）`));
   await openForeignDetails(region);
   await expect(region).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
   await expect(region).toContainText('資料至 ' + dates[3]);
@@ -804,12 +815,15 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
     await expect(flow).toHaveText(dates[i] + ' · ' + amount);
     await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[i]!.slice(5).replace('-', '/')} 外資 ${amount} · 持股 80,10${i} 張`);
   }
+  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  await expect(region).toHaveCount(0);
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
-  await expect(region).not.toContainText('FinMind');
+  await expect(region).toHaveCount(0);
   await expect(panes).toHaveCount(1);
   for (const tf of ['5m', '15m', '30m', '1H']) {
     await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
-    await expect(region).toHaveText('外資買賣超僅提供日線');
+    await expect(region).toHaveCount(0);
+    await expect(page.getByText('外資買賣超僅提供日線')).toHaveCount(0);
     await expect(region.getByRole('link', { name: '證交所日報' })).toHaveCount(0);
   }
   expect(requests).toEqual([symbol]);
@@ -1006,6 +1020,24 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
       await info.attach(`外資獨立左右軸與單行圖例 ${width}px`, { path, contentType: 'image/png' });
     }
   }
+  const otcFlow = page.getByRole('region', { name: '外資買賣超' });
+  await openForeignDetails(otcFlow);
+  await expect(otcFlow.locator('.foreign-flow-value')).toHaveText('資料至 2026-10-07 · -2,738 張');
+  await expect(otcFlow.getByText(/資料自 .* · 資料至 2026-10-07/)).toBeVisible();
+  await page.setViewportSize({ width: 600, height: 992 });
+  await settleLayout(page);
+  if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-07-tpex-flow-600.png')});
+  for (const tf of ['1W','5m']) {
+    await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
+    await expect(otcFlow).toHaveCount(0);
+    await expect(page.getByText('外資買賣超僅提供日線')).toHaveCount(0);
+  }
+  await openPanel(page, 'indicators');
+  await expect(page.getByRole('checkbox', {name:'外資買賣超（僅日線）'})).toBeDisabled();
+  if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-10-tpex-non-daily-600.png')});
+  await closePanel(page);
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  await expect(otcFlow.locator('.foreign-pane-readout')).toContainText('10/07 外資 -2,738 張');
   if (info.project.name === 'mobile-chromium') {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('.foreign-flow-disclosure').scrollIntoViewIfNeeded();

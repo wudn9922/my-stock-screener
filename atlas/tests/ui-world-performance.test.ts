@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { relativeStrength } from '../src/pages/relativeStrength';
 import {
+  actualReturnRange,
   closeAtOrBefore,
   mapWithConcurrency,
   minusMonths,
@@ -10,6 +12,9 @@ import {
   windowStart,
   worldIndexClose,
   worldIndexDayReturn,
+  worldClosedIndexQuote,
+  withWorldConfirmedClose,
+  worldSessionDay,
   yearStart,
   type CloseBar,
 } from '../src/pages/worldPerformance';
@@ -154,7 +159,7 @@ describe('世界指數最新欄的行情日期', () => {
   const report = { close: 40963.46, asOf: '2026-12-04' };
   const history = performanceRow(bars([['2026-12-03', 40000]]));
   it('uses the actual daily bar session when the last price is from history', () => {
-    expect(worldIndexClose(report, history)).toEqual({ last: 40000, stamp: '日 K 2026-12-03' });
+    expect(worldIndexClose({ ...report, asOf: '2026-12-03' }, history)).toEqual({ last: 40000, stamp: '日 K 2026-12-03' });
   });
   it('dates the report quote by its own session, not the archive date, report publish date or retrieval time', () => {
     for (const perf of [null, history]) {
@@ -204,4 +209,50 @@ describe('world one-day snapshot source follows the value, separately from the l
     expect(worldIndexDayReturn({ ...report, asOf: null }, null)).toEqual({ r1d: 0.13, dayStamp: '日報 日期不詳' });
     expect(worldIndexDayReturn({ ...report, changePct: null }, null)).toEqual({ r1d: null, dayStamp: null });
   });
+});
+
+it('discloses the exchange dates of the actual rebased points, not the intended calendar anchor', () => {
+  const rebased = rebase(bars([['2026-09-14', 45862.52], ['2026-12-15', 36102.06]]), day('2026-09-15'));
+  expect(actualReturnRange('^TWII', rebased)).toEqual({ start: '2026-09-14', through: '2026-12-15' });
+  const sydney = [{ time: Date.parse('2026-10-04T23:00:00Z') / 1000, value: 0 }];
+  expect(actualReturnRange('^AXJO', sydney)).toEqual({ start: '2026-10-05', through: '2026-10-05' });
+  expect(actualReturnRange('^TWII', [])).toBeNull();
+});
+
+it('keeps a newer OTC report price and return together, then prefers daily data on the same date', () => {
+  const report = { symbol: '^TWOII', asOf: '2026-12-15', close: 280.77, changePct: -2.16 };
+  const history = bars([['2026-12-11', 290.7], ['2026-12-14', 286.98]]);
+  expect(worldIndexClose(report, performanceRow(history))).toEqual({ last: 280.77, stamp: '日報 2026-12-15' });
+  expect(worldIndexDayReturn(report, performanceRow(history))).toEqual({ r1d: -2.16, dayStamp: '日報 2026-12-15' });
+  const sameDay = performanceRow([...history, {time: day('2026-12-15'), close: 281}]);
+  expect(worldIndexClose(report, sameDay)).toEqual({ last: 281, stamp: '日 K 2026-12-15' });
+  expect(worldIndexDayReturn(report, sameDay)).toMatchObject({ dayStamp: '日 K 2026-12-15' });
+});
+
+it('extends period math and the chart to a verified same-session close without altering raw bars', () => {
+  const symbol = '^TWII';
+  const asOf = Date.parse('2026-12-15T13:33:00+08:00') / 1000;
+  const live = { symbol, bars: [], retrievedAt: asOf + 60,
+    quote: { symbol, asOf, price: 36102.06, changePercent: -2.5, change: -926.11, dataState: 'live' as const } };
+  const history = bars([['2025-12-31', 30000], ['2026-11-13', 40000], ['2026-11-16', 39000], ['2026-12-14', 37028.17]]);
+  const verified = worldClosedIndexQuote(symbol, '2026-12-14', live, asOf + 120);
+  const closes = withWorldConfirmedClose(symbol, history, verified);
+  const row = performanceRow(closes);
+  expect(row.r1m).toBeCloseTo((36102.06 / 40000 - 1) * 100, 10);
+  expect(row.ytd).toBeCloseTo((36102.06 / 30000 - 1) * 100, 10);
+  expect(worldSessionDay(symbol, row.asOf)).toBe('2026-12-15');
+  expect(rebase(closes, windowStart('1M', row.asOf!)).at(-1)?.value).toBe(row.r1m);
+  const sharedBars = closes.slice(1).map(bar => ({ ...bar, open: bar.close, high: bar.close, low: bar.close, volume: 1 }));
+  const sameWindow = relativeStrength(sharedBars, sharedBars, '2330.TW', symbol, 3);
+  expect(sameWindow?.start).toBe('2026-11-13');
+  expect(sameWindow?.end).toBe('2026-12-15');
+  expect(sameWindow?.benchmarkReturn).toBe(row.r1m);
+  expect(history.at(-1)?.close).toBe(37028.17);
+  expect(withWorldConfirmedClose(symbol, closes, verified)).toBe(closes);
+  expect(withWorldConfirmedClose(symbol, history, worldClosedIndexQuote(symbol, null,
+    { ...live, quote: { ...live.quote, asOf: asOf - 3600 } }, asOf + 120))).toBe(history);
+  expect(worldClosedIndexQuote('^TWOII', null, live, asOf + 120)).toBeNull();
+  expect(worldClosedIndexQuote(symbol, null, live, asOf - 1)).toBeNull();
+  const newer = [...closes, { time: day('2026-12-16'), close: 37000 }];
+  expect(withWorldConfirmedClose(symbol, newer, verified)).toBe(newer);
 });

@@ -27,6 +27,7 @@ import { liveQuotes, type LiveDaily } from '../market-data/LiveQuotes';
 import { usePageActive } from '../app/pageActivity';
 import {
   WINDOWS,
+  actualReturnRange,
   mapWithConcurrency,
   performanceRow,
   rebase,
@@ -39,6 +40,9 @@ import {
   windowStart,
   worldIndexClose,
   worldIndexDayReturn,
+  withWorldConfirmedClose,
+  worldSessionDay,
+  type CloseBar,
   type PerformanceRow,
   type PerformanceWindow,
   type SortKey,
@@ -61,7 +65,7 @@ const CONCURRENCY = 4;
 // index_trend.py uses the two Dow states, not the MA score or a fixed return window.
 const trendBasis = '道氏波段：大趨勢、小走勢分別以前後各 30、5 根日 K 確認波峰與波谷。未確認反轉前延續原狀態，大趨勢收盤突破前 756 根最高價也轉多。因此近一週、一月下跌仍可能是多頭。';
 
-type Load = { status: 'loading' } | { status: 'ready'; bars: Bar[]; archiveDate?: string } | { status: 'error' };
+type Load<B extends CloseBar = Bar> = { status: 'loading' } | { status: 'ready'; bars: readonly B[]; archiveDate?: string } | { status: 'error' };
 
 function seriesStyle(index: number, symbol?: string) {
   return {
@@ -79,7 +83,7 @@ function OverlayChart({
   onHover,
 }: {
   indices: readonly IndexStatus[];
-  loads: Record<string, Load>;
+  loads: Record<string, Load<CloseBar>>;
   visible: ReadonlySet<string>;
   window: PerformanceWindow;
   onHover: (values: Record<string, number> | null, time: number | null) => void;
@@ -149,7 +153,7 @@ function OverlayChart({
     const ready = indices.filter((index) => visible.has(index.symbol) && loads[index.symbol]?.status === 'ready');
     const latest = Math.max(
       0,
-      ...ready.map((index) => (loads[index.symbol] as { bars: Bar[] }).bars.at(-1)?.time ?? 0),
+      ...ready.map((index) => (loads[index.symbol] as { bars: readonly CloseBar[] }).bars.at(-1)?.time ?? 0),
     );
     if (!latest) return;
     const start = windowStart(window, latest);
@@ -231,12 +235,24 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
       live = false;
     };
   }, [indices]);
+  const marketData = useMemo(() => Object.fromEntries(indices.map(index => {
+    const load = loads[index.symbol];
+    const history = load?.status === 'ready' ? performanceRow(load.bars) : null;
+    const archiveDate = load?.status === 'ready' ? load.archiveDate : undefined;
+    const final = worldClosedIndexQuote(index.symbol, worldCloseDayFloor(index, history, archiveDate), prints[index.symbol]);
+    const comparison: Load<CloseBar> | undefined = load?.status === 'ready'
+      ? { ...load, bars: withWorldConfirmedClose(index.symbol, load.bars, final) } : load;
+    return [index.symbol, { load, history, archiveDate, final, comparison }] as const;
+  })), [indices, loads, prints]);
+  const comparisonLoads = useMemo(() => Object.fromEntries(Object.entries(marketData)
+    .flatMap(([symbol, value]) => value.comparison ? [[symbol, value.comparison] as const] : [])), [marketData]);
+
   const rows = useMemo(() => {
     const base = indices.map((index, position) => {
-      const load = loads[index.symbol];
-      const perf: PerformanceRow | null = load?.status === 'ready' ? performanceRow(load.bars) : null;
-      const archiveDate = load?.status === 'ready' ? load.archiveDate : undefined;
-      const final = worldClosedIndexQuote(index.symbol, worldCloseDayFloor(index, perf, archiveDate), prints[index.symbol]);
+      const { load, history, archiveDate, final, comparison } = marketData[index.symbol]!;
+      const perf: PerformanceRow | null = comparison?.status === 'ready' ? performanceRow(comparison.bars) : null;
+      const performanceDay = worldSessionDay(index.symbol, perf?.asOf);
+      const selectedDay = final?.day ?? worldCloseDayFloor(index, history, archiveDate);
       const bars = load?.status === 'ready' ? load.bars : [];
       const repeated = !final && ['^STOXX50E','^BSESN'].includes(index.symbol) &&
         repeatedDailyCandle(bars.at(-2), bars.at(-1));
@@ -246,29 +262,31 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         archiveDate,
         name: index.name,
         status: load?.status ?? 'loading',
-        ...worldIndexClose(index, perf, archiveDate),
-        ...worldIndexDayReturn(index, perf, archiveDate),
+        ...worldIndexClose(index, history, archiveDate),
+        ...worldIndexDayReturn(index, history, archiveDate),
         ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null } : {}),
         closeTitle: final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
         repeated,
+        performanceThrough: performanceDay && selectedDay && performanceDay < selectedDay ? performanceDay : null,
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
         ytd: perf?.ytd ?? null,
       };
     });
     return sortRows(base, sort.key, sort.direction);
-  }, [indices, loads, prints, sort]);
+  }, [indices, marketData, sort]);
   const indexList = useMemo(() => chartList('世界指數', rows.map((row) => ({ symbol: row.index.symbol, name: row.name, maList: row.index.maList }))), [rows]);
   const windowReturns = useMemo(() => {
-    const out: Record<string, number | null> = {};
-    const ready = indices.filter((index) => loads[index.symbol]?.status === 'ready');
-    const latest = Math.max(0, ...ready.map((index) => (loads[index.symbol] as { bars: Bar[] }).bars.at(-1)?.time ?? 0));
+    const out: Record<string, { value: number | null; range: ReturnType<typeof actualReturnRange> }> = {};
+    // Match OverlayChart's window anchor: only the series that are actually shown.
+    const ready = indices.filter((index) => visible.has(index.symbol) && comparisonLoads[index.symbol]?.status === 'ready');
+    const latest = Math.max(0, ...ready.map((index) => (comparisonLoads[index.symbol] as { bars: readonly CloseBar[] }).bars.at(-1)?.time ?? 0));
     for (const index of ready) {
-      const series = rebase((loads[index.symbol] as { bars: Bar[] }).bars, windowStart(window, latest));
-      out[index.symbol] = series.at(-1)?.value ?? null;
+      const series = rebase((comparisonLoads[index.symbol] as { bars: readonly CloseBar[] }).bars, windowStart(window, latest));
+      out[index.symbol] = { value: series.at(-1)?.value ?? null, range: actualReturnRange(index.symbol, series) };
     }
     return out;
-  }, [indices, loads, window]);
+  }, [indices, comparisonLoads, visible, window]);
   const toggle = (symbol: string) =>
     setVisible((previous) => {
       const next = new Set(previous);
@@ -314,20 +332,22 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         <div className="overlay-wrap">
           <OverlayChart
             indices={indices}
-            loads={loads}
+            loads={comparisonLoads}
             visible={visible}
             window={window}
             onHover={(values, time) => setHover({ values, time })}
           />
           {loadingCount > 0 && <span className="overlay-loading">載入中 {indices.length - loadingCount}/{indices.length}</span>}
         </div>
+        <p className="source-note">依日曆回溯，採起算日當天或之前最近可用收盤；各指數起點可能不同。</p>
         <ul className="series-legend" aria-label="圖例（點選顯示或隱藏）">
           {indices.map((index, position) => {
             // Collapsed: the first rows plus every series currently drawn.
             if (!legendExpanded && position >= LEGEND_COLLAPSED && !visible.has(index.symbol)) return null;
             const { color, dashed } = seriesStyle(position, index.symbol);
             const status = loads[index.symbol]?.status ?? 'loading';
-            const value = hover.values ? hover.values[index.symbol] : windowReturns[index.symbol];
+            const fullRange = windowReturns[index.symbol]?.range;
+            const value = hover.values ? hover.values[index.symbol] : windowReturns[index.symbol]?.value;
             const on = visible.has(index.symbol);
             const valueId = `${legendId}-${position}`;
             const valueLabel = status === 'error' ? '暫無資料'
@@ -353,6 +373,11 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                     {valueLabel}
                   </span>
                 </button>
+                {on && fullRange && (
+                  <small className="world-legend-range" data-start={fullRange.start} data-through={fullRange.through}>
+                    起點 <time dateTime={fullRange.start}>{fullRange.start}</time> · 至 <time dateTime={fullRange.through}>{fullRange.through}</time>
+                  </small>
+                )}
               </li>
             );
           })}
@@ -420,6 +445,8 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                       <td key={key} className={`num ${toneClass(row[key])}`}>
                         {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : key === 'r1d' && row.repeated ? '資料缺漏' : formatPercent(row[key])}
                         {key === 'r1d' && row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
+                        {key !== 'r1d' && row[key] != null && row.performanceThrough &&
+                          <small className="index-price-stamp">至 {row.performanceThrough.slice(5).replace('-', '/')}</small>}
                       </td>
                     ))
                   )}

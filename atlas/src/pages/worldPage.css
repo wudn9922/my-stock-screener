@@ -39,6 +39,15 @@
 .world-table-card .world-chart-link { position: absolute; inset: 0; z-index: 2; }
 .world-table-card tbody tr:focus-within { background: var(--surface-2); }
 
+.world-legend-range {
+  display: block;
+  margin: .1rem .3rem .2rem 1.25rem;
+  color: var(--text-3);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .world-page .world-view-title { display:block; margin-block: 0 6px; }
 .world-table-card .table-scroll { overflow-x:auto; scroll-padding-inline-start: 110px; }
 .world-table-card .data-table { min-width: 660px; }

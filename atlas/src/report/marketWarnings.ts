@@ -25,3 +25,12 @@ export function weeklySample<T extends { date: string }>(rows: T[], weekly: bool
   }
   return new Set(weeks.values());
 }
+
+/** Current drawdown of a market benchmark, from its last 60 observed closed sessions. */
+export function currentMarketDrawdown(series: readonly { date: string; close?: number | null }[], reportAsOf: string) {
+  const last = series.at(-1);
+  if (!last || last.date !== reportAsOf || last.close == null || !Number.isFinite(last.close) || last.close <= 0) return null;
+  const closes = series.flatMap(row =>
+    row.close != null && Number.isFinite(row.close) && row.close > 0 ? [row.close] : []).slice(-60);
+  return closes.length === 60 ? 1 - last.close / Math.max(...closes) : null;
+}

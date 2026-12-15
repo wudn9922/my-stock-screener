@@ -76,6 +76,12 @@ test('the volume legend shows today’s volume against the previous session at t
   await expect(page.getByTestId('same-time-volume')).toHaveText('量比(同時間)1.35×');
   await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /開盤至 10:30.*24,300 股.*18,000 股/);
   expect(intraday).toEqual(['2330.TW']);
+  for (const tf of ['1W','1M','5m']) {
+    await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
+    await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  }
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  await expect(page.getByTestId('same-time-volume')).toHaveText('量比(同時間)1.35×');
   await page.getByTestId('stock-tab-volume').click();
   const panel = page.getByRole('region', { name: '前一交易日同時間量比' });
   await expect(panel).toContainText('本次 24 張 · 前次 18 張');
@@ -122,6 +128,9 @@ test('conflicted TW five-minute chart keeps the suspect bar and the research pan
   await expect(page.getByTestId('ohlc-header')).toContainText('10:25 量柱與同場累計量不符，疑似來源異常，保留原量');
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('7,808 張');
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveAttribute('title', /7,808,089 股/);
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
   await page.getByTestId('stock-tab-volume').click();
   await expect(page.getByRole('region', { name:'前一交易日同時間量比' })).toContainText(
@@ -145,6 +154,9 @@ for (const priorDayAvailable of [true, false]) test(`US same-time volume respect
   await page.goto('./?page=chart&symbol=AAPL&tf=5m');
   await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
   const chip = page.getByTestId('same-time-volume');
+  await expect(chip).toHaveCount(0);
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   if (priorDayAvailable) {
     await expect(chip).toHaveText('量比(同時間)1.00×');
     await expect(chip).toHaveAttribute('title', /前一交易日 2026-12-04/);
@@ -198,6 +210,9 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   // legend still show prices and the unmodified final bar, not a fabricated single-bar warning.
   await expect(page.getByTestId('ohlc-header')).toContainText(/O [\d,.]+.*C [\d,.]+/);
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('1,000,000 股');
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
   await page.getByTestId('stock-tab-volume').click();
@@ -209,6 +224,9 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   await page.clock.setFixedTime(new Date((start + 86400 + 4600) * 1000));
   await page.goto('./?page=chart&symbol=NVDA&tf=5m');
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('3,000,000 股');
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
   await page.getByTestId('stock-tab-volume').click();

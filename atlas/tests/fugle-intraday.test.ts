@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { annotateRealtime } from '../src/market-data/twRealtime';
+import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
+import { closedBars } from '../src/market-data/MarketTiming';
 import { createFugleIntraday, type FugleRealtimeCheck } from '../../supabase/functions/market-chart/fugle';
 
 const open = Date.parse('2026-12-08T09:00:00+08:00') / 1000, close = open + 270 * 60;
@@ -164,10 +167,27 @@ describe('opt-in Fugle board-lot intraday overlay, all providers injected and of
     const h = harness(); expect(reason(await h.read(yahoo('2330.TW','1d')))).toBe('unsupported');
     const raw = yahoo('2330.TW'); raw.chart.result[0]!.meta.currentTradingPeriod.regular.start -= 86400;
     expect(reason(await h.read(raw))).toBe('outside-session');
-    for(const n of [open-1,close+1200,close+1800]) { h.now(n); expect(reason(await h.read())).toBe('outside-session'); }
+    for(const n of [open-1,close+1200,close+1800]) {
+      h.now(n); expect(reason(await h.read(yahoo('2330.TW','15m')))).toBe('outside-session');
+    }
     expect(h.fetcher).not.toHaveBeenCalled();
     h.now(close+1260); h.ticker.market = 'ESB'; expect(reason(await h.read())).toBe('invalid-data');
     expect(h.claim).toHaveBeenCalledTimes(1);
+  });
+  it('uses the actual matched post-close five-minute auction bucket, never a late receipt or cumulative difference', async () => {
+    const h = harness('2330.TW',5); h.now(close+3600);
+    const input = yahoo('2330.TW','5m');
+    expect(reason(await h.read(input))).toBe('incomplete-coverage');
+    const matching = harness('2330.TW',5); matching.now(close+3600);
+    matching.candles.data = [bar(open), bar(open+300), bar(close, 247, 3660)];
+    const response = await matching.read(input);
+    expect(reason(response)).toBe('fugle');
+    expect(result(response).timestamp.at(-1)).toBe(close);
+    expect(result(response).indicators.quote[0]!.volume.at(-1)).toBe(3_660_000);
+    const normalized = annotateRealtime(normalizeYahooResponse(response.payload, close+3600, '5m', '2330.TW'), response.payload, '2330.TW', '5m');
+    expect(normalized.sessionCloseObservations ?? []).not.toContain(close);
+    expect(closedBars(normalized, '5m', close - 1).some(bar => bar.time === close)).toBe(false);
+    expect(closedBars(normalized, '5m', close + 3600).at(-1)).toMatchObject({time:close,close:247,volume:3_660_000});
   });
   it.each([5,15,30,60])('uses 09:00 grid for %i minutes in the #650 closing-read window, with no made-up closing bucket', async tf => {
     const h = harness('2330.TW',tf), raw = yahoo('2330.TW',tf+'m'); h.now(close+1260);
