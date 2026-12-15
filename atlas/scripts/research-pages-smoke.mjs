@@ -144,6 +144,8 @@ for (const [name, type, settings] of [
         });
       }
       if (symbol !== "AAPL") {
+        await page.getByTestId("stock-tab-financials").click();
+        await page.locator('.fin-chips-section[aria-busy="false"]').waitFor({ state: "attached" });
         const flow = page.locator("details.data-research").filter({
           has: page.locator(":scope > summary", { hasText: "法人買賣超" }),
         });
@@ -152,7 +154,8 @@ for (const [name, type, settings] of [
           .getByText("法人買超日價格區間（估計）", { exact: true })
           .waitFor();
       } else {
-        const sec = page.locator("details.data-research").filter({
+        await page.getByTestId("stock-tab-research").click();
+        const sec = page.getByRole("region", { name: "研究", exact: true }).locator("details.data-research").filter({
           has: page.locator(":scope > summary", { hasText: "SEC 8-K" }),
         });
         await sec.locator(":scope > summary").click();

@@ -120,7 +120,7 @@ test('batch14 A4 A5 A6 A22 Taiwan backtest verifies today’s close and the acti
   for (const width of [600, 1440]) {
     await page.setViewportSize({ width, height: width === 600 ? 600 : 950 });
     await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-    await expect(page.getByTestId('ohlc-header')).toContainText('2026-12-15');
+    await expect(page.getByTestId('ohlc-header')).toContainText('C 2,008.00');
     await openPanel(page, 'backtest');
     const panel = page.locator('.backtest-panel');
     await expect(panel.getByLabel('初始資金')).toHaveValue('1000000');
@@ -134,7 +134,7 @@ test('batch14 A4 A5 A6 A22 Taiwan backtest verifies today’s close and the acti
     })).toBe(true);
     await page.screenshot({ scale: 'css', path: info.outputPath(`pwa-atlas-b14-a-022-${width}.png`) });
     await run.click();
-    await expect(panel.locator('.backtest-metrics')).toContainText('2026-12-15');
+    await expect(panel.locator('.backtest-metrics dd').last()).toHaveText('2026-12-11 – 2026-12-15');
     await expect(panel).toContainText('手續費 14.25 bp');
     await expect(panel).toContainText('賣出證交稅 30 bp');
     await panel.getByLabel('賣出證交稅基點').fill('');

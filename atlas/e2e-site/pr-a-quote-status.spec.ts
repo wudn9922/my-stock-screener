@@ -28,6 +28,7 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header, sour
   await page.goto('./?page=chart&symbol=AAPL');
   const expected = phase === 'open' ? /^延遲報價 · 更新於 00:00:\d{2} 台北$/ : '已收盤 · 最後成交 11/05 05:00 台北';
   const stamp = page.getByTestId('live-time');
+  await expect(stamp).toBeVisible();
   if (phase === 'closed' && await page.locator('.ws-header-compact').isVisible()) {
     await expect(stamp).toHaveText('收盤 11/05 05:00 台北');
     await expect(stamp).toHaveAttribute('title', expected as string);

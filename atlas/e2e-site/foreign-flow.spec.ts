@@ -1001,23 +1001,33 @@ test('[foreign-flow] batch14 A1 6488 dated counts span the chart at both request
       const path = paths.get(this);
       if (path?.length && this.strokeStyle === '#81bfff' && this.canvas.closest('td:nth-child(2)')) {
         const span = (Math.max(...path) - Math.min(...path)) * Math.abs(this.getTransform().a) / this.canvas.width;
-        this.canvas.dataset.tpexSpan = String(Math.max(span, Number(this.canvas.dataset.tpexSpan ?? 0)));
+        const width = String(this.canvas.width);
+        const previous = this.canvas.dataset.tpexWidth === width ? Number(this.canvas.dataset.tpexSpan ?? 0) : 0;
+        this.canvas.dataset.tpexWidth = width;
+        this.canvas.dataset.tpexSpan = String(Math.max(span, previous));
       }
       Reflect.apply(stroke, this, args);
     };
   });
   await mockDeviceAccount(page); await mockSite(page);
   const symbol = '6488.TWO';
-  const dates = dailyBars(symbol).slice(-120).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
-  const series = dates.map((_, i) => 159_494_074 + Math.round((i + 1) * (161_958_404 - 159_494_074) / dates.length));
+  const dates = dailyBars(symbol).slice(-160).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+  const series = dates.map((_, i) => i === dates.length - 1 ? 161_958_404
+    : 159_494_074 + Math.round((i + 1) * 15_000 + Math.sin(i / 7) * 950_000));
   const index = JSON.parse(researchFixtureBody('institutions.json').toString());
   const spec = index.storage.markets.TWO;
   const record = JSON.parse(researchFixtureBody('institutions/TWO.json').toString())[0];
   const field = (row: unknown[], name: string) => spec.shapes[String(row[0])].indexOf(name) + 1;
   record[field(record, 'symbol')] = symbol;
   const rowsAt = field(record, 'rows'), sample = record[rowsAt][1];
-  record[rowsAt] = [null, ...dates.map(date => {
-    const row = structuredClone(sample); row[field(row, 'date')] = date; return row;
+  record[rowsAt] = [null, ...dates.map((date, i) => {
+    const row = structuredClone(sample); row[field(row, 'date')] = date;
+    const flow = row[field(row, 'foreignExDealer')];
+    const net = Math.round(8_000_000 * Math.sin(i * 3.3) * Math.cos(i / 7));
+    flow[field(flow, 'buy')] = 10_000_000 + net;
+    flow[field(flow, 'sell')] = 10_000_000;
+    flow[field(flow, 'net')] = net;
+    return row;
   })];
   const body = JSON.stringify(record);
   spec.records[symbol] = [2, Buffer.byteLength(body), 0];
@@ -1027,13 +1037,27 @@ test('[foreign-flow] batch14 A1 6488 dated counts span the chart at both request
     version: 1, axes: { foreignShares: dates }, sources: { tpexShares: { status: 'ok' } },
     stocks: { [symbol]: { foreignShares: { count: series.at(-1), asOf: dates.at(-1), series } } },
   } }));
+  await page.setViewportSize({ width: 600, height: 900 });
+  await Promise.all([
+    page.waitForResponse('**/report/tw-chips.json'),
+    page.waitForResponse('**/research/institutions/TWO.json'),
+    page.goto('./?page=chart&symbol=6488.TWO&tf=1D'),
+  ]);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect(flow.locator('.foreign-pane-readout')).toContainText('161,958 張');
+  let previousWidth = 0;
   for (const width of [600, 1440]) {
     await page.setViewportSize({ width, height: width === 600 ? 900 : 980 });
-    await page.goto('./?page=chart&symbol=6488.TWO&tf=1D');
-    const flow = page.getByRole('region', { name: '外資買賣超' });
-    await expect(flow.locator('.foreign-pane-readout')).toContainText('161,958 張');
+    await settleLayout(page);
     const trend = page.locator('canvas[data-tpex-span]').first();
-    await expect.poll(async () => Number(await trend.getAttribute('data-tpex-span'))).toBeGreaterThan(.65);
+    await expect.poll(async () => {
+      const bounds = await trend.evaluate(canvas => ({
+        renderedWidth: Number(canvas.dataset.tpexWidth), width: (canvas as HTMLCanvasElement).width,
+        span: Number(canvas.dataset.tpexSpan),
+      }));
+      return bounds.renderedWidth === bounds.width && bounds.width > previousWidth ? bounds.span : 0;
+    }).toBeGreaterThan(.9);
+    previousWidth = Number(await trend.getAttribute('data-tpex-width'));
     await page.screenshot({ scale: 'css', path: info.outputPath(`pwa-atlas-b14-a-001-${width}.png`) });
   }
 });

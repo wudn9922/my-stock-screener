@@ -107,6 +107,7 @@ test('closed intraday chart distinguishes the header trade from its last candle'
   await page.goto('./?page=chart&symbol=AAPL&tf=5m');
   await expect(page.getByTestId('header-quote').locator('b')).toHaveText('100.00');
   const regularClose = page.getByTestId('live-time');
+  await expect(regularClose).toBeVisible();
   if (await page.locator('.ws-header-compact').isVisible()) {
     await expect(regularClose).toHaveText('收盤 11/05 05:00 台北');
     await expect(regularClose).toHaveAttribute('title', '已收盤 · 最後成交 11/05 05:00 台北');

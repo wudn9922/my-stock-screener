@@ -1,6 +1,6 @@
-// The stock's research cards stay mounted while the financial statement and two
-// Taiwan cards above them replace placeholders. Never send a coordinate click
-// before those layout changes have finished. An absent optional dataset is OK.
+// The financial statement and optional Taiwan cards settle before the smoke
+// uses the stock navigation to open the dedicated volume view. Missing monthly
+// data is legal; the old duplicate finance disclosure must not reappear.
 export async function openVolumeForResearch(page, base, symbol) {
   const monthlyUrl = new URL('../report/tw-monthly-revenue.json', base).href;
   const taiwan = /\.(?:TW|TWO)$/.test(symbol);
@@ -9,9 +9,6 @@ export async function openVolumeForResearch(page, base, symbol) {
     taiwan ? page.waitForRequest(request => request.url() === monthlyUrl) : null,
     page.goto(base + '?page=financials&symbol=' + encodeURIComponent(symbol)),
   ]);
-  const volume = page.locator('details.data-research').filter({
-    has: page.locator(':scope > summary', { hasText: '價量分析' }),
-  });
   // Non-OK and missing statements have a visible terminal page state, not .fin-folds.
   await page.locator('.financials-page-body > .fin-folds, .financials-page-body > .page-state').first().waitFor({ state: 'attached' });
   if (monthly) {
@@ -25,7 +22,11 @@ export async function openVolumeForResearch(page, base, symbol) {
     await document.fonts.ready;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-  await volume.locator(':scope > summary').click();
-  await volume.locator(':scope[open] > .research-content').waitFor();
+  const duplicate = page.locator('.financials-page-body').locator('details.data-research > summary')
+    .filter({ hasText: /價量分析|SEC 8-K/ });
+  if (await duplicate.count()) throw new Error('Volume analysis or SEC radar leaked into the financials tab');
+  await page.getByTestId('stock-tab-volume').click();
+  const volume = page.getByRole('region', { name: '價量', exact: true });
+  await volume.waitFor();
   return volume;
 }

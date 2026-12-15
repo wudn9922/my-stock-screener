@@ -94,6 +94,8 @@ FOREIGN_HISTORY_DAYS = 120
 TPEX_FOREIGN_SHARES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_qfii"
 MAX_SAFE_SHARES = 2**53 - 1
 TPEX_SHARES_BACKFILL_PER_RUN = 8  # Bounded free public Historical QFII reads per ordinary run.
+TPEX_SHARES_HISTORY_DAYS = 160  # Cover Atlas's default 150 daily candles plus a small margin.
+TPEX_SHARES_MAX_CALENDAR_DAYS = 280  # Bound the older-session search without adding jobs.
 HOLDER_HISTORY_WEEKS = 53  # 52-week delta needs the baseline plus 52 observations
 # 單日或單次下載解析出的股票數，至少要涵蓋名單中該市場股票的這個比例，否則視為格式或內容有問題
 MIN_COVERAGE = 0.5
@@ -936,29 +938,51 @@ def parse_tpex_dated_shares(body, expected, member_codes) -> dict:
 
 
 def backfill_tpex_share_days(history, ratio_dates, fetch, member_codes, today):
-    """Backfill only absent dates already verified by the dated ratio feed."""
+    """Prioritize known sessions; extend beyond the 120-day ratio report using exact counts."""
     if not member_codes:
         return []
-    missing = sorted({day for day in ratio_dates if day <= today.isoformat()} - set(history.dates), reverse=True)
+    known = sorted({day for day in ratio_dates if day <= today.isoformat()})
+    existing = set(history.dates)
+    missing = sorted(set(known) - existing, reverse=True)
+    candidates = [(day, True) for day in missing[:TPEX_SHARES_BACKFILL_PER_RUN]]
+    if (len(known) >= FOREIGN_HISTORY_DAYS and len(history.dates) < TPEX_SHARES_HISTORY_DAYS
+            and len(candidates) < TPEX_SHARES_BACKFILL_PER_RUN):
+        # Start before the oldest dated observations; never infer that a weekday
+        # was a session. Exact official same-day publication is required to add it.
+        anchor = min(history.dates[0], known[0]) if history.dates else known[0]
+        cursor = date.fromisoformat(anchor) - timedelta(days=1)
+        earliest = today - timedelta(days=TPEX_SHARES_MAX_CALENDAR_DAYS)
+        while cursor >= earliest and len(candidates) < TPEX_SHARES_BACKFILL_PER_RUN:
+            if cursor.weekday() < 5 and cursor.isoformat() not in existing:
+                candidates.append((cursor.isoformat(), False))
+            cursor -= timedelta(days=1)
     added = []
     bad = 0
-    for day in missing[:TPEX_SHARES_BACKFILL_PER_RUN]:
+    for day, known_session in candidates:
         try:
-            body = fetch(TPEX_URLS[1].format(**_date_forms(date.fromisoformat(day))))
+            body = _decode_json(fetch(TPEX_URLS[1].format(**_date_forms(date.fromisoformat(day)))))
             rows = parse_tpex_dated_shares(body, day, member_codes)
         except (FetchError, ValueError):
-            rows = {}
+            body, rows = None, {}
         if rows:
             history.add(day, rows)
             added.append(day)
             bad = 0
+        elif not known_session and isinstance(body, dict) and (
+            NODATA_PATTERN.search(str(body.get("stat", "")))
+            or (body.get("stat") == "ok" and parse_date(body.get("date")) == day
+                and any(isinstance(table, dict) and parse_date(table.get("date")) == day and table.get("data") == []
+                        for table in body.get("tables") or []))
+        ):
+            # A dated empty official table (e.g. 2026-04-03) is not a bad
+            # session, and doesn't put a zero or a calendar day in the history.
+            continue
         else:
             bad += 1
             if bad >= CONSECUTIVE_FAILURE_LIMIT:
                 break
-    history.trim(FOREIGN_HISTORY_DAYS)
+    history.trim(TPEX_SHARES_HISTORY_DAYS)
     return sorted(added)
-
 
 def update_foreign_shares(history: History, fetch, today: date, member_codes) -> Outcome:
     """Accept a single dated, licensed snapshot. Never reconstruct from percentages or trades."""
@@ -1001,7 +1025,7 @@ def update_foreign_shares(history: History, fetch, today: date, member_codes) ->
     # A truncated repeat cannot erase previously published values.
     added = [day] if day not in history.dates else []
     history.add(day, rows)
-    history.trim(FOREIGN_HISTORY_DAYS)
+    history.trim(TPEX_SHARES_HISTORY_DAYS)
     return Outcome("ok", "僅累積 OpenAPI 實際發布的日快照", added=added)
 
 
@@ -1213,7 +1237,7 @@ def run(args, fetch=None, now=None, env=None) -> int:
         share_axis if isinstance(share_axis, list) and all(_iso_ok(day) for day in share_axis) else None,
         old_stocks, "foreignShares", lambda s: s.endswith(".TWO"), safe_shares,
     )
-    foreign_shares.trim(FOREIGN_HISTORY_DAYS)
+    foreign_shares.trim(TPEX_SHARES_HISTORY_DAYS)
     distributions = {s.split('.')[0]: e['largeHolders'] for s, e in old_stocks.items() if isinstance(e.get('largeHolders'), list)}
 
     if fetch is None:

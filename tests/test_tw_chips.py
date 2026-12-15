@@ -809,5 +809,36 @@ class HistoricalTpexSharesTest(unittest.TestCase):
         self.assertIn("2026/12/09", urls[0])
         self.assertEqual(history.series("6488"), [159_667_330, 161_958_404])
 
+    def test_older_exact_counts_extend_past_the_ratio_window_without_weekend_or_burst(self):
+        today = chips.date(2026, 12, 15)
+        weekdays = [today - chips.timedelta(days=n) for n in range(250)
+                    if (today - chips.timedelta(days=n)).weekday() < 5]
+        known = sorted(day.isoformat() for day in weekdays[:chips.FOREIGN_HISTORY_DAYS])
+        history = chips.History()
+        for day in known:
+            history.add(day, {"6488": 159_667_330})
+        calls = []
+        holiday = weekdays[chips.FOREIGN_HISTORY_DAYS]
+
+        def fetch(url):
+            day = chips.date.fromisoformat(url.split("date=", 1)[1][:10].replace("/", "-"))
+            calls.append(day)
+            self.assertLess(day.isoformat(), known[0])
+            self.assertLess(day.weekday(), 5)
+            if day == holiday:
+                return {"stat": "ok", "date": day.isoformat(),
+                        "tables": [{"date": day.isoformat(), "data": []}]}
+            return self.table(day=day.isoformat(), inner=day.isoformat(), held="159,494,074")
+
+        while len(history.dates) < chips.TPEX_SHARES_HISTORY_DAYS:
+            before = len(calls)
+            new_days = chips.backfill_tpex_share_days(history, known, fetch, {"6488"}, today)
+            self.assertTrue(new_days)
+            self.assertLessEqual(len(calls) - before, chips.TPEX_SHARES_BACKFILL_PER_RUN)
+        self.assertEqual(len(history.dates), 160)
+        self.assertNotIn(holiday.isoformat(), history.dates)
+        self.assertEqual(history.series("6488")[-120:], [159_667_330] * 120)
+        self.assertEqual(history.series("6488")[0], 159_494_074)
+
 if __name__ == "__main__":
     unittest.main()
