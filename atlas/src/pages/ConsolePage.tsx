@@ -480,7 +480,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
               <DataStatusPanel />
               <section className="console-card me-facts" aria-label="報告與行情說明">
                 <DataFacts reportDate={reportDate} generatedAt={report.status === 'ok' ? report.report.generatedAt : null} />
-                <p className="muted me-live-note">盤中每分鐘更新（Yahoo 延遲報價）</p>
+                <p className="muted me-live-note">行情：收盤後顯示收盤價，盤中每分鐘查詢；資料以各市場來源為準。</p>
               </section>
               <StorageModeNotice />
               <DataHealthPanel report={report} />

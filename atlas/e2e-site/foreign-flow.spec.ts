@@ -149,6 +149,10 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   for (const [i, ownership] of [[8, '10,400 張'], [65, null], [22, '0 張'], [83, '11,000 張']] as const) {
     const day = days[i]!, sample = expected.get(day)!;
+    // The mobile trend toggle is farther down in the expanded details. Move
+    // back to the real plot, not coordinates underneath the fixed dock.
+    await foreignCanvas.evaluate(canvas => canvas.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await settleLayout(page);
     const area = (await foreignCanvas.boundingBox())!;
     const x = sessionX(area, bars.length, bars.length - 100 + i);
     if (isMobile) await page.touchscreen.tap(x, area.y + area.height / 2);
@@ -158,16 +162,19 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     if (i === 8) {
       // Hiding and showing the series triggers real native chart reprojections, without
       // touching a different candle. It must inherit the already selected day.
+      const startScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
       for (const pressed of ['false', 'true']) {
         if (isMobile) await toggle.tap();
         else await toggle.press('Enter');
         await expect(toggle).toHaveAttribute('aria-pressed', pressed);
         await settleLayout(page);
       }
+      // Consecutive taps toggle the plot, not iPad Safari’s document zoom.
+      expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeCloseTo(startScale, 3);
     }
     await expect(total).toHaveText(ownership === null ? '該交易日無總持股紀錄' : `${day} · ${ownership}`);
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
-    await expect(paneLegend).toHaveText(`外資 ${sample.text} · 持股 ${ownership ?? '無紀錄'}`);
+    await expect(paneLegend).toHaveText(`${day.slice(5).replace('-', '/')} 外資 ${sample.text} · 持股 ${ownership ?? '無紀錄'}`);
   }
   if (!isMobile) {
     await page.mouse.move(0, 0);
@@ -452,12 +459,15 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
   await disclosure.press('Space');
   await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
 
+  // Before the first gesture, a missing current session uses the latest known value.
+  await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
   for (const width of widths) {
     await page.setViewportSize({ width, height: 844 });
-    await expect(disclosure).toContainText('0 張（10/07）');
+    await page.mouse.move(1, 1);
+    if (!isMobile) await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
     await expect(disclosure).not.toContainText('末筆無資料');
-    await expect(disclosure).toContainText(/0\.00%/);
-    await expect(disclosure).toContainText(/舊/);
+    await expect(disclosure).toHaveAccessibleName(/0\.00%/);
+    await expect(disclosure).toHaveAccessibleName(/舊/);
     await checkCollapsed(width);
     const foreignCanvas = plot.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(1)
       .locator('td:nth-child(2) canvas').last();
@@ -474,7 +484,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
       for (const match of signed) if (!found.has(match) && match.test(text)) {
         found.add(match);
         // The amount under the crosshair is drawn in the pane; the compact row never reflows.
-        await expect(flow.locator('.foreign-pane-readout')).toHaveText('外資 ' + text.split(' · ')[1]);
+        await expect(flow.locator('.foreign-pane-readout')).toHaveText(text.slice(5, 10).replace('-', '/') + ' 外資 ' + text.split(' · ')[1]);
         await expect(disclosure).toHaveText(headline, { useInnerText: true });
         await checkCollapsed(width);
       }
@@ -786,13 +796,13 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await expect(region.getByRole('button', { name: '總持股趨勢' })).toHaveAttribute('aria-pressed', 'true');
   const total = region.getByLabel('外資總持股（張）');
   await expect(total).toHaveText(dates[3] + ' · 80,103 張');
-  await expect(region.locator('.foreign-pane-readout')).toHaveText('外資 +3,289 張 · 持股 80,103 張');
+  await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[3]!.slice(5).replace('-', '/')} 外資 +3,289 張 · 持股 80,103 張（3.20%）`);
   await expect(panes).toHaveCount(2);
   for (const [i, amount] of [[2, '0 張'], [1, '無資料'], [0, '-1,100 張']] as const) {
     await total.press('ArrowLeft');
     await expect(total).toHaveText(dates[i] + ' · 80,10' + i + ' 張');
     await expect(flow).toHaveText(dates[i] + ' · ' + amount);
-    await expect(region.locator('.foreign-pane-readout')).toHaveText(`外資 ${amount} · 持股 80,10${i} 張`);
+    await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[i]!.slice(5).replace('-', '/')} 外資 ${amount} · 持股 80,10${i} 張`);
   }
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
   await expect(region).not.toContainText('FinMind');
@@ -915,7 +925,7 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     const ctx = CanvasRenderingContext2D.prototype;
     const fill = ctx.fillText, arc = ctx.arc;
     ctx.fillText = function (text, ...args) {
-      if (this.canvas.closest('td:nth-child(3)') && /^[\d,.-]+$/.test(text)) {
+      if (this.canvas.closest('td:is(:first-child, :nth-child(3))') && /^[\d,.-]+$/.test(text)) {
         this.canvas.dataset.tickLabels = ((this.canvas.dataset.tickLabels ?? '') + ' ' + text).slice(-500);
       }
       fill.call(this, text, ...args);
@@ -953,16 +963,16 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
   await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
   await page.route('**/research/institutions/TWO.json', route => route.fulfill({ status: 206, contentType: 'application/json', body }));
   await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
-    version: 1, axes: { foreignShares: dates.slice(-3) }, sources: { tpexShares: { status: 'ok' } },
-    stocks: { [symbol]: { foreignShares: { count: 161958404, asOf: dates.at(-1), series: [160604105, 160880012, 161958404] } } },
+    version: 1, axes: { foreignShares: dates.slice(-3) }, sources: { tpex: { status: 'ok' }, tpexShares: { status: 'ok' } },
+    stocks: { [symbol]: { foreign: { pct: 30.66, asOf: dates.at(-1) }, foreignShares: { count: 161958404, asOf: dates.at(-1), series: [160604105, 160880012, 161958404] } } },
   } }));
   await Promise.all([
     page.waitForResponse('**/report/tw-chips.json'),
     page.waitForResponse('**/research/institutions/TWO.json'),
     page.goto('./?page=chart&symbol=6488.TWO&tf=1D'),
   ]);
-  await expect(page.locator('.foreign-pane-readout')).toHaveText('外資 -2,738 張（10/07） · 持股 161,958 張');
-  await expect(page.locator('.foreign-flow-disclosure')).toContainText('-2,738 張（10/07）');
+  await expect(page.locator('.foreign-pane-readout')).toHaveText('10/07 外資 -2,738 張 · 持股 161,958 張（30.66%）');
+  await expect(page.locator('.foreign-flow-disclosure')).toHaveAccessibleName(/-2,738 張（10\/07）/);
   const pane = page.getByTestId('chart').locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(1);
   for (const height of [900, 992]) {
     await page.setViewportSize({ width: 600, height });
@@ -970,7 +980,15 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     await expectForeignChartAboveDock(page);
     const axis = pane.locator('td:nth-child(3) canvas[data-tick-labels]').first();
     await expect(axis).toHaveAttribute('data-tick-labels', /\d,\d{3}/);
-    expect(await axis.getAttribute('data-tick-labels')).not.toContain('.');
+    expect(await axis.getAttribute('data-tick-labels')).not.toMatch(/[.-]/);
+    const left = pane.locator('td:first-child canvas[data-tick-labels]').first();
+    await expect(left).toHaveAttribute('data-tick-labels', /(?:^| )-\d{1,3}(?:,\d{3})+(?= |$)/);
+    const credit = page.getByTestId('chart').locator('#tv-attr-logo');
+    await expect(credit).toBeVisible();
+    await expect(credit).toHaveAttribute('href', /^https:\/\/www\.tradingview\.com\//);
+    const plot = (await pane.locator('td:nth-child(2)').boundingBox())!;
+    expect((await credit.boundingBox())!.x).toBeGreaterThanOrEqual(plot.x + plot.width);
+    expect(await left.getAttribute('data-tick-labels')).not.toContain('.');
     const markers = pane.locator('td:nth-child(2) canvas[data-point-y]').first();
     await expect(markers).toHaveAttribute('data-point-y', / \S+ \S+ \S+$/);
     const y = (await markers.getAttribute('data-point-y'))!.trim().split(' ').slice(-3).map(Number);
@@ -978,6 +996,15 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     expect(Math.min(...y)).toBeGreaterThan(0.2);
     expect(Math.max(...y)).toBeLessThan(0.9);
     expect(Math.max(...y) - Math.min(...y)).toBeLessThan(0.3);
+  }
+  if (info.project.name === 'desktop-chromium') {
+    for (const width of [600, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await settleLayout(page);
+      const path = info.outputPath(`pwa-atlas-b13-b-27-28-${width}.png`);
+      await page.screenshot({ path, scale: 'css' });
+      await info.attach(`外資獨立左右軸與單行圖例 ${width}px`, { path, contentType: 'image/png' });
+    }
   }
   if (info.project.name === 'mobile-chromium') {
     await page.setViewportSize({ width: 390, height: 844 });

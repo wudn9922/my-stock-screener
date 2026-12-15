@@ -443,6 +443,7 @@ export function Site() {
             <Suspense fallback={pageFallback}>
               <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement}
                 onExit={chartBack}
+                onManageLists={manageLists}
                 onStockView={changeStockView} />
             </Suspense>
           </RouteBoundary>

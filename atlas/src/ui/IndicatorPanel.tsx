@@ -153,7 +153,7 @@ export function IndicatorPanel({
     <section className="indicator-panel">
       <div className="section-heading">
         <span>均線與成交量</span>
-        <span>{indicators.length}</span>
+        <span>{indicators.length}{indicators.length === 0 && showsDefault ? `（預設 ${DEFAULT_MA_TYPE} ${DEFAULT_MA_PERIOD} 顯示中）` : ''}</span>
       </div>
       <p className="muted small" data-testid="indicator-scope">
         {worldAssetFor(symbol)?.ticker ?? symbol} · {timeframe} 股票＋週期專屬

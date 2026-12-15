@@ -34,6 +34,7 @@ export interface LiveDaily {
   symbol: string;
   /** Validated daily rows (about one month), oldest first. */
   bars: readonly Bar[];
+  missingVolumeAt?: number[];
   quote?: Quote;
   /** Unix seconds the batch was received. */
   retrievedAt: number;
@@ -134,6 +135,7 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
     const result: BarResult = normalizeYahooResponse(raw, retrievedAt, '1D', symbol);
     const quote = result.quote && { ...result.quote, market: result.market, source: (result.quote.source ?? YAHOO_SOURCE).replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
     return { symbol, bars: result.bars, ...(quote ? { quote } : {}), retrievedAt,
+      ...(result.missingVolumeAt?.length ? { missingVolumeAt: result.missingVolumeAt } : {}),
       source: result.source.replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
   } catch {
     return null;

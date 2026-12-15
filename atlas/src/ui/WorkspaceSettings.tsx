@@ -65,7 +65,7 @@ export function WorkspaceSettings({ store }: { store: AppStore }) {
         <span>新畫線預設樣式</span>
         <span>本機</span>
       </div>
-      <HelpDisclosure label="設定與備份說明">啟用儲存時，畫線、指標與設定會自動儲存。「匯出設定」會備份所有股票的畫線、指標與提醒；行情資料不在備份內。</HelpDisclosure>
+      <HelpDisclosure label="設定與備份說明">啟用儲存時，畫線、指標與設定會自動儲存。「匯出圖表設定檔」會備份所有股票的畫線、指標與提醒；行情資料不在備份內。</HelpDisclosure>
       <form className="research-form" onSubmit={save}>
         
         <label>

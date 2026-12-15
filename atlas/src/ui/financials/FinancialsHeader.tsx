@@ -1,5 +1,7 @@
-import { useState } from 'react';
-import { ChevronLeft, Info, Search, X } from 'lucide-react';
+import { StockHeaderSymbol } from '../StockHeaderIdentity';
+import { getMarketProfile } from '../../market-data/MarketProfile';
+import { useState, type ReactNode } from 'react';
+import { ChevronLeft, Info } from 'lucide-react';
 import type { FinancialHistory, PeriodKind } from '../../fundamentals/FinancialHistory';
 import type { FinancialsDisplayMode } from '../../app/routes';
 import { SymbolSearch, type LocalSymbol, type SearchResult } from '../SymbolSearch';
@@ -22,6 +24,7 @@ export interface FinancialsHeaderProps {
   localSymbols: readonly LocalSymbol[];
   /** Taiwan listing of the ADR being viewed: the header links to its financials. */
   homeListing?: TwAdrListing | null;
+  commonActions?: ReactNode;
   /** Returns to the chart page, optionally in its 價量／研究 view. */
   onBack: (view?: StockView) => void;
   onExit: () => void;
@@ -34,12 +37,13 @@ export interface FinancialsHeaderProps {
 }
 
 export function FinancialsHeader({
-  symbol, name, history, kind, showQuarterly, futuHref, mode, localSymbols, homeListing, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
+  symbol, name, history, kind, showQuarterly, futuHref, mode, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
 }: FinancialsHeaderProps) {
   const [searching, setSearching] = useState(!symbol);
   const [qualityOpen, setQualityOpen] = useState(false);
   const ticker = symbol ? displayTicker(symbol) : null;
-  const searchLabel = ticker ? `搜尋其他股票（目前 ${ticker}）` : '搜尋其他股票';
+  const market = getMarketProfile(symbol);
+  const marketLabel = !symbol ? undefined : market.market === 'TW' ? market.exchange === 'TWSE' ? '上市' : '上櫃' : '美股';
   const level = history?.quality.level ?? null;
   // The provider rates historical coverage and quality, not the completeness of the most recent quarter.
   const historyLabel = level ? LEVEL_TEXT[level] : '未評定';
@@ -53,28 +57,20 @@ export function FinancialsHeader({
           <button type="button" className="icon-button ws-back fin-back" onClick={symbol ? onExit : () => onBack()} aria-label={symbol ? '返回' : '回到圖表'}>
             <ChevronLeft size={22} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className="ws-symbol fin-title"
-            aria-label={searching ? '關閉搜尋' : searchLabel}
-            aria-expanded={searching}
-            aria-controls="fin-symbol-search"
-            onClick={() => setSearching((open) => !open)}
-          >
-            <span className="ws-symbol-text">
-              <b>{ticker ?? '財報分析'}</b>
-              <small>
-                {name && symbol && name.toUpperCase() !== symbol && name !== ticker && (
-                  <span className="ws-symbol-name">{name}</span>
-                )}
-                {history && <span className="ws-market-tag">{history.currency}</span>}
-              </small>
-            </span>
-            {searching
-              ? <X size={15} className="ws-symbol-icon" aria-hidden="true" />
-              : <Search size={15} className="ws-symbol-icon" aria-hidden="true" />}
-          </button>
-          <div className="fin-head-tools">
+          <StockHeaderSymbol compact ticker={ticker ?? undefined} suffix={symbol?.slice(ticker?.length ?? 0)}
+            name={name && symbol && name.toUpperCase() !== symbol && name !== ticker ? name : undefined}
+            market={marketLabel} className="fin-title" open={searching} controls="fin-symbol-search" onSearch={() => setSearching(value => !value)} />
+          {commonActions}
+        </div>
+        {symbol && (
+          <div className="ws-stock-controls stock-page-controls">
+            <StockTabs active="financials" tabs={stockViews ? undefined : ['chart', 'financials']}
+              onSelect={tab => tab !== 'financials' && onBack(tab)} />
+          </div>
+        )}
+      </div>
+      <div className="fin-head-row">
+        <div className="fin-head-tools">
             {(futuHref && symbol || homeListing && onHomeListing) && (
               <FinancialNote label="其他查詢" className="fin-other-queries">
                 {futuHref && symbol && (
@@ -107,16 +103,7 @@ export function FinancialsHeader({
                 {historyLabel}
               </button>
             )}
-          </div>
         </div>
-        {symbol && (
-          <div className="ws-stock-controls stock-page-controls">
-            <StockTabs active="financials" tabs={stockViews ? undefined : ['chart', 'financials']}
-              onSelect={tab => tab !== 'financials' && onBack(tab)} />
-          </div>
-        )}
-      </div>
-      <div className="fin-head-row">
         {showQuarterly && (
           <div className="segmented compact" role="group" aria-label="期間">
             {(

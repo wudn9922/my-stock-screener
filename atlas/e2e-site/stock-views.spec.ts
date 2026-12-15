@@ -56,6 +56,10 @@ test('K線｜財務｜價量｜研究 switch views of one stock and keep the sam
   const volume = page.getByRole('region', { name: '價量', exact: true });
   await expect(volume.getByText('上漲縮量比例', { exact: true })).toBeVisible();
   await expect(volume.getByTestId('ma-recommendation')).toHaveCount(0);
+  const grid = volume.locator('.volume-ratios-grid');
+  await expect(grid.locator(':scope > div')).toHaveCount(4);
+  expect(await grid.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(2);
+  expect(await volume.evaluate(node => getComputedStyle(node).overflowY)).toBe('visible');
   await openStockMenu(page);
   await page.getByTestId('ma-recommendation-toggle').click();
   await expect(page.getByRole('region', { name: '建議均線', exact: true })).toBeVisible();
@@ -82,6 +86,13 @@ test('財務 tabs open the chart page in the chosen view; opening another stock 
   await page.goto('./?page=financials&symbol=AAPL&tf=1D');
   const financialTabs = page.locator('.fin-head').getByRole('navigation', { name: '個股頁面' });
   await expect(financialTabs.getByRole('button')).toHaveText(['K線', '財務', '價量', '研究']);
+  const identity = page.locator('.fin-head-main');
+  await expect(identity.getByRole('button', { name: '切換股票（目前 AAPL）' })).toBeVisible();
+  await expect(identity.getByRole('button', { name: /^(加入清單：AAPL|已在清單中，管理 AAPL 的清單)$/ })).toBeVisible();
+  await expect(identity.getByRole('button', { name: '分享個股連結' })).toBeVisible();
+  await identity.getByRole('button', { name: '更多操作' }).click();
+  await expect(identity.getByRole('button', { name: '開啟 K 線圖表' })).toBeVisible();
+  await identity.getByRole('button', { name: '更多操作' }).click();
   await financialTabs.getByRole('button', { name: '價量', exact: true }).click();
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');

@@ -1,5 +1,5 @@
 import type { BarResult } from "./MarketDataProvider";
-import { getMarketProfile, sessionDate } from "./MarketProfile";
+import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate } from "./MarketProfile";
 import type { MarketCalendarStore } from "./MarketCalendar";
 import { worldAssetFor } from "./worldAssets";
 
@@ -14,6 +14,7 @@ export type SameTimeVolume =
       previousDate: string;
       previousSessionVerified?: boolean;
       cutoff: string;
+      comparison?: "full-session";
       delayMinutes?: number;
       source: string;
       stale: boolean;
@@ -135,4 +136,44 @@ export function sameTimeVolume(
     stale,
     ...(!stale && inSession && lag >= 5 ? { delayMinutes: lag } : {}),
   };
+}
+
+/** A partial market-hours bucket is never relabelled a full-day volume. Use the native
+ * daily market feed after its regular close, and require evidence for both trading dates. */
+export function fullSessionVolume(
+  daily: Pick<BarResult, "bars" | "quote" | "archive" | "asOf" | "missingVolumeAt" | "source" | "sourceStale" | "cacheStatus" | "closedSessions">,
+  symbol: string, now: number, calendar: Pick<MarketCalendarStore, "recentSessions" | "session">,
+): SameTimeVolume {
+  const pending = (reason: string): SameTimeVolume => ({ status: "unavailable", reason, volumeUnverified: true });
+  if (isIndexSymbol(symbol) || worldAssetFor(symbol) || daily.sourceStale || daily.cacheStatus === "stale")
+    return pending("無法確認當日全日成交量。");
+  const profile = getMarketProfile(symbol);
+  const date = sessionDate(now, profile);
+  const session = calendar.session(profile, now * 1000);
+  const close = session?.close ?? marketDateTime(date, profile.sessionCloseMinutes, profile);
+  const onWeekend = [0, 6].includes(new Date(date + "T12:00:00Z").getUTCDay());
+  const closed = new Set(daily.closedSessions);
+  if (session === null || (!session && onWeekend) || closed.has(date) || now < close)
+    return pending("當日尚未收盤或沒有交易。");
+  const current = daily.bars.at(-1), previous = daily.bars.at(-2);
+  if (!current || !previous || calendarDate(current.time, profile) !== date)
+    return pending("尚未收到當日的日 K 全日成交量。");
+  const previousDate = calendarDate(previous.time, profile);
+  const scheduled = calendar.recentSessions(profile.market, date, 2, closed);
+  const expectedPrevious = scheduled.at(-1) === date ? scheduled.at(-2) : undefined;
+  // If the exchange calendar has no data, only accept an adjacent weekday.
+  const weekday = new Date(date + "T12:00:00Z");
+  do { weekday.setUTCDate(weekday.getUTCDate() - 1); } while ([0, 6].includes(weekday.getUTCDay()));
+  if (previousDate !== (expectedPrevious ?? weekday.toISOString().slice(0, 10)))
+    return pending("前一交易日缺少可比較的日 K 全日成交量。");
+  const print = daily.quote?.regularSessionPrint?.asOf ?? daily.quote?.asOf ?? 0;
+  const published = (daily.archive?.lastDate ?? "") >= date;
+  if (!published && (!(daily.asOf && daily.asOf >= close) || print < close || sessionDate(print, profile) !== date))
+    return pending("尚未核對收盤成交，暫不將盤中量視為全日量。");
+  if ([current, previous].some(bar => bar.volumeUnknown || daily.missingVolumeAt?.includes(bar.time)
+    || !Number.isFinite(bar.volume) || bar.volume < 0) || previous.volume <= 0)
+    return pending("缺少可比較的全日成交量。");
+  return { status: "ok", ratio: current.volume / previous.volume, currentVolume: current.volume, previousVolume: previous.volume,
+    date, previousDate, previousSessionVerified: expectedPrevious !== undefined, cutoff: "", source: daily.source, stale: false,
+    comparison: "full-session" };
 }

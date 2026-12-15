@@ -24,7 +24,7 @@ describe('Taiwan native intraday bars and delayed coverage', () => {
   it('labels the observed Yageo interval, not the later quote time or 13:30:47 response time', () => {
     expect(result.bars).toEqual([{time:unix('13:05:00'), open:360, high:361, low:359.5, close:360.5, volume:418782}]);
     expect(taiwanCandleCoverage(result,'5m',tw,unix('13:30:47'))).toBe('最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
-    expect(quoteStatus(symbol, {asOf:unix('13:10:00'), dataState:'delayed'}, undefined, unix('13:30:47') * 1000)).toBe('已收盤 · 延遲來源最後報價 12/07 13:10 台北');
+    expect(quoteStatus(symbol, {asOf:unix('13:10:00'), dataState:'delayed'}, undefined, unix('13:30:47') * 1000)).toBe('已收盤 · 尚待收盤價（最近報價 12/07 13:10 台北）');
     const formatTime = marketTimeOptions(tw,'5m').localization?.timeFormatter as TimeFormatterFn<Time>;
     expect(formatTime(unix('13:05:00') as UTCTimestamp)).toMatch(/^2026\/12\/07.*13:05 台北$/);
     expect(taiwanCandleCoverage(result,'5m',tw,unix('13:08:00'))).toContain('區間尚未結束');

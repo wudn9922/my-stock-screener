@@ -46,14 +46,13 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
           })}
         </ul>
       )}
-      {strip.index !== null && (
+      {strip.index !== null && (missing.length > 0 || strip.index < quarterly.labels.length - 1 || applicable.length < strip.cells.length) && (
         <p className="fin-quarter-caption">
           {strip.index !== latest.index && latest.index !== null
             ? `${latest.period} 僅有 EPS ${latest.cells[0]!.value}，改列最近完整季度 ${strip.period}；`
             : strip.index < quarterly.labels.length - 1 ? '最新期無主要欄位，顯示最近可用季度；' : ''}
-          本季主要欄位可用 {applicable.length - missing.length}/{applicable.length}
-          {missing.length > 0 && `；目前缺：${missing.map((cell) => cell.label).join('、')}`}
-          {applicable.length < strip.cells.length && (bank ? '；金融業毛利率不適用' : '；毛利率不適用')}
+          {missing.length > 0 && `本季缺 ${missing.length} 個欄位（${missing.map((cell) => cell.label).join('、')}）。`}
+          {applicable.length < strip.cells.length && (bank ? '金融業毛利率不適用。' : '毛利率不適用。')}
         </p>
       )}
       {strip.index !== null && (
