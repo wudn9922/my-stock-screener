@@ -92,7 +92,7 @@ it('names regular-lot scope only for verified Fugle intraday, and never calls un
 
 it('uses a date instead of an isolated day-number at five-minute session boundaries', () => {
   const f = marketTimeOptions(tw, '5m').timeScale?.tickMarkFormatter;
-  if (!f) throw new Error('missing five-minute time-axis formatter');
+  if (typeof f !== 'function') throw new Error('missing five-minute time-axis formatter');
   expect(f((Date.parse('2026-12-16T09:00:00+08:00') / 1000) as UTCTimestamp, TickMarkType.DayOfMonth, 'zh-TW')).toBe('12/16');
   expect(f(close as UTCTimestamp, TickMarkType.Time, 'zh-TW')).toBe('13:30');
 });

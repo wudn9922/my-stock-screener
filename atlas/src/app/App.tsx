@@ -1424,7 +1424,7 @@ export function App({
   const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
   const compactQuoteState = taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
     : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel;
-  const compactQuoteBadge = pendingStockClose ? <span role="status" data-testid="stock-close-pending">{entryQuote?.failed ? '尚未取得當日收盤' : '收盤資料更新中…'}</span> : showTaiwanQuoteLoading ? '報價載入中…'
+  const compactQuoteBadge = pendingStockClose ? <span role="status" data-testid="stock-close-pending">收盤資料更新中…</span> : showTaiwanQuoteLoading ? '報價載入中…'
     : <><span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{compactQuoteState}</span>報價</>;
   const chartStatus = (idle: boolean) => (
     <div className={`chart-status ${idle ? 'chart-status-idle' : 'ws-more-status'}`}>
@@ -1656,7 +1656,7 @@ export function App({
             {headerChangePercent !== null ? ` (${formatPercent(headerChangePercent)})` : ''}
           </span>
           <small>{unit}</small>
-          {pendingStockClose && <small role="status" data-testid="stock-close-pending">{entryQuote?.failed ? '尚未取得當日收盤' : '收盤資料更新中…'}</small>}
+          {pendingStockClose && <small role="status" data-testid="stock-close-pending">收盤資料更新中…</small>}
           {showTaiwanQuoteLoading && !pendingStockClose && <small className="ws-live-time">報價載入中…</small>}
           {compactLiveStatus && <small className="ws-live-time" data-testid="live-time">{compactLiveStatus}</small>}
         </div>

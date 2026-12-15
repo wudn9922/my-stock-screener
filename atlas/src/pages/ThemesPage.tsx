@@ -522,7 +522,7 @@ export default function ThemesPage({
           <h2 className="page-title">{view === 'map' ? '產業熱力圖' : '題材輪動'}</h2>
           {view !== 'map' && market === 'us' && state.status === 'ok' && (
             <p className="page-sub" data-testid="us-theme-data-date">
-              美股題材資料日 <time dateTime={state.data.asOf}>{formatDateTime(state.data.asOf, false)}</time> · 基準 {state.data.benchmark.label}
+              美股題材資料日 <time dateTime={state.data.asOf ?? undefined}>{formatDateTime(state.data.asOf, false)}</time> · 基準 {state.data.benchmark.label}
             </p>
           )}
           <PageFooterNote><p className="page-sub">
