@@ -107,13 +107,14 @@ def limit_reason(session, key):
 
 
 def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep,
-        explain=None):
+        explain=None, rss_stop=None):
     """chosen: list of (kind, company). Returns per-kind counters and result rows."""
     counts = {kind: dict(written=0, skipped=0, failed=0) for kind in ("missing", "qwen")}
     rows = []
     stop_reason = "list finished"
     route = next(iter(providers.rows))
     streak = 0
+    news_down = 0  # consecutive "RSS unavailable"; rss_stop of them ends the run instead of walking the whole list
     explained = False
     queue = list(chosen)
     while queue:
@@ -165,12 +166,16 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
                 "; no free requests left today" if left is not None and left[0] == 0 else "; upstream still busy")
         elif status == "written":
             streak = 0
+        news_down = news_down + 1 if reason == "RSS unavailable" else 0
+        if rss_stop is not None and news_down >= rss_stop:
+            stop = True
         queue.pop(0)
         counts[kind][status] += 1
         rows.append((kind, symbol, status, reason))
         print(f"stock_result kind={kind} symbol={pe.normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
         if stop:
-            stop_reason = reason
+            stop_reason = f"News feed unavailable ({news_down} stocks in a row)" if (
+                rss_stop is not None and news_down >= rss_stop) else reason
             break
     return counts, rows, stop_reason
 
