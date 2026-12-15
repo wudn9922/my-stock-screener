@@ -16,7 +16,7 @@ function drawingInAlertTimeframe(drawing: Drawing, timeframe: Timeframe) {
 export function referenceLevel(alert: AlertDefinition, drawings: readonly Drawing[]) {
   if (alert.kind === 'drawing') {
     const drawing = referencedDrawing(alert, drawings);
-    return drawing && drawingInAlertTimeframe(drawing, alert.timeframe) ? drawing.points[0].price : null;
+    return drawing && drawingInAlertTimeframe(drawing, alert.timeframe!) ? drawing.points[0].price : null;
   }
   return alert.kind === 'level' ? alert.level ?? null : null;
 }
@@ -32,7 +32,7 @@ export function evaluateAlerts(definitions: readonly AlertDefinition[], bars: re
     const drawing = referencedDrawing(alert, drawings);
     const staticLevel = referenceLevel(alert, drawings);
     if (alert.kind === 'drawing' && !drawing) return { ...alert, enabled: false, invalidReason: 'Drawing reference unavailable', baseline: null };
-    if (alert.kind === 'drawing' && drawing && !drawingInAlertTimeframe(drawing, alert.timeframe)) {
+    if (alert.kind === 'drawing' && drawing && !drawingInAlertTimeframe(drawing, alert.timeframe!)) {
       return { ...alert, enabled: false, invalidReason: 'Referenced drawing is scoped to another timeframe', baseline: null };
     }
     if (alert.kind === 'drawing' && staticLevel === null) return { ...alert, enabled: false, invalidReason: 'Drawing reference unavailable', baseline: null };
@@ -75,7 +75,7 @@ export function reconcileDrawingAlerts(alerts: readonly AlertDefinition[], symbo
     if (a.symbol !== symbol || a.kind !== 'drawing') return a;
     const drawing = referencedDrawing(a, drawings);
     if (!drawing) return { ...a, enabled: false, invalidReason: 'Referenced drawing was deleted', baseline: null };
-    if (!drawingInAlertTimeframe(drawing, a.timeframe)) {
+    if (!drawingInAlertTimeframe(drawing, a.timeframe!)) {
       return { ...a, enabled: false, invalidReason: 'Referenced drawing is scoped to another timeframe', baseline: null };
     }
     const price = drawing.points[0].price;

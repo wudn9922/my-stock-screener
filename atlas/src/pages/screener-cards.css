@@ -122,11 +122,3 @@
     pointer-events: none;
   }
 }
-
-/* Keep the desktop-only RS field aligned without changing compact or phone cards. */
-@media (min-width: 1100px) {
-  .screener-page .screener-body[data-density='detail'] :is(.screener-head, .screener-row) {
-    grid-template-columns: minmax(160px, 230px) minmax(0, 1fr) 78px 84px 120px 18px;
-  }
-  .screener-body .row-rs { text-align: right; color: var(--text-2); }
-}

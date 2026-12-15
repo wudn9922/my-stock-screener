@@ -112,6 +112,7 @@ export interface StrategyResult {
   trades: ClosedTrade[];
   markers: ExecutionMarker[];
   equity: EquityPoint[];
+  hold: { equity: EquityPoint[]; totalReturn:number; maxDrawdown:number } | null;
   openPosition: OpenPosition | null;
   metrics: StrategyMetrics;
 }
