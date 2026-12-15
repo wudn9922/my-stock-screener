@@ -1,0 +1,169 @@
+"""Owner-run manual fill on OrcaRouter / Zro free models (Tencent HY4 Preview, DeepSeek V4.1 Flash).
+
+compare: for a few Qwen-made reports (oldest first), ask every chosen route for
+the same stock and save each answer, the existing Qwen report and the prompt
+under --out for a blind side-by-side review. Nothing is published.
+
+fill: like the ember fill, write missing reports, then replace Qwen-made
+reports oldest first, on ONE chosen route. A failed replacement keeps the old
+report. Only the route's own key is used; the shared daily ledger is not read
+or written, and any reported charge or unexpected model stops the route.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import time
+
+import requests
+
+from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_ember_fill as ember
+
+ROUTES = {
+    "orca-hy4": (pe.ORCA_SECRET, "tencent/hy4-preview-free"),
+    "orca-v41": (pe.ORCA_SECRET, "deepseek/deepseek-v4.1-flash-free"),
+    "zro-v41": (pe.ZRO_SECRET, pe.ZRO_MODEL),
+}
+# Owner's choice (2026-12-15): max reasoning, 16000 output tokens, up to 300 s per answer.
+MAX_OUTPUT_TOKENS = 16000
+TIMEOUT_SECONDS = 300
+REASONING_EFFORT = "max"
+MAX_CALLS = 50  # OrcaRouter free tier: 50 requests per UTC day; Zro: own cap.
+MAX_COMPARE = 6
+
+
+def route_row(name, daily_limit):
+    secret, model = ROUTES[name]
+    row = pe.aa_orcarouter_provider(model, daily_limit) if secret == pe.ORCA_SECRET else pe.aa_zro_provider(daily_limit)
+    return dict(row, max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS,
+                reasoning_effort=REASONING_EFFORT)
+
+
+def make_providers(session, env, name, daily_limit, deadline, current=pe.now, **options):
+    secret = ROUTES[name][0]
+    return pe.Providers(session, {secret: env[secret]}, state=pe.empty_budget(current()),
+                        config=[route_row(name, daily_limit)], deadline=deadline, current=current, **options)
+
+
+def compare(companies, output, out, session, sec, factories, current=pe.now):
+    """factories: {route: Providers}. Returns rows of (symbol, route, status, reason)."""
+    rows = []
+    for company in companies:
+        symbol = company["symbol"]
+        stamp = current()
+        try:
+            public, news, segments = pe.evidence_for(company, session, sec, stamp)
+        except (pe.UnresolvedEvidence, pe.Skipped, pe.Transient, requests.RequestException, KeyError, TypeError,
+                ValueError, pe.ET.ParseError):
+            rows.append((symbol, "-", "skipped", "evidence unavailable"))
+            continue
+        safe = pe.normalize(public["symbol"]) or "-"
+        (out / "evidence").mkdir(parents=True, exist_ok=True)
+        (out / "qwen").mkdir(parents=True, exist_ok=True)
+        try:
+            prompt = pe.build_prompt(public, news, segments)[0]
+        except pe.Skipped as error:
+            rows.append((symbol, "-", "skipped", pe.stock_failure_reason(error)))
+            continue
+        (out / "evidence" / (safe + ".txt")).write_text(prompt, encoding="utf-8")
+        old = output / (public["symbol"] + ".json")
+        if old.is_file():
+            (out / "qwen" / (safe + ".json")).write_text(old.read_text(encoding="utf-8"), encoding="utf-8")
+        for name, providers in factories.items():
+            target = out / name
+            target.mkdir(parents=True, exist_ok=True)
+            started = time.monotonic()
+            try:
+                answer = providers.analyze(public, news, segments)
+                pe.write_report(target / (safe + ".json"), public, answer, current())
+                status, reason = "written", "Report written"
+            except (pe.Skipped, pe.StopRun) as error:
+                status, reason = "skipped", pe.stock_failure_reason(error)
+            except (pe.Invalid, pe.Transient, requests.RequestException, KeyError, TypeError, ValueError) as error:
+                status, reason = "failed", pe.stock_failure_reason(error)
+            seconds = round(time.monotonic() - started)
+            rows.append((symbol, name, status, f"{reason} ({seconds}s)"))
+            print(f"compare_result route={name} symbol={safe} status={status} seconds={seconds} reason={reason}", flush=True)
+    return rows
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--selector", required=True)
+    parser.add_argument("--mode", choices=("compare", "fill"), required=True)
+    parser.add_argument("--routes", default="orca-hy4,orca-v41")
+    parser.add_argument("--count", type=int, default=3)
+    parser.add_argument("--max-calls", type=int, default=MAX_CALLS)
+    parser.add_argument("--replace-qwen", action="store_true")
+    parser.add_argument("--out", default="conservative-pe-compare")
+    args = parser.parse_args(argv)
+    env = os.environ
+    names = [name.strip() for name in args.routes.split(",") if name.strip()]
+    if env.get("FREE_FILL_CONFIRMED") != "1" or not names or any(name not in ROUTES for name in names):
+        raise pe.Invalid("Owner confirmation and a known route required")
+    if len(set(names)) != len(names) or any(not env.get(ROUTES[name][0], "").strip() for name in names):
+        raise pe.Invalid("Owner confirmation and a known route required")
+    if args.mode == "fill" and len(names) != 1:
+        raise pe.Invalid("Fill uses exactly one route")
+    if not 1 <= args.max_calls <= MAX_CALLS or not 1 <= args.count <= MAX_COMPARE:
+        raise pe.Invalid("Request counts out of range")
+    job_started = int(env.get("FREE_FILL_JOB_STARTED") or time.time())
+    deadline = time.monotonic() + min(pe.RUN_SECONDS, max(0, 55 * 60 - (time.time() - job_started)))
+    current = pe.now()
+    selected = pe.select_public(args.selector, current)
+    sec = pe.SecSegments()
+    session = requests.Session()
+    pe.OUTPUT.mkdir(parents=True, exist_ok=True)
+    has_segments = lambda company: company["market"] == "US" and bool(sec.segments(company, current.date()))  # noqa: E731
+    if args.mode == "compare":
+        _, qwen = ember.plan(selected, pe.OUTPUT, replace_qwen=True)
+        # Prefer stocks with filing segments, then keep the oldest-first order.
+        qwen.sort(key=lambda company: not has_segments(company))
+        factories = {name: make_providers(session, env, name, args.count, deadline) for name in names}
+        out = Path(args.out)
+        rows = compare(qwen[:args.count], pe.OUTPUT, out, pe.NewsPacer(session), sec, factories)
+        content = ("## Conservative PE free-model comparison (nothing published)\n"
+                   f"Routes: {', '.join(f'{n} = {ROUTES[n][1]}' for n in names)} | reasoning: {REASONING_EFFORT} | "
+                   f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s\n\n"
+                   "| Symbol | Route | Status | Reason |\n|---|---|---|---|\n")
+        content += "".join(f"| {pe.normalize(s) or '-'} | {r} | {st} | {why} |\n" for s, r, st, why in rows)
+        failures = "".join(f"### {n}\n\n" + pe.provider_failure_summary(p) + "\n" for n, p in factories.items())
+        pe.summary(env, content + "\n" + failures)
+        return
+    name = names[0]
+    providers = make_providers(session, env, name, args.max_calls, deadline)
+    missing, qwen = ember.plan(selected, pe.OUTPUT, replace_qwen=args.replace_qwen, has_segments=has_segments)
+    chosen = [("missing", company) for company in missing] + [("qwen", company) for company in qwen]
+    counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers)
+    remaining_qwen = sum(1 for symbol in selected
+                         if (report := ember.read_report(pe.OUTPUT / (symbol + ".json"))) is not None
+                         and ember.is_qwen(report))
+    content = ("## Conservative PE free fill\n"
+               f"Route: {name} | model: {ROUTES[name][1]} | reasoning: {REASONING_EFFORT} | output cap: {MAX_OUTPUT_TOKENS} | "
+               f"timeout: {TIMEOUT_SECONDS}s | requests this run: {sum(providers.used.values())}/{args.max_calls}\n\n"
+               f"Stopped: {stop_reason}\n\n"
+               f"Missing: planned {len(missing)} | filled {counts['missing']['written']} | failed {counts['missing']['failed']}\n\n"
+               f"Qwen: planned {len(qwen)} | replaced {counts['qwen']['written']} | skipped {counts['qwen']['skipped']} | "
+               f"failed {counts['qwen']['failed']} | still Qwen {remaining_qwen}\n\n"
+               "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
+    content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n"
+                       for kind, symbol, status, reason in rows)
+    pe.summary(env, content + "\n" + pe.provider_failure_summary(providers))
+    if output := env.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as stream:
+            written = counts["missing"]["written"] + counts["qwen"]["written"]
+            stream.write(f"publish_reports={'true' if written else 'false'}\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except pe.Invalid as error:
+        safe = str(error) in ("Owner confirmation and a known route required", "Fill uses exactly one route",
+                              "Request counts out of range")
+        raise SystemExit(f"Free fill stopped: {error if safe else 'unavailable'}") from None
+    except (pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
+        raise SystemExit("Free fill stopped: unavailable; no sensitive error details logged") from None

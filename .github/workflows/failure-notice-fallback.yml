@@ -28,6 +28,7 @@ on:
       - "Taiwan warrant data"
       - "Conservative PE AI"
       - "Conservative PE ember fill"
+      - "Conservative PE free fill"
       - "Q4 EPS from 8-K (manual)"
       - "Refresh US Rates"
       - "Research public data"

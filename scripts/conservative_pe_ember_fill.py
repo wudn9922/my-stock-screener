@@ -161,7 +161,7 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
                 providers.disabled.discard(route)
                 providers.cooling.pop(route, None)
                 continue  # Same stock again; the failed attempt is not counted as a result.
-            stop, reason = True, "OpenRouter rate limit (HTTP 429)" + (
+            stop, reason = True, "Rate limit (HTTP 429)" + (
                 "; no free requests left today" if left is not None and left[0] == 0 else "; upstream still busy")
         elif status == "written":
             streak = 0
