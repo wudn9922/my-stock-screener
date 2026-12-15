@@ -35,6 +35,17 @@ def ranking(overrides=None):
     return aa.Ranking("4", aa.parse_entries(ITEMS), overrides or {}, "ok")
 
 
+ORCA_ITEMS = [item("glm-5-3-flash", "GLM-5.3 Flash", 46), item("deepseek-v4-1-flash", "DeepSeek V4.1 Flash", 58)]
+
+
+def orca_ranking():
+    return aa.Ranking("4", aa.parse_entries(ITEMS + ORCA_ITEMS), {}, "ok")
+
+
+def orca_completion(model="z-ai/glm-5.3-flash", **extra):
+    return dict(model=model, choices=[{"finish_reason": "stop", "message": {"content": json.dumps(ANSWER)}}], **extra)
+
+
 class MatchTests(unittest.TestCase):
     def test_normalize_provider_and_report_ids(self):
         self.assertEqual(aa.normalize("qwen/qwen3.8-27b"), "qwen3-8-27b")
@@ -75,6 +86,31 @@ class MatchTests(unittest.TestCase):
         ]
         self.assertEqual(aa.free_openrouter_models(ranking(), rows),
                          [(52, "meta/muse-ember-1.1:free"), (30, "qwen/qwen3.8-27b:free")])
+
+
+    def test_free_orcarouter_models_require_free_ids_and_zero_prices(self):
+        self.assertEqual(aa.normalize("z-ai/glm-5.3-flash-free"), "glm-5-3-flash")
+        rows = [
+            {"id": "z-ai/glm-5.3-flash-free", "pricing": {"request": "0.000000"}},
+            {"id": "deepseek/deepseek-v4.1-flash-free", "pricing": {"request": "0"}},
+            {"id": "deepseek/deepseek-v4.1-flash", "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "vendor/other-model-free", "pricing": {"request": "0.000100"}},
+            {"id": "vendor/other-model-free", "pricing": {}},
+            {"id": "tencent/hy3-free", "pricing": {"request": "0.000000"}},
+            "broken",
+        ]
+        self.assertEqual(aa.free_orcarouter_models(orca_ranking(), rows),
+                         [(58, "deepseek/deepseek-v4.1-flash-free"), (46, "z-ai/glm-5.3-flash-free")])
+
+    def test_orcarouter_catalog_is_public_and_fails_soft(self):
+        session = Mock()
+        session.get.return_value = response(payload={"data": [{"id": "a/b-free"}]})
+        self.assertEqual(aa.orcarouter_catalog(session), [{"id": "a/b-free"}])
+        self.assertNotIn("headers", session.get.call_args.kwargs)
+        session.get.return_value = response(500)
+        self.assertEqual(aa.orcarouter_catalog(session), [])
+        session.get.side_effect = requests.ConnectionError()
+        self.assertEqual(aa.orcarouter_catalog(session), [])
 
 
 class FetchTests(unittest.TestCase):
@@ -192,6 +228,49 @@ class RoutingTests(unittest.TestCase):
             providers.call(m.AA_ROUTE, "prompt", "TEST")
         self.assertIn(m.AA_ROUTE, providers.disabled)
 
+    def test_orcarouter_route_is_validated_and_needs_the_key(self):
+        row = m.aa_orcarouter_provider("z-ai/glm-5.3-flash-free")
+        m.check_openrouter(row)
+        for bad in (dict(row, model="z-ai/glm-5.3-flash"), dict(row, daily_limit=51), dict(row, min_interval_seconds=6),
+                    dict(row, base_url="https://example.com/v1"), dict(row, extra=1), dict(row, id="other"),
+                    dict(m.openrouter_provider(), secret=m.ORCA_SECRET)):
+            with self.subTest(bad=bad), self.assertRaises(m.Invalid):
+                m.check_openrouter(bad)
+        with self.assertRaises(m.Invalid):
+            self.providers().add_route(row)
+        providers = self.providers(env={"GEMINI_API_KEY": "fake", m.ORCA_SECRET: KEY})
+        providers.add_route(row)
+        self.assertIn(m.ORCA_ROUTE, providers.rows)
+
+    def test_orcarouter_route_answers_and_rejects_another_model_or_a_charge(self):
+        session = Mock()
+        session.post.return_value = response(payload=orca_completion(usage={"prompt_tokens": 10}))
+        providers = self.providers(session, {"GEMINI_API_KEY": "fake", m.ORCA_SECRET: KEY})
+        providers.add_route(m.aa_orcarouter_provider("z-ai/glm-5.3-flash-free"))
+        providers.aa_scores = {m.ORCA_ROUTE: 46, "gemini-hydrogen": 44}
+        answer = providers.analyze(PUBLIC, NEWS, SEGMENTS)
+        self.assertEqual(answer["provider"], m.ORCA_ROUTE)
+        self.assertEqual(session.post.call_args.args[0], "https://api.orcarouter.ai/v1/chat/completions")
+        body = session.post.call_args.kwargs["json"]
+        self.assertEqual(body["model"], "z-ai/glm-5.3-flash-free")
+        self.assertEqual(body["max_tokens"], 8192)
+        self.assertNotIn("provider", body)
+        self.assertEqual(session.post.call_args.kwargs["headers"], {"Authorization": "Bearer " + KEY})
+        for payload in (orca_completion("other/model"), orca_completion(usage={"cost": 0.02})):
+            with self.subTest(payload=payload):
+                providers = self.providers(session, {"GEMINI_API_KEY": "fake", m.ORCA_SECRET: KEY})
+                providers.add_route(m.aa_orcarouter_provider("z-ai/glm-5.3-flash-free"))
+                session.post.return_value = response(payload=payload)
+                with self.assertRaises(m.Invalid):
+                    providers.call(m.ORCA_ROUTE, "prompt", "TEST")
+                self.assertIn(m.ORCA_ROUTE, providers.disabled)
+
+    def test_orcarouter_model_names_that_count_as_the_free_model(self):
+        for actual in ("z-ai/glm-5.3-flash-free", "z-ai/glm-5.3-flash", "z-ai/glm-5.3-flash-20261201"):
+            self.assertTrue(m.orcarouter_model_matches(actual, "z-ai/glm-5.3-flash-free"), actual)
+        for actual in ("z-ai/glm-5.3-flash-pro", "z-ai/glm-5.4-flash", None):
+            self.assertFalse(m.orcarouter_model_matches(actual, "z-ai/glm-5.3-flash-free"), actual)
+
     def test_upgrade_without_a_better_provider_spends_nothing(self):
         sec, providers, publish = Mock(), Mock(), Mock()
         providers.available.return_value = []
@@ -282,6 +361,49 @@ class MainTests(unittest.TestCase):
         self.assertIn("artificialanalysis.ai", content)
         self.assertNotIn(KEY, content)
         self.assertNotIn("aa-test", content)
+
+    def test_daily_main_adds_the_best_orcarouter_free_model(self):
+        import os
+        import sys
+        from unittest.mock import patch
+        session = Mock()
+        orca_catalog = {"data": [{"id": "z-ai/glm-5.3-flash-free", "pricing": {"request": "0.000000"}},
+                                 {"id": "deepseek/deepseek-v4.1-flash-free", "pricing": {"request": "0.000000"}}]}
+        session.get.side_effect = [
+            response(payload={"intelligence_index_version": "4", "data": ITEMS + ORCA_ITEMS,
+                              "pagination": {"has_more": False}}),
+            response(payload=orca_catalog),
+        ]
+        session.post.return_value = response(payload=orca_completion("deepseek/deepseek-v4.1-flash"))
+        stamp = m.now()
+        state = m.empty_budget(stamp)
+        env = {"GEMINI_API_KEY": "fake", m.ORCA_SECRET: KEY}
+        provider = m.Providers(session, env, state=state, sleep=Mock(), clock=lambda: 0, current=lambda: stamp)
+        selected = [dict(PUBLIC, symbol="AAA")]
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "reports"
+            output.mkdir()
+            path = Path(directory) / "summary"
+            run_env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
+                       "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", m.ORCA_SECRET: KEY}
+            with (patch.dict(os.environ, run_env, clear=True),
+                  patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "unused"]),
+                  patch.object(m, "public_symbols", return_value=["AAA"]),
+                  patch.object(m.subprocess, "run", return_value=Mock(stdout=json.dumps(selected))),
+                  patch.object(m, "budget_state", return_value=state),
+                  patch.object(m.requests, "Session", return_value=session),
+                  patch.object(m, "Providers", return_value=provider),
+                  patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
+                  patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
+                m.main()
+            content = path.read_text(encoding="utf-8")
+            self.assertEqual(json.loads((output / "AAA.json").read_text())["provider"], m.ORCA_ROUTE)
+        self.assertEqual(provider.rows[m.ORCA_ROUTE]["model"], "deepseek/deepseek-v4.1-flash-free")
+        self.assertEqual(session.get.call_args_list[1].args[0], aa.ORCA_MODELS_URL)
+        self.assertIn("| orcarouter-aa | deepseek/deepseek-v4.1-flash-free | 58 |", content)
+        self.assertIn("| orcarouter free | z-ai/glm-5.3-flash-free | 46 |", content)
+        self.assertNotIn(KEY, content)
 
 
 if __name__ == "__main__":

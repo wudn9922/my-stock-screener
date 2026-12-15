@@ -954,11 +954,52 @@ def check_aa_openrouter(row):
             raise Invalid("Invalid AA free route")
 
 
+ORCA_ROUTE = "orcarouter-aa"
+ORCA_BASE = "https://api.orcarouter.ai/v1"
+ORCA_SECRET = "ORCAROUTER_API_KEY"
+ORCA_DAILY = 50  # OrcaRouter free tier before any top-up: 10 RPM, 50 RPD (UTC day)
+ORCA_ROUTE_FIELDS = {"id", "type", "secret", "base_url", "model", "max_output_tokens", "timeout_seconds",
+                     "daily_limit", "min_interval_seconds", "counts_failed_requests"}
+ORCA_FREE_MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}-free")
+
+
+def aa_orcarouter_provider(model, daily_limit=ORCA_DAILY):
+    """Daily route on the best AA-rated zero-price OrcaRouter '-free' model."""
+    return dict(id=ORCA_ROUTE, type="openai-compatible", secret=ORCA_SECRET, base_url=ORCA_BASE, model=model,
+                max_output_tokens=8192, timeout_seconds=180, daily_limit=daily_limit, min_interval_seconds=7,
+                counts_failed_requests=True)
+
+
+def check_aa_orcarouter(row):
+    # Only a '-free' id (priced at zero, never billed to the wallet) on the
+    # OrcaRouter endpoint, within the free daily and per-minute limits.
+    if (row.keys() != ORCA_ROUTE_FIELDS or row["id"] != ORCA_ROUTE or row["type"] != "openai-compatible"
+            or row["secret"] != ORCA_SECRET or row["base_url"] != ORCA_BASE or not isinstance(row["model"], str)
+            or not ORCA_FREE_MODEL.fullmatch(row["model"]) or ".." in row["model"]
+            or row["counts_failed_requests"] is not True):
+        raise Invalid("Invalid AA free route")
+    for name, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 180),
+                            ("daily_limit", 1, ORCA_DAILY), ("min_interval_seconds", 7, 120)):
+        if type(row[name]) is not int or not low <= row[name] <= high:
+            raise Invalid("Invalid AA free route")
+
+
+def orcarouter_model_matches(actual, requested):
+    # The answer may name the '-free' alias, the model it shadows, or a dated snapshot of either.
+    if not isinstance(actual, str):
+        return False
+    base = requested.removesuffix("-free")
+    return re.fullmatch(re.escape(base) + r"(?:-[0-9]{8})?(?:-free)?", actual) is not None
+
+
 def check_openrouter(row):
     # Explicit benchmark configs bypass load_providers(). Pin routing and
     # accounting without permitting arbitrary :suffixes in the daily config.
     if row.get("id") == AA_ROUTE:
         check_aa_openrouter(row)
+        return
+    if row.get("id") == ORCA_ROUTE or row.get("secret") == ORCA_SECRET or row.get("base_url") == ORCA_BASE:
+        check_aa_orcarouter(row)
         return
     expected = openrouter_provider()
     if not any(row.get(field) == expected[field] for field in ("secret", "base_url", "model", "id")):
@@ -1340,7 +1381,8 @@ class Providers:
                 if row.get("reasoning_effort"):
                     body["reasoning"] = {"effort": row["reasoning_effort"], "exclude": True}
             else:
-                body["max_tokens" if row["secret"] == "CLOUDFLARE_API_TOKEN" else "max_completion_tokens"] = row.get("max_output_tokens", 1400)
+                body["max_tokens" if row["secret"] in ("CLOUDFLARE_API_TOKEN", ORCA_SECRET)
+                     else "max_completion_tokens"] = row.get("max_output_tokens", 1400)
                 if row.get("reasoning_effort"):
                     body["reasoning_effort"] = row["reasoning_effort"]
             if row["secret"] == "GROQ_API_KEY":
@@ -1497,7 +1539,8 @@ class Providers:
             refund_provider(self.state, row, reserved_at, self.publish)
             # Cloudflare has already spent its upstream timeout on this stock.
             # Refund our reservation but keep the gross physical-attempt cap.
-            if single_attempt or row["secret"] == "OPENROUTER_API_KEY" or transient_failures == 3 or reason == "http-408":
+            if (single_attempt or row["secret"] in ("OPENROUTER_API_KEY", ORCA_SECRET) or transient_failures == 3
+                    or reason == "http-408"):
                 self.cool_down(provider, symbol)
                 raise last_error
             wait = retry_seconds(retry_after, self.current())
@@ -1515,6 +1558,15 @@ class Providers:
                 usage = payload.get("usage") if isinstance(payload, dict) else None
                 cost = usage.get("cost") if isinstance(usage, dict) else None
                 if type(cost) not in (int, float) or cost != 0 or not openrouter_model_matches(payload.get("model"), model):
+                    self.disabled.add(provider)
+                    raise self.failure(provider, "unverified-free-response", ProviderInvalid)
+            if row["secret"] == ORCA_SECRET:
+                usage = payload.get("usage") if isinstance(payload, dict) else None
+                cost = usage.get("cost") if isinstance(usage, dict) else None
+                # No documented cost field; any reported charge must be zero.
+                charged = cost is not None and not (type(cost) in (int, float, str) and re.fullmatch(
+                    r"0+(?:\.0+)?", str(cost)) is not None)
+                if charged or not orcarouter_model_matches(payload.get("model"), model):
                     self.disabled.add(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
             if row["type"] == "gemini":
@@ -2239,7 +2291,7 @@ def main():
     providers = Providers(session, private or env, state=state, publish=publish_budget if args.mode != "probe" else None,
                           deadline=deadline, current=now, pool=pool, project_only=bool(private))
     from scripts import conservative_pe_aa as aa
-    ranking, free_picks, upgrader = aa.Ranking(status="not-used"), [], None
+    ranking, free_picks, orca_picks, upgrader = aa.Ranking(status="not-used"), [], [], None
     if args.mode == "normal" and not private and cap:
         ranking = aa.fetch(session, env.get("ARTIFICIAL_ANALYSIS_API_KEY"))
         free_key = env.get("CONSERVATIVE_PE_AA_OPENROUTER_KEY", "").strip()
@@ -2254,6 +2306,11 @@ def main():
                 env["OPENROUTER_API_KEY"] = free_key
                 limit = min(50, state["providers"].get(AA_ROUTE, 0) + left[0])
                 providers.add_route(aa_openrouter_provider(free_picks[0][1], limit))
+        orca_key = env.get(ORCA_SECRET, "").strip()
+        if ranking and orca_key and ORCA_ROUTE not in providers.rows:
+            orca_picks = aa.free_orcarouter_models(ranking, aa.orcarouter_catalog(session))
+            if orca_picks and state["providers"].get(ORCA_ROUTE, 0) < ORCA_DAILY:
+                providers.add_route(aa_orcarouter_provider(orca_picks[0][1]))
         providers.aa_scores = aa.provider_scores(ranking, providers.rows)
         if ranking:
             upgrader = aa.Upgrades(ranking, {**{r["id"]: r for r in load_providers()}, **providers.rows},
@@ -2299,7 +2356,7 @@ def main():
                f'UTC slots reserved: {state["used"]}/{cap} | reviewed route requests: {state["providers"].get("openrouter-free", 0)}/50\n\n'
                f'AA upgrades: planned {len(upgrader.thresholds) if upgrader else 0} | replaced {counts.get("aa_upgraded", 0)} | '
                f'reports by unrated models: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.unrated.items())) if upgrader and upgrader.unrated else "-"}\n\n'
-               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, free_picks[:5])}\n'
+               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, [("openrouter free", *p) for p in free_picks[:5]] + [("orcarouter free", *p) for p in orca_picks[:5]])}\n'
                f'{validation_skip_summary(counts)}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:
