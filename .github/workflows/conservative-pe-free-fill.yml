@@ -1,7 +1,14 @@
 name: Conservative PE free fill
 on:
+  schedule:
+    # Hourly: DeepSeek V4.1 Flash on OrcaRouter's free tier answers about two stocks, then asks for ~50 minutes.
+    - cron: '37 * * * *'
   workflow_dispatch:
     inputs:
+      delivery:
+        description: 'Run as the hourly scheduled fill (needs mode=fill and routes=orca-v41).'
+        type: boolean
+        default: false
       confirm:
         description: 'Owner: use only the OrcaRouter / Zro free routes below (zero-price models, no Gemini, no OpenRouter).'
         type: boolean
@@ -30,9 +37,21 @@ concurrency:
   group: conservative-pe-ember-fill
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery)) && vars.GENERATED_BRANCH_MODE == '1'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: conservative-pe-free-fill.yml
+      compatible-inputs: ${{ github.event_name == 'schedule' || (inputs.mode == 'fill' && inputs.routes == 'orca-v41') }}
   fill:
+    needs: delivery-slot
     if: >-
-      ${{ github.ref == 'refs/heads/main' && inputs.confirm && vars.GENERATED_BRANCH_MODE == '1' &&
+      ${{ always() && github.ref == 'refs/heads/main' && vars.GENERATED_BRANCH_MODE == '1' &&
+      (github.event_name == 'schedule' || inputs.confirm || inputs.delivery) &&
+      (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) &&
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -64,11 +83,16 @@ jobs:
           FREE_FILL_CONFIRMED: '1'
           ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
           ZRO_API_KEY: ${{ secrets.ZRO_API_KEY }}
-          MODE: ${{ inputs.mode }}
-          ROUTES: ${{ inputs.routes }}
-          COUNT: ${{ inputs.count }}
-          MAX_CALLS: ${{ inputs.max_calls }}
+          MODE: ${{ inputs.mode || 'fill' }}
+          ROUTES: ${{ inputs.routes || 'orca-v41' }}
+          COUNT: ${{ inputs.count || '3' }}
+          MAX_CALLS: ${{ inputs.max_calls || '50' }}
         run: |
+          # The owner asked for the hourly fill for about three days only (until 2026-12-18 17:00 Taipei).
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%s)" -ge "$(date -u -d 2026-12-18T09:00:00Z +%s)" ]; then
+            echo "Hourly free fill ended on 2026-12-18; nothing to do."
+            exit 0
+          fi
           flags=(--mode "$MODE" --routes "$ROUTES" --count "$COUNT" --max-calls "$MAX_CALLS" --out "$RUNNER_TEMP/conservative-pe-compare")
           if [ "$MODE" = fill ]; then flags+=(--replace-qwen); fi
           python -u -m scripts.conservative_pe_free_fill --selector /tmp/conservative-pe-selector.mjs "${flags[@]}"
@@ -92,10 +116,14 @@ jobs:
             echo "COMPARE_TGZ_END"
           fi
       - name: Publish written reports
-        if: always() && !cancelled() && inputs.mode == 'fill' && steps.fill.outputs.publish_reports == 'true'
+        id: publish
+        if: always() && !cancelled() && (inputs.mode || 'fill') == 'fill' && steps.fill.outputs.publish_reports == 'true'
         run: python scripts/generated_branch.py publish conservativePeAi
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.fill.outcome == 'success' && steps.publish.outcome != 'failure'
+        run: echo 'Scheduled free fill finished for this hour.'
   notify-system-failure:
-    needs: ["fill"]
+    needs: ["delivery-slot", "fill"]
     if: ${{ always() && (failure() || cancelled()) }}
     permissions:
       contents: read
