@@ -4,6 +4,7 @@
   "sources": {
     "aa": "Artificial Analysis Intelligence Index v5 (https://artificialanalysis.ai/), Conservative PE AA preview run 49467592039 on 2026-12-15, as copied into config/conservative-pe-aa-snapshot.json; the effort AA rated is not listed there, so each fixed or top level reuses that score.",
     "hy4": "Tencent HY4 Preview 35: repo owner's handoff of 2026-12-16 (docs/handoff/ember-selection-expansion.md); the AA preview run listed it unrated.",
+    "orca-v41-1214": "OrcaRouter official public catalog and model card (2026-12-16, https://www.orcarouter.ai/models/deepseek/deepseek-v4.1-flash-1214-free): exact free 1214 alias, high only here; no High score. This route does not inherit HY4 or AA Max scores.",
     "deepseek-v4.1-flash-max": "DeepSeek V4.1 Flash 1214 at max reasoning 41: the Artificial Analysis website's latest update, as reported by the repo owner on 2026-12-16; the AA free API preview of 2026-12-15 still listed it unrated. It is not used for any route here: no route is confirmed to send max to the 1214 version.",
     "deepseek-v4.1-flash-0910": "OrcaRouter and Zro serve DeepSeek V4.1 Flash version 0910, not 1214 (repo owner 2026-12-16: both providers' sites say 0910). The 1214 score does not apply and the AA snapshot has no 0910 score, so orca-v41 and zro-v41 are unknown (null).",
     "levels": "Lower levels (high) are accepted by the repo's request validators for OpenRouter (check_openrouter), OrcaRouter and Zro rows and sent as reasoning.effort; AA has no score for them here (null).",
@@ -28,6 +29,9 @@
     {"id": "orca-hy4", "workflow": "conservative-pe-free-fill.yml", "provider": "orcarouter-aa", "model": "tencent/hy4-preview-free",
      "levels": [{"effort": "max", "score": 35}, {"effort": "high", "score": null}], "fixedLevel": false,
      "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
+    {"id": "orca-v41-1214", "workflow": "conservative-pe-free-fill.yml", "provider": "orcarouter-aa", "model": "deepseek/deepseek-v4.1-flash-1214-free", "version": "1214",
+     "levels": [{"effort": "high", "score": null}], "fixedLevel": false,
+     "reasoningParam": "reasoning_effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
     {"id": "orca-v41", "workflow": "conservative-pe-free-fill.yml", "provider": "orcarouter-aa", "model": "deepseek/deepseek-v4.1-flash-free", "version": "0910",
      "levels": [{"effort": "max", "score": null}, {"effort": "high", "score": null}], "fixedLevel": false,
      "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
