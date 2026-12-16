@@ -276,7 +276,7 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   }
   await pending.get(second)!();
   const readout = flow.locator('.foreign-flow-value');
-  await expect(flow).toContainText('資料自 2026-10-20 · 資料至 2026-10-22 · 2 日');
+  await expect(flow).toContainText('資料自 2026-10-20 · 買賣超資料至 2026-10-22 · 2 日');
   await openForeignDetails(flow);
   await expect(readout).toHaveText(`${day} · 無資料`);
 
@@ -503,7 +503,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
     await expect(details.getByRole('link', { name: '外資及陸資持股比例' })).toBeVisible();
     await expect(details).toContainText('每日淨買賣張數（不含外資自營商）');
     await expect(details).toContainText('2026-10-06，較舊快照');
-    await expect(details).toContainText(`資料自 ${day(bars[0]!.time)} · 資料至 ${day(bars.at(-2)!.time)} · 99 日`);
+    await expect(details).toContainText(`資料自 ${day(bars[0]!.time)} · 買賣超資料至 ${day(bars.at(-2)!.time)} · 99 日`);
     await expect(details.locator('.foreign-flow-value')).toContainText(/\d{4}-\d{2}-\d{2} · (?:無資料|[+\-\d,]+ 張)/);
     await disclosure.click();
     await checkCollapsed(width);
@@ -1112,7 +1112,8 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
   const otcFlow = page.getByRole('region', { name: '外資買賣超' });
   await openForeignDetails(otcFlow);
   await expect(otcFlow.locator('.foreign-flow-value')).toHaveText('資料至 2026-10-07 · -2,738 張');
-  await expect(otcFlow.getByText(/資料自 .* · 資料至 2026-10-07/)).toBeVisible();
+  await expect(otcFlow.getByText(/資料自 .* · 買賣超資料至 2026-10-07/)).toBeVisible();
+  await expect(otcFlow.getByTestId('otc-holding-range')).toHaveText('持股自 ' + dates.at(-3));
   await page.setViewportSize({ width: 600, height: 992 });
   await settleLayout(page);
   if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-07-tpex-flow-600.png')});

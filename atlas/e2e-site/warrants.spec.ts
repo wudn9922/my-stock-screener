@@ -139,7 +139,8 @@ test('ranks every matching warrant across sequential quote batches before paging
   await expect(list(page).first()).toHaveAttribute('aria-label', '066229.TW');
   await expect(list(page).first()).toContainText('1.46%');
   await expect(list(page).first().getByText('1,285.70', { exact: true })).toBeVisible();
-  await expect(list(page).first().getByText('可交易 31 天（含今日交易日）', { exact: true })).toBeVisible();
+  await expect(list(page).first().getByText('可交易 30 天', { exact: true })).toBeVisible();
+  await expect(list(page).first()).not.toContainText('含今日交易日');
   await expect(page.getByText(/已查 44／44 · 44 檔有來源結果 · 41 檔可比較/)).toBeVisible();
   expect(requests.map(request => request.length)).toEqual([40, 4]);
   await expect(list(page).first().locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-12', { exact: true })).toBeVisible();

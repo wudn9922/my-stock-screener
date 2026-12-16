@@ -146,7 +146,7 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
       if (![open, high, low, close].every(value => typeof value === 'number' && Number.isFinite(value) && value > 0) ||
           low > Math.min(open, close) || high < Math.max(open, close)) return [];
       return [{ day: String(row.day), bar: { time: marketDateTime(row.day, market.sessionOpenMinutes, market),
-        open: Number(open), high: Number(high), low: Number(low), close: Number(close), volume: 0, volumeUnknown: true } }];
+        open: Number(open), high: Number(high), low: Number(low), close: Number(close), volume: 0, volumeUnknown: true } satisfies Bar }];
     });
     const [prev, latest] = parsed;
     if (!prev || !latest || prev.day >= latest.day || latest.day !== calendarDate(retrievedAt, market)) return null;

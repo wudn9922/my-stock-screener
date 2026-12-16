@@ -227,7 +227,9 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
     // Leave the top of the pane for its legend.
-    series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: 0.34, bottom: 0.12 } });
+    series.priceScale().applyOptions(market === '櫃買'
+      ? { entireTextOnly: true, ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5, scaleMargins: { top: 0.24, bottom: 0.08 } }
+      : { entireTextOnly: true, scaleMargins: { top: 0.34, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; });
     const host = series.getPane();
@@ -243,7 +245,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       histogram.current = null;
       if (mirror.current) mirror.current.textContent = '';
     };
-  }, [chart, hasValues, paint]);
+  }, [chart, hasValues, paint, market]);
   useLayoutEffect(() => {
     const { up, down } = upDownColors(colors);
     histogram.current?.setData(available.map(({ time, value }) => ({

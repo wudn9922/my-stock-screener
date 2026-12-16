@@ -178,7 +178,7 @@ export function worldClosedIndexQuote(symbol: string, minimumDay: string | null,
     if (day !== foreignIndexPrintDate(symbol, { asOf: regular.end })) return null;
   }
   if (!day || (minimumDay && day < minimumDay)) return null;
-  return { day, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt, sourceDayOnly: false };
+  return { day, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt };
 }
 
 /** A later retrieval of an older/incomplete market observation must not replace a verified print. */

@@ -256,9 +256,14 @@ test('Console backup and restore show counts for the actual watchlist file', asy
   const card = page.getByRole('region', { name: '清單備份' });
   const summary = card.getByRole('list', { name: '匯出備份內容' });
   await expect(card).toContainText('清單頁共 9 份。圖表收藏 8 檔、分組與個股均線都包含在備份中。');
-  await expect(summary.getByRole('listitem')).toHaveText([
-    '備份清單 2 份（手動 1 份、條件清單 1 份）', '篩選條件 2 個',
+  const expectBackupCounts = (restored: boolean) => expect(summary.getByRole('listitem')).toHaveText([
+    restored ? '備份清單 1 份（手動 0 份、條件清單 1 份）' : '備份清單 2 份（手動 1 份、條件清單 1 份）',
+    `篩選條件 ${restored ? 1 : 2} 個`,
+    '圖表收藏 8 檔',
+    '自訂分組 0 組',
+    '個股均線記錄 0 筆',
   ]);
+  await expectBackupCounts(false);
   const exported = page.waitForEvent('download');
   await card.getByRole('button', { name: '匯出備份' }).click();
   const download = await exported;
@@ -275,10 +280,12 @@ test('Console backup and restore show counts for the actual watchlist file', asy
     await expect(card.getByRole('checkbox')).toHaveCount(1);
     const saved = accepted ? page.waitForEvent('download') : null;
     await card.getByRole('button',{name:accepted?'確認還原':'取消',exact:true}).click();
-    if(saved) expect((await saved).suggestedFilename()).toBe('atlas-before-restore.json');
-    await expect(summary.getByRole('listitem').first()).toHaveText(accepted
-      ? '備份清單 1 份（手動 0 份、條件清單 1 份）' : '備份清單 2 份（手動 1 份、條件清單 1 份）');
-    await expect(summary.getByRole('listitem').last()).toHaveText(`篩選條件 ${accepted ? 1 : 2} 個`);
+    if (saved) {
+      const protection = await saved;
+      expect(protection.suggestedFilename()).toBe('atlas-before-restore.json');
+      expect(JSON.parse(readFileSync((await protection.path())!, 'utf8'))).toEqual(backup);
+    }
+    await expectBackupCounts(accepted);
     await expect(card).toContainText(`清單頁共 ${accepted ? 8 : 9} 份。圖表收藏 8 檔`);
   }
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key)).toEqual(replacement);

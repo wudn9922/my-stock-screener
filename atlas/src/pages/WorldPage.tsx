@@ -265,7 +265,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         ...worldIndexClose(index, history, archiveDate),
         ...worldIndexDayReturn(index, history, archiveDate),
         ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null } : {}),
-        closeTitle: final?.sourceDayOnly ? `完成日 K 資料日 ${final.day} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
+        closeTitle: final && 'sourceDayOnly' in final ? `完成日 K 資料日 ${final.day} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
         repeated,
         performanceThrough: performanceDay && selectedDay && performanceDay < selectedDay ? performanceDay : null,
         r1w: perf?.r1w ?? null,

@@ -71,6 +71,8 @@ jobs:
       contents: read
       pages: write
       id-token: write
+      # GitHub validates nested permissions even for the suppressed notifier.
+      actions: read
     with:
       suppress_failure_notice: true
   notify-system-failure:
@@ -78,6 +80,7 @@ jobs:
     if: ${{ always() && (failure() || cancelled()) }}
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/notify-failure.yml
     with:
       title: "${{ github.workflow }} · 執行失敗／取消"

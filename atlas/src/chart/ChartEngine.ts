@@ -109,6 +109,7 @@ export class ChartEngine {
   private legacyVolumeAverageValues = new Map<number, number>();
   private legacyVolumeVisible = false;
   private dailyOtcVolumePane: IPaneApi<Time> | null = null;
+  private readonly shortPhone = window.matchMedia('(max-width: 600px) and (max-height: 730px)');
   private indicatorInstances: readonly IndicatorInstance[] = [];
   private activePointers = new Set<number>();
   private viewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -206,6 +207,7 @@ export class ChartEngine {
     window.addEventListener('pointerup', this.pointerEnd, { passive: true });
     window.addEventListener('pointercancel', this.pointerEnd, { passive: true });
     window.addEventListener('blur', this.clearActivePointers);
+    this.shortPhone.addEventListener('change', this.fitDailyOtcVolume);
     this.chart.timeScale().subscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().subscribeSizeChange(this.scaleSizeChanged);
   }
@@ -563,7 +565,7 @@ export class ChartEngine {
     if (!separate && !this.dailyOtcVolumePane) return;
     if (separate && !this.dailyOtcVolumePane) {
       this.dailyOtcVolumePane = this.chart.addPane(true);
-      this.dailyOtcVolumePane.setStretchFactor(this.chart.panes()[0]!.getStretchFactor() * 0.24);
+      this.fitDailyOtcVolume();
     }
     const pane = this.dailyOtcVolumePane!;
     const next = separate ? pane.paneIndex() : 0;
@@ -584,6 +586,11 @@ export class ChartEngine {
       this.dailyOtcVolumePane = null;
     }
   }
+  private fitDailyOtcVolume = () => {
+    // Preserve the price pane’s majority even with P/E and foreign flow. Only
+    // a breakpoint change (not normal resize) resets the volume pane size.
+    this.dailyOtcVolumePane?.setStretchFactor(this.chart.panes()[0]!.getStretchFactor() * (this.shortPhone.matches ? 0.085 : 0.14));
+  };
   setStrategy(result: StrategyResult | null) {
     this.researchMarkers =
       result?.config.symbol === this.symbol && result.config.timeframe === this.timeframe
@@ -1050,6 +1057,7 @@ export class ChartEngine {
     window.removeEventListener('pointerup', this.pointerEnd);
     window.removeEventListener('pointercancel', this.pointerEnd);
     window.removeEventListener('blur', this.clearActivePointers);
+    this.shortPhone.removeEventListener('change', this.fitDailyOtcVolume);
     this.activePointers.clear();
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().unsubscribeSizeChange(this.scaleSizeChanged);

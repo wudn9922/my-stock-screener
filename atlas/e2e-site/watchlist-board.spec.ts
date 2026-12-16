@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { archives, openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { buildReport, dailyBars, mockSite, yahooChart } from './mocks';
+import { buildReport, dailyBars, directory, mockSite, yahooChart } from './mocks';
 import { accessEnvelope, accountDatabase, accountPreference, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { createWatchlist } from '../src/watchlists/model';
 
@@ -31,12 +31,18 @@ async function cloudOwner(page: Page) {
 test('without lists the board opens on LINE 熱門 with quotes, and explains the empty sources', async ({ page }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   const requested = await mockSite(page);
+  // A LINE symbol-only feed resolves its spoken name from the same cleaned directory as the visible row.
+  await page.route('**/my-stock-screener/atlas/symbols/directory.json', route => route.fulfill({ json: {
+    ...directory, items: directory.items.map(item =>
+      item[0] === 'NVDA' ? [item[0], 'NVIDIA Corporation Common Stock (new)', item[2]] : item),
+  } }));
   await trending(page, ['NVDA', 'AAPL', 'MSFT']);
   await page.goto('./?page=watchlist');
   await expect(board(page)).toBeVisible();
   await expect(source(page, 'LINE 熱門')).toHaveAttribute('aria-pressed', 'true');
   await expect(rows(page)).toHaveCount(3);
-  await expect(rows(page).first()).toHaveAccessibleName('NVDA 行情，開啟個股');
+  await expect(rows(page).first()).toHaveAccessibleName('NVIDIA Corporation NVDA 行情，開啟個股');
+  await expect(rows(page).first().locator('.wb-name small')).toHaveText('NVIDIA Corporation');
   await expect(rows(page).first().locator('.wb-change')).toHaveText(/^▲ \d+\.\d{2}%$/);
   await expect(rows(page).nth(2).locator('.wb-change')).toHaveText(/^▼ \d+\.\d{2}%$/);
   await expect(rows(page).first().locator('polyline')).toHaveAttribute('points', /^0\.0,/);
@@ -436,7 +442,7 @@ test('[b14-b] watchlist backup links to 我的 and desktop data health aligns to
     expect(Math.abs(health!.width - boardBox!.width)).toBeLessThanOrEqual(2);
   }
   await openListActions(page);
-  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '匯出備份', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: '備份與還原', exact: true }).click();
   await expect(page).toHaveURL(/page=console&view=backup/);
   await expect(page.getByRole('region', { name: '清單備份', exact: true })).toBeVisible();
