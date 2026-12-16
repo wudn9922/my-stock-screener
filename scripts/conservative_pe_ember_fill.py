@@ -1,12 +1,8 @@
 """Owner-run manual fill on OpenRouter's free meta/muse-ember-1.1:free route.
 
-Order (each report in one tier only, oldest first within a tier):
-1. missing reports (stocks with filing segments first);
-2. reports written by a Qwen provider (--replace-qwen);
-3. reports written by a model whose Artificial Analysis index is at most
-   LOW_AA_MAX, per the dated snapshot in config/conservative-pe-aa-snapshot.json
-   (--replace-low-aa); a model missing from the snapshot is never in this tier;
-4. every other report (--replace-stale), except reports ember itself wrote.
+Which reports: the shared policy in scripts/conservative_pe_replacement.py. Missing
+reports first, then reports by a lower-scored model (--replace-lower-score) and
+reports at least 25 days old (--replace-stale), mixed by score gap and age.
 Uses only OPENROUTER_API_KEY with zero-price routing
 and a usage.cost == 0 receipt check; never touches Gemini/Groq/Cloudflare keys
 or the shared daily ledger. Stops at the first quota/rate-limit refusal. A
@@ -15,7 +11,6 @@ failed replacement keeps the existing report.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import subprocess
 import time
@@ -24,11 +19,9 @@ import requests
 
 from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_aa as aa
+from scripts import conservative_pe_replacement as policy
 
-KINDS = ("missing", "qwen", "low-aa", "stale")
-AA_SNAPSHOT = pe.ROOT / "config/conservative-pe-aa-snapshot.json"
-# Ember scores 41 (snapshot of 2026-12-15); replace only models at least 9 points below it.
-LOW_AA_MAX = 32
+KINDS = policy.KINDS
 QWEN_PROVIDERS = frozenset({"groq-qwen", "cloudflare-qwen"})
 MAX_CALLS = 50  # OpenRouter :free daily ceiling for accounts under 10 credits; pinned row cap.
 # An instant HTTP 429 while the account still has free requests left is shared
@@ -43,86 +36,7 @@ def is_qwen(report):
     return report.get("provider") in QWEN_PROVIDERS or "qwen" in str(report.get("model") or "").lower()
 
 
-def read_report(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def is_ember(report):
-    return aa.normalize(report.get("model")) == aa.normalize(pe.openrouter_provider()["model"])
-
-
-def load_aa_snapshot(path=AA_SNAPSHOT):
-    """(asOf, {model id: AA index}) from the dated snapshot file; raises pe.Invalid when malformed."""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        as_of, source, scores = raw["asOf"], raw["source"], raw["scores"]
-    except (OSError, ValueError, KeyError, TypeError):
-        raise pe.Invalid("Invalid AA snapshot") from None
-    if (not isinstance(as_of, str) or not pe.date(as_of) or not isinstance(source, str) or not source.strip()
-            or not isinstance(scores, dict) or not scores
-            or not all(isinstance(k, str) and k and type(v) in (int, float) and 0 <= v <= 100 for k, v in scores.items())):
-        raise pe.Invalid("Invalid AA snapshot")
-    return as_of, dict(scores)
-
-
-def aa_index(report, scores):
-    """AA index of the model that wrote a report, or None when the snapshot does not list it.
-
-    An exact model id wins; otherwise the normalized name (vendor prefix, ':free' and date
-    suffixes removed). When several listed ids share that name, the HIGHEST score is used, so
-    an uncertain match never pulls a report into the low-AA tier.
-    """
-    model = report.get("model")
-    if not isinstance(model, str) or not model or report.get("modelEffort") == aa.UNVERIFIED_MODELSCOPE_EFFORT:
-        return None
-    if model in scores:
-        return scores[model]
-    key = aa.normalize(model)
-    matches = [value for name, value in scores.items() if key and aa.normalize(name) == key]
-    return max(matches) if matches else None
-
-
-def tier(report, scores):
-    """Which replacement tier an existing report belongs to, or None (ember's own reports)."""
-    if report is not None and is_qwen(report):
-        return "qwen"
-    if report is not None and is_ember(report):
-        return None  # Never spend the free quota rewriting ember's own reports.
-    value = aa_index(report, scores) if report is not None else None
-    return "low-aa" if value is not None and value <= LOW_AA_MAX else "stale"
-
-
-def plan_tiers(selected, output, *, replace_qwen, replace_low_aa=False, replace_stale=False,
-               has_segments=lambda company: False, scores=None):
-    """{kind: [company, ...]} for KINDS. A report sits in exactly one tier; a disabled tier stays empty."""
-    enabled = {"qwen": replace_qwen, "low-aa": replace_low_aa, "stale": replace_stale}
-    tiers = {kind: [] for kind in KINDS}
-    for symbol, company in selected.items():
-        path = output / (symbol + ".json")
-        if not path.is_file():
-            tiers["missing"].append(company)
-            continue
-        report = read_report(path)
-        kind = tier(report, scores or {})
-        if kind is not None and enabled[kind]:
-            # An unreadable report or one without a time sorts as the oldest.
-            stamp = str(report.get("generatedAt") or "") if report is not None else ""
-            tiers[kind].append((stamp, symbol, company))
-    # Stocks with filing segments give the model the most evidence; try them first.
-    tiers["missing"].sort(key=lambda company: (not has_segments(company), company["symbol"]))
-    for kind in enabled:
-        tiers[kind] = [row[2] for row in sorted(tiers[kind], key=lambda row: row[:2])]
-    return tiers
-
-
-def plan(selected, output, *, replace_qwen, has_segments=lambda company: False):
-    """(missing, qwen) only; the hourly free fill relies on this exact order."""
-    tiers = plan_tiers(selected, output, replace_qwen=replace_qwen, has_segments=has_segments)
-    return tiers["missing"], tiers["qwen"]
+read_report = policy.read_report
 
 
 def fill_row(max_calls):
@@ -176,8 +90,16 @@ def limit_reason(session, key):
 
 
 def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep,
-        explain=None, rss_stop=None):
-    """chosen: list of (kind, company). Returns per-kind counters and result rows."""
+        explain=None, rss_stop=None, still=None, effort=None, lower=None):
+    """chosen: list of (kind, company). Returns per-kind counters and result rows.
+
+    still(kind, path) -> bool is checked right before the model request and right before
+    the write; a report that left its planned kind meanwhile is kept. effort is the
+    reasoning effort the route sends, recorded as modelEffort on every written report.
+    lower: (effort, still) of the route's next lower reasoning level, or None. After a
+    request TIMEOUT only (never a refusal, 429 or 5xx) the same stock is asked once more at
+    that level, if its still() holds there; the retry is a normal request under the same cap.
+    """
     counts = {kind: dict(written=0, skipped=0, failed=0) for kind in KINDS}
     rows = []
     stop_reason = "list finished"
@@ -186,9 +108,14 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
     news_down = 0  # consecutive "RSS unavailable"; rss_stop of them ends the run instead of walking the whole list
     explained = False
     queue = list(chosen)
+    row = providers.rows[route]
+    top_effort = row.get("reasoning_effort")
+    stepped = False  # The current stock is being retried at the lower level.
+    tried_lower = False  # At most one step down per stock.
     while queue:
         kind, company = queue[0]
         symbol = company["symbol"]
+        used_effort, check = (lower[0], lower[1]) if stepped else (effort, still)
         try:
             if not providers.available(wait=True):
                 stop_reason = "free route unavailable (quota, rate limit or rejected response)"
@@ -199,10 +126,19 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         stamp = current()
         stop = False
         limited_before = providers.failures.get(route, {}).get("http-429", 0)
+        timeouts_before = providers.failures.get(route, {}).get("timeout", 0)
+        path = None
         try:
             public, news, segments = pe.evidence_for(company, session, sec, stamp)
             path = output / (public["symbol"] + ".json")
+            if check is not None and not check(kind, path):
+                raise pe.Skipped("Prior analysis retained")
             answer = providers.analyze(public, news, segments)
+            if used_effort and "modelEffort" not in answer:
+                answer = dict(answer, modelEffort=used_effort)
+            # Another route may have written or replaced this report meanwhile; never overwrite it.
+            if check is not None and not check(kind, path):
+                raise pe.Skipped("Prior analysis retained")
             pe.write_report(path, public, answer, current())
             status, reason = "written", "Report written"
         except pe.UnresolvedEvidence as error:
@@ -216,6 +152,18 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         except pe.ET.ParseError:
             status, reason = "failed", "RSS unavailable"
         limited = status == "failed" and providers.failures.get(route, {}).get("http-429", 0) > limited_before
+        timed_out = status == "failed" and providers.failures.get(route, {}).get("timeout", 0) > timeouts_before
+        if (timed_out and not limited and not tried_lower and lower is not None and path is not None
+                and (lower[1] is None or lower[1](kind, path))):
+            stepped = tried_lower = True
+            row["reasoning_effort"] = lower[0]
+            providers.disabled.discard(route)
+            providers.cooling.pop(route, None)
+            print(f"timeout_step_down symbol={pe.normalize(symbol) or '-'} effort={lower[0]}", flush=True)
+            continue  # Same stock once more at the lower level; the timed-out attempt stays counted.
+        if stepped:
+            stepped = False
+            row["reasoning_effort"] = top_effort
         if limited:
             if not explained and explain is not None:
                 explained = True
@@ -239,6 +187,7 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         if rss_stop is not None and news_down >= rss_stop:
             stop = True
         queue.pop(0)
+        tried_lower = False
         counts[kind][status] += 1
         rows.append((kind, symbol, status, reason))
         print(f"stock_result kind={kind} symbol={pe.normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
@@ -249,41 +198,32 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
     return counts, rows, stop_reason
 
 
-LABELS = {"missing": ("Missing", "filled", "still missing"), "qwen": ("Qwen", "replaced", "still Qwen"),
-          "low-aa": ("Low AA", "replaced", "still low AA"), "stale": ("Stale", "replaced", "still stale")}
+def checker(level_route, book):
+    return lambda kind, path: policy.still(kind, path, level_route, book, pe.now())
 
 
-def remaining(selected, output, scores):
-    """Per-kind count of stocks still in each tier after the run (every tier counted, enabled or not)."""
-    left = dict.fromkeys(KINDS, 0)
-    for symbol in selected:
-        path = output / (symbol + ".json")
-        kind = "missing" if not path.is_file() else tier(read_report(path), scores)
-        if kind is not None:
-            left[kind] += 1
-    return left
+def registry_route(book, route_id, model, effort, current):
+    """(route at its highest level, (lower effort, its re-check) or None) from the shared registry.
 
-
-def category_summary(tiers, counts, left):
-    """One summary line per kind: planned / replaced / skipped / failed / still left."""
-    lines = []
-    for kind in KINDS:
-        title, done, rest = LABELS[kind]
-        c = counts[kind]
-        lines.append(f"{title}: planned {len(tiers[kind])} | {done} {c['written']} | skipped {c['skipped']} | "
-                     f"failed {c['failed']} | {rest} {left[kind]}\n\n")
-    return "".join(lines)
+    Stops before any request when the registry disagrees with the pinned request or when a
+    time-limited free model is past its freeUntil date."""
+    entry = book.routes.get(route_id)
+    if entry is None or entry.model != model or entry.levels[0].effort != effort:
+        raise pe.Invalid("Route registry does not match the pinned route")
+    if not policy.available(entry, current.date()):
+        raise pe.Invalid("Free period of this route has ended")
+    lower = policy.step_down(book, route_id)
+    return policy.route(book, route_id), None if lower is None else (lower.effort, checker(lower, book))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--selector", required=True)
     parser.add_argument("--max-calls", type=int, default=MAX_CALLS)
-    parser.add_argument("--replace-qwen", action="store_true")
-    parser.add_argument("--replace-low-aa", action="store_true",
-                        help=f"then replace reports by models with AA index <= {LOW_AA_MAX}, oldest first")
+    parser.add_argument("--replace-lower-score", action="store_true",
+                        help="after missing reports, replace reports by models scoring below this route")
     parser.add_argument("--replace-stale", action="store_true",
-                        help="then replace every other report except ember's own, oldest first")
+                        help=f"also replace reports at least {policy.STALE_DAYS} days old, whatever their score")
     args = parser.parse_args(argv)
     env = os.environ
     key = env.get("OPENROUTER_API_KEY", "").strip()
@@ -291,7 +231,8 @@ def main(argv=None):
         raise pe.Invalid("Owner confirmation and OPENROUTER_API_KEY required")
     if not 1 <= args.max_calls <= MAX_CALLS:
         raise pe.Invalid("max calls must be 1-50")
-    as_of, scores = load_aa_snapshot()
+    book = policy.load()
+    route, lower = registry_route(book, "ember", pe.openrouter_provider()["model"], REASONING_EFFORT, pe.now())
     job_started = int(env.get("EMBER_FILL_JOB_STARTED") or time.time())
     deadline = time.monotonic() + min(pe.RUN_SECONDS, max(0, 55 * 60 - (time.time() - job_started)))
     current = pe.now()
@@ -304,36 +245,34 @@ def main(argv=None):
     providers = pe.Providers(session, {"OPENROUTER_API_KEY": key}, state=pe.empty_budget(current),
                              config=[row], deadline=deadline, current=pe.now)
     pe.OUTPUT.mkdir(parents=True, exist_ok=True)
-    tiers = plan_tiers(selected, pe.OUTPUT, replace_qwen=args.replace_qwen, replace_low_aa=args.replace_low_aa,
-                       replace_stale=args.replace_stale, scores=scores,
-                       has_segments=lambda company: company["market"] == "US" and bool(sec.segments(company, current.date())))
-    print("plan " + " ".join(f"{kind}={len(tiers[kind])}" for kind in KINDS), flush=True)
+    flags = dict(lower=args.replace_lower_score, stale=args.replace_stale)
+    chosen = policy.plan(selected, pe.OUTPUT, route, book, current, **flags,
+                         has_segments=lambda company: company["market"] == "US" and bool(sec.segments(company, current.date())))
+    total = policy.planned(chosen)
+    print("plan " + " ".join(f"{kind}={total[kind]}" for kind in KINDS), flush=True)
     if before is not None and before[0] == 0:
         stop_reason = "no free requests left today"
         counts = {kind: dict(written=0, skipped=0, failed=0) for kind in KINDS}
         rows = []
     else:
-        chosen = [(kind, company) for kind in KINDS for company in tiers[kind]]
         counts, rows, stop_reason = run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
                                         quota_left=lambda: free_requests_left(session, key),
-                                        explain=lambda: limit_reason(session, key))
+                                        explain=lambda: limit_reason(session, key), effort=REASONING_EFFORT,
+                                        still=checker(route, book), lower=lower)
     after = free_requests_left(session, key)
     for kind in KINDS:
         c = counts[kind]
-        print(f"category_result kind={kind} planned={len(tiers[kind])} replaced={c['written']} "
+        print(f"category_result kind={kind} planned={total[kind]} replaced={c['written']} "
               f"skipped={c['skipped']} failed={c['failed']}", flush=True)
-    enabled = ", ".join(kind for kind, on in (("missing", True), ("qwen", args.replace_qwen),
-                                              ("low-aa", args.replace_low_aa), ("stale", args.replace_stale)) if on)
 
     def quota(value):
         return "unknown" if value is None else f"{value[0]}/{value[1]}"
     content = ("## Conservative PE ember fill (OpenRouter free)\n"
                f"Model: {row['model']} | reasoning: {row['reasoning_effort']} | output cap: {row['max_output_tokens']} | requests this run: {providers.used.get(row['id'], 0)}/{args.max_calls} | "
                f"retries: {providers.retries.get(row['id'], 0)} | free requests left before/after: {quota(before)} / {quota(after)}\n\n"
-               f"Order: {enabled} | low AA = AA index <= {LOW_AA_MAX} (snapshot {as_of}, config/conservative-pe-aa-snapshot.json); "
-               "ember's own reports are never replaced\n\n"
-               f"Stopped: {stop_reason}\n\n"
-               + category_summary(tiers, counts, remaining(selected, pe.OUTPUT, scores))
+               + policy.policy_line(route, book, **flags)
+               + f"Stopped: {stop_reason}\n\n"
+               + policy.category_summary(chosen, counts, policy.remaining(selected, pe.OUTPUT, route, book, pe.now()))
                + "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
     content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n" for kind, symbol, status, reason in rows)
     pe.summary(env, content + "\n" + pe.provider_failure_summary(providers) + "\n" + aa.ATTRIBUTION)
@@ -348,7 +287,8 @@ if __name__ == "__main__":
         main()
     except pe.Invalid as error:
         safe = str(error) in ("Owner confirmation and OPENROUTER_API_KEY required", "max calls must be 1-50",
-                              "Invalid AA snapshot")
+                              "Invalid AA snapshot", "Invalid route registry",
+                              "Route registry does not match the pinned route", "Free period of this route has ended")
         raise SystemExit(f"Ember fill stopped: {error if safe else 'unavailable'}") from None
     except (pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
         raise SystemExit("Ember fill stopped: unavailable; no sensitive error details logged") from None

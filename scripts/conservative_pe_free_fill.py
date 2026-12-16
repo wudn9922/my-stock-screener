@@ -21,6 +21,7 @@ import requests
 
 from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_ember_fill as ember
+from scripts import conservative_pe_replacement as policy
 
 ROUTES = {
     "orca-hy4": (pe.ORCA_SECRET, "tencent/hy4-preview-free"),
@@ -71,6 +72,17 @@ def stop_text(stop_reason, providers, route):
     if hint is not None and stop_reason.endswith("; no free requests left today"):
         return f"Rate limit (HTTP 429); upstream asks to wait {int(hint)}s"
     return stop_reason
+
+
+def qwen_reports(selected, output):
+    """Compare mode's test cases: stocks whose report a Qwen provider wrote, oldest first."""
+    rows = []
+    for symbol, company in selected.items():
+        path = output / (symbol + ".json")
+        report = None if path.is_symlink() else ember.read_report(path)
+        if report is not None and ember.is_qwen(report):
+            rows.append((str(report.get("generatedAt") or ""), symbol, company))
+    return [row[2] for row in sorted(rows, key=lambda row: row[:2])]
 
 
 def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None):
@@ -145,7 +157,10 @@ def main(argv=None):
     parser.add_argument("--routes", default="orca-hy4,orca-v41")
     parser.add_argument("--count", type=int, default=3)
     parser.add_argument("--max-calls", type=int, default=MAX_CALLS)
-    parser.add_argument("--replace-qwen", action="store_true")
+    parser.add_argument("--replace-lower-score", action="store_true",
+                        help="fill: after missing reports, replace reports by models scoring below this route")
+    parser.add_argument("--replace-stale", action="store_true",
+                        help=f"fill: also replace reports at least {policy.STALE_DAYS} days old, whatever their score")
     parser.add_argument("--out", default="conservative-pe-compare")
     args = parser.parse_args(argv)
     env = os.environ
@@ -167,7 +182,7 @@ def main(argv=None):
     pe.OUTPUT.mkdir(parents=True, exist_ok=True)
     has_segments = lambda company: company["market"] == "US" and bool(sec.segments(company, current.date()))  # noqa: E731
     if args.mode == "compare":
-        _, qwen = ember.plan(selected, pe.OUTPUT, replace_qwen=True)
+        qwen = qwen_reports(selected, pe.OUTPUT)
         # Prefer stocks with filing segments, then keep the oldest-first order.
         qwen.sort(key=lambda company: not has_segments(company))
         factories = {name: make_providers(session, env, name, args.count, deadline) for name in names}
@@ -182,9 +197,11 @@ def main(argv=None):
         pe.summary(env, content + "\n" + failures)
         return
     name = names[0]
+    book = policy.load()
+    scored, lower = ember.registry_route(book, name, ROUTES[name][1], REASONING_EFFORT, current)
     providers = make_providers(session, env, name, args.max_calls, deadline)
-    missing, qwen = ember.plan(selected, pe.OUTPUT, replace_qwen=args.replace_qwen, has_segments=has_segments)
-    chosen = [("missing", company) for company in missing] + [("qwen", company) for company in qwen]
+    flags = dict(lower=args.replace_lower_score, stale=args.replace_stale)
+    chosen = policy.plan(selected, pe.OUTPUT, scored, book, current, **flags, has_segments=has_segments)
     route = next(iter(providers.rows))
 
     def pause(seconds):
@@ -194,25 +211,23 @@ def main(argv=None):
     # A free-tier 429 is a pacing limit: wait while the upstream's Retry-After fits, stop when it does not.
     counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
                                           quota_left=lambda: free_left(providers, route), sleep=pause,
-                                          rss_stop=RSS_STOP)
+                                          rss_stop=RSS_STOP, effort=REASONING_EFFORT,
+                                          still=ember.checker(scored, book), lower=lower)
     stop_reason = stop_text(stop_reason, providers, route)
-    remaining_qwen = sum(1 for symbol in selected
-                         if (report := ember.read_report(pe.OUTPUT / (symbol + ".json"))) is not None
-                         and ember.is_qwen(report))
+    left = policy.remaining(selected, pe.OUTPUT, scored, book, pe.now())
     content = ("## Conservative PE free fill\n"
                f"Route: {name} | model: {ROUTES[name][1]} | reasoning: {REASONING_EFFORT} | output cap: {MAX_OUTPUT_TOKENS} | "
                f"timeout: {TIMEOUT_SECONDS}s | requests this run: {sum(providers.used.values())}/{args.max_calls}\n\n"
-               f"Stopped: {stop_reason}\n\n"
-               f"Missing: planned {len(missing)} | filled {counts['missing']['written']} | failed {counts['missing']['failed']}\n\n"
-               f"Qwen: planned {len(qwen)} | replaced {counts['qwen']['written']} | skipped {counts['qwen']['skipped']} | "
-               f"failed {counts['qwen']['failed']} | still Qwen {remaining_qwen}\n\n"
-               "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
+               + policy.policy_line(scored, book, **flags)
+               + f"Stopped: {stop_reason}\n\n"
+               + policy.category_summary(chosen, counts, left)
+               + "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
     content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n"
                        for kind, symbol, status, reason in rows)
     pe.summary(env, content + "\n" + pe.provider_failure_summary(providers))
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:
-            written = counts["missing"]["written"] + counts["qwen"]["written"]
+            written = sum(counts[kind]["written"] for kind in policy.KINDS)
             stream.write(f"publish_reports={'true' if written else 'false'}\n")
 
 
@@ -221,7 +236,8 @@ if __name__ == "__main__":
         main()
     except pe.Invalid as error:
         safe = str(error) in ("Owner confirmation and a known route required", "Fill uses exactly one route",
-                              "Request counts out of range")
+                              "Request counts out of range", "Invalid AA snapshot", "Invalid route registry",
+                              "Route registry does not match the pinned route", "Free period of this route has ended")
         raise SystemExit(f"Free fill stopped: {error if safe else 'unavailable'}") from None
     except (pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
         raise SystemExit("Free fill stopped: unavailable; no sensitive error details logged") from None

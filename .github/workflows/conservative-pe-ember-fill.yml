@@ -6,16 +6,20 @@ on:
         description: 'Owner: use OpenRouter free meta/muse-ember-1.1:free with the existing OPENROUTER_API_KEY only (zero-price routing, no paid fallback, no Gemini).'
         type: boolean
         default: false
-      replace_qwen:
-        description: 'After missing reports, replace Qwen-made reports (oldest first) while free requests last.'
-        type: boolean
-        default: true
-      replace_low_aa:
-        description: 'Then replace reports by models with AA index <= 32 (config/conservative-pe-aa-snapshot.json), oldest first.'
+      replace_lower_score:
+        description: 'After missing reports, replace reports by models scoring below ember (41, config/conservative-pe-routes.json; free until 2026-12-18 UTC), bigger gap and older first.'
         type: boolean
         default: true
       replace_stale:
-        description: 'Then replace every other report, oldest first (never ember''s own reports).'
+        description: 'Also replace reports at least 25 days old, whatever their score (never ember''s own newer reports).'
+        type: boolean
+        default: true
+      replace_qwen:
+        description: 'Deprecated and ignored (Qwen reports are lower-score reports now); kept so existing dispatches still start.'
+        type: boolean
+        default: true
+      replace_low_aa:
+        description: 'Deprecated and ignored (replaced by replace_lower_score); kept so existing dispatches still start.'
         type: boolean
         default: true
       max_calls:
@@ -56,19 +60,17 @@ jobs:
         working-directory: atlas
       - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
         working-directory: atlas
-      - name: Fill missing reports, then replace Qwen, low-AA and oldest reports, on the free route
+      - name: Fill missing reports, then replace lower-score and stale reports, on the free route
         id: fill
         env:
           EMBER_FILL_CONFIRMED: '1'
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MAX_CALLS: ${{ inputs.max_calls }}
-          REPLACE_QWEN: ${{ inputs.replace_qwen }}
-          REPLACE_LOW_AA: ${{ inputs.replace_low_aa }}
+          REPLACE_LOWER_SCORE: ${{ inputs.replace_lower_score }}
           REPLACE_STALE: ${{ inputs.replace_stale }}
         run: |
           flags=(--max-calls "$MAX_CALLS")
-          if [ "$REPLACE_QWEN" = true ]; then flags+=(--replace-qwen); fi
-          if [ "$REPLACE_LOW_AA" = true ]; then flags+=(--replace-low-aa); fi
+          if [ "$REPLACE_LOWER_SCORE" = true ]; then flags+=(--replace-lower-score); fi
           if [ "$REPLACE_STALE" = true ]; then flags+=(--replace-stale); fi
           python -u -m scripts.conservative_pe_ember_fill --selector /tmp/conservative-pe-selector.mjs "${flags[@]}"
       - name: Publish written reports

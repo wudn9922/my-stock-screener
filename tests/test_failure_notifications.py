@@ -179,20 +179,76 @@ class WorkflowCoverageTest(unittest.TestCase):
             self.assertNotIn('uses', job)
             self.assertNotRegex(raw.lower(), r'notify[-_]failure|discord|line_access_token|line_user|api[.]line[.]me')
 
-    def test_workflow_is_owner_main_manual_only_and_uses_generated_report_owner(self):
-        wf = yaml.load((ROOT / ".github/workflows/conservative-pe-modelscope-fill.yml").read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(set(wf["on"]), {"workflow_dispatch"})
-        self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["confirm"]["default"], "false")
+    def test_modelscope_runs_after_the_daily_ai_or_on_owner_confirmed_dispatch(self):
+        def load(filename):
+            return yaml.load((ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader)
+
+        wf = load("conservative-pe-modelscope-fill.yml")
+        daily = load("conservative-pe-ai.yml")
+        self.assertEqual(set(wf["on"]), {"workflow_run", "schedule", "workflow_dispatch"})
+        # Gemini first: chained on the daily Gemini/Qwen run's completion on main, whatever its outcome.
+        self.assertEqual(wf["on"]["workflow_run"], {"workflows": [daily["name"]], "types": ["completed"],
+                                                    "branches": ["main"]})
+        # The fallback cron never shares the daily run's times; it also checks no daily run is active.
+        self.assertEqual(wf["on"]["schedule"], [{"cron": "7 14 * * *"}])
+        self.assertFalse({c["cron"] for c in wf["on"]["schedule"]} & {c["cron"] for c in daily["on"]["schedule"]})
+        upstream = wf["jobs"]["upstream"]
+        for gate in ("github.event.workflow_run.head_branch == 'main'",
+                     "github.event.workflow_run.head_repository.full_name == github.repository",
+                     "(github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')",
+                     "github.event_name == 'schedule'", "(github.event_name == 'workflow_dispatch' && inputs.delivery)",
+                     "vars.GENERATED_BRANCH_MODE == '1'"):
+            self.assertIn(gate, upstream["if"])
+        self.assertNotIn("workflow_run.conclusion", upstream["if"])  # A failed Gemini run is still followed.
+        self.assertEqual(upstream["permissions"], {"contents": "read", "actions": "read"})
+        check = upstream["steps"][-1]
+        self.assertIn('--workflow "Conservative PE AI" --run-id "$UPSTREAM_RUN" --attempt "$UPSTREAM_ATTEMPT"', check["run"])
+        self.assertIn('--workflow "Conservative PE AI" --idle', check["run"])
+        self.assertEqual(check["env"]["UPSTREAM_ATTEMPT"], "${{ github.event.workflow_run.run_attempt }}")
+        self.assertNotIn("secrets.", str(upstream))
+        inputs = wf["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["confirm"]["default"], "false")
+        self.assertEqual(inputs["delivery"]["default"], "false")
+        self.assertEqual(inputs["replace_lower_score"]["default"], "true")
+        self.assertEqual(inputs["replace_stale"]["default"], "true")
+        self.assertIn("Deprecated and ignored", inputs["replace_qwen"]["description"])
+        # One writer group with the ember and free fills, never cancelling a running fill.
+        for other in ("conservative-pe-ember-fill.yml", "conservative-pe-free-fill.yml"):
+            self.assertEqual(wf["concurrency"], load(other)["concurrency"], other)
+        self.assertEqual(wf["concurrency"], {"group": "conservative-pe-ember-fill", "cancel-in-progress": "false"})
+        slot = wf["jobs"]["delivery-slot"]
+        self.assertEqual(slot["with"]["file"], "conservative-pe-modelscope-fill.yml")
+        self.assertIn("vars.GENERATED_BRANCH_MODE == '1'", slot["if"])
         job = wf["jobs"]["fill"]
-        for gate in ("refs/heads/main", "inputs.confirm", "github.actor == github.repository_owner",
-                     "github.triggering_actor == github.repository_owner", "vars.GENERATED_BRANCH_MODE == '1'"):
+        self.assertEqual(job["needs"], ["delivery-slot", "upstream"])
+        for gate in ("refs/heads/main", "github.actor == github.repository_owner",
+                     "github.triggering_actor == github.repository_owner", "vars.GENERATED_BRANCH_MODE == '1'",
+                     "(github.event_name == 'schedule' || github.event_name == 'workflow_run' || "
+                     "(github.event_name == 'workflow_dispatch' && inputs.confirm))",
+                     "needs.delivery-slot.outputs.skip == 'false'",
+                     "(needs.upstream.result == 'success' && needs.upstream.outputs.follow == 'true')",
+                     "(github.event_name == 'workflow_dispatch' && needs.upstream.result == 'skipped' && "
+                     "needs.delivery-slot.result == 'skipped')",
+                     "github.event.workflow_run.actor.login == github.repository_owner",
+                     "github.event.workflow_run.triggering_actor.login == github.repository_owner"):
             self.assertIn(gate, job["if"])
+        self.assertNotIn("inputs.delivery", job["if"])  # Delivery never stands in for confirm.
         steps = job["steps"]
         self.assertTrue(any(s.get("run") == "python scripts/generated_branch.py restore" for s in steps))
         request = next(s for s in steps if s.get("id") == "fill")
-        self.assertEqual(set(request["env"]), {"MODELSCOPE_FILL_CONFIRMED", "MODELSCOPE_API_TOKEN", "MAX_CALLS", "REPLACE_QWEN"})
-        self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["replace_qwen"]["default"], "true")
-        self.assertIn('if [ "$REPLACE_QWEN" = true ]; then flags+=(--replace-qwen); fi', request["run"])
+        self.assertEqual(set(request["env"]), {"MODELSCOPE_FILL_CONFIRMED", "MODELSCOPE_API_TOKEN", "MAX_CALLS",
+                                               "REPLACE_LOWER_SCORE", "REPLACE_STALE"})
+        self.assertEqual(request["env"]["MODELSCOPE_API_TOKEN"], "${{ secrets.MODELSCOPE_API_TOKEN }}")
+        automatic = "github.event_name == 'schedule' || github.event_name == 'workflow_run'"
+        self.assertEqual(request["env"]["MAX_CALLS"], f"${{{{ ({automatic}) && '10' || inputs.max_calls }}}}")
+        self.assertEqual(request["env"]["REPLACE_LOWER_SCORE"], f"${{{{ {automatic} || inputs.replace_lower_score }}}}")
+        self.assertEqual(request["env"]["REPLACE_STALE"], f"${{{{ {automatic} || inputs.replace_stale }}}}")
+        self.assertIn('if [ "$REPLACE_LOWER_SCORE" = true ]; then flags+=(--replace-lower-score); fi', request["run"])
+        self.assertIn('if [ "$REPLACE_STALE" = true ]; then flags+=(--replace-stale); fi', request["run"])
+        self.assertNotIn("MODELSCOPE_API_TOKEN", request["run"])
+        receipt = steps[-1]
+        self.assertTrue(receipt["name"].startswith("Scheduled delivery receipt "))
+        self.assertIn("steps.publish_reports.outcome != 'failure'", receipt["if"])
         publisher = next(s for s in steps if "publish conservativePeAi" in s.get("run", ""))
         self.assertIn("steps.fill.outputs.publish_reports == 'true'", publisher["if"])
         self.assertEqual(publisher["id"], "publish_reports")
@@ -206,9 +262,9 @@ class WorkflowCoverageTest(unittest.TestCase):
         self.assertEqual(deploy["needs"], ["fill"])
         self.assertIn("!cancelled()", deploy["if"])
         self.assertIn("needs.fill.outputs.reports_published == 'true'", deploy["if"])
-        self.assertIn("github.event_name == 'workflow_dispatch'", deploy["if"])
+        self.assertIn("(github.event_name == 'schedule' || github.event_name == 'workflow_run' || "
+                      "(github.event_name == 'workflow_dispatch' && inputs.confirm))", deploy["if"])
         self.assertIn("github.ref == 'refs/heads/main'", deploy["if"])
-        self.assertIn("inputs.confirm", deploy["if"])
         for gate in ("github.actor == github.repository_owner",
                      "github.triggering_actor == github.repository_owner", "vars.GENERATED_BRANCH_MODE == '1'"):
             self.assertIn(gate, deploy["if"])

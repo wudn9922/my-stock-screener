@@ -399,7 +399,7 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertIn("github.event.inputs.delivery == 'true'", opt_in["if"])
         self.assertIn("steps.check.outputs.skip == 'false'", opt_in["if"])
         for name in ("fundamentals", "conservative-pe-ai", "ma-recommendations", "margin-temperature",
-                     "research-data", "tw-chips", "universe-full"):
+                     "research-data", "tw-chips", "universe-full", "conservative-pe-modelscope-fill"):
             workflow = yaml.safe_load((directory / f"{name}.yml").read_text())
             self.assertIn("compatible-inputs", workflow["jobs"]["delivery-slot"]["with"], name)
         denied = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", check["run"]],

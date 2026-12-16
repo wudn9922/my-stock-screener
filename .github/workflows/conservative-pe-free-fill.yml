@@ -15,12 +15,12 @@ on:
         type: boolean
         default: false
       mode:
-        description: 'compare = same few Qwen stocks on every route, saved as an artifact, nothing published; fill = replace Qwen reports on one route.'
+        description: 'compare = same few Qwen stocks on every route, saved as an artifact, nothing published; fill = missing, then lower-score and 25-day-old reports on one route.'
         type: choice
         options: [compare, fill]
         default: compare
       routes:
-        description: 'compare: comma-separated routes; fill: exactly one. orca-hy4 = Tencent HY4 Preview, orca-v41 = DeepSeek V4.1 Flash (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash (Zro).'
+        description: 'compare: comma-separated routes; fill: exactly one. orca-hy4 = Tencent HY4 Preview, orca-v41 = DeepSeek V4.1 Flash 0910 (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash 0910 (Zro); 0910 score unknown.'
         type: string
         default: 'orca-hy4,orca-v41'
       count:
@@ -95,7 +95,7 @@ jobs:
             exit 0
           fi
           flags=(--mode "$MODE" --routes "$ROUTES" --count "$COUNT" --max-calls "$MAX_CALLS" --out "$RUNNER_TEMP/conservative-pe-compare")
-          if [ "$MODE" = fill ]; then flags+=(--replace-qwen); fi
+          if [ "$MODE" = fill ]; then flags+=(--replace-lower-score --replace-stale); fi
           python -u -m scripts.conservative_pe_free_fill --selector /tmp/conservative-pe-selector.mjs "${flags[@]}"
       - name: Keep the comparison answers
         if: always() && !cancelled() && inputs.mode == 'compare'
