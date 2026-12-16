@@ -34,7 +34,11 @@ export function resolveEntryStop(input: StopInput): StopResult {
   const entry = positive(input.entry);
   if (!entry) return { ok: false, reason: '請輸入有效的預計進場價。' };
   const threshold = percent(input.distancePct, true);
-  const ma = positive(input.ma)?.times('0.985');
+  const baseline = positive(input.ma);
+  if (input.strategy === 'ma' && baseline?.gt(entry)) {
+    return { ok: false, reason: '目前價格在均線之下，均線進場不適用，可改用前低或手動停損。' };
+  }
+  const ma = baseline?.times('0.985');
   const breakout = input.strategy === 'boxBreak' || input.strategy === 'highBreak';
   if (breakout && !threshold) return { ok: false, reason: '請輸入 0～100% 的均線距離門檻。' };
   // The 6% test uses the actual, rounded stop: never select an MA that exceeds the threshold when traded.
@@ -69,5 +73,21 @@ export function sizeEntry(input: SizingInput) {
     shares: Q.toFixed(0), riskBudget: R.toString(), perShareRisk: D.toString(), invested: invested.toString(),
     stopLoss: loss.toString(), stopPct: loss.div(A).times(100).toString(), exceedsCapital: invested.gt(A),
     stressLoss: stressLoss.toString(), stressPct: stressLoss.div(A).times(100).toString(),
+  };
+}
+
+/** Odd-lot alternative tries the same risk calculation; as an actionable alternative,
+ * it also limits quantity to what the supplied capital could actually buy. */
+export function boardLotShortfall(input: SizingInput, result: NonNullable<ReturnType<typeof sizeEntry>>) {
+  if (input.lot !== 1000 || result.shares !== '0') return null;
+  const capital = positive(input.capital), entry = positive(input.entry), buyFee = percent(input.buyPct);
+  const odd = sizeEntry({ ...input, lot: 1 });
+  if (!capital || !entry || !buyFee || !odd) return null;
+  const perShareCost = entry.times(buyFee.plus(1));
+  const shares = Money.min(odd.shares, capital.dividedToIntegerBy(perShareCost));
+  const minimumLoss = new Money(result.perShareRisk).times(input.lot);
+  return {
+    shares: shares.toFixed(0), minimumLoss: minimumLoss.toString(),
+    minimumPct: minimumLoss.div(capital).times(100).toString(),
   };
 }

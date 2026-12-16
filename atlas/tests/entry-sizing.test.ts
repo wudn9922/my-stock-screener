@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { resolveEntryStop, sizeEntry, defaultPolicy, type StopInput, type SizingInput } from '../src/risk/entrySizing';
-import { drawingLevels, previousMA, entryQuoteState, observedStopTouch } from '../src/risk/entrySources';
+import { boardLotShortfall, resolveEntryStop, sizeEntry, defaultPolicy, type StopInput, type SizingInput } from '../src/risk/entrySizing';
+import { drawingLevels, entryMaChoices, previousMA, entryQuoteState, observedStopTouch } from '../src/risk/entrySources';
 import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
 import type { IndicatorInstance } from '../src/indicators/IndicatorRegistry';
 import type { Drawing } from '../src/drawing/DrawingModel';
@@ -21,6 +21,13 @@ describe('strategy stops', () => {
     expect(resolveEntryStop({ ...base, ma:null }).ok).toBe(false);
     expect(resolveEntryStop({ ...base, strategy:'manual', manual:base.entry }).ok).toBe(false);
   });
+  it('rejects a below-MA entry even when the 1.5% buffered stop would pass', () => {
+    expect(resolveEntryStop({...base, entry:'3510', ma:'3706.77'})).toEqual({
+      ok:false, reason:'目前價格在均線之下，均線進場不適用，可改用前低或手動停損。',
+    });
+    expect(resolveEntryStop({...base, entry:'98.5', ma:'99'}).ok).toBe(false);
+    expect(resolveEntryStop({...base, entry:'98.5', ma:'98.5'}).ok).toBe(true);
+  });
   it.each([['9.999','9.99'],['10.049','10'],['49.999','49.95'],['50.099','50'],['100.99','100.5'],['500.9','500'],['1009.99','1005']])('rounds TW catalog stock %s down to %s', (manual,price) => {
     expect(resolveEntryStop({...base, entry:'2000', manual, strategy:'manual', tickRule:'tw-stock'})).toMatchObject({price});
   });
@@ -36,6 +43,19 @@ describe('initial sizing', () => {
     expect(sizeEntry(tw)?.shares).toBe('1790');
     expect(sizeEntry({...tw, capital:'1000', lot:1000})?.shares).toBe('0');
     expect(defaultPolicy('TW')).toMatchObject({riskPct:'1', distancePct:'6',shockPct:'10'});
+  });
+  it('explains the Taiwanese minimum board lot including both fees and sizes an affordable alternative', () => {
+    const stop = resolveEntryStop({ ...base, entry:'3510', ma:'3400', tickRule:'tw-stock' });
+    if (!stop.ok) throw new Error('test strategy must have a valid stop');
+    const board = { ...size, entry:'3510', stop:stop.price, capital:'1000000', buyPct:'0.3', sellPct:'0.3', lot:1000 as const };
+    expect(sizeEntry(board)?.shares).toBe('0');
+    expect(boardLotShortfall(board, sizeEntry(board)!)).toEqual({
+      shares:'53', minimumLoss:'185565', minimumPct:'18.5565',
+    });
+    const lowCash = { ...board, capital:'8000', risk:{kind:'amount', value:'10000'} as const };
+    expect(boardLotShortfall(lowCash, sizeEntry(lowCash)!)?.shares).toBe('2');
+    const odds = { ...board, lot:1 as const };
+    expect(boardLotShortfall(odds, sizeEntry(odds)!)).toBeNull();
   });
   it('no capital cap; stress has no influence on size; fixed risk also needs a valid denominator', () => {
     const input = { ...size, stop:'99.9', risk:{kind:'amount',value:'1000'} as const };
@@ -61,6 +81,14 @@ describe('technical sources', () => {
     expect(previousMA('OTHER',bars,'2026-12-02',indicator)).toBeNull();
     expect(previousMA('EX',bars,'2026-12-02',{...indicator,scope:{timeframe:'5m'}})).toBeNull();
   });
+  it('uses chart defaults and suggested periods without silently saving indicators', () => {
+    expect(entryMaChoices('EX', [], true, [2, 2]).map(({ indicator: i, source }) => [i.type, i.period, source]))
+      .toEqual([['EMA', 20, '圖表預設'], ['SMA', 2, '建議均線']]);
+    expect(entryMaChoices('EX', [indicator], false, [2]).map(({ indicator: i }) => i.id)).toEqual(['i']);
+    expect(entryMaChoices('EX', [], false, [])).toEqual([]);
+    const selected = entryMaChoices('EX', [], true, [2])[1]!.indicator;
+    expect(previousMA('EX', bars, '2026-12-02', selected)).toBe(3);
+  });
   it('selects prices only from visible same-stock daily rectangles or separately assigned horizontal references', () => {
     const rect = {id:'a', type:'rectangle',visible:true,symbol:'EX',scope:{timeframes:'all'},points:[{price:10},{price:20}]} as Drawing;
     const levels = [rect, {...rect,symbol:'OTHER'}, {...rect,visible:false}, {...rect,id:'b',type:'ray'} as Drawing];
@@ -78,9 +106,14 @@ describe('observed quote time, not retrieval time or guessed halt', () => {
     expect(entryQuoteState(quote.symbol,{...quote,asOf:now/1000-301,retrievedAt:now/1000},now)).toBe('stale');
     expect(entryQuoteState(quote.symbol,{...quote,cacheStatus:'stale'},now)).toBe('stale');
     expect(entryQuoteState(quote.symbol,{...quote,dataState:'delayed'},now)).toBe('delayed');
-    expect(entryQuoteState(quote.symbol,quote,now+8*3600000,'2026-12-07')).toBe('closed');
-    expect(entryQuoteState(quote.symbol,quote,now+8*3600000,null)).toBe('unknown');
-    expect(entryQuoteState(quote.symbol,{...quote,asOf:now/1000-86400},now+8*3600000,'2026-12-07')).toBe('stale');
+    const close = Date.parse('2026-12-07T05:30:00Z') / 1000;
+    const completed = { day:'2026-12-07', closesAt:close };
+    const after = now + 8 * 3600000;
+    expect(entryQuoteState(quote.symbol,{...quote,asOf:close},after,completed)).toBe('closed');
+    expect(entryQuoteState(quote.symbol,{...quote,asOf:close-1,regularSessionPrint:{price:100,asOf:close-1}},after,completed)).toBe('closed');
+    expect(entryQuoteState(quote.symbol,{...quote,retrievedAt:after/1000},after,completed)).toBe('unknown');
+    expect(entryQuoteState(quote.symbol,quote,after,null)).toBe('unknown');
+    expect(entryQuoteState(quote.symbol,{...quote,asOf:now/1000-86400},after,completed)).toBe('stale');
   });
   it('records a recent US delayed stop touch with its source time, never as a current or stale trigger', () => {
     const stamp = Date.parse('2026-12-07T15:30:00Z'), us: Quote = {...quote,symbol:'EX',dataState:'delayed',asOf:stamp/1000-60};

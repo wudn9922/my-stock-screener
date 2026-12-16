@@ -1,3 +1,4 @@
+import { defaultMovingAverage } from '../app/defaultMovingAverage';
 import { drawingVisible, type Drawing } from '../drawing/DrawingModel';
 import { sma } from '../indicators/MovingAverage';
 import { ema } from '../indicators/ExponentialMovingAverage';
@@ -6,6 +7,21 @@ import { LIVE_MAX_INTERVAL_MS, inRegularSession } from '../market-data/LiveQuote
 import type { Quote, BarResult } from '../market-data/MarketDataProvider';
 import { calendarDate, getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import type { Strategy } from './entrySizing';
+
+export function entryMaChoices(symbol: string, indicators: readonly IndicatorInstance[], defaultVisible: boolean, recommended: readonly number[]) {
+  const chart = indicators.filter(i => i.symbol === symbol && i.scope.timeframe === '1D' && ['SMA', 'EMA'].includes(i.type) && i.visible);
+  const fallback = defaultMovingAverage(symbol, '1D');
+  const fromChart = [
+    ...chart.map(indicator => ({ indicator, source: '圖表均線' })),
+    ...(defaultVisible ? [{ indicator: fallback, source: '圖表預設' }] : []),
+  ];
+  return [
+    ...fromChart,
+    ...Array.from(new Set(recommended)).filter(period => Number.isSafeInteger(period) && period >= 1 &&
+      !chart.some(i => i.type === 'SMA' && i.source === 'close' && i.period === period))
+      .map(period => ({ indicator: { ...fallback, id: 'risk-recommended-sma:' + period, type: 'SMA' as const, period }, source: '建議均線' })),
+  ];
+}
 
 export function previousMA(symbol: string, result: BarResult | null, expectedDay: string | null, indicator: IndicatorInstance | undefined) {
   if (!expectedDay || !indicator || indicator.symbol !== symbol || indicator.scope.timeframe !== '1D' || (!['SMA', 'EMA'].includes(indicator.type) || !Number.isSafeInteger(indicator.period) || indicator.period < 1)
@@ -29,17 +45,36 @@ export function drawingLevels(drawings: readonly Drawing[], symbol: string, stra
   });
 }
 
+export interface CompletedEntrySession { day: string; closesAt: number }
+
+/** Only a same-session close observation can drive the confirmed-close message. */
+export function entryCloseReference(symbol: string, quote: Quote | null, nowMs: number, session: CompletedEntrySession | null) {
+  if (!session || !quote || quote.symbol !== symbol || quote.cacheStatus === 'stale' || quote.dataState === 'simulated') return null;
+  const profile = getMarketProfile(symbol);
+  const confirmed = quote.regularSessionPrint;
+  if (confirmed && Number.isFinite(confirmed.price) && confirmed.price > 0 && Number.isFinite(confirmed.asOf)
+    && sessionDate(confirmed.asOf, profile) === session.day && confirmed.asOf <= session.closesAt && confirmed.asOf * 1000 <= nowMs) {
+    return confirmed;
+  }
+  // A regular-market quote observed at the closing auction is usable even if this provider does not
+  // include a separate regularSessionPrint. Never substitute a retrieval time.
+  return Number.isFinite(quote.price) && quote.price > 0 && quote.asOf >= session.closesAt && quote.asOf <= session.closesAt + 15 * 60 &&
+    sessionDate(quote.asOf, profile) === session.day && quote.asOf * 1000 <= nowMs ? quote : null;
+}
+
 /** A fetch timestamp does not make an old trade fresh. No feed here proves a security halt. */
-export function entryQuoteState(symbol: string, quote: Quote | null, nowMs: number, latestCompletedDate?: string | null) {
+export function entryQuoteState(symbol: string, quote: Quote | null, nowMs: number, completed: CompletedEntrySession | null = null) {
   if (!quote || quote.symbol !== symbol || !Number.isFinite(quote.price) || quote.price <= 0 ||
       !Number.isFinite(quote.asOf) || quote.asOf <= 0 || quote.asOf * 1000 > nowMs) return 'unknown';
   if (quote.cacheStatus === 'stale') return 'stale';
   if (quote.dataState === 'simulated') return 'unknown';
-  const open = inRegularSession(getMarketProfile(symbol), nowMs, 0);
+  const profile = getMarketProfile(symbol);
+  const open = inRegularSession(profile, nowMs, 0);
   if (open && nowMs - quote.asOf * 1000 > LIVE_MAX_INTERVAL_MS) return 'stale';
   if (!open) {
-    if (latestCompletedDate && sessionDate(quote.asOf, getMarketProfile(symbol)) < latestCompletedDate) return 'stale';
-    return latestCompletedDate ? 'closed' : 'unknown';
+    if (entryCloseReference(symbol, quote, nowMs, completed)) return 'closed';
+    if (completed && sessionDate(quote.asOf, profile) < completed.day) return 'stale';
+    return 'unknown';
   }
   return quote.dataState === 'live' ? 'live' : quote.dataState === 'delayed' ? 'delayed' : 'unknown';
 }

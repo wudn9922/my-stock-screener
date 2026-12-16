@@ -1757,7 +1757,7 @@ export function App({
           {!asset && !isIndex && stockView === 'research' && <div className="stock-view-card">
             <Suspense fallback={<p>載入進場計算器…</p>}><EntrySimulator key={symbol + ':' + providerId} symbol={symbol}
               provider={providers[providerId]} daily={tf === '1D' ? currentSeries : null} indicators={s.indicators}
-              drawings={s.drawings} quote={headerQuote} tickRule={market.market === 'TW' && catalogEntries.find(e => e.symbol === symbol)?.kind === 'stock' ? 'tw-stock' : 'unverified'} />
+              defaultDailyMA={showsDefaultMovingAverage(s, '1D')} drawings={s.drawings} quote={headerQuote} tickRule={market.market === 'TW' && catalogEntries.find(e => e.symbol === symbol)?.kind === 'stock' ? 'tw-stock' : 'unverified'} />
             </Suspense>
           </div>}
           <div className="stock-view-card">
