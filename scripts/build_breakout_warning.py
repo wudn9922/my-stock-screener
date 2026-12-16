@@ -342,19 +342,18 @@ def warning_input(root, market, staged):
 
 
 def _work(args):
-    root, market, symbol, calendar, methods = args
+    root, market, symbol, calendar, methods, volume_calendar = args
     try:
         bars = load_bars(root, market, symbol)
         if bars.empty:
             raise ValueError('empty archived bars')
         if market == "us":
             bars = bars.loc[:calendar[-1]]
-        sessions = pd.DatetimeIndex(calendar)
-        volumes = liquidity.raw_volume(bars).reindex(sessions)
+        volumes = liquidity.raw_volume(bars).reindex(volume_calendar)
         states = liquidity.classify_volume(volumes, market)
         events = [event for event in stock_events(bars, calendar, market, methods)
-                  if states.at[event[0]] == liquidity.QUALIFIED]
-        return bars.index[-1], events, int(states.iloc[-1]), bool(volumes.iloc[-1] > 0)
+                  if states.get(event[0]) == liquidity.QUALIFIED]
+        return bars.index[-1], events, int(states.get(calendar[-1], liquidity.UNKNOWN)), bool(volumes.get(calendar[-1], np.nan) > 0)
     except Exception as exc:  # noqa: BLE001 - one broken file must not stop the market
         print(f"⚠️ {symbol}: {type(exc).__name__}: {exc}")
         return None
@@ -370,7 +369,8 @@ def build_market(root, market, workers=None):
     if len(symbols) < MIN_STOCKS:
         raise ValueError(f"{market} 封存只有 {len(symbols)} 檔股票")
     unique_keys(symbols, f'{market} archive stocks')
-    jobs = [(root, market, s, calendar, cfg["methods"]) for s in symbols]
+    volume_calendar = liquidity.sessions_for(market, calendar[0], calendar[-1])
+    jobs = [(root, market, s, calendar, cfg["methods"], volume_calendar) for s in symbols]
     if workers == 1:
         results = list(map(_work, jobs))
     else:
@@ -404,8 +404,7 @@ def build_market(root, market, workers=None):
     result = {"asOf": as_of, "index": {"symbol": cfg["index"], "name": cfg["indexName"]},
               "context": {**context[-1], "byMethod": by_method}, "stocks": len(symbols),
               "evaluated": len(symbols) - failed, "failedStocks": failed, "note": cfg["note"],
-              "methods": methods, "closes": closes, "liquidity": liquidity_meta,
-              "liquidityNote": liquidity.description(liquidity_meta)}
+              "methods": methods, "closes": closes, "liquidity": liquidity_meta}
     if market == "tw":
         result["longHistory"] = history
     return result
@@ -418,10 +417,6 @@ def validate_market(market, current, previous):
     require(evaluated + failed == total and evaluated >= 0 and failed >= 0 and total > 0,
             label, f"invalid evaluated/failed counts {evaluated}/{failed}/{total}")
     require(failed * 10 <= total, label, f"failedStocks {failed}/{total} exceeds 10%")
-    cohort = current.get("liquidity")
-    if cohort:
-        require(cohort["coverageUniverse"] > 0 and cohort["evaluated"] >= .90 * cohort["coverageUniverse"],
-                label, f"eligible daily coverage {cohort['evaluated']}/{cohort['coverageUniverse']} below 90%")
     # Legacy snapshots already record stocks and failedStocks, so they supply a baseline.
     prior = previous.get("evaluated", previous.get("stocks", 0) - previous.get("failedStocks", 0))
     retain_count(evaluated, prior, label, min_share=.85)

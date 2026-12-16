@@ -2,14 +2,18 @@
 """全市場寬度：唯讀完整市場名單與日 K 快取，不退回 S&P 500 或 data/ 部分名單。"""
 
 import argparse
+import json
 import os
 import sys
+
+import pandas as pd
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import build_breadth as breadth  # noqa: E402
 import build_full_market_breakouts as full  # noqa: E402
+from scripts import indicator_liquidity as liquidity  # noqa: E402
 from scripts.indicator_liquidity import coverage_universe  # noqa: E402
 
 
@@ -48,14 +52,56 @@ def insufficient_markets(payload):
     return problems
 
 
+def audit_inputs(inputs):
+    """Compare modest thresholds on exactly the same read-only cache and date."""
+    output = {}
+    for market, spec in inputs.items():
+        frames = spec["frames"]
+        if not frames:
+            continue
+        latest = breadth.as_of_date(frames)
+        first = latest - pd.Timedelta(days=45)
+        clipped = {s: bars.loc[first:latest] for s, bars in frames.items()}
+        present = breadth.present_matrix(clipped)
+        trading = breadth.trading_days(present, latest)
+        if trading.empty:
+            continue
+        day = trading[-1]
+        sessions = liquidity.sessions_for(market, first, day, spec.get("closedSessions", ()))
+        if day not in sessions:
+            raise ValueError(f"Market {market}: latest measured day {day.date()} not in exchange calendar")
+        volume = pd.DataFrame({s: liquidity.raw_volume(bars) for s, bars in clipped.items()}).reindex(sessions)
+        avg = liquidity.prior_average(volume).loc[day]
+        raw = present.loc[day]
+        candidates = ((3_000, 5_000, 10_000) if market == "tw" else (5_000, 10_000, 20_000))
+        output[market] = {"dataDay": str(day.date()), "listingAsOf": spec["listingAsOf"],
+                          "listed": spec["listed"], "rawCurrent": int(raw.sum()),
+                          "unknown": int(spec["listed"] - avg.notna().sum()), "thresholds": {}}
+        for cap in candidates:
+            low = int(avg.lt(cap).sum())
+            denominator = spec["listed"] - low
+            qualified = int(avg.ge(cap).sum())
+            observed = int((raw & avg.ge(cap)).sum())
+            output[market]["thresholds"][cap] = {
+                "excludedLow": low, "qualified": qualified, "observed": observed,
+                "coverageUniverse": denominator, "coverage": round(observed / denominator, 6) if denominator else None,
+            }
+    return output
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dir", default=os.environ.get("UNIVERSE_CACHE_DIR") or full.DEFAULT_CACHE)
     parser.add_argument("--out", default=breadth.DEFAULT_OUT)
+    parser.add_argument("--audit-liquidity", action="store_true", help="Print sample/coverage comparisons only; do not write")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     try:
-        payload = build_payload(full.load_inputs(args.cache_dir, now.date().isoformat()), now.isoformat())
+        inputs = full.load_inputs(args.cache_dir, now.date().isoformat())
+        if args.audit_liquidity:
+            print(json.dumps(audit_inputs(inputs), indent=2))
+            return 0
+        payload = build_payload(inputs, now.isoformat())
         problems = insufficient_markets(payload)
         if problems:
             raise ValueError("；".join(problems))

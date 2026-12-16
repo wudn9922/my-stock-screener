@@ -282,7 +282,7 @@ def main(argv=None):
         print(f"❌ 全市場進場成功率／快照發布失敗（既有快照不變）：{exc}")
         return 1
     for key, market in payload["markets"].items():
-        print(f"✅ {key.upper()} 全市場進場成功率：{market['asOf']}，有效日線 {market['evaluated']}/{market['universeCount']} 檔，"
+        print(f"✅ {key.upper()} 全市場進場成功率：{market['asOf']}，有效日線 {market['evaluated']}/{coverage_universe(market, market['universeCount'])} 檔，"
               f"缺漏 {market['coverage']['missing']}、未成交／停更 {market['stale']} 檔")
         for window_key, window in market["windows"].items():
             for strategy in ACTIVE_STRATEGIES:

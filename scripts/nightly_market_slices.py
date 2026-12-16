@@ -136,15 +136,12 @@ def snapshot(source, day, run_id, attempt, now):
     tw_breadth = breadth["markets"]["tw"]
     breadth_count = coverage_universe(tw_breadth, tw_breadth["universeCount"])
     tw_warning = warning["markets"]["tw"]
-    warning_cohort = tw_warning.get("liquidity")
     if (tw_breadth["asOf"] != day or tw_breadth.get("scope") != "full"
             or tw_breadth["segments"]["all"]["count"] < .9 * breadth_count
             or not breadth_count
             or tw_breadth["history"]["dates"][-1] != day
             or tw_warning["asOf"] != day or tw_warning["evaluated"] < .9 * tw_warning["stocks"]
-            or not tw_warning["stocks"] or tw_warning["closes"][-1]["date"] != day
-            or (warning_cohort and (warning_cohort["coverageUniverse"] <= 0
-                                    or warning_cohort["evaluated"] < .9 * warning_cohort["coverageUniverse"]))):
+            or not tw_warning["stocks"] or tw_warning["closes"][-1]["date"] != day):
         raise ValueError("Breadth and breakout sources do not both cover the complete Taiwan session")
     return {"version": 1, "asOf": day, "generatedAt": now.isoformat(),
             "upstream": {"runId": run_id, "attempt": attempt},

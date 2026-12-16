@@ -24,10 +24,14 @@ def raw_volume(frame):
     return volume.where(np.isfinite(volume) & (volume >= 0) & ~volume.index.isin(unknown))
 
 
+def prior_average(volume):
+    volume = volume.where(np.isfinite(volume) & (volume >= 0))
+    return volume.rolling(WINDOW, min_periods=MIN_OBSERVATIONS).mean().shift(1)
+
+
 def classify_volume(volume, market):
     """Explicit zero counts; missing doesn't. Evaluate strictly before this date."""
-    volume = volume.where(np.isfinite(volume) & (volume >= 0))
-    average = volume.rolling(WINDOW, min_periods=MIN_OBSERVATIONS).mean().shift(1)
+    average = prior_average(volume)
     floor = MIN_AVERAGE_SHARES[market]
     return average.ge(floor).astype("int8") - average.lt(floor).astype("int8")
 

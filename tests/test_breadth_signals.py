@@ -113,6 +113,7 @@ def test_merge_prefers_site_and_reports_overlap():
 
 @pytest.mark.parametrize("failure,expected_download_calls,reason", [
     ("overlap", 0, "長歷史與網站寬度差"),
+        ("liquidity-rule", 0, "歷史校準樣本口徑不同"),
     ("download", 1, "index download failed"),
     ("missing-bars", 1, "指數日 K 缺少"),
     ("empty-bars", 1, "下載不完整"),
@@ -131,6 +132,10 @@ def test_daily_failures_leave_history_and_signals_untouched(tmp_path, capsys, fa
     values20 = [80.0] * 5 if failure == "overlap" else [50.0] * 5
     values60 = [60.0] * 5
     breadth_path.write_text(json.dumps(site_json([str(d.date()) for d in idx], values20, values60)), encoding="utf-8")
+    if failure == "liquidity-rule":
+        new = json.loads(breadth_path.read_text())
+        new["markets"]["us"]["liquidity"] = {"rule": "prior-completed-sessions-v1"}
+        breadth_path.write_text(json.dumps(new))
     out_path = tmp_path / "breadth-signals.json"
     out_path.write_text('{"previous":"signal"}', encoding="utf-8")
     before_history, before_signals = history_path.read_bytes(), out_path.read_bytes()

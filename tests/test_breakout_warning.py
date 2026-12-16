@@ -351,7 +351,7 @@ class CoverageGateTest(unittest.TestCase):
 
     def test_no_signals_are_evaluated_not_failed(self):
         days = pd.bdate_range("2026-01-01", periods=5)
-        with patch.object(bw, "load_bars", return_value=trend_frame(days, 1)), patch.object(bw, "archive_symbols", return_value=[f"S{i}" for i in range(200)]), patch.object(bw, "_work", return_value=(days[-1], [])):
+        with patch.object(bw, "load_bars", return_value=trend_frame(days, 1)), patch.object(bw, "archive_symbols", return_value=[f"S{i}" for i in range(200)]), patch.object(bw, "_work", return_value=(days[-1], [], 0, True)):
             with tempfile.TemporaryDirectory() as tmp, patch.object(bw.margin_temperature, "DATA", Path(tmp)):
                 market = bw.build_market(".", "tw", 1)
         self.assertIsNone(market["longHistory"])
@@ -359,6 +359,8 @@ class CoverageGateTest(unittest.TestCase):
         self.assertIsNone(market["context"]["byMethod"]["ema20"])
         self.assertEqual(market["evaluated"], 200)
         self.assertEqual(market["failedStocks"], 0)
+        self.assertEqual(market["liquidity"]["unknown"], 200)
+        self.assertEqual(market["liquidity"]["coverageUniverse"], 200)
         # This is an evaluated cohort, but not a publishable report. Atlas
         # requires index closes, rows, and latest, including on first publish.
         with self.assertRaises(bw.OutputRejected):

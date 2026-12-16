@@ -431,7 +431,8 @@ export function BreadthCard({ market }: { market: BreadthMarketKey }) {
     signalResult?.status === 'ok' ? signalResult.data.markets.us : undefined;
   // Daily failures retain an older file: never attach its plan to a newer breadth date.
   const signals =
-    market === 'us' && usSignals?.asOf === data?.asOf ? usSignals : undefined;
+    market === 'us' && usSignals?.asOf === data?.asOf &&
+    usSignals?.calibration?.liquidityRule === data?.liquidity?.rule ? usSignals : undefined;
   const twSignals =
     market === 'tw' && signalResult?.status === 'ok'
       ? signalResult.data.markets.tw
@@ -463,7 +464,12 @@ export function BreadthCard({ market }: { market: BreadthMarketKey }) {
             載入中…
           </p>
         ) : data ? (
-          <BreadthBody data={data} signals={signals} twSignals={twSignals} market={market} />
+          <>
+            <BreadthBody data={data} signals={signals} twSignals={twSignals} market={market} />
+            {market === 'us' && data.liquidity && !signals && (
+              <p className="muted-text">訊號需同口徑的歷史校準；最新校準尚未與此資料日對齊。</p>
+            )}
+          </>
         ) : (
           <p className="muted-text" role="status">
             {result.status === 'ok'

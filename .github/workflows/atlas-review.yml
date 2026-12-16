@@ -327,7 +327,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_breadth.py' -v
           python -m unittest discover -s tests -p 'test_full_market_breadth.py' -v
           pip install pytest
-          python -m pytest tests/test_breadth_signals.py tests/test_web_push.py tests/test_line_recipients.py tests/test_apply_tw_historical_eps.py -q
+          python -m pytest tests/test_indicator_liquidity.py tests/test_breadth_signals.py tests/test_web_push.py tests/test_line_recipients.py tests/test_apply_tw_historical_eps.py -q
           python -m unittest discover -s tests -p 'test_report_metrics.py' -v
           python -m unittest discover -s tests -p 'test_market_volume_scope.py' -v
           python -m unittest discover -s tests -p 'test_breakouts.py' -v
@@ -524,6 +524,8 @@ jobs:
           path: .cache/universe-full
           key: full-market-breakout-review-${{ github.run_id }}
           restore-keys: universe-full-v1-
+      - name: Compare full-market liquidity samples with the same read-only cache
+        run: python scripts/build_full_market_breadth.py --cache-dir .cache/universe-full --audit-liquidity
       - name: Build real full-market entry success rates offline
         run: python scripts/build_full_market_breakouts.py --cache-dir .cache/universe-full --out /tmp/full-market-breakouts/breakouts.json
       - name: Build real full-market breadth offline

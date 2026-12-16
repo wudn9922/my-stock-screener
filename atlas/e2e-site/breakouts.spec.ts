@@ -348,3 +348,19 @@ test('US regime statistics do not show the Taiwan archive roster warning', async
   await expect(row(page, 'box20')).toContainText('目前市場：弱勢');
   await expect(card(page).getByText('台股寬度若需回算，採現行名單，可能有存活者偏差。', { exact: true })).toHaveCount(0);
 });
+
+test('liquidity sample discloses known low volume without calling unknown low', async ({ page }) => {
+  const payload = JSON.parse(body);
+  const tw = payload.markets.tw;
+  tw.rawEvaluated = tw.evaluated;
+  tw.evaluated -= 12;
+  tw.liquidity = { rule: 'prior-completed-sessions-v1', windowSessions: 20, minObservations: 16,
+    minAverageShares: 5000, excludedLow: 12, qualified: 960, unknown: 28, coverageUniverse: 988 };
+  await mockBreakouts(page, payload);
+  await page.goto('./?page=markets&market=tw');
+  await card(page).getByText('計算與資料說明', { exact: true }).click();
+  await expect(card(page).locator('.bo-method')).toContainText('全市場名單 1,000 檔');
+  await expect(card(page).locator('.bo-method')).toContainText('日均量須達 5,000 股');
+  await expect(card(page).locator('.bo-method')).toContainText('排除低量 12 檔；量不足以判定 28 檔');
+  await expect(card(page).locator('.bo-method')).toContainText('仍計為覆蓋缺口');
+});

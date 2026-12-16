@@ -51,7 +51,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install --quiet numpy pandas yfinance
+        run: pip install --quiet numpy pandas yfinance 'exchange-calendars>=4.5,<5.0'
 
       - name: Rebuild calibration in a temporary directory
         run: |

@@ -471,6 +471,7 @@ export function withMonthlyBackfill(latest: BreakoutsLoadResult, saved: Breakout
     const current = markets[key], backfill = saved.data.markets[key];
     if (!current || current.scope !== 'full' || current.monthly || !current.asOf || !current.windows['1m'] ||
       backfill?.scope !== 'full' || backfill.asOf !== current.asOf || !backfill.monthly ||
+      current.liquidity?.rule !== backfill.liquidity?.rule ||
       current.boxMaxWidthPct !== backfill.boxMaxWidthPct || !current.universeCount ||
       current.evaluated / (current.liquidity?.coverageUniverse ?? current.universeCount) < 0.9) continue;
     const historical = backfill.monthly.points.filter(point => point.targetDate < current.asOf!);

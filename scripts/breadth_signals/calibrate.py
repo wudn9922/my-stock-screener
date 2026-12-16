@@ -201,11 +201,13 @@ def main(argv=None):
         if a.save_prices:
             pd.to_pickle({"close": close, "volume": volume}, a.save_prices)
     print("計算寬度長歷史⋯", flush=True)
-    hist = breadth_history(close, volume)
+    from scripts.indicator_liquidity import RULE
+    hist = breadth_history(close, volume, liquidity_market="us")
     hist = hist[hist["total60"] > 0]
     print("下載指數⋯", flush=True)
     bars = index_bars(R.INDICES)
     cal = calibrate(hist, bars)
+    cal["liquidityRule"] = RULE
     os.makedirs(a.out_dir, exist_ok=True)
     hist_out = hist[["pct20", "pct60", "total20", "total60", "count"]].copy()
     hist_out.index.name = "date"

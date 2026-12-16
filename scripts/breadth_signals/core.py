@@ -26,13 +26,19 @@ def non_trading_dates(close: pd.DataFrame, volume: pd.DataFrame) -> pd.DatetimeI
     return close.index[closed.to_numpy()]
 
 
-def breadth_history(close: pd.DataFrame, volume: pd.DataFrame, periods=MA_PERIODS) -> pd.DataFrame:
+def breadth_history(close: pd.DataFrame, volume: pd.DataFrame, periods=MA_PERIODS, *, liquidity_market=None) -> pd.DataFrame:
     """close / volume：日期 × 代號（沒有 K 線 = NaN）。回傳 pct{n}、above{n}、total{n}、count。"""
     close = close.sort_index()
     volume = volume.reindex_like(close)
     drop = non_trading_dates(close, volume)
     close, volume = close.drop(index=drop), volume.drop(index=drop)
     present = close.notna() & (volume > 0)
+    raw_count = present.sum(axis=1)
+    if liquidity_market:
+        from scripts import indicator_liquidity as liquidity
+        days = liquidity.sessions_for(liquidity_market, close.index.min(), close.index.max(), drop)
+        states = liquidity.classify_volume(volume.where(close.notna() & (close > 0)).reindex(days), liquidity_market)
+        present &= states.reindex(close.index).eq(liquidity.QUALIFIED)
     out = pd.DataFrame(index=close.index)
     out["count"] = present.sum(axis=1)
     cols = {}
@@ -53,8 +59,8 @@ def breadth_history(close: pd.DataFrame, volume: pd.DataFrame, periods=MA_PERIOD
         tot = out[f"total{n}"]
         out[f"pct{n}"] = (out[f"above{n}"] / tot.where(tot > 0) * 100).round(1)
     # 交易日：有效檔數不少於近 20 日下四分位數的一半
-    ref = out["count"].rolling(20, min_periods=1).quantile(0.25)
-    keep = (out["count"] > 0) & (out["count"] >= 0.5 * ref)
+    ref = raw_count.rolling(20, min_periods=1).quantile(0.25)
+    keep = (raw_count > 0) & (raw_count >= 0.5 * ref)
     return out[keep]
 
 
