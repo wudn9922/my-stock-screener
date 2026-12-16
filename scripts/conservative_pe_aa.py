@@ -20,8 +20,6 @@ import re
 
 import requests
 
-from scripts.conservative_pe_modelscope import EFFORT as UNVERIFIED_MODELSCOPE_EFFORT
-
 ROOT = Path(__file__).resolve().parents[1]
 AA_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 OVERRIDES = ROOT / "config/conservative-pe-aa-models.json"
@@ -30,6 +28,9 @@ MIN_GAIN = 3.0  # Index points a new model must add before an existing report is
 ATTRIBUTION = "Model scores: Artificial Analysis Intelligence Index (https://artificialanalysis.ai/)"
 EFFORT_WORDS = {"minimal", "low", "medium", "high", "xhigh", "max", "reasoning", "non-reasoning",
                 "thinking", "non-thinking", "adaptive", "persistent"}
+# modelEffort of a report whose provider sent no reasoning level (the provider default was never
+# verified). Such a report never borrows an AA score for its model.
+UNVERIFIED_EFFORT = "provider-default-unverified"
 DATE_SUFFIX = re.compile(r"-(?:20[0-9]{6}|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
 
 
@@ -182,7 +183,7 @@ def provider_scores(ranking, rows):
 
 def report_score(ranking, report, rows):
     """Score of the model that wrote an existing report, or None when unknown."""
-    if not isinstance(report, dict) or report.get("modelEffort") == UNVERIFIED_MODELSCOPE_EFFORT:
+    if not isinstance(report, dict) or report.get("modelEffort") == UNVERIFIED_EFFORT:
         return None
     row = rows.get(report.get("provider")) if isinstance(report.get("provider"), str) else None
     effort = report.get("modelEffort") or (provider_effort(row) if row else None)

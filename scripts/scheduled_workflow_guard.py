@@ -147,7 +147,6 @@ POLICIES = {
         ("refresh", RECEIPT),
     ),), healthy_jobs=True),
     "conservative-pe-free-fill.yml": proof("fill", RECEIPT),
-    "conservative-pe-modelscope-fill.yml": proof("fill", RECEIPT),
     "daily-watchdog.yml": proof("check", RECEIPT),
     "data-status.yml": proof("build", RECEIPT),
     "dependency-audit.yml": proof("audit", "Audit Python requirements and production npm dependencies"),
