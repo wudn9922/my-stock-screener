@@ -11,6 +11,11 @@ export function useNarrowForeignFlow() {
   return useSyncExternalStore(subscribe, () => !!media && media.matches, () => false);
 }
 
+/** On a phone, listed net flow should not add a shared left gutter to the candle plot. */
+export function isCompactListedFlow(symbol: string, narrow: boolean) {
+  return narrow && symbol.endsWith('.TW');
+}
+
 /** Reserve the extra mobile pane below the existing price plot instead of dividing
  * its original height. Leave series weights, time scale, gestures and zoom alone. */
 export function reserveForeignFlowSpace(chart: IChartApi, series: ISeriesApi<'Histogram'>) {

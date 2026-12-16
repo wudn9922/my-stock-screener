@@ -130,7 +130,7 @@ import '../ui/stockHeader.css';
 import '../ui/workspace.css';
 import { ForeignFlowRegion, ListedFlowLoading, ListedSession, showForeignFlow } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
-import { useNarrowForeignFlow } from '../ui/mobileForeignFlow';
+import { isCompactListedFlow, useNarrowForeignFlow } from '../ui/mobileForeignFlow';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
 import { ListPicker } from '../ui/ListPicker';
@@ -1153,8 +1153,9 @@ export function App({
   // The native axes align across all panes. Use stable plot columns on
   // narrow OTC charts so showing or hiding foreign flow does not zoom candles.
   const reserveOtcFlowAxes = narrowFlow && symbol.endsWith('.TWO');
-  const flowAxes = tf === '1D' && foreignFlowSupported && (reserveOtcFlowAxes
-    || stockView === 'chart' && foreignFlowEnabled && (symbol.endsWith('.TWO') || entryQuote?.listedFlow === true));
+  const flowAxes = tf === '1D' && foreignFlowSupported && !isCompactListedFlow(symbol, narrowFlow)
+    && (reserveOtcFlowAxes || stockView === 'chart' && foreignFlowEnabled
+      && (symbol.endsWith('.TWO') || entryQuote?.listedFlow === true));
   useEffect(() => {
     if (!state.ready) return;
     engine.current?.chart.applyOptions({

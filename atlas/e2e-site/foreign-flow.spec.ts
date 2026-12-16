@@ -760,15 +760,15 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
 });
 
 // The first chart request is asynchronous and precedes the personal series.
-async function openPersonalChart(page: Page) {
+async function openPersonalChart(page: Page, symbol = '2330.TW') {
   await page.route('**/market-chart?quotes=*', route => {
     const symbols = new URL(route.request().url()).searchParams.get('quotes')!.split(',');
     return route.fulfill({ json: { listedFlow: true, errors: {},
       results: Object.fromEntries(symbols.map(symbol => [symbol, yahooChart(symbol, '1d')])) } });
   });
   await Promise.all([
-    page.waitForResponse('**/market-chart?listedFlow=2330.TW'),
-    page.goto('./?page=chart&symbol=2330.TW&tf=1D'),
+    page.waitForResponse(`**/market-chart?listedFlow=${symbol}`),
+    page.goto(`./?page=chart&symbol=${symbol}&tf=1D`),
   ]);
 }
 
@@ -835,6 +835,62 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await expect(region).not.toContainText('80,103');
   await expect(panes).toHaveCount(1);
   expect(leaks).toEqual([]);
+});
+
+test('[foreign-flow] listed 2308 preserves mobile plot width and reachable timeframes', async ({ page }) => {
+  const symbol = '2308.TW';
+  const dates = dailyBars(symbol).slice(-30).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  await page.route(`**/market-chart?listedFlow=${symbol}`, route => route.fulfill({ json: {
+    symbol, status: 'ok',
+    flow: dates.map((date, i) => ({ date, net: (i % 2 ? 1329 : -12345) * 1000 })),
+    holdings: dates.map((date, i) => ({ date, count: (1_506_150 + i * 100) * 1000, pct: 58.09 })),
+  } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openPersonalChart(page, symbol);
+
+  const region = page.getByRole('region', { name: '外資買賣超' });
+  const chart = page.getByTestId('chart');
+  const plot = chart.locator('.tv-lightweight-charts tr:first-child td:nth-child(2) canvas').last();
+  const weekly = page.getByRole('button', { name: '週期 1W', exact: true });
+  const bounds = async () => {
+    await settleLayout(page);
+    return plot.evaluate(canvas => {
+      const rect = canvas.getBoundingClientRect();
+      const host = canvas.closest('.chart-host')!.getBoundingClientRect();
+      return { gutter: rect.left - host.left, width: rect.width };
+    });
+  };
+  const checkReachable = async () => {
+    await expectForeignChartAboveDock(page);
+    await expect.poll(() => weekly.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const dockY = document.querySelector('.site-tabbar')!.getBoundingClientRect().top;
+      const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return rect.height >= 44 && rect.bottom <= dockY + 1 && !!target && el.contains(target);
+    })).toBe(true);
+  };
+
+  await expect(region.locator('.foreign-pane-readout')).toContainText('外資 +1,329 張 · 持股 1,509,050 張');
+  for (const width of [375, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect.poll(async () => (await bounds()).gutter).toBeLessThanOrEqual(2);
+    await checkReachable();
+  }
+  const before = await bounds();
+  await openForeignDetails(region);
+  await expect(region).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
+  await checkReachable();
+  await weekly.click();
+  await expect(region).toHaveCount(0);
+  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  await expect(region.locator('.foreign-pane-readout')).toContainText('外資 +1,329 張');
+  await expect.poll(async () => (await bounds()).width).toBe(before.width);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Wide charts still have a separate, visible native left axis for the histogram.
+  await expect.poll(async () => (await bounds()).gutter).toBeGreaterThan(20);
 });
 
 test('[foreign-flow] quota and empty do not appear as zero; hidden listed indicator makes no request', async ({ page }) => {

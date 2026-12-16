@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { IChartApi, ISeriesApi } from 'lightweight-charts';
-import { reserveForeignFlowSpace, retainForeignTimeWindow } from '../src/ui/mobileForeignFlow';
+import { isCompactListedFlow, reserveForeignFlowSpace, retainForeignTimeWindow } from '../src/ui/mobileForeignFlow';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -128,6 +128,12 @@ it('does not undo a preexisting range lock or touch a detached chart after it is
     while (frames.length) frames.shift()!(100);
     expect(apply).toHaveBeenCalledTimes(preexisting ? 0 : 1);
   }
+});
+
+it('uses compact sizing only for listed stocks on narrow layouts', () => {
+  expect(isCompactListedFlow('2308.TW', true)).toBe(true);
+  expect(isCompactListedFlow('2308.TW', false)).toBe(false);
+  expect(isCompactListedFlow('6488.TWO', true)).toBe(false);
 });
 
 it('only adds chart overflow on short phones, with first-paint space reserved for the dock and safe area', () => {

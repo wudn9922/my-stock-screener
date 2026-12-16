@@ -43,11 +43,11 @@
 }
 
 
-/* On short, compact phones retain a scrollable, full-size price pane. On
- * wider or taller screens the native panes share the measured site-main height:
- * the bottom tabs and their safe-area padding are already outside it. */
+/* On short, compact phones the OTC pane retains its existing reserved height.
+ * For a compact listed chart, fit both panes in the measured site-main height
+ * so the date axis and timeframe controls stay above the bottom navigation. */
 @media (max-width: 480px) and (height < 900px) {
-  .site.on-chart .chart-page-layout:has(> .app-shell:not(.chart-focus) > .foreign-flow-mobile) {
+  .site.on-chart .chart-page-layout:has(> .app-shell:not(.chart-focus) > .foreign-flow-mobile):not(:has([data-foreign-flow-compact-listed])) {
     min-height: calc(var(--chart-viewport-height) + var(--foreign-legend-space, 0px) + var(--foreign-pane-space, 0px));
   }
 }
@@ -80,6 +80,10 @@
     gap: 2px;
     align-items: start;
     padding: 2px 8px 6px;
+  }
+  .foreign-flow-mobile:has([data-foreign-flow-compact-listed]) .foreign-flow-details[data-expanded="true"] {
+    max-height: min(136px, 23dvh);
+    overflow-y: auto;
   }
 }
 

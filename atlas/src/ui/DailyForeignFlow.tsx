@@ -1,6 +1,6 @@
 import { palette } from '../app/palette';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { reserveForeignFlowSpace, retainForeignTimeWindow, useNarrowForeignFlow } from './mobileForeignFlow';
+import { isCompactListedFlow, reserveForeignFlowSpace, retainForeignTimeWindow, useNarrowForeignFlow } from './mobileForeignFlow';
 import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
 import type { Bar } from '../market-data/MarketDataProvider';
@@ -176,6 +176,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   stale?: boolean; error?: string; retry?: () => void;
 }) {
   const narrow = useNarrowForeignFlow();
+  const compactListed = isCompactListedFlow(symbol, narrow);
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const label = useRef<HTMLSpanElement>(null);
@@ -231,8 +232,6 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     }, pane.paneIndex());
     placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.27);
-    // Leave the top of the pane for its legend.
-    series.priceScale().applyOptions({ scaleMargins: { top: 0.34, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; });
     const host = series.getPane();
@@ -250,6 +249,14 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     };
   }, [chart, hasValues, paint]);
   useLayoutEffect(() => {
+    const series = histogram.current;
+    if (!series) return;
+    // An overlay scale stays independent from the right-hand holdings scale.
+    // Native left axes would instead narrow *every* pane including the candles.
+    series.applyOptions({ priceScaleId: compactListed ? 'foreign-net-lots' : 'left' });
+    series.priceScale().applyOptions({ scaleMargins: { top: 0.34, bottom: 0.12 } });
+  }, [chart, hasValues, compactListed]);
+  useLayoutEffect(() => {
     const { up, down } = upDownColors(colors);
     histogram.current?.setData(available.map(({ time, value }) => ({
       time, value: toLots(value), color: value === 0 ? palette.axis : value > 0 ? up : down,
@@ -257,14 +264,15 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     paint();
   }, [colors, available, paint]);
   useLayoutEffect(() => {
-    if (narrow && histogram.current) return reserveForeignFlowSpace(chart, histogram.current);
-  }, [chart, hasValues, narrow]);
+    if (narrow && !compactListed && histogram.current) return reserveForeignFlowSpace(chart, histogram.current);
+  }, [chart, hasValues, narrow, compactListed]);
   // Keep the mobile header independent of the selected candle; pointer moves only
   // update the mounted detail readout, so they never reflow the price pane.
   const flowStatus = error ? (error.includes('尚未收錄') ? '未收錄' : '無法取得')
     : !shares ? '載入中' : !hasValues ? '區間無資料' : datedFlow(newest) ?? (stale ? '沿用快照' : '');
   return <>
-    <span ref={mirror} className="sr-only foreign-pane-readout" />
+    <span ref={mirror} className="sr-only foreign-pane-readout"
+      data-foreign-flow-compact-listed={compactListed && hasValues ? '' : undefined} />
     <button type="button" className="foreign-flow-disclosure" aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
       aria-expanded={expanded} aria-controls={detailsId}
       onClick={() => setExpanded(value => !value)}>
