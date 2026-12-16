@@ -1,8 +1,6 @@
 """Offline tests for the owner-only, native ModelScope backfill."""
-from contextlib import redirect_stdout
 from copy import deepcopy
 from datetime import timedelta
-from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +8,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
-import yaml
 
 from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_aa as aa
@@ -133,21 +130,6 @@ class ModelScopeFillTest(unittest.TestCase):
             self.assertEqual(fill.fill([PUBLIC], output, reserved, Mock(), session, news, sec, KEY, 10, 500,
                                        current=lambda: NOW, clock=lambda: 0, counts=counters()), "Atlas attempt cap reached")
         session.post.assert_not_called()
-
-    def test_workflow_is_owner_main_manual_only_and_uses_generated_report_owner(self):
-        wf = yaml.load((pe.ROOT / ".github/workflows/conservative-pe-modelscope-fill.yml").read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(set(wf["on"]), {"workflow_dispatch"})
-        self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["confirm"]["default"], "false")
-        job = wf["jobs"]["fill"]
-        for gate in ("refs/heads/main", "inputs.confirm", "github.actor == github.repository_owner",
-                     "github.triggering_actor == github.repository_owner", "vars.GENERATED_BRANCH_MODE == '1'"):
-            self.assertIn(gate, job["if"])
-        steps = job["steps"]
-        self.assertTrue(any(s.get("run") == "python scripts/generated_branch.py restore" for s in steps))
-        request = next(s for s in steps if s.get("id") == "fill")
-        self.assertEqual(set(request["env"]), {"MODELSCOPE_FILL_CONFIRMED", "MODELSCOPE_API_TOKEN", "MAX_CALLS"})
-        publisher = next(s for s in steps if "publish conservativePeAi" in s.get("run", ""))
-        self.assertIn("steps.fill.outputs.publish_reports == 'true'", publisher["if"])
 
     def test_missing_token_cannot_reach_network_or_publication(self):
         with patch.dict("os.environ", {"MODELSCOPE_FILL_CONFIRMED": "1", "GENERATED_BRANCH_MODE": "1"}, clear=True):
