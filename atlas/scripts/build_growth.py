@@ -343,7 +343,10 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
         if quarterly and slot == 0 and value is not None:
             # Data already passed the same share-basis and low-confidence guards as YoY.
             for field, basis in (("epsD", "diluted"), ("epsB", "basic")):
-                a, b = current.get(field), base.get(field)
+                # Some custom pair providers (SEC Frames) hold candidate concept
+                # dictionaries rather than the chosen scalar. Never echo an
+                # unverified candidate as the EPS used in this comparison.
+                a, b = finite_number(current.get(field)), finite_number(base.get(field))
                 if a is not None and b is not None:
                     if abs(b) < 0.1 or value > 999:
                         # Diluted is the compact default. A third entry marks basic EPS.
