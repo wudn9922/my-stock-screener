@@ -15,7 +15,6 @@ BOOK = policy.Book("2026-12-16", REPO.routes, policy.Snapshot("2026-12-16", {
     "z-ai/glm-5.3-flash-free": 28, "gemini-3.8-flash": 22, "qwen/qwen3.8-27b": 16, "@cf/qwen/qwen3.8-27b": 18,
 }))
 EMBER = policy.route(BOOK, "ember")
-MODELSCOPE = policy.route(BOOK, "modelscope")
 
 
 def ago(days):
@@ -65,12 +64,9 @@ class ScoreTests(unittest.TestCase):
             self.assertEqual(BOOK.routes[v41].version, "0910", v41)
             self.assertEqual([level.score for level in BOOK.routes[v41].levels], [None, None], v41)
         self.assertIsNone(policy.route(BOOK, "orca-hy4").provider)  # orcarouter-aa is shared by two routes.
-        # ModelScope sends no reasoning level: the owner's assumed 40, never the DeepSeek 1214 max score.
-        self.assertEqual((MODELSCOPE.effort, MODELSCOPE.score, MODELSCOPE.provider),
-                         (policy.UNVERIFIED_EFFORT, 40, "modelscope-native"))
         lower = policy.step_down(BOOK, "ember")
         self.assertEqual((lower.effort, lower.score), ("high", None))
-        for fixed in ("gemini-hydrogen", "gemini-flash", "groq-qwen", "cloudflare-qwen", "modelscope"):
+        for fixed in ("gemini-hydrogen", "gemini-flash", "groq-qwen", "cloudflare-qwen"):
             self.assertIsNone(policy.step_down(BOOK, fixed), fixed)
         self.assertIsNone(policy.step_down(BOOK, "ember", 1))
 
@@ -81,10 +77,6 @@ class ScoreTests(unittest.TestCase):
         for model in ("deepseek/deepseek-v4.1-flash-free", "deepseek-v4.1-flash", "deepseek-v4.1-flash-20261214"):
             for effort in ("max", "high", None):
                 self.assertIsNone(report(model=model, modelEffort=effort), (model, effort))
-        # ModelScope's own reports resolve to the registry's assumed 40, only with its recorded effort.
-        self.assertEqual(report(model="deepseek-ai/DeepSeek-V4.1-Flash-1214", modelEffort=policy.UNVERIFIED_EFFORT), 40)
-        self.assertIsNone(report(model="deepseek-ai/DeepSeek-V4.1-Flash-1214", modelEffort="max"))
-        self.assertIsNone(report(model="deepseek-ai/DeepSeek-V4.1-Flash-1214"))
         # An unverified provider default never borrows a plain AA score.
         self.assertIsNone(report(model="gemini-4-hydrogen", modelEffort=policy.UNVERIFIED_EFFORT))
         self.assertEqual(report(model="gemini-3.8-flash-20261201", modelEffort="high"), 22)  # snapshot fallback
@@ -98,13 +90,13 @@ class RankTests(unittest.TestCase):
         today = NOW.date()
         names = [e.id for e in policy.rank(BOOK, today)]
         # Ember (free until 2026-12-18) before the open-ended Hydrogen at 41.
-        self.assertEqual(names[:4], ["ember", "gemini-hydrogen", "modelscope", "orca-hy4"])
+        self.assertEqual(names[:4], ["ember", "gemini-hydrogen", "orca-hy4", "gemini-flash"])
         self.assertEqual(names[-2:], ["orca-v41", "zro-v41"])  # unknown scores last
         top = (policy.Level("max", 41), policy.Level("high", None))
         routes = dict(REPO.routes, ember=entry("ember", free_until="2026-12-31"),
                       **{"orca-hy4": entry("orca-hy4", levels=top, free_until="2026-12-20")})
         book = policy.Book("x", routes, BOOK.snapshot)
-        self.assertEqual([e.id for e in policy.rank(book, today)][:4], ["orca-hy4", "ember", "gemini-hydrogen", "modelscope"])
+        self.assertEqual([e.id for e in policy.rank(book, today)][:3], ["orca-hy4", "ember", "gemini-hydrogen"])
         # Dropped automatically after its free period.
         self.assertNotIn("orca-hy4", [e.id for e in policy.rank(book, dt.date(2026, 12, 21))])
         self.assertIn("orca-hy4", [e.id for e in policy.rank(book, dt.date(2026, 12, 20))])
@@ -163,23 +155,6 @@ class PlanTests(unittest.TestCase):
         chosen, _ = self.plan(policy.route(BOOK, "orca-v41"))
         self.assertEqual(chosen[2:], [("stale", "GLM"), ("stale", "HYDOLD"), ("stale", "OWNOLD"), ("stale", "UNKOLD")])
 
-    def test_modelscope_assumed_40_replaces_lower_scores_and_stale_reports(self):
-        chosen, _ = self.plan(MODELSCOPE)
-        self.assertEqual(chosen[2:], [
-            ("lower-score", "QWEN"),    # 24 + 0.4 * 5 = 26
-            ("lower-score", "GLM"),     # 12 + 0.4 * 30 = 24
-            ("stale", "HYDOLD"), ("stale", "OWNOLD"),  # 41 > 40, but 30 days old: 12
-            ("stale", "UNKOLD"),        # 10.4
-            ("lower-score", "HY4"),     # 5 + 0.4 * 2 = 5.8
-        ])
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "MS.json"
-            path.write_text(json.dumps(dict(provider="modelscope-native", model="deepseek-ai/DeepSeek-V4.1-Flash-1214",
-                                            modelEffort=policy.UNVERIFIED_EFFORT, generatedAt=ago(3))))
-            # Ember (41) replaces a newer ModelScope report (40); HY4 (35) does not.
-            self.assertEqual(policy.classify(path, EMBER, BOOK, NOW)[0], "lower-score")
-            self.assertIsNone(policy.classify(path, policy.route(BOOK, "orca-hy4"), BOOK, NOW))
-
     def test_a_lower_route_replaces_lower_reports_and_stale_ones_even_if_better(self):
         hy4 = policy.route(BOOK, "orca-hy4")
         chosen, _ = self.plan(hy4)
@@ -189,10 +164,10 @@ class PlanTests(unittest.TestCase):
     def test_own_reports_are_kept_until_stale(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "OWN.json"
-            path.write_text(json.dumps(dict(provider="modelscope-native", model="deepseek-ai/DeepSeek-V4.1-Flash-1214",
-                                            modelEffort=policy.UNVERIFIED_EFFORT, generatedAt=ago(24))))
-            self.assertIsNone(policy.classify(path, MODELSCOPE, BOOK, NOW))
-            self.assertEqual(policy.classify(path, MODELSCOPE, BOOK, NOW + dt.timedelta(days=1))[0], "stale")
+            path.write_text(json.dumps(dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", modelEffort="max",
+                                            generatedAt=ago(24))))
+            self.assertIsNone(policy.classify(path, EMBER, BOOK, NOW))
+            self.assertEqual(policy.classify(path, EMBER, BOOK, NOW + dt.timedelta(days=1))[0], "stale")
             # The same model with a lower recorded effort is still the route's own report.
             path.write_text(json.dumps(dict(provider="openrouter-aa", model="meta/muse-ember-1.1:free", modelEffort="low",
                                             generatedAt=ago(3))))
@@ -227,8 +202,8 @@ class PlanTests(unittest.TestCase):
         self.assertIn("Missing: planned 1 | filled 0 | skipped 0 | failed 0 | still missing 4", text)
         self.assertIn("Lower score: planned 2 | replaced 1 | skipped 0 | failed 1 | still lower score 5", text)
         self.assertIn("Stale (>= 25 days): planned 0 | replaced 0 | skipped 0 | failed 0 | still stale 6", text)
-        line = policy.policy_line(MODELSCOPE, BOOK, lower=True, stale=False)
-        self.assertIn("Route score: 40 (deepseek-ai/DeepSeek-V4.1-Flash-1214, effort provider-default-unverified)", line)
+        line = policy.policy_line(EMBER, BOOK, lower=True, stale=False)
+        self.assertIn("Route score: 41 (meta/muse-ember-1.1:free, effort max)", line)
         self.assertIn("Route score: unknown", policy.policy_line(policy.route(BOOK, "orca-v41"), BOOK, lower=True, stale=True))
         self.assertIn("stale >= 25 days (off)", line)
         self.assertIn("priority = max(0, route - report score) + 0.4 x age days", line)
@@ -246,14 +221,9 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn("unrated", raw["sources"]["deepseek-v4.1-flash-max"])
         self.assertIn("0910", raw["sources"]["deepseek-v4.1-flash-0910"])
         self.assertIn("owner 2026-12-16", raw["sources"]["deepseek-v4.1-flash-0910"])
-        self.assertIn("owner assumption", raw["sources"]["modelscope"])
-        self.assertIn("pending programmatic verification", raw["sources"]["modelscope"])
         self.assertIn("owner estimate 2026-12-16", raw["sources"]["ember-free-until"])
-        self.assertEqual([(level.effort, level.score) for level in REPO.routes["modelscope"].levels],
-                         [(policy.UNVERIFIED_EFFORT, 40)])
-        self.assertIsNone(REPO.routes["modelscope"].reasoning_param)
         self.assertEqual(set(REPO.routes), {"gemini-hydrogen", "gemini-flash", "groq-qwen", "cloudflare-qwen", "ember",
-                                            "orca-hy4", "orca-v41", "zro-v41", "modelscope"})
+                                            "orca-hy4", "orca-v41", "zro-v41"})
         self.assertTrue(REPO.routes["ember"].time_limited_free)
         # The daily routes are fixed at the effort their provider config sends.
         daily = {row["id"]: row for row in json.loads((pe.ROOT / "config/conservative-pe-providers.json").read_text())}

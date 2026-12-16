@@ -358,7 +358,7 @@ class Storage:
             self.publish_one("main", state["main"], records, f"Update {owner} records")
         # Budget reservations publish repeatedly in one restored checkout. Only
         # advance this owner's base, never the base of uncommitted report outputs.
-        budget_owner = owner in {"conservativePeAiBudget", "conservativePeModelscopeBudget"}
+        budget_owner = owner == "conservativePeAiBudget"
         base = state.get(owner, state["generated"]) if budget_owner else state["generated"]
         tip = self.publish_one("generated", base, patterns,
                                f"Regenerate {owner} outputs")

@@ -1,4 +1,4 @@
-"""One replacement policy for every conservative-PE fill route (ModelScope, ember, hourly free fill).
+"""One replacement policy for every conservative-PE fill route (ember, hourly free fill).
 
 Missing reports always come first (stocks with filing segments first, then by symbol).
 An existing report is then a replacement candidate when
@@ -38,7 +38,7 @@ KINDS = ("missing", "lower-score", "stale")
 LABELS = {"missing": ("Missing", "filled", "still missing"),
           "lower-score": ("Lower score", "replaced", "still lower score"),
           "stale": (f"Stale (>= {STALE_DAYS} days)", "replaced", "still stale")}
-UNVERIFIED_EFFORT = aa.UNVERIFIED_MODELSCOPE_EFFORT
+UNVERIFIED_EFFORT = aa.UNVERIFIED_EFFORT
 
 
 @dataclass(frozen=True)

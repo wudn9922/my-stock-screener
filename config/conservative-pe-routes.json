@@ -7,7 +7,6 @@
     "deepseek-v4.1-flash-max": "DeepSeek V4.1 Flash 1214 at max reasoning 41: the Artificial Analysis website's latest update, as reported by the repo owner on 2026-12-16; the AA free API preview of 2026-12-15 still listed it unrated. It is not used for any route here: no route is confirmed to send max to the 1214 version.",
     "deepseek-v4.1-flash-0910": "OrcaRouter and Zro serve DeepSeek V4.1 Flash version 0910, not 1214 (repo owner 2026-12-16: both providers' sites say 0910). The 1214 score does not apply and the AA snapshot has no 0910 score, so orca-v41 and zro-v41 are unknown (null).",
     "levels": "Lower levels (high) are accepted by the repo's request validators for OpenRouter (check_openrouter), OrcaRouter and Zro rows and sent as reasoning.effort; AA has no score for them here (null).",
-    "modelscope": "ModelScope's API documentation for a reasoning-level parameter on DeepSeek-V4.1-Flash-1214 is not in this repo, so the route sends none: one level, the unverified provider default. Its score 40 is an explicit owner assumption (repo owner 2026-12-16: treat it as 40 until a program can see the reasoning level), pending programmatic verification of a reasoning parameter; reports keep modelEffort provider-default-unverified and resolve to 40 only through this registry level.",
     "ember-free-until": "Ember freeUntil 2026-12-18: repo owner estimate 2026-12-16 (last UTC date the free model is used; runs on 2026-12-19 UTC and later stop before any request)."
   },
   "routes": [
@@ -34,10 +33,6 @@
      "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
     {"id": "zro-v41", "workflow": "conservative-pe-free-fill.yml", "provider": "zro-aa", "model": "deepseek-v4.1-flash", "version": "0910",
      "levels": [{"effort": "max", "score": null}, {"effort": "high", "score": null}], "fixedLevel": false,
-     "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
-    {"id": "modelscope", "workflow": "conservative-pe-modelscope-fill.yml", "provider": "modelscope-native",
-     "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-     "levels": [{"effort": "provider-default-unverified", "score": 40}], "fixedLevel": false, "reasoningParam": null,
-     "dailyCap": 10, "ledger": "conservativePeModelscopeBudget", "freeUntil": null, "timeLimitedFree": false}
+     "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true}
   ]
 }

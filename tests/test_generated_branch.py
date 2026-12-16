@@ -165,25 +165,6 @@ class GeneratedStorageTests(unittest.TestCase):
         self.assertEqual((assembled / "report/conservative-pe-budget.json").read_bytes(), budget_bytes)
         self.assertFalse((assembled / "internal-private.txt").exists())
 
-    def test_modelscope_reservations_are_isolated_and_never_assemble_into_pages(self):
-        ledger = ".cache/conservative-pe-modelscope-budget.json"
-        daily = "docs/report/conservative-pe-budget.json"
-        report = "docs/report/conservative-pe/TEST.json"
-        self.write(daily, b"daily shouldn't publish from ModelScope")
-        self.write(report, b"report shouldn't publish from ModelScope budget")
-        self.write(ledger, b'{"attempted":["TEST"]}')
-        self.store.publish("conservativePeModelscopeBudget")
-        self.write(ledger, b'{"attempted":["TEST","AAPL"]}')
-        self.store.publish("conservativePeModelscopeBudget")
-        tip = self.remote("generated")
-        self.assertEqual(self.body(tip, ledger), b'{"attempted":["TEST","AAPL"]}')
-        self.assertNotIn(daily, self.store.entries(tip))
-        self.assertNotIn(report, self.store.entries(tip))
-        assembled = Path(self.temp.name) / "modelscope-site"
-        self.store.assemble(self.base, tip, assembled)
-        self.assertFalse((assembled / ledger).exists())
-        self.assertEqual(self.remote("main"), self.base)
-
     def test_world_candle_records_stay_on_main_and_report_is_overwritten_on_generated(self):
         self.write("data/world/CMD-WTI.csv", b"Date,Open,High,Low,Close,Volume\n2026-10-21,1,3,0,2,100\n")
         self.write("docs/report/research/world-assets.json", b'{"version":1}')

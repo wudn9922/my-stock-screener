@@ -29,7 +29,6 @@ on:
       - "Conservative PE AI"
       - "Conservative PE ember fill"
       - "Conservative PE free fill"
-      - "Conservative PE ModelScope fill"
       - "Q4 EPS from 8-K (manual)"
       - "Refresh US Rates"
       - "Research public data"
