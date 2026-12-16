@@ -1,0 +1,19 @@
+{
+  "_comment": "Artificial Analysis Intelligence Index snapshot for the ember fill's low-AA tier (scripts/conservative_pe_ember_fill.py). Scores change: refresh this file (and asOf/source) from the 'Conservative PE AA preview' workflow before relying on it again. Models not listed here count as unknown and are never put in the low-AA tier.",
+  "asOf": "2026-12-15",
+  "source": "Artificial Analysis Intelligence Index v5 (https://artificialanalysis.ai/), as printed by the Conservative PE AA preview run 49467592039 on 2026-12-15. Tencent HY4 Preview (35) is from the repo owner's handoff of 2026-12-16 (docs/handoff/ember-selection-expansion.md); that preview run listed it unrated.",
+  "scores": {
+    "meta/muse-ember-1.1:free": 41,
+    "gemini-4-hydrogen": 41,
+    "tencent/hy4-preview-free": 35,
+    "hy4": 35,
+    "z-ai/glm-5.3-flash-free": 28,
+    "z-ai/glm-5.3:free": 23,
+    "gemini-3.8-flash": 22,
+    "@cf/qwen/qwen3.8-27b": 18,
+    "qwen/qwen3.8-27b": 16,
+    "nvidia/nemotron-3.5-super-vl:free": 14,
+    "nvidia/nemotron-3-ultra-550b-a55b:free": 12,
+    "nvidia/nemotron-3.5-lightning:free": 6
+  }
+}

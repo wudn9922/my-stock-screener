@@ -10,6 +10,14 @@ on:
         description: 'After missing reports, replace Qwen-made reports (oldest first) while free requests last.'
         type: boolean
         default: true
+      replace_low_aa:
+        description: 'Then replace reports by models with AA index <= 32 (config/conservative-pe-aa-snapshot.json), oldest first.'
+        type: boolean
+        default: true
+      replace_stale:
+        description: 'Then replace every other report, oldest first (never ember''s own reports).'
+        type: boolean
+        default: true
       max_calls:
         description: 'Model requests this run, 1-50 (OpenRouter free daily limit is 50 under 10 credits).'
         type: string
@@ -48,16 +56,20 @@ jobs:
         working-directory: atlas
       - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
         working-directory: atlas
-      - name: Fill missing reports, then replace Qwen reports, on the free route
+      - name: Fill missing reports, then replace Qwen, low-AA and oldest reports, on the free route
         id: fill
         env:
           EMBER_FILL_CONFIRMED: '1'
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MAX_CALLS: ${{ inputs.max_calls }}
           REPLACE_QWEN: ${{ inputs.replace_qwen }}
+          REPLACE_LOW_AA: ${{ inputs.replace_low_aa }}
+          REPLACE_STALE: ${{ inputs.replace_stale }}
         run: |
           flags=(--max-calls "$MAX_CALLS")
           if [ "$REPLACE_QWEN" = true ]; then flags+=(--replace-qwen); fi
+          if [ "$REPLACE_LOW_AA" = true ]; then flags+=(--replace-low-aa); fi
+          if [ "$REPLACE_STALE" = true ]; then flags+=(--replace-stale); fi
           python -u -m scripts.conservative_pe_ember_fill --selector /tmp/conservative-pe-selector.mjs "${flags[@]}"
       - name: Publish written reports
         if: always() && !cancelled() && steps.fill.outputs.publish_reports == 'true'
